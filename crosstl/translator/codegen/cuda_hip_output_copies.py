@@ -27,6 +27,8 @@ from ..ast import (
     IdentifierNode,
     LiteralNode,
     MemberAccessNode,
+    PointerAccessNode,
+    UnaryOpNode,
     VariableNode,
 )
 from .c_reference_parameters import (
@@ -182,17 +184,24 @@ def _is_unused_name(codegen, name):
 
 
 def with_fixed_indices(codegen, argument, statements):
-    """``argument`` with each index held in a local, or ``None`` for an argument that is not a path of a variable."""
+    """``argument`` with each index and pointer held in a local, or ``None`` for an argument that is not a path of a
+    variable or a pointer."""
     if isinstance(argument, IdentifierNode):
         return argument
+    if isinstance(argument, UnaryOpNode) and argument.op == "*":
+        return _with_fixed_pointer(codegen, argument, statements, "operand")
+    if isinstance(argument, PointerAccessNode):
+        return _with_fixed_pointer(codegen, argument, statements, "pointer_expr")
     if isinstance(argument, MemberAccessNode):
         fields = ("object_expr", "object")
     elif isinstance(argument, ArrayAccessNode):
         fields = ("array_expr", "array")
     else:
         return None
-    _field, inner = _child(argument, *fields)
-    inner = with_fixed_indices(codegen, inner, statements)
+    _field, base = _child(argument, *fields)
+    inner = with_fixed_indices(codegen, base, statements)
+    if inner is None and isinstance(argument, ArrayAccessNode):
+        inner = _pointer_local(codegen, base, statements)
     if inner is None:
         return None
     fixed = copy.copy(argument)
@@ -201,12 +210,40 @@ def with_fixed_indices(codegen, argument, statements):
         fields = ("index_expr", "index")
         _field, index = _child(argument, *fields)
         if not isinstance(index, LiteralNode):
-            local = unused_local_name(codegen, "cgl_index")
             index_type = codegen.expression_result_type(index)
-            statements.append(f"const auto {local} = {codegen.visit(index)}")
-            codegen.register_variable_type(local, index_type or "int")
-            _set_child(fixed, IdentifierNode(local), *fields)
+            local = _fixed_local(codegen, "cgl_index", index, statements)
+            codegen.register_variable_type(local.name, index_type or "int")
+            _set_child(fixed, local, *fields)
     return fixed
+
+
+def _with_fixed_pointer(codegen, argument, statements, field):
+    """A dereference whose pointer is held in a local, unless it is a variable."""
+    pointer = getattr(argument, field)
+    if isinstance(pointer, IdentifierNode):
+        return argument
+    local = _pointer_local(codegen, pointer, statements)
+    if local is None:
+        return None
+    fixed = copy.copy(argument)
+    setattr(fixed, field, local)
+    return fixed
+
+
+def _pointer_local(codegen, pointer, statements):
+    """A local that holds the value of the expression ``pointer``, or ``None`` when that is not a pointer."""
+    pointer_type = codegen.expression_result_type(pointer)
+    if codegen.array_access_element_type(pointer_type) is None:
+        return None
+    local = _fixed_local(codegen, "cgl_pointer", pointer, statements)
+    codegen.register_variable_type(local.name, pointer_type)
+    return local
+
+
+def _fixed_local(codegen, stem, value, statements):
+    name = unused_local_name(codegen, stem)
+    statements.append(f"const auto {name} = {codegen.visit(value)}")
+    return IdentifierNode(name)
 
 
 def _set_child(node, child, *names):

@@ -12,6 +12,7 @@ import functools
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .assignment_order import VALUE_WRITES_TARGET, source_assignment_order
 from .compound_values import CompoundValueHoister
 from .conversions import UNRESOLVED, native_conversion
 from .helpers import HelperSet
@@ -58,6 +59,8 @@ _BINARY32_HELPERS = frozenset(ROUND_AWAY_INTRINSICS) | frozenset(LIBM_INTRINSICS
 
 # Annotation on the read of the target that rewriting a compound assignment ``t op= v`` as ``t = f(t, v)`` adds.
 COMPOUND_TARGET_READ = "cgl_compound_target_read"
+# Targets whose generator evaluates the index, the old value and the operand in the order of the source language.
+_ORDERING_TARGETS = frozenset({"cuda", "hip"})
 
 
 class Lowerer:
@@ -226,10 +229,17 @@ class Lowerer:
             and value_type is not None
             and self.compound_values.may_write(node.value, node.target, self.function)
         ):
-            # The value can write the target, which the rewritten assignment reads after it (see
-            # :mod:`.compound_values`).
-            declaration, name = self.compound_values.declare(operand, value_type.lanes)
-            operand = A.IdentifierNode(name)
+            if self.target in _ORDERING_TARGETS and (
+                source_assignment_order(self.report.source).target_first
+            ):
+                node.annotations[VALUE_WRITES_TARGET] = True
+            else:
+                # The value can write the target, which the rewritten assignment reads after it (see
+                # :mod:`.compound_values`).
+                declaration, name = self.compound_values.declare(
+                    operand, value_type.lanes
+                )
+                operand = A.IdentifierNode(name)
         value = self.polyfill(
             statement.intrinsic,
             [_convert(target_read, target_conversion), operand],
@@ -265,8 +275,10 @@ class Lowerer:
                 statement.intrinsic, node, statement.result_type
             )
         one = A.LiteralNode(1, A.PrimitiveType("int"))
+        target_read = clone(node.operand)
+        target_read.annotations[COMPOUND_TARGET_READ] = True
         value = self.polyfill(
-            statement.intrinsic, [clone(node.operand), one], statement.result_type
+            statement.intrinsic, [target_read, one], statement.result_type
         )
         assignment = A.AssignmentNode(node.operand, value, "=")
         assignment.source_location = node.source_location

@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
+from .assignment_order import WHOLE_SWIZZLE
 from .rewrite import call, get_child, set_child
 from .scoped_walk import ScopedWalker
 
@@ -117,6 +118,8 @@ class _ScalarSwizzles(ScopedWalker):
             # ``v.xy`` of a two-component ``v`` is ``v`` itself, as a value and as a store target.
             value_type = self.scope.infer(value)
             if value_type is not None and value_type.lanes == len(components) > 1:
+                if self.stored:
+                    value.annotations[WHOLE_SWIZZLE] = True
                 return value
             return None
         if not _SCALAR_SWIZZLE.fullmatch(components):

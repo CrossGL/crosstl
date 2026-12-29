@@ -26,7 +26,6 @@ import re
 
 from ..ast import AssignmentNode, BinaryOpNode
 from ..matrix_shape import crossgl_matrix_shape
-from ..semantics.rewrite import is_pure
 from .c_reference_parameters import is_output_parameter
 
 _COMPONENTS = ("x", "y", "z", "w")
@@ -255,14 +254,19 @@ def matrix_column_output_arguments(generator, params, raw_args):
     return positions
 
 
+def is_matrix_product(generator, value, operator):
+    """Whether ``target *= value`` multiplies by a matrix."""
+    value_type = _type_name(generator, generator.expression_result_type(value))
+    return operator == "*=" and matrix_column_type(value_type) is not None
+
+
 def matrix_product_assignment(generator, target, value, operator):
     """``target = target * value`` for ``target *= value`` with a matrix ``value``, or ``None``.
 
     The matrix structures define the product of a matrix or a vector and a matrix, not the compound assignment.
     """
-    value_type = _type_name(generator, generator.expression_result_type(value))
-    if operator != "*=" or matrix_column_type(value_type) is None:
+    if not is_matrix_product(generator, value, operator):
         return None
-    if not is_pure(target):
+    if not generator.value_effects.repeatable(target):
         return None
     return AssignmentNode(target, BinaryOpNode(target, "*", value))
