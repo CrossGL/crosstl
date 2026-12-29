@@ -96,9 +96,8 @@ def collect_generic_enum_specializations(nodes, definitions, type_name_string):
     if not definitions:
         return {}
 
-    generic_names = collect_generic_parameter_names(nodes)
+    generic_names, candidates = generic_specialization_inputs(nodes, definitions)
     specializations = {}
-    visited = set()
 
     def add_type_text(type_text):
         base_name, generic_args = generic_type_parts(str(type_text or ""))
@@ -119,39 +118,8 @@ def collect_generic_enum_specializations(nodes, definitions, type_name_string):
         specializations[type_text] = specialization
         return specialization
 
-    def visit(value):
-        if value is None:
-            return
-        if isinstance(value, str):
-            add_type_text(value)
-            return
-        if isinstance(value, (int, float, bool)):
-            return
-        if isinstance(value, (list, tuple, set)):
-            for item in value:
-                visit(item)
-            return
-        if isinstance(value, dict):
-            for item in value.values():
-                visit(item)
-            return
-
-        value_id = id(value)
-        if value_id in visited:
-            return
-        visited.add(value_id)
-        if not hasattr(value, "__dict__"):
-            return
-
-        name = getattr(value, "name", None)
-        generic_args = getattr(value, "generic_args", None)
-        if name in definitions and generic_args:
-            add_type_text(type_name_string(value))
-
-        for child in vars(value).values():
-            visit(child)
-
-    visit(nodes)
+    for value in candidates:
+        add_type_text(value if isinstance(value, str) else type_name_string(value))
     return dict(
         sorted(
             specializations.items(),
@@ -179,13 +147,29 @@ def add_specialized_function_enums(generator, functions):
 
 
 def collect_generic_parameter_names(value):
+    names, _ = generic_specialization_inputs(value, {})
+    return names
+
+
+def generic_specialization_inputs(value, definitions):
+    """Collect generic parameter names and possible instances in one walk.
+
+    A use like Box<T> can precede the declaration of T. Keep uses in
+    discovery order and resolve them only once every parameter is known.
+    """
     names = {"Self"}
+    candidates = []
+    allow_plain = any(not item["generic_params"] for item in definitions.values())
     visited = set()
 
     def visit(current):
         if current is None:
             return
-        if isinstance(current, (str, int, float, bool)):
+        if isinstance(current, str):
+            if definitions and ("<" in current or allow_plain):
+                candidates.append(current)
+            return
+        if isinstance(current, (int, float, bool)):
             return
         if isinstance(current, (list, tuple, set)):
             for item in current:
@@ -208,11 +192,17 @@ def collect_generic_parameter_names(value):
             if name:
                 names.add(name)
 
+        if (
+            definitions
+            and getattr(current, "name", None) in definitions
+            and getattr(current, "generic_args", None)
+        ):
+            candidates.append(current)
         for child in vars(current).values():
             visit(child)
 
     visit(value)
-    return names
+    return names, candidates
 
 
 def type_node_contains_generic_parameter(value, generic_names):

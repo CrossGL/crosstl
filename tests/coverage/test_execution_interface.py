@@ -114,13 +114,19 @@ OVERDECLARED = """\
 """
 
 
+def _without_ray_tracing_and_stencil(source):
+    return source.replace(
+        '               OpExtension "SPV_KHR_ray_tracing"\n', ""
+    ).replace('               OpExtension "SPV_EXT_shader_stencil_export"\n', "")
+
+
 def test_rust_spirv_declares_only_the_capabilities_it_uses():
     # lavapipe will not create a pipeline from a module that declares a capability the device does not enable.
     if not (validators.command("spirv-as") and validators.command("spirv-val")):
         pytest.skip("spirv-as or spirv-val is not installed")
     kept = lowering.without_unused_capabilities(OVERDECLARED)
     assert lowering._CAPABILITY.findall(kept) == ["Shader", "Float64"]
-    assert kept == OVERDECLARED.replace(
+    assert kept == _without_ray_tracing_and_stencil(OVERDECLARED).replace(
         "               OpCapability RayTracingKHR\n", ""
     ).replace("               OpCapability StencilExportEXT\n", "")
 
@@ -165,7 +171,72 @@ def test_rust_probe_batches_only_unused_capabilities(monkeypatch, width):
         # At most four assembly and validation pairs even for a long declaration list.
         assert len(calls) <= 8
     assert lowering._CAPABILITY.findall(result) == expected
-    assert lowering._CAPABILITY.sub("", result) == lowering._CAPABILITY.sub("", source)
+    assert lowering._CAPABILITY.sub("", result) == lowering._CAPABILITY.sub(
+        "", _without_ray_tracing_and_stencil(source)
+    )
+
+
+def test_rust_extensions_leave_only_with_their_last_unused_capability():
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("spirv-as or spirv-val is not installed")
+    # Keep ShaderClockKHR for OpReadClockKHR. Leave untouched the unrelated
+    # non-semantic extension and the memory model, even on a second pass.
+    source = (
+        _vulkan_probe(32)
+        .replace(
+            "OpCapability RayTracingKHR",
+            "OpCapability RayTracingKHR\n               OpCapability ShaderClockKHR",
+        )
+        .replace(
+            'OpExtension "SPV_KHR_ray_tracing"',
+            '''OpExtension "SPV_KHR_ray_tracing"
+               OpExtension "SPV_KHR_non_semantic_info"
+               OpExtension "SPV_KHR_shader_clock"''',
+        )
+        .replace(
+            "%void = OpTypeVoid",
+            """%uint = OpTypeInt 32 0
+     %uint2 = OpTypeVector %uint 2
+    %device = OpConstant %uint 1
+       %void = OpTypeVoid""",
+        )
+        .replace(
+            "OpReturn", "%time = OpReadClockKHR %uint2 %device\n               OpReturn"
+        )
+    )
+    result = lowering.without_unused_capabilities(source)
+    assert lowering._CAPABILITY.findall(result) == [
+        "Shader",
+        "ShaderClockKHR",
+        "VulkanMemoryModel",
+    ]
+    assert lowering._CAPABILITY.sub("", result) == lowering._CAPABILITY.sub(
+        "", _without_ray_tracing_and_stencil(source)
+    )
+    assert lowering.without_unused_capabilities(result) == result
+
+
+def test_each_trimmed_extension_tracks_all_users_in_the_pinned_grammar():
+    from tests.conformance import inventory
+    from tools.coverage import rustgpu
+
+    items = inventory.load("spirv").items
+    for name, required in lowering._EXTENSION_CAPABILITIES.items():
+        assert name in rustgpu.EXTENSIONS
+        assert required == {
+            item["name"]
+            for item in items
+            if item["kind"] == "Capability"
+            and name in item.get("requires", {}).get("extensions", ())
+        }
+
+
+def test_rust_extension_shared_by_two_capabilities_survives_the_first_removal():
+    declaration = 'OpExtension "SPV_KHR_ray_tracing_position_fetch"\n'
+    source = "OpCapability RayQueryPositionFetchKHR\n" + declaration
+    assert lowering._retire_extensions(source, {"RayTracingPositionFetchKHR"}) == source
+    assert lowering._retire_extensions(declaration, {"RayQueryPositionFetchKHR"}) == ""
+    assert lowering._retire_extensions(declaration, {"RayQueryKHR"}) == declaration
 
 
 @pytest.mark.parametrize("invalid", ["Unknown", "Kernel"])

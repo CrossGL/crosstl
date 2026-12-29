@@ -1,0 +1,1 @@
+`crosstl.translate(..., entry_point=...)` translates a kernel of a CUDA, HIP or OpenCL file without the other kernels of the file. A kernel is no longer refused because of another one, and large files take less time.

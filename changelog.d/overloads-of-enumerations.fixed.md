@@ -1,0 +1,1 @@
+- Overloads that differ by an enumeration, such as `f(Mode)` and `f(int)`, stay separate functions in targets that write enumerations as numbers. GLSL output called `f(int)` for an enumerator, SPIR-V and WGSL output called one function for all of them, and Metal and HIP output declared a function twice.

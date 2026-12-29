@@ -400,6 +400,9 @@ class Result:
     rejected: dict[str, str] | None = field(default=None, repr=False)
     # A matrix translation must run with the compiler target of its output partner.
     partner_target: str = ""
+    # The translated image view fixed by a host format or a typed surface
+    # store. A stand-in may write the same bytes through a different view.
+    storage_format: str = ""
 
     @property
     def rust_profile(self) -> str:

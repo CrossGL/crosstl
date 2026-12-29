@@ -10,9 +10,10 @@ name lookup binds the reference ([basic.lookup.qual], [basic.lookup.unqual], [na
 every qualifier and namespace, so the text stays a valid unit that means what the source means, and the struct
 passes then see distinct names.
 
+Enumerations and the enumerators of unscoped ones are names of the namespace too, and are told apart the same way.
+
 A name the rename cannot follow safely keeps its spelling, so the later passes still fail closed on it: one that
-is also declared at block or class scope, in an unnamed namespace, as an alias, an enumeration or a function, one
-used as a member name after ``.`` or ``->``, and one with an out-of-class member definition such as ``P::P``. A
+is also declared at block or class scope, in an unnamed namespace, as an alias or a function, one used as a member name after ``.`` or ``->``, and one with an out-of-class member definition such as ``P::P``. A
 reference whose lookup finds structs of that name in more than one namespace is ambiguous in C++ too and keeps its
 spelling, and the import refuses it with :class:`AmbiguousStructNameError`; one that owns a qualified member, as
 ``Limits::max``, keeps the name's spelling everywhere, so the static-member passes refuse it with the owner and member.
@@ -26,6 +27,7 @@ from dataclasses import dataclass
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
+from .enum_declarations import namespace_enums
 from .name_patterns import any_name
 from .namespaced_functions import nominated_namespaces_in_scope
 from .text_scanners import mask_comments_and_literals
@@ -147,9 +149,7 @@ def _unsafe(name: str, masked: str, scopes: _Scopes, block_scoped: set[str]) -> 
         return True
     if re.search(rf"\b{word}\s*::\s*~?\s*{word}\b|~\s*{word}\b", masked):
         return True
-    if re.search(
-        rf"\busing\s+{word}\s*=|\benum\s+(?:class\s+|struct\s+)?{word}\b", masked
-    ):
+    if re.search(rf"\busing\s+{word}\s*=", masked):
         return True
     if re.search(rf"\btypedef\b[^;{{}}]*\b{word}\s*;", masked):
         return True
@@ -183,6 +183,20 @@ def _qualifier(masked: str, start: int) -> tuple[str | None, bool]:
     return ("::" if anchored else "") + "::".join(parts), True
 
 
+def _enum_namespace(enums, scopes, qualifier, origin, enumerator):
+    """The namespace of the enumeration ``qualifier``, seen from namespace ``origin``, with ``enumerator``."""
+    outer, _separator, enum = qualifier.rpartition("::")
+    if outer:
+        seen = [scopes.resolve(outer, origin)]
+    else:
+        seen = _enclosing(origin)
+    for namespace in seen:
+        for declared in enums:
+            if declared.namespace == namespace and declared.name == enum:
+                return namespace if enumerator in declared.enumerators else None
+    return None
+
+
 def distinct_struct_homonyms(code: str) -> str:
     """``code`` with each struct whose name another namespace also declares renamed to a name of its own."""
     if "namespace" not in code:
@@ -198,6 +212,11 @@ def distinct_struct_homonyms(code: str) -> str:
             block_scoped.add(name)
             continue
         declared.setdefault(name, set()).add(scopes.namespace_at(match.start()))
+    enums = namespace_enums(masked, scopes)
+    for enum in enums:
+        for name in [enum.name, *([] if enum.scoped else enum.enumerators)]:
+            if name:
+                declared.setdefault(name, set()).add(enum.namespace)
     homonyms = {
         name: namespaces
         for name, namespaces in declared.items()
@@ -248,6 +267,9 @@ def distinct_struct_homonyms(code: str) -> str:
         origin = scopes.namespace_at(position)
         if qualified:
             namespace = scopes.resolve(qualifier, origin) if qualifier != "::" else ""
+            if namespace is None:
+                # `ops::Mode::On`: an unscoped enumeration qualifies its enumerators too.
+                namespace = _enum_namespace(enums, scopes, qualifier, origin, name)
             if namespace is None or namespace not in homonyms[name]:
                 return None
             return namespace

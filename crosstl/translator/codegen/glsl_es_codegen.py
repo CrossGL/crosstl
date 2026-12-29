@@ -140,16 +140,6 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             return es_form
         return super().generate_expression(expr, is_main=is_main)
 
-    def local_variable_qualifier(self, node):
-        # ESSL 3.20 section 4.3.3: a const local needs a constant initializer.
-        qualifier = super().local_variable_qualifier(node)
-        if qualifier.startswith("const ") and self.glsl_es_local_const_allowed(node):
-            return qualifier
-        self.glsl_es_constant_locals.discard(getattr(node, "name", None))
-        return (
-            qualifier[len("const ") :] if qualifier.startswith("const ") else qualifier
-        )
-
     def glsl_es_full_width_image_format(self, vtype, node):
         """The 32-bit format of an image whose source leaves the format to the bound view, as WGSL output takes it.
 

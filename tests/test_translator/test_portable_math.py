@@ -17,6 +17,7 @@ from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics import portable_math as P
 from tests.conformance import portable_math_eval as E
+from tests.conformance.portable_math_cases import pi_inputs, pi_reference
 from tests.test_translator.test_memory_views import _results
 
 PROBE = """shader Probe {
@@ -108,10 +109,80 @@ def test_metal_keeps_native_calls_except_binary32_ilogb(tmp_path):
         assert bool(re.search(rf"\b{name}\(", code)) == native, name
         assert (P.helper_name(name, ("f", 32)) + "(" in code) != native, name
     assert f"{P.PREFIX}ilogb_v3" in code
-    # Metal's sinpi and cospi only get their zeros signed as C does (sinpi(-1) = -0, cospi(0.5) = +0).
-    assert P.signed_zero_name("sinpi", ("f", 32)) in code
-    assert P.signed_zero_name("cospi", ("f", 32)) in code
-    assert "copysign(float(0.0), " in code
+    for name in ("sinpi", "cospi"):
+        assert P.signed_zero_name(name, ("f", 32)) in code
+        assert f"metal::precise::{name}(" in code
+    assert "math_mode(" not in code
+    assert "metal::precise::tanpi" not in code
+
+
+@pytest.mark.parametrize("name, channel", [("sinpi", 0), ("cospi", 2)])
+def test_metal_pi_zero_repair_preserves_every_nonzero_word(name, channel):
+    # Exercise the parsed helper on the conformance inputs. Give every native
+    # zero the opposite sign, including both signs of the sine at integers.
+    x = pi_inputs()
+    reference = pi_reference(x)[channel::4]
+    native = reference.copy()
+    native[native == 0] *= -1
+
+    class NativePi(E.PortableEvaluator):
+        def builtin(self, operation, arguments):
+            if operation == name:
+                (operand,) = arguments
+                np.testing.assert_array_equal(
+                    operand.view(np.uint32), x.view(np.uint32)
+                )
+                return native
+            return super().builtin(operation, arguments)
+
+    function = P._parsed(("signed", name, ("f", 32)), False)
+    result = NativePi([function]).call(function.name, [x], np.ones(x.shape, bool))
+    np.testing.assert_array_equal(result.view(np.uint32), reference.view(np.uint32))
+
+
+def test_metal_pi_read_once_and_keep_native_half(tmp_path):
+    code = _translate(
+        tmp_path,
+        "uint j = i; outp[i] = sinpi(fin[j++]) + float(cospi(half(y)));",
+        "metal",
+    )
+    assert code.count("j++") == 1
+    assert "metal::precise::sinpi(" in code
+    assert "metal::precise::cospi(" not in code
+    assert "cospi(" in code
+
+
+@pytest.mark.parametrize("mode", ["fast", "precise"])
+def test_metal_qualified_pi_calls_survive_saved_crossgl(tmp_path, mode):
+    path = tmp_path / "source.metal"
+    path.write_text(f"""#include <metal_stdlib>
+using namespace metal;
+kernel void probe(device float* outp [[buffer(0)]]) {{
+    float x = outp[0];
+    outp[1] = metal::{mode}::sinpi(x);
+    outp[2] = {mode}::cospi(float2(x)).y;
+}}
+""")
+    saved = tmp_path / "saved.cgl"
+    saved.write_text(crosstl.translate(str(path), backend="cgl", format_output=False))
+    for source in (path, saved):
+        metal = crosstl.translate(str(source), backend="metal", format_output=False)
+        assert f"metal::{mode}::sinpi(x)" in metal
+        assert f"metal::{mode}::cospi(float2(x))" in metal
+        assert "cgl_rule_pm_signed_" not in metal
+
+
+@pytest.mark.parametrize("name", ["sinpi", "cospi"])
+def test_metal_keeps_user_defined_pi_functions(tmp_path, name):
+    source = PROBE.replace(
+        "compute {", f"float {name}(float v) {{ return v + 7.0; }} compute {{"
+    ).replace("BODY", f"outp[i] = {name}(x);")
+    path = tmp_path / "own.cgl"
+    path.write_text(source)
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "v + 7.0" in metal
+    assert "cgl_rule_pm_signed_" not in metal
+    assert f"metal::precise::{name}" not in metal
 
 
 def test_metal_binary32_ilogb_reads_bits_once_and_keeps_half_native(tmp_path):

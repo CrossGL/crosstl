@@ -269,6 +269,20 @@ class OpenCLImageMixin:
         kind = crossgl_type[0] if crossgl_type.startswith(("iimage", "uimage")) else ""
         return kind + sampled
 
+    def opencl_storage_format_attribute(self, name, crossgl_type):
+        """Use the kernel argument's source name, before identifier escaping."""
+        if self.bound_storage_formats is None:
+            return ""
+        _, access = self.opencl_image_access.get(name, ("", None))
+        if access not in ("write_only", "read_write"):
+            return ""
+        prefix, _, shape = crossgl_type.partition("image")
+        kind = {"": "float", "i": "int", "u": "uint"}.get(prefix)
+        if kind is None or shape not in self.OPENCL_IMAGE_STORE_SHAPES:
+            return ""
+        fmt = self.bound_storage_formats.by_component(name, kind)
+        return f"@{fmt} " if fmt else ""
+
     def format_opencl_sampler_state(self, value):
         """The CrossGL ``sampler(...)`` constructor for a CLK_* sampler value."""
         flags = {}

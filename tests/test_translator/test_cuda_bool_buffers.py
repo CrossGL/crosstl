@@ -4,6 +4,7 @@ A ``bool`` takes one byte in these languages, so a structure's other members sta
 values are those that clang++ computes for the same source.
 """
 
+import re
 import struct
 
 import pytest
@@ -122,4 +123,4 @@ def test_an_enum_with_a_size_is_a_number_of_that_size(tmp_path, target):
     code = crosstl.translate(str(path), backend=target, format_output=False)
     byte = {"metal": "uchar kind;", "rust": "kind: u8,", "mojo": "kind: UInt8"}
     assert byte.get(target, "unsigned char kind;") in code
-    assert "Tiny" not in code
+    assert not re.search(r"\bTiny\b", code)

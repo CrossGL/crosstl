@@ -592,7 +592,11 @@ def test_hlsl_writable_overloads_keep_lvalues(tmp_path, direction, width, signed
     generated = HLSLCodeGen().generate(parse(source))
     assert f"update_{byte}(value);" in generated
     assert f"{direction} {wide} value" in generated
-    assert "consume((int" in generated if signed else "consume((uint" in generated
+    if width == 1:
+        # 257 modulo 256.
+        assert ("consume(int(1))" if signed else "consume(1u)") in generated
+    else:
+        assert ("consume((int" if signed else "consume((uint") in generated
     _compile(generated, "directx", tmp_path)
 
 

@@ -52,6 +52,7 @@ _WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
 _GLSL_SCOPED_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", ""})
 _SKIPPED = frozenset({"parent", "annotations", "source_location", "expression_type"})
 _CALLEE_FIELDS = frozenset({"function", "name"})
+_CHILD_VALUES = (A.ASTNode, list, A.StageMap)
 
 
 def _children(node):
@@ -61,16 +62,33 @@ def _children(node):
     ``AssignmentNode.target`` and ``left``); yielding both would make every walk visit them twice, which doubles
     the work with every level of nested calls.
     """
-    seen = set()
+    # Most nodes have at most two distinct children, often under several
+    # names. Only larger nodes need an identity set.
+    first = second = None
+    seen = None
     call = isinstance(node, A.FunctionCallNode)
     for field, value in vars(node).items():
+        if value is None or type(value) is str:
+            continue
         if field in _SKIPPED or (call and field in _CALLEE_FIELDS):
             continue
-        if not isinstance(value, (A.ASTNode, list, A.StageMap)):
+        if not isinstance(value, _CHILD_VALUES):
             continue
-        if id(value) in seen:
+        if first is None:
+            first = value
+        elif value is first:
             continue
-        seen.add(id(value))
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            if seen is None:
+                seen = set()
+            key = id(value)
+            if key in seen:
+                continue
+            seen.add(key)
         yield value
 
 
@@ -327,7 +345,9 @@ def _repeats(names, declared):
 def separate_pointer_names(program, is_pointer=None) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
-    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. ``is_pointer`` tells the types that count as pointers.
+    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. So have the
+    ``threadgroup`` arrays of two blocks, which are two pieces of memory. ``is_pointer`` tells the types that count as
+    pointers.
     """
     is_pointer = is_pointer or _is_pointer
     taken = None
@@ -339,7 +359,7 @@ def separate_pointer_names(program, is_pointer=None) -> None:
         for name, pointer in [
             *((p.name, is_pointer(p.param_type)) for p in function.parameters or []),
             *(
-                (node.name, is_pointer(node.var_type))
+                (node.name, is_pointer(node.var_type) or _is_shared(node))
                 for node in function.body.walk()
                 if isinstance(node, A.VariableNode)
             ),
@@ -357,6 +377,14 @@ def _is_pointer(node):
     if isinstance(node, A.ReferenceType):
         node = node.referenced_type
     return isinstance(node, A.PointerType)
+
+
+def _is_shared(variable):
+    return any(
+        str(getattr(qualifier, "name", qualifier)).lower()
+        in ("threadgroup", "workgroup", "groupshared")
+        for qualifier in variable.qualifiers or []
+    )
 
 
 def _is_pointer_or_buffer(node):

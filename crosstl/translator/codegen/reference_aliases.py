@@ -61,6 +61,13 @@ def _writable(parameter):
     )
 
 
+def _can_share_references(function):
+    if function.generic_params:
+        return False
+    references = [p for p in function.parameters if _reference(p)]
+    return len(references) > 1 and any(_writable(p) for p in references)
+
+
 def structural_key(value):
     """Compare structure without locations, annotations or metadata backlinks."""
     if isinstance(value, ASTNode):
@@ -357,13 +364,10 @@ class _Lowering:
         Only a single, non-generic function with two reference parameters, one writable, gets a specialization
         (:meth:`call`); without one the rewrite would only copy the program, so it is skipped.
         """
-        for functions in self.functions.values():
-            if len(functions) != 1 or functions[0].generic_params:
-                continue
-            references = [p for p in functions[0].parameters if _reference(p)]
-            if len(references) > 1 and any(_writable(p) for p in references):
-                return True
-        return False
+        return any(
+            len(functions) == 1 and _can_share_references(functions[0])
+            for functions in self.functions.values()
+        )
 
     def run(self):
         if not self.may_alias():
@@ -383,3 +387,16 @@ def lower_reference_aliases(ast, copy=True):
     if not isinstance(ast, ASTNode):
         return ast
     return _Lowering(deepcopy(ast) if copy else ast).run()
+
+
+def lower_rust_reference_aliases(ast):
+    """Give a repeated location one mutable borrow and one write back.
+
+    Rust normally reads the caller's tree directly. Avoid walking or copying
+    function bodies when no signature can share a writable reference.
+    """
+    from .generic_pointer_spaces import program_function_nodes
+
+    if any(_can_share_references(f) for f in program_function_nodes(ast)):
+        return lower_reference_aliases(ast)
+    return ast

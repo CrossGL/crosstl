@@ -49,19 +49,28 @@ def signature(entry):
     return dtype, index_dtype, operation, update == "c", index == "c"
 
 
-def launch_plan(index_shape, axis):
+def launch_plan(index_shape, axis, row_cuts=()):
     """Return the host's launches as (leading slices, index-row slice) pairs.
 
     The kernel strides its output by the launch's x extent, so the trailing
     extent must fit one launch axis. Leading extents split into rectangular
-    slabs of at most MAX_ELEMENTS positions; a launch that splits the index
-    axis covers one leading position, because the contiguous specializations
+    slabs of at most MAX_ELEMENTS positions. When the index axis exceeds this
+    limit, each launch covers one leading position. Contiguous specializations
     stride leading positions by the launch's y extent. This mirrors
     ``axis_launch_tiles`` in backend.cpp.
     """
     leading, rows = list(index_shape[:axis]), index_shape[axis]
     if math.prod(index_shape[axis + 1 :]) > MAX_ELEMENTS:
         raise ValueError("Native axis-scatter launch exceeds per-axis workgroup limits")
+    # Ordered workloads give independently expected cuts. Partial rows
+    # across several leading positions use the explicit-stride kernel.
+    if row_cuts:
+        boundaries = [0, *row_cuts, rows]
+        return [
+            (slab, slice(first, stop))
+            for slab in slabs(leading, MAX_ELEMENTS)
+            for first, stop in zip(boundaries, boundaries[1:])
+        ]
     limit = 1 if rows > MAX_ELEMENTS else MAX_ELEMENTS
     return [
         (slab, slice(row, min(rows, row + MAX_ELEMENTS)))

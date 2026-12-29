@@ -1,5 +1,7 @@
 """Compute probes that run although their CrossGL probe calls a counterpart overload or their construct reads nothing."""
 
+from dataclasses import replace
+
 import pytest
 
 from tools.coverage import (
@@ -102,8 +104,13 @@ def test_the_output_row_runs_a_counterpart_probe_only_when_it_reads_alike(
         probes.build(_metal("atomic_fetch_add_explicit"), "metal").source,
         "translated metal",
     )
-    levels = runner.run_output(FEATURES["wgsl", "textureNumLevels"], "wgsl")
-    assert levels.outcome == "supported" and levels.sources == ()
+    feature = FEATURES["wgsl", "textureNumLevels"]
+    levels = runner.run_output(feature, "wgsl")
+    assert levels.outcome == "supported" and "array<i32>" in levels.sources[0]
+    # A changed overload must still pass the ordinary storage comparison.
+    different = replace(feature.counterpart, result=Type("int", (2,)))
+    skipped = runner.run_output(replace(feature, counterpart=different), "wgsl")
+    assert skipped.outcome == "supported" and skipped.sources == ()
 
 
 @pytest.mark.parametrize(("language", "inputs"), [("metal", ("fin",)), ("cuda", ())])

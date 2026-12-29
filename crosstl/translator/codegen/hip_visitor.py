@@ -50,8 +50,12 @@ class HipVisitorMixin:
             [
                 "#include <hip/hip_runtime.h>",
                 "#include <hip/hip_runtime_api.h>",
+                # HIP-CPU exposes its device builtins through hip_runtime.h.
+                # These additional public headers exist only on device targets.
+                "#ifndef __HIP_CPU_RT__",
                 "#include <hip/math_functions.h>",
                 "#include <hip/device_functions.h>",
+                "#endif",
                 "#include <hip/hip_fp16.h>",
                 "",
             ]

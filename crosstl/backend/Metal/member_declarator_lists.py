@@ -9,17 +9,22 @@ kernel was refused.
 :func:`split_member_declarator_list` gives the single-member declarations a plain declarator list stands for.
 "Plain" means value members without initializers, pointers, references, bit-fields, attributes or storage-class
 specifiers. Any other list returns ``None`` and keeps the scanner's previous, layout-refusing behaviour.
+
+:func:`split_bit_fields` gives the named members of ``uint kind : 4, flags : 28;`` without their widths.
 """
 
 from __future__ import annotations
 
 import re
 
-__all__ = ["split_member_declarator_list"]
+__all__ = ["split_bit_fields", "split_member_declarator_list"]
 
 _EXCLUDED_CHARACTERS = frozenset("=*&{}();")
 # A single colon is a bit-field width; ``::`` qualifies a type name.
 _BIT_FIELD = re.compile(r"(?<!:):(?!:)")
+# An initializer, a function or an access specifier in front of a colon.
+_NO_BIT_FIELD = re.compile(r"[=?(){}*&]|\b(?:public|private|protected)$")
+_TYPE_WORDS = frozenset({"bool", "char", "int", "long", "short", "unsigned"})
 _EXCLUDED_WORDS = re.compile(
     r"\b(?:static|typedef|using|friend|template|operator|mutable|thread_local|extern)\b"
 )
@@ -72,3 +77,29 @@ def split_member_declarator_list(declaration: str) -> list[str] | None:
         declarators.append(declarator)
     type_text = first.group("type")
     return [f"{type_text} {declarator}" for declarator in declarators]
+
+
+def split_bit_fields(declaration: str) -> list[tuple[str, str]] | None:
+    """``[("T a", "4"), ("T b", "N")]`` for ``T a : 4, b : N``, or ``None`` when no member has a width."""
+    text = " ".join(declaration.split())
+    colon = _BIT_FIELD.search(text)
+    if (
+        colon is None
+        or _NO_BIT_FIELD.search(text[: colon.start()])
+        or _EXCLUDED_WORDS.search(text)
+    ):
+        return None
+    fields: list[tuple[str, str]] = []
+    type_text = None
+    for part in _top_level_parts(text) or ():
+        declarator, *width = _BIT_FIELD.split(part, maxsplit=1)
+        if type_text is None:
+            first = _FIRST_DECLARATOR.fullmatch(declarator.strip())
+            if first is None or first.group("declarator").strip() in _TYPE_WORDS:
+                # ``uint : 4`` has no name, and its type is that of the members behind it.
+                type_text = declarator.strip()
+                continue
+            type_text, declarator = first.group("type"), first.group("declarator")
+        if declarator.strip():
+            fields.append((f"{type_text} {declarator.strip()}", "".join(width).strip()))
+    return fields

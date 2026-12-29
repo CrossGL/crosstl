@@ -30,7 +30,7 @@ from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from .declared_types import _nodes
 from .enum_values import scalar_enum_names
 from .hub_types import call_name, iter_functions, type_from_node
-from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .rewrite import call, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = [
@@ -100,19 +100,9 @@ class _AggregateEquality(ScopedWalker):
             if getattr(constant, "name", None)
         }
 
-    def _walk(self, node):
-        if isinstance(node, A.VariableNode):
-            # The walker declares a variable instead of visiting it; its initializer is rewritten first.
-            for field, key in list(child_slots(node)):
-                self._walk(get_child(node, field, key))
-            self.visit(node)
-            self.scope.declare(node.name, node.var_type)
-            return
-        super()._walk(node)
-
-    def visit(self, node):
+    def visit_slots(self, node, slots):
         # Children are visited first, so an inner comparison is rewritten before the one that contains it.
-        for field, key in list(child_slots(node)):
+        for field, key in slots:
             replacement = self._replacement(get_child(node, field, key))
             if replacement is not None:
                 set_child(node, field, key, replacement)

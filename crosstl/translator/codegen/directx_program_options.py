@@ -14,7 +14,6 @@ from ..ast import (
     MemberAccessNode,
     PointerType,
     ReferenceType,
-    StageMap,
     SwizzleNode,
     TernaryOpNode,
     UnaryOpNode,
@@ -53,7 +52,7 @@ from .directx_values import (
     DirectXResourcePointerParameterError,
     DirectXSoftwareSubgroupError,
 )
-from .entry_selection import entry_function_names
+from .entry_selection import copy_with_entry, entry_function_names
 from .enum_utils import generic_type_parts
 from .fixed_sampler_contracts import fixed_sampler_records, with_hlsl_fixed_samplers
 from .generic_pointer_spaces import (
@@ -69,6 +68,7 @@ from .hlsl_entry_arguments import (
 from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
 from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
+from .hlsl_shared_array_outputs import check_shared_array_outputs
 from .hlsl_specialized_workgroup_size import name_specialized_workgroup_sizes
 from .hlsl_vk_locations import validate_vulkan_points
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
@@ -205,6 +205,8 @@ class DirectXProgramOptionMixin:
         self.cooperative_matrix_mma_profile = profile
         return self
 
+    workgroup_access_assertions = ()
+
     def set_workgroup_access_assertions(self, assertions):
         """Configure absolute shared-storage ranges for aggregate record copies."""
         self.workgroup_access_assertions = parse_workgroup_access_assertions(assertions)
@@ -284,43 +286,12 @@ class DirectXProgramOptionMixin:
                 stage=selected_stage_name,
                 source_location=getattr(selected_function, "source_location", None),
             )
-        selected_stage = next(
-            (
-                (stage_type, stage)
-                for stage_type, stage in getattr(ast, "stages", {}).items()
-                if getattr(stage, "entry_point", None) is selected_function
-            ),
-            None,
+        scoped_ast, selected_copy_function = copy_with_entry(
+            ast,
+            selected_function,
+            stage_entry_types,
+            self.entry_reachable_function_names,
         )
-        scoped_ast = deepcopy(ast)
-        selected_copy_function = None
-        scoped_ast.functions = [
-            function
-            for function in getattr(scoped_ast, "functions", []) or []
-            if function_stage_name(function) not in stage_entry_types
-            or (
-                selected_stage is None
-                and function_stage_name(function) == selected_stage_name
-                and getattr(function, "name", None) == entry_point
-            )
-        ]
-        selected_stages = StageMap()
-        if selected_stage is not None:
-            stage_type, stage = selected_stage
-            selected_stage_copy = deepcopy(stage)
-            selected_stages.append(stage_type, selected_stage_copy)
-            selected_copy_function = selected_stage_copy.entry_point
-        else:
-            selected_copy_function = next(
-                (
-                    function
-                    for function in scoped_ast.functions
-                    if function_stage_name(function) == selected_stage_name
-                    and getattr(function, "name", None) == entry_point
-                ),
-                None,
-            )
-        scoped_ast.stages = selected_stages
         if selected_copy_function is None:
             raise DirectXEntryPointSelectionError(
                 f"DirectX source entry point '{entry_point}' could not be copied",
@@ -329,22 +300,6 @@ class DirectXProgramOptionMixin:
                 reason="copy-failed",
             )
 
-        reachable_names = self.entry_reachable_function_names(
-            scoped_ast,
-            selected_copy_function,
-        )
-        scoped_ast.functions = [
-            function
-            for function in getattr(scoped_ast, "functions", []) or []
-            if function is selected_copy_function
-            or getattr(function, "name", None) in reachable_names
-        ]
-        for _stage_type, stage in scoped_ast.stages.items():
-            stage.local_functions = [
-                function
-                for function in getattr(stage, "local_functions", []) or []
-                if getattr(function, "name", None) in reachable_names
-            ]
         drop_other_entry_arguments(scoped_ast, entry_point)
         self.prune_entry_scoped_declarations(scoped_ast, selected_copy_function)
         return scoped_ast
@@ -680,6 +635,10 @@ class DirectXProgramOptionMixin:
             )
         finally:
             self.written_foreign_type_names = None
+        if (getattr(ast, "annotations", None) or {}).get("cuda_shared_arrays"):
+            check_shared_array_outputs(
+                ast, self.hlsl_software_subgroup_stage_entries(ast, target_stage)
+            )
         return code
 
     def render_hlsl_program(self, ast, target_stage=None):

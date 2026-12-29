@@ -156,3 +156,71 @@ def test_format_single_invocation_and_storage_image_reference_are_mandatory():
     assert moved.outcome == "wrong" and execution.REBOUND in moved.detail
     assert guard.outcome == "wrong" and "outside" in guard.detail
     assert not invalid.runtime and "native image probe" in invalid.unrun
+
+
+@pytest.mark.parametrize("name", sorted(gles_images.LAYERED))
+def test_storage_requires_the_matching_compute_resource(name):
+    row = _row(name)
+    assert execution.executable(row)
+    for fields in (
+        dict(category="function"),
+        dict(signature=_atomic("imageAtomicAdd").signature),
+        dict(stage="fragment"),
+        dict(target="vulkan"),
+    ):
+        assert not execution.executable(
+            replace(row, feature=replace(row.feature, **fields))
+        )
+    native = row.sources[0]
+    for before, after in (
+        ("rgba32f", "rgba8"),
+        ("binding = 4", "binding = 6"),
+        ("writeonly ", ""),
+        ("local_size_x = 1", "local_size_x = 2"),
+        ("outp[i] = 0.0;", "imageStore(img, 0, vec4(0.0)); outp[i] = 0.0;"),
+        ("void main", "uniform float extra;\nvoid main"),
+    ):
+        bad = native.replace(before, after)
+        assert bad != native and not execution.executable(
+            replace(row, sources=(bad, bad))
+        )
+    for other in gles_images.LAYERED | {"storage-image"}:
+        if name != other:
+            assert not execution.executable(replace(row, sources=_row(other).sources))
+
+
+def test_storage_checks_all_layers_texels_channels_and_untouched_words():
+    cases = []
+    for name, at, other in (
+        ("storage-image-3d", "ivec3(0, 0, 0)", "ivec3(0, 0, 2)"),
+        ("storage-image-array", "ivec3(0, 0, 1)", "ivec3(0, 0, 0)"),
+        ("storage-texel-buffer", "0", "6"),
+    ):
+        row = _row(name)
+        native = row.sources[0]
+        moved = native.replace(f"img, {at},", f"img, {other},")
+        extra = native.replace(
+            "outp[i] = 0.0;", f"imageStore(img, {other}, vec4(0.0)); outp[i] = 0.0;"
+        )
+        channel = native.replace("vec4(fin[i])", "vec4(fin[i], fin[i], 0.0, fin[i])")
+        guard = native.replace("outp[i] = 0.0;", "outp[i] = 0.0; outp[1] = 0.0;")
+        binding = native.replace("binding = 4", "binding = 5")
+        fmt = native.replace("rgba32f", "rgba8")
+        for fault in (moved, extra, channel, guard, binding, fmt):
+            assert native != fault
+            cases.append(replace(row, sources=(native, fault)))
+        cases.append(replace(row, sources=(moved, moved)))
+    results = _run(cases)
+    markers = [
+        "texel",
+        "texel",
+        "texel",
+        "outside",
+        execution.REBOUND,
+        execution.REBOUND,
+    ]
+    for i in range(0, len(cases), 7):
+        for result, marker in zip(results[i : i + 6], markers):
+            assert result.outcome == "wrong" and marker in result.detail, result
+        invalid = results[i + 6]
+        assert not invalid.runtime and "native image probe" in invalid.unrun

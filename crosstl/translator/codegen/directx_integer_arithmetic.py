@@ -18,6 +18,7 @@ from .directx_values import (
     DirectXMinimumPrecisionIntegerArithmeticError,
     DirectXNative16BitArithmeticError,
 )
+from .hlsl_matrix_column_writes import hlsl_native_compound_assignment
 
 
 class DirectXIntegerArithmeticMixin:
@@ -154,12 +155,16 @@ class DirectXIntegerArithmeticMixin:
             return None
         rhs = self.generate_expression_with_expected(value, None)
         if left == "target":
-            # Native compound assignment already evaluates its lvalue once.
-            lhs = lhs if lhs is not None else self.generate_expression(target)
             rhs = self.hlsl_widened_integer_operand(
                 rhs, contract["right"], contract["right_base"]
             )
-            return f"{lhs} {operator} {rhs}"
+            if lhs is not None:
+                return f"{lhs} {operator} {rhs}"
+            width = contract["right"]["width"]
+            promoted = contract["right_base"] + (str(width) if width > 1 else "")
+            return hlsl_native_compound_assignment(
+                self, node, target, value, operator, rhs, promoted=promoted
+            )
         if self.hlsl_expression_has_observable_side_effects(
             value, allow_integer_constructors=True, allow_buffer_loads=True
         ):

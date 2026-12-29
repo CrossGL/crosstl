@@ -245,13 +245,20 @@ def _heap_elements(node):
     return found
 
 
-def lower_descriptor_heaps(program, target, source=None) -> None:
+def lower_descriptor_heaps(program, target, source=None, *, may_use_heaps=True) -> None:
     """Declare the arrays that ``program`` reads its descriptor heaps through, and index those."""
     target_name = str(target or "").lower()
     if target_name in _TEXT or not isinstance(program, A.ShaderNode):
         return
-    declared = {variable.name for variable in program.global_variables}
-    used = not declared & set(DESCRIPTOR_HEAPS) and _heap_elements(program)
+    # Local resource arrays still need indexing on non-native targets even
+    # when no descriptor heap was named.
+    used = (
+        may_use_heaps
+        and not any(
+            variable.name in DESCRIPTOR_HEAPS for variable in program.global_variables
+        )
+        and _heap_elements(program)
+    )
     if target_name in _NATIVE:
         if used:
             _Casts(program, target).run_program()

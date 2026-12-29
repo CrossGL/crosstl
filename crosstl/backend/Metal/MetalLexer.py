@@ -374,6 +374,7 @@ class MetalLexer:
         code = code.lstrip("\ufeff")
         self._token_dispatch = ordered_pattern_dispatch(TOKENS)
         self._token_patterns = self._token_dispatch.patterns
+        self._member_namespaces = {}
         if preprocess:
             preprocessor_kwargs = {
                 "include_paths": include_paths,
@@ -397,6 +398,7 @@ class MetalLexer:
                 )
             preprocessor = MetalPreprocessor(**preprocessor_kwargs)
             code = preprocessor.preprocess(code, file_path=file_path)
+            self._member_namespaces = preprocessor.lowered_member_namespaces
         self.code = code
         self._length = len(code)
 
@@ -427,13 +429,16 @@ class MetalLexer:
                 token_type = KEYWORDS[text]
 
             if token_type not in SKIP_TOKENS:
-                yield MetalToken(
+                token = MetalToken(
                     token_type,
                     text,
                     line=start_line,
                     column=start_column,
                     offset=pos,
                 )
+                if token_type == "IDENTIFIER" and text in self._member_namespaces:
+                    token.member_namespace = self._member_namespaces[text]
+                yield token
 
             line, column = self._advance_position(text, line, column)
             pos = new_pos
