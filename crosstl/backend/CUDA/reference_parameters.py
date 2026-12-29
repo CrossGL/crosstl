@@ -10,6 +10,8 @@ function of a program and decides how each parameter imports:
   by passing it to a written reference parameter or, for an lvalue reference, by calling a method on it, imports
   as ``inout``. CrossGL's
   ``inout`` copies the argument in at the call and back out at the return;
+* when a pointer and a reference name one private record, a helper accessing the reference solely through its
+  array members can take a second pointer to that record, making writes visible during the call;
 * a reference the callee only reads, and every ``const T&``, imports as a value parameter, which reads the same value;
 * a reference to a pointer that the callee moves (``T*&``) imports as an ``inout`` pointer; one whose pointee alone is
   written imports as a pointer;
@@ -61,6 +63,7 @@ from ..common_ast import (
     VariableNode,
 )
 from .reference_inlining import inline_reference_call
+from .static_local_memory import _declarations_of, _texts
 
 __all__ = ["ReferenceParameterError", "ReferenceParameters", "reference_kind"]
 
@@ -399,6 +402,53 @@ def _side_effect_free(expression):
     return True
 
 
+def _record_pointer_calls(program, caller, callee, index, record):
+    """All direct sites passing an already aliased private record, or None."""
+    # The local already has its address taken, so no other argument
+    # gains an escape. Reject overloads, indirect uses and other callers.
+    sites, aliases = [], set()
+    for node in _walk(caller.body):
+        if not isinstance(node, FunctionCallNode) or node.name != callee.name:
+            continue
+        if len(node.args) != 2:
+            return None
+        arg, address = node.args[index], node.args[1 - index]
+        if (
+            not isinstance(arg, str)
+            or not isinstance(address, UnaryOpNode)
+            or address.op != "&"
+        ):
+            return None
+        if address.operand == arg:
+            aliases.add(arg)
+        sites.append(node)
+    if not sites or not all(node.args[index] in aliases for node in sites):
+        return None
+    private = {
+        node.name
+        for node in _walk(caller.body)
+        if type(node) is VariableNode and node.vtype == record and not node.qualifiers
+    }
+    if any(_parameter_name(param) in aliases for param in _parameters(caller)):
+        return None
+    if not aliases <= private or any(
+        _declarations_of(caller, name) != 1 for name in aliases
+    ):
+        return None
+    if any(text == callee.name for _, _, text in _texts(program)):
+        return None
+    direct = {id(node) for node in sites}
+    if any(
+        isinstance(node, FunctionCallNode)
+        and _short_name(node.name) == callee.name
+        and id(node) not in direct
+        for node in _walk(program)
+    ):
+        return None
+
+    return sites
+
+
 class ReferenceParameters:
     """How the reference parameters of every function of a CUDA or HIP program import; see the module docstring."""
 
@@ -447,7 +497,7 @@ class ReferenceParameters:
         self._check_kinds()
         self.isolated = self._find_isolated()
         for function in self.functions:
-            self._check_calls(function)
+            self._check_calls(function, program)
 
     def resolve(self, type_text):
         """``type_text`` with the program's type aliases replaced by their declarators, as in ``Ref`` -> ``State &``."""
@@ -809,8 +859,84 @@ class ReferenceParameters:
                     names.add(str(node.name))
         return names
 
-    def _check_calls(self, function):
-        """Refuse the calls in ``function`` whose reference arguments a copy cannot stand for and no inlining can."""
+    def _record_pointer(self, program, caller, callee):
+        """Pass a record by its address when a second pointer names the same local.
+
+        A helper such as read_after_fill(&s, s) must see the write to s.data
+        through both parameters before returning. Only rewrite a helper
+        whose reference is used solely to access its array members.
+        """
+        params = _parameters(callee)
+        kinds = self.kinds[id(callee)]
+        if (
+            callee is caller
+            or len(params) != 2
+            or kinds.count("lvalue") != 1
+            or getattr(callee, "template_parameters", None)
+            or getattr(callee, "generics", None)
+            or not isinstance(callee.name, str)
+            or not callee.name.isidentifier()
+            or len(self.by_name[callee.name]) != 1
+        ):
+            return False
+        index = kinds.index("lvalue")
+        param = params[index]
+        name = _parameter_name(param)
+        record = type_words(_parameter_type(param))
+        fields = self.record_fields.get(record)
+        if (
+            not fields
+            or not record.isidentifier()
+            or _top_level_tokens(_parameter_type(param)) != [record, "&"]
+            or _top_level_tokens(_parameter_type(params[1 - index])) != [record, "*"]
+            or any(
+                isinstance(node, (VariableNode, RangeForNode)) and node.name == name
+                for node in _walk(callee.body)
+            )
+        ):
+            return False
+        # A nested inout call may already have been checked under the
+        # old parameter modes. Do not change the storage it can reach.
+        if any(
+            isinstance(node, FunctionCallNode)
+            and self._inout_indices(node.name, len(node.args or []))
+            for node in _walk(callee.body)
+        ):
+            return False
+        members = []
+        for owner, key, text in _texts(callee.body):
+            if text != name:
+                continue
+            if (
+                not isinstance(owner, MemberAccessNode)
+                or key != "object"
+                or owner.is_pointer
+                or not _is_array(fields.get(owner.member))
+            ):
+                return False
+            members.append(owner)
+        if not members:
+            return False
+
+        sites = _record_pointer_calls(program, caller, callee, index, record)
+        if not sites:
+            return False
+
+        if isinstance(param, dict):
+            param["type"] = f"{record} *"
+        else:
+            param.vtype = f"{record} *"
+        for member in members:
+            member.is_pointer = True
+        for node in sites:
+            node.args[index] = UnaryOpNode("&", node.args[index])
+        kinds[index] = None
+        self.written[id(callee)].discard(index)
+        self.pointer_arguments[callee.name, 2][index] = True
+        return True
+
+    def _check_calls(self, function, program):
+        """Refuse the calls in ``function`` that copying, passing a pointer and inlining cannot express."""
         for _count in range(_MAX_INLINED_CALLS):
             refused = self._refused_call(function)
             if refused is None:
@@ -822,6 +948,10 @@ class ReferenceParameters:
                 for callee in self.by_name.get(_short_name(node.name), ())
                 if len(_parameters(callee)) == count
             ]
+            if len(callees) == 1 and self._record_pointer(
+                program, function, callees[0]
+            ):
+                continue
             if (
                 len(callees) != 1
                 or callees[0] is function

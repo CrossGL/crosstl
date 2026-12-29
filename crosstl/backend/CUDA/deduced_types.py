@@ -19,7 +19,7 @@ from ..common_ast import (
 )
 from .arithmetic_types import promoted_type
 from .function_templates import template_parameters
-from .record_types import walk
+from .record_types import parameter_name, parameter_type, walk
 
 __all__ = ["DeducedTypes", "names_deduced_types"]
 
@@ -95,6 +95,17 @@ class DeducedTypes:
         ):
             node.vtype = str(value.target_type)
         if words.count("*") > 1 or set(words) - {"auto", "const", "*"}:
+            return
+        # auto* initialized by a pointer parameter already carries the
+        # indirection. A local pointer can itself be a view of an array.
+        if (
+            "*" in words
+            and isinstance(value, str)
+            and any(
+                parameter_name(param) == value and "*" in parameter_type(param)
+                for param in function.params or ()
+            )
+        ):
             return
         element = self.pointer_element(value, function)
         if not element:

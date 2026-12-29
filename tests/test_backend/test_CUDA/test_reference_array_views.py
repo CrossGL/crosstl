@@ -101,7 +101,7 @@ def test_array_view_writes_reach_the_caller(tmp_path, suffix, target, helpers):
 
 def test_array_deduction_keeps_pointer_and_element_constness_separate():
     source = RECORDS + """
-__device__ void check(Tile &t, const Tile &c) {
+__device__ void check(Tile &t, const Tile &c, int *data) {
     auto a = t.x;
     const auto b = t.x;
     const auto *p = t.x;
@@ -109,6 +109,12 @@ __device__ void check(Tile &t, const Tile &c) {
     const auto r = c.x;
     auto &s = t.x;
     auto distance = t.x - c.x;
+    auto *existing = data;
+    const auto *readonly = data;
+    auto *mutable_array = t.x;
+    auto *continued = mutable_array;
+    auto *const_array = c.x;
+    const auto *cast_array = (int *)t.x;
 }
 """
     tree = CudaParser(CudaLexer(source).tokenize()).parse()
@@ -121,6 +127,12 @@ __device__ void check(Tile &t, const Tile &c) {
         "const int * const",
         "auto &",
         "auto",
+        "auto *",
+        "const auto *",
+        "int *",
+        "int *",
+        "const int *",
+        "const int *",
     ]
 
 
@@ -172,3 +184,61 @@ __global__ void k(int *out) {
 """
     with pytest.raises(ReferenceParameterError, match="argument 1 of 'change'"):
         _import(tmp_path, suffix, source.replace("SAVE", save).replace("ALIAS", alias))
+
+
+ALIASED = """
+struct Box { int data[4]; };
+__device__ void store(int *d, int value) { d[0] = value; }
+__device__ int run(Box *c, Box &other) {
+    store(c->data, 12);
+    store(other.data, c->data[0] + 7);
+    return c->data[0];
+}
+__global__ void k(int *out) {
+    Box s;
+    Box t;
+    int i = int(threadIdx.x);
+    s.data[0] = i;
+    t.data[0] = -i;
+    int a = run(&t, s);
+    out[4*i] = a;
+    out[4*i+1] = s.data[0];
+    int b = run(&s, s);
+    out[4*i+2] = b;
+    out[4*i+3] = s.data[0];
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx", "wgsl"])
+def test_record_pointer_observes_the_write_before_return(tmp_path, suffix, target):
+    guard = [-127] * 4
+    (out,) = kernel_values(
+        tmp_path,
+        ALIASED,
+        target,
+        [("i", [-1] * 256 + guard)],
+        1,
+        suffix=f".{suffix}",
+        source_options={"threadgroup_size": [64, 1, 1]},
+    )
+    # Distinct records then two names for one record. Copy-back happens
+    # too late to change the value returned by the second call.
+    assert list(out) == [12, 19, 19, 19] * 64 + guard
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("Box s;", "auto saved = run; Box s;"),
+        ("store(c->data, 12);", "Box copy = other; store(c->data, 12);"),
+        ("Box t;", "Box t; Box u; run(&t, u);"),
+    ],
+)
+def test_a_record_pointer_requires_direct_calls_and_array_uses(
+    tmp_path, suffix, before, after
+):
+    with pytest.raises(ReferenceParameterError, match="argument 2 of 'run'"):
+        _import(tmp_path, suffix, ALIASED.replace(before, after))
