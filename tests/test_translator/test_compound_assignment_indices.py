@@ -84,15 +84,15 @@ def test_spirv_evaluates_the_index_once(tmp_path, name):
     assert len(re.findall(r'OpName %\d+ "cgl_compound_index_\d+"', code)) == 1
 
 
-@pytest.mark.parametrize(
-    "source, order", [(GLSL, ["index"]), (HLSL, ["value", "index"])]
-)
+@pytest.mark.parametrize("source, index_first", [(GLSL, True), (HLSL, False)])
 @pytest.mark.parametrize("name", NAMES)
-def test_index_and_value_keep_the_order_of_the_source(tmp_path, source, order, name):
-    # glslang evaluates the index before the value, which can then stay in place. DXC evaluates it after the value.
+def test_index_and_value_keep_the_order_of_the_source(
+    tmp_path, source, index_first, name
+):
+    # glslang evaluates the index before the value, and DXC after it.
     code = translate(tmp_path, source, "n[NAME(i)] += five(i);", name, "slang")
-    declared = re.findall(r"int cgl_compound_(index|value)_0 = ", code)
-    assert declared == order
+    assert code.count(f"{name}(i)") == code.count("five(i)") == 1
+    assert (code.index(f"{name}(i)") < code.index("five(i)")) == index_first
 
 
 def test_indices_before_the_one_with_side_effects_are_read_first(tmp_path):
@@ -192,4 +192,5 @@ def test_value_that_writes_the_target_is_evaluated_before_it_is_read(
     statement = "n[next(i)] += NAME(n[0]);"
     path.write_text(source.replace("STATEMENT", statement).replace("NAME", name))
     code = crosstl.translate(str(path), backend=backend, format_output=False)
-    assert "cgl_compound_value_0" in code
+    # The local of the value, from this rewrite or from the pass that orders assignments.
+    assert re.search(r"\b(cgl_compound_value|assigned)_0\b", code)
