@@ -10,9 +10,16 @@ from __future__ import annotations
 
 import re
 
-from ..common_ast import BinaryOpNode, FunctionNode, MemberAccessNode, VariableNode
+from ..common_ast import (
+    BinaryOpNode,
+    ForNode,
+    FunctionNode,
+    MemberAccessNode,
+    RangeForNode,
+    VariableNode,
+)
 from .keyword_renames import source_identifier_names
-from .record_types import base_names, parameter_name, walk
+from .record_types import base_names, parameter_name, parameter_type, type_words, walk
 
 __all__ = [
     "enumerator_constants",
@@ -119,6 +126,9 @@ def _hoist(program, structs, declared, literals=False):
             if not is_static_member(member) or not _is_constant(
                 member, {*declared, *names}
             ):
+                if isinstance(member, VariableNode):
+                    # A field in a derived record hides a constant of its base.
+                    names.pop(str(member.name), None)
                 kept.append(member)
                 continue
             if literals and _is_integer_literal(member):
@@ -150,18 +160,20 @@ def _hoist(program, structs, declared, literals=False):
         for owner, names in owned.items()
         for name, made in names.items()
     }
+    choices = {}
+    for (_, name), made in qualified.items():
+        choices.setdefault(name, set()).add(made)
     selected = {
-        name: made
-        for (_, name), made in qualified.items()
-        if name not in fields
-        and len({item for (_, other), item in qualified.items() if other == name}) == 1
+        name: next(iter(values))
+        for name, values in choices.items()
+        if name not in fields and len(values) == 1
     }
     members = [member for _, member in hoisted]
     for struct in structs:
         names = owned[str(struct.name)]
         if names:
             _rewrite_in_structure(struct, names)
-    everywhere = _Uses({}, qualified, selected)
+    everywhere = _Uses({}, qualified, selected, choices.keys() - selected.keys())
     everywhere.fields(program)
     for member in members:
         everywhere.fields(member)
@@ -229,10 +241,12 @@ def _rewrite_in_structure(struct, names):
 class _Uses:
     """Writes constants for ``bare`` names, ``qualified`` ones and members ``selected`` from an object."""
 
-    def __init__(self, bare, qualified, selected):
+    def __init__(self, bare, qualified, selected, ambiguous=()):
         self.bare = bare
         self.qualified = qualified
         self.selected = selected
+        self.ambiguous = ambiguous
+        self.receivers = None
         self.seen = set()
 
     def fields(self, node):
@@ -240,19 +254,41 @@ class _Uses:
         if id(node) in self.seen:
             return
         self.seen.add(id(node))
-        for field, value in list(vars(node).items()):
-            if field in _DECLARING_FIELDS and isinstance(value, str):
+        outer = self.receivers
+        if self.ambiguous and isinstance(node, FunctionNode):
+            self.receivers = {
+                parameter_name(p): parameter_type(p) for p in node.params or []
+            }
+        elif outer is not None:
+            if isinstance(node, ForNode):
+                self.receivers = outer.copy()
+            elif isinstance(node, VariableNode):
+                self.receivers[str(node.name)] = node.vtype
+        for field, value in vars(node).items():
+            # Outside the record only a qualified name in text can change.
+            if isinstance(value, str) and (
+                field in _DECLARING_FIELDS or (not self.bare and "::" not in value)
+            ):
                 continue
+            if value is None or type(value) in (bool, int, float):
+                continue
+            if field == "body" and outer is not None and isinstance(node, RangeForNode):
+                self.receivers = {**outer, str(node.name): node.vtype}
             changed = self.of(value)
             if changed is not value and changed != value:
                 setattr(node, field, changed)
+        self.receivers = outer
 
     def of(self, value):
         """``value`` with its uses of the constants written by their new names."""
         if isinstance(value, str):
-            return self.text(value)
+            return self.text(value) if self.bare or "::" in value else value
         if isinstance(value, list):
+            outer = self.receivers
+            if outer is not None and any(isinstance(v, VariableNode) for v in value):
+                self.receivers = outer.copy()
             value[:] = [self.of(item) for item in value]
+            self.receivers = outer
             return value
         if isinstance(value, tuple):
             changed = tuple(self.of(item) for item in value)
@@ -264,8 +300,22 @@ class _Uses:
             return value
         if not hasattr(value, "__dict__"):
             return value
-        if isinstance(value, MemberAccessNode) and str(value.member) in self.selected:
-            return self.selected[str(value.member)]
+        if isinstance(value, MemberAccessNode):
+            name = str(value.member)
+            if name in self.selected:
+                return self.selected[name]
+            # Specializations can declare different constants with the same
+            # spelling. Only replace a direct object read. A call or subscript
+            # may carry side effects, and a field of another type must survive.
+            if (
+                name in self.ambiguous
+                and self.receivers is not None
+                and isinstance(value.object, str)
+                and not value.is_pointer
+            ):
+                owner = type_words(self.receivers.get(value.object))
+                if (owner, name) in self.qualified:
+                    return self.qualified[owner, name]
         self.fields(value)
         return value
 

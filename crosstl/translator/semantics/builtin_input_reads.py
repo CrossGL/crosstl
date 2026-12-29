@@ -75,7 +75,7 @@ from ..codegen.metal_builtin_reads import lower_metal_builtin_reads
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_values import BuiltinValueUnsupportedError, glsl_builtin_name
 from .hub_types import call_name
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import child_slot_list, child_values, get_child, set_child
 from .warp import inline_cuda_warp_helpers
 from .wave_lane_inputs import name_wave_lane_inputs
 
@@ -282,13 +282,22 @@ def _stage_kind(stage):
 
 
 def _walk(node, seen=None):
+    """Collect names in pre-order, visiting a shared node on its first use only."""
     seen = set() if seen is None else seen
-    if not isinstance(node, A.ASTNode) or id(node) in seen:
+    if not isinstance(node, A.ASTNode):
         return
-    seen.add(id(node))
-    yield node
-    for field, key in list(child_slots(node)):
-        yield from _walk(get_child(node, field, key), seen)
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        key = id(current)
+        if key in seen:
+            continue
+        seen.add(key)
+        yield current
+        children = child_values(current)
+        if children:
+            children.reverse()
+            pending.extend(children)
 
 
 class _NameIndex:
@@ -434,7 +443,7 @@ def _replace_reads(function, replacements):
     """Replace each read of a name in ``replacements`` with a fresh copy of its expression."""
 
     def visit(node):
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if isinstance(child, A.IdentifierNode) and child.name in replacements:
                 set_child(node, field, key, _copy(replacements[child.name]))
@@ -508,7 +517,7 @@ def _read_sample_mask_word(functions, index, target, program_names):
     """
 
     def visit(node, function):
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if (
                 isinstance(child, A.ArrayAccessNode)

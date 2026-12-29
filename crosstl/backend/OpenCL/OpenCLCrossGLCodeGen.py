@@ -35,6 +35,7 @@ from ..no_contraction import (
     FpContractState,
     function_requires_no_contraction,
 )
+from ..storage_image_texels import StorageImageFormats
 from ..thread_hierarchy import kernel_workgroup_size_attribute
 from .address_spaces import resolve_address_space_functions
 from .array_extents import format_opencl_array_extent
@@ -474,8 +475,18 @@ class OpenCLToCrossGLConverter(
         r"[hH]$"
     )
 
-    def __init__(self, normalize_target_safe_cgl=False, threadgroup_size=None):
+    def __init__(
+        self,
+        normalize_target_safe_cgl=False,
+        threadgroup_size=None,
+        storage_image_formats=None,
+    ):
         super().__init__(threadgroup_size=threadgroup_size)
+        self.bound_storage_formats = (
+            StorageImageFormats(storage_image_formats)
+            if storage_image_formats is not None
+            else None
+        )
         self.normalize_target_safe_cgl = normalize_target_safe_cgl
         self.native_grid = False
         self.opencl_image_access = {}
@@ -493,7 +504,11 @@ class OpenCLToCrossGLConverter(
         self.reset_opencl_pointer_results()
         self.reset_opencl_compare_exchanges()
         self.reset_opencl_vector_memory()
-        text = super().generate(expand_wide_vectors(ast_node))
+        expanded = expand_wide_vectors(ast_node)
+        if self.bound_storage_formats is not None:
+            text = self.bound_storage_formats.render(self, expanded)
+        else:
+            text = super().generate(expanded)
         helpers = self.opencl_pointer_result_helper_text()
         if helpers:
             # The helpers use only scalar and vector types, so they can precede every declaration.
@@ -847,7 +862,8 @@ class OpenCLToCrossGLConverter(
                     output_name = self.register_identifier_name(param_name)
                     self.register_vector1_name(param_name, raw_type)
                     self.register_variable_type(param_name, param_type)
-                    params.append(f"{param_type} {output_name}")
+                    view = self.opencl_storage_format_attribute(param_name, param_type)
+                    params.append(f"{view}{param_type} {output_name}")
 
             self.emit(f"fn {kernel.name}(")
             self.indent_level += 1

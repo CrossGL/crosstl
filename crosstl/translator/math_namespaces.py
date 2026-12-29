@@ -27,6 +27,7 @@ METAL_MATH_NAMESPACE_ANNOTATION = "metal.math_namespace"
 METAL_FAST_MATH_FUNCTIONS = frozenset(
     {
         "cos",
+        "cospi",
         "exp",
         "exp2",
         "fmod",
@@ -35,6 +36,7 @@ METAL_FAST_MATH_FUNCTIONS = frozenset(
         "pow",
         "rsqrt",
         "sin",
+        "sinpi",
         "sqrt",
         "tan",
     }
@@ -47,10 +49,12 @@ METAL_PRECISE_MATH_FUNCTIONS = frozenset(
         "asinh",
         "atanh",
         "cosh",
+        "cospi",
         "fmod",
         "log10",
         "log2",
         "sinh",
+        "sinpi",
         "tan",
         "tanh",
     }

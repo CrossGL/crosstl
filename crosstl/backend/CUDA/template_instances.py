@@ -152,23 +152,6 @@ def _parameter(parameter):
     return str(getattr(parameter, "name", "")), str(getattr(parameter, "vtype", ""))
 
 
-def _operands_first(node):
-    """Every object below ``node`` in the order of evaluation, operands before the expression that uses them."""
-    seen = set()
-
-    def visit(current):
-        if isinstance(current, (list, tuple)):
-            for item in current:
-                yield from visit(item)
-        elif hasattr(current, "__dict__") and id(current) not in seen:
-            seen.add(id(current))
-            for item in list(vars(current).values()):
-                yield from visit(item)
-            yield current
-
-    yield from visit(node)
-
-
 def _operands(node):
     """The operands of an operator, or ``None`` for another expression."""
     if isinstance(node, BinaryOpNode):
@@ -262,7 +245,11 @@ class _Instances:
         self.expanded = {}
         self.records = RecordTemplates(program, self)
         self.members = MemberTemplates(self)
+        self.trait_queries = {}
         self.needed = self.needed_templates()
+        self.operator_templates = any(
+            name.startswith("operator") for name in self.templates
+        )
 
     @staticmethod
     def name_parameters(function):
@@ -277,7 +264,13 @@ class _Instances:
         ]
 
     def asks_traits(self, function):
-        return names_traits(function, template_parameters(function))
+        # Each specialization rewrites a copy. The original declaration and
+        # its default arguments are the same for all of them.
+        if function not in self.trait_queries:
+            self.trait_queries[function] = names_traits(
+                function, template_parameters(function)
+            )
+        return self.trait_queries[function]
 
     def needed_templates(self):
         """The names of the templates that CrossGL's generic functions cannot stand for."""
@@ -379,6 +372,9 @@ class _Instances:
 
     def run(self):
         if not self.templates and not self.has_records():
+            if self.types.has_static_members:
+                for function in self.functions:
+                    self.records.rewrite(function)
             return 0
         self.taken = set(source_identifier_names(self.program))
         # DeducedTypes.rewrite handles decltype and auto pointer casts. Template
@@ -524,14 +520,18 @@ class _Instances:
             resolve_function_constants(
                 function, self.function_pointers, self.records.instances, self.callback
             )
-            if self.records.active or self.members.records:
-                for node in _operands_first(function.body):
-                    self.deduce_auto(node, function)
-                    self.rewrite_operator(node, function)
-                    self.members.rewrite_call(node, function)
+            records = self.records.active or bool(self.members.records)
+            for node in walk(function.body, operands_first=records):
+                if records:
+                    if hasattr(node, "vtype"):
+                        self.deduce_auto(node, function)
+                    if self.operator_templates:
+                        self.rewrite_operator(node, function)
+                if isinstance(node, FunctionCallNode):
+                    if self.members.records:
+                        self.members.rewrite_call(node, function)
                     self.rewrite_call(node, function)
-            else:
-                for node in walk(function.body):
+                elif _is_launch(node):
                     self.rewrite_call(node, function)
         finally:
             self.constants.pop()
@@ -918,6 +918,7 @@ class TypeReader:
 
     def __init__(self, program):
         self.functions, self.members, self.methods = {}, {}, {}
+        self.has_static_members = False
         self._declarations, self._deducing = {}, set()
         self.aliases, self.owners = {}, {}
         for name in (*_PROGRAM_LISTS, "structs"):
@@ -937,6 +938,10 @@ class TypeReader:
             *(getattr(record, "methods", None) or []),
             *(getattr(record, "static_methods", None) or []),
         ]:
+            if not self.has_static_members and "static" in (
+                getattr(item, "qualifiers", None) or ()
+            ):
+                self.has_static_members = True
             if isinstance(item, FunctionNode) and not template_parameters(item):
                 methods.setdefault(str(item.name), []).append(item)
 
@@ -1239,7 +1244,13 @@ def _substitute(node, bound):
     # whole-word alternatives once, even for a body with thousands of texts.
     pattern = _parameter_pattern(bound) if bound else None
 
+    spellings = {}
+
     def replaced(value):
+        if type(value) is str:
+            if value not in spellings:
+                spellings[value] = _replace_words(value, bound, pattern)
+            return spellings[value]
         if isinstance(value, str):
             return _replace_words(value, bound, pattern)
         if isinstance(value, list):

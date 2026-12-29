@@ -98,10 +98,16 @@ def translate(case, target, route, root):
         target=target,
         artifact=str(artifact),
     )
+    options = dict(case.source_options)
     if case.lang in HOST_SIZED_LANGUAGES:
         # The harness dispatches the source with case.group threads per threadgroup and says so.
-        job["source_options"] = {"threadgroup_size": [case.group, 1, 1]}
-    return artifact, isolated(job, directory / "translate.json", 120)
+        options["threadgroup_size"] = [case.group, 1, 1]
+    if options:
+        job["source_options"] = options
+    result = isolated(job, directory / "translate.json", 120)
+    if options:
+        result["sourceOptions"] = options
+    return artifact, result
 
 
 def _resources(abi, reflection):
@@ -160,10 +166,24 @@ def prepare(
             input_count=len(case.input_buffers),
             slots=case.slots,
             omitted_input=case.omitted_input,
+            spec_id_zero=case.spec_id_zero,
+            specialize_group_x=case.specialize_group_x,
         )
+        if case.specialize_group_x and (
+            case.threads <= 0 or case.threads % abi["group"][0]
+        ):
+            raise InterfaceChanged("Specialized dispatch needs whole workgroups")
         if case.writable_inputs and case.threads % abi["group"][0]:
             raise InterfaceChanged(
                 "A writable buffer fixture must dispatch whole workgroups"
+            )
+        if case.sampled_image_seed:
+            from . import vulkan_resources
+
+            if target != "spirv":
+                raise InterfaceChanged("Sampled image patterns require Vulkan")
+            vulkan_resources.seed_sampled_images(
+                abi.get("resources", []), case.sampled_image_seed
             )
         if target == "spirv" and case.row_texture_source is not None:
             from . import vulkan_resources
@@ -188,6 +208,8 @@ def prepare(
         except InterfaceChanged as error:
             cell.outcome = "interface-changed"
             base["message"] = str(error)
+            if isinstance(error, vulkan_resources.StorageFormatChanged):
+                base["storageFormatMismatch"] = case.storage_write[1]
             return cell
         abi["read_storage"] = True
     binary = directory / ("shader" + BINARIES[target])

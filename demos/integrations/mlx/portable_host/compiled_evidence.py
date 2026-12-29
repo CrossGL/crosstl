@@ -7,13 +7,16 @@ the launch named the package's entry point and geometry. The upstream tests
 compare the values with MLX's own composed operations.
 """
 
+import hashlib
 from pathlib import Path
 
-from demos.integrations.mlx.portable_host import compiled_layout
+from crosstl.project.runtime_values import pack_scalars
+from demos.integrations.mlx.portable_host import compiled_inputs, compiled_layout
 from demos.integrations.mlx.portable_host.compiled_packages import (
     CACHE_DIRECTORY,
     CompiledPackageCache,
 )
+from demos.integrations.mlx.portable_host.element_storage import packet
 from demos.integrations.mlx.portable_host.gather_evidence import (
     audit_native_execution,
     require,
@@ -61,4 +64,50 @@ def audit_event(event, compiled):
         and all(request["dispatch"][key] == event[key] for key in GEOMETRY),
         "Compiled native launch differs",
     )
+    if compiled_inputs.groups(compiled.target, parameters):
+        audit_packed_inputs(event, descriptor, parameters)
     audit_native_execution(event)
+
+
+def audit_packed_inputs(event, descriptor, parameters):
+    """Reconstruct the physical buffers from the original tape operands."""
+    target = event["target"]
+    dtypes = {name: dtype for name, dtype, output in parameters if not output}
+    operands = event["operandValues"]
+    require(set(operands) == set(dtypes), "Compiled tape operands differ")
+    uploads = compiled_inputs.uploads(target, parameters, operands)
+    dtypes[compiled_inputs.OFFSETS] = "uint32"
+    names = {
+        binding["provenance"]["sourceResource"]["parameter"]: binding["name"]
+        for binding in descriptor["bindings"]
+        if "sourceResource" in binding.get("provenance", {})
+    }
+    details = event["details"]
+    observations = details["inputObservations"]
+    require(
+        set(observations) == {names[name] for name in uploads},
+        "Compiled input observations differ",
+    )
+    for name, words in uploads.items():
+        value = packet(dtypes[name], target, words)
+        payload = pack_scalars(
+            value["values"], "uint32" if value.get("encoding") else value["dtype"]
+        )
+        require(payload is not None, "Compiled input words do not fit")
+        binding = names[name]
+        receipt = observations[binding]
+        snapshot = receipt["uploadSnapshot"]
+        require(
+            receipt["unchanged"] is True
+            and snapshot == details["request"]["buffers"][binding]["uploadSnapshot"]
+            and snapshot["shape"] == value["shape"]
+            and snapshot["dtype"] == value["dtype"]
+            and snapshot.get("encoding") == value.get("encoding")
+            and snapshot["elementCount"] == len(value["values"])
+            and snapshot["sizeBytes"] == len(payload)
+            and snapshot["sha256"]
+            == receipt["observedSHA256"]
+            == hashlib.sha256(payload).hexdigest()
+            and bytes.fromhex(receipt["observedBytes"]) == payload,
+            "Compiled input observation differs from the packed tape",
+        )

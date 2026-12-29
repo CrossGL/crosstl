@@ -56,6 +56,24 @@ def cases():
     yield from signed
     yield from float_cases()
     yield from wide_cases()
+    yield from ordered_cases()
+
+
+def ordered_cases():
+    """Contending replacements with different words, in CPU index order."""
+    for layout, axis, cuts in (
+        ("export-import", 0, [1]),
+        ("leading-slabs", 1, [2, 4]),
+    ):
+        yield {
+            "id": f"float32-none-{layout}",
+            "dtype": "float32",
+            "operation": "none",
+            "layout": layout,
+            "axis": axis,
+            "index_dtype": "int32",
+            "rowCuts": cuts,
+        }
 
 
 def wide_cases():
@@ -126,6 +144,24 @@ def float_cases():
 
 
 def arrays(xp, np, case):
+    if case["layout"] == "export-import":
+        # test_export_scatter_gather writes two different values to [3, 3].
+        source = np.arange(16, dtype=np.float32).reshape(4, 4)
+        indices = np.array([[0, 1, 2, 3], [1, 2, 0, 3]], dtype=np.int32)
+        updates = (np.arange(8, dtype=np.float32) + 1).reshape(2, 4) / 16
+        return xp.array(source), xp.array(indices), xp.array(updates)
+    if case["layout"] == "leading-slabs":
+        source = np.arange(24, dtype=np.float32).reshape(3, 4, 2)
+        indices = np.tile(
+            np.array([[0, 2], [1, 3], [3, 1], [2, 2], [1, 0]], dtype=np.int32),
+            (3, 1, 1),
+        )
+        updates = np.arange(30, dtype=np.float32).reshape(indices.shape)
+        # Two independent conflicts. The first differs only in the sign bit.
+        indices[2, 2, 0] = -4
+        updates[2, 0, 0], updates[2, 2, 0] = 0.0, -0.0
+        indices[0, 4, 1] = -2
+        return xp.array(source), xp.array(indices), xp.array(updates)
     if case["layout"] in WIDE:
         return wide_arrays(xp, np, case)
     signed = case.get("values") == "signed"

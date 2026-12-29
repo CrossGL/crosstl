@@ -606,6 +606,7 @@ class MetalParser(
         attributes.extend(self.parse_attributes())
 
         name = self.current_token[1]
+        member_namespace = getattr(self.current_token, "member_namespace", None)
         if not self.is_current_name_token():
             raise MetalSyntaxError(
                 f"Expected function name, got {self.current_token[0]}"
@@ -671,6 +672,8 @@ class MetalParser(
             method_qualifiers=method_qualifiers,
         )
         self.annotate_declaration_scope(function)
+        if member_namespace and not function.namespace:
+            function.member_namespace = member_namespace
         function.declaration_qualifiers = list(return_qualifiers)
         function.method_qualifiers = list(method_qualifiers)
         function.declaration_source_location = self.source_span_from_tokens(
