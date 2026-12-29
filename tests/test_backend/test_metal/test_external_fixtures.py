@@ -1348,8 +1348,6 @@ EXTERNAL_FIXTURES = [
         "struct_names": ["BlockLoader"],
         "source": (
             """
-            #include "mlx/backend/metal/kernels/steel/defines.h"
-
             namespace mlx {
             namespace steel {
 
@@ -1982,7 +1980,6 @@ EXTERNAL_FIXTURES = [
             """
             #include <metal_stdlib>
             #include <simd/simd.h>
-            #include "MTIShaderLib.h"
 
             using namespace metal;
 

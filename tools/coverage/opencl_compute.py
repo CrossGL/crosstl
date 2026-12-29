@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import (
     opencl_atomics,
+    opencl_bitcasts,
     opencl_conversions,
     opencl_groups,
     opencl_integers,
@@ -57,6 +58,7 @@ _REINDEX = re.compile(
 )
 _GUARD_WORDS = 8
 _SCALAR_CHECKS = (
+    opencl_bitcasts,
     opencl_conversions,
     opencl_integers,
     opencl_packed_dot,
@@ -291,8 +293,16 @@ def _compare(queue, name, group, sources, started):
         if not np.array_equal(reference, expected):
             return {"unrun": opencl_groups.mismatch(group)}
     elif scalar:
-        if not np.array_equal(reference, expected[: execution.THREADS]):
-            return {"unrun": scalar.MISMATCH}
+        words = expected[: execution.THREADS]
+        if not np.array_equal(reference, words):
+            reason = scalar.MISMATCH
+            if reference.shape == words.shape:
+                first = int(np.argmax(reference != words))
+                reason += (
+                    f"\nNative word {first} is {int(reference[first]):#010x}, "
+                    f"expected {int(words[first]):#010x}."
+                )
+            return {"unrun": reason}
     elif expected is not None:
         if not np.array_equal(reference, expected) or np.array_equal(
             reference, initial[:-_GUARD_WORDS]
@@ -328,8 +338,8 @@ def _compare(queue, name, group, sources, started):
     if kind == "float" and not scalar:
         detail = execution.difference(reference, actual)
     else:
-        # Integers can have the bit patterns of NaNs. Scalar selectors
-        # must also preserve each selected bit, including the sign of zero.
+        # Integers can have the bit patterns of NaNs. Scalar selectors and
+        # bit casts also preserve every bit, including the sign of zero.
         words = np.flatnonzero(reference != actual)
         detail = ""
         if len(words):

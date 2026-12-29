@@ -7,7 +7,7 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
-from . import gles_atomics, gles_counters, gles_images, gles_samplers
+from . import bit_queries, gles_atomics, gles_counters, gles_images, gles_samplers
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
@@ -100,7 +100,7 @@ def _constants(feature):
 
 def accepts(result: Result) -> bool:
     """Only kernels with a known storage layout and workgroup size have a reference."""
-    from . import execution, gles_shared
+    from . import execution, gles_image_functions, gles_shared
 
     if result.feature.name in gles_shared.PROBES:
         return gles_shared.accepts(result.feature) and gles_shared.safe(
@@ -108,6 +108,11 @@ def accepts(result: Result) -> bool:
         )
 
     feature = result.feature
+    if (
+        feature.name in gles_image_functions.SIGNATURES
+        and not gles_image_functions.accepts(feature)
+    ):
+        return False
     if feature.name in gles_images.LAYERED and (
         feature.category != "resource"
         or feature.signature
@@ -118,6 +123,13 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
+    if feature.name in bit_queries.GLES and (
+        not bit_queries.es_row(result)
+        or inputs != ("iin",)
+        or not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source)
+        or not re.search(r"\bivec3\s+outp\s*\[\s*\]\s*;", source)
+    ):
+        return False
     return bool(
         result.feature.target != "vulkan"
         and inputs
@@ -280,7 +292,16 @@ def compare(
             return {"wrong": detail} if detail else {"matched": True}
         atomic = feature in gles_atomics.OPERATIONS
         sampled = feature if feature in gles_samplers.PROBES else None
-        if sampled:
+        bit_reference = None
+        if feature in bit_queries.GLES:
+            values = execution.inputs("iin")
+            bit_reference = bit_queries.es_words(
+                feature, values, execution.THREADS, execution._UNWRITTEN
+            )
+            if bit_reference is None:
+                return {"unrun": "unexpected ES bit query input size"}
+            inputs = [values.tobytes()]
+        elif sampled:
             inputs = [gles_samplers.inputs(sampled, names).tobytes()]
         elif atomic:
             if tuple(names) != ("uin",):
@@ -308,7 +329,16 @@ def compare(
             if touched or reference[end:] != data[end:]:
                 return {"unrun": "its native probe did not produce a valid readback"}
             words = np.frombuffer(reference, dtype=np.uint32, count=count)
-            if feature == "short-circuit-logic":
+            if bit_reference is not None:
+                ok, detail = bit_queries.check_native(bit_reference, words)
+                if not ok:
+                    return {
+                        "unrun": (
+                            "its native probe did not produce a valid readback\n"
+                            + detail["reason"]
+                        )
+                    }
+            elif feature == "short-circuit-logic":
                 if not execution.short_circuit_writes(kind, words):
                     return {
                         "unrun": (

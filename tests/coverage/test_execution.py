@@ -166,19 +166,19 @@ def test_only_the_native_half_square_can_validate_a_translation(monkeypatch):
 @pytest.mark.parametrize("word", [0, execution.THREADS - 1, execution.THREADS, -1])
 def test_half_square_reference_checks_the_active_lanes_and_unused_words(tmp_path, word):
     data = (execution.inputs("fin"),)
-    expected = execution._half_square(
+    reference = execution._half_reference(
         Result(_HALF, "output", "supported"), _SQUARE, data
     )
     path = tmp_path / "half.spvasm"
     path.write_text(_SQUARE)
     case = execution._case(
-        "00000-native", path, "spirv", data, None, {}, 1, half_square=expected
+        "00000-native", path, "spirv", data, None, {}, 1, half_reference=reference
     )
     output = _square_words(data[0])
     assert case.check(data, output)[0]
     output[word] ^= np.uint32(1)
     ok, failure = case.check(data, output)
-    assert not ok and f"word {word % len(expected)}" in failure["reason"]
+    assert not ok and f"word {word % len(output)}" in failure["reason"]
 
 
 def test_spirv_inputs_are_the_storage_buffers_by_binding_and_scalar_type():

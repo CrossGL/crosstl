@@ -269,3 +269,24 @@ def test_metal_output_compiles(tmp_path):
             str(tmp_path / "shader.air"),
         ]
     )
+
+
+def test_local_length_does_not_read_the_outer_readonly_storage_buffer(tmp_path):
+    source = """
+    shader LocalLength {
+        readonly buffer uint src[] @binding(0);
+        buffer uint dst[] @binding(1);
+        uint count(readonly buffer uint items[]) {
+            if (items[0] > 0u) {
+                uint items[3];
+                return uint(items.length());
+            }
+            return 0u;
+        }
+        %s}
+    """ % (COMPUTE % "dst[0] = count(src);")
+    with pytest.raises(
+        StorageBufferParameterUnsupportedError,
+        match="where a local declaration shadows it",
+    ):
+        _translate(tmp_path, source, "slang")

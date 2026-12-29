@@ -100,6 +100,20 @@ def _element(node, name, count):
     return None
 
 
+def _loaded_place(node):
+    """``b[i].member`` for the read ``buffer_load(b, i).member``, which needs no other part of the element."""
+    if isinstance(node, (A.MemberAccessNode, A.ArrayAccessNode)):
+        member = isinstance(node, A.MemberAccessNode)
+        inner = node.object_expr if member else node.array_expr
+        place = _loaded_place(inner)
+        if place is inner:
+            return node
+        if member:
+            return A.MemberAccessNode(place, node.member)
+        return A.ArrayAccessNode(place, node.index_expr)
+    return _element(node, "buffer_load", 2) or node
+
+
 def _repeatable(term):
     """Whether evaluating the index ``term`` twice does what evaluating it once does."""
     if not isinstance(term, A.ASTNode):
@@ -137,7 +151,7 @@ class ViewWriter:
         """The place in a view that the expression ``node`` reads, or ``None``."""
         if not self.lowering.viewed:
             return None
-        node = _element(node, "buffer_load", 2) or node
+        node = _loaded_place(node)
         if not isinstance(node, _LVALUES) and not (
             isinstance(node, A.UnaryOpNode) and node.operator == "*"
         ):
@@ -373,7 +387,7 @@ class ViewWriter:
             block and not all(_is_plain(term) for _factor, term in leaf.terms)
         ):
             return converted(leaf.shape.kind, kind, self._word(place, leaf))
-        if place.space == "local" and not leaf.swizzle:
+        if place.space == "local":
             return self._part(place, leaf, kind)
         name = self._helper("load", place, kind, leaf.shape)
         value = call(name, [self._address(leaf)])
@@ -389,11 +403,14 @@ class ViewWriter:
 
     def _part(self, place, leaf, kind):
         """The scalar ``leaf``, smaller than a word, of a local variable, or the vector of scalars at its place."""
-        lanes = self._lane_names(leaf)
+        lanes, views = self._lane_names(leaf), self.lowering.views
+        if leaf.swizzle:
+            if not lanes:
+                raise _PointerFormError(place.root)
+            lanes, leaf = leaf.swizzle, leaf._replace(swizzle="")
         if len(lanes) > 1:
-            views = self.lowering.views
             parts = [self._loaded(place, views.component(leaf, c), kind) for c in lanes]
-            return call(spelling(leaf.shape), parts)
+            return call(vector_spelling(leaf.shape, len(lanes)), parts)
         name, word, address = self._part_access("load", place, leaf)
         return call(name, [converted("u", kind, word), address])
 

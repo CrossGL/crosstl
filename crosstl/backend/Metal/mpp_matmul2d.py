@@ -962,21 +962,20 @@ def _drop_library_declarations(source: str, masked: str) -> str:
     Without the header the ``mpp`` namespaces do not exist, so a using-directive that nominates them would not
     compile; a remaining qualified ``mpp::`` name keeps both.
     """
-    if re.search(r"(?<![\w:])mpp\s*::", masked) or re.search(
-        r"(?<![\w:])tensor_ops\s*::", masked
-    ):
+    directives = [
+        (match.start(), match.end(), "")
+        for match in re.finditer(
+            r"\busing\s+namespace\s+(?:::)?\s*mpp(?:\s*::\s*tensor_ops)?\s*;", masked
+        )
+    ]
+    # The directives themselves spell ``mpp::tensor_ops``.
+    if re.search(r"(?<![\w:])(?:mpp|tensor_ops)\s*::", _apply(masked, directives)):
         return source
-    edits = [
+    includes = [
         (match.start(), match.end(), "")
         for match in re.finditer(
             r"(?m)^[ \t]*#[ \t]*include[ \t]*<MetalPerformancePrimitives/[\w./]+>[ \t]*$",
             source,
         )
     ]
-    edits += [
-        (match.start(), match.end(), "")
-        for match in re.finditer(
-            r"\busing\s+namespace\s+(?:::)?\s*mpp(?:\s*::\s*tensor_ops)?\s*;", masked
-        )
-    ]
-    return _apply(source, edits)
+    return _apply(source, [*includes, *directives])

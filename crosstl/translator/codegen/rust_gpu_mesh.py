@@ -588,8 +588,15 @@ def task_payload_statements(generator, func, shader_type, stage_node, statements
     }
     lane = bindings.get(index.name, {})
     payload = bindings.get(field.object.name, {})
+    # Explicit entry parameters carry the built-in on a stage input. GLSL
+    # instead supplies it as a separate implicit built-in parameter.
+    parameter_lane = (
+        lane.get("kind") == "stage_input"
+        and lane.get("type_name") == "uint"
+        and lane.get("attribute") == "local_invocation_index"
+    )
     if (
-        lane.get("builtin") != "local_invocation_index"
+        (not parameter_lane and lane.get("builtin") != "local_invocation_index")
         or payload.get("attribute") != _PAYLOAD_ATTRIBUTE
         or not generator.is_rust_workgroup_reference(field.object.name)
     ):
@@ -597,14 +604,20 @@ def task_payload_statements(generator, func, shader_type, stage_node, statements
     # A literal default with a local_size_*_id is still specializable.
     axes = {"local_size_x", "local_size_y", "local_size_z"}
     config = generator.rust_entry_execution_config(func, stage_node) or {}
-    if set(config) - axes or any(
-        entry.name not in axes
-        for layout in getattr(stage_node, "layout_qualifiers", ()) or ()
-        for entry in layout.entries
+    layouts = getattr(stage_node, "layout_qualifiers", ()) or ()
+    if "numthreads" in config:
+        if len(config) != 1 or layouts:
+            return statements
+    elif set(config) - axes or any(
+        entry.name not in axes for layout in layouts for entry in layout.entries
     ):
         return statements
     threads = generator.rust_entry_workgroup_size(func, stage_node, shader_type)
-    if not threads or sorted(threads) != ["1", "1", "2"]:
+    if (
+        not threads
+        or sorted(threads) != ["1", "1", "2"]
+        or config.get("numthreads", threads) != threads
+    ):
         return statements
     source = generator.rust_variable_source_type(payload["node"])
     members = generator.rust_stage_io_members(source) or ()

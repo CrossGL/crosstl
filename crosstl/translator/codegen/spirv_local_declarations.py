@@ -659,6 +659,13 @@ class SpirvLocalDeclarationMixin:
         if initial_value is None:
             return False
 
+        # A value declaration copies its initializer. Probing the address
+        # of a component can first materialize its entire base expression.
+        if var_type_source is not None and self.declared_type_name_is_value(
+            var_type_name
+        ):
+            return False
+
         source_pointer = self.variable_pointer_from_expression(initial_value)
         if source_pointer is None:
             return False
@@ -692,10 +699,6 @@ class SpirvLocalDeclarationMixin:
         else:
             alias_type_name = declared_alias_type_name or inferred_alias_type_name
         if var_type_source is not None:
-            # A declared value type (``int s = a[i]``, ``S s = b[i]``) copies
-            # the element; it must never alias the source storage.
-            if self.declared_type_name_is_value(var_type_name):
-                return False
             base_type_name = self.array_base_type_name(var_type_name)
             if not (
                 self.is_resource_type_name(base_type_name)

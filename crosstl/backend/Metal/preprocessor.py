@@ -21,6 +21,7 @@ from typing import (
 
 from crosstl.backend.DirectX.macro_expansion import HAS_INCLUDE_MACROS, METAL_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
+from crosstl.backend.toolkit_headers import METAL_HEADERS
 from crosstl.translator.refusals import MetalSourceRefusal
 
 from .address_space_overloads import (
@@ -332,6 +333,7 @@ class MetalPreprocessor(
     """Small Metal preprocessor used before lexing imported source files."""
 
     macro_dialect = METAL_MACROS
+    toolkit_headers = METAL_HEADERS
 
     def __init__(
         self,
@@ -467,7 +469,7 @@ class MetalPreprocessor(
         )
         self._static_integral_value_cache: Dict[str, Tuple[bool, Optional[int]]] = {}
         self._local_data_member_memo: Dict[
-            str, Optional[Tuple[str, _MetalDataMember]]
+            str, Tuple[Tuple[int, str, _MetalDataMember], ...]
         ] = {}
         # The materialization scan alternates between multiple span lists at
         # nearly every source position. Cache their sorted lookup indexes, but

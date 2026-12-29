@@ -406,6 +406,7 @@ class CudaParser(
         self.pragma_pack = PragmaPack()
         self.type_aliases = set()
         self.namespace_aliases = {}
+        self.wmma_namespaces = set()
         self.struct_names = self.collect_struct_names()
         self.user_function_names = self.collect_user_function_names()
         self.block_depth = 0

@@ -7,6 +7,7 @@ use a probe. Resolve each item only when a later report actually measures that d
 
 from __future__ import annotations
 
+import math
 import re
 import shlex
 from collections import defaultdict
@@ -17,6 +18,7 @@ from tools.coverage import (
     execution,
     gles_atomics,
     gles_counters,
+    gles_image_functions,
     gles_images,
     gles_samplers,
     gles_shared,
@@ -41,7 +43,13 @@ _MISSING = re.compile(r"([\w.+-]+(?: or [\w.+-]+)*) is not installed\b")
 # stages and alternative encodings are also untested, without a gap in the builder.
 _PARAMETER = re.compile(r"no probe for parameters of type \S[^\r\n]*")
 _SCRATCH = re.compile(
+    # Strip absolute runner-specific parents only for our generated directories.
+    r"(?:(?<![\w./\\-])(?:[A-Za-z]:)?[/\\]{1,2}(?:[^/\\\s<>:\"'|]+[/\\])*)?"
     r"\b(crosstl-coverage(?:-execution|-linking|-verdicts)?)-[a-z0-9_]{8}(?=[/\\])"
+)
+_EXECUTION_CASE = re.compile(
+    r"(\bcrosstl-coverage-execution-[a-z0-9_]{8}[/\\][a-z][a-z0-9-]*[/\\])"
+    r"[0-9]+[/\\][0-9]{5,}-(native|translated)(?=[/\\])"
 )
 _MEASURED = {"supported", "wrong", "refused"}
 # A runtime can reject an unsupported native instruction. Only a failed check belongs here.
@@ -419,10 +427,12 @@ def _devices(value: str) -> set[str]:
 
 
 def _stable(reason: str) -> str:
-    """Remove only the random directory suffix before grouping or comparing compiler diagnostics."""
+    """Keep the shader, role and location independent of the runner and batch order."""
     if not reason:
         return ""
-    return _SCRATCH.sub(r"\1", reason)
+    if "crosstl-coverage-" not in reason:
+        return reason
+    return _SCRATCH.sub(r"\1", _EXECUTION_CASE.sub(r"\1\2", reason))
 
 
 def _executing(row: dict) -> bool:
@@ -448,6 +458,27 @@ def _gles_counter_mismatch(name: str, detail: str) -> bool:
         and max(returned, final) <= 0xFFFFFFFF
         and (expected_return, expected_final) == gles_counters.expected(name, old)
         and (returned, final) != (expected_return, expected_final)
+    )
+
+
+def _rgba_mismatch(detail: str) -> bool:
+    """The image functions bind a single RGBA32F image. Require both complete texels."""
+    match = re.fullmatch(
+        r"Image texel \(\d+, \d+\) in image 0 is \[([^\]]+)\], expected \[([^\]]+)\]\.",
+        detail,
+    )
+    if not match:
+        return False
+    try:
+        found, expected = (
+            tuple(map(float, vector.split())) for vector in match.groups()
+        )
+    except ValueError:
+        return False
+    return (
+        len(found) == len(expected) == 4
+        and all(map(math.isfinite, expected))
+        and found != expected
     )
 
 
@@ -503,9 +534,12 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     if name not in gles_images.PROBES:
         return False
     atomic = name in gles_images.OPERATIONS
-    if probe.category != ("function" if atomic else "resource"):
+    function = name in gles_images.FUNCTIONS
+    if probe.category != ("function" if atomic or function else "resource"):
         return False
     if message.startswith(layout):
+        if function:
+            return message == layout + "expected 1 rgba32f image(s) at unit 8"
         expected = "1 r32ui" if atomic else r"[12] (?:rgba32f|rgba8|r32f|r32ui)"
         slot = 8 if atomic else 4
         return bool(
@@ -518,6 +552,8 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
         return True
     if message != check + execution.DIVERGED:
         return False
+    if function:
+        return detail == gles_image_functions.MISMATCH[name] or _rgba_mismatch(detail)
     words = (
         "The returned words differ from the previous image contents."
         if atomic

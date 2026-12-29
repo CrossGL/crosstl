@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 102,
-        "endOffset": 2704,
+        "endLine": 101,
+        "endOffset": 2672,
         "file": "crosstl-out/vulkan/cube.vert.spvasm",
-        "length": 2704,
+        "length": 2672,
         "line": 1,
         "offset": 0
       },

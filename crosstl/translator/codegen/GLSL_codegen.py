@@ -8826,7 +8826,9 @@ class GLSLCodeGen(
             code += stage_layout
 
         is_native_stage_entry = (entry_name or "main") == "main"
-        if shader_type in {"compute", "mesh", "task"} and is_native_stage_entry:
+        if is_native_stage_entry and (
+            shader_type == "compute" or shader_type in self.MESH_STAGE_NAMES
+        ):
             code += self.generate_compute_layout(execution_config)
 
         if shader_type in stage_entry_types:

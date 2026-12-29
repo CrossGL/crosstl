@@ -9,7 +9,7 @@ added get names apart from the resources' last.
 from __future__ import annotations
 
 from ..annotate import Annotator
-from ..atomic_volatile_memory import drop_atomic_volatile
+from ..atomic_volatile_memory import drop_atomic_volatile, drop_value_volatile
 from ..atomics_ahead import run_atomics_ahead
 from ..barriers_in_branches import share_barriers_in_branches
 from ..bfloat16 import legalize_bfloat16
@@ -110,6 +110,7 @@ def run(program, report, entry_point=None) -> None:
     wrap_nested_arrays(program, report.target)
     if report.may_use_part("volatile"):
         drop_atomic_volatile(program, report.target)
+        drop_value_volatile(program, report.target)
     if report.may_use_part("atomic"):
         run_atomics_ahead(program, report.target)
     if report.may_use(("unroll",)):

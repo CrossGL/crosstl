@@ -416,7 +416,15 @@ class SpirvExpressionKindMixin:
                 member_type = self.variable_value_types.get(access.id)
                 return self.load_from_variable(access, member_type)
 
-        base = self.process_expression(expr.object)
+            # A vector component has no struct-member pointer. Its base
+            # address already includes the index, which can have effects.
+            vector_type = self.variable_value_types.get(base_pointer.id)
+        else:
+            vector_type = None
+        if self.vector_type_info_from_type(vector_type) is not None:
+            base = self.load_from_variable(base_pointer, vector_type)
+        else:
+            base = self.process_expression(expr.object)
         if base is None:
             return None
 

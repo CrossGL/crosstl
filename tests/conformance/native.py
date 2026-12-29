@@ -260,7 +260,19 @@ def execute_vulkan(job):
         job["bindings"], buffer_files(len(job["bindings"]) - 1)
     ):
         args.append(f"{binding}:inout:{directory / filename}")
-    block, _ = _constants(job, "uniform", "push")
+    if job.get("constants") == {"kind": "uniform-addresses", "slot": 0}:
+        # vkrun fills the uniform from its live buffers, in argument order.
+        if (
+            tuple(job["bindings"]) != ("1.2", 1, 2)
+            or tuple(job["group"]) != (1, 1, 1)
+            or job["threads"] != 1
+            or job.get("resources")
+        ):
+            raise ValueError("Unexpected device-address bindings or thread count")
+        args.append("0:uniform-addresses:-")
+        block = None
+    else:
+        block, _ = _constants(job, "uniform", "push")
     if block is not None and block["kind"] == "push":
         args.append(f"push:{directory / CONSTANTS}")
     elif block is not None:

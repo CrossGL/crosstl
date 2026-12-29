@@ -73,7 +73,9 @@ input. Older records and checkouts without PyYAML require an exact workflow matc
 The worker checks the compute entry point and runs
 `spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
 module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
-Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
+Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. The Linux
+coverage job checks both translation directions with the [pinned OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/f1f6dd803f3159992d248178f6e09421c6eb8b6d)
+in the runner's temporary directory. To check them locally with a licensed copy of the SDK,
 set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the SDK's `include` directory containing `optix.h` and `optix_device.h`.
 For example, with the [OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0/include) installed
 under `/opt/optix`, run
@@ -91,6 +93,13 @@ CUDA and Slang reports identify nvcc by its release and build. An unreadable rel
 checker from reusing a cached compiler verdict. When the Slang worker checks an OptiX probe, the
 report also records the SHA-256 digest of the SDK headers used for that check.
 
+On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
+Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
+Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
+on llvmpipe. The host checks the result of each lane, including the
+signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
+Only a verified native result can establish a translation mismatch.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
@@ -107,6 +116,26 @@ the native module must use `UnpackHalf2x16` and write two float32 lanes per invo
 zeros and finite normal values into both positions. Check all 128 widened words, including the sign of zero,
 and every unused word against the host before comparing the translation bit for bit. Normalized integer
 unpacks still need a separate rounding check and remain outside this comparison.
+
+HLSL's `asfloat16`, `asint16` and `asuint16` probes truncate their two inputs to a 2⁻⁸ grid before
+converting them to binary16. Every point in their input range is exactly representable. Check the
+native SPIR-V for the two-lane conversion and, for integer results, the bitcast and signed or unsigned
+extension. Verify every returned word and all untouched padding on the host before comparing either
+a row or a translation pair bit for bit. Slang's `asfloat16` reads unrounded inputs and stays outside
+this check.
+
+For HLSL's `dot2add`, DXC on Vulkan multiplies two pairs of gridded values in binary16. It widens
+the products before adding them and then adds an unrounded binary32 accumulator. Require that
+operation sequence in the native SPIR-V and verify all 64 results and the untouched words against
+the host calculation. Slang can round the sum to binary16 and needs its own check. DirectX keeps
+its native operation and runtime checks.
+
+On lavapipe, the HLSL and Slang `f16tof32` and `f32tof16` probes check each component of a two-word
+conversion. Unpacking exercises nonzero upper bits that the shader must ignore. Packing includes the
+limits of normal binary16 values, ties and the nearest float on each side. Check both signs of zero,
+all 128 active words and the untouched padding against an independent host conversion before judging
+the translation. DXC uses two pack or unpack operations. Slang converts through an unsigned 16-bit
+vector bitcast. Slang's `f32tof16_` returns a half value directly and stays outside this check.
 
 lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
 instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
@@ -369,6 +398,10 @@ unordered comparisons with a quiet NaN. The host checks both outcomes for each p
 Scalar `all` and `any` read the sign bit of an integer, while `select` uses any nonzero selector.
 The two selection probes compare exact words using finite operands.
 
+For the scalar 32-bit `as_float`, `as_int` and `as_uint` casts, the original word is the
+expected result. The host verifies both signed zeros, the smallest and largest normal
+magnitudes and neighboring values around one before comparing the translation.
+
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
 
@@ -488,6 +521,22 @@ remain at binding 1. The host supplies the same guarded buffers without changing
 Slang probes that need only those two buffers pin the slots explicitly when the input
 is unread. The check recognizes Slang's nonsemantic debug record for a global variable.
 An actual buffer access still prevents omission.
+
+Slang's `loadAligned<4>` and `storeAligned<4>` probes dispatch one invocation on lavapipe.
+The host supplies the device address of a separate guarded allocation through uniform
+binding 0. It verifies that the shader accesses a single signed 32-bit word through that
+entry, directly or by casting its unsigned 64-bit value. The ordinary input and result
+use bindings 1 and 2. The native result, pointed-to word and guards must match the host
+expectations before comparison. A store also writes zero to the result buffer, so comparing
+that buffer alone would miss an incorrect store. Other pointer layouts remain unmeasured.
+
+The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
+a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
+the same word as `uint`. Before dispatch the host checks both SPIR-V modules for unsigned
+32-bit arrays at offset zero with a four-byte stride. The indices and results use bindings
+0 and 1. The array is at binding 8 in Rust input and its round trip, or 2 in CrossGL-generated
+Rust output. Neither method should modify the array. The host checks all eight native words
+against the expected permutation before comparing the translation.
 
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run

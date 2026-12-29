@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from . import gles_vulkan
+from . import gles_vulkan, rust_runtime_arrays
 from .model import DIRECTIONS, PAIR, Result
+from .slang_aligned import aligned_word
 
 _APPEND = "AppendStructuredBuffer.Append"
 _CONSUME = "ConsumeStructuredBuffer.Consume"
@@ -53,6 +54,46 @@ class _BufferLayout:
 
     def comparable_words(self, native):
         return native
+
+
+@dataclass(frozen=True)
+class SlangWordProbe(_BufferLayout):
+    """One invocation. The addressed memory, ordinary input and padding hold distinct words."""
+
+    operation: str
+    threads = out_count = 1
+    description = "the result, the pointed-to word and its guard"
+    writable_inputs = (0,)
+    initial = 0x8123EA7B
+    value = 0xDA4567AB
+    guard = tuple(range(100, 108))
+
+    def slots(self, translated: bool) -> None:
+        # The address argument uses a separate set. word_interface binds both sets.
+        return None
+
+    def inputs(self):
+        import numpy as np
+
+        return tuple(
+            np.array((word, *self.guard), np.uint32)
+            for word in (self.initial, self.value)
+        )
+
+    def check_native(self, words):
+        load = self.operation == "load"
+        expected = (
+            self.initial if load else 0,
+            self.initial if load else self.value,
+            *self.guard,
+        )
+        if tuple(words) != expected:
+            return False, {
+                "reason": (
+                    f"unexpected native aligned {self.operation} readback for {self.description}"
+                )
+            }
+        return True, {}
 
 
 @dataclass(frozen=True)
@@ -249,7 +290,19 @@ class ReadProbe(_BufferLayout):
     description: str = "the element count and stride in bytes"
     byte_offset: int | None = None
     indices: tuple[int, ...] = ()
+    unsigned: bool = False
     writable_inputs = ()
+
+    @classmethod
+    def indexed(cls, slot: int, direction: str, *, unsigned: bool = False):
+        return cls(
+            slot,
+            2 if direction == "output" else slot,
+            tuple(_STRUCTURED_WORDS[i] for i in _STRUCTURED_INDICES),
+            "the loaded elements",
+            indices=_STRUCTURED_INDICES,
+            unsigned=unsigned,
+        )
 
     @property
     def threads(self) -> int:
@@ -270,9 +323,10 @@ class ReadProbe(_BufferLayout):
                 _BYTE_WORDS, np.uint32
             )
         if self.indices:
-            return np.array(self.indices, np.int32), np.array(
-                _STRUCTURED_WORDS, np.uint32
-            ).view(np.float32)
+            words = np.array(_STRUCTURED_WORDS, np.uint32)
+            if self.unsigned:
+                return np.array(self.indices, np.uint32), words
+            return np.array(self.indices, np.int32), words.view(np.float32)
         # Keep all lengths distinct so querying the dummy input or returning
         # the byte count instead of the element count cannot accidentally pass.
         return np.array([6.5, 1.5, 2.5], np.float32), np.arange(7, dtype=np.float32)
@@ -350,14 +404,25 @@ class VulkanESProbe(_BufferLayout):
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | VulkanESProbe
+BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | VulkanESProbe | SlangWordProbe
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
     """Use only probes with known operations and layouts on both ends."""
     if via_spirv and gles_vulkan.accepts(result):
         return VulkanESProbe(result.feature.name)
+    if via_spirv and rust_runtime_arrays.accepts(result):
+        return ReadProbe.indexed(8, result.direction, unsigned=True)
     feature = result.feature
+    if via_spirv and feature.language == "slang":
+        if (
+            result.direction in DIRECTIONS
+            and not result.into
+            and not result.reference
+            and not result.storage_offset
+            and aligned_word(feature)
+        ):
+            return SlangWordProbe(feature.name.removesuffix("Aligned"))
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None
     name = feature.name
@@ -405,14 +470,7 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     if result.direction in DIRECTIONS and not result.into:
         output = result.direction == "output"
         if name in _STRUCTURED_LOADS:
-            slot = _STRUCTURED_LOADS[name]
-            return ReadProbe(
-                slot,
-                2 if output else slot,
-                tuple(_STRUCTURED_WORDS[i] for i in _STRUCTURED_INDICES),
-                "the loaded elements",
-                indices=_STRUCTURED_INDICES,
-            )
+            return ReadProbe.indexed(_STRUCTURED_LOADS[name], result.direction)
         # A round trip preserves u8. The CrossGL output declares its receiver
         # after the two ordinary buffers, so DXC uses u3 for a counter.
         receiver = 2 if output else 8

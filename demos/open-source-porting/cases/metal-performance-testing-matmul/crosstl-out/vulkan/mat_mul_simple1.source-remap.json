@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 211,
-        "endOffset": 5340,
+        "endLine": 208,
+        "endOffset": 5236,
         "file": "crosstl-out/vulkan/mat_mul_simple1.spvasm",
-        "length": 5340,
+        "length": 5236,
         "line": 1,
         "offset": 0
       },
