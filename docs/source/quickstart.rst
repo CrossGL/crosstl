@@ -114,7 +114,11 @@ as translation.
 The check catches undeclared names and incompatible vector widths in
 initializers, assignments, return values and arguments to declared functions.
 For example, assigning a ``vec3`` to a ``float`` requires selecting a component
-such as ``v.x``. If the shader uses built-ins specific to a target, pass a
+such as ``v.x``. The check also verifies matrix dimensions. A ``mat2x3``
+has two columns and three rows, so multiplying it on the right by a ``vec2``
+gives a ``vec3``. Multiplying it on the left by a ``vec3`` gives a ``vec2``.
+
+If the shader uses built-ins specific to a target, pass a
 backend name or alias, for example ``crosstl.check(source, backend="opencl")``
 for ``get_fence``. The check still generates no output. Translate and validate
 for the selected backend to verify target support and device limits.

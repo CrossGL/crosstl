@@ -1,4 +1,4 @@
-"""Reject implicit loss of vector components in CrossGL source.
+"""Check vector conversions and matrix operands in CrossGL source.
 
 A scalar can be splatted. Constructors can select components explicitly.
 An implicit change in the width of a vector has no common meaning across
@@ -10,10 +10,21 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..refusals import WGSLRefusal
 from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
-from .hub_types import call_name, component_result, iter_functions, type_from_node
-from .initializer_shapes import ShapeWalker, refuse_initializer_shape_mismatches
+from .hub_types import (
+    call_name,
+    component_result,
+    iter_functions,
+    type_from_name,
+    type_from_node,
+)
+from .initializer_shapes import (
+    ShapeWalker,
+    arithmetic_result_shape,
+    refuse_initializer_shape_mismatches,
+)
 from .lane_reads import type_spelling
 from .scoped_walk import parameter_type
 
@@ -67,6 +78,28 @@ class InvalidConversionError(TranslationDiagnostic):
         )
 
 
+class MatrixOperandError(TranslationDiagnostic):
+    """An operation on a matrix has incompatible dimensions."""
+
+    code = CODE_PREFIX + "crossgl-matrix-operands"
+
+    def __init__(self, node, left, right, target, *, result=None):
+        self.source_location = getattr(node, "source_location", None)
+        self.left_type = left[-1]
+        self.right_type = right[-1]
+        self.operator = node.operator
+        if result is not None:
+            reason = f"the result '{result[-1]}' does not fit the left operand"
+        elif self.operator in {"*", "*="}:
+            reason = "the inner dimensions must match"
+        else:
+            reason = "component-wise operations require matching shapes"
+        super().__init__(
+            f"cannot compute '{self.left_type} {self.operator} {self.right_type}' because {reason}",
+            target=target,
+        )
+
+
 class InvalidArgumentError(TranslationDiagnostic):
     """No overload accepts the vector shape of the supplied argument."""
 
@@ -110,6 +143,7 @@ class _CheckedValues(ShapeWalker):
         self.function = None
         self.lowering = lowering
         self.arithmetic = {}
+        self.matrix_results = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
         for function in iter_functions(program):
@@ -121,6 +155,7 @@ class _CheckedValues(ShapeWalker):
     def run(self, function, stage):
         if id(function) not in self.skip:
             self.arithmetic.clear()
+            self.matrix_results.clear()
             self.function = function
             self.result = type_from_node(function.return_type)
             super().run(function, stage)
@@ -131,6 +166,9 @@ class _CheckedValues(ShapeWalker):
 
     def _operand(self, value):
         if isinstance(value, A.BinaryOpNode):
+            shape = self.matrix_results.get(value)
+            if shape is not None:
+                return type_from_name(shape[-1]) if shape[0] == "vector" else None
             cached = self.arithmetic.pop(value, None)
             if cached:
                 return cached
@@ -171,6 +209,8 @@ class _CheckedValues(ShapeWalker):
                 self.result, node.value, f"in return from '{self.function.name}'"
             )
         elif isinstance(node, A.AssignmentNode) and node.operator in _ASSIGNMENTS:
+            if node.operator in {"*=", "+=", "-=", "/="}:
+                self._check_matrix_operands(node)
             self._conversion(
                 self.scope.infer_certain(node.target), node.value, "in assignment"
             )
@@ -179,11 +219,42 @@ class _CheckedValues(ShapeWalker):
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
 
+    def _check_matrix_operands(self, node):
+        # Component inference alone cannot represent a rectangular matrix.
+        # The walker visits children first, so use the known dimensions of
+        # inner products instead of walking the whole chain for each operand.
+        assignment = isinstance(node, A.AssignmentNode)
+        first, second = (
+            (node.target, node.value) if assignment else (node.left, node.right)
+        )
+        left = self.matrix_results.get(first) or self.value_shape(first)
+        right = self.matrix_results.get(second) or self.value_shape(second)
+        if left is None or right is None or "matrix" not in (left[0], right[0]):
+            return
+        shape = arithmetic_result_shape(node.operator.removesuffix("="), left, right)
+        if shape is None:
+            # WGSL already diagnoses mismatched matrices in its column-wise
+            # division helpers. Keep that refusal for both public entry points.
+            if (
+                self.target == "wgsl"
+                and node.operator in {"/", "/="}
+                and left[0] == right[0] == "matrix"
+            ):
+                raise WGSLRefusal.matrix_operands(node.operator)
+            raise MatrixOperandError(node, left, right, self.target)
+        if assignment:
+            if shape[:-1] != left[:-1]:
+                raise MatrixOperandError(node, left, right, self.target, result=shape)
+        else:
+            self.matrix_results[node] = shape
+
     def _check_arithmetic(self, node):
-        # A scalar can broadcast on either side. Matrices have their own
-        # product rules. Only two known vectors constrain each other.
+        # The component types settle vector arithmetic and broadcasts.
+        # A matrix has no component type here, even when its shape is known.
         left, right = self._operand(node.left), self._operand(node.right)
         if not left or not right:
+            if node.operator in {"*", "+", "-", "/"}:
+                self._check_matrix_operands(node)
             return
         if left.lanes != right.lanes and min(left.lanes, right.lanes) > 1:
             raise InvalidConversionError(

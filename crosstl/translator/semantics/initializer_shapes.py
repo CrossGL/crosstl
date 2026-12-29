@@ -42,6 +42,7 @@ from .scoped_walk import ScopedWalker, program_stages
 
 __all__ = [
     "ShapeWalker",
+    "arithmetic_result_shape",
     "InitializerShapeMismatchError",
     "refuse_initializer_shape_mismatches",
 ]
@@ -147,7 +148,7 @@ class ShapeWalker(ScopedWalker):
 
     def value_shape(self, expr):
         """``("vector", lanes, spelling)``, ``("matrix", columns, rows, spelling)``, ``("scalar", ...)`` or None."""
-        if isinstance(expr, (A.IdentifierNode, A.MemberAccessNode)):
+        if isinstance(expr, (A.IdentifierNode, A.MemberAccessNode, A.ArrayAccessNode)):
             declared = self.scope.node_type(expr)
             if declared is not None:
                 return _type_shape(declared)
@@ -207,37 +208,37 @@ class ShapeWalker(ScopedWalker):
         left, right = self.value_shape(expr.left), self.value_shape(expr.right)
         if left is None or right is None:
             return None
-        if left[0] == "scalar" and right[0] == "scalar":
+        return arithmetic_result_shape(expr.operator, left, right)
+
+
+def arithmetic_result_shape(operator, left, right):
+    """Vector or matrix result of two known operands, or None when the shapes do not combine."""
+    if left[0] == "scalar":
+        return None if right[0] == "scalar" else right
+    if right[0] == "scalar":
+        return left
+    if operator != "*" or not (_is_matrix(left) or _is_matrix(right)):
+        # Component-wise arithmetic needs two operands of one shape.
+        return left if left[:-1] == right[:-1] else None
+    if _is_matrix(left) and _is_matrix(right):
+        # matC1xR1 * matC2xC1 is matC2xR1.
+        if left[1] != right[2]:
             return None
-        if left[0] == "scalar":
-            return right
-        if right[0] == "scalar":
-            return left
-        if not (_is_matrix(left) or _is_matrix(right)):
-            # Component-wise vector arithmetic needs two vectors with the same number of components.
-            return left if left[:-1] == right[:-1] else None
-        if expr.operator != "*":
-            # Component-wise matrix arithmetic needs two matrices of one shape.
-            return left if left[:-1] == right[:-1] else None
-        if _is_matrix(left) and _is_matrix(right):
-            # matC1xR1 * matC2xC1 is matC2xR1.
-            if left[1] != right[2]:
-                return None
-            return (
-                "matrix",
-                right[1],
-                left[2],
-                _matrix_spelling_like(left, right[1], left[2]),
-            )
-        if _is_matrix(left):
-            # matCxR * vecC is vecR.
-            if left[1] != right[1]:
-                return None
-            return ("vector", left[2], _vector_spelling_like(left, left[2]))
-        # vecR * matCxR is vecC.
-        if right[2] != left[1]:
+        return (
+            "matrix",
+            right[1],
+            left[2],
+            _matrix_spelling_like(left, right[1], left[2]),
+        )
+    if _is_matrix(left):
+        # matCxR * vecC is vecR.
+        if left[1] != right[1]:
             return None
-        return ("vector", right[1], _vector_spelling_like(right, right[1]))
+        return ("vector", left[2], _vector_spelling_like(left, left[2]))
+    # vecR * matCxR is vecC.
+    if right[2] != left[1]:
+        return None
+    return ("vector", right[1], _vector_spelling_like(right, right[1]))
 
 
 def _is_matrix(shape):
