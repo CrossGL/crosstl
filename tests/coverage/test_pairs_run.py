@@ -495,18 +495,21 @@ def test_a_spirv_probe_translated_to_glsl_computes_what_the_native_probe_compute
 
 
 @pytest.mark.parametrize(
-    ("options", "selection"),
+    ("options", "selection", "workers"),
     [
-        ([], None),
-        (["--execute"], "available"),
-        (["--execute", "--runtimes", "vulkan-moltenvk"], "vulkan-moltenvk"),
-        (["--execute", "--runtimes", "none"], "none"),
-        (["--feature", "mad"], None),
-        (["--feature", "mad", "--execute"], "available"),
+        ([], None, None),
+        (["--execute"], "available", 4),
+        (["--execute", "--runtimes", "vulkan-moltenvk"], "vulkan-moltenvk", 4),
+        (["--execute", "--runtimes", "none"], "none", 4),
+        (["--feature", "mad"], None, None),
+        (["--feature", "mad", "--execute"], "available", 4),
+        (["--execute", "--jobs", "0"], "available", 4),
+        (["--execute", "--jobs", "1"], "available", 1),
+        (["--execute", "--jobs", "8"], "available", 4),
     ],
 )
 def test_the_cli_measures_the_cells_a_report_defines(
-    monkeypatch, tmp_path, capsys, options, selection
+    monkeypatch, tmp_path, capsys, options, selection, workers
 ):
     source = tmp_path / "rows.json"
     report.write({**report.build([], [], []), "backends": rows()}, source)
@@ -523,8 +526,8 @@ def test_the_cli_measures_the_cells_a_report_defines(
     monkeypatch.setattr(runner, "run", run)
     requested = []
 
-    def execute(results, runtimes="available"):
-        requested.append(runtimes)
+    def execute(results, runtimes="available", workers=4):
+        requested.append((runtimes, workers))
         return results, []
 
     monkeypatch.setattr(execution, "run", execute)
@@ -542,7 +545,7 @@ def test_the_cli_measures_the_cells_a_report_defines(
         ]
     )
     assert status == 0
-    assert requested == ([] if selection is None else [selection])
+    assert requested == ([] if selection is None else [(selection, workers)])
     if "--feature" in options:
         suffix = " [compile only]" if selection else ""
         assert (

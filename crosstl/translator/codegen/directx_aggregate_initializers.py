@@ -574,6 +574,12 @@ class DirectXAggregateInitializerMixin:
             code += "    return value;\n}\n\n"
         return code
 
+    def generate_struct_constructor_argument(self, argument, field_type):
+        """An array list for a member, as in ``P { y: {1, 2} }``, or ``None`` for a value HLSL takes as it is."""
+        if argument is None:
+            return None
+        return self.hlsl_array_value_arguments.argument(argument, field_type)
+
     def generate_hlsl_struct_constructor_call(self, type_name, args, named_args=None):
         if type_name in getattr(self, "function_return_types", {}):
             return None

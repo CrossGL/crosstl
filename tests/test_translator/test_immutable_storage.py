@@ -360,6 +360,132 @@ def test_contract_covers_16_bit_floating_storage(tmp_path, target, element):
     _compile(generated, target, tmp_path)
 
 
+# A group that has no rows exits before the loop. Groups with a partial
+# tile leave the loop early. All 128 invocations still owe every barrier.
+ROW_BODY = """
+  uint row = group * 4u;
+  uint count = flags[group];
+  if (row >= count) { return; }
+  for (uint r = 0; r < 4u && row + r < count; r++) {
+    uint total = simd_sum(lane + r);
+    if (lane == 0u) { results[row + r] = total; }
+  }
+"""
+ROW_ENTRY = """#include <metal_stdlib>
+using namespace metal;
+[[kernel]] void masked_sums(
+    const device uint* flags [[buffer(0)]],
+    device uint* results [[buffer(1)]],
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+%s}
+"""
+SUBGROUP_ROWS = ROW_ENTRY % ROW_BODY
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_immutable_limits_allow_a_different_trip_count_per_subgroup(tmp_path, target):
+    report, errors = _translate(tmp_path, target, SUBGROUP_ROWS)
+    assert not errors, errors
+    (artifact,) = report.to_json()["artifacts"]
+    generated = (tmp_path / artifact["path"]).read_text()
+    (record,) = parse_immutable_storage_header(generated)
+    assert record["sourceResource"]["parameter"] == "flags"
+    assert "crossgl_subgroup_running" in generated
+    _compile(generated, target, tmp_path)
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+@pytest.mark.parametrize(
+    "source,contract",
+    [
+        (SUBGROUP_ROWS, ()),
+        (SUBGROUP_ROWS.replace("flags[group]", "flags[lane]"), CONTRACT),
+        (ROW_ENTRY % ("  flags += lane;\n" + ROW_BODY), CONTRACT),
+        (SUBGROUP_ROWS.replace("flags[group]", "flags[group] + lane"), CONTRACT),
+    ],
+    ids=("uncontracted", "lane-index", "moved-view", "lane-count"),
+)
+def test_immutable_limits_require_uniform_views_and_indices(
+    tmp_path, target, source, contract
+):
+    report, errors = _translate(tmp_path, target, source, contract)
+    assert report.to_json()["summary"]["translatedCount"] == 0
+    assert SUBGROUP_REFUSAL in errors[0]["code"], errors
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_immutable_entry_name_does_not_cover_a_local_array(tmp_path, target):
+    source = ROW_ENTRY % (
+        "  { uint flags[4] = {lane, lane, lane, lane};\n" + ROW_BODY + "  }\n"
+    )
+    report, errors = _translate(tmp_path, target, source)
+    assert report.to_json()["summary"]["translatedCount"] == 0
+    # HLSL renames the local before the contract check. GLSL still sees
+    # the shadowing and rejects the contract itself.
+    expected = SUBGROUP_REFUSAL if target == "directx" else CONTRACT_REFUSAL
+    assert expected in errors[0]["code"], errors
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_immutable_entry_name_does_not_cover_another_view(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+void reduce_rows(const device uint* flags, device uint* results, uint group, uint lane) {
+%s}
+[[kernel]] void masked_sums(
+    const device uint* flags [[buffer(0)]],
+    device uint* results [[buffer(1)]],
+    const device uint* other [[buffer(2)]],
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  reduce_rows(other, results, group, lane + flags[group]);
+}
+""" % ROW_BODY
+    report, errors = _translate(tmp_path, target, source)
+    assert report.to_json()["summary"]["translatedCount"] == 0
+    assert SUBGROUP_REFUSAL in errors[0]["code"], errors
+
+
+def test_immutable_subgroup_limits_execute_natively(tmp_path):
+    if os.environ.get(REQUIRE_ENV) != "1":
+        pytest.skip(f"set {REQUIRE_ENV}=1 for native immutable storage checks")
+    from tests.test_translator.test_loop_updates import _execute
+
+    target = {"darwin": "metal", "linux": "opengl", "win32": "directx"}[sys.platform]
+    descriptor, package = _package(tmp_path, target, SUBGROUP_ROWS)
+    # Four subgroups execute two, zero, three and four iterations.
+    counts = [2, 4, 11, 18]
+    initial = [0xA5A5A5A5] * 16 + GUARD
+    expected = initial.copy()
+    for row in range(16):
+        if row < counts[row // 4]:
+            expected[row] = sum(lane + row % 4 for lane in range(WIDTH))
+    inputs = _bound_values(
+        descriptor, {"flags": _payload(counts), "results": _payload(initial)}
+    )
+    outputs = _bound_values(descriptor, {"results": _payload(expected)})
+    request = build_native_loader_dispatch_request(
+        descriptor,
+        package,
+        inputs,
+        outputs,
+        {"workgroupCount": [1, 1, 1], "workgroupSize": [THREADS, 1, 1]},
+        observe_inputs=sorted(_bound_values(descriptor, {"flags": 0})),
+        expected_target=target,
+    )
+    work = tmp_path / "native"
+    work.mkdir()
+    _execute(
+        request,
+        outputs,
+        work,
+        original_source=SUBGROUP_ROWS,
+        original_entry=ENTRY,
+        compare_with_original=target == "metal",
+    )
+
+
 UNSAFE_HELPERS = """
 uint aliased_flag(const device uint* view, uint index) {
   const device uint* alias = view;

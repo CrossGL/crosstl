@@ -122,6 +122,46 @@ high product words, carries or borrows. The host computes each pair independentl
 negative signed products and both overflowing and non-overflowing unsigned inputs. The baseline
 uses the same two stores so their index calculations do not change the operation's semantic ID.
 
+The scalar HLSL and Slang interlocked exchanges with an out argument keep their original
+atomic destination. Each invocation writes the returned word into a separate slot. Complementing
+integer results and negating the finite float makes this store distinguishable from untouched
+memory. The host checks both successful and unsuccessful comparisons, every prior value and
+the remaining padding against the initial buffer. These launches do not test contention.
+
+The scalar WGSL, GLSL and GLSL ES atomics that return a word start with a distinct value
+in each destination. A second range receives the complement of the original word. The
+host checks each update, each returned word and the remaining padding independently.
+The WGSL load must leave the destination unchanged. GLSL compare-and-swap sees both a
+matching and a mismatching comparison. The baseline includes the second store so the
+probe's identity still describes the operation under test. The direct ES host permits
+the second store only at the fixed per-invocation offset. It can observe a dropped
+store without dispatching a translation with an unknown or overlapping address.
+
+The ten SPIR-V core atomic probes preserve the return value in both the module that
+glslang emits and the CrossGL source. The matching host check respects the signed
+and unsigned minimum and maximum instructions. The additional store uses a slot
+that only its invocation writes.
+
+The eleven Rust integer atomics with an operand also retain the original word.
+The host checks unsigned subtraction modulo 2³². It expects the desired value before
+the comparator for `atomic_compare_exchange`, matching the rust-gpu call order.
+It seeds both matching and mismatching comparisons. These checks use one
+destination per invocation and do not test contention or memory ordering.
+
+HLSL and Slang `sincos` store both sine lanes and both cosine lanes in a four-component output.
+The native check uses double-precision host values at the same binary32 inputs and the existing
+matrix tolerance for approximate functions. The shader comparison retains its original precision.
+
+The three-lane `frexp` and `modf` probes for GLSL, GLSL ES, WGSL and the SPIR-V pointer forms
+store the fraction and the exponent or whole part independently. The host checks both against
+the same finite binary32 inputs and checks every padding word in the two output vectors.
+The WGSL and SPIR-V probes keep their native result forms and operation identities.
+
+For HLSL and Slang the two-lane decomposition probes pack both vectors in one four-lane
+store. DXC can clear the signs of the `frexp` mantissas in DXIL. Only this native check
+allows a consistently nonnegative mantissa vector in place of the signed one. Both
+exponent lanes remain exact and the Vulkan reference always keeps the input signs.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
@@ -138,6 +178,10 @@ the native module must use `UnpackHalf2x16` and write two float32 lanes per invo
 zeros and finite normal values into both positions. Check all 128 widened words, including the sign of zero,
 and every unused word against the host before comparing the translation bit for bit. Normalized integer
 unpacks still need a separate rounding check and remain outside this comparison.
+
+The HLSL half square, half2 reinterpretations and `dot2add` require a 16-bit float type in
+the native Vulkan module. If both modules widen to float32, matching outputs cannot verify
+the binary16 operation. Only the native reference needs that representation.
 
 HLSL's `asfloat16`, `asint16` and `asuint16` probes truncate their two inputs to a 2⁻⁸ grid before
 converting them to binary16. Every point in their input range is exactly representable. Check the
@@ -277,7 +321,19 @@ selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bound
 constant for both observable shaders.
 A browser rejection of a native probe (such as a conditional between two structures)
 remains visible as an unrun comparison. The pair matrix keeps its original
-probe shapes. Templates that write only a local array receive no execution credit.
+probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+
+For WebGL 2 operators, types and control flow translated to desktop GLSL or GLSL ES,
+the Linux job also compares independently validated fragment colors. The original
+source and translation keep their compiler checks. The extra draw may add only
+the same color projections as the direct row and its short-circuit sentinel.
+Chromium uploads loose uniform arrays. The target runs in an isolated llvmpipe
+context with its own std140 block. The host verifies array types, offsets, strides,
+block size, binding and output location, then checks all 64 components against
+the native readback and independent host arithmetic. The target's surrounding
+pixels must remain clear. Missing readbacks leave the comparison unmeasured.
+Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
+GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
 
 For a local replay, install the locked Node packages with
 `npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`
@@ -317,6 +373,10 @@ outcomes of compare-and-swap. The three atomic counter probes dispatch just one 
 total per initial value. The worker reflects the active counter binding and size, then checks
 both the returned word and the final counter against a host calculation, including wraparound
 at zero and the maximum unsigned word. These probes do not measure synchronization.
+For translations between GLSL and GLSL ES, each side runs on its own API in a separate
+worker. Both must pass the same counter and guard checks. Only a valid reference can
+establish a translation error. The detail records both contexts and any desktop replay
+at a lower shader version. Original compiler validation still uses the published sources.
 
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
@@ -350,6 +410,15 @@ zero divisors and both ways to enter the second branch. Lanes 3 and 4 of every g
 initial output words. A native probe that deviates from this pattern cannot serve as a reference.
 Once the reference matches, a missing or extra write in the translation counts as a wrong result.
 
+The ES worker draws selected fragment stages before compute dispatches. It renders a 4 by 4
+viewport inside a 6 by 6 RGBA32F framebuffer with both triangle windings. A host calculation
+checks every component, including discarded pixels, the border, fragment coordinates, flat
+interpolation and both attachments of the multiple-output probe. The native shader must agree
+with this calculation before the translated shader can earn a readback.
+For direct ES derivatives, three smooth input planes have distinct, nonzero slopes along each
+axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
+varying in alpha. Pair and IR checks keep the original buffer-based probes.
+
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa
@@ -371,15 +440,30 @@ The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU de
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
-its own slot. Increment and decrement need no additional input buffer. The host verifies the device's
+its own slot. Legacy signed updates and C11 signed fetches, exchanges and loads store the
+returned word in a separate slot. The host checks it against the original preload, independently
+of the operation's final value. Loads must leave the entire first range unchanged. A C11 probe
+uses the same ordering for the second store as the original operation.
+Loads, increments and decrements need no additional input buffer. The host verifies the device's
 atomic word size and alignment and checks native results against signed integer arithmetic before
 comparing the translation. These checks cover the resulting values. Contention and memory ordering
-require separate tests. Weak exchanges, loads without a visible result and operations on flags remain
+require separate tests. The legacy signed compare-and-swap probes cover matching and nonmatching
+operands. Their generated helper uses a strong device-scope comparison with a private expected
+word. The host checks the helper and its single call before running the entire translated source.
+Weak exchanges, loads without a visible result and operations on flags remain
 compile-only. The host checks all output words, eight guard words and every input word after the launch.
 Integer results must match bit for bit, including words that look like floating-point NaNs.
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
+
+The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
+conversion from `float` in a `uint2`. The host computes both words from the same
+binary32 inputs. Inputs include halfway cases and values beyond 32 bits. Only
+saturating conversions receive out-of-range values, infinities and NaN. For
+`upsample(int, uint)`, the low word must match the unsigned argument and the
+high word must retain every bit of the signed argument. A failed native check
+leaves the runtime comparison unmeasured.
 
 The scalar OpenCL C calls to `fract`, `frexp`, `lgamma_r`, `modf`, `remquo` and `sincos` store both the return value
 and the value written through the private pointer in a `float2`. The host checks both lanes against
@@ -430,6 +514,13 @@ array. The `shuffle` and `shuffle2` rows check both selectors, including masks w
 Small integer-valued operands keep all three components of `cross` exact and its fourth lane must
 be zero. The vector memory checks exclude the half-precision overloads.
 
+The direct OpenCL C rows use full-width buffers for seven binary64 bit casts and the
+five `convert_double` spellings. On a little-endian 64-bit PoCL device with `cl_khr_fp64`,
+the host checks both words of each native result before comparing the translation.
+The bit casts preserve the original bits, including the sign of zero. Widening a finite
+binary32 value is exact in every rounding mode, so these checks cannot distinguish
+equivalent rounding suffixes. The pair and IR probes keep their original layouts.
+
 The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
 with the signedness of its operand and applies saturation after adding the accumulator.
 Signed accumulators have their own buffer. Unsigned ones use the next packed word.
@@ -444,6 +535,8 @@ The two selection probes compare exact words using finite operands.
 For the scalar 32-bit `as_float`, `as_int` and `as_uint` casts, the original word is the
 expected result. The host verifies both signed zeros, the smallest and largest normal
 magnitudes and neighboring values around one before comparing the translation.
+For `as_char` and `as_uchar`, every individual bit and its complement appear in the
+input bytes. The host checks the full output word after sign or zero extension.
 
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
@@ -593,7 +686,7 @@ against the expected permutation before comparing the translation.
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run
 also checks the queue at u8 and its counter at binding 2 for DXC, Rust, WGSL and direct
-SPIR-V, or 9 for GLSL and Slang. Rust's `IncrementCounter` only binds the result and
+SPIR-V, or 9 for GLSL, GLSL ES and Slang. Rust's `IncrementCounter` only binds the result and
 counter. Check the complete native queue before comparing those two buffers. All runs
 start from the same nonzero counter. The native result must match the expected bytes
 before the matrix compares the translation.

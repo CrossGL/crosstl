@@ -679,6 +679,10 @@ class MetalLocalDeclarationMixin:
             return mapped_type
 
         self.current_metal_native_width_names.add(getattr(node, "name", None))
+        return self.metal_native_storage_declaration_type(declared_type, mapped_type)
+
+    def metal_native_storage_declaration_type(self, declared_type, mapped_type):
+        """Keep the native element width and dimensions of an addressable object."""
         source_type = self.type_name_string(declared_type)
         base_type, array_suffix = split_array_type_suffix(source_type)
         native_type = self.metal_native_narrow_bitcast_storage_type(base_type)

@@ -13,6 +13,10 @@ an entry point input of no stage in WGSL, and in SPIR-V, Slang, HLSL, CUDA, HIP 
 ``grid_origin`` and ``grid_size`` describe the region of a stage-in dispatch, which no other target has, and the
 threadgroup memory of a fragment function is the memory of a tile. Both are refused, and so are a thread's quad and
 its number in it for CUDA and HIP, whose output made them kernel arguments.
+
+Mesh and object functions take ``threads_per_threadgroup``, ``threadgroups_per_grid`` and ``threads_per_grid`` too. HLSL
+and Slang have no inputs for them in these stages, so they become reads of the built-in variables, which
+:mod:`.glsl_mesh_stages` writes for each target.
 """
 
 from __future__ import annotations
@@ -28,6 +32,9 @@ __all__ = ["MetalDispatchInputUnsupportedError", "lower_metal_dispatch_inputs"]
 _CARRYING = frozenset({"metal", "cgl", "crossgl", ""})
 _DIRECT = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
 _HLSL = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+_SLANG = frozenset({"slang"})
+_MESH_STAGES = frozenset({"mesh", "task", "amplification", "object"})
+_MESH_SIZES = frozenset({"gl_WorkGroupSize", "gl_NumWorkGroups"})
 _RENAMED = {
     "dispatch_threads_per_threadgroup": "gl_WorkGroupSize",
     "dispatch_simdgroups_per_threadgroup": "gl_NumSubgroups",
@@ -102,6 +109,33 @@ def _computed(name, declared):
     return result if constructor is None else call(constructor, [result])
 
 
+def _lower_mesh_stage(entry, target):
+    """Read the sizes of the dispatch in a mesh or task stage from CrossGL's built-in variables."""
+    body = getattr(getattr(entry, "body", None), "statements", None)
+    if not isinstance(body, list):
+        return
+    kept, prologue = [], []
+    for parameter in entry.parameters or []:
+        value = type_from_node(parameter.param_type)
+        read = None
+        for _attribute, name in _names(parameter):
+            if name in _MESH_SIZES and target in _HLSL | _SLANG:
+                read = A.IdentifierNode(name)
+                if value is not None and value.lanes < 3:
+                    read = A.MemberAccessNode(read, "xyz"[: value.lanes])
+            elif name == "threads_per_grid" and value is not None:
+                read = _threads_per_grid(value.lanes)
+        constructor = None if read is None or value is None else _constructor(value)
+        if read is None:
+            kept.append(parameter)
+        else:
+            read = read if constructor is None else call(constructor, [read])
+            prologue.append(A.VariableNode(parameter.name, parameter.param_type, read))
+    if prologue:
+        entry.parameters = kept
+        body[:0] = prologue
+
+
 def _names(parameter):
     for attribute in getattr(parameter, "attributes", None) or []:
         yield attribute, str(getattr(attribute, "name", "") or "")
@@ -166,6 +200,8 @@ def lower_metal_dispatch_inputs(program, source, target) -> None:
             continue
         if kind == "compute":
             _lower_kernel(entry, target)
+        elif kind in _MESH_STAGES:
+            _lower_mesh_stage(entry, target)
         elif kind == "fragment":
             for parameter in entry.parameters or []:
                 if _is_threadgroup_memory(parameter):

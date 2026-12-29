@@ -149,6 +149,7 @@ class _Folder:
 
     def run(self):
         for constant in getattr(self.program, "constants", None) or []:
+            self.visit_children(constant)
             self.scope.declare(constant.name, constant.const_type)
             if constant.const_type is not None:
                 self.program_constant_types[constant.name] = constant.const_type
@@ -179,6 +180,7 @@ class _Folder:
     def declare_variables(self, variables):
         for variable in variables:
             if isinstance(variable, A.VariableNode):
+                self.visit_children(variable)
                 self.scope.declare(variable.name, variable.var_type)
                 if "const" in {
                     str(q) for q in variable.qualifiers or []

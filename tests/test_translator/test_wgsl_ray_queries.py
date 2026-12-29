@@ -193,3 +193,26 @@ def test_spirv_ray_queries_reach_wgsl(tmp_path):
     # A private query of the entry point is a local variable, which is all that naga takes.
     assert code.index("fn compute_main") < code.index("var q: ray_query;")
     assert re.search(r"i32\(rayQueryGetCommittedIntersection\(&q\)", code)
+
+
+def test_a_hit_is_committed_at_a_distance_from_a_buffer(tmp_path):
+    source = """#include <metal_stdlib>
+#include <metal_raytracing>
+using namespace metal;
+using namespace metal::raytracing;
+kernel void k(instance_acceleration_structure scene [[buffer(0)]], device float* t [[buffer(1)]],
+              device float* o [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  ray r; r.origin = float3(0, 0, -1); r.direction = float3(0, 0, 1); r.min_distance = 0; r.max_distance = 100;
+  intersection_query<triangle_data, instancing> q; intersection_params p; q.reset(r, scene, p);
+  while (q.next()) {
+    if (q.get_candidate_intersection_type() == intersection_type::bounding_box) q.commit_bounding_box_intersection(t[i]);
+    else q.commit_triangle_intersection();
+  }
+  o[i] = q.get_committed_distance();
+}
+"""
+    # naga does not evaluate an operand of rayQueryGenerateIntersection that reads memory.
+    code = _wgsl(tmp_path, source, ".metal")
+    assert re.search(
+        r"let (\w+): f32 = t\[i\];\s*rayQueryGenerateIntersection\(&q, \1\);", code
+    )

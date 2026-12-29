@@ -16,6 +16,7 @@ MISSING = "slangc or spirv-dis is not installed"
 COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
 IMAGE = "native image probe failed the host check: computes different results from the native probe\n"
 SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
+PIXELS = "native fragment pixels differ from the expected framebuffer"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -370,7 +371,13 @@ def test_missing_hosts_and_legacy_conditional_skips_leave_no_readback_issue(
 
 @pytest.mark.parametrize(
     "name,group",
-    [("atom_add", "atomic"), ("atomic_compare_exchange_strong", "c11-atomic")],
+    [
+        ("atom_add", "atomic"),
+        ("atom_cmpxchg", "atomic"),
+        ("atomic_cmpxchg", "atomic"),
+        ("atomic_load", "c11-atomic"),
+        ("atomic_compare_exchange_strong", "c11-atomic"),
+    ],
 )
 def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     device = "opencl-pocl"
@@ -422,10 +429,30 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "Native word 1 is 0x00000000, expected 0x00800000.",
         ),
         (
+            "as_char",
+            "as-type",
+            "as_short",
+            "native as_type result differs from the original word\n"
+            "Native word 23 is 0x00000080, expected 0xffffff80.",
+        ),
+        (
             "convert_char_sat_rte",
             "explicit-conversions",
             "convert_long_sat_rte",
             "native conversion differs from the expected integer words",
+        ),
+        (
+            "convert_long_sat_rte",
+            "explicit-conversions",
+            "convert_int_sat_rte",
+            "native 64-bit OpenCL result differs from the expected words\n"
+            "Native word 1 is 0x00000100, expected 0x00000000.",
+        ),
+        (
+            "upsample",
+            "integer",
+            "mul_hi",
+            "native 64-bit OpenCL result differs from the expected words",
         ),
         (
             "mul_hi",
@@ -487,6 +514,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "geometric",
             "dot",
             "native vector result differs from the expected words",
+        ),
+        (
+            "as_double",
+            "as-type",
+            "as_half",
+            "native binary64 result differs from the expected words\n"
+            "Native word 1 is 0x00000001, expected 0x00000000.",
+        ),
+        (
+            "convert_double_rte",
+            "explicit-conversions",
+            "convert_float_rte",
+            "native binary64 result differs from the expected words",
         ),
     ],
 )
@@ -550,6 +590,11 @@ def _runtime_cell(target, *features, source="spirv"):
             "native atomic update differs from the expected words",
         ),
         (
+            "function",
+            "atomicCompSwap",
+            "native atomic return differs from the expected words",
+        ),
+        (
             "compute",
             "atomic-compare-exchange",
             "native shared atomic results differ from the expected values",
@@ -564,6 +609,9 @@ def _runtime_cell(target, *features, source="spirv"):
             "shared-2d-array",
             "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
         ),
+        ("stage", "fragment", PIXELS),
+        ("graphics", "front-facing", PIXELS),
+        ("control-flow", "discard", PIXELS),
         (
             "function",
             "atomicCounter",
@@ -723,6 +771,26 @@ def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
     feature = _supported(
         "shared-memory",
         category="compute",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the translation needs a different fragment interface",
+        "missing ES fragment context",
+        "native fragment pixels differ",
+        PIXELS + "\nunrelated diagnostic",
+    ],
+)
+def test_unverified_fragment_pixels_are_not_diagnoses(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "fragment-coordinate",
+        category="graphics",
         linked=device,
         unrun=[f"on {device}, {reason}"],
     )

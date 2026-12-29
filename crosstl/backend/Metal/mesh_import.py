@@ -9,23 +9,19 @@ stage.
 
 CrossGL declares a mesh stage's outputs as ``@vertices``, ``@primitives`` and ``@indices`` out arrays and sizes them
 with ``SetMeshOutputCounts(vertices, primitives)``, the HLSL form, which HLSL, GLSL, SPIR-V and Metal all lower. The
-importer rewrites each Metal method onto that form:
+importer writes each Metal method in that form where it stands:
 
 * ``set_vertex(i, v)`` and ``set_primitive(i, p)`` store into the vertex and primitive arrays.
-* ``set_primitive_count(n)`` becomes ``SetMeshOutputCounts(NV, n)``. HLSL requires the call once, in uniform control
-  flow, before any output is written; the importer accepts the Metal call only as a single top-level statement of
-  the function body that no output store or ``return`` precedes, and refuses every other placement. Metal leaves
-  the vertex count implicit, so the declared maximum ``NV`` is used; vertices that no index names are never
-  rasterized.
-* ``set_index(i, value)`` writes one component of a primitive's index vector, which DXC rejects for mesh index
-  outputs (they must be written as whole vectors). For line and triangle meshes the importer stages the 8-bit
-  indices in threadgroup memory, then, after a threadgroup barrier at the end of the function, one invocation copies
-  every primitive's indices into the index array as whole vectors. Point meshes have one index per primitive and
-  store it directly. Because every invocation must reach that barrier, a mesh function that stages indices and
-  returns early is refused.
+* ``set_primitive_count(n)`` becomes ``SetMeshOutputCounts(NV, n)``. Metal leaves the vertex count implicit, so the
+  declared maximum ``NV`` is used; vertices that no index names are never rasterized.
+* ``set_index(i, value)`` stores into one component of a primitive's index vector, ``indices[i / 3][i % 3]``, and
+  ``set_indices`` into two or four. Point meshes have one index per primitive.
+* A function that takes the mesh object takes the three arrays.
 
-Other uses of the mesh object, ``set_indices``, a missing ``set_primitive_count`` and a mesh type whose arguments
-are not constant are refused through :meth:`refuse_import`.
+Metal lets any invocation call these methods in any order. The other targets do not, so
+:func:`crosstl.translator.semantics.mesh_output_order.order_mesh_outputs` puts the counts first and joins the indices of
+a primitive. A mesh function that never calls ``set_primitive_count``, other uses of the mesh object and a mesh type
+whose arguments are not constant are refused through :meth:`refuse_import`.
 
 A Metal ``[[object]]`` function becomes a CrossGL task stage. Its ``object_data`` payload reference is threadgroup
 memory that every invocation of the group shares, so it becomes a ``groupshared`` local of the payload type, the
@@ -43,15 +39,29 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .MetalAst import MethodCallNode, ReturnNode, VariableNode
+from .MetalAst import (
+    AssignmentNode,
+    CallNode,
+    FunctionCallNode,
+    InitializerListNode,
+    MethodCallNode,
+    PostfixOpNode,
+    ReturnNode,
+    UnaryOpNode,
+    VariableNode,
+    VectorConstructorNode,
+)
 
 __all__ = ["MetalMeshImport", "MetalMeshOutput", "MetalObjectFunction"]
 
 _MESH_TYPE = re.compile(r"^(?:::)?(?:metal\s*::\s*)?mesh\s*<(?P<args>.*)>$", re.DOTALL)
 _TOPOLOGY = {"point": 1, "line": 2, "triangle": 3}
 _INDEX_TYPES = {1: "uint", 2: "uvec2", 3: "uvec3"}
-_OUTPUT_METHODS = frozenset({"set_vertex", "set_primitive", "set_index", "set_indices"})
-_MESH_METHODS = _OUTPUT_METHODS | {"set_primitive_count"}
+_MESH_METHODS = frozenset(
+    {"set_vertex", "set_primitive", "set_index", "set_indices", "set_primitive_count"}
+)
+_INDEX_VECTORS = {"uchar2": 2, "uchar4": 4}
+_CHANGES = (AssignmentNode, CallNode, FunctionCallNode, MethodCallNode, PostfixOpNode)
 _GRID_TYPE = re.compile(r"^(?:::)?(?:metal\s*::\s*)?mesh_grid_properties$")
 _BREAKABLE = frozenset(
     {"ForNode", "WhileNode", "DoWhileNode", "RangeForNode", "SwitchNode"}
@@ -120,6 +130,68 @@ def _returns_inside_breakable(node, inside=False, seen=None):
     )
 
 
+def _value_type(declared):
+    """The type ``declared`` without its reference and the address space of a local."""
+    return re.sub(r"\b(?:thread|const)\b|&", " ", str(declared)).strip()
+
+
+def _single_value(value):
+    """The one value of the initializer ``value``: ``m`` for ``{m}`` and ``Mesh(m)``."""
+    items = [value]
+    if isinstance(value, InitializerListNode):
+        items = value.elements
+    elif isinstance(value, (VectorConstructorNode, FunctionCallNode)):
+        items = value.args
+    return items[0] if len(items) == 1 else None
+
+
+def _drop_other_names(function, mesh_name, is_mesh_type):
+    """Use ``mesh_name`` for the locals of ``function`` that name the same mesh: a copy is the same mesh in Metal."""
+    declared = [item.name for item in function.params]
+    declared += [
+        node.name
+        for node in _walk(getattr(function, "body", None))
+        if isinstance(node, VariableNode) and node.vtype
+    ]
+    others = {mesh_name}
+
+    def is_another_name(statement):
+        if not isinstance(statement, AssignmentNode) or statement.operator != "=":
+            return False
+        name, value = statement.left, _single_value(statement.right)
+        if (
+            isinstance(name, VariableNode)
+            and name.vtype
+            and is_mesh_type(name.vtype)
+            and isinstance(value, VariableNode)
+            and value.name in others
+            and declared.count(name.name) == declared.count(mesh_name) == 1
+        ):
+            others.add(name.name)
+            return True
+        return False
+
+    def drop(statements):
+        statements[:] = [item for item in statements if not is_another_name(item)]
+
+    lists = [getattr(function, "body", None)]
+    lists += [
+        value
+        for node in _walk(lists[0])
+        for value in getattr(node, "__dict__", {}).values()
+    ]
+    for statements in lists:
+        if isinstance(statements, list):
+            drop(statements)
+    for node in _walk(getattr(function, "body", None)):
+        if isinstance(node, VariableNode) and node.name in others:
+            node.name = mesh_name
+
+
+def function_is_stage(function):
+    return getattr(function, "qualifier", None) == "mesh"
+
+
 @dataclass
 class MetalObjectFunction:
     """The CrossGL task-stage form of one Metal ``[[object]]`` function."""
@@ -148,15 +220,15 @@ class MetalMeshOutput:
     vertices: str = ""
     primitives: str = ""
     indices: str = ""
-    count: str = ""
-    staging: str = ""
-    invocation: str = ""
-    added_invocation: bool = False
-    count_statement: object = None
 
     @property
     def index_width(self):
         return _TOPOLOGY[self.topology]
+
+    @property
+    def arrays(self):
+        """The names of the output arrays, in the order in which functions take them."""
+        return [name for name in (self.vertices, self.primitives, self.indices) if name]
 
 
 class MetalMeshImport:
@@ -164,6 +236,41 @@ class MetalMeshImport:
 
     current_metal_mesh_output = None
     current_metal_object_function = None
+    # The functions of a program with mesh functions, by name.
+    metal_mesh_callees = None
+
+    def collect_metal_mesh_callees(self, functions):
+        self.metal_mesh_callees = None
+        self.metal_mesh_arguments = {}
+        if not any(map(function_is_stage, functions)):
+            return
+        self.metal_mesh_callees = {}
+        for function in functions:
+            self.metal_mesh_callees.setdefault(function.name, []).append(function)
+        for function in functions:
+            parameter = self.metal_mesh_parameter(function)
+            if parameter is None:
+                continue
+            _drop_other_names(function, parameter.name, self.is_metal_mesh_type)
+            for node in _walk(getattr(function, "body", None)):
+                if isinstance(node, FunctionCallNode):
+                    if node.name in self.metal_mesh_callees:
+                        self.metal_mesh_arguments.update(
+                            (id(argument), argument) for argument in node.args
+                        )
+
+    def metal_mesh_parameter(self, function):
+        """The mesh object that ``function`` takes, or ``None``."""
+        for parameter in function.params:
+            kind = getattr(parameter, "vtype", "")
+            if str(kind).strip() != "auto" and self.is_metal_mesh_type(kind):
+                return parameter
+        return None
+
+    def is_metal_mesh_type(self, declared):
+        """Whether a mesh object can be declared ``declared``, which may be a reference or ``auto``."""
+        kind = _value_type(declared)
+        return kind == "auto" or isinstance(self.metal_mesh_type_arguments(kind), tuple)
 
     def is_metal_mesh_object(self, node):
         output = self.current_metal_mesh_output
@@ -233,71 +340,42 @@ class MetalMeshImport:
                 for attribute in getattr(candidate, "attributes", []) or []
             ):
                 output.payload_parameters.add(id(candidate))
-        if not self.validate_metal_mesh_calls(output):
+        if not self.sets_metal_primitive_count(function, parameter.name):
+            self.refuse_import(
+                f"Metal mesh function '{name}' never calls set_primitive_count, which CrossGL's "
+                "SetMeshOutputCounts takes the number of primitives from"
+            )
             return None
         return output
 
-    def validate_metal_mesh_calls(self, output):
-        """Check where the function calls the mesh methods; record a refusal and return ``False`` if it cannot."""
-        name = output.function.name
-        body = list(getattr(output.function, "body", None) or [])
-        mesh_name = output.parameter.name
-        calls = [
-            node
-            for node in _walk(body)
-            if isinstance(node, MethodCallNode)
-            and isinstance(node.object, VariableNode)
-            and node.object.name == mesh_name
-        ]
-        unsupported = sorted({call.method for call in calls} - _MESH_METHODS)
-        if unsupported:
-            self.refuse_import(
-                f"Metal mesh function '{name}' calls metal::mesh::{', '.join(unsupported)}, which has no CrossGL form"
-            )
+    def sets_metal_primitive_count(self, function, mesh_name, seen=()):
+        """Whether ``function``, or one that it passes its mesh object to, calls ``set_primitive_count``."""
+        if function in seen:
             return False
-        if any(call.method == "set_indices" for call in calls):
-            self.refuse_import(
-                f"Metal mesh function '{name}' calls metal::mesh::set_indices; import writes one index at a time "
-                "with set_index"
-            )
-            return False
-        counts = [call for call in calls if call.method == "set_primitive_count"]
-        top_level = [
-            statement for statement in body if any(statement is call for call in counts)
-        ]
-        if len(counts) != 1 or len(top_level) != 1:
-            self.refuse_import(
-                f"Metal mesh function '{name}' must call set_primitive_count exactly once, as a top-level "
-                "statement, for CrossGL's SetMeshOutputCounts"
-            )
-            return False
-        position = next(i for i, statement in enumerate(body) if statement is counts[0])
-        for statement in body[:position]:
-            for node in _walk(statement):
-                if isinstance(node, ReturnNode) or (
-                    isinstance(node, MethodCallNode)
+        for node in _walk(list(getattr(function, "body", None) or [])):
+            if isinstance(node, MethodCallNode):
+                if (
+                    node.method == "set_primitive_count"
                     and isinstance(node.object, VariableNode)
                     and node.object.name == mesh_name
-                    and node.method in _OUTPUT_METHODS
                 ):
-                    self.refuse_import(
-                        f"Metal mesh function '{name}' writes an output or returns before set_primitive_count; "
-                        "SetMeshOutputCounts must precede every output in uniform control flow"
+                    return True
+            elif isinstance(node, FunctionCallNode):
+                positions = [
+                    index
+                    for index, argument in enumerate(node.args)
+                    if isinstance(argument, VariableNode) and argument.name == mesh_name
+                ]
+                if any(
+                    self.sets_metal_primitive_count(
+                        helper, helper.params[index].name, (*seen, function)
                     )
-                    return False
-        output.count_statement = counts[0]
-        stages_indices = output.index_width > 1 and any(
-            call.method == "set_index" for call in calls
-        )
-        if stages_indices and any(isinstance(node, ReturnNode) for node in _walk(body)):
-            self.refuse_import(
-                f"Metal mesh function '{name}' returns early, but its staged set_index writes are copied to the "
-                "index array after a barrier that every invocation must reach"
-            )
-            return False
-        if stages_indices:
-            output.staging = "pending"
-        return True
+                    for helper in self.metal_mesh_callees.get(node.name, ())
+                    for index in positions
+                    if index < len(helper.params)
+                ):
+                    return True
+        return False
 
     def reserve_metal_mesh_names(self, output):
         base = output.parameter.name
@@ -305,21 +383,21 @@ class MetalMeshImport:
         if output.primitive_type is not None:
             output.primitives = self.reserve_generated_identifier(f"{base}_primitives")
         output.indices = self.reserve_generated_identifier(f"{base}_indices")
-        output.count = self.reserve_generated_identifier(f"{base}_primitive_count")
-        if output.staging:
-            output.staging = self.reserve_generated_identifier(f"{base}_index_values")
-            for parameter in output.function.params:
-                if any(
-                    getattr(attribute, "name", None) == "thread_index_in_threadgroup"
-                    for attribute in getattr(parameter, "attributes", []) or []
-                ):
-                    output.invocation = self.render_identifier(parameter.name)
-                    break
-            else:
-                output.invocation = self.reserve_generated_identifier(
-                    f"{base}_invocation"
-                )
-                output.added_invocation = True
+
+    def metal_mesh_helper_output(self, function):
+        """The mesh object that a function outside the stages takes, or ``None``."""
+        if self.metal_mesh_callees is None or getattr(function, "qualifier", None):
+            return None
+        parameter = self.metal_mesh_parameter(function)
+        if parameter is None:
+            return None
+        output = MetalMeshOutput(
+            function,
+            parameter,
+            *self.metal_mesh_type_arguments(_value_type(parameter.vtype)),
+        )
+        self.reserve_metal_mesh_names(output)
+        return output
 
     def generate_metal_mesh_stage(self, function, **options):
         """A ``mesh { ... }`` stage block for one ``[[mesh]]`` function, or ``""`` when it is refused."""
@@ -335,17 +413,12 @@ class MetalMeshImport:
             )
         finally:
             self.current_metal_mesh_output = previous
-        body_start = text.find("{\n")
-        body = text[body_start:] if body_start >= 0 else text
-        if re.search(rf"\b{re.escape(output.parameter.name)}\b", body):
-            self.refuse_import(
-                f"Metal mesh function '{function.name}' uses its metal::mesh parameter "
-                f"'{output.parameter.name}' other than in statement-level set_* calls"
-            )
-            return ""
         return (
             "    // Mesh Shader\n"
-            "    mesh {\n" + self.kernel_workgroup_size_attribute() + text + "    }\n\n"
+            "    mesh {\n"
+            + self.kernel_workgroup_size_attribute(function)
+            + text
+            + "    }\n\n"
         )
 
     def metal_mesh_parameter_declaration(self, var):
@@ -354,23 +427,20 @@ class MetalMeshImport:
         if output is None or self.current_function is not output.function:
             return None
         if var is output.parameter:
+            direction = "out" if function_is_stage(output.function) else "inout"
             declarations = [
-                f"out {self.map_type(output.vertex_type)} "
+                f"{direction} {self.map_type(output.vertex_type)} "
                 f"{output.vertices}[{output.max_vertices}] @vertices"
             ]
             if output.primitive_type is not None:
                 declarations.append(
-                    f"out {self.map_type(output.primitive_type)} "
+                    f"{direction} {self.map_type(output.primitive_type)} "
                     f"{output.primitives}[{output.max_primitives}] @primitives"
                 )
             declarations.append(
-                f"out {_INDEX_TYPES[output.index_width]} "
+                f"{direction} {_INDEX_TYPES[output.index_width]} "
                 f"{output.indices}[{output.max_primitives}] @indices"
             )
-            if output.added_invocation:
-                declarations.append(
-                    f"uint {output.invocation} @gl_LocalInvocationIndex"
-                )
             return ", ".join(declarations)
         if id(var) in output.payload_parameters:
             raw_type = str(getattr(var, "vtype", "")).strip().rstrip("&").strip()
@@ -379,36 +449,20 @@ class MetalMeshImport:
 
     def metal_mesh_function_annotation(self, func):
         output = self.current_metal_mesh_output
-        if output is None or output.function is not func:
+        if output is None or output.function is not func or not function_is_stage(func):
             return ""
         return f"@outputtopology({output.topology})"
 
-    def metal_mesh_body_prologue(self, func, indent):
+    def metal_mesh_argument(self, node):
+        """The output arrays, which a function takes in place of the mesh object ``node``."""
         output = self.current_metal_mesh_output
-        if output is None or output.function is not func or not output.staging:
-            return ""
-        size = output.max_primitives * output.index_width
-        return f"{'    ' * indent}groupshared uint {output.staging}[{size}];\n"
-
-    def metal_mesh_body_epilogue(self, func, indent):
-        output = self.current_metal_mesh_output
-        if output is None or output.function is not func or not output.staging:
-            return ""
-        pad = "    " * indent
-        width = output.index_width
-        primitive = self.reserve_generated_identifier("primitive")
-        components = ", ".join(
-            f"{output.staging}[{width}u * {primitive} + {offset}u]"
-            for offset in range(width)
-        )
-        return (
-            f"{pad}workgroupBarrier();\n"
-            f"{pad}if ({output.invocation} == 0u) {{\n"
-            f"{pad}    for (uint {primitive} = 0u; {primitive} < {output.count}; {primitive}++) {{\n"
-            f"{pad}        {output.indices}[{primitive}] = {_INDEX_TYPES[width]}({components});\n"
-            f"{pad}    }}\n"
-            f"{pad}}}\n"
-        )
+        if id(node) not in self.metal_mesh_arguments:
+            self.refuse_import(
+                f"Metal mesh function '{output.function.name}' uses its metal::mesh parameter "
+                f"'{node.name}' other than in statement-level set_* calls and as an argument"
+            )
+            return node.name
+        return ", ".join(output.arrays)
 
     def generate_metal_mesh_statement(self, stmt, indent, is_main=False):
         """The CrossGL statements for one statement-level ``metal::mesh`` method call, or ``None``."""
@@ -418,34 +472,87 @@ class MetalMeshImport:
             return None
         output = self.current_metal_mesh_output
         method = stmt.method
+        if method not in _MESH_METHODS:
+            self.refuse_import(
+                f"Metal mesh function '{output.function.name}' calls metal::mesh::{method}, which has no CrossGL form"
+            )
+            return None
         expected = 1 if method == "set_primitive_count" else 2
         if len(stmt.args) != expected:
             self.refuse_import(
                 f"metal::mesh::{method} takes {expected} arguments, got {len(stmt.args)}"
             )
             return None
-        args = [self.generate_expression(arg, is_main) for arg in stmt.args]
         pad = "    " * indent
+        if method in ("set_index", "set_indices"):
+            return f"\n{pad}".join(self.metal_mesh_index_stores(stmt, is_main)) + "\n"
         if method == "set_primitive_count":
-            return (
-                f"uint {output.count} = uint({args[0]});\n"
-                f"{pad}SetMeshOutputCounts({output.max_vertices}u, {output.count});\n"
-            )
-        if method == "set_vertex":
-            return f"{output.vertices}[{args[0]}] = {args[1]};\n"
+            count = self.generate_expression(stmt.args[0], is_main)
+            count = f"{count}u" if count.isdigit() else f"uint({count})"
+            return f"SetMeshOutputCounts({output.max_vertices}u, {count});\n"
+        array, kind = output.vertices, output.vertex_type
         if method == "set_primitive":
-            if output.primitive_type is None:
+            array, kind = output.primitives, output.primitive_type
+        if kind is None:
+            self.refuse_import(
+                "metal::mesh::set_primitive on a mesh whose primitive type is void"
+            )
+            return None
+        index = self.generate_expression(stmt.args[0], is_main)
+        value = stmt.args[1]
+        if isinstance(value, InitializerListNode):
+            value = self.generate_initializer_value(value, is_main, kind)
+        else:
+            value = self.generate_expression(value, is_main)
+        return f"{array}[{index}] = {value};\n"
+
+    def metal_mesh_index_stores(self, stmt, is_main):
+        """The statements that store the vertex indices of ``set_index`` or ``set_indices``."""
+        output = self.current_metal_mesh_output
+        lines, count = [], 1
+        first, value = stmt.args
+        if stmt.method == "set_indices":
+            kind = re.sub(
+                r"\s+|metal::", "", str(self.expression_metal_type(value) or "")
+            )
+            count = _INDEX_VECTORS.get(kind.replace("packed_", ""), 0)
+            if not count:
                 self.refuse_import(
-                    "metal::mesh::set_primitive on a mesh whose primitive type is void"
+                    "metal::mesh::set_indices takes a uchar2 or a uchar4 of vertex indices"
                 )
-                return None
-            return f"{output.primitives}[{args[0]}] = {args[1]};\n"
-        if method == "set_index":
-            # set_index takes a uchar, so the stored index is the value modulo 256.
-            if output.staging:
-                return f"{output.staging}[{args[0]}] = uint({args[1]}) & 255u;\n"
-            return f"{output.indices}[{args[0]}] = uint({args[1]}) & 255u;\n"
-        return None
+                return lines
+        index = self.generate_expression(first, is_main)
+        if any(isinstance(node, (*_CHANGES, UnaryOpNode)) for node in _walk(first)):
+            # The index stands twice in the statement that stores it.
+            name = self.reserve_generated_identifier(f"{output.parameter.name}_index")
+            lines.append(f"uint {name} = uint({index});")
+            index = name
+        if count == 1:
+            values = [self.generate_expression(value, is_main)]
+        elif isinstance(value, VectorConstructorNode) and len(value.args) == count:
+            values = [self.generate_expression(item, is_main) for item in value.args]
+        else:
+            name = self.reserve_generated_identifier(f"{output.parameter.name}_corners")
+            lines.append(
+                f"uvec{count} {name} = uvec{count}({self.generate_expression(value, is_main)});"
+            )
+            values = [f"{name}.{lane}" for lane in "xyzw"[:count]]
+        width = output.index_width
+        for offset, item in enumerate(values):
+            if index.isdigit():
+                primitive, corner = divmod(int(index) + offset, width)
+                element = f"[{primitive}u][{corner}u]"
+                if width == 1:
+                    element = f"[{primitive}u]"
+            else:
+                place = f"({index})" if count == 1 else f"({index} + {offset}u)"
+                element = f"[{place} / {width}u][{place} % {width}u]"
+                if width == 1:
+                    element = f"[{index} + {offset}u]" if count > 1 else f"[{index}]"
+            # An index is a uchar, so the stored one is the value modulo 256.
+            item = f"{int(item) & 255}u" if item.isdigit() else f"uint({item}) & 255u"
+            lines.append(f"{output.indices}{element} = {item};")
+        return lines
 
     def plan_metal_object_function(self, function):
         """The :class:`MetalObjectFunction` of an ``[[object]]`` function, or ``None`` after recording its refusal."""
@@ -554,7 +661,10 @@ class MetalMeshImport:
             return ""
         return (
             "    // Task Shader\n"
-            "    task {\n" + self.kernel_workgroup_size_attribute() + text + "    }\n\n"
+            "    task {\n"
+            + self.kernel_workgroup_size_attribute(function)
+            + text
+            + "    }\n\n"
         )
 
     def active_metal_object_function(self, func=None):

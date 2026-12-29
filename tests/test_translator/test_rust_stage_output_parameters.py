@@ -124,8 +124,8 @@ pub fn main(#[spirv(instance_index)] id: u32, #[spirv(position)] at: &mut Vec4) 
             "dual-source blending",
         ),
         (
-            "layout(location = 0) in vec2 a;\nlayout(location = 0, component = 2) in float b;\n"
-            "layout(location = 0) out vec4 c;\nvoid main() { c = vec4(a, b, 1.0); }",
+            "layout(location = 0) in vec2 a;\nlayout(location = 0, component = 2) flat in int b;\n"
+            "layout(location = 0) out vec4 c;\nvoid main() { c = vec4(a, float(b), 1.0); }",
             "by component",
         ),
     ],

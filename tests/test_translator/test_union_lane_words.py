@@ -133,5 +133,7 @@ fragment half4 fs(Out in [[stage_in]], ushort p [[primitive_id]], depth2d<float>
 
 def test_slang_takes_wide_vertex_ids_and_half_references(tmp_path):
     code = _translate(tmp_path, VERTEX, "slang", ".metal")
-    assert "uint16_t v" not in code.replace("uint16_t v = ", "")
+    assert "Out vs(uint v_index : SV_VertexID)" in code
+    assert "uint16_t v = uint16_t(crosstl_vertex_index(v_index));" in code
+    assert code.count("uint16_t v") == 1
     assert "SampleCmp" in code and "SampleLevel" in code

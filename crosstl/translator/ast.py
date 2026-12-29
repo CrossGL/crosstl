@@ -1466,6 +1466,15 @@ class FunctionCallNode(ExpressionNode):
         self.name = function
         self.args = arguments
 
+    @property
+    def args(self) -> List[ExpressionNode]:
+        """``arguments`` itself: a pass that replaces the list must not leave the old one here."""
+        return self.arguments
+
+    @args.setter
+    def args(self, arguments: List[ExpressionNode]) -> None:
+        self.arguments = arguments
+
     def __repr__(self):
         return f"FunctionCallNode(function={self.function}, arguments={len(self.arguments)})"
 
@@ -1917,6 +1926,14 @@ class CooperativeMatrixOpNode(ExpressionNode):
 
         # Keep the common call-node alias available to existing visitors.
         self.args = arguments
+
+    @property
+    def args(self) -> List[ExpressionNode]:
+        return self.arguments
+
+    @args.setter
+    def args(self, arguments: List[ExpressionNode]) -> None:
+        self.arguments = arguments
 
     def has_mixed_component_types(self) -> bool:
         """Whether a product and its factors have more than one component type."""

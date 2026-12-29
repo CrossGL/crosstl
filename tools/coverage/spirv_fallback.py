@@ -23,9 +23,15 @@ from .model import Feature, Result
 MAX_BYTES = 16 * 1024
 MAX_PROBES = 16
 _ENTRY = re.compile(r'^\s*OpEntryPoint\s+(\w+)\s+%\w+\s+"([^"]+)"', re.M)
+# The Mesa step also runs these specific translator checks after upload.
+# Other files, node IDs and shell arguments stay in the recipe.
 _READBACKS = {
-    "Check SPIR-V interfaces and readbacks on lavapipe",
-    "Check texture, image and counter readbacks on Mesa",
+    "Check SPIR-V interfaces and readbacks on lavapipe": (),
+    "Check texture, image and counter readbacks on Mesa": (
+        "tests/test_translator/test_private_view_writes.py",
+        "tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
+        "tests/test_translator/test_union_shared_byte_writes.py",
+    ),
 }
 _PYTEST = "python -m tools.pytest_required -q -rs "
 _NODE = r"tests/(?:coverage|conformance)/test_\w+\.py::test_\w+"
@@ -36,9 +42,10 @@ def _step(step: dict) -> dict:
     # Only the standalone readback test lists vary independently of the recipe.
     # Keep flags, shell expressions, step metadata and every other command intact.
     command = step.get("run", "")
-    if step.get("name") in _READBACKS and command.startswith(_PYTEST):
+    extra = _READBACKS.get(step.get("name"))
+    if extra is not None and command.startswith(_PYTEST):
         selectors = command[len(_PYTEST) :].split(" ")
-        if all(_SELECTOR.fullmatch(item) for item in selectors):
+        if all(item in extra or _SELECTOR.fullmatch(item) for item in selectors):
             return {**step, "run": [_PYTEST]}
     return step
 

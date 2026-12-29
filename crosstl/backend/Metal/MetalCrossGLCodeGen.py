@@ -114,6 +114,7 @@ from .crossgl_codegen.texture_access import MetalTextureAccessMixin
 from .crossgl_codegen.type_mapping import MetalTypeMappingMixin
 from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
+from .cube_texels import read_cubes_as_arrays
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
 from .free_operator_names import OPERATOR_HELPER_PREFIX
@@ -132,6 +133,7 @@ from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
 )
+from .texture_atomics import mark_atomic_textures
 from .texture_levels import reads_texture_levels
 from .unreachable_recursion import drop_unused_recursive_functions
 
@@ -515,6 +517,8 @@ class MetalToCrossGLConverter(
         lower_array_pointers(ast)
         drop_helper_buffer_indices(ast)
         mark_const_cast_written_buffers(ast)
+        read_cubes_as_arrays(ast)
+        mark_atomic_textures(ast)
         import_function_constant_defaults(ast)
         self.read_textures_are_sampled = reads_texture_levels(ast)
         if self.bound_storage_formats is not None:
@@ -807,6 +811,8 @@ class MetalToCrossGLConverter(
         elif isinstance(expr, VariableNode):
             if expr.vtype:
                 return self.format_decl(expr, include_semantic=False)
+            elif self.is_metal_mesh_object(expr):
+                return self.metal_mesh_argument(expr)
             else:
                 sparse_reference = refuse_sparse_color_reference(self, expr)
                 if sparse_reference is not None:

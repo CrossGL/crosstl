@@ -114,8 +114,9 @@ class SourceSpec:
             lexer_kwargs["file_path"] = file_path
         if include_paths and _accepts_keyword(lexer_cls, "include_paths"):
             lexer_kwargs["include_paths"] = list(include_paths)
-        if defines and _accepts_keyword(lexer_cls, "defines"):
-            lexer_kwargs["defines"] = dict(defines)
+        # CrossGL's lexer leaves conditionals as they are unless it is told which macros the host defines.
+        if (defines or self.name == "cgl") and _accepts_keyword(lexer_cls, "defines"):
+            lexer_kwargs["defines"] = dict(defines or {})
         lexer = lexer_cls(code, **lexer_kwargs)
         tokens = _extract_tokens(lexer)
         source_names = {} if hasattr(parser_cls, "source_type_names") else None

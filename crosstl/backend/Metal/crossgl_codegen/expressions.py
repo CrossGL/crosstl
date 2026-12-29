@@ -42,6 +42,7 @@ from ..static_member_calls import (
     refuse_dependent_member_call,
     unresolved_static_member_call_owner,
 )
+from ..texture_atomics import render_texture_atomic
 from ..value_receiver_calls import subscript_operator_node
 from ..vote_masks import (
     render_ballot_call,
@@ -616,6 +617,9 @@ class MetalExpressionMixin:
             )
             if option_call is not None:
                 return option_call
+        texel_atomic = render_texture_atomic(self, expr, is_main)
+        if texel_atomic is not None:
+            return texel_atomic
         if descriptor and descriptor["storage_operation"] == "read":
             if self.is_storage_image_expression(expr.object):
                 self.refuse_storage_image_level(expr.object, method, expr.args)
@@ -666,6 +670,12 @@ class MetalExpressionMixin:
             constant = self.render_integral_constant_binding(expr.object.name)
             if constant is not None:
                 return constant
+        if expr.member in {"x", "r"}:
+            texel_atomic = render_texture_atomic(
+                self, expr.object, is_main, scalar=True
+            )
+            if texel_atomic is not None:
+                return texel_atomic
         static_member = self.render_decltype_static_struct_member(expr)
         if static_member is None:
             # `t.value` for a static member names its constant (instance_static_members.py).

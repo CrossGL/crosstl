@@ -20,11 +20,13 @@ from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
 from ..conditional_places import write_to_chosen_places
 from ..cooperative_vectors import lower_cooperative_vectors
+from ..cube_images import lower_cube_images
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..descriptor_heaps import DESCRIPTOR_HEAPS, lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
+from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
@@ -60,7 +62,11 @@ from ..render_target_samples import (
     RENDER_TARGET_SAMPLE_CALLS,
     lower_render_target_samples,
 )
-from ..resource_shadows import rename_resource_shadows
+from ..resource_shadows import (
+    rename_image_parameters,
+    rename_reference_shadows,
+    rename_resource_shadows,
+)
 from ..resource_variables import name_resource_variables
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
@@ -196,8 +202,11 @@ def run(program, report, entry_point=None) -> None:
     lower_atomic_counters(program, report.target)
     lower_wrapping_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
+    lower_cube_images(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
+    rename_image_parameters(program, report.target)
+    rename_reference_shadows(program, report.target)
     rename_function_shadows(program, report.target)
     split_void_returns(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
@@ -217,6 +226,8 @@ def run(program, report, entry_point=None) -> None:
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
+        if report.may_use(("__trap",)):
+            refuse_device_traps(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)

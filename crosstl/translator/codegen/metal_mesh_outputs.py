@@ -346,6 +346,15 @@ class MetalMeshOutputMixin:
                 "SetMeshOutputCounts"
             )
 
+        single_index = self.metal_mesh_single_index(target, "=", assignment.value)
+        if single_index is not None:
+            number = self.literal_int_value(single_index[0], self.literal_int_constants)
+            if number is not None:
+                self.validate_metal_mesh_index_numbers(
+                    "set_index", number, 1, set_counts
+                )
+            return
+
         index_value = self.literal_int_value(
             target_info.get("index"), self.literal_int_constants
         )
@@ -452,6 +461,14 @@ class MetalMeshOutputMixin:
             return
 
         write_width = self.metal_mesh_index_vector_width(args[1]) or 1
+        self.validate_metal_mesh_index_numbers(
+            func_name, index_value, write_width, set_counts
+        )
+
+    def validate_metal_mesh_index_numbers(
+        self, func_name, index_value, write_width, set_counts
+    ):
+        """Refuse a write of ``write_width`` vertex indices from ``index_value`` on that leaves the declared ones."""
         mesh_output = self.current_metal_mesh_output_config or {}
         topology_width = self.metal_mesh_topology_index_width(
             mesh_output.get("topology")

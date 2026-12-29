@@ -568,6 +568,57 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
         return ""
 
 
+def _same_body(original, observed, name):
+    """Permit only the row template's color writes and its unwritten-value sentinel."""
+    if name == "short-circuit-logic":
+        observed, initialized = re.subn(
+            r"(?m)^    outp\[0\] = (?:-99\.0|\(-99\.0\));\n(?=    if )",
+            "",
+            observed,
+            count=1,
+        )
+        if not initialized:
+            return False
+    body, count = re.subn(r"(?m)^ +color = vec4\(outp\[0\], [^;\n]+\);\n", "", observed)
+    return body == original and count == (2 if name == "early-return" else 1)
+
+
+def _webgl_pair(row, probe, translated):
+    """Keep the original validation and independently translate a visible fragment."""
+    feature, target = row.feature, row.into
+    source, folder = feature.language, f"to-{target}"
+    visible = runner._row_probe(feature, source)
+    runner._keep(feature, folder, source, "projected.frag", visible.source)
+    for label, shader in (("original", probe), ("projected", visible)):
+        verdict = runner._validated(source, shader.source, "fragment", shader.entry)
+        if not verdict.accepted:
+            return replace(
+                row, unrun=f"native {label} fragment failed validation\n{verdict.log}"
+            )
+    try:
+        other = runner.translate(
+            visible.source,
+            visible.suffix,
+            runner.OUTPUT_BACKENDS[target],
+            runner.INPUT_BACKENDS[source],
+            **runner.probe_options(feature),
+        )
+    except (runner.Broken, runner.Refused) as error:
+        return replace(row, unrun=f"projected fragment did not translate\n{error}")
+    runner._keep(feature, folder, source, "translated-projected.frag", other)
+    verdict = runner._validated(target, other, "fragment")
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"translated projection failed validation\n{verdict.log}"
+        )
+    if not (
+        _same_body(probe.source, visible.source, feature.name)
+        and _same_body(translated, other, feature.name)
+    ):
+        return replace(row, unrun="projected fragment changes the original probe body")
+    return replace(row, sources=(visible.source, other))
+
+
 def _storage_offset(language: str, source: str) -> int:
     """The kernel importers reserve one binding per program-scope constant before the parameters.
 
@@ -713,6 +764,13 @@ def run_pair(
     ) or decorations.lost(partner, target, translated, imported=source)
     if lost:
         return result("wrong", lost)
+    if (
+        feature.language == source
+        and partner.language == target
+        and not driver
+        and execution.webgl_pairs.matches(feature, partner)
+    ):
+        return _webgl_pair(result("supported"), probe, translated)
     if target == "spirv":
         ignored = spirv_input.ignores_nan(partner, translated)
         if ignored:

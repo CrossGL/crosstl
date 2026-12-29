@@ -20,6 +20,8 @@ from . import (
     linking,
     metal_reflection,
     opencl_atomics,
+    opencl_fp64,
+    opencl_wide,
     optix,
     placeholders,
     probes,
@@ -111,6 +113,13 @@ def probe_options(feature: Feature) -> dict:
         and feature.name == "integer-storage-image"
     ):
         return {"storage_image_formats": {"img": "r32ui"}}
+    # A Metal float texture and an OpenCL C image take their channel
+    # count from the host. Use the scalar view of the read/write fixture.
+    if feature.language in ("metal", "opencl") and feature.name in (
+        "read-write-image",
+        "array-of-images",
+    ):
+        return {"storage_image_formats": {"img": "r32f"}}
     # HLSL's normalized probe already carries [[vk::image_format("rgba8")]].
     if (
         feature.language in ("metal", "opencl")
@@ -345,13 +354,27 @@ def _native_verdict(
 
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
+    if language in ("opencl", "crossgl") and opencl_wide.supports(feature):
+        return probes.build(feature, language, keep_high_word=True)
     if feature.language == "gles" and language in ("gles", "crossgl"):
-        from . import gles_shared
+        from . import gles_fragments, gles_shared
 
+        dialect = probes.DIALECTS[language]
+        if gles_fragments.derivative(feature):
+            source = gles_fragments.derivative_source(feature.name, dialect)
+            return probes.Probe(
+                language,
+                source,
+                dialect.entry,
+                dialect.fragment_suffix or dialect.suffix,
+            )
         if gles_shared.accepts(feature):
-            dialect = probes.DIALECTS[language]
             source = gles_shared.source(feature.name, dialect)
             return probes.Probe(language, source, dialect.entry, dialect.suffix)
+    if language in ("opencl", "crossgl") and opencl_fp64.supports(feature):
+        dialect = probes.DIALECTS[language]
+        source, reads = opencl_fp64.kernel(feature, dialect)
+        return probes.Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
         from . import webgl
 

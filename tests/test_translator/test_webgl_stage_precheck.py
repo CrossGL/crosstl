@@ -1,4 +1,4 @@
-"""WebGL stage refusals decided from a Metal source's entry points, before template materialization.
+"""WebGL stage refusals decided from source entry points, before template materialization.
 
 A Metal compute library cannot translate to WebGL 2, which has only vertex and fragment shaders, but the refusal came
 from the WebGL generator after the Metal importer had materialized every template: minutes for the MLX and PyTorch
@@ -152,3 +152,71 @@ def test_project_translation_reports_the_stage_refusal(tmp_path):
     assert payload["summary"]["failedCount"] == 1
     codes = [item["code"] for item in payload["diagnostics"]]
     assert "project.translate.webgl-stage-unsupported" in codes
+
+
+@pytest.mark.parametrize("extension", [".cu", ".hip"])
+def test_compute_definitions_are_refused_before_import(
+    tmp_path, extension, monkeypatch
+):
+    # The only visible entry comes from an include and a macro.
+    (tmp_path / "active.h").write_text(
+        "#if ENABLED\n#define ENTRY __global__\nENTRY void fill(int *x) { x[0] = 1; }\n#endif\n"
+    )
+    source = '#include "active.h"\n'
+    path = write(tmp_path, source, "input" + extension)
+
+    def imported(*args, **kwargs):
+        raise Materialized
+
+    monkeypatch.setattr(crosstl_module, "imported_crossgl", imported)
+    with pytest.raises(StageUnsupportedError) as caught:
+        crosstl.translate_artifacts(
+            path, "webgl", include_paths=[str(tmp_path)], defines={"ENABLED": "1"}
+        )
+    assert caught.value.code == "project.translate.webgl-stage-unsupported"
+    assert caught.value.stages == ("compute",)
+    assert caught.value.missing_capabilities == ("webgl.stage.compute",)
+    for options in (
+        {"defines": {"ENABLED": "0"}},
+        {"entry_point": "fill", "defines": {"ENABLED": "1"}},
+    ):
+        with pytest.raises(Materialized):
+            crosstl.translate(path, "webgl", include_paths=[str(tmp_path)], **options)
+
+
+@pytest.mark.parametrize("extension", [".cu", ".hip"])
+def test_a_compute_library_is_parsed_once_and_still_imported(
+    tmp_path, extension, monkeypatch
+):
+    from crosstl.translator.source_registry import SourceSpec
+
+    source = """
+// __global__ void unused() {}
+__global__ void declared(int *x);
+__device__ int add_one(int x) { return x + 1; }
+"""
+    path = write(tmp_path, source, "library" + extension)
+    parse = SourceSpec.parse
+    calls = []
+
+    def count(spec, *args, **kwargs):
+        if spec.name in {"cuda", "hip"}:
+            calls.append(spec.name)
+        return parse(spec, *args, **kwargs)
+
+    monkeypatch.setattr(SourceSpec, "parse", count)
+    result = crosstl.translate(path, "webgl", format_output=False)
+    assert "add_one" in result
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("extension", [".cu", ".hip"])
+def test_compute_stage_diagnostic_matches_the_generator(
+    tmp_path, extension, monkeypatch
+):
+    path = write(
+        tmp_path, "__global__ void fill(int *x) { x[0] = 1; }", "fill" + extension
+    )
+    early = refusal(path)
+    monkeypatch.setattr(crosstl_module, "check_kernel_stages", lambda *_: None)
+    assert str(early) == str(refusal(path))

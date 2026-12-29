@@ -58,7 +58,10 @@ from .translator.source_registry import (
     SOURCE_REGISTRY,
     register_default_sources,
 )
-from .translator.stage_feasibility import refuse_infeasible_entry_stages
+from .translator.stage_feasibility import (
+    check_kernel_stages,
+    refuse_infeasible_entry_stages,
+)
 
 try:
     from .formatter import format_shader_code
@@ -465,10 +468,17 @@ def _target_program(
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
             target.code = generated_code
             return target
-        # Translate to CrossGL first, then to target backend
+        # A library imported for linking or a selected entry needs normal name resolution.
+        ast = None
+        if (
+            not (imported_only or linked_sources or entry_points)
+            and entry_point is None
+        ):
+            ast = check_kernel_stages(source_spec.name, normalized_backend, parsed)
         intermediate_code = imported_crossgl(
             source_spec,
             shader_code,
+            ast=ast,
             file_path=file_path,
             include_paths=include_paths,
             defines=defines,

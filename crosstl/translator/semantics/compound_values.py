@@ -16,12 +16,12 @@ from .. import ast as A
 from .hub_types import call_name, is_pure_callee, iter_functions
 from .rewrite import child_slots, get_child
 
-__all__ = ["CompoundValueHoister"]
+__all__ = ["CompoundValueHoister", "root_name"]
 
 _PREFIX = "cgl_compound_value"
 
 
-def _root_name(expr):
+def root_name(expr):
     """The variable an lvalue is rooted at, or ``None``."""
     while True:
         if isinstance(expr, A.IdentifierNode):
@@ -73,7 +73,7 @@ def _plain_locals(function):
             else:
                 declared.add(node.name)
         elif isinstance(node, A.UnaryOpNode) and node.op == "&":
-            aliased.add(_root_name(node.operand))
+            aliased.add(root_name(node.operand))
     return declared - aliased
 
 
@@ -106,7 +106,7 @@ class CompoundValueHoister:
         defined in the program also when the target is not a plain local of the enclosing ``function`` (globals,
         shared and buffer storage, parameters).
         """
-        root = _root_name(target)
+        root = root_name(target)
         local = root is not None and root in self.plain_locals(function)
         for node in _nodes(value):
             if isinstance(node, A.AssignmentNode):

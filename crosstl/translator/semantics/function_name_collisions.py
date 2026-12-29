@@ -9,15 +9,16 @@ generator that declares both writes a redeclaration that DXC, glslang and the Me
 
 :func:`rename_colliding_functions` renames every user function (each overload, and every call to it) whose name a
 module-scope variable, constant, or constant-buffer member also declares, or that a stage's variables or constant
-buffers declare. The values keep their names, because the host binds them by name; a function name is not part of
-the host interface. Entry points are never renamed. The new name appends ``_fn`` (then a number) to the old one
-and collides with no declared name.
+buffers declare, or that is also the name of a built-in type (``half2``). The values keep their names, because the
+host binds them by name; a function name is not part of the host interface. Entry points are never renamed. The new
+name appends ``_fn`` (then a number) to the old one and collides with no declared name.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from .builtin_overload_shapes import calls_only_builtins_accept
+from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .hub_types import call_name
 
 __all__ = [
@@ -142,7 +143,12 @@ def rename_colliding_functions(program) -> dict:
             and function.name not in entry_names
         }
     )
-    return rename_functions(program, colliding)
+    renamed = rename_functions(program, colliding)
+    # ``half2(v)`` calls the program's own ``half2``: every generator took it for a constructor of the type.
+    types = (user_function_names(program) & BUILTIN_TYPE_NAMES) - set(renamed)
+    if types:
+        renamed.update(rename_functions(program, sorted(types), by_arity=True))
+    return renamed
 
 
 def user_function_names(program):

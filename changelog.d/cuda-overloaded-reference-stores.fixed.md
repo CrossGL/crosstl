@@ -1,0 +1,1 @@
+CUDA and HIP input can now inline overloaded device helpers that store a converted scalar into an array element. The exact element and value types select the overload, preserving stores through shared memory and buffer pointers.

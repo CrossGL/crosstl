@@ -506,7 +506,30 @@ def _resolve_include_target(target, system_include, current_file, include_paths)
     return None
 
 
+# The body of a macro that needs no rescanning: nothing or one number.
+_PLAIN_MACRO_BODY = re.compile(r"(?:[+-]?\.?\d[\w.]*)?")
+
+
+class _NeedsMacroExpansion(Exception):
+    """A ``#define`` with parameters, or whose body is more than a number."""
+
+
 def _preprocess_code_with_defines(code, defines, file_path=None, include_paths=None):
+    try:
+        return _preprocess_plain_directives(code, defines, file_path, include_paths)
+    except _NeedsMacroExpansion:
+        from .preprocessor import CGL, preprocess
+
+        return preprocess(
+            code,
+            CGL,
+            path=str(file_path) if file_path is not None else None,
+            include_paths=[str(path) for path in include_paths or ()],
+            defines=_normalized_preprocessor_defines(defines),
+        ).text
+
+
+def _preprocess_plain_directives(code, defines, file_path=None, include_paths=None):
     macros = _normalized_preprocessor_defines(defines)
     normalized_include_paths = _normalize_include_paths(include_paths)
     process_preprocessor_blocks = defines is not None
@@ -608,10 +631,9 @@ def _preprocess_code_with_defines(code, defines, file_path=None, include_paths=N
                 if define is not None:
                     macro_name = define.group("name")
                     macro_body = define.group("body").strip()
-                    if macro_body.startswith("("):
-                        output.append(line)
-                    else:
-                        macros[macro_name] = macro_body or "1"
+                    if _PLAIN_MACRO_BODY.fullmatch(macro_body) is None:
+                        raise _NeedsMacroExpansion
+                    macros[macro_name] = macro_body or "1"
                 continue
 
             if name == "undef":

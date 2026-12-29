@@ -777,6 +777,43 @@ class _Splitter:
 
     # Functions ----------------------------------------------------------------------------------------------------
 
+    def touches_functions(self):
+        """Whether a function may need a split, or would prevent one.
+
+        A header can declare structures with pointers solely for the host.
+        Check the types and names that the splitter follows, including a
+        cast or a constructor without a declaration. A lambda always makes
+        the split fail, even if it never mentions the structure.
+        """
+        holders = self.pointers.keys()
+        for function in program_function_nodes(self.program):
+            if holders & _type_names(function.return_type) or any(
+                holders & _type_names(p.param_type) for p in function.parameters or []
+            ):
+                return True
+            if function.body is None:
+                continue
+            if not isinstance(function.body, A.BlockNode):
+                return True
+            for node in function.body.walk():
+                if isinstance(node, A.LambdaNode):
+                    return True
+                if isinstance(node, A.IdentifierNode) and node.name in holders:
+                    return True
+                if isinstance(node, A.FunctionCallNode) and call_name(node) in holders:
+                    return True
+                if isinstance(node, A.VariableNode):
+                    declared = node.var_type
+                elif isinstance(node, (A.CastNode, A.PointerReinterpretNode)):
+                    declared = node.target_type
+                elif isinstance(node, A.ConstructorNode):
+                    declared = node.constructor_type
+                else:
+                    continue
+                if holders & _type_names(declared):
+                    return True
+        return False
+
     def signature(self, function):
         """Parameter position -> ``(struct, form)`` for the parameters of ``function`` that are split."""
         found = {}
@@ -845,6 +882,10 @@ class _Splitter:
                 name in ("compute", "kernel") for name in _names(function.attributes)
             )
             self.function(function, is_entry)
+        self.split_declarations()
+
+    def split_declarations(self):
+        """Remove the pointer members and the structures that have no other fields."""
         for name, struct in self.structs.items():
             if name in self.pointers:
                 struct.members = [
@@ -1000,19 +1041,25 @@ def split_pointer_members(program, target, source="") -> None:
         # another type.
         program.annotations.setdefault(WORD_VIEWS, False)
         return
-    work = copy.deepcopy(program)
-    structs = {s.name: s for s in iter_structs(work) if isinstance(s, A.StructNode)}
-    splitter = _Splitter(work, structs, _taken(work))
+    structs = {s.name: s for s in iter_structs(program) if isinstance(s, A.StructNode)}
+    splitter = _Splitter(program, structs, set())
     # A union gives the bytes of its pointer to its other members.
-    if _in_shared_memory(work, set(splitter.pointers)) or any(
+    if _in_shared_memory(program, set(splitter.pointers)) or any(
         _is_union_layout(structs[name]) for name in splitter.pointers
     ):
         return
-    try:
-        splitter.run()
-    except _Unsplit:
-        return
-    vars(program).update(vars(work))
+    if splitter.touches_functions():
+        # Function rewriting can refuse partway through. Copy the member
+        # tables with the program so both refer to the same declarations.
+        splitter = copy.deepcopy(splitter)
+        splitter.taken = _taken(splitter.program)
+        try:
+            splitter.run()
+        except _Unsplit:
+            return
+        vars(program).update(vars(splitter.program))
+    else:
+        splitter.split_declarations()
     if target in _SPIRV_TARGETS:
         # Its generator has no form for a pointer that is declared without a value or passed by reference.
         program.annotations[WORD_VIEWS] = True

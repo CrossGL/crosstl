@@ -14,6 +14,7 @@ import pytest
 import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator import parse
+from crosstl.translator.semantics import stage_interface_structs
 from crosstl.translator.semantics.stage_interface_structs import (
     StageInterfaceUnsupportedError,
     gather_stage_interface_variables,
@@ -175,6 +176,56 @@ def test_vertex_interface_becomes_entry_structures_and_helper_parameters():
         ("p", []),
         ("output", ["inout"]),
     ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "float helper(float x) { return x + 1.0; }",
+        "compute { void main() { uint i = 1u; } }",
+        "vertex { void main() { float x = 2.0; } }",
+        "fragment { float scale; void main() { scale = 3.0; } }",
+    ],
+)
+def test_no_interface_skips_the_program_name_scan(monkeypatch, body):
+    program = parse("shader main {" + body + "}")
+
+    def unexpected_scan(program):
+        pytest.fail("there are no interface names to allocate")
+
+    monkeypatch.setattr(stage_interface_structs, "_declared_names", unexpected_scan)
+    assert gather_stage_interface_variables(program, "metal") == 0
+
+
+def test_two_interfaces_share_a_scan_and_respect_existing_names(monkeypatch):
+    program = parse("""
+        shader main {
+            struct VertexInput { float x; }
+            float FragmentOutput(float x) { return x; }
+            vertex {
+                vec4 pos @input @location(0);
+                vec4 gl_Position @output @gl_Position;
+                void main() { gl_Position = pos; }
+            }
+            fragment {
+                vec4 colour @output @location(0);
+                void main() { colour = vec4(1.0); }
+            }
+        }
+        """)
+    scans = []
+    original = stage_interface_structs._declared_names
+
+    def count_scan(program):
+        scans.append(program)
+        return original(program)
+
+    monkeypatch.setattr(stage_interface_structs, "_declared_names", count_scan)
+    assert gather_stage_interface_variables(program, "metal") == 2
+    assert scans == [program]
+    names = [struct.name for struct in program.structs]
+    assert "VertexInput1" in names
+    assert "FragmentOutput1" in names
 
 
 @pytest.mark.parametrize("target", ["opengl", "vulkan", "webgl"])
@@ -431,6 +482,7 @@ def test_slang_vertex_stage_reads_inputs_and_returns_outputs(tmp_path):
     assert re.search(
         r"float3\s+shade\s*\(\s*float3\s+p,\s*int\s+cgl_VertexID\s*\)", code
     )
+    assert "return p * float(crosstl_vertex_index(cgl_VertexID));" in code
     assert re.search(
         r"void\s+place\s*\(\s*float3\s+p,\s*inout\s+VertexOutput\s+output\s*\)", code
     )

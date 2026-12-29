@@ -3,7 +3,8 @@
 MSL 3.2 section 6.12 fixes the value a texture member function returns from the texture's type alone:
 
 - a colour texture ``textureNd<T, access>`` (``texture1d`` ... ``texturecube_array``, ``texture2d_ms``,
-  ``texture2d_ms_array`` and ``texture_buffer``) returns ``vec<T, 4>`` from ``sample``, ``read`` and ``gather``;
+  ``texture2d_ms_array`` and ``texture_buffer``) returns ``vec<T, 4>`` from ``sample``, ``read``, ``gather`` and the
+  atomic operations that return a texel;
 - a depth texture ``depthNd<T, access>`` returns the scalar ``T`` from ``sample``, ``sample_compare`` and
   ``read``, and ``vec<T, 4>`` from ``gather`` and ``gather_compare``;
 - the size queries (``get_width``, ``get_height``, ``get_depth``, ``get_array_size``, ``get_num_mip_levels``,
@@ -30,7 +31,13 @@ _SIZE_QUERY_METHODS = frozenset(
     }
 )
 _LOD_QUERY_METHODS = frozenset({"calculate_clamped_lod", "calculate_unclamped_lod"})
-_COLOUR_VECTOR_METHODS = frozenset({"sample", "read", "gather"})
+_COLOUR_VECTOR_METHODS = frozenset(
+    {"sample", "read", "gather", "atomic_load", "atomic_exchange"}
+    | {
+        f"atomic_fetch_{kind}"
+        for kind in ("add", "sub", "and", "or", "xor", "min", "max")
+    }
+)
 _DEPTH_SCALAR_METHODS = frozenset({"sample", "sample_compare", "read"})
 _DEPTH_VECTOR_METHODS = frozenset({"gather", "gather_compare"})
 
@@ -63,6 +70,8 @@ def texture_method_result_shape(base_name, generic_args, method):
     if not element:
         return None
     if base_name in METAL_SAMPLED_TEXTURE_TYPES:
+        if method == "atomic_compare_exchange_weak":
+            return "bool", 1
         return (element, 4) if method in _COLOUR_VECTOR_METHODS else None
     if base_name in METAL_DEPTH_TEXTURE_TYPES:
         if method in _DEPTH_SCALAR_METHODS:

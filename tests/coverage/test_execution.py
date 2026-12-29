@@ -94,6 +94,67 @@ def _module(inputs: tuple[str, ...], named: bool) -> str:
 
 _HALF = Feature("spirv", "type", "half", None, group="Capability.Float16")
 _SQUARE = _module(("fin",), False) + "%16 = OpTypeFloat 16\n%1 = OpFMul %16 %v %v\n"
+_HALF_PAIR = Param(Type("half", (2,)))
+
+
+@pytest.mark.parametrize(
+    "feature",
+    [
+        replace(_HALF, language="hlsl"),
+        Feature(
+            "hlsl",
+            "function",
+            "dot2add",
+            Signature(Type("float"), (_HALF_PAIR, _HALF_PAIR, Param(Type("float")))),
+            group="intrinsics",
+        ),
+        *(
+            Feature(
+                "hlsl",
+                "function",
+                name,
+                Signature(Type(kind, (2,)), (_HALF_PAIR,)),
+                group="intrinsics",
+            )
+            for name, kind in (
+                ("asfloat16", "half"),
+                ("asint16", "int16"),
+                ("asuint16", "uint16"),
+            )
+        ),
+    ],
+    ids=lambda feature: feature.name,
+)
+def test_agreeing_widened_modules_do_not_verify_the_hlsl_half_probe(
+    monkeypatch, feature
+):
+    fake_harness(monkeypatch, "preserved", 0, "vulkan-lavapipe")
+    monkeypatch.setattr(execution.lowering, "can_lower", lambda _: True)
+    wide = _module(("fin",), False)
+    monkeypatch.setattr(execution, "as_spirv", lambda *a, **kw: wide)
+    row = Result(feature, "input", "supported", sources=("fin", "fin"))
+    pair = replace(row, direction=PAIR, into="rust")
+    for unchecked in execution.run([row, pair], workers=1)[0]:
+        assert unchecked.outcome == "supported" and not unchecked.runtime
+        assert "lacks the required 16-bit float" in unchecked.unrun
+
+
+def test_an_integer_overload_does_not_require_a_half_operand(monkeypatch):
+    fake_harness(monkeypatch, "preserved", 0, "vulkan-lavapipe")
+    monkeypatch.setattr(execution.lowering, "can_lower", lambda _: True)
+    module = _module(("uin",), False)
+    monkeypatch.setattr(execution, "as_spirv", lambda *a, **kw: module)
+    pair = Type("uint16", (2,))
+    feature = Feature(
+        "hlsl",
+        "function",
+        "asuint16",
+        Signature(pair, (Param(pair),)),
+        group="intrinsics",
+    )
+    row = Result(feature, "input", "supported", sources=("uin", "uin"))
+    (checked,), _ = execution.run([row], workers=1)
+    assert checked.runtime == "vulkan-lavapipe"
 
 
 def _square_words(values):

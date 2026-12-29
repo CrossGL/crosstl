@@ -1,0 +1,227 @@
+"""Test exact fragment comparisons between two real APIs, including missing evidence."""
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from tools.coverage import (
+    execution,
+    issues,
+    linking,
+    pairs,
+    probes,
+    publish,
+    report,
+    runner,
+    validators,
+    webgl,
+    webgl_pairs,
+)
+from tools.coverage.model import Feature, Result
+
+
+def _feature(name="integer-arithmetic"):
+    category = next(
+        k
+        for k in ("operator", "control-flow", "type")
+        if name in webgl.scalar_results(k)
+    )
+    return Feature("webgl", category, name, None)
+
+
+def _example(target="gles"):
+    f = _feature()
+    return Result(
+        f,
+        "pair",
+        "supported",
+        into=target,
+        sources=(runner._row_probe(f, "webgl").source, "target"),
+    )
+
+
+def test_only_projected_webgl_scalar_pairs_use_two_devices():
+    row = _example()
+    assert execution.executable(row) and not execution.unlowered([row])
+    assert not linking.linkable(row) and not execution.runs_pair("webgl", "gles")
+    for change in (
+        dict(direction="output"),
+        dict(into="wgsl"),
+        dict(validator="", partner_target="vulkan"),
+        dict(reference="gles"),
+        dict(outcome="wrong"),
+        dict(sources=(probes.build(row.feature, "webgl").source, "target")),
+    ):
+        assert not execution.executable(replace(row, **change))
+    for change in (
+        dict(stage="vertex"),
+        dict(category="function"),
+        dict(name="other"),
+        dict(target="vulkan"),
+        dict(extension="GL_EXT_foo"),
+    ):
+        f = replace(row.feature, **change)
+        assert not execution.executable(replace(row, feature=f))
+        assert not webgl_pairs.matches(f, replace(row.feature, language="gles"))
+        assert not webgl_pairs.matches(row.feature, replace(f, language="gles"))
+
+
+def test_witness_writes_cannot_hide_other_body_or_guard_changes():
+    for name in ("early-return", "short-circuit-logic"):
+        feature = _feature(name)
+        raw = probes.build(feature, "webgl").source
+        visible = runner._row_probe(feature, "webgl").source
+        assert pairs._same_body(raw, visible, name)
+        assert not pairs._same_body(raw, visible.replace("if (", "if (false && "), name)
+        assert not pairs._same_body(
+            raw,
+            visible.replace(
+                "color = vec4(outp", "color = vec4(0.0); color = vec4(outp", 1
+            ),
+            name,
+        )
+        if name == "short-circuit-logic":
+            assert not pairs._same_body(
+                raw, visible.replace("    outp[0] = -99.0;\n", ""), name
+            )
+
+
+def test_pair_generation_keeps_both_originals_and_checks_the_projected_body(
+    monkeypatch,
+):
+    feature = _feature()
+    target = replace(feature, language="glsl")
+    files = {}
+    saved = []
+    monkeypatch.setattr(
+        runner, "_keep", lambda f, d, l, n, text: files.update({n: text})
+    )
+    monkeypatch.setattr(validators, "available", lambda *args: True)
+
+    def validate(language, source, stage, *args):
+        saved.append((language, stage, source))
+        return validators.Verdict(True)
+
+    monkeypatch.setattr(runner, "_validated", validate)
+
+    def run():
+        return pairs.run_pair(feature, "webgl", "glsl", target)
+
+    row = run()
+    assert execution.executable(row), row
+    for filename in ("probe.frag", "translated.frag"):
+        assert "color = vec4(outp[0]" not in files[filename]
+    assert row.sources == (files["projected.frag"], files["translated-projected.frag"])
+    for i, lang in enumerate(("webgl", "glsl")):
+        assert (lang, "fragment", row.sources[i]) in saved
+        assert (lang, "fragment", files[("probe.frag", "translated.frag")[i]]) in saved
+    translated = runner.translate
+
+    def change(source, *args, **kwargs):
+        shader = translated(source, *args, **kwargs)
+        return (
+            shader.replace("iin[i]", "iin[1]")
+            if "color = vec4(outp[0]" in source
+            else shader
+        )
+
+    monkeypatch.setattr(runner, "translate", change)
+    different = run()
+    assert different.outcome == "supported" and "changes" in different.unrun
+    assert not execution.executable(different)
+    assert files["translated.frag"] != files["translated-projected.frag"]
+
+
+@pytest.mark.parametrize("target", ("glsl", "gles"))
+def test_the_selector_needs_both_contexts_and_always_reexecutes_the_translation(
+    monkeypatch, target
+):
+    row = _example(target)
+    expected = webgl.scalar_results("operator")[row.feature.name]
+    runtime = webgl_pairs.device(target)
+    gl = webgl_pairs.DEVICES[target]
+    calls = []
+
+    def native(items):
+        assert [r.sources for i, r in items] == [(row.sources[0],)]
+        return "Chromium", [[{"values": expected}]]
+
+    def read(api, jobs, root):
+        assert api == linking.CONTEXTS[target][0]
+        calls.append(jobs[0]["webgl_pair"])
+        values = expected.copy()
+        if calls[-1] == "mutated":
+            values[-1] = 4
+        return {0: {"values": values, "version": "GL under test"}}, gl
+
+    monkeypatch.setattr(webgl, "_readbacks", native)
+    monkeypatch.setattr(linking, "_link_chunk", read)
+    cache = SimpleNamespace(
+        forget_unused=lambda: None,
+        lookup=lambda *args: pytest.fail("unexpected SPIR-V cache lookup"),
+    )
+    monkeypatch.setattr(execution, "_kept", lambda *_: cache)
+    for selector in (
+        webgl.RUNTIME,
+        gl,
+        "vulkan-lavapipe",
+        webgl_pairs.device("glsl" if target == "gles" else "gles"),
+    ):
+        (missing,), used = execution.run([replace(row, runtime=runtime)], selector)
+        assert not missing.runtime and not used and not calls
+        assert missing.unrun == webgl_pairs.NOT_SELECTED and not execution.idle(
+            [missing], runtimes=selector
+        )
+    for selector in (runtime, f"{webgl.RUNTIME},{gl}", "available"):
+        (ok,), used = execution.run([row], selector)
+        assert ok.runtime == runtime and set(used) == {webgl.RUNTIME, gl}
+        assert not ok.linked and not execution.idle([ok])
+    (wrong,), _ = execution.run(
+        [replace(row, sources=(row.sources[0], "mutated"))], runtime
+    )
+    assert calls == ["target"] * 3 + ["mutated"]
+    assert wrong.outcome == "wrong" and "Component 63" in wrong.detail
+    assert issues.device_check(wrong.detail) == ("runtime", runtime)
+    (cell,) = report._pairs([wrong], [], execute=True)
+    assert cell["executes"] and cell["executions"] == {runtime: 1}
+    assert "projected fragment colors" in publish.cell_markdown(
+        cell, {"commit": "d" * 40, "date": "2026-01-01"}
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ("browser", "native", "both", "renderer", "missing", "truncated", "guard"),
+)
+def test_incomplete_or_equally_faulty_readbacks_earn_no_execution(monkeypatch, failure):
+    row = _example()
+    good = webgl.scalar_results("operator")[row.feature.name]
+    bad = good[:-1] + [4]
+
+    def native(items):
+        if failure == "browser":
+            raise RuntimeError("no browser")
+        return "Chromium", [
+            [{"values": bad if failure in ("native", "both") else good}]
+        ]
+
+    def translated(api, jobs, root):
+        assert failure != "browser"
+        values = (
+            good[:-1] if failure == "truncated" else bad if failure == "both" else good
+        )
+        d = {"version": "OpenGL ES", "values": values}
+        if failure == "guard":
+            d = {"unrun": "guard pixel changed", "version": "OpenGL ES"}
+        return ({} if failure == "missing" else {0: d}), (
+            "opengl-llvmpipe" if failure == "renderer" else "opengles-llvmpipe"
+        )
+
+    monkeypatch.setattr(webgl, "_readbacks", native)
+    monkeypatch.setattr(linking, "_link_chunk", translated)
+    (missing,), used = execution.run([row], webgl_pairs.device("gles"))
+    assert not missing.runtime and not used and missing.unrun
+    assert missing.outcome == "supported" and execution.idle([missing]) == [
+        "webgl to gles"
+    ]

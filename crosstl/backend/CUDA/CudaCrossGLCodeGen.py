@@ -21,6 +21,7 @@ from ..thread_hierarchy import (
 from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
 from .array_pointers import pointed_array
+from .array_unions import lower_array_unions
 from .bit_fields import lower_bit_fields
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
@@ -392,6 +393,8 @@ class CudaToCrossGLConverter(
                 ast_node, TypeReader(ast_node), self.refuse_import
             )
         drop_unreferenced_functions(ast_node)
+        if "union" in words:
+            lower_array_unions(ast_node)
         if "numeric_limits" in words:
             resolve_numeric_limits(ast_node, self.parsed_functions)
         if any(MINIFLOAT.fullmatch(word) for word in words):

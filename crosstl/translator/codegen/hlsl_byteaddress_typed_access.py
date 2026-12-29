@@ -11,8 +11,7 @@ A ``float16_t`` member moves as ``uint16_t`` bits and is reinterpreted with ``as
 functional specification lets every operation except a raw move change the bit pattern of a NaN (section 3.1.3.2),
 which is how ``hlsl_half_storage`` keeps binary16 structured-buffer elements too.
 
-HLSL has no 8-bit load or store, and a byte written through a 32-bit word would race with the writes other
-invocations make to its neighbours, so 8-bit members stay refused. Slang's ``ByteAddressBuffer`` has the same
+HLSL has no 8-bit load or store, so its 8-bit members go through the functions of ``hlsl_byte_members``. Slang's ``ByteAddressBuffer`` has the same
 templated methods, so the Slang generator uses these helpers too. slangc loads and stores 8-bit types with them.
 """
 
@@ -21,6 +20,7 @@ from __future__ import annotations
 import re
 
 from .glsl_buffer_layout import glsl_buffer_member_leaves
+from .hlsl_byte_members import BYTE_COMPONENTS
 
 __all__ = [
     "hlsl_byteaddress_component_refusal",
@@ -43,7 +43,6 @@ _STORAGE_SCALARS = {
     "double": "double",
 }
 _VALUE_PATH = re.compile(r"[A-Za-z_]\w*(?:\.\w+|\[\d+\])*")
-_EIGHT_BIT = frozenset({"int8_t", "uint8_t"})
 _SIXTEEN_BIT = frozenset({"int16_t", "uint16_t", "float16_t"})
 
 
@@ -63,14 +62,13 @@ def hlsl_byteaddress_component_refusal(codegen, member_info):
         component_type = leaf.get("component_type")
         if size == 4:
             continue
-        if component_type not in _STORAGE_SCALARS or (
-            component_type in _EIGHT_BIT
-            and not getattr(codegen, "byte_address_8_bit_access", False)
-        ):
+        if component_type not in _STORAGE_SCALARS:
             return (
                 f"{size * 8}-bit {component_type} components have no ByteAddressBuffer "
-                "load or store (it has no 8-bit memory access)"
+                "load or store"
             )
+        if component_type in BYTE_COMPONENTS and hasattr(codegen, "hlsl_byte_members"):
+            continue
         if getattr(codegen, "target_profile", None) == "dx11":
             return (
                 f"{size * 8}-bit {component_type} components need templated "
@@ -108,6 +106,9 @@ def _slang_three_component_access(codegen, access):
 
 def hlsl_byteaddress_typed_load(codegen, buffer_name, offset, access):
     """``buffer.Load<T>(offset)`` of a 16- or 64-bit scalar or vector member."""
+    byte_members = getattr(codegen, "hlsl_byte_members", None)
+    if byte_members is not None and access["component_type"] in BYTE_COMPONENTS:
+        return byte_members.load(buffer_name, offset, access)
     _require_native_16_bit(codegen, access)
     scalar = _STORAGE_SCALARS[access["component_type"]]
     storage = _typed_name(scalar, access["components"])
@@ -123,6 +124,9 @@ def hlsl_byteaddress_typed_load(codegen, buffer_name, offset, access):
 
 def hlsl_byteaddress_typed_store(codegen, buffer_name, offset, value, access):
     """``buffer.Store<T>(offset, value)`` of a 16- or 64-bit scalar or vector member."""
+    byte_members = getattr(codegen, "hlsl_byte_members", None)
+    if byte_members is not None and access["component_type"] in BYTE_COMPONENTS:
+        return byte_members.store(buffer_name, offset, value, access)
     _require_native_16_bit(codegen, access)
     components = access["components"]
     component_type = access["component_type"]

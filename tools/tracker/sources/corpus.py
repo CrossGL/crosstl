@@ -32,6 +32,10 @@ _UNCHECKED = {
 _VALIDATED = {"usable", "degraded", "invalid"}
 _CRASHES = {"worker-crash", "translator-error"}
 _SLOW = {"timeout": "timeout"}
+# A truncated compiler log can end here for entirely unrelated failures.
+_ERROR_LIMIT = re.compile(
+    r"too many errors emitted(?:, stopping now)?(?: \[-ferror-limit=\])?"
+)
 # Seconds after which translating one program is a problem of its own.
 SLOW_SECONDS = 10
 _WEBGL = "essl"
@@ -123,13 +127,18 @@ def _cause(record: dict) -> tuple[str, ...]:
             and int(start) <= int(slot) <= int(end)
         ):
             message = f"HLSL resources '{array}' and '{name}' both claim register {bank}{slot} in space0"
-    return (record["outcome"], text.pattern(text.message(message)))
+    cause = (record["outcome"], text.pattern(text.message(message)))
+    if cause[0] == "invalid" and _ERROR_LIMIT.fullmatch(cause[1]):
+        # The first structured error may be absent on an older run. Keep the
+        # unit and target stable when a later run supplies the real error.
+        return (*cause, record["cell"])
+    return cause
 
 
 def _diagnostic(record: dict) -> str:
     """The first structured checker error often falls outside the last 600 characters of its log.
 
-    Keep the older grouping in _cause so better excerpts edit existing reports in place.
+    A later run with a better excerpt can still update the affected program in place.
     """
     errors = record.get("errors") or []
     return text.message(errors[0] if errors else _said(record)) or record["outcome"]
@@ -301,6 +310,9 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         parent=make_key("corpus", "webgl" if webgl else main),
         milestone=MILESTONE,
         weight=len(programs),
+        previous_cell_key=(
+            make_key("corpus", text.digest(*cause[:2])) if len(cause) == 3 else ""
+        ),
     )
 
 

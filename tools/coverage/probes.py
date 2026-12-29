@@ -11,13 +11,17 @@ its boolean arguments in use, so the comparisons that make them are subtracted t
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 from . import (
+    atomic_results,
     constructs,
     execution,
     extended_arithmetic,
+    float_results,
     glam_arrays,
     lanes,
+    opencl_atomics,
     opencl_results,
     optix,
     ray_addresses,
@@ -476,11 +480,13 @@ class _Builder:
         signature: Signature,
         baseline: bool = False,
         *,
+        atomic_result: str = "",
         address_query: bool = False,
+        keep_high_word: bool = False,
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
-        extended_result: bool = False,
+        paired_stores=None,
     ) -> tuple[list[str], Type]:
         """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
@@ -526,8 +532,8 @@ class _Builder:
         if assigned and (not baseline or dialect.language != "crossgl"):
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
-        if extended_result:
-            output, stores = extended_arithmetic.stores(
+        if paired_stores:
+            output, stores = paired_stores(
                 dialect, arguments, signature, call, baseline
             )
             return self.lines + stores, output
@@ -616,6 +622,11 @@ class _Builder:
             # including both lanes of the vector add.
             output, previous = self._stored(signature.params[-1].type, arguments[-1])
             stores = [dialect.statement(call), *previous]
+        elif atomic_result:
+            stores = opencl_atomics.stores(
+                atomic_result, dialect.language, call, baseline, execution.THREADS
+            )
+            return self.lines + stores, output
         elif output is not None or result.opaque:
             # Atomic calls and slice stores update the output buffer directly. Drop any return value.
             dropped = output is not None and result != VOID
@@ -625,6 +636,13 @@ class _Builder:
                 stores.append(dialect.store(dialect.literal(output)))
         elif check_bit_result:
             output, stores = self._bit_query(result, call)
+        elif keep_high_word:
+            output = Type("uint", (2,))
+            pieces = [dialect.cast(Type("uint"), expr) for expr in ("r", "(r >> 32)")]
+            stores = [
+                dialect.declare(result, "r", call),
+                dialect.store(dialect.construct(output, pieces)),
+            ]
         else:
             output, stores = self._kept(result, call)
         if baseline:
@@ -733,12 +751,14 @@ def build(
     baseline: bool = False,
     uniforms: bool = False,
     fragment_color: str = "",
+    keep_high_word: bool = False,
 ) -> Probe:
     """The probe for ``feature`` in ``language``, a key of :data:`DIALECTS`: CrossGL (``crossgl``, or for WebGL
     ``crossgl-es``) for the output direction, the feature's own language for input and for lowering to SPIR-V.
 
     With ``uniforms``, the probe of a function or a method is uniform-shaped (:mod:`.uniform_probes`).
     The WebGL row passes ``fragment_color`` to make local results observable in a draw.
+    The OpenCL row uses ``keep_high_word`` to observe the entire 64-bit result.
     """
     dialect = DIALECTS[language]
     if uniforms:
@@ -888,11 +908,31 @@ def build(
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
+    paired = None
+    if not uniforms:
+        if language in ("glsl", "gles", "crossgl") and extended_arithmetic.accepts(
+            feature, building=True
+        ):
+            paired = extended_arithmetic.stores
+        elif language in (feature.language, "crossgl") and float_results.accepts(
+            feature, building=True
+        ):
+            paired = float_results.stores
+        elif language in (feature.language, "crossgl") and atomic_results.accepts(
+            feature, building=language == "glsl"
+        ):
+            paired = partial(atomic_results.stores, source=feature.language)
     body, output = builder.body(
         name,
         signature,
         baseline,
+        keep_high_word=keep_high_word,
         webgl_draw=bool(fragment_color and feature.language == "webgl"),
+        atomic_result=(
+            opencl_atomics.result_store(feature)
+            if not uniforms and language in ("opencl", "crossgl")
+            else ""
+        ),
         array_shape=(
             glam_arrays.dimensions(signature.result, execution.WORDS)
             if feature.language == "rust" and dialect.language in {"rust", "crossgl"}
@@ -910,11 +950,7 @@ def build(
             and feature.name in _BIT_QUERIES.get(feature.language, ())
             and language in (feature.language, "crossgl")
         ),
-        extended_result=(
-            not uniforms
-            and language in ("glsl", "gles", "crossgl")
-            and extended_arithmetic.accepts(feature, building=True)
-        ),
+        paired_stores=paired,
     )
     buffers = [
         (dialect.type(Type(scalar)), _BUFFERS[scalar])

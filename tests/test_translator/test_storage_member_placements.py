@@ -121,8 +121,16 @@ def _member_offsets(assembly, struct):
 
 
 @pytest.mark.parametrize("backend", ("opengl", "directx", "metal", "cuda"))
-def test_glsl_buffer_block_member_offset_is_refused(tmp_path, backend):
-    assert _outcome(tmp_path, "block.comp", GLSL_BLOCK, backend) == "refused"
+def test_a_glsl_buffer_block_member_keeps_its_offset(tmp_path, backend):
+    """Targets without a way to state the offset get members that fill the gap."""
+    code = _translate(tmp_path, "block.comp", GLSL_BLOCK, backend)
+    expected = {
+        "directx": "asfloat(src.Load(16)) + asfloat(src.Load(20))",
+        "metal": "src + 16",
+        "opengl": "uint cgl_padding_2; float b;",
+        "cuda": "uint cgl_padding_2; float b;",
+    }[backend]
+    assert expected in " ".join(code.split())
 
 
 def test_spirv_writes_a_glsl_buffer_block_member_offset(tmp_path):
@@ -175,12 +183,14 @@ def test_spirv_writes_a_glsl_buffer_block_member_offset(tmp_path):
 def test_crossgl_storage_placements(
     tmp_path, backend, structs, declaration, expression, expected
 ):
-    """``expected`` is one outcome for every target, or the offsets SPIR-V writes where the others refuse."""
+    """``expected`` is one outcome for every target, or the offsets SPIR-V writes, which others may refuse."""
     source = CROSSGL % (structs, declaration, expression)
     if isinstance(expected, dict) and backend == "vulkan":
         assembly = _translate(tmp_path, "probe.cgl", source, backend)
         for struct, offsets in expected.items():
             assert _member_offsets(assembly, struct) == offsets
         return
-    refused = "refused" if isinstance(expected, dict) else expected
-    assert _outcome(tmp_path, "probe.cgl", source, backend) == refused
+    if isinstance(expected, dict):
+        padded = "@glsl_buffer_block" in declaration
+        expected = "ok" if padded else "refused"
+    assert _outcome(tmp_path, "probe.cgl", source, backend) == expected

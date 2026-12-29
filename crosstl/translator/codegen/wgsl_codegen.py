@@ -2198,6 +2198,8 @@ class WGSLCodeGen(
                 return array_type
             if function_name == "buffer_dimensions" and len(expr.arguments) == 1:
                 return "uint"
+            if self.is_boolean_reduction(expr):
+                return "bool"
             depth_read = wgsl_depth_texture_type(self, expr, function_name)
             if depth_read is not None:
                 return depth_read

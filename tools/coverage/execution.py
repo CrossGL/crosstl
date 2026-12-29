@@ -51,9 +51,9 @@ translation must declare that block too. Probes with different ordered inputs ke
 one that reads a clock or queries a ray query, because two runs of it need not agree.
 Integer inputs are small and non-negative, except for the signed overflow case of Rust saturating division.
 No probe shifts, extracts or inserts bits outside what every language defines. An atomic operation works on the
-output element, which starts as the harness's fill word, and none of those
-inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
-one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
+output element. The harness starts it at the fill word, except for the GLSL and WGSL functions returning
+the old word, where distinct starting values expose reads from the wrong lane. Atomic operands include
+the fill word and values on each side of it (:data:`_ATOMIC_WORDS`) to exercise both comparison outcomes.
 
 The two probes must write the same words. When the native output buffer holds only floats, NaNs may differ in their
 payloads. An integer such as -1 has the bits of a NaN too, so integer and mixed outputs keep every bit.
@@ -104,30 +104,38 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
+    atomic_results,
     bit_queries,
     executed,
     float_predicates,
+    float_results,
     gles_compute,
     gles_vulkan,
     half_words,
     lanes,
     lowering,
     opencl_compute,
+    opengl_counter_pairs,
     ray_addresses,
     rust_runtime_arrays,
     tint,
     validators,
     vulkan_fragments,
     webgl,
+    webgl_pairs,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
+from .storage_writes import image_update
 
 # Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
 _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
+
+# Runtime comparisons and driver links can both launch native compiler processes.
+DEFAULT_WORKERS = 4
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -378,7 +386,7 @@ def _writes_floats(native: str, language: str = "spirv") -> bool:
 
 def executable(result: Result) -> bool:
     """Whether a native host can evaluate this row, or the compute harness can supply its input buffers.
-    WebGL 2 runs graphics probes on its own browser host.
+    WebGL 2 runs graphics probes on its browser host. GLES can draw selected fragment rows.
 
     A translation matrix cell runs both modules as SPIR-V (:func:`runs_pair`), so :func:`_execute` compares the
     inputs the two modules bind there (:func:`bound_inputs`) instead of the names in the sources. A translation need
@@ -389,11 +397,19 @@ def executable(result: Result) -> bool:
     if vulkan_fragments.accepts(result):
         return True
     if result.feature.language == "webgl":
+        if result.into in webgl_pairs.DEVICES:
+            return webgl_pairs.accepts(result)
         return not result.into and webgl.accepts(result)
+    if result.feature.language == "gles" and result.feature.stage == "fragment":
+        from . import gles_fragments
+
+        return gles_fragments.accepts(result)
     if result.feature.stage != "compute" or ray_addresses.synthetic_address(
         result.feature
     ):
         return False
+    if opengl_counter_pairs.applies(result):
+        return opengl_counter_pairs.accepts(result)
     if gles_vulkan.accepts(result):
         return input_buffers(result.sources[0]) == ("fin",)
     if not result.into and (host := _DIRECT.get(result.feature.language)):
@@ -779,7 +795,7 @@ def mantissas(feature: Feature):
     keeps the argument's sign, or ``None`` when ``feature`` is not CrossGL's ``frexp`` of a float scalar or vector.
 
     The probe reads the argument as :func:`remainders` describes, passes a local for the exponent, and stores the
-    mantissa.
+    mantissa. The paired HLSL overload stores the exponents in the last two lanes of the same vector.
     """
     import numpy as np
 
@@ -796,7 +812,12 @@ def mantissas(feature: Feature):
     ):
         return None
     [x] = _arguments(result, 1)
-    return np.frexp(x)[0].astype(np.float32).reshape(-1).view(np.uint32)
+    fractions, powers = np.frexp(x)
+    if feature.language == "hlsl" and float_results.accepts(feature):
+        # The native check already requires these exact powers. Only the
+        # mantissa sign can differ under DXC's DXIL lowering.
+        fractions = np.column_stack((fractions, powers))
+    return fractions.astype(np.float32).reshape(-1).view(np.uint32)
 
 
 def saturations(feature: Feature):
@@ -1155,21 +1176,40 @@ def _half_unpack(result: Result, assembly: str, data):
     return words
 
 
-def _hlsl_half_grid(
-    result: Result, assembly: str, data, signature: Signature, span: int
-):
-    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
-    import numpy as np
+_HLSL_HALF_CASTS = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}
 
+
+def _hlsl_half_probe(result: Result) -> bool:
+    """Whether this direct HLSL reference requires a binary16 operation."""
     feature = result.feature
     if (
         result.reference
         or feature.language != "hlsl"
-        or feature.category != "function"
-        or feature.group != "intrinsics"
         or feature.stage != "compute"
         or feature.spelling
-        or feature.signature != signature
+    ):
+        return False
+    if feature.category == "type":
+        return feature.name == "half" and feature.group == "Capability.Float16"
+    if feature.category != "function" or feature.group != "intrinsics":
+        return False
+    kind = _HLSL_HALF_CASTS.get(feature.name)
+    if not kind and feature.name != "dot2add":
+        return False
+    pair = Param(Type("half", (2,)))
+    if kind:
+        return feature.signature == Signature(Type(kind, (2,)), (pair,))
+    return feature.signature == Signature(
+        Type("float"), (pair, pair, Param(Type("float")))
+    )
+
+
+def _hlsl_half_grid(result: Result, assembly: str, data, span: int):
+    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
+    import numpy as np
+
+    if (
+        not _hlsl_half_probe(result)
         or len(data) != 1
         or data[0].dtype != np.float32
         or data[0].shape != (THREADS + SPAN,)
@@ -1195,13 +1235,10 @@ def _half_reinterpret(result: Result, assembly: str, data):
     """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
     import numpy as np
 
-    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
-        result.feature.name
-    )
+    kind = _HLSL_HALF_CASTS.get(result.feature.name)
     if not kind:
         return None
-    signature = Signature(Type(kind, (2,)), (Param(Type("half", (2,))),))
-    probe = _hlsl_half_grid(result, assembly, data, signature, 1)
+    probe = _hlsl_half_grid(result, assembly, data, 1)
     if probe is None:
         return None
     defined, output, values = probe
@@ -1301,9 +1338,7 @@ def _half_dot(result: Result, assembly: str, data):
         "gles",
     ):
         return None
-    pair = Param(Type("half", (2,)))
-    signature = Signature(Type("float"), (pair, pair, Param(Type("float"))))
-    probe = _hlsl_half_grid(result, assembly, data, signature, 4)
+    probe = _hlsl_half_grid(result, assembly, data, 4)
     if probe is None:
         return None
     defined, output, grid = probe
@@ -1357,23 +1392,33 @@ def _case(
     capture,
     group: int,
     *,
+    interlocked=None,
+    out_init=None,
+    paired=None,
     bit_query=None,
     slots=None,
     omitted_input=False,
     half_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
+    update=None,
     classification=None,
 ):
     import numpy as np
 
     from tests.conformance.cases import Case
 
+    reads_storage = storage_write is not None or update is not None
     if receiver and identity.endswith("-translated"):
         receiver, data = receiver.translated(data)
 
     def check(_, output):
         capture[identity] = np.array(output)
+        if interlocked is not None:
+            kind = "atomic" if out_init is not None else "interlocked"
+            return atomic_results.check_native(
+                interlocked, capture[identity], THREADS, kind
+            )
         if bit_query is not None:
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
@@ -1398,9 +1443,19 @@ def _case(
                         f"expected {int(expected[i]):#010x} ({rule})"
                     )
                 }
+        if paired is not None:
+            # Apply the matrix's existing bound for approximate functions to
+            # the native reference only. Translation comparison stays unchanged.
+            return float_results.check_native(
+                paired,
+                capture[identity],
+                THREADS * WORDS,
+                _UNWRITTEN,
+                _ROUNDING * _LARGEST_DOT,
+            )
         if classification is not None:
             return float_predicates.check_native(classification, output, _UNWRITTEN)
-        if storage_write is not None and output[0] != 0:
+        if reads_storage and output[0] != 0:
             return False, {
                 "reason": "the storage probe must also write zero to outp[0]"
             }
@@ -1409,8 +1464,8 @@ def _case(
     threads, out_count = THREADS, THREADS * WORDS
     if receiver:
         threads, out_count = receiver.threads, receiver.out_count
-    elif storage_write is not None:
-        # Write-only image templates store to a fixed texel. A second lane would race
+    elif reads_storage:
+        # Storage image templates store to a fixed texel. A second lane would race
         # the first. Guard the output immediately after the one zero they also write.
         threads = out_count = 1
     return Case(
@@ -1423,9 +1478,11 @@ def _case(
         threads=threads,
         group=group,
         out_count=out_count,
+        out_init=out_init,
         writable_inputs=receiver.writable_inputs if receiver else (),
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
+        image_update=update,
         check=check,
         constants=constants,
         slots=slots,
@@ -1556,17 +1613,32 @@ def _execute(
         bit_query = bit_queries.prepare(
             result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
         )
+        interlocked = out_init = None
+        if not result.reference and atomic_results.accepts(result.feature):
+            out_init, interlocked = atomic_results.prepare(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if interlocked is None:
+                skipped[index] = (
+                    "the interlocked probe requires its original scalar input"
+                )
+                continue
+        paired = float_results.prepare(result, runtime, names, data, THREADS)
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
-        write = None
+        write = update = None
         if runs_as in ("spirv", "glsl") and (
-            expected := expected_storage_write(result.feature)
+            (expected := expected_storage_write(result.feature))
+            or (update := image_update(result.feature))
         ):
             if names != ("fin",):
                 skipped[index] = (
                     "its single-texel store requires a single float input buffer"
                 )
                 continue
-            data[0][0], write = expected
+            if update:
+                data[0][0] = update[1]
+            else:
+                data[0][0], write = expected
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
@@ -1615,6 +1687,17 @@ def _execute(
                         if not text
                     ]
                     skipped[index] += "\nMissing SPIR-V: " + " and ".join(missing)
+                continue
+            # If both programs were widened, agreement would bypass the native
+            # half check below. Only the reference must use this representation.
+            if (
+                runtime == "vulkan-lavapipe"
+                and _hlsl_half_probe(result)
+                and not _FLOAT16.search(texts[0])
+            ):
+                skipped[index] = (
+                    "its native HLSL probe lacks the required 16-bit float in SPIR-V"
+                )
                 continue
             if (
                 cell
@@ -1667,7 +1750,11 @@ def _execute(
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
             # an exact word transfer, even when its output type is float.
-            within = None if bit_query is not None else rounding(texts)
+            within = (
+                None
+                if bit_query is not None or interlocked is not None
+                else rounding(texts)
+            )
             floating = within is not None
         else:
             within = None
@@ -1745,12 +1832,16 @@ def _execute(
                 constants,
                 outputs,
                 group,
+                interlocked=interlocked if role == "native" else None,
+                out_init=out_init,
+                paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
                 half_reference=half_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
+                update=update,
                 classification=classification if role == "native" else None,
             )
             # Supply the same texels when the target widens a 1D image to a single row.
@@ -2429,7 +2520,9 @@ def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
     )
 
 
-def run(results: list[Result], runtimes: str = "available", workers: int = 4):
+def run(
+    results: list[Result], runtimes: str = "available", workers: int = DEFAULT_WORKERS
+):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
     ``runtimes`` is the harness's selection: ``available``, or a comma-separated list of runtime ids. A translation
@@ -2437,6 +2530,10 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     WGSL pair also accepts the recorded pair of runtime names. A result the selected runtime did not run,
     or ran without a verdict, says why in ``unrun``.
     """
+    runtimes = opengl_counter_pairs.expand(runtimes)
+    counter_devices = runtimes == "available" or set(
+        opengl_counter_pairs.DEVICES.values()
+    ).issubset(runtimes.split(","))
     # A recorded mixed runtime selects both the source and target devices on replay.
     runtimes = runtimes.replace(_MIXED, _WEBGPU + ",")
     runtimes = runtimes.replace("-to-" + _WEBGPU, "," + _WEBGPU)
@@ -2450,9 +2547,12 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     }
     webgpu = runtimes == "available" or _WEBGPU in selected
     separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
+    separate.update(webgl_pairs.device(t) for t in webgl_pairs.DEVICES)
+    browser_pairs = []
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
+    counters = []
     draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
@@ -2465,6 +2565,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                     result, unrun="the acceleration structure address is synthetic"
                 )
             continue
+        if result.feature.language == "webgl" and result.into:
+            result = replace(result, runtime="", linked="", unrun="")
+            if webgl_pairs.selected(result.into, selected):
+                browser_pairs.append((index, result))
+            else:
+                results[index] = replace(result, unrun=webgl_pairs.NOT_SELECTED)
+            continue
         if (
             not result.into
             and result.feature.language in _DIRECT
@@ -2475,6 +2582,15 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
             continue
         if vulkan_fragments.accepts(result):
             draws.append((index, result))
+            continue
+        if opengl_counter_pairs.applies(result):
+            result = replace(result, runtime="", linked="", unrun="")
+            if counter_devices:
+                counters.append((index, result))
+            else:
+                results[index] = replace(
+                    result, unrun=opengl_counter_pairs.NOT_SELECTED
+                )
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
         if webgpu and _webgpu(result):
@@ -2507,6 +2623,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         own = result.feature.language
         by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
+        if browser_pairs:
+            for index, checked in webgl_pairs.run(
+                browser_pairs, Path(scratch, "browser-pairs")
+            ):
+                results[index] = checked
+                if checked.runtime:
+                    used.update((webgl.RUNTIME, webgl_pairs.DEVICES[checked.into]))
         if draws:
             records, device, skipped = vulkan_fragments.run(
                 draws, runtimes, Path(scratch, "fragments")
@@ -2521,6 +2644,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 if not checked.runtime and checked.unrun:
                     checked = replace(checked, unrun=f"on {device}, {checked.unrun}")
                 results[index] = checked
+        if counters:
+            for index, checked in opengl_counter_pairs.run(
+                counters, Path(scratch, "counters")
+            ):
+                results[index] = checked
+                if checked.runtime:
+                    used.update(opengl_counter_pairs.DEVICES.values())
         for language, items in direct.items():
             if not items:
                 continue
@@ -2627,6 +2757,8 @@ def _label(result: Result) -> str:
     if _gles_vulkan_row(result):
         return "gles (Vulkan)"
     own = result.feature.language
+    if opengl_counter_pairs.applies(result):
+        return f"{own} to {result.into} (atomic counters)"
     return f"{own} to {result.into}" if result.into and result.into != own else own
 
 
@@ -2634,6 +2766,8 @@ def _attempted(result: Result) -> bool:
     """Whether :func:`run` tries to execute ``result``: a row's result in a language the harness runs, or a cell's
     that :func:`runs_pair` allows or another probe stands in for."""
     own = result.feature.language
+    if webgl_pairs.supports(own, result.into):
+        return True
     return runs(own) if result.into in ("", own) else _cell(result)
 
 
@@ -2647,8 +2781,10 @@ def unlowered(results: list[Result]) -> list[str]:
             for r in results
             if r.into
             and r.into != r.feature.language
+            and not webgl_pairs.supports(r.feature.language, r.into)
             and executable(r)
             and _attempted(r)
+            and not opengl_counter_pairs.applies(r)
             and not _can_lower(set(languages(r)))
         }
     )
@@ -2696,7 +2832,9 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         (_label(r), vulkan_fragments.accepts(r))
         for r in results
         if not r.reference
+        and r.unrun != opengl_counter_pairs.NOT_SELECTED
         and executable(r)
+        and r.unrun != webgl_pairs.NOT_SELECTED
         and _attempted(r)
         and r.unrun != vulkan_fragments.NOT_SELECTED
     }

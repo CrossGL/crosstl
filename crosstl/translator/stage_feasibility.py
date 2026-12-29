@@ -20,7 +20,7 @@ from .codegen.stage_refusals import StageUnsupportedError
 from .entry_discovery import ENTRY_DISCOVERY_AVAILABLE
 from .stage_utils import normalize_stage_name
 
-__all__ = ["refuse_infeasible_entry_stages"]
+__all__ = ["check_kernel_stages", "refuse_infeasible_entry_stages"]
 
 
 def _webgl_stage_rule():
@@ -71,8 +71,37 @@ def refuse_infeasible_entry_stages(
         return
     if discovery.status != ENTRY_DISCOVERY_AVAILABLE or not discovery.entries:
         return
-    label, supported, unsupported, reason = rule()
     stages = {normalize_stage_name(entry.stage) for entry in discovery.entries}
+    _check_stages(target, rule, stages)
+
+
+def check_kernel_stages(source, target, parse):
+    """Check a whole CUDA or HIP file before instantiating templates. Return any tree read for reuse.
+
+    These languages expose only compute entries. Read the same preprocessed definitions as the
+    importer so that a prototype, an inactive branch or a library of device helpers remains usable.
+    """
+    rule = _STAGE_RULES.get(target)
+    if rule is None or source not in {"cuda", "hip"}:
+        return None
+    program = parse()
+    if source == "cuda":
+        kernels = program.kernels
+    else:
+        from ..backend.HIP.HipAst import FunctionNode
+
+        kernels = (
+            item
+            for item in program.statements
+            if isinstance(item, FunctionNode) and "__global__" in item.qualifiers
+        )
+    if any(kernel.body is not None for kernel in kernels):
+        _check_stages(target, rule, {"compute"})
+    return program
+
+
+def _check_stages(target, rule, stages):
+    label, supported, unsupported, reason = rule()
     if None in stages or stages & supported or not stages <= unsupported:
         return
     raise StageUnsupportedError(target, label, sorted(stages), reason)

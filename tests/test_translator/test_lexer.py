@@ -301,7 +301,7 @@ def test_define_preprocessing_supports_elif_and_undefined_macros():
     assert ("FLOAT_NUMBER", "3.0") not in tokens
 
 
-def test_define_preprocessing_preserves_function_like_macros():
+def test_define_preprocessing_expands_function_like_macros():
     code = """
     #define MIX(a, b) ((a) + (b))
     float selected = MIX(1.0, 2.0);
@@ -309,8 +309,9 @@ def test_define_preprocessing_preserves_function_like_macros():
 
     tokens = Lexer(code, defines={}).get_tokens()
 
-    assert ("PREPROCESSOR", "#define MIX(a, b) ((a) + (b))") in tokens
-    assert ("IDENTIFIER", "MIX") in tokens
+    assert not any(kind == "PREPROCESSOR" for kind, _text in tokens)
+    assert ("IDENTIFIER", "MIX") not in tokens
+    assert "((1.0)+(2.0))" in "".join(text or "" for _kind, text in tokens)
 
 
 def test_include_preprocessing_uses_file_path_and_include_dirs(tmp_path):

@@ -1,0 +1,1 @@
+HLSL input keeps every component of `texture.mips[level][texel]`, reads `unorm` and `snorm` element types and clears structures that hold arrays of arrays with `(S)0`. HLSL output treats texels of integer textures as integers and reports tile residency for images of fewer than four components.

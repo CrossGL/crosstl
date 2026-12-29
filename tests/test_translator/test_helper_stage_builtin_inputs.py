@@ -222,7 +222,15 @@ def test_vertex_helpers_receive_the_vertex_and_instance_index(
 ):
     code = _translate(tmp_path, VERTEX, backend)
 
-    assert not re.search(r"\bgl_\w+", code), code
+    if backend == "slang":
+        # Only the GLSL target intrinsic refers to a GL name. The Slang helper
+        # must still take its inputs from the entry point.
+        intrinsic = '__intrinsic_asm "int(uint($0) + uint(gl_BaseVertex))";'
+        assert code.count(intrinsic) == 1
+        assert re.search(r"crosstl_vertex_index\(cgl_VertexID_?\d*\)", code)
+        assert not re.search(r"\bgl_\w+", code.replace(intrinsic, "")), code
+    else:
+        assert not re.search(r"\bgl_\w+", code), code
     raw = re.search(vertex_id, code).group(1)
     # The uint system value is converted to GLSL's int once, in the entry point.
     assert re.search(rf"\b(int|i32)\(\s*{raw}\s*\)", code), code

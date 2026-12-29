@@ -1,0 +1,1 @@
+CrossGL sources can use `#if` blocks, macros with parameters and macros built from other macros without any host define. Before, both branches of an `#if` were kept, and SPIR-V output used the first one.

@@ -658,6 +658,19 @@ HALF_PRODUCT_PATTERNS = (
     [math.nan] + [1.0] * 31,
 )
 
+# With exactly three identical non-unit factors every reduction tree must
+# multiply two of them first. The rounded pair changes the last bit of the
+# final product, independently of the association order on Metal.
+HALF_PRODUCT_ROUNDING = (
+    # Factors, product rounded at every node, product rounded only at the end.
+    ([1.015625] * 3, 0x3C30, 0x3C31),
+    ([1.02734375] * 3, 0x3C57, 0x3C56),
+    ([-1.015625] * 3, 0xBC30, 0xBC31),
+    ([65504.0, 2.0], 0x7C00, 0x7C00),
+    ([2**-14, 0.5], 0x0200, 0x0200),
+    ([-(2**-24), 0.5], 0x8000, 0x8000),
+)
+
 
 def _half_product_source(size):
     return f"""#include <metal_stdlib>
@@ -670,15 +683,36 @@ kernel void half_products(const device uint* inputs [[buffer(0)]],
                           uint invocation [[thread_index_in_threadgroup]],
                           uint3 group [[threadgroup_position_in_grid]]) {{
     uint index = group.x * {size}u + invocation;
-    half value = as_type<half>(ushort(inputs[index]));
-    outputs[index] = half_bits(simd_product(value));
+    uint pair = inputs[index];
+    uint counter = 0u;
+    half first = simd_product(counter++ == 0u ? as_type<half>(ushort(pair)) : half(1));
+    half second = simd_product(counter++ == 1u ? as_type<half>(ushort(pair >> 16u)) : half(1));
+    outputs[index * 3u] = half_bits(first);
+    outputs[index * 3u + 1u] = half_bits(second);
+    outputs[index * 3u + 2u] = counter;
 }}
 """
 
 
 def _half_product_reference(words):
-    product = math.prod(_half_value(word) for word in words)
-    return 0x7E00 if math.isnan(product) else _half_word(product)
+    # Python's binary64 holds the exact product of two finite binary16
+    # values. Repack after each operation, carrying any unpaired lane.
+    lanes = list(words)
+    while len(lanes) > 1:
+        lanes = [
+            _half_word(_half_value(a) * _half_value(b))
+            for a, b in zip(lanes[::2], lanes[1::2])
+        ] + (lanes[-1:] if len(lanes) % 2 else [])
+    result = lanes[0]
+    return 0x7E00 if result & 0x7FFF > 0x7C00 else result
+
+
+@pytest.mark.parametrize("factors, per_node, once", HALF_PRODUCT_ROUNDING)
+def test_half_product_rounding(factors, per_node, once):
+    words = [_half_word(value) for value in factors]
+    assert _half_product_reference(words) == per_node
+    assert _half_product_reference(words + [0x3C00] * (32 - len(words))) == per_node
+    assert _half_word(math.prod(map(_half_value, words))) == once
 
 
 def test_half_product_reference_is_exact_for_every_order():
@@ -721,12 +755,23 @@ def test_half_products_execute_with_partial_groups(tmp_path, shape):
     target = {"darwin": "metal", "win32": "directx", "linux": "opengl"}[sys.platform]
     size = math.prod(shape)
     words, wanted = [], []
-    for pattern in HALF_PRODUCT_PATTERNS:
-        group = [_half_word(pattern[index % 32]) for index in range(size)]
-        words.extend(group)
+    patterns = [[_half_word(v) for v in pattern] for pattern in HALF_PRODUCT_PATTERNS]
+    for factors, _, _ in HALF_PRODUCT_ROUNDING:
+        patterns.append(
+            [_half_word(v) for v in factors] + [0x3C00] * (32 - len(factors))
+        )
+    for group in range(len(patterns)):
         for start in range(0, size, 32):
-            lanes = group[start : start + 32]
-            wanted.extend([_half_product_reference(lanes)] * len(lanes))
+            # Distinct inputs for neighboring subgroups and consecutive calls
+            # expose reuse of the wrong lanes or stale scratch.
+            count = min(32, size - start)
+            index = group + start // 32
+            low = patterns[index % len(patterns)][:count]
+            high = patterns[(index + 1) % len(patterns)][:count]
+            words.extend(a | (b << 16) for a, b in zip(low, high, strict=True))
+            wanted.extend(
+                [_half_product_reference(low), _half_product_reference(high), 2] * count
+            )
     wanted.extend([0xDEAD] * 32)
     source, descriptor, package = _package(
         tmp_path, target, "float", shape, source=_half_product_source(size)
@@ -746,7 +791,7 @@ def test_half_products_execute_with_partial_groups(tmp_path, shape):
         inputs,
         expected,
         dict(
-            workgroupCount=[len(HALF_PRODUCT_PATTERNS), 1, 1],
+            workgroupCount=[len(patterns), 1, 1],
             workgroupSize=list(shape),
         ),
         observe_inputs=[name for name in inputs if name not in expected],
@@ -758,6 +803,10 @@ def test_half_products_execute_with_partial_groups(tmp_path, shape):
         original_source=source if target == "metal" else None,
         original_entry="half_products",
     )
+    evidence = json.loads((tmp_path / "evidence.json").read_text())
+    observations = evidence["records"]["generated"]["details"]["inputObservations"]
+    assert len(observations) == 1
+    assert all(item["unchanged"] for item in observations.values())
 
 
 # MLX's non-precise block softmax reduces binary16 values, and its bfloat16

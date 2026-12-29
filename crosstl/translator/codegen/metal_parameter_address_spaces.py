@@ -345,6 +345,12 @@ class MetalParameterAddressSpaceMixin:
             )
             if address_space is None:
                 return None
+            if address_space == "threadgroup":
+                # An array parameter decays to a pointer to the caller's shared
+                # elements, whose physical width also has to match pointer fields.
+                mapped_type = self.metal_native_storage_declaration_type(
+                    raw_param_type, mapped_type
+                )
             address_space = self.readonly_qualified_address_space(address_space, node)
             if binding is not None and shader_type in {
                 "vertex",
@@ -352,7 +358,11 @@ class MetalParameterAddressSpaceMixin:
                 "compute",
                 "ray_generation",
             }:
-                element_type = self.map_resource_type_with_format(
+                # A bound array uses the same element stride as a pointer
+                # passed to a helper, even when arithmetic promotes its lanes.
+                element_type = self.metal_native_narrow_bitcast_storage_type(
+                    raw_param_type.element_type
+                ) or self.map_resource_type_with_format(
                     raw_param_type.element_type, node
                 )
                 layout_storage = getattr(self, "metal_hlsl_pointer_parameters", {}).get(

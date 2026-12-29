@@ -186,11 +186,10 @@ def test_hip_precise_half_arithmetic_is_refused(tmp_path):
     assert "precise '*' on f16 and f16" in str(caught.value)
 
 
-def test_cuda_precise_multiply_assignment_with_side_effects_is_refused(tmp_path):
-    with pytest.raises(Exception) as caught:
-        translate(tmp_path, SIDE_EFFECT_TARGET_KERNEL, "cuda")
-    assert type(caught.value).__name__ == "CudaLoweringRefused"
-    assert "target has side effects" in str(caught.value)
+def test_cuda_precise_multiply_assignment_evaluates_its_target_once(tmp_path):
+    cuda = translate(tmp_path, SIDE_EFFECT_TARGET_KERNEL, "cuda")
+    assert cuda.count("j++") == 1
+    assert "o[cgl_index_0] = __fmul_rn(o[cgl_index_0], cgl_assigned_0);" in cuda
 
 
 def test_hip_precise_function_disables_contraction_for_its_body(tmp_path):

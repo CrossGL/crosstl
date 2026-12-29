@@ -1,0 +1,4 @@
+- Metal: `sample` and `gather` of integer `texturecube_array` textures take the cube they name; `sample` read it as a bias of the level of detail.
+- Metal: sparse reads of depth textures (`depth2d<float>::sparse_sample` and `sparse_read`) translate, as those of colour textures do.
+- Metal output: a depth texture keeps `min_lod_clamp`, and a read of a `depthcube_array` with a bias no longer compares with the bias.
+- Slang output: level of detail queries on array textures, offsets when sampling integer textures, and comparisons with a gradient and an offset translate.

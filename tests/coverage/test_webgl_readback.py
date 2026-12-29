@@ -894,3 +894,78 @@ def test_webgl_invariance_is_checked_even_when_positions_match():
             not unchecked.runtime
             and "no verified invariant position" in unchecked.unrun
         )
+
+
+def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import features, issues, pairs, webgl_pairs
+
+    catalog = {f.name: f for f in features.load("webgl", offline=True)}
+    cases = []
+    expected = []
+    for target in ("glsl", "gles"):
+        partners = {f.name: f for f in features.load(target, offline=True)}
+
+        def add(row, expect):
+            cases.append(row)
+            expected.append((target, expect))
+
+        for name, old, changed in (
+            ("integer-arithmetic", "iin[i]", "iin[1]"),
+            ("matrix-product", "m * n", "n * m"),
+            ("conditional-side-effect", "float(k), r, s", "float(k), r, s + 1.0"),
+            ("early-return", "outp[i] = 0.0;", "outp[i] = 5.0;"),
+            ("short-circuit-logic", "(-99.0)", "(-98.0)"),
+        ):
+            f = catalog[name]
+            row = pairs.run_pair(f, "webgl", target, partners[name])
+            assert execution.executable(row), row
+            add(row, "pass")
+            native, shader = row.sources
+            assert old in shader
+            add(
+                replace(row, sources=(native, shader.replace(old, changed))),
+                execution.DIVERGED,
+            )
+            if name == "integer-arithmetic":
+                for needle, value in (
+                    ("iin[32]", "iin[31]"),
+                    ("location = 0", "location = 1"),
+                ):
+                    assert needle in shader
+                    add(
+                        replace(row, sources=(native, shader.replace(needle, value))),
+                        execution.REBOUND,
+                    )
+                add(
+                    replace(row, sources=(native, shader + "invalid;")),
+                    execution.REJECTED,
+                )
+                add(
+                    replace(
+                        row,
+                        sources=(
+                            native.replace(old, changed),
+                            shader.replace(old, changed),
+                        ),
+                    ),
+                    "native",
+                )
+    results, used = execution.run(cases)
+    assert set(used) == {webgl.RUNTIME, *webgl_pairs.DEVICES.values()}
+    for row, (target, expect) in zip(results, expected, strict=True):
+        if expect == "native":
+            assert not row.runtime and "native probe diverged" in row.unrun, row
+            continue
+        assert row.runtime == webgl_pairs.device(target) and not row.linked, row
+        assert (
+            "Chromium" in row.detail
+            and "SwiftShader" in row.detail
+            and "Mesa" in row.detail
+        )
+        if expect == "pass":
+            assert row.outcome == "supported", row
+        else:
+            assert row.outcome == "wrong" and expect in row.detail, row
+            assert issues.device_check(row.detail) == ("runtime", row.runtime)

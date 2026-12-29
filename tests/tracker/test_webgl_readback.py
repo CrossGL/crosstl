@@ -56,3 +56,51 @@ def test_browser_rejection_requires_both_webgl_readbacks_to_recover():
         assert not engine.plan([scan], [issue])[0]
     (close,) = engine.plan([_scan(*passed)], [issue])[0]
     assert close.kind == "close"
+
+
+def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
+    from tools.coverage import webgl_pairs
+
+    feature = Feature("webgl", "control-flow", "struct-conditional", None)
+    runtime = webgl_pairs.device("gles")
+    row = Result(feature, "pair", "supported", into="gles")
+    invalid = replace(
+        row,
+        unrun=f"on {runtime}, its native probe did not run (invalid)\n{_DIAGNOSTIC}",
+    )
+
+    def matrix(r, diagnosed=None):
+        return probes.matrix(
+            {"pairs": report._pairs([r], [], True)}, "o/r", diagnosed=diagnosed
+        )
+
+    (finding,) = matrix(invalid).findings
+    assert finding.key == f"pair-check/webgl/runtime/{runtime}"
+    assert items_of(finding.body) == {
+        f"runtime/{runtime}/webgl/gles/control-flow/struct-conditional"
+    }
+    assert f"--runtimes {runtime}" in finding.body
+    issue = Issue(1, finding.key, "open", finding.title, finding.body, finding.labels)
+    for other in (
+        replace(row, runtime=webgl.RUNTIME),
+        replace(row, runtime="opengles-llvmpipe"),
+        replace(row, runtime=webgl_pairs.device("glsl")),
+        replace(invalid, unrun="missing browser"),
+        replace(invalid, unrun=invalid.unrun.replace(_DIAGNOSTIC, "missing driver")),
+    ):
+        check = matrix(other)
+        assert not check.findings and not engine.plan([check], [issue])[0]
+    recovered = matrix(replace(row, runtime=runtime))
+    assert [plan.kind for plan in engine.plan([recovered], [issue])[0]] == ["close"]
+
+    # One native compiler rejection in a row and a generated pair is one finding.
+    direct = replace(
+        invalid,
+        into="",
+        direction="input",
+        unrun=invalid.unrun.replace(runtime, webgl.RUNTIME),
+    )
+    diagnosed = set()
+    measured = report.build([direct], ["webgl"], ["input"], execute=True)
+    assert probes.rows(measured, "o/r", diagnosed=diagnosed).findings
+    assert not matrix(invalid, diagnosed).findings

@@ -11,6 +11,7 @@ from ..array_extents import (
 )
 from ..array_parameters import adjust_array_parameters
 from ..array_pointers import pointed_array
+from ..block_scans import lower_block_scans
 from ..buffer_layout_import import declared_placement, record_attributes
 from ..CudaAst import (
     CastNode,
@@ -62,6 +63,8 @@ class CudaImportDeclarationMixin:
                     self.namespace_scope_variable = False
                 self.emit("")
 
+        if "BlockScan" in self.source_identifier_names:
+            lower_block_scans(self, node)
         adjust_array_parameters(node)
         read_record_views(node)
         self.reference_parameters = ReferenceParameters(node)

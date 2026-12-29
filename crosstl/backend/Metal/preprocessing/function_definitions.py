@@ -21,6 +21,7 @@ from typing import (
 
 from ..identifier_scan import reference_identifiers
 from ..member_address_types import merge_receiver_variable_types
+from ..mesh_object_templates import add_mesh_object_types
 from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
 from ..template_argument_text import normalize_template_argument_text
 from ..template_struct_receivers import add_template_struct_receivers
@@ -180,6 +181,9 @@ class MetalFunctionDefinitionMixin:
             scan_skip_spans,
             buffer_element_types,
             local_variable_types,
+        )
+        add_mesh_object_types(
+            self, code, scan_skip_spans, source_type_aliases, local_variable_types
         )
 
         # An auto initializer consults integral constants only when resolving

@@ -108,6 +108,8 @@ class HLSLAggregateCastMixin:
                 pass
         except _Unwritten:
             return None
+        if not extents and not self._holds_template(type_name):
+            return f"{self.render_type_identifier(type_name)}()"
         return self._aggregate_value(None, type_name, extents, is_main)
 
     def _is_repeatable(self, expr):
@@ -299,7 +301,10 @@ class HLSLAggregateCastMixin:
         if extents and components is None and _NUMERIC.fullmatch(type_name):
             # The zero constructor, which stays right when a target gives the array another size.
             sizes = "".join(f"[{extent}]" for extent in extents)
-            return f"{self.map_type(type_name)}{sizes}(0)"
+            first = "0"
+            if len(extents) > 1:
+                first = self._aggregate_value(None, type_name, extents[1:], is_main)
+            return f"{self.map_type(type_name)}{sizes}({first})"
         if extents:
             elements = [
                 self._aggregate_value(components, type_name, extents[1:], is_main)

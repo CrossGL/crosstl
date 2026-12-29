@@ -583,6 +583,7 @@ class GLSLCodeGen(
         self.glsl_resource_specialized_source_names = set()
         self.glsl_generic_helper_refusals = {}
         self.glsl_generic_helper_code = {}
+        self.glsl_generic_helper_names = {}
         self.glsl_resource_function_call_plans = {}
         self.glsl_resource_function_semantic_call_plans = {}
         self.current_glsl_resource_function_call_semantic_locations = {}
@@ -2883,6 +2884,7 @@ class GLSLCodeGen(
                     self.glsl_software_subgroup_stage_entries(ast, target_stage),
                     self.walk_ast,
                     self.map_operator,
+                    immutable_storage=self.glsl_immutable_storage_names,
                 )
             ast = converge_subgroup_guarded_returns(
                 ast, self.walk_ast, self.map_operator
@@ -3020,6 +3022,7 @@ class GLSLCodeGen(
         self.glsl_function_call_source_edges = {}
         self.glsl_generic_helper_refusals = {}
         self.glsl_generic_helper_code = {}
+        self.glsl_generic_helper_names = {}
         self.collect_preserved_nonuniform_sampler_resources(ast, functions)
         self.validate_glsl_tessellation_control_barriers(ast, target_stage, functions)
         self.glsl_resource_function_specializations = {}
@@ -4500,8 +4503,6 @@ class GLSLCodeGen(
                     func,
                     stage_context=helper_stage_context,
                 )
-                if getattr(func, "name", None) in self.glsl_generic_helper_refusals:
-                    self.glsl_generic_helper_code[func.name] = function_code
                 code += wrap_glsl_helper_stage_guard(
                     self, function_code, func, helper_stage_macros
                 )
@@ -9014,6 +9015,7 @@ class GLSLCodeGen(
         self.current_structured_buffer_access_parameters = (
             previous_structured_buffer_access_parameters
         )
+        function_key = self.current_glsl_function_key
         self.current_glsl_function_key = previous_glsl_function_key
         self.current_glsl_source_function_id = previous_glsl_source_function_id
         self.current_glsl_source_function_name = previous_glsl_source_function_name
@@ -9026,6 +9028,8 @@ class GLSLCodeGen(
             self, shader_type, entry_name, code, interlock_body_start
         )
         code += "}\n\n"
+        if function_key in self.glsl_generic_helper_refusals:
+            self.glsl_generic_helper_code[function_key] = code
         return code
 
     def generate_statement(self, stmt, indent=0):
@@ -10954,7 +10958,7 @@ class GLSLCodeGen(
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 3 and self.is_multisample_storage_image_type(texture_type):
-                sample = self.generate_expression(args[2])
+                sample = self.glsl_signed_coordinate_expression(args[2])
                 load_expr = f"imageLoad({image_name}, {coord}, {sample})"
             else:
                 load_expr = f"imageLoad({image_name}, {coord})"
@@ -10967,7 +10971,7 @@ class GLSLCodeGen(
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 4 and self.is_multisample_storage_image_type(texture_type):
-                sample = self.generate_expression(args[2])
+                sample = self.glsl_signed_coordinate_expression(args[2])
                 value_arg = args[3]
             else:
                 sample = None

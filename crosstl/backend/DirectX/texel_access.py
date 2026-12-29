@@ -272,6 +272,8 @@ class HLSLTexelAccessMixin:
         "RWTexture1DArray",
         "RWTexture2D",
         "RWTexture2DArray",
+        "RWTexture2DMS",
+        "RWTexture2DMSArray",
         "RWTexture3D",
         "RasterizerOrderedTexture1D",
         "RasterizerOrderedTexture1DArray",

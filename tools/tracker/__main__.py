@@ -102,14 +102,25 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                     checks += fixture_support.scan(
                         fixture_reports[0], args.repository, commit
                     )
+            blocked = set() if args.allow_partial else None
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):
                     continue
                 with _read(str(path.relative_to(folder)), args.allow_partial):
-                    batch = conformance.results(path)
-                    if records.keys() & batch.keys():
-                        raise ValueError("Results from different runs overlap")
+                    batch = conformance.results(path, blocked=blocked)
+                    if overlap := records.keys() & batch.keys():
+                        if blocked is None:
+                            raise ValueError("Results from different runs overlap")
+                        blocked.update(overlap)
                     records.update(batch)
+            if blocked:
+                print(
+                    f"::warning::Ignoring {len(blocked)} duplicate or unverified conformance results,"
+                    f" including {min(blocked)[:200]}."
+                )
+                # Keep the profile in scope for legacy reports and the generated case count.
+                for identity in blocked:
+                    records[identity] = {"outcome": "unavailable"}
     with _read("conformance results", args.allow_partial):
         checks += conformance.scan(
             boards, args.repository, records=records, commit=commit

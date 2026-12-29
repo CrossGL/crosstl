@@ -1,0 +1,1 @@
+`imageCube` and `imageCubeArray` translate to HLSL, Metal, OpenCL, HIP and Mojo as arrays of layers, six for each cube, and `imageSize` still counts cubes. The layered cube surfaces of HIP number their faces the same way outside HIP; WGSL output ignored the layer.

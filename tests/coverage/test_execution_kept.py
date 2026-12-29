@@ -239,6 +239,9 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tests/conformance/worker.py",
         "tests/conformance/vkrun.c",
         "tools/coverage/webgpu/tint.mjs",
+        "tools/coverage/webgpu/webgl.mjs",
+        "tools/coverage/webgl_pairs.py",
+        "tools/coverage/webgl_pair_draw.py",
     ):
         assert name in found, name
     # The report, the probe templates, the harness's own tests and its size budgets run no probe.

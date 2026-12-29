@@ -575,7 +575,8 @@ class SpirvTypeConstantMixin:
             metadata["component_count"] = self.image_format_component_count(
                 source_format
             )
-            self.resource_type_metadata[image_type.id] = metadata
+            # A combined sampler's image may be a separate texture's as well, which reads it directly.
+            self.resource_type_metadata.setdefault(image_type.id, metadata)
 
         if info["kind"] == "sampler":
             self.resource_type_metadata[spirv_id.id] = {

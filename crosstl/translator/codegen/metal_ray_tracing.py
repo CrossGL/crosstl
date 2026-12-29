@@ -2,6 +2,7 @@
 
 from ..ast import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     MemberAccessNode,
     PointerType,
@@ -9,6 +10,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.mesh_index_writes import component_write
 from .array_utils import split_array_type_suffix
 from .metal_intersection_tags import METAL_INTERSECTION_INPUTS
 from .metal_ray_flags import metal_trace_ray_flag_statements
@@ -1220,9 +1222,27 @@ class MetalRayTracingMixin:
 
         return None
 
+    def metal_mesh_single_index(self, target, operator, value_expr):
+        """``(number, value)`` of a store to one component of a primitive's vertex indices, or ``None``."""
+        config = self.current_metal_mesh_output_config
+        if not config or operator != "=":
+            return None
+        width = self.metal_mesh_topology_index_width(config["topology"])
+        if width == 1:
+            return None
+        write = AssignmentNode(target, value_expr)
+        for name, output in config.get("output_parameters", {}).items():
+            if output["role"] == "indices":
+                return component_write(write, name, width)
+        return None
+
     def generate_metal_mesh_output_assignment(
         self, target, rendered_value, operator, value_expr
     ):
+        single_index = self.metal_mesh_single_index(target, operator, value_expr)
+        if single_index is not None:
+            index, value = map(self.generate_expression, single_index)
+            return f"{self.current_metal_mesh_output_parameter}.set_index({index}, {value})"
         target_info = self.metal_mesh_output_assignment_target(target)
         if target_info is None:
             # A write through a member's component or element (``v[i].uv.x = ...``): the mesh object sets a

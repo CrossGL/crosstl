@@ -88,8 +88,10 @@ class _InstanceLowering(_Lowering):
         taken = {getattr(v, "name", None) for v in variables}
         for function in functions:
             taken |= _names(function)
-        base = next((v.name for v in variables if _carries(v, self.base)), None)
-        if base is None:
+        base = self.base and next(
+            (v.name for v in variables if _carries(v, self.base)), None
+        )
+        if self.base and base is None:
             base = _fresh(taken, self.base_stem)
             stage.local_variables.append(
                 A.VariableNode(
@@ -100,6 +102,10 @@ class _InstanceLowering(_Lowering):
             )
         for variable in carriers:
             name = variable.name
+            # A stage variable with the unchanged built-in name is handled once by
+            # the named-read pass below. Keep its identity for helper forwarding.
+            if name == self.builtin == self.index:
+                continue
             stem = "cgl_instance_index" if name.startswith("gl_") else f"{name}_index"
             index = _fresh(taken, stem)
             variable.name = index
