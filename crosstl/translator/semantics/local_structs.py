@@ -1,4 +1,4 @@
-"""Structures declared in a block become module-scope structures.
+"""Structures and enumerations declared in a block become module-scope ones.
 
 GLSL, HLSL, MSL, CUDA, HIP, Slang and OpenCL C accept a structure declared in a function body, visible from its
 declaration to the end of its block; WGSL and Mojo declare structures only at module scope. The CrossGL parser
@@ -9,6 +9,9 @@ function, under a fresh name ``<function>_<Struct>``, and renames the references
 end of its block (variable and member types, constructor calls, casts and patterns). A nested block that declares
 the same name again hides it there, as a variable of that name does. Every generator then reads an ordinary
 structure.
+
+An enumeration declared in a block moves the same way, to the enumerations of the program, and its enumerators are
+renamed with it: ``Mode::Low`` becomes ``<function>_Mode::Low``.
 
 A structure whose members name something declared in the function (a parameter, a local constant used as an
 array size, a local type alias, or a generic parameter) cannot leave the function, because those names are not in
@@ -53,7 +56,7 @@ class LocalStructUnsupportedError(TranslationDiagnostic):
 
 
 def hoist_local_structs(program, target) -> int:
-    """Move structures declared in function bodies to module scope; returns how many moved."""
+    """Move structures and enumerations declared in function bodies to module scope; returns how many moved."""
     if not isinstance(program, A.ShaderNode):
         return 0
     target = str(target or "")
@@ -72,13 +75,14 @@ def hoist_local_structs(program, target) -> int:
         local_names = _function_scope_names(function)
         for container, struct in found:
             source_name = struct.name
+            enumeration = isinstance(struct, A.EnumNode)
             _check_movable(struct, local_names, function_name, target)
             new_name = _fresh_name(f"{function_name}_{source_name}", taken)
             _TypeRenamer(struct, source_name, new_name).walk(body)
             container.remove(struct)
             struct.name = new_name
             struct.local_declaration_name = source_name
-            destination.append(struct)
+            (program.structs if enumeration else destination).append(struct)
             moved += 1
     return moved
 
@@ -107,7 +111,7 @@ def _local_structs(body):
     def visit(node):
         for field, key in child_slots(node):
             child = get_child(node, field, key)
-            if isinstance(child, A.StructNode):
+            if isinstance(child, (A.StructNode, A.EnumNode)):
                 if isinstance(key, int):
                     found.append((getattr(node, field), child))
                     # A structure declared inside a nested one's members is not a statement.
@@ -138,7 +142,7 @@ def _function_scope_names(function):
             names.add(name)
 
     def visit(node):
-        if isinstance(node, A.StructNode):
+        if isinstance(node, (A.StructNode, A.EnumNode)):
             return
         if isinstance(node, A.VariableNode) and isinstance(node.name, str):
             names.add(node.name)
@@ -158,9 +162,10 @@ def _check_movable(struct, local_names, function_name, target):
         for generic in getattr(struct, "generic_params", None) or []
     }
     blocked = local_names - own
+    kind = "enumeration" if isinstance(struct, A.EnumNode) else "structure"
     for name in sorted(_referenced_names(struct) & blocked):
         raise LocalStructUnsupportedError(
-            f"The structure '{struct.name}' declared in '{function_name}' uses '{name}', which "
+            f"The {kind} '{struct.name}' declared in '{function_name}' uses '{name}', which "
             f"'{function_name}' declares, so it cannot be declared at module scope",
             target,
         )
@@ -246,7 +251,7 @@ class _TypeRenamer:
 
     def _hides(self, node):
         return (
-            isinstance(node, (A.StructNode, A.VariableNode))
+            isinstance(node, (A.StructNode, A.EnumNode, A.VariableNode))
             and getattr(node, "name", None) == self.old
         )
 
@@ -255,6 +260,11 @@ class _TypeRenamer:
             node.name = self.new
             if isinstance(node, A.IdentifierNode):
                 node.identifier = self.new
+        # An enumerator is read through its enumeration: ``Mode::Low``.
+        if isinstance(node, A.IdentifierNode) and str(node.name).startswith(
+            f"{self.old}::"
+        ):
+            node.name = node.identifier = self.new + node.name[len(self.old) :]
         if isinstance(node, A.FunctionCallNode):
             if node.function == self.old:
                 node.function = self.new
@@ -269,7 +279,10 @@ class _TypeRenamer:
     def _node(self, node, active):
         if active:
             self._rename_fields(node)
-        if isinstance(node, A.StructNode) and node is not self.declaration:
+        if (
+            isinstance(node, (A.StructNode, A.EnumNode))
+            and node is not self.declaration
+        ):
             if node.name == self.old:
                 return
         for field, children in _fields(node):
