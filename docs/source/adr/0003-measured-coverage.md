@@ -492,6 +492,16 @@ original kernel even when the ES language permits the observed behavior. An unsu
 an absent driver or a failed reference check earns no execution. This comparison uses neither
 a target-language substitute for the original kernel nor the Vulkan execution cache.
 
+In the reverse direction, `opengles-llvmpipe-to-opencl-pocl` starts with the complete ES
+compute probe for an operator, control-flow construct or type. The buffer names and types
+in that source determine the OpenCL argument order. Before launching the translation, the
+host verifies the native 64 words on llvmpipe against the same independent definitions.
+A native discrepancy, including loss of a zero sign, leaves the comparison unmeasured
+with a reference diagnostic. PoCL runs only kernels with the expected argument types,
+one work-item per work-group and per-invocation buffer indexing. Each readback checks
+both the input buffers and the trailing guards. Either mixed runtime selects only its
+own direction. Selecting both devices allows both directions.
+
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global

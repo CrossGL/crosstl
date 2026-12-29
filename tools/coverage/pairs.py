@@ -795,7 +795,8 @@ def run_pair(
         feature.language == source
         and partner.language == target
         and not driver
-        and execution.gles_from_opencl.matches(feature, partner)
+        and (direct := execution.DIRECT_PAIRS.get((source, target)))
+        and direct.matches(feature, partner)
     ):
         return replace(result("supported"), sources=(probe.source, translated))
     if execution.runs_pair(source, target):

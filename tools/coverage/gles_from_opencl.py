@@ -24,16 +24,8 @@ def supports(source, target):
     return source == "opencl" and target == "gles"
 
 
-def selected(runtimes):
-    return (
-        "available" in runtimes
-        or RUNTIME in runtimes
-        or set(DEVICES).issubset(runtimes)
-    )
-
-
 def _construct(feature):
-    # The raw OpenCL swizzle probe only reads constant components.
+    # The raw swizzle probes only read constant components.
     return (
         feature.stage == "compute"
         and feature.category in webgl._SCALARS
@@ -171,11 +163,19 @@ def _expected(feature, values):
         return np.array_equal(expected, values)
     if feature.name == "short-circuit-logic":
         return execution.short_circuit_writes("float", values)
+    return np.array_equal(scalar_words(feature), values)
+
+
+def scalar_words(feature):
+    import numpy as np
+
+    from . import execution
+
     # The first component is the unprojected scalar output. Use the same
     # sixteen exact dyadic inputs as the independent construct definitions.
     samples = webgl.scalar_results(feature.category)[feature.name][::4]
     expected = np.resize(np.array(samples, np.float32), execution.THREADS)
-    return np.array_equal(expected.view(np.uint32), values)
+    return expected.view(np.uint32)
 
 
 def reference(queue, source, name):
@@ -195,7 +195,7 @@ def reference(queue, source, name):
 
 
 def dispatch(driver, identity, job):
-    """Inside the EGL worker. Launch the unmodified translation with fresh buffers."""
+    """Inside the EGL worker. Launch the unchanged ES program with fresh buffers."""
     from . import execution, linking
 
     if identity != gles_compute.RUNTIME:
@@ -235,10 +235,11 @@ def dispatch(driver, identity, job):
         bounded = gles_opencl_atomics.bounded
     elif job["feature"] in gles_opencl_functions.FUNCTIONS:
         bounded = gles_opencl_functions.bounded
+    version_line = "#version 320 es\n" if job.get("native") else "#version 310 es\n"
     before, index, body = source.partition("uint i = gl_GlobalInvocationID.x;")
     if (
         not index
-        or not before.startswith("#version 310 es\n")
+        or not before.startswith(version_line)
         or "#" in before[1:]
         or not bounded(body)
         or re.search(r"\b(?:fin|iin|outp)\b(?!\[\];)", before)
@@ -280,17 +281,25 @@ def _complete(record, name):
     )
 
 
-def _judge(row, native, other):
+def judge(row, native, other, devices):
     from . import execution
 
+    runtime = "-to-".join(devices)
+    if other.get("failure") in execution.RUNTIME_FAILURES:
+        failure = other["failure"]
+        log = other.get("unrun") or failure
+        return replace(
+            row, unrun=f"on {runtime}, {log}", runtime_failures={runtime: failure}
+        )
     reason = other.get("wrong")
     if (
         other.get("unrun")
         or not other.get("version")
         or not (reason or _complete(other, row.feature.name))
     ):
-        message = other.get("unrun") or "no translated ES readback"
-        return replace(row, unrun=f"on {gles_compute.RUNTIME}, {message}")
+        language = "ES" if devices[1] == gles_compute.RUNTIME else "OpenCL"
+        message = other.get("unrun") or f"no translated {language} readback"
+        return replace(row, unrun=f"on {devices[1]}, {message}")
     detail = other.get("log", "")[:600]
     if not reason:
         for index, (expected, actual) in enumerate(
@@ -301,12 +310,12 @@ def _judge(row, native, other):
                 detail = f"Word {index}: expected 0x{expected:08x}, got 0x{actual:08x}."
                 break
     if not reason:
-        return replace(row, runtime=RUNTIME)
+        return replace(row, runtime=runtime)
     return replace(
         row,
-        runtime=RUNTIME,
+        runtime=runtime,
         outcome="wrong",
-        detail=f"on {RUNTIME}, the translation {reason}\n{detail}\n{native['version']}. {other['version']}.",
+        detail=f"on {runtime}, the translation {reason}\n{detail}\n{native['version']}. {other['version']}.",
     )
 
 
@@ -362,4 +371,4 @@ def run(items, root):
             for job in shaders:
                 i = job["id"]
                 other = replies.get(i, {}) if device == gles_compute.RUNTIME else {}
-                yield i, _judge(rows[i], native[i], other)
+                yield i, judge(rows[i], native[i], other, DEVICES)

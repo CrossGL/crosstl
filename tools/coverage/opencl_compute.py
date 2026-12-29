@@ -474,6 +474,10 @@ def _serve(request: Path, answers: Path):
                 from . import gles_from_opencl
 
                 verdict = gles_from_opencl.reference(queue, sources["reference"], name)
+            elif isinstance(sources, dict) and "translation" in sources:
+                from . import opencl_from_gles
+
+                verdict = opencl_from_gles.dispatch(queue, sources, name, started)
             else:
                 verdict = _compare(queue, name, group, sources, started)
             print(json.dumps([i, verdict]), file=output, flush=True)
