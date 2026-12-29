@@ -1292,10 +1292,15 @@ def _copies_shared_references(program, target, atomically=False):
             and writes_to(function, references)
         ):
             return True
-        if not atomically and target == "directx" and any(
-            parameter.name in references
-            and {str(q).lower() for q in parameter.qualifiers or []} & _WORKGROUP_SPACES
-            for parameter in function.parameters
+        if (
+            not atomically
+            and target == "directx"
+            and any(
+                parameter.name in references
+                and {str(q).lower() for q in parameter.qualifiers or []}
+                & _WORKGROUP_SPACES
+                for parameter in function.parameters
+            )
         ):
             return True
     return False
