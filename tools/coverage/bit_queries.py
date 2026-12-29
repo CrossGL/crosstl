@@ -1,7 +1,8 @@
-"""Exercise each bit in unary queries and casts, then verify the native word."""
+"""Exercise bit queries, fields and casts, then verify the native words."""
 
 from __future__ import annotations
 
+from . import bit_fields
 from .model import Param, Signature, Type
 
 _HLSL = {
@@ -17,7 +18,7 @@ _GLSL = {
     "bitfieldReverse": "reverse",
 }
 _CASTS = {"intBitsToFloat": "float", "uintBitsToFloat": "float"}
-GLES = _GLSL | _CASTS
+GLES = _GLSL | _CASTS | bit_fields.GLES
 _PROBES = {
     ("hlsl", "intrinsics"): (2, _HLSL),
     ("slang", "hlsl"): (2, _HLSL | {"asfloat": "float"}),
@@ -120,19 +121,20 @@ def _query(feature):
 def prepare(result, runtime, names, data, threads, words, unwritten):
     """Prepare inputs and exact readback for the original scalar and vector probes."""
     feature = result.feature
-    query = _query(feature)
-    if query is None:
-        return None
-    buffer = "uin" if _input(feature.name) == "uint" else "iin"
     if (
         result.reference
         or (feature.language == "gles" and not result.into)
-        or names != (buffer,)
         or runtime not in ("opengl-llvmpipe", "vulkan-lavapipe")
         or (
             runtime == "opengl-llvmpipe" and (feature.language != "glsl" or result.into)
         )
     ):
+        return None
+    if feature.name in bit_fields.NAMES:
+        return bit_fields.prepare(feature, names, data, threads, words, unwritten)
+    query = _query(feature)
+    buffer = "uin" if _input(feature.name) == "uint" else "iin"
+    if query is None or names != (buffer,):
         return None
     return _seed(*query, data, threads, words, unwritten)
 
@@ -145,12 +147,14 @@ def es_row(result):
         and not result.feature.target
         and not result.into
         and not result.reference
-        and _query(result.feature) is not None
+        and (_query(result.feature) is not None or bit_fields.accepts(result.feature))
     )
 
 
 def es_words(name, inputs, threads, unwritten):
     """ES returns three lanes with a four-word stride and a separate tail guard."""
+    if name in bit_fields.GLES:
+        return bit_fields.es_words(name, inputs, threads, unwritten)
     return _seed(GLES[name], 3, _input(name), (inputs,), threads, 4, unwritten)
 
 
