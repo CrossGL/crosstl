@@ -6304,10 +6304,8 @@ class HLSLCodeGen(
                 and func_name in self.hlsl_componentwise_float_unary_calls
             ):
                 argument_type = self.expression_result_type(args[0])
-                if argument_type is not None:
-                    mapped_argument = self.map_type(argument_type)
-                    if mapped_argument in {"float", "float2", "float3", "float4"}:
-                        return mapped_argument
+                if self.hlsl_floating_arithmetic_type_info(argument_type) is not None:
+                    return self.map_type(argument_type)
             unsupported_functions = getattr(
                 self, "unsupported_glsl_buffer_block_functions", {}
             )

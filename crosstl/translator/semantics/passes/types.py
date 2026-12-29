@@ -1,6 +1,6 @@
-"""Types and the variables that hold them: matrix orders, sizes, aliases, bit-fields and storage variables.
+"""Types and the variables that hold them: matrix orders, sizes, bit-fields and storage variables.
 
-Type aliases are resolved here, so the passes after :func:`~..type_aliases.resolve_type_aliases` never read one.
+The group before has resolved the type aliases, so no pass here reads one.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from ..sizeof_values import fold_sizeof_values
 from ..static_assertions import resolve_static_assertions
 from ..storage_variables import lower_storage_variables
 from ..texel_offsets import legalize_texel_offsets
-from ..type_aliases import resolve_type_aliases
 from ..uniform_variables import lower_uniform_variables
 from ..workgroup_uniform_load import lower_workgroup_uniform_loads
 from ..written_globals import declare_written_globals
@@ -47,7 +46,6 @@ def run(program, report, entry_point=None) -> None:
     store_row_major_constant_members_transposed(program, report.target)
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
-    resolve_type_aliases(program, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
         lower_matrix_relations(program, report.target, report.source)
         build_matrices_by_column(program, report.target)

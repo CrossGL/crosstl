@@ -13,8 +13,8 @@ language has one, which most have between types of as many lanes only, and refus
 
 The first lane is the least significant part, as in MSL section 2.21, on every little-endian GPU. A half value is read
 and written one lane at a time through ``as_type<ushort>`` and ``as_type<half>``, or through ``packHalf2x16`` for a
-target without them. A cast of an operand of an unknown type is left to the generator, and so is one between types of
-different sizes.
+target without them. A cast of a value to its own type is a conversion, which keeps it. A cast of an operand of an
+unknown type is left to the generator, and so is one between types of different sizes.
 """
 
 from __future__ import annotations
@@ -116,6 +116,8 @@ _WRITTEN = {
 }
 # The targets whose generators do not compare the sizes themselves, SPIR-V's only for narrow types.
 _UNCHECKED_SIZES = frozenset({"mojo", "slang", "vulkan", "wgsl"})
+# The targets whose output declares 8- and 16-bit integers as such.
+_NARROW_INTEGERS = frozenset({"cuda", "hip", "slang"})
 # The targets that have the bits of a half value only as half a word.
 _PACKING = frozenset({"cuda", "hip", "mojo", "rust"})
 _ALIASES = {
@@ -295,11 +297,20 @@ class _Casts(ScopedWalker):
             return
         if name in _LANE_TYPES and self.target == "slang":
             return  # Slang has the same functions.
-        if given == result or self.written(given, result):
+        converts = given == result or (
+            given.bits == result.bits and "f" not in (given.kind, result.kind)
+        )
+        # The other generators cast the 32 bits that hold a narrow integer, where its sign is another one.
+        narrow = given.bits < 32 and (
+            given == result or converts and self.target not in _NARROW_INTEGERS
+        )
+        if not narrow and (
+            self.written(given, result) or given == result and given.bits == 32
+        ):
             return
         self.rewritten += 1
         unsigned = HubType("u", result.bits, result.lanes)
-        if given.bits == result.bits and "f" not in (given.kind, result.kind):
+        if converts:
             # A conversion between the signed and the unsigned integers of one width keeps the bits.
             name = _spelling_of(result)
         elif result.kind == "i" and result.lanes == 1 and self.written(given, unsigned):

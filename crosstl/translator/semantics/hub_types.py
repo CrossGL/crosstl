@@ -647,8 +647,13 @@ class TypeScope:
         return all(self.infer_certain(operand) is not None for operand in operands)
 
     def _infer_selection(self, condition, first, second):
-        """The values' common type; a vector condition selects by component and repeats scalar values."""
-        value, mask = _common_type(self.infer(first), self.infer(second)), None
+        """The values' common type; a vector condition selects by component and repeats scalar values.
+
+        Values of one type keep it: C++ does not promote two ``uchar`` values of ``?:`` to ``int``.
+        """
+        value, other, mask = self.infer(first), self.infer(second), None
+        if value != other:
+            value = _common_type(value, other)
         if value is not None and value.lanes == 1:
             mask = self.infer(condition)
         return value.with_lanes(mask.lanes) if mask is not None else value

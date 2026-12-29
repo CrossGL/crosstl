@@ -213,10 +213,17 @@ def test_vector_operands_with_side_effects_keep_the_componentwise_or(tmp_path):
     assert "or(isnan((bump(x) * p)), isnan(p.yx))" in code
 
 
-@pytest.mark.parametrize("source", [NORMAL_IMPURE, NORMAL_DOUBLE])
-def test_isnormal_without_an_exact_lowering_is_refused(tmp_path, source):
+@pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
+def test_isnormal_evaluates_its_operand_once(tmp_path, backend):
+    code = _translate(tmp_path, NORMAL_IMPURE, backend, suffix=".cgl")
+    _validate(tmp_path, backend, code)
+    if backend != "vulkan":
+        assert code.count("bump(x)") == 1
+
+
+def test_isnormal_without_an_exact_lowering_is_refused(tmp_path):
     with pytest.raises(FloatRelationUnsupportedError) as caught:
-        _translate(tmp_path, source, "opengl", suffix=".cgl")
+        _translate(tmp_path, NORMAL_DOUBLE, "opengl", suffix=".cgl")
     assert caught.value.code == (
         "project.translate.opengl-metal-relational-function-unsupported"
     )

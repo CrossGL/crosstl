@@ -1,0 +1,2 @@
+- In a project, Metal's `constant float3x2& m` and other matrices with narrow columns are read at Metal's bytes, as in single translations. They were read 16 bytes apart, or refused for HLSL. CUDA and HIP output read the columns of `constant float3x3&` 12 bytes apart.
+- CrossGL's `constant mat2& m` without a layout becomes an HLSL constant buffer, and OpenGL output accepts `m[0][1]` of it. Both were refused.

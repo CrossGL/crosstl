@@ -257,8 +257,8 @@ class MetalBufferLayoutImport:
 
         The other targets bind a constant reference as a std140 block or an HLSL constant buffer. The host wrote one
         ``T`` in MSL's layout, so only the member offsets count, not the padding after the last member. A project
-        reports the target's layout to the host instead (``keep_target_constant_layouts``), and there only packed
-        members need the mark.
+        reports the target's layout of a structure to the host instead (``keep_target_constant_layouts``), and there
+        only packed members need the mark.
         """
         qualifiers = set(self.effective_declaration_qualifiers(parameter))
         if "constant" not in qualifiers:
@@ -279,8 +279,8 @@ class MetalBufferLayoutImport:
                     f"{context}: the layout of the packed constant type {raw[:-1].strip()} cannot be determined"
                 )
             return None
-        if node.form == "matrix" and not self.keep_target_constant_layouts:
-            # The columns of ``float3x2`` are 8 bytes apart in MSL and 16 in std140.
+        if node.form == "matrix":
+            # The columns of ``float3x2`` are 8 bytes apart in MSL and 16 in std140, which no report tells a host.
             same = _layout(node, "metal")[1] == _layout(node, "std140")[1]
             return None if same else METAL
         if node.form != "struct":
@@ -333,7 +333,7 @@ class MetalBufferLayoutImport:
         except _Unknown:
             return False
         return (
-            node.form == "struct"
+            node.form in ("struct", "matrix")
             and _layout(node, "metal")[1] != _layout(node, "cuda")[1]
         )
 
