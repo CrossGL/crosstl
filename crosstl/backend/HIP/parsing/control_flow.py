@@ -1,6 +1,7 @@
 """Control-flow, synchronization, inline assembly, block and expression statements in the HIP parser."""
 
 from ...CUDA.declared_conditions import (
+    for_with_test,
     has_outside_brackets,
     in_block,
     loop_test,
@@ -121,9 +122,9 @@ class HipControlFlowMixin:
         self.consume("SEMICOLON")
         self.skip_newlines()
 
-        leading, condition = [], None
+        declarations, condition = [], None
         if not self.match("SEMICOLON"):
-            leading, condition = loop_test(*self.parse_condition())
+            declarations, condition = self.parse_condition()
         self.consume("SEMICOLON")
         self.skip_newlines()
 
@@ -133,8 +134,12 @@ class HipControlFlowMixin:
         self.consume("RPAREN")
 
         self.skip_newlines()
-        body = loop_with_test(leading, self.parse_statement())
-
+        body = self.parse_statement()
+        if declarations:
+            used_names = {token.value for token in self.tokens}
+            return for_with_test(
+                init, declarations, condition, update, body, used_names
+            )
         return ForNode(init, condition, update, body)
 
     def parse_for_update_expression(self):

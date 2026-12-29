@@ -16,6 +16,7 @@ from ..CudaAst import (
     WhileNode,
 )
 from ..declared_conditions import (
+    for_with_test,
     has_outside_brackets,
     in_block,
     loop_test,
@@ -130,9 +131,9 @@ class CudaControlFlowMixin:
                 init = self.parse_for_update_expression()
         self.eat("SEMICOLON")
 
-        leading, condition = [], None
+        declarations, condition = [], None
         if self.current_token[0] != "SEMICOLON":
-            leading, condition = loop_test(*self.parse_condition())
+            declarations, condition = self.parse_condition()
         self.eat("SEMICOLON")
 
         update = None
@@ -140,8 +141,12 @@ class CudaControlFlowMixin:
             update = self.parse_for_update_expression()
         self.eat("RPAREN")
 
-        body = loop_with_test(leading, self.parse_statement())
-
+        body = self.parse_statement()
+        if declarations:
+            used_names = {token[1] for token in self.tokens}
+            return for_with_test(
+                init, declarations, condition, update, body, used_names
+            )
         return ForNode(init, condition, update, body)
 
     def parse_for_update_expression(self):
