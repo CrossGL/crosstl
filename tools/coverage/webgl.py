@@ -284,7 +284,7 @@ def _readbacks(items):
     return f"Chromium {browser}. {version}. {renderer}.", data["results"]
 
 
-def _judge(result, identity, pair):
+def _judge(result, identity, pair, *, device=RUNTIME):
     from . import execution
 
     if (
@@ -311,7 +311,7 @@ def _judge(result, identity, pair):
             # A browser can reject a reference that both glslang and EGL accepted.
             return replace(
                 result,
-                unrun=f"on {RUNTIME}, {role} did not run (invalid)\n{rejected[:400]}",
+                unrun=f"on {device}, {role} did not run (invalid)\n{rejected[:400]}",
             )
         if record.get("rebound") and index:
             message = f"{execution.REBOUND}\n{record['rebound']}"
@@ -327,7 +327,7 @@ def _judge(result, identity, pair):
                 record.get("rebound") or record.get("unrun") or "incomplete readback"
             )
             return replace(
-                result, unrun=f"on {RUNTIME}, {role} did not run: {reason[:400]}"
+                result, unrun=f"on {device}, {role} did not run: {reason[:400]}"
             )
         else:
             values = record["values"]
@@ -348,13 +348,13 @@ def _judge(result, identity, pair):
                 if invariant is None or not index:
                     return replace(
                         result,
-                        unrun=f"on {RUNTIME}, {role} has no verified invariant position",
+                        unrun=f"on {device}, {role} has no verified invariant position",
                     )
                 return replace(
                     result,
                     outcome="wrong",
-                    runtime=RUNTIME,
-                    detail=f"on {RUNTIME}, the translation {execution.LOST_INVARIANCE}\nThe compiled gl_Position output lacks Invariant.\n{identity}",
+                    runtime=device,
+                    detail=f"on {device}, the translation {execution.LOST_INVARIANCE}\nThe compiled gl_Position output lacks Invariant.\n{identity}",
                 )
             else:
                 slot = next(
@@ -364,18 +364,18 @@ def _judge(result, identity, pair):
             if not index:
                 return replace(
                     result,
-                    unrun=f"on {RUNTIME}, {role} diverged from the expected output\n{detail}",
+                    unrun=f"on {device}, {role} diverged from the expected output\n{detail}",
                 )
             message = f"{execution.DIVERGED}\n{detail}"
         return replace(
             result,
             outcome="wrong",
-            runtime=RUNTIME,
-            detail=f"on {RUNTIME}, the translation {message}\n{identity}",
+            runtime=device,
+            detail=f"on {device}, the translation {message}\n{identity}",
         )
     return replace(
         result,
-        runtime=RUNTIME,
+        runtime=device,
         detail="\n".join(filter(None, (result.detail, identity))),
     )
 
@@ -386,9 +386,10 @@ def run(items, root, workers):
         yield from _batch(items[start : start + 128])
 
 
-def _batch(items):
+def read_batch(items):
     try:
-        identity, pairs = _readbacks(items)
+        identity, records = _readbacks(items)
+        return identity, records, ""
     except (
         OSError,
         RuntimeError,
@@ -396,6 +397,12 @@ def _batch(items):
         KeyError,
         subprocess.TimeoutExpired,
     ) as error:
+        return "", [], str(error)
+
+
+def _batch(items):
+    identity, pairs, error = read_batch(items)
+    if not identity:
         for index, result in items:
             yield index, replace(result, unrun=f"on {RUNTIME}, {error}")
         return

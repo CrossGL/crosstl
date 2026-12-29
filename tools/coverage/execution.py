@@ -119,6 +119,7 @@ from . import (
     validators,
     vulkan_fragments,
     webgl,
+    webgl_pairs,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
@@ -389,6 +390,8 @@ def executable(result: Result) -> bool:
     if vulkan_fragments.accepts(result):
         return True
     if result.feature.language == "webgl":
+        if result.into in webgl_pairs.DEVICES:
+            return webgl_pairs.accepts(result)
         return not result.into and webgl.accepts(result)
     if result.feature.stage != "compute" or ray_addresses.synthetic_address(
         result.feature
@@ -2450,6 +2453,8 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     }
     webgpu = runtimes == "available" or _WEBGPU in selected
     separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
+    separate.update(webgl_pairs.device(t) for t in webgl_pairs.DEVICES)
+    browser_pairs = []
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
@@ -2464,6 +2469,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 results[index] = replace(
                     result, unrun="the acceleration structure address is synthetic"
                 )
+            continue
+        if result.feature.language == "webgl" and result.into:
+            result = replace(result, runtime="", linked="", unrun="")
+            if webgl_pairs.selected(result.into, selected):
+                browser_pairs.append((index, result))
+            else:
+                results[index] = replace(result, unrun=webgl_pairs.NOT_SELECTED)
             continue
         if (
             not result.into
@@ -2507,6 +2519,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         own = result.feature.language
         by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
+        if browser_pairs:
+            for index, checked in webgl_pairs.run(
+                browser_pairs, Path(scratch, "browser-pairs")
+            ):
+                results[index] = checked
+                if checked.runtime:
+                    used.update((webgl.RUNTIME, webgl_pairs.DEVICES[checked.into]))
         if draws:
             records, device, skipped = vulkan_fragments.run(
                 draws, runtimes, Path(scratch, "fragments")
@@ -2634,6 +2653,8 @@ def _attempted(result: Result) -> bool:
     """Whether :func:`run` tries to execute ``result``: a row's result in a language the harness runs, or a cell's
     that :func:`runs_pair` allows or another probe stands in for."""
     own = result.feature.language
+    if webgl_pairs.supports(own, result.into):
+        return True
     return runs(own) if result.into in ("", own) else _cell(result)
 
 
@@ -2647,6 +2668,7 @@ def unlowered(results: list[Result]) -> list[str]:
             for r in results
             if r.into
             and r.into != r.feature.language
+            and not webgl_pairs.supports(r.feature.language, r.into)
             and executable(r)
             and _attempted(r)
             and not _can_lower(set(languages(r)))
@@ -2697,6 +2719,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         for r in results
         if not r.reference
         and executable(r)
+        and r.unrun != webgl_pairs.NOT_SELECTED
         and _attempted(r)
         and r.unrun != vulkan_fragments.NOT_SELECTED
     }

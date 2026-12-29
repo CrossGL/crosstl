@@ -277,7 +277,19 @@ selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bound
 constant for both observable shaders.
 A browser rejection of a native probe (such as a conditional between two structures)
 remains visible as an unrun comparison. The pair matrix keeps its original
-probe shapes. Templates that write only a local array receive no execution credit.
+probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+
+For WebGL 2 operators, types and control flow translated to desktop GLSL or GLSL ES,
+the Linux job also compares independently validated fragment colors. The original
+source and translation keep their compiler checks. The extra draw may add only
+the same color projections as the direct row and its short-circuit sentinel.
+Chromium uploads loose uniform arrays. The target runs in an isolated llvmpipe
+context with its own std140 block. The host verifies array types, offsets, strides,
+block size, binding and output location, then checks all 64 components against
+the native readback and independent host arithmetic. The target's surrounding
+pixels must remain clear. Missing readbacks leave the comparison unmeasured.
+Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
+GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
 
 For a local replay, install the locked Node packages with
 `npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`
