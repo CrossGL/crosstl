@@ -1,0 +1,1 @@
+Metal output now converts individual CUDA and HIP buffer loads between integers and double precision using integer operations. Widening preserves every bit through 32 bits and rounds 64-bit inputs to nearest, ties to even. The reverse conversion truncates toward zero.

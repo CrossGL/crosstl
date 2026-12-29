@@ -14,7 +14,7 @@ from copy import copy
 from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
 from .metal_double_comparisons import COMPARISONS, compare_double_words
-from .metal_double_conversions import convert_double_words, float_buffer_element
+from .metal_double_conversions import conversion_operand, convert_double_words
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["copy_double_words"]
@@ -149,9 +149,10 @@ class _Copies(ScopedWalker):
                 raise _NotACopy
             target, source = self.kind(node.target), self.kind(node.value)
             if target != _VALUE or source != _VALUE:
-                if not self.conversion(node, target, source):
+                conversion = self.conversion(node, target, source)
+                if conversion is None:
                     raise _NotACopy
-                self.conversions[id(node)] = (node, target == _VALUE)
+                self.conversions[id(node)] = (node, conversion)
             self.kinds[id(node)] = _STORE
             self.stores += 1
             return
@@ -171,18 +172,26 @@ class _Copies(ScopedWalker):
         # Limit implicit conversions to a single load and store. In
         # particular, never infer the precision of an intervening expression.
         if not isinstance(node.value, A.ArrayAccessNode):
-            return False
+            return None
         # Metal resolves user functions before the builtins used by the
         # conversion helpers. Do not call a user overload by accident.
         if target == _VALUE and source is None:
-            return self.function_names.isdisjoint(
-                {"asuint", "findMSB"}
-            ) and float_buffer_element(self.scope, node.value)
+            scalar = conversion_operand(self.scope, node.value)
+            if scalar is None or not self.function_names.isdisjoint(
+                {"findMSB", "clz", "crosstl_findMSB_uint"}
+            ):
+                return None
+            if scalar == "float" and "asuint" in self.function_names:
+                return None
+            return True, scalar
         if target is None and source == _VALUE:
-            return "asfloat" not in self.function_names and float_buffer_element(
-                self.scope, node.target
-            )
-        return False
+            scalar = conversion_operand(self.scope, node.target)
+            if scalar is None or (
+                scalar == "float" and "asfloat" in self.function_names
+            ):
+                return None
+            return False, scalar
+        return None
 
     def visit_declaration(self, node):
         if _kind(node.var_type) == _BUFFER:
