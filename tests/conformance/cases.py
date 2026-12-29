@@ -91,6 +91,8 @@ class Case:
     # A single write to the first texel of a storage image layer or texel buffer.
     # The tuple gives the dimension, format, layer and packed little-endian texel.
     storage_write: tuple[str, str, int, bytes] | None = None
+    # Source compilation policy required by the case's oracle, independent of target flags.
+    source_options: dict = field(default_factory=dict)
 
     @property
     def input_buffers(self):
@@ -1784,6 +1786,8 @@ CASES = [
         np.float32,
         o_half_exact,
         compare="bits",
+        # NVCC's default -ftz=false applies even if the target flushes subnormal products.
+        source_options={"binary32_multiplication_profile": "rne-gradual"},
     ),
     Case(
         "h_denorm",
@@ -1795,6 +1799,8 @@ CASES = [
         o_half_ftz,
         compare="bits",
         readings=AB,
+        # Reading A requires signed flush-to-zero. DXC's default "any" makes no such guarantee.
+        source_options={"binary32_multiplication_profile": "rne-flush"},
     ),
     Case(
         "m_isnan",
