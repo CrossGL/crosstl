@@ -290,8 +290,8 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
-same device and input words. Each launch gets fresh buffers and 64 work-groups of one work-item. The host
-accepts a known layout with one to three global input buffers and one output buffer, indexed by the global
+same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
+accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
 its own slot. Increment and decrement need no additional input buffer. The host verifies the device's
 atomic word size and alignment and checks native results against signed integer arithmetic before
@@ -302,6 +302,13 @@ Integer results must match bit for bit, including words that look like floating-
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
+
+The OpenCL work-item query probes use a one-dimensional grid with zero offsets and one work-item per
+group. The host checks linear IDs and the default values of queries for the inactive dimension.
+Workgroup votes, broadcasts, reductions and scans run all 64 lanes together. The host checks native
+results against the whole group or each prefix, including the exclusive scan's initial value. Small
+integer-valued floats keep all intermediate sums exact. A nonzero vote is true. An unwritten output
+still fails the check. A changed group size or an unfamiliar local-memory layout stays compile-only.
 
 For scalar float conversions to signed and unsigned 8-, 16- and 32-bit integers, the host also checks
 the native result independently. It exercises both odd and even halfway values and stays in range

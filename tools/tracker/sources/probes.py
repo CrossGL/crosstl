@@ -541,8 +541,12 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
-        from tools.coverage import opencl_conversions
+        from tools.coverage import opencl_conversions, opencl_groups
 
+        if message == opencl_groups.MISMATCH:
+            return probe.category == "function" and opencl_groups.checked(
+                probe.name, probe.group
+            )
         if message == opencl_conversions.MISMATCH:
             return probe.category == "function" and opencl_conversions.checked(
                 probe.name, probe.group

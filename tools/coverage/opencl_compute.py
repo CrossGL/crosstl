@@ -17,7 +17,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import opencl_atomics, opencl_conversions
+from . import opencl_atomics, opencl_conversions, opencl_groups
 from .model import Result
 
 RUNTIME = "opencl-pocl"
@@ -108,6 +108,10 @@ def output_difference(native: str, translated: str) -> str:
 
 def accepts(result: Result) -> bool:
     f = result.feature
+    if opencl_groups.checked(f.name, f.group):
+        from . import execution
+
+        return opencl_groups.accepts(f, result.sources, execution.THREADS)
     if f.group in opencl_atomics.OPERATIONS:
         return opencl_atomics.accepts(
             f, *(_KERNEL.fullmatch(s) for s in result.sources)
@@ -178,10 +182,13 @@ def _kernel(queue, source):
     import pyopencl as cl
 
     program = cl.Program(queue.context, source).build(options=["-cl-std=CL3.0"])
-    return cl.Kernel(program, _KERNEL.fullmatch(opencl_conversions.entry(source))[1])
+    # All accepted layouts have exactly one entry, including group probes
+    # with generated local-memory helpers before it.
+    (kernel,) = program.all_kernels()
+    return kernel
 
 
-def _dispatch(queue, source, inputs, initial):
+def _dispatch(queue, source, inputs, initial, local_size=1):
     import numpy as np
     import pyopencl as cl
 
@@ -191,7 +198,7 @@ def _dispatch(queue, source, inputs, initial):
     flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
     buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
     kernel = _kernel(queue, source)
-    kernel(queue, (execution.THREADS,), (1,), *buffers)
+    kernel(queue, (execution.THREADS,), (local_size,), *buffers)
     cl.enqueue_copy(queue, output, buffers[-1]).wait()
     for data, buf in zip(inputs, buffers[:-1]):
         after = np.empty_like(data)
@@ -213,6 +220,8 @@ def _compare(queue, name, group, sources, started):
     initial = np.full(execution.THREADS + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
     expected = None
     conversion = opencl_conversions.checked(name, group)
+    grouped = opencl_groups.checked(name, group)
+    local_size = 1
     if group in opencl_atomics.OPERATIONS:
         try:
             opencl_atomics.check_layout(queue.context)
@@ -224,6 +233,12 @@ def _compare(queue, name, group, sources, started):
         inputs, expected = opencl_atomics.prepare(
             opencl_atomics.OPERATIONS[group][name], initial[:-_GUARD_WORDS]
         )
+    elif grouped:
+        if group == "work-group":
+            local_size = execution.THREADS
+        # The bounded integral float inputs also give exact output words.
+        kind = "uint"
+        inputs, expected = opencl_groups.prepare(name, group, execution.THREADS)
     elif conversion:
         kind = _interface(native)[1]
         data, expected = opencl_conversions.prepare(
@@ -234,12 +249,16 @@ def _compare(queue, name, group, sources, started):
         names, kind = _interface(native)
         inputs = [_input(name, group, buffer) for buffer in names]
     try:
-        reference = _dispatch(queue, native, inputs, initial)
+        reference = _dispatch(queue, native, inputs, initial, local_size)
     except cl.Error as error:
         return {"unrun": f"native probe failed: {str(error)[:350]}"}
     if reference is None:
         return {"unrun": "native probe changed an input or a guard"}
-    if conversion:
+    if grouped:
+        reference = opencl_groups.words(name, reference, execution._UNWRITTEN)
+        if not np.array_equal(reference, expected):
+            return {"unrun": opencl_groups.MISMATCH}
+    elif conversion:
         if not np.array_equal(reference, expected[: execution.THREADS]):
             return {"unrun": opencl_conversions.MISMATCH}
     elif expected is not None:
@@ -258,7 +277,7 @@ def _compare(queue, name, group, sources, started):
         return {"unrun": "native probe did not produce a complete bounded output"}
     started()
     try:
-        actual = _dispatch(queue, translated, inputs, initial)
+        actual = _dispatch(queue, translated, inputs, initial, local_size)
     except cl.Error as error:
         if error.code not in (
             cl.status_code.BUILD_PROGRAM_FAILURE,
@@ -268,6 +287,8 @@ def _compare(queue, name, group, sources, started):
         return {"wrong": f"{execution.REJECTED}\n{str(error)[:350]}"}
     if actual is None:
         return {"wrong": execution._BROKEN["memory-corruption"]}
+    if grouped:
+        actual = opencl_groups.words(name, actual, execution._UNWRITTEN)
     if kind == "float":
         detail = execution.difference(reference, actual)
     else:
