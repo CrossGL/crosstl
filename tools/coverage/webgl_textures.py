@@ -43,6 +43,24 @@ _FUNCTIONS = dict(_functions())
 NAMES = frozenset(_FUNCTIONS.keys() | _RESOURCES.keys())
 
 
+def named(category, name):
+    return (
+        category == "resource"
+        and name in _RESOURCES
+        or category == "function"
+        and name in _FUNCTIONS
+    )
+
+
+def exact_function(feature):
+    return (
+        feature.category == "function"
+        and feature.name in _FUNCTIONS
+        and not feature.counterpart
+        and feature.signature == _FUNCTIONS[feature.name]
+    )
+
+
 def projection(feature):
     if (
         feature.name in _RESOURCES
@@ -52,13 +70,7 @@ def projection(feature):
         and not feature.counterpart
     ):
         return "vec4(outp[0], 1.0, 2.0, 3.0)"
-    if (
-        feature.name not in _FUNCTIONS
-        or feature.stage != "fragment"
-        or feature.category != "function"
-        or feature.counterpart
-        or feature.signature != _FUNCTIONS[feature.name]
-    ):
+    if feature.stage != "fragment" or not exact_function(feature):
         return ""
     if feature.name == "textureSize":
         return "vec4(vec2(outp[0]), 2.0, 3.0)"

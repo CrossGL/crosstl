@@ -6,7 +6,7 @@ import ctypes as ct
 import struct
 from contextlib import ExitStack
 
-from . import webgl_encoding, webgl_uniforms
+from . import webgl_encoding, webgl_pair_textures, webgl_textures, webgl_uniforms
 
 _I, _U, _P = ct.c_int, ct.c_uint, ct.c_void_p
 _FLOAT, _VEC4 = 0x1406, 0x8B52
@@ -93,7 +93,7 @@ def _layout(program, names, params):
     return expected
 
 
-def _interface(driver, program, names, params):
+def _interface(driver, program, names, params, texture):
     """Check every active member of both std140 blocks and the single output."""
     gl = driver._gl
     count = _I()
@@ -102,6 +102,9 @@ def _interface(driver, program, names, params):
         return False
     expected = _layout(program, names, params)
     driver.glGetProgramiv(program.glo, _ACTIVE_UNIFORMS, ct.byref(count))
+    if expected and texture:
+        name, sampler = webgl_pair_textures.field(texture)
+        expected[name] = sampler
     if not expected or count.value != len(expected):
         return False
     n = len(expected)
@@ -190,12 +193,19 @@ def _render(driver, context, source, names, samples, feature):
             if feature in webgl_uniforms.NAMES
             else None
         )
-        if not _interface(driver, program, names, params):
+        texture = (
+            webgl_textures.descriptor(feature)
+            if feature in webgl_textures.NAMES
+            else None
+        )
+        if not _interface(driver, program, names, params, texture):
             return {
                 "rebound": (
                     "expected the declared std140 blocks and one vec4 at location 0"
                 )
             }
+        if texture and not webgl_pair_textures.bind(driver, program, stack, texture):
+            return {"rebound": "unexpected sampler units"}
         vao = own(context.vertex_array(program, []))
         color = own(context.renderbuffer((18, 3), components=4, dtype="f4"))
         _framebuffer(driver._gl, color, stack)

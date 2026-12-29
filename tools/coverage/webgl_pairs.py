@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from . import webgl, webgl_math, webgl_uniforms, webgl_vectors
+from . import webgl, webgl_math, webgl_textures, webgl_uniforms, webgl_vectors
 from .model import PAIR
 
 DEVICES = {"gles": "opengles-llvmpipe", "glsl": "opengl-llvmpipe"}
@@ -22,6 +22,9 @@ _DERIVATIVES = {"dFdx", "dFdy", "fwidth"}
 
 
 def measured_name(category, name):
+    if webgl_textures.named(category, name):
+        # Offset probes have different literal arguments in their direct rows.
+        return not name.endswith("Offset")
     if category == "resource":
         return name in webgl_uniforms.NAMES
     if category == "function":
@@ -59,11 +62,17 @@ def _function(feature, stage):
         and feature.crossgl == feature.name
         and not (feature.target or feature.extension or feature.spelling)
         and measured_name(feature.category, feature.name)
-        and bool(webgl_vectors.projection(feature))
+        and (
+            bool(webgl_vectors.projection(feature))
+            or webgl_textures.exact_function(feature)
+        )
     )
 
 
 def matches(feature, partner):
+    target_stage = (
+        "fragment" if feature.name in {"texture", "textureProj"} else "compute"
+    )
     # The language-independent compute constructs become fragments only
     # when the source is WebGL 2. No alternate compiler targets here.
     return (
@@ -74,7 +83,7 @@ def matches(feature, partner):
             (_scalar(feature) and _scalar(partner))
             or (
                 _function(feature, "fragment")
-                and _function(partner, "compute")
+                and _function(partner, target_stage)
                 and feature.signature == partner.signature
             )
         )
@@ -91,6 +100,10 @@ def accepts(row):
     ):
         return False
     names = webgl._uniform_inputs(row)
+    if webgl_textures.named(row.feature.category, row.feature.name):
+        return (
+            _scalar(row.feature) or _function(row.feature, "fragment")
+        ) and names == [webgl_textures.input_name(row.feature.name)]
     if _function(row.feature, "fragment"):
         return names == [webgl._function_input(row.feature)]
     if row.feature.category == "resource":

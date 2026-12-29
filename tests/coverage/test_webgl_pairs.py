@@ -276,3 +276,20 @@ def test_only_the_webgl_translation_has_mesa_padding_and_the_expected_register_v
     layout = draw._layout({**blocks, "Params": params}, ["fin", "iin"], spec)
     assert "m[0]" not in layout
     assert layout["crossgl_cbuffer_registers[0]"] == (0x8DC8, 4, 0, 0, 16, 0, 0)
+
+
+def test_sampler_resources_cover_their_declared_mips_faces_channels_and_units():
+    from tools.coverage import webgl_pair_textures as draw
+    from tools.coverage import webgl_textures
+
+    field = draw.field(webgl_textures.descriptor("array-of-textures"))
+    assert field == ("tex[0]", (0x8B5E, 2, -1, -1, -1, -1, 0))
+    assert draw.field(webgl_textures.descriptor("texture-3d"))[1][0] == 0x8B5F
+    assert draw.field(webgl_textures.descriptor("texture-cube"))[1][0] == 0x8B60
+    assert draw.field(webgl_textures.descriptor("texture-2d-array"))[1][0] == 0x8DC1
+    pixels = draw._pixels(0, 0, 8, 5, 0, 3)
+    assert len(pixels) == 3 * 5 * 8 * 4
+    assert list(pixels[-4:]) == [120 / 256, -240 / 256, 1 + 120 / 256, 1 - 120 / 256]
+    assert draw._pixels(1, 0, 8, 5, 0, 1)[0] == 65 / 256
+    assert draw._pixels(0, 3, 1, 1, 0, 1)[0] == 193 / 256
+    assert draw._pixels(0, 0, 5, 5, 5, 1)[0] == 201 / 256

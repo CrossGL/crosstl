@@ -87,7 +87,15 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
         f"runtime/{runtime}/webgl/gles/resource/uniform-array"
     }
     texture = replace(params, feature=replace(params.feature, name="texture-cube"))
-    assert not matrix(texture).findings
+    (resource,) = matrix(texture).findings
+    assert items_of(resource.body) == {
+        f"runtime/{runtime}/webgl/gles/resource/texture-cube"
+    }
+    (sampler,) = matrix(function("textureGrad")).findings
+    assert items_of(sampler.body) == {
+        f"runtime/{runtime}/webgl/gles/function/textureGrad"
+    }
+    assert not matrix(function("textureOffset")).findings
     for name in ("acos", "clamp", "dFdx"):
         assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings

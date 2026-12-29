@@ -768,7 +768,7 @@ def _texture_rows():
 
 
 def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
-    from tools.coverage import webgl_textures
+    from tools.coverage import webgl_pairs, webgl_textures
 
     features = _texture_rows()
     assert len(features) == len(webgl_textures.NAMES) == 22
@@ -776,7 +776,28 @@ def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
         native = runner._row_probe(feature, "webgl").source
         row = Result(feature, "input", "supported", sources=(native, "target"))
         assert execution.executable(row)
-        assert not execution.executable(replace(row, into="gles", direction="pair"))
+        for lang in ("gles", "glsl"):
+            pair = replace(row, into=lang, direction="pair")
+            stage = (
+                "fragment"
+                if name in {
+                    "texture",
+                    "textureProj",
+                    "textureOffset",
+                    "textureProjOffset",
+                }
+                else "compute"
+            )
+            dest = replace(feature, language=lang, stage=stage)
+            eligible = not name.endswith("Offset")
+            assert webgl_pairs.matches(feature, dest) == eligible
+            assert execution.executable(pair) == eligible
+            assert not webgl_pairs.matches(feature, replace(dest, stage="vertex"))
+            assert not execution.executable(
+                replace(pair, sources=(probes.build(feature, "webgl").source, "target"))
+            )
+            if feature.signature:
+                assert not webgl_pairs.matches(feature, replace(dest, signature=None))
         assert not webgl.projection(replace(feature, stage="vertex"))
         assert not webgl.projection(replace(feature, target="other"))
         assert not webgl.projection(replace(feature, category="type"))
@@ -1061,37 +1082,64 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
 def test_projected_parameter_blocks_on_the_real_browser_and_both_egl_contexts():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
+    changes = (
+        ("uniform-buffer", "fin[i] * scale", "fin[i] + scale", execution.DIVERGED),
+        ("uniform-bool-vector", "!g.x", "g.x", execution.DIVERGED),
+        ("uniform-array", "w[k]", "w[0]", execution.DIVERGED),
+        (
+            "uniform-row-major-array",
+            "[crossgl_index * 2].x",
+            "[crossgl_index * 2].z",
+            execution.DIVERGED,
+        ),
+        ("uniform-struct-array", "lights[2]", "lights[3]", execution.REBOUND),
+        (
+            "uniform-row-major-matrix",
+            "layout(row_major) mat3 m",
+            "mat3 m",
+            execution.REBOUND,
+        ),
+        (
+            "uniform-cbuffer-vector",
+            "float b0;\n    float b1;",
+            "float b1;\n    float b0;",
+            execution.REBOUND,
+        ),
+        ("uniform-std140-array", "e[2]", "e[3]", execution.REBOUND),
+    )
+    _check_bindings(_params_rows(), changes, "uniform-buffer")
+
+
+def test_projected_samplers_on_the_real_browser_and_both_egl_contexts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    changes = (
+        ("texture", "outp[i] = r;", "outp[i] = r.rgbb;", execution.DIVERGED),
+        ("textureGrad", "a2, a3", "a2, vec2(0.0)", execution.DIVERGED),
+        ("textureProjGrad", "a2, a3", "vec2(0.0), a3", execution.DIVERGED),
+        (
+            "textureProjLod",
+            "u0, a1, a2",
+            "u0, vec3(a1.xy * 0.5, a1.z), a2",
+            execution.DIVERGED,
+        ),
+        ("textureSize", "u0, a1", "u0, 3 - a1", execution.DIVERGED),
+        ("array-of-textures", ").y", ").x", execution.DIVERGED),
+        ("texture-2d-array", "0.5, 1.0", "0.5, 2.0", execution.DIVERGED),
+        ("texture-3d", "0.5, 0.5", "0.5, 0.125", execution.DIVERGED),
+        ("texture-cube", "0.5, 1.0", "0.5, -1.0", execution.DIVERGED),
+        ("texelFetch", "u0", "other", execution.REBOUND),
+    )
+    _check_bindings(_texture_rows(), changes, "array-of-textures")
+
+
+def _check_bindings(catalog, changes, bad_reference):
     from tools.coverage import features, pairs
 
-    catalog = _params_rows()
     cases, expected = [], []
     for target in ("glsl", "gles"):
         partners = {f.name: f for f in features.load(target, offline=True)}
-        for name, old, changed, failure in (
-            ("uniform-buffer", "fin[i] * scale", "fin[i] + scale", execution.DIVERGED),
-            ("uniform-bool-vector", "!g.x", "g.x", execution.DIVERGED),
-            ("uniform-array", "w[k]", "w[0]", execution.DIVERGED),
-            (
-                "uniform-row-major-array",
-                "[crossgl_index * 2].x",
-                "[crossgl_index * 2].z",
-                execution.DIVERGED,
-            ),
-            ("uniform-struct-array", "lights[2]", "lights[3]", execution.REBOUND),
-            (
-                "uniform-row-major-matrix",
-                "layout(row_major) mat3 m",
-                "mat3 m",
-                execution.REBOUND,
-            ),
-            (
-                "uniform-cbuffer-vector",
-                "float b0;\n    float b1;",
-                "float b1;\n    float b0;",
-                execution.REBOUND,
-            ),
-            ("uniform-std140-array", "e[2]", "e[3]", execution.REBOUND),
-        ):
+        for name, old, changed, failure in changes:
             row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
             assert execution.executable(row), row
             native, shader = row.sources
@@ -1099,7 +1147,7 @@ def test_projected_parameter_blocks_on_the_real_browser_and_both_egl_contexts():
             other = shader.replace(old, changed)
             cases.extend((row, replace(row, sources=(native, other))))
             expected.extend(((target, "pass"), (target, failure)))
-            if name == "uniform-buffer":
+            if name == bad_reference:
                 assert old in native
                 cases.append(
                     replace(row, sources=(native.replace(old, changed), other))

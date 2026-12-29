@@ -347,6 +347,14 @@ includes std140 tail padding beyond the last reflected field. All other
 bytes match the source upload, even when the row-major matrix array
 uses four `uvec4` registers in the translation. Both hosts check the final
 contents of `Params` after drawing.
+
+Sampler comparisons use independently uploaded RGBA32F mip levels and
+layers. The GL program must expose the expected loose sampler type, name,
+extent and initial unit assignments before the host binds each to a distinct
+texture unit. Each device checks sixteen coordinates against the same
+independent host calculations. Offset functions remain excluded from the
+pair until both the original and nonzero offset have been exercised.
+
 Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
 GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
 

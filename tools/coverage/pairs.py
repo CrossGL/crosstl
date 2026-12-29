@@ -48,6 +48,7 @@ from . import (
     validators,
 )
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
+from .webgl_textures import NAMES as WEBGL_TEXTURES
 
 DIRECTION = PAIR
 MAX_REPLAY_BYTES = 8192
@@ -579,10 +580,16 @@ def _same_body(original, observed, name, *, function=False):
         )
         if not initialized:
             return False
-    first = r"(?:float\(\(?(?:uint\()?)?outp\[0\]" if function else r"outp\[0\], "
-    body, count = re.subn(
-        r"(?m)^ +color = vec4\(" + first + r"[^;\n]+\);\n", "", observed
-    )
+    if function and name in WEBGL_TEXTURES:
+        color = (
+            r"vec4\(vec2\(outp\[0\]\), 2\.0, 3\.0\)"
+            if name == "textureSize"
+            else r"outp\[0\]"
+        )
+    else:
+        first = r"(?:float\(\(?(?:uint\()?)?outp\[0\]" if function else r"outp\[0\], "
+        color = r"vec4\(" + first + r"[^;\n]+\)"
+    body, count = re.subn(r"(?m)^ +color = " + color + r";\n", "", observed)
     return body == original and count == (2 if name == "early-return" else 1)
 
 
