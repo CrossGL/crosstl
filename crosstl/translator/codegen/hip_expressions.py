@@ -5,6 +5,7 @@ from ..ast import (
     IdentifierNode,
     MemberAccessNode,
 )
+from ..semantics.rewrite import is_pure
 from .c_family_operands import (
     postfix_operand,
     prefix_unary_operand,
@@ -61,6 +62,11 @@ class HipExpressionMixin:
             value_parts = None
 
         statements = [f"{temp_type} {temp_name} = {value_expr}"]
+        if not is_pure(object_node):
+            # ``(*p++).yx = v`` advances ``p`` once for all components.
+            target_name = self.next_hip_temp_variable("swizzle_target")
+            statements.append(f"auto&& {target_name} = {object_expr}")
+            object_expr = target_name
         if value_parts is None:
             value_parts = [temp_name] * len(components)
 

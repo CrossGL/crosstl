@@ -87,6 +87,56 @@ def test_dereferenced_values_have_the_type_they_point_to(tmp_path, name, backend
     assert run(tmp_path, code) == floats + (integers or [0])
 
 
+# The destination, and which of the two vectors it writes to.
+MOVING_TARGETS = {
+    "dereference": ("(*t++).yx", 0),
+    "offset": ("(t + i++)->yx", 0),
+    "arrow": ("(t++)->yx", 0),
+    "back": ("(*t--).yx", 0),
+    "before": ("(++t)->yx", 1),
+    "dereference_before": ("(*++t).yx", 1),
+    "index": ("t[i++].yx", 0),
+}
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+@pytest.mark.parametrize("operator", ["=", "+=", "*="])
+@pytest.mark.parametrize("name", MOVING_TARGETS)
+def test_swizzle_target_moves_the_pointer_once(tmp_path, name, operator, backend):
+    target, written = MOVING_TARGETS[name]
+    path = tmp_path / "kernel.cl"
+    path.write_text(
+        f"__kernel void run({PARAMETERS}) {{ float2 a[4]; int i = 0;"
+        " a[0] = (float2)(9, 9); a[1] = (float2)(1, 2);"
+        " a[2] = (float2)(3, 4); a[3] = (float2)(9, 9);"
+        f" __private float2 *t = a + 1; {target} {operator} (float2)(5, 6);"
+        " f[0] = a[1].x; f[1] = a[1].y; f[2] = a[2].x; f[3] = a[2].y;"
+        " o[0] = (int)(t - a) - 1 + i;"
+        " if (a[0].x + a[0].y + a[3].x + a[3].y != 36.0f) { o[0] = 99; } }"
+    )
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    vectors = [[1, 2], [3, 4]]
+    x, y = vectors[written]
+    vectors[written] = {
+        "=": [6, 5],
+        "+=": [x + 6, y + 5],
+        "*=": [x * 6, y * 5],
+    }[operator]
+    moved = -1 if name == "back" else 1
+    assert run(tmp_path, code) == vectors[0] + vectors[1] + [moved]
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_value_read_through_a_moving_pointer(tmp_path, backend):
+    path = tmp_path / "kernel.cl"
+    path.write_text(
+        f"__kernel void run({PARAMETERS}) {{ __global const float2 *t = p;"
+        " float2 r = (t++)->yx; f[0] = r.x; f[1] = r.y; o[0] = (int)(t - p); }"
+    )
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert run(tmp_path, code) == [2, 1, 0, 0, 1]
+
+
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_members_of_a_structure_keep_the_arrow(tmp_path, backend):
     path = tmp_path / "kernel.cl"

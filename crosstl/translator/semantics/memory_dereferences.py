@@ -197,9 +197,13 @@ class _VectorPointers(_Dereferences):
     def _element(self, node):
         if not isinstance(node, A.PointerAccessNode):
             return None
-        vector = A.UnaryOpNode("*", node.pointer_expr)
-        if not isinstance(self.scope.node_type(vector), A.VectorType):
+        pointer = node.pointer_expr
+        while isinstance(pointer, A.UnaryOpNode) and pointer.operator in ("++", "--"):
+            pointer = pointer.operand
+        pointed = self.scope.node_type(A.UnaryOpNode("*", pointer))
+        if not isinstance(pointed, A.VectorType):
             return None
+        vector = A.UnaryOpNode("*", node.pointer_expr)
         return A.MemberAccessNode(vector, node.member)
 
 
