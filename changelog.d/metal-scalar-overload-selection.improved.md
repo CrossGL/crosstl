@@ -1,0 +1,1 @@
+Metal now translates selected CUDA and HIP kernels that call one scalar helper overload even when an unused overload needs double precision. This covers Candle's non-double minimum, maximum and max-pooling kernels.
