@@ -128,3 +128,41 @@ def test_a_lane_access_cannot_hide_an_invalid_layout(
     with pytest.raises(ValueError, match="union 'Bits'") as error:
         crosstl.translate(str(source), backend=target, format_output=False)
     assert error.value.reason == reason
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_half_lane_copies_transfer_all_bits_in_both_directions(tmp_path, target):
+    source = """
+    #include <cuda_fp16.h>
+    union Input { unsigned raw; half values[2]; };
+    union Output { unsigned word; half samples[2]; };
+    struct Pair { Input a; Output b; };
+    __global__ void copy_bits(unsigned *out) {
+        unsigned i = threadIdx.x;
+        Pair pair;
+        pair.a.raw = out[2u*i];
+        pair.b.word = out[2u*i + 1u];
+        pair.b.samples[(i >> 1u) & 1u] = pair.a.values[i & 1u];
+        pair.a.values[1] = pair.a.values[0];
+        out[2u*i] = pair.a.raw;
+        out[2u*i + 1u] = pair.b.word;
+    }
+    """
+    # Signaling and quiet NaNs of both signs, signed zero, a subnormal and infinity.
+    patterns = (0x7C01, 0xFE88, 0xFC01, 0x7EFF, 0x8000, 0x0000, 0x0001, 0xFC00)
+    inputs, expected = [], []
+    for i, bits in enumerate(patterns):
+        lo, hi = (0x3555, bits) if i & 1 else (bits, 0x3555)
+        inputs.extend([lo | (hi << 16), 0x12345678])
+        copied = (bits << 16) | 0x5678 if i & 2 else 0x12340000 | bits
+        expected.extend([lo | (lo << 16), copied])
+    (result,) = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("I", [*inputs, 11, 13])],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [len(patterns), 1, 1]},
+    )
+    assert list(result) == [*expected, 11, 13]
