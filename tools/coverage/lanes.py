@@ -128,13 +128,13 @@ def glsl_collective(feature: Feature) -> bool:
 def checked_group_barrier(feature: Feature) -> bool:
     """The workgroup barriers with a checked native Vulkan exchange."""
     return (
-        (feature.language, feature.name)
+        (feature.language, feature.name, feature.crossgl)
         in {
-            ("wgsl", "workgroupBarrier"),
-            ("slang", "GroupMemoryBarrierWithGroupSync"),
+            ("wgsl", "workgroupBarrier", "barrier"),
+            ("wgsl", "storageBarrier", "memoryBarrierBuffer"),
+            ("slang", "GroupMemoryBarrierWithGroupSync", "barrier"),
         }
         and feature.category == "function"
-        and feature.crossgl == "barrier"
         and feature.signature == Signature(VOID, ())
         and feature.stage == "compute"
         and not feature.target
@@ -153,19 +153,25 @@ def collective_kernel(
     call = dialect.call(name or feature.name, [])
     if feature.name == "barrier" or checked_group_barrier(feature):
         word, key = Type("uint"), "uin"
-        declarations.append(dialect.workgroup(word, "tile"))
+        # Publish in the memory class ordered by this operation. Keep the
+        # storage word separate from every invocation's result slot.
+        if feature.name == "storageBarrier":
+            cell = f"outp[{count}u]"
+        else:
+            declarations.append(dialect.workgroup(word, "tile"))
+            cell = "tile"
         # Input words lie in 0..15. Tag each one with its lane and let a single
         # nonzero invocation publish its word to the entire workgroup.
         body = [
             dialect.declare(word, "value", f"{dialect.read(key, 0)} + i * 16u"),
             f"if (i == {count // 2}u) {{",
-            "    tile = value ^ 1u;",
+            f"    {cell} = value ^ 1u;",
             "}",
         ]
         if baseline:
             body.append("outp[i] = value ^ 1u;")
         else:
-            body.extend([dialect.statement(call), "outp[i] = tile ^ value;"])
+            body.extend([dialect.statement(call), f"outp[i] = {cell} ^ value;"])
     else:
         word, key = Type("int"), "iin"
         body = [f"int value = {dialect.read(key, 0)};"]

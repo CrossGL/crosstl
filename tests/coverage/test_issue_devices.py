@@ -45,6 +45,7 @@ def _open(row):
     "language,name,compiler",
     [
         ("wgsl", "workgroupBarrier", "naga"),
+        ("wgsl", "storageBarrier", "naga"),
         ("slang", "GroupMemoryBarrierWithGroupSync", "slangc"),
     ],
 )

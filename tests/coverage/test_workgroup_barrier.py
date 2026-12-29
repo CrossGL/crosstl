@@ -26,13 +26,14 @@ BARRIER = Feature(
 SLANG = replace(
     BARRIER, language="slang", name="GroupMemoryBarrierWithGroupSync", group="hlsl"
 )
+STORAGE = replace(BARRIER, name="storageBarrier", crossgl="memoryBarrierBuffer")
 HOST = "vulkan-lavapipe"
-both_barriers = pytest.mark.parametrize(
-    "barrier", [BARRIER, SLANG], ids=["wgsl", "slang"]
+barriers = pytest.mark.parametrize(
+    "barrier", [BARRIER, SLANG, STORAGE], ids=["wgsl", "slang", "wgsl-storage"]
 )
 
 
-@both_barriers
+@barriers
 @pytest.mark.parametrize("native", [True, False])
 def test_workgroup_publish_and_baseline_have_the_same_bindings(barrier, native):
     language = barrier.language if native else "crossgl"
@@ -46,7 +47,10 @@ def test_workgroup_publish_and_baseline_have_the_same_bindings(barrier, native):
         assert f"if (i == {execution.THREADS // 2}u)" in source
         assert "uin[i + 0u] + i * 16u" in source
     write, read = probe.source.split(f"{call}();")
-    assert "tile = value ^ 1u;" in write and "outp[i] = tile ^ value;" in read
+    cell = f"outp[{execution.THREADS}u]" if barrier == STORAGE else "tile"
+    assert f"{cell} = value ^ 1u;" in write and f"outp[i] = {cell} ^ value;" in read
+    if barrier == STORAGE:
+        assert "tile" not in probe.source and f"= {cell}" not in base.source
     assert f"{call}()" not in base.source
     assert "outp[i] = value ^ 1u;" in base.source
 
@@ -54,6 +58,9 @@ def test_workgroup_publish_and_baseline_have_the_same_bindings(barrier, native):
 def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
     for other in (
         replace(BARRIER, name="storageBarrier"),
+        replace(STORAGE, name="textureBarrier", crossgl="memoryBarrierImage"),
+        replace(STORAGE, crossgl="memoryBarrierShared"),
+        replace(STORAGE, language="slang"),
         replace(BARRIER, language="slang"),
         replace(SLANG, language="wgsl"),
         replace(SLANG, language="hlsl"),
@@ -78,13 +85,14 @@ def _require_compiler(barrier):
         pytest.skip(f"{barrier.language} compiler or spirv-dis unavailable")
 
 
-@both_barriers
-def test_exchange_keeps_the_workgroup_barrier_semantic_id(barrier):
+@barriers
+def test_exchange_keeps_the_barrier_semantic_id(barrier):
     _require_compiler(barrier)
-    assert semantic.lower(barrier) == ("OpControlBarrier(2,2,264)", "")
+    operands = "2,1,72" if barrier == STORAGE else "2,2,264"
+    assert semantic.lower(barrier) == (f"OpControlBarrier({operands})", "")
 
 
-@both_barriers
+@barriers
 def test_every_lane_and_padding_word_are_checked(tmp_path, barrier):
     data = (execution.inputs("uin"),)
     n = execution.THREADS
@@ -93,7 +101,7 @@ def test_every_lane_and_padding_word_are_checked(tmp_path, barrier):
     )
     assert ref[1] == barrier.name
     path = tmp_path / "probe.spvasm"
-    path.write_text(_EXCHANGE, encoding="utf-8")
+    path.write_text(_STORAGE if barrier == STORAGE else _EXCHANGE, encoding="utf-8")
     case = execution._case(
         "00000-native",
         path,
@@ -108,8 +116,13 @@ def test_every_lane_and_padding_word_are_checked(tmp_path, barrier):
     inputs = [int(data[0][i]) + 16 * i for i in range(n)]
     for i in range(n):
         actual[i] = inputs[i] ^ inputs[n // 2] ^ 1
+    if barrier == STORAGE:
+        actual[n] = inputs[n // 2] ^ 1
+        assert (
+            workgroup_barrier.reference(barrier.name, ("uin",), data, n, 1, 0) is None
+        )
     assert case.check(data, actual)[0]
-    for index in (0, n // 2, n - 1, n, len(actual) - 1):
+    for index in (0, n // 2, n - 1, n, n + 1, len(actual) - 1):
         changed = actual.copy()
         changed[index] ^= 1
         ok, error = case.check(data, changed)
@@ -178,7 +191,65 @@ def test_only_a_barrier_between_the_writer_and_reader_proves_the_exchange():
         assert ordered(changed) is None
 
 
-@both_barriers
+_STORAGE = """
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 64 1 1
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 1
+OpDecorate %array ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+%word = OpTypeInt 32 0
+%array = OpTypeRuntimeArray %word
+%block = OpTypeStruct %array
+%block_ptr = OpTypePointer StorageBuffer %block
+%array_ptr = OpTypePointer StorageBuffer %array
+%word_ptr = OpTypePointer StorageBuffer %word
+%output = OpVariable %block_ptr StorageBuffer
+%zero = OpConstant %word 0
+%group = OpConstant %word 2
+%device = OpConstant %word 1
+%order = OpConstant %word 72
+%slot = OpConstant %word 64
+%out = OpAccessChain %array_ptr %output %zero
+%writer = OpAccessChain %word_ptr %out %slot
+OpStore %writer %value
+OpBranch %join
+%join = OpLabel
+OpControlBarrier %group %device %order
+%reader = OpAccessChain %word_ptr %out %slot
+%read = OpLoad %word %reader
+"""
+
+
+def test_storage_barrier_orders_both_pointers_to_the_same_output_word():
+    def ordered(assembly):
+        return workgroup_barrier.synchronized(
+            assembly, execution._spirv_buffers(assembly)[0], 64, storage=True
+        )
+
+    assert ordered(_STORAGE)
+    assert ordered(_STORAGE.replace("72", "328").replace("%slot", "%other"))
+    assert ordered(_STORAGE.replace("72", "264")) is False
+    assert (
+        ordered(_STORAGE.replace("OpControlBarrier %group %device %order", "")) is False
+    )
+    for changed in (
+        _STORAGE.replace("Binding 1", "Binding 0"),
+        _STORAGE.replace("DescriptorSet 0", "DescriptorSet 1"),
+        _STORAGE.replace("ArrayStride 4", "ArrayStride 8"),
+        _STORAGE.replace("Offset 0", "Offset 4"),
+        _STORAGE.replace("StorageBuffer", "Workgroup"),
+        _STORAGE.replace("OpTypeInt 32 0", "OpTypeInt 32 1"),
+        _STORAGE.replace("OpConstant %word 64", "OpConstant %word 63"),
+        _STORAGE.replace("%out %slot\n%read", "%out %zero\n%read"),
+        _STORAGE.replace("OpStore %writer", "OpStore %writer %extra\nOpStore %writer"),
+        _EXCHANGE,
+    ):
+        assert ordered(changed) is None
+
+
+@barriers
 def test_withheld_translation_requires_a_confirmed_native_result(barrier):
     source = probes.build(barrier, barrier.language).source
     result = Result(barrier, "input", "supported", sources=(source, source))
@@ -220,10 +291,11 @@ def test_withheld_translation_requires_a_confirmed_native_result(barrier):
     checked = judge()
     assert checked.outcome == "wrong" and not checked.runtime
     assert execution.failure(checked.detail) == execution.LOST_BARRIER
+    assert ("storage memory barrier" in checked.detail) == (barrier == STORAGE)
     assert "not dispatched" in checked.detail
 
 
-@both_barriers
+@barriers
 def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
     monkeypatch, barrier
 ):
@@ -238,7 +310,12 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
     stock = runner.run_suite
 
     def guarded(cases, *args, **kwargs):
-        assert all(c.id != "00003-translated" for c in cases)
+        assert not {c.id for c in cases} & {
+            "00003-translated",
+            "00004-translated",
+            "00005-native",
+            "00005-translated",
+        }
         return stock(cases, *args, **kwargs)
 
     monkeypatch.setattr(runner, "run_suite", guarded)
@@ -252,7 +329,15 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
             (source, absent),
         )
     ]
-    (good, changed, bad_source, withheld), _ = execution.run(cases, HOST, workers=1)
+    if barrier == STORAGE:
+        other = source.replace("storageBarrier();", "workgroupBarrier();")
+        cases += [
+            replace(cases[0], sources=(source, other)),
+            replace(cases[0], sources=(other, source)),
+        ]
+    (good, changed, bad_source, withheld, *wrong_memory), _ = execution.run(
+        cases, HOST, workers=1
+    )
     assert good.runtime == HOST and good.outcome == "supported", good
     assert changed.runtime == HOST and changed.outcome == "wrong"
     assert execution.failure(changed.detail) == execution.DIVERGED
@@ -261,3 +346,8 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
         not withheld.runtime
         and execution.failure(withheld.detail) == execution.LOST_BARRIER
     )
+    if barrier == STORAGE:
+        translated, native = wrong_memory
+        assert not translated.runtime and translated.outcome == "wrong"
+        assert execution.failure(translated.detail) == execution.LOST_BARRIER
+        assert not native.runtime and "native probe did not run" in native.unrun

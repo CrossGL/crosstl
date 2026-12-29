@@ -1828,7 +1828,12 @@ def _execute(
                 result.feature.name, names, data, THREADS, WORDS, _UNWRITTEN
             )
             native, translated = (
-                workgroup_barrier.synchronized(text, _spirv_buffers(text)[0], THREADS)
+                workgroup_barrier.synchronized(
+                    text,
+                    _spirv_buffers(text)[0],
+                    THREADS,
+                    storage=result.feature.name == "storageBarrier",
+                )
                 for text in texts
             )
             if word_reference is None or not native:
@@ -2114,10 +2119,11 @@ def _judge(
             return replace(
                 result, unrun="the shared word exchange lacks verified native results"
             )
+        memory = "storage" if result.feature.name == "storageBarrier" else "workgroup"
         detail = (
             f"{where}, the translation {LOST_BARRIER}\n"
             "The native exchange matched every lane. The translated SPIR-V lacks a "
-            "workgroup memory barrier between the write and read, so it was not dispatched."
+            f"{memory} memory barrier between the write and read, so it was not dispatched."
         )
         # Only the native shader ran. Keep the diagnostic and replay host
         # without counting this as an executed pair.

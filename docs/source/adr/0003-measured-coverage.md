@@ -244,8 +244,10 @@ and infinities exercise every component of those windows. The expected result of
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
 The WGSL `workgroupBarrier` and Slang `GroupMemoryBarrierWithGroupSync` probes each run one
-workgroup of 64 invocations on lavapipe. Invocation 32
-publishes a tagged input word in workgroup memory and every invocation combines it with its own word.
+workgroup of 64 invocations on lavapipe. Invocation 32 publishes a tagged input word in
+workgroup memory and every invocation combines it with its own word. WGSL `storageBarrier`
+publishes through output word 64 instead. The host also checks this word, and the checker
+verifies that both pointers refer to it and that the barrier orders storage buffer memory.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
 If the translation omits the required synchronization, the checker withholds dispatch to avoid a race.
