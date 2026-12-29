@@ -183,6 +183,7 @@ from crosstl.project.metal_declaration_scopes import (
 )
 from crosstl.project.metal_declared_type_names import DeclaredTypeNames
 from crosstl.project.metal_expression_types import (
+    MetalReturnTypes,
     MetalSourceTypes,
     MetalTypeEnvironment,
     metal_expression_type,
@@ -15441,7 +15442,7 @@ def _metal_find_implicit_template_function_calls(
         constant_type_aliases,
     )
     included = list(included_spans) if included_spans is not None else None
-    known_return_types = dict(return_types or {})
+    known_return_types = MetalReturnTypes(return_types or {})
     # Deduction compares an argument's trailing defaulted template arguments with the declared defaults.
     template_structs_by_name: dict[str, Any] | None = None
     library_calls = LibraryCallVisibility(
@@ -15569,7 +15570,7 @@ class _ImplicitTemplateMaterialization:
 @dataclass
 class _MetalMaterializationTypeEnvironmentCache:
     environments: dict[
-        tuple[int, int, bool, int | None, tuple[tuple[str, str], ...]],
+        tuple[int, int, bool, int | None, object],
         MetalTypeEnvironment,
     ] = field(default_factory=dict)
     resolved_types: dict[
@@ -17821,17 +17822,22 @@ def _metal_function_type_environment(
     include_struct_members: bool = False,
     position: int | None = None,
 ) -> MetalTypeEnvironment:
-    return_type_key = tuple(
-        sorted((str(name), str(value)) for name, value in return_types.items())
-    )
-    cache_key = (
-        int(function.span[0]),
-        int(function.span[1]),
-        include_struct_members,
-        position,
-        return_type_key,
-    )
     if cache is not None:
+        # Plain mappings may change between calls, so key them by value.
+        return_type_key = (
+            return_types.token
+            if isinstance(return_types, MetalReturnTypes)
+            else tuple(
+                sorted((str(name), str(value)) for name, value in return_types.items())
+            )
+        )
+        cache_key = (
+            int(function.span[0]),
+            int(function.span[1]),
+            include_struct_members,
+            position,
+            return_type_key,
+        )
         cached_environment = cache.environments.get(cache_key)
         if cached_environment is not None:
             return cached_environment.copy()
@@ -19130,12 +19136,13 @@ def _materialize_plain_template_helper_calls(
                 materialized_names,
             )
 
-        return_types = _metal_reachable_function_return_types(
+        return_types: Mapping[str, str] = _metal_reachable_function_return_types(
             preprocessor,
             working,
             template_spans,
             reachable_function_spans,
         )
+        return_types = MetalReturnTypes(return_types)
         type_cache = _MetalMaterializationTypeEnvironmentCache()
         functions = preprocessor._find_non_template_function_definitions(
             working,
@@ -19316,7 +19323,7 @@ def _materialize_plain_template_helper_calls(
                         materialized_constant_type_aliases,
                     )
                 )
-                materialized_return_types = {
+                materialized_return_types: Mapping[str, str] = {
                     function.name: return_type
                     for function in materialized_functions
                     if (
@@ -19327,6 +19334,7 @@ def _materialize_plain_template_helper_calls(
                         )
                     )
                 }
+                materialized_return_types = MetalReturnTypes(materialized_return_types)
                 materialized_type_cache = _MetalMaterializationTypeEnvironmentCache()
                 for function in materialized_functions:
                     if function.name != materialized_name:
@@ -22223,7 +22231,7 @@ def _unresolved_metal_standalone_template_type_records(
     declared_type_names = DeclaredTypeNames(
         preprocessor, source, _masked_metal_non_code_text(source), template_spans
     )
-    return_types = {
+    return_types: Mapping[str, str] = {
         str(function.name): return_type
         for function in functions
         if (
@@ -22234,6 +22242,7 @@ def _unresolved_metal_standalone_template_type_records(
             )
         )
     }
+    return_types = MetalReturnTypes(return_types)
     type_cache = _MetalMaterializationTypeEnvironmentCache()
 
     def append_record(function: Any, type_text: str, offset: int) -> None:

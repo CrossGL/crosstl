@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import re
+from types import MappingProxyType
 from typing import Any, Iterator, Mapping, NamedTuple
 
 from crosstl.backend.Metal.function_specialization import _normalize_metal_type_text
@@ -137,6 +138,28 @@ class MetalSourceTypes:
             )
             self._defined[function] = known
         return known
+
+
+class MetalReturnTypes(Mapping[str, str]):
+    """One snapshot of the return types reachable during a materialization pass.
+
+    Thousands of call sites can share a table. Use its token in environment
+    keys so each lookup avoids copying, sorting and hashing the whole table.
+    A new snapshot always gets a distinct token, even across overload changes.
+    """
+
+    def __init__(self, types: Mapping[str, str]):
+        self._types = MappingProxyType(dict(types))
+        self.token = object()
+
+    def __getitem__(self, name: str) -> str:
+        return self._types[name]
+
+    def __len__(self) -> int:
+        return len(self._types)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._types)
 
 
 class MetalTypeEnvironment(dict):
