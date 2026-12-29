@@ -26,6 +26,7 @@ from .macro_expansion import (
 )
 
 PRESERVED_SYSTEM_INCLUDE_SENTINEL = "__CROSSGL_HLSL_PRESERVED_INCLUDE__ "
+HEADER_EXTENSIONS = (".h", ".hh", ".hpp", ".hxx", ".cuh", ".hlsli", ".fxh", ".slangh")
 # ``\w`` on a str pattern is exactly ``str.isalnum()`` or ``_``.
 IDENTIFIER_CONTINUATION_RE = re.compile(r"\w*")
 INCLUDE_OPERAND_RE = re.compile(r"\"[^\"]+\"|<[^>]+>")
@@ -669,7 +670,7 @@ class HLSLPreprocessor:
         looked for next to ``file_path`` first, then on the include path. ``after_current`` searches only the
         include path entries after the one that the current file was found in, as ``#include_next`` does. A file
         that was not found through the include path searches all of it, and in the main file the directive is
-        an ``#include``, as in GCC and Clang, unless that file is itself on the include path.
+        an ``#include``, as in GCC and Clang, unless that file is itself a header on the include path.
         """
         search_paths: List[Tuple[Optional[int], str]] = []
         position = self._include_position
@@ -696,9 +697,10 @@ class HLSLPreprocessor:
         return None
 
     def _position_of(self, file_path: Optional[str]) -> Optional[int]:
-        """The include path entry that ``file_path``, a file the caller names directly, belongs to: the one that
-        is its directory, or else the first one above it."""
-        if not file_path or not self.include_paths:
+        """The include path entry that ``file_path``, a header the caller names directly, belongs to: the one that
+        is its directory, or else the first one above it. A shader has none, wherever it is.
+        """
+        if not file_path or not file_path.lower().endswith(HEADER_EXTENSIONS):
             return None
         directory = self._canonical_path(os.path.dirname(file_path))
         roots = [self._canonical_path(base) for base in self.include_paths]

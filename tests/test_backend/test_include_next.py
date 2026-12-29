@@ -118,6 +118,32 @@ SEARCHES = {
         {"values.h": scale("5.0"), "a/values.h": scale("1.0")},
         "5.0",
     ),
+    "main_file_in_an_entry": (
+        [".", "tail"],
+        "#include_next <values.h>",
+        {"values.h": scale("1.0"), "tail/values.h": scale("2.0")},
+        "1.0",
+    ),
+    "quoted_header_next_to_a_main_file_in_an_entry": (
+        [".", "tail"],
+        '#include "near.h"',
+        {
+            "near.h": NEXT,
+            "values.h": scale("1.0"),
+            "tail/values.h": scale("2.0"),
+        },
+        "1.0",
+    ),
+    "angled_header_next_to_a_main_file_in_an_entry": (
+        [".", "tail"],
+        "#include <near.h>",
+        {
+            "near.h": NEXT,
+            "values.h": scale("1.0"),
+            "tail/values.h": scale("2.0"),
+        },
+        "2.0",
+    ),
     "directory_listed_twice": (
         ["a", "a/../a", "b"],
         "#include <values.h>",
