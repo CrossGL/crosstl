@@ -920,7 +920,11 @@ def build(
         signature = feature.counterpart
     paired = None
     if not uniforms:
-        if language in ("glsl", "gles", "crossgl") and extended_arithmetic.accepts(
+        if language in ("rust", "crossgl") and glam_arrays.matrix_result(
+            feature, execution.WORDS
+        ):
+            paired = glam_arrays.matrix_stores
+        elif language in ("glsl", "gles", "crossgl") and extended_arithmetic.accepts(
             feature, building=True
         ):
             paired = extended_arithmetic.stores
