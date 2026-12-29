@@ -118,8 +118,11 @@ def _writable_positions(functions):
 def _changed_names(body, writable):
     """The variables that a statement of ``body`` may change after their declaration."""
     changed = set()
+    references = []
     for node in body.walk():
-        if isinstance(node, A.AssignmentNode):
+        if _is_reference(node):
+            references.append((node.name, _root(node.initial_value)))
+        elif isinstance(node, A.AssignmentNode):
             changed.add(_root(node.target))
         elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&"):
             changed.add(_root(node.operand))
@@ -132,6 +135,10 @@ def _changed_names(body, writable):
                     name not in writable and not is_pure_callee(name)
                 ):
                     changed.add(_root(argument))
+    # `thread int& step = i; step += 1;` changes `i`. Later references can refer to earlier ones.
+    for name, referenced in reversed(references):
+        if name in changed:
+            changed.add(referenced)
     return changed
 
 
