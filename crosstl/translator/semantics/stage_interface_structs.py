@@ -101,18 +101,22 @@ def gather_stage_interface_variables(program, target) -> int:
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in _TARGETS:
         return 0
-    stages = _stages(program)
-    names = _declared_names(program)
+    names = None
     changed = 0
-    for stage in stages:
+    for stage in _stages(program):
         stage_name = _stage_name(stage)
+        if stage_name not in _STRUCT_NAMES:
+            continue
         variables = [
             variable
             for variable in getattr(stage, "local_variables", None) or []
             if _direction(variable) is not None
         ]
-        if stage_name not in _STRUCT_NAMES or not variables:
+        if not variables:
             continue
+        # Walk function bodies only when allocating the first interface names.
+        if names is None:
+            names = _declared_names(program)
         # The names the program declared, and the structures earlier stages added; the ``input`` and ``output``
         # locals another stage's entry point now declares are not visible to this one.
         stage_names = names | {
