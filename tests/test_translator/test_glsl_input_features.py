@@ -382,3 +382,28 @@ def test_doubles_between_stages_in_hlsl(tmp_path, stage):
     }[stage]
     with pytest.raises(ValueError, match="no 64-bit values"):
         translated(tmp_path, "#version 460\n" + source, "directx", stage)
+
+
+def test_hip_faces_of_layered_cubes_are_numbered(tmp_path):
+    path = tmp_path / "faces.hip"
+    path.write_text(
+        "#include <hip/hip_runtime.h>\n"
+        "__global__ void faces(hipSurfaceObject_t cubes, float4* out) {\n"
+        "  int x = threadIdx.x; int face = 2; int layer = 3; float4 b;\n"
+        "  surfCubemapLayeredread<float4>(&b, cubes, x * sizeof(float4), 1, face, layer);\n"
+        "  surfCubemapLayeredwrite(b, cubes, x * sizeof(float4), 0, face, layer);\n"
+        "  out[x] = b;\n}\n"
+    )
+    for target, vector in {
+        "directx": "int3",
+        "metal": "int3",
+        "opengl": "ivec3",
+        "slang": "int3",
+        "wgsl": "vec3<i32>",
+    }.items():
+        code = " ".join(crosstl.translate(str(path), target).split())
+        code = code.replace("((layer * 6) + face)", "layer * 6 + face")
+        assert f"{vector}(x, 1, layer * 6 + face)" in code, code
+        assert f"{vector}(x, 0, layer * 6 + face)" in code, code
+    hip = " ".join(crosstl.translate(str(path), "hip").split())
+    assert "cgl_cube_array_load<float4>(cubes, make_int4(x, 1, face, layer))" in hip

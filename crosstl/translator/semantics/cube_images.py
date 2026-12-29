@@ -4,6 +4,9 @@
 ``imageCube``; the faces of a ``imageCubeArray`` are numbered on, six for each cube (GLSL 4.60 section 8.12). Those
 are the coordinates of an ``image2DArray``, which HLSL and Metal bind to a cube texture as well. ``imageSize`` differs:
 it has no third component for a cube, and counts the cubes of an array, not their faces.
+
+HIP's functions for layered cubes take the face and the cube apart, and their import keeps both: ``ivec4(x, y, face,
+layer)``. HIP output has the same functions. Every other target numbers the faces, ``layer * 6 + face``.
 """
 
 from __future__ import annotations
@@ -65,10 +68,39 @@ class _Sizes(ScopedWalker):
         node.arguments[:] = parts
 
 
+class _Faces(ScopedWalker):
+    """The texel accesses of cube arrays whose coordinate holds the face and the cube."""
+
+    def __init__(self, program):
+        super().__init__(program)
+        self.calls = []
+
+    def visit(self, node):
+        if not isinstance(node, A.FunctionCallNode) or len(node.arguments or []) < 2:
+            return
+        name = call_name(node)
+        if not name.startswith("image") or name in self.scope.functions:
+            return
+        image, coordinate = node.arguments[:2]
+        if (
+            _image(self.scope.node_type(image), _ARRAYS) is not None
+            and isinstance(coordinate, (A.ConstructorNode, A.FunctionCallNode))
+            and len(coordinate.arguments or []) == 4
+        ):
+            self.calls.append(node)
+
+    def number_faces(self):
+        for node in self.calls:
+            x, y, face, layer = node.arguments[1].arguments
+            first = A.BinaryOpNode(layer, "*", A.LiteralNode(6, A.PrimitiveType("int")))
+            node.arguments[1] = call("ivec3", [x, y, A.BinaryOpNode(first, "+", face)])
+
+
 def lower_cube_images(program, target) -> None:
     """Declare the cube images of ``program`` as array images where ``target`` cannot store to a cube."""
-    names = _LOWERED.get(str(target or "").lower())
-    if names is None or not isinstance(program, A.ShaderNode):
+    target = str(target or "").lower()
+    names = _LOWERED.get(target)
+    if not isinstance(program, A.ShaderNode):
         return
     declarations = list(getattr(program, "global_variables", None) or [])
     functions = list(program.functions or [])
@@ -78,7 +110,13 @@ def lower_cube_images(program, target) -> None:
         functions.append(getattr(stage, "entry_point", None))
     for function in functions:
         declarations += getattr(function, "parameters", None) or []
-    found = _images(declarations, names)
+    if _images(declarations, _ARRAYS):
+        faces = _Faces(program)
+        faces.run_program()
+        if faces.calls and target == "hip":
+            return
+        faces.number_faces()
+    found = {} if names is None else _images(declarations, names)
     if not found:
         return
     if "imageCube" not in names and "iimageCube" in names:
