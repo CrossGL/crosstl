@@ -1077,18 +1077,25 @@ def keep_barriers_in_step(program, target) -> int:
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
     if not kernels:
         return 0
-    facts = _Program(program, target)
+    return _rewrite_exits(program, target, kernels, _Program(program, target))
+
+
+def _rewrite_exits(program, target, kernels, facts, functions=None):
+    """Rewrite exits using a barrier scan of the current program."""
     if facts.initial_sync.isdisjoint(facts.returning):
         return 0
-    functions = workgroup_parameters(facts, kernels)
+    if functions is None:
+        functions = workgroup_parameters(facts, kernels)
     changed = 0
+    # Each function occurs once. An exit rewrite replaces its own body
+    # with a copy, leaving the bodies still to visit as the scan saw them.
     for function, uniform in functions.values():
         if (
             not isinstance(function, A.FunctionNode)
             or function.body is None
             or not _is_void(function)
-            or not _returns(function.body)
-            or not facts.synchronizes(function.body)
+            or id(function) not in facts.returning
+            or id(function) not in facts.initial_sync
             or (target in SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue
