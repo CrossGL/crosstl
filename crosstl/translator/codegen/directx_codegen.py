@@ -25,12 +25,14 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
+    ParameterNode,
     PointerReinterpretNode,
     PointerType,
     RayQueryOpNode,
     RayTracingOpNode,
     ReferenceType,
     ReturnNode,
+    StructMemberNode,
     StructNode,
     SwitchNode,
     TernaryOpNode,
@@ -2760,9 +2762,15 @@ class HLSLCodeGen(
     def hlsl_software_subgroup_uses_system_inputs(self, root):
         """Whether ``root`` reads a subgroup lane, ID, size or count input."""
         inputs = self.SOFTWARE_SUBGROUP_SYSTEM_INPUTS
+        # Only declarations that can supply a value have input semantics.
+        # In particular, @numthreads on an entry is an execution attribute.
+        declarations = (ParameterNode, StructMemberNode, VariableNode)
         return bool(self.hlsl_software_subgroup_lane_query_nodes(root)) or any(
-            self.semantic_from_node(node) in inputs
-            or (isinstance(node, IdentifierNode) and node.name in inputs)
+            (isinstance(node, IdentifierNode) and node.name in inputs)
+            or (
+                isinstance(node, declarations)
+                and self.semantic_from_node(node) in inputs
+            )
             for node in self.walk_ast(root)
         )
 
