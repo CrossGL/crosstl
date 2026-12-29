@@ -1,4 +1,4 @@
-"""WebGL corpus checks must compile both stages even when GLSL ES has no stage macros."""
+"""The corpus checks both sides of graphics programs emitted for WebGL or desktop GLSL."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,27 +77,93 @@ def test_missing_tool_does_not_link_or_report_invalid(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "extra,stages,expected",
+    [
+        ("", STAGES, ["vert", "frag", "link"]),
+        (
+            "#ifdef GL_COMPUTE_SHADER\nvoid main() {}\n#endif\n",
+            (*STAGES, "compute"),
+            ["vert", "frag", "comp", "link"],
+        ),
+        ("layout(buffer_reference) buffer B { uint n; };\n", STAGES, ["vert", "frag"]),
+        (
+            "#ifdef GL_GEOMETRY_SHADER\nvoid main() {}\n#endif\n",
+            (*STAGES, "geometry"),
+            ["vert", "frag", "geom"],
+        ),
+    ],
+)
+def test_desktop_link_keeps_separate_compute_and_vulkan_checks(
+    tmp_path, monkeypatch, extra, stages, expected
+):
+    program = tmp_path / "graphics.glsl"
+    program.write_text(PROGRAM.replace("300 es", "430 core") + extra)
+    compiler = SimpleNamespace(available=True, command=("glslangValidator",))
+    monkeypatch.setattr(checks, "tool", lambda name: compiler)
+    calls = []
+
+    def compile_shader(args, *, timeout):
+        argv = tuple(map(str, args))
+        assert timeout == checks.TIMEOUT
+        if "-l" in argv:
+            calls.append("link")
+            assert [Path(name).suffix for name in argv[2:]] == [".vert", ".frag"]
+            for name in argv[2:]:
+                assert Path(name).read_text().count("void main") == 1
+        else:
+            assert ("--target-env" in argv) == ("buffer_reference" in extra)
+            calls.append(argv[argv.index("-S") + 1])
+        return CommandResult(argv, "accepted", 0, "")
+
+    monkeypatch.setattr(checks, "run", compile_shader)
+    assert checks.check(program, "glsl", stages)["verdict"] == "accepted"
+    assert calls == expected
+
+
+def test_standalone_vertex_artifacts_do_not_request_a_fragment_stage(tmp_path):
+    if not checks.tool("glslangValidator").available:
+        pytest.skip("glslangValidator is required to compile a separate stage")
+    program = tmp_path / "vertex.glsl"
+    program.write_text(
+        PROGRAM.split("#if defined(GL_FRAGMENT_SHADER)")[0].replace(
+            "300 es", "430 core"
+        )
+    )
+    verdict = checks.check(program, "glsl", ("vertex",))
+    assert verdict["verdict"] == "accepted", verdict["log"]
+    assert len(verdict["commands"]) == 1 and "-S vert" in verdict["commands"][0]
+
+
+@pytest.mark.parametrize("target", ["essl", "glsl"])
+@pytest.mark.parametrize(
     ("source", "expected", "commands"),
     [
         (PROGRAM, "usable", 3),
         (PROGRAM.replace("uv = vec2(1.0)", "uv = absent"), "invalid", None),
         (PROGRAM.replace("vec4(uv.xy", "vec4(absent.xy"), "invalid", None),
         (PROGRAM.replace("void main() { color", "void helper() { color"), "invalid", 3),
+        (
+            PROGRAM.replace("void main() { gl_Position", "void helper() { gl_Position"),
+            "invalid",
+            3,
+        ),
         (PROGRAM.split("#if defined(GL_FRAGMENT_SHADER)")[0], "invalid", 2),
         (PROGRAM.replace("in vec2 uv", "in vec3 uv"), "invalid", 3),
         (PROGRAM.replace("precision highp float;", "syntax error;"), "invalid", 1),
     ],
 )
 def test_glslang_checks_both_program_bodies_and_their_interface(
-    tmp_path, source, expected, commands
+    tmp_path, target, source, expected, commands
 ):
     if not checks.tool("glslangValidator").available:
-        pytest.skip("glslangValidator is required to compile a WebGL program")
-    program = tmp_path / "program.essl.glsl"
+        pytest.skip("glslangValidator is required to link graphics programs")
+    if target == "glsl":
+        source = source.replace("300 es", "430 core")
+    program = tmp_path / f"program.{target}.glsl"
     program.write_text(source)
-    verdict = checks.check(program, "essl", STAGES)
+    verdict = checks.check(program, target, STAGES)
     assert (
-        run.classify({"status": "translated"}, verdict, program, "essl") == expected
+        run.classify({"status": "translated"}, verdict, program, target) == expected
     ), verdict["log"]
     if commands is not None:
         assert len(verdict["commands"]) == commands

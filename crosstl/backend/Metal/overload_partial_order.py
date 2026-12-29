@@ -13,10 +13,22 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from .argument_conversion_ranks import parameter_text, without_worse_conversions
 from .partial_struct_specializations import select_most_specialized
 from .template_function_parameters import template_function_pointer_parameter
 
-__all__ = ["most_specialized_templates"]
+__all__ = ["most_specialized_methods", "most_specialized_templates"]
+
+
+def most_specialized_methods(
+    preprocessor: Any,
+    enabled: Sequence[tuple[Any, dict[str, str]]],
+    argument_types: Sequence[Any],
+) -> list[tuple[Any, dict[str, str]]]:
+    """The template methods of ``enabled`` that a call with ``argument_types`` can mean, one where C++ picks one."""
+    return most_specialized_templates(
+        preprocessor, without_worse_conversions(preprocessor, enabled, argument_types)
+    )
 
 
 def most_specialized_templates(
@@ -33,7 +45,7 @@ def most_specialized_templates(
         parameters = [
             parameter
             for parameter in preprocessor._split_top_level_commas(
-                preprocessor._template_function_parameter_text(template) or ""
+                parameter_text(preprocessor, template)
             )
             if parameter.strip()
         ]

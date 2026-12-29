@@ -12,7 +12,10 @@ from typing import (
 )
 
 from ..atomic_handle_parameters import is_library_atomic_type
-from ..class_argument_precedence import class_identity_template_outranks
+from ..class_argument_precedence import (
+    class_identity_template_outranks,
+    declaration_outranks,
+)
 from ..class_scope_calls import with_class_scope_spans
 from ..concrete_qualified_aliases import resolve_member_type_names
 from ..constrained_call_references import allow_written_specializations
@@ -27,7 +30,7 @@ from ..namespaced_specializations import (
     place_in_namespace,
     specialization_reference,
 )
-from ..overload_precedence import exact_declaration_outranks, exact_template_outranks
+from ..overload_precedence import exact_template_outranks
 from ..simd_group_template_overloads import overloads_simd_group_function
 from ..template_overloads import (
     declared_type_names,
@@ -855,8 +858,14 @@ class MetalTemplateCallMaterializationMixin:
                     # A declaration of an enclosing namespace is hidden, not outranked.
                     and declaration_namespace is None
                     and lexical_namespace == template.namespace
-                    and exact_declaration_outranks(
-                        self, argument_types, declaration.arguments
+                    and declaration_outranks(
+                        self,
+                        context,
+                        template,
+                        bindings,
+                        argument_types,
+                        declaration,
+                        call.argument_open,
                     )
                 ):
                     return True
@@ -889,6 +898,7 @@ class MetalTemplateCallMaterializationMixin:
         code: str,
         call: _MetalConstexprCall,
         reason: str,
+        ambiguous: bool = False,
     ) -> None:
         # A failure in an unreachable body is soft; the soft pass needs to know where it was.
         unreachable_caller_scope(self).failure_offset = call.span[0]
@@ -909,4 +919,5 @@ class MetalTemplateCallMaterializationMixin:
             ),
             callee_template=call.name,
             requested_arguments=tuple(call.arguments),
+            ambiguous=ambiguous,
         )

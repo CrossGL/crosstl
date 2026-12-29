@@ -204,9 +204,33 @@ def same_storage(feature, native, crossgl):
     ) and crossgl == (*inputs, f"-> atomic {Type('int')!r}")
 
 
+def reference_parameters(feature, native):
+    """Recognize the original kernel and return its legal OpenCL storage layouts."""
+    operation = OPERATIONS.get(feature.group, {}).get(feature.name)
+    if not operation or not native:
+        return None
+    inputs = "" if operation in ("inc", "dec", "load") else "__global int* iin, "
+    signed = inputs + "__global int* outp"
+    output = (
+        inputs + "__global atomic_int* outp"
+        if feature.group == "c11-atomic"
+        else signed
+    )
+    if native[2] != output:
+        return None
+    returned = result_store(feature)
+    if not returned and _word_result(feature.group, feature.name):
+        # A load with a discarded result cannot prove anything about a launch.
+        if feature.signature or operation in ("load", "cmpxchg"):
+            return None
+    before = _operation(native[3], returned, native=True)
+    if before is None or before["op"] != feature.name:
+        return None
+    return output, signed
+
+
 def accepts(feature, sources, kernel):
     """Check both kernel signatures and every subscript before dispatch."""
-    operation = OPERATIONS[feature.group].get(feature.name)
     native, translated = sources
     helper = _SWAP_HEADER.match(translated)
     if helper:
@@ -215,25 +239,12 @@ def accepts(feature, sources, kernel):
         # Inspect the entry separately and run the complete, unmodified source.
         translated = translated[helper.end() :]
     native, translated = kernel.fullmatch(native), kernel.fullmatch(translated)
-    if not operation or not native or not translated:
-        return False
-    inputs = "" if operation in ("inc", "dec", "load") else "__global int* iin, "
-    signed = inputs + "__global int* outp"
-    output = (
-        inputs + "__global atomic_int* outp"
-        if feature.group == "c11-atomic"
-        else signed
-    )
-    if native[2] != output or translated[2] not in (output, signed):
+    layouts = reference_parameters(feature, native)
+    if not layouts or not translated or translated[2] not in layouts:
         return False
     returned = result_store(feature)
-    if not returned and _word_result(feature.group, feature.name):
-        # A load with a discarded result cannot prove anything about a launch.
-        if feature.signature or operation in ("load", "cmpxchg"):
-            return False
-    before = _operation(native[3], returned, native=True)
     after = _operation(translated[3], returned, native=False)
-    if before is None or before["op"] != feature.name or after is None:
+    if after is None:
         return False
     if helper or after["swap"]:
         return bool(helper and after["swap"])

@@ -470,6 +470,23 @@ and version alongside the glslang diagnostic. In the translation matrix, the dri
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
 
+`opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
+The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against
+independent definitions of the operators, control flow and types, including lanes left unwritten.
+Scalar function readbacks also check the individual bits of `as_type` transfers, including NaN
+payloads, ties and sign bits for rounding, both outcomes of `step`, and scalar `distance`
+on exact binary fractions. Adjacent inputs are accepted only in read-only initializers.
+For signed atomic AND, OR, XOR and exchange, each invocation updates its own preloaded slot
+and records the previous word 64 slots later. The host verifies both ranges independently.
+The two legacy spellings and the explicitly relaxed C11 calls test values without contention.
+These launches do not test synchronization between invocations.
+Only then does llvmpipe link and run the unmodified ES translation with the same inputs in a
+separate ES context. The input buffers and eight trailing guard words must remain intact.
+Every output bit counts, including the sign of zero. A result can therefore disagree with the
+original kernel even when the ES language permits the observed behavior. An unsupported layout,
+an absent driver or a failed reference check earns no execution. This comparison uses neither
+a target-language substitute for the original kernel nor the Vulkan execution cache.
+
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global

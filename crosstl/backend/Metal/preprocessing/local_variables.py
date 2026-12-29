@@ -10,6 +10,7 @@ from typing import (
 )
 
 from ..explicit_operator_calls import index_dereferenced_functors
+from ..value_receiver_templates import template_call_on_value
 from .support import (
     IDENTIFIER_RE,
     SIMPLE_DECLARATION_EVENT_RE,
@@ -388,6 +389,30 @@ class MetalLocalVariableMixin:
                         struct_type_aliases=struct_type_aliases,
                         local_integral_constants=local_integral_constants,
                         type_aliases=self._source_type_alias_bindings,
+                    ) or template_call_on_value(
+                        self,
+                        code,
+                        i,
+                        ident,
+                        typing={
+                            "buffer_element_types": buffer_element_types,
+                            "local_variable_types": local_variable_types,
+                            "structs_by_name": field_structs_by_name,
+                            "variable_types": field_variable_types,
+                        },
+                        rewriting={
+                            "instantiated_template_functions": (
+                                instantiated_template_functions
+                            ),
+                            "template_methods_by_struct": template_methods_by_struct,
+                            "methods_by_struct": methods_by_struct,
+                            "operator_call_structs": operator_call_structs,
+                            "rewrite_structs_by_name": structs_by_name,
+                        },
+                        infer={
+                            "local_integral_constants": local_integral_constants,
+                            "argument_type_aliases": self._source_type_alias_bindings,
+                        },
                     )
                     if rewrite is not None and rewrite[0] <= limit:
                         end, replacement = rewrite

@@ -318,8 +318,23 @@ def glsl_specialized_source(path, text, scratch):
     return str(copy)
 
 
-def _link_webgl(source, stages, scratch):
-    """Link the same graphics stages the WebGL host selects from a combined artifact."""
+def _graphics_to_link(guarded, stages, text, webgl):
+    if not guarded:
+        return set()
+    declared = set(stages) | set(guarded)
+    graphics = {"vertex", "fragment"}
+    if webgl:
+        # GLSL ES 3.00 can leave both guarded bodies inactive under -S.
+        return declared & graphics
+    # The desktop source can also hold a separate compute shader. Only
+    # link a direct vertex-to-fragment pair under OpenGL rules.
+    if declared - {"compute"} == graphics and not glsl_environment(graphics, text):
+        return graphics
+    return set()
+
+
+def _link_graphics(source, stages, scratch):
+    """Link the same graphics stages the host selects from a combined artifact."""
     from crosstl.project.pipeline import _filter_glslang_guarded_stage_source
 
     text = Path(source).read_text(encoding="utf-8", errors="replace")
@@ -360,13 +375,10 @@ def check_glsl(path, stages, *, webgl=False):
             if result.status != "accepted":
                 break
         else:
-            # With GLSL ES 3.00, -S can leave both guarded bodies inactive.
-            # Keep the raw syntax checks and require a main for each graphics
-            # stage, even if translation omitted one of the two guards.
-            if webgl and guarded:
-                graphics = {"vertex", "fragment"} & (set(stages) | set(guarded))
-                if graphics:
-                    results.append(_link_webgl(source, graphics, scratch))
+            # Syntax alone cannot prove that each stage defines main or
+            # that its interface agrees with the next stage.
+            if graphics := _graphics_to_link(guarded, stages, text, webgl):
+                results.append(_link_graphics(source, graphics, scratch))
     return _verdict(results, entries=selected)
 
 

@@ -25,10 +25,14 @@ from __future__ import annotations
 import re
 from typing import Any, Optional, Sequence, Tuple
 
-from .overload_precedence import _builtin_value_type, _parameter_value_type
+from .overload_precedence import (
+    _builtin_value_type,
+    _parameter_value_type,
+    exact_declaration_outranks,
+)
 from .static_member_constants import materialized_struct_for_template_id
 
-__all__ = ["class_identity_template_outranks"]
+__all__ = ["class_identity_template_outranks", "declaration_outranks"]
 
 _BASE_CLAUSE_RE = re.compile(r"(?<!:):(?!:)")
 _IGNORED_WORDS = frozenset({"const", "thread"})
@@ -87,6 +91,75 @@ def _has_base_clause(preprocessor: Any, code: str, struct: Any) -> bool:
     return _BASE_CLAUSE_RE.search(header) is not None
 
 
+def _call_keys(
+    preprocessor: Any,
+    context: Any,
+    template: Any,
+    bindings: Any,
+    argument_types: Sequence[str | None],
+    competitor: Any,
+    call_position: int,
+) -> list[tuple[TypeKey, TypeKey, TypeKey]] | None:
+    """The types of each argument, of the template's parameter for it and of the competitor's."""
+    template_parameters = preprocessor._template_function_parameter_text(template)
+    if template_parameters is None:
+        return None
+    parameters = [
+        parameter
+        for parameter in preprocessor._split_top_level_commas(template_parameters)
+        if parameter.strip()
+    ]
+    competitor_parameters = list(competitor.arguments)
+    if not (len(parameters) == len(competitor_parameters) == len(argument_types)):
+        return None
+    substitutions = {name: str(value) for name, value in dict(bindings).items()}
+    return [
+        (
+            _argument_key(preprocessor, context, argument_type, call_position),
+            _parameter_key(
+                preprocessor,
+                context,
+                preprocessor._replace_identifiers(parameter, substitutions),
+                template.span[0],
+            ),
+            _parameter_key(preprocessor, context, theirs, competitor.span[0]),
+        )
+        for argument_type, parameter, theirs in zip(
+            argument_types, parameters, competitor_parameters
+        )
+    ]
+
+
+def declaration_outranks(
+    preprocessor: Any,
+    context: Any,
+    template: Any,
+    bindings: Any,
+    argument_types: Sequence[str | None],
+    competitor: Any,
+    call_position: int,
+) -> bool:
+    """Whether the ``competitor``, which is no template, is the better function for the call.
+
+    It is when it takes every argument as its own type or as the type that the template takes ([over.match.best]/2.4).
+    """
+    if exact_declaration_outranks(preprocessor, argument_types, competitor.arguments):
+        return True
+    keys = _call_keys(
+        preprocessor,
+        context,
+        template,
+        bindings,
+        argument_types,
+        competitor,
+        call_position,
+    )
+    return bool(keys) and all(
+        theirs is not None and theirs in (argument, mine)
+        for argument, mine, theirs in keys
+    )
+
+
 def class_identity_template_outranks(
     preprocessor: Any,
     code: str,
@@ -98,40 +171,20 @@ def class_identity_template_outranks(
     call_position: int,
 ) -> bool:
     """Whether the enabled ``template`` is better than the non-template ``competitor`` declaration for the call."""
-    template_parameters = preprocessor._template_function_parameter_text(template)
-    if template_parameters is None:
+    keys = _call_keys(
+        preprocessor,
+        context,
+        template,
+        bindings,
+        argument_types,
+        competitor,
+        call_position,
+    )
+    if keys is None:
         return False
-    parameters = [
-        parameter
-        for parameter in preprocessor._split_top_level_commas(template_parameters)
-        if parameter.strip()
-    ]
-    competitor_parameters = list(competitor.arguments)
-    if not (len(parameters) == len(competitor_parameters) == len(argument_types)):
-        return False
-    substitutions = {name: str(value) for name, value in dict(bindings).items()}
-    template_keys = [
-        _parameter_key(
-            preprocessor,
-            context,
-            preprocessor._replace_identifiers(parameter, substitutions),
-            template.span[0],
-        )
-        for parameter in parameters
-    ]
-    competitor_keys = [
-        _parameter_key(preprocessor, context, parameter, competitor.span[0])
-        for parameter in competitor_parameters
-    ]
-    argument_keys = [
-        _argument_key(preprocessor, context, argument_type, call_position)
-        for argument_type in argument_types
-    ]
     decisive = [
         index
-        for index, (argument, mine, theirs) in enumerate(
-            zip(argument_keys, template_keys, competitor_keys)
-        )
+        for index, (argument, mine, theirs) in enumerate(keys)
         if argument is not None
         and argument[0] == "class"
         and mine == argument
@@ -145,7 +198,5 @@ def class_identity_template_outranks(
         return False
     return all(
         index in decisive or (mine is not None and (mine == theirs or mine == argument))
-        for index, (argument, mine, theirs) in enumerate(
-            zip(argument_keys, template_keys, competitor_keys)
-        )
+        for index, (argument, mine, theirs) in enumerate(keys)
     )
