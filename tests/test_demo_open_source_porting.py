@@ -238,6 +238,7 @@ def test_demo_portable_checks_keep_all_cases_and_bounded_workers():
     assert "pytest-xdist" in test_extra
     assert "python -m pytest -q -n auto" in tests
     push = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+    pr = workflow.split("  pull_request:", 1)[1].split("  workflow_dispatch:", 1)[0]
     for path in (
         "crosstl/**",
         "pyproject.toml",
@@ -245,6 +246,7 @@ def test_demo_portable_checks_keep_all_cases_and_bounded_workers():
         ".github/workflows/demo.yml",
     ):
         assert f'- "{path}"' in push
+        assert f'- "{path}"' in pr
     assert "find demos/open-source-porting/cases" in artifacts
     assert "--target" not in artifacts
     assert "brew install" not in workflow

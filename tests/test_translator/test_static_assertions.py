@@ -155,6 +155,29 @@ def test_sizeof_folded_for_the_target_is_evaluated(tmp_path):
     assert "static_assert" not in _translate(tmp_path, source, "opengl")
 
 
+def test_substituted_assertions_need_no_program_local_scans(monkeypatch):
+    from crosstl.translator.semantics import static_assertions
+
+    def unexpected(_):
+        pytest.fail("a literal condition has no names to resolve")
+
+    monkeypatch.setattr(static_assertions, "_visible_locals", unexpected)
+    monkeypatch.setattr(static_assertions, "_declared_names", unexpected)
+    source = _shader(body="static_assert((16 * 2) == 32);")
+    assert resolve_static_assertions(_parse(source), "spirv") == 1
+    with pytest.raises(StaticAssertionFailedError):
+        resolve_static_assertions(_parse(source.replace("== 32", "== 16")), "spirv")
+
+
+def test_literal_and_named_assertions_share_a_function():
+    source = _shader(
+        body="static_assert(1 == 1); const uint n = 2u; static_assert(n == 2u);"
+    )
+    assert resolve_static_assertions(_parse(source), "spirv") == 2
+    with pytest.raises(StaticAssertionFailedError):
+        resolve_static_assertions(_parse(source.replace("n == 2u", "n == 4u")), "spirv")
+
+
 def test_block_assertion_naming_a_local_is_refused(tmp_path):
     source = _shader(
         body="            int WIDTH2 = 3;\n            static_assert(WIDTH2 == 3);"

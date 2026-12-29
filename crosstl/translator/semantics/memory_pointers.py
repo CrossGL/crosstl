@@ -111,7 +111,7 @@ from .pointer_addresses import (
     refuse_addresses,
 )
 from .reference_targets import aim_references
-from .rewrite import child_slots, get_child, is_pure, set_child
+from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
@@ -1709,7 +1709,7 @@ def _moved_buffers(program, function, helpers=None):
 
 def _index_buffer_calls(node, names):
     """Write ``buffer_load(name, i)`` and ``buffer_store(name, i, v)`` below ``node`` as subscripts."""
-    for field, key in list(child_slots(node)):
+    for field, key in child_slot_list(node):
         child = get_child(node, field, key)
         _index_buffer_calls(child, names)
         if not (

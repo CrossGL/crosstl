@@ -31,7 +31,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from .hub_types import call_name, iter_functions
-from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .rewrite import call, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["FloatRelationUnsupportedError", "lower_float_relations"]
@@ -112,19 +112,9 @@ class _FloatRelations(ScopedWalker):
         self.names = names
         self.rewritten = 0
 
-    def _walk(self, node):
-        if isinstance(node, A.VariableNode):
-            # The walker declares a variable instead of visiting it; its initializer is rewritten first.
-            for field, key in list(child_slots(node)):
-                self._walk(get_child(node, field, key))
-            self.visit(node)
-            self.scope.declare(node.name, node.var_type)
-            return
-        super()._walk(node)
-
-    def visit(self, node):
+    def visit_slots(self, node, slots):
         # Children are visited first, so a nested call is rewritten before the expression that uses it.
-        for field, key in list(child_slots(node)):
+        for field, key in slots:
             child = get_child(node, field, key)
             replacement = self._replacement(child)
             if replacement is not None:
