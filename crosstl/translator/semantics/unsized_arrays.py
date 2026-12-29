@@ -57,6 +57,7 @@ import re
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .buffer_references import is_buffer_reference
+from .declaration_scopes import FreshNames, declared_names
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .rewrite import call, clone
 from .stage_io_arrays import size_stage_io_arrays
@@ -533,20 +534,13 @@ class _Legalizer:
                 ),
                 source_location=getattr(parameter, "source_location", None),
             )
-        identifiers, shadowed = [], False
-        for node in _walk(function.body):
-            if isinstance(node, A.VariableNode) and node.name == name:
-                shadowed = True
-            elif isinstance(node, A.IdentifierNode) and node.name == name:
-                identifiers.append(node)
-        if shadowed and any(self.length_call(i) is not None for i in identifiers):
-            raise StorageBufferParameterUnsupportedError(
-                self.target,
-                function.name,
-                name,
-                "is measured with length() where a local declaration shadows it",
-                source_location=getattr(parameter, "source_location", None),
-            )
+        if name in declared_names(function.body):
+            FreshNames(self.program).hide(function.body, name)
+        identifiers = [
+            node
+            for node in _walk(function.body)
+            if isinstance(node, A.IdentifierNode) and node.name == name
+        ]
         wrapper = (
             "StructuredBuffer"
             if "readonly" in _qualifiers(parameter)

@@ -22,7 +22,8 @@ undeclared identifier.
 The built-in attributes are then spelled for the target by :mod:`.builtin_values`, which also refuses the ones the
 target lacks (HLSL has no point-sprite coordinate). The HLSL generator already threads ``gl_FragCoord`` through
 helpers itself, so for HLSL that one is left to it. The Metal generator binds ``gl_FragCoord`` in the entry point
-only, so for Metal it is passed here as soon as a helper reads it.
+only, so for Metal it is passed here as soon as a helper reads it. WGSL and MSL take the position once, so in a stage
+whose input has a member with ``gl_Position`` the one passed is a copy of that member.
 
 The compute and vertex built-in inputs behave the same way. GLSL reads ``gl_GlobalInvocationID``,
 ``gl_LocalInvocationID``, ``gl_WorkGroupID``, ``gl_LocalInvocationIndex`` and ``gl_NumWorkGroups`` (GLSL 4.60
@@ -546,6 +547,11 @@ def _read_sample_mask_word(functions, index, target, program_names):
         visit(function.body, function)
 
 
+def _position_input(program, entry):
+    """The member of a fragment entry's input that carries ``gl_Position``: the value of ``gl_FragCoord``."""
+    return _existing_source(program, entry, "gl_Position")
+
+
 def _passes(target, kind, builtin, helper_reads):
     if builtin == "gl_HelperInvocation":
         # The other languages have a function or a global for it, which every function can read.
@@ -676,6 +682,12 @@ def pass_builtin_inputs(
             builtin
             for builtin in set().union(*direct.values())
             if _passes(target, kind, builtin, helper_reads)
+            or (
+                # WGSL takes the position once. The Metal generator reads the member itself.
+                builtin == "gl_FragCoord"
+                and target == "wgsl"
+                and _position_input(program, entry) is not None
+            )
         )
         # With -fvk-support-nonzero-base-vertex, DXC shares the base input
         # with SV_VertexID. Declaring the signed base first makes DXC load
@@ -744,7 +756,15 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
         name = _fresh(f"cgl_{builtin[3:]}", taken)
         type_node = _type_node(_INPUT_TYPES[builtin])
         attribute = [A.AttributeNode(builtin)]
-        if builtin in _UNSIGNED:
+        position = (
+            _position_input(program, entry) if builtin == "gl_FragCoord" else None
+        )
+        if position is not None:
+            # A copy, because the entry point may write to its input.
+            conversions.append(
+                A.VariableNode(name=name, var_type=type_node, initial_value=position)
+            )
+        elif builtin in _UNSIGNED:
             raw = _fresh(f"{name}_bits", taken)
             entry.parameters = list(entry.parameters or []) + [
                 A.ParameterNode(raw, A.PrimitiveType("uint"), attributes=attribute)
