@@ -1,0 +1,1 @@
+- Metal output of a Metal mesh function keeps its `set_index` calls as they are, without a barrier or shared memory.

@@ -3,7 +3,7 @@
 The importer used to print a mesh function verbatim as a plain helper that still called the ``metal::mesh``
 methods, so no target got a mesh stage. It now rewrites the ``metal::mesh<V, P, NV, NP, topology>`` parameter into
 ``@vertices``, ``@primitives`` and ``@indices`` out arrays, ``set_primitive_count`` into ``SetMeshOutputCounts`` and
-stages ``set_index`` writes so that every target receives whole index vectors. An ``[[object]]`` function becomes a
+``set_index`` into a store to one component of an index vector. An ``[[object]]`` function becomes a
 task stage whose ``groupshared`` payload and grid size reach one ``DispatchMesh`` at the end of the entry.
 """
 
@@ -16,7 +16,7 @@ import pytest
 import crosstl
 import crosstl.translator
 from crosstl.backend.import_refusals import MetalImportRefused
-from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
+from crosstl.backend.Metal.preprocessor import discover_metal_entry_points
 
 TRIANGLES = """#include <metal_stdlib>
 using namespace metal;
@@ -120,19 +120,30 @@ def test_triangle_mesh_function_imports_as_a_mesh_stage(tmp_path):
         "in Payload payload @mesh_payload, uint lid @gl_LocalInvocationIndex) "
         "@max_total_threads_per_threadgroup(32) @outputtopology(triangle) {"
     ) in crossgl
-    assert "groupshared uint output_index_values[96];" in crossgl
-    assert "uint output_primitive_count = uint(payload.count);" in crossgl
-    assert "SetMeshOutputCounts(64u, output_primitive_count);" in crossgl
+    assert "SetMeshOutputCounts(64u, uint(payload.count));" in crossgl
     assert "output_vertices[lid] = v;" in crossgl
     assert "output_primitives[lid] = p;" in crossgl
-    assert "output_index_values[3 * lid + 1] = uint(lid) & 255u;" in crossgl
-    barrier = crossgl.index("workgroupBarrier();")
-    copy = crossgl.index(
-        "output_indices[primitive] = uvec3(output_index_values[3u * primitive + 0u], "
-        "output_index_values[3u * primitive + 1u], output_index_values[3u * primitive + 2u]);"
+    assert (
+        "output_indices[(3 * lid + 1) / 3u][(3 * lid + 1) % 3u] = uint(lid) & 255u;"
+        in crossgl
     )
-    assert crossgl.index("if (lid == 0u) {") < copy
-    assert barrier < copy
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan", "slang", "wgsl"])
+def test_three_indices_of_one_primitive_are_one_vector(tmp_path, target):
+    code = _translate(tmp_path, TRIANGLES, target, {"threadgroup_size": (32, 1, 1)})
+    # Nothing is left to collect in shared memory, or to wait for.
+    for word in ("groupshared", "shared ", "Barrier", "barrier", "Workgroup "):
+        assert word not in code
+
+
+def test_metal_output_sets_the_indices_one_by_one(tmp_path):
+    metal = _translate(tmp_path, TRIANGLES, "metal")
+    for offset in range(3):
+        assert re.search(
+            rf"\.set_index\(3 \* lid \+ {offset}, uint\(lid\) & 255u\);", metal
+        )
+    assert "threadgroup_barrier" not in metal
 
 
 def test_point_mesh_stores_8_bit_indices_directly(tmp_path):
@@ -150,11 +161,10 @@ def test_unqualified_mesh_type_imports_as_a_mesh_stage(tmp_path):
 
     assert (
         "void probe(out Vertex output_vertices[3] @vertices, "
-        "out uvec3 output_indices[1] @indices, "
-        "uint output_invocation @gl_LocalInvocationIndex) @outputtopology(triangle) {"
+        "out uvec3 output_indices[1] @indices) @outputtopology(triangle) {"
     ) in crossgl
-    assert "SetMeshOutputCounts(3u, output_primitive_count);" in crossgl
-    assert "output_index_values[2] = uint(2) & 255u;" in crossgl
+    assert "SetMeshOutputCounts(3u, 1u);" in crossgl
+    assert "output_indices[0u][2u] = 2u;" in crossgl
     assert "set_vertex" not in crossgl
 
 
@@ -169,18 +179,21 @@ def test_unqualified_mesh_alias_and_line_topology_import(tmp_path):
     assert crossgl == _translate(tmp_path, LINES, "cgl")
 
 
-def test_mesh_without_a_thread_index_parameter_gains_one_for_the_index_copy(
+def test_mesh_without_a_thread_index_parameter_reads_the_built_in_for_the_index_copy(
     tmp_path,
 ):
     source = LINES.replace(", uint lid [[thread_index_in_threadgroup]]", "").replace(
         "lid", "0"
     )
-    crossgl = _translate(tmp_path, source, "cgl")
-
-    assert "uint output_invocation @gl_LocalInvocationIndex) @outputtopology(line)" in (
-        crossgl
+    # One index of the line is written, and which thread copies it matters.
+    source = source.replace(
+        "output.set_primitive_count(2);",
+        "threadgroup uint t; t = 1; threadgroup_barrier(mem_flags::mem_threadgroup); "
+        "output.set_primitive_count(2 * t);",
     )
-    assert "if (output_invocation == 0u) {" in crossgl
+    glsl = _translate(tmp_path, source, "opengl", SIZE)
+
+    assert "if ((gl_LocalInvocationIndex == 0u)) {" in glsl
 
 
 def test_mesh_stage_with_host_chosen_size_takes_the_host_size(tmp_path):
@@ -209,46 +222,8 @@ def test_mesh_stage_with_host_chosen_size_takes_the_host_size(tmp_path):
     ("source", "reason"),
     [
         (
-            TRIANGLES.replace(
-                "    output.set_primitive_count(payload.count);\n", ""
-            ).replace(
-                "if (lid < payload.count) {",
-                "if (lid < payload.count) {\n"
-                "        output.set_primitive_count(payload.count);",
-            ),
-            "must call set_primitive_count exactly once, as a top-level statement",
-        ),
-        (
             TRIANGLES.replace("    output.set_primitive_count(payload.count);\n", ""),
-            "must call set_primitive_count exactly once",
-        ),
-        (
-            TRIANGLES.replace(
-                "    output.set_primitive_count(payload.count);\n",
-                "    if (lid > 40) { return; }\n    output.set_primitive_count(payload.count);\n",
-            ),
-            "writes an output or returns before set_primitive_count",
-        ),
-        (
-            TRIANGLES.replace(
-                "        output.set_index(3 * lid + 2, lid);\n",
-                "        output.set_index(3 * lid + 2, lid);\n        return;\n",
-            ),
-            "returns early, but its staged set_index writes",
-        ),
-        (
-            TRIANGLES.replace(
-                "        output.set_index(3 * lid + 0, lid);\n",
-                "        output.set_indices(3 * lid, uchar2(lid));\n",
-            ),
-            "calls metal::mesh::set_indices",
-        ),
-        (
-            TRIANGLES.replace(
-                "        output.set_index(3 * lid + 0, lid);\n",
-                "        output.set_primitive_count(payload.count);\n",
-            ),
-            "must call set_primitive_count exactly once",
+            "never calls set_primitive_count",
         ),
         (
             TRIANGLES.replace(
@@ -259,9 +234,17 @@ def test_mesh_stage_with_host_chosen_size_takes_the_host_size(tmp_path):
         ),
         (
             TRIANGLES.replace(
+                "[[mesh, max",
+                "struct Held { TriMesh mesh; };\n[[mesh, max",
+            ).replace(
                 "{\n    output.set_primitive_count",
-                "{\n    TriMesh copy = output;\n    output.set_primitive_count",
+                "{\n    Held held{output};\n    output.set_primitive_count",
             ),
+            "uses its metal::mesh parameter 'output' other than in statement-level set_\\* calls",
+        ),
+        (
+            # Two calls in one expression.
+            TRIANGLES.replace("lid + 0, lid);", "lid + 0, lid),"),
             "uses its metal::mesh parameter 'output' other than in statement-level set_\\* calls",
         ),
     ],
@@ -354,6 +337,15 @@ def test_imported_triangle_mesh_and_fragment_compile_with_dxc(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_a_function_with_a_parameter_named_mesh_is_no_entry_point():
+    source = TRIANGLES.replace(
+        "[[mesh, max",
+        "void corner(thread TriMesh& mesh, uint i) { mesh.set_index(i, i); }\n[[mesh, max",
+    )
+    entries = discover_metal_entry_points(source).entries
+    assert [entry.name for entry in entries] == ["meshMain"]
+
+
 def test_imported_unqualified_mesh_compiles_with_dxc(tmp_path):
     dxc = shutil.which("dxc")
     if dxc is None:
@@ -372,10 +364,16 @@ def test_imported_triangle_mesh_and_fragment_link_as_glsl(tmp_path):
         "fragment float4 fragMain(VOut in [[stage_in]]) "
         "{ return float4(in.normal, 1.0); }\n"
     )
-    crossgl = _translate(tmp_path, source, "cgl", {"threadgroup_size": (32, 1, 1)})
+    shader = tmp_path / "pipeline.metal"
+    shader.write_text(source, encoding="utf-8")
     files = []
-    for stage, extension in (("mesh", "mesh"), ("fragment", "frag")):
-        code = GLSLCodeGen().generate_stage(crosstl.translator.parse(crossgl), stage)
+    for entry, extension in (("meshMain", "mesh"), ("fragMain", "frag")):
+        code = crosstl.translate(
+            str(shader),
+            backend="opengl",
+            entry_point=entry,
+            source_options={"threadgroup_size": (32, 1, 1)},
+        )
         path = tmp_path / f"pipeline.{extension}"
         path.write_text(code, encoding="utf-8")
         files.append(str(path))
