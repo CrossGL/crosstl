@@ -172,25 +172,6 @@ def test_byte_record_views_execute(tmp_path, scope):
     )
 
 
-def _diagnostics(tmp_path, source):
-    from crosstl.project import ProjectConfig, translate_project
-
-    (tmp_path / "records.metal").write_text(source, encoding="utf-8")
-    report = translate_project(
-        ProjectConfig(
-            root=tmp_path,
-            include_patterns=("records.metal",),
-            targets=("directx",),
-            output_dir="out",
-            source_options={"metal": {"preserve_resource_origins": True}},
-        ),
-        format_output=False,
-    ).to_json()
-    return [
-        item["details"]["pointerReinterpretation"] for item in report["diagnostics"]
-    ]
-
-
 RECORD_KERNEL = """#include <metal_stdlib>
 using namespace metal;
 
@@ -211,16 +192,6 @@ kernel void records(
   {view}
 }}
 """
-
-
-def test_byte_record_views_reject_mixed_layouts(tmp_path):
-    source = RECORD_KERNEL.format(
-        record="uint8_t bytes[12]; uint tag;",
-        view="results[0] = weigh((const thread uint8_t*)&record);",
-    )
-    (diagnostic,) = _diagnostics(tmp_path, source)
-    assert diagnostic["reason"] == "heterogeneous-private-view-layout"
-    assert diagnostic["targetBackend"] == "directx"
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])

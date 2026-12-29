@@ -26,6 +26,7 @@ from .. import ast as A
 from .hub_types import call_name, iter_functions
 from .local_references import _writable_positions
 from .memory_places import pointee_type
+from .memory_pointers import WORD_VIEWS
 from .memory_views import _ViewError, layout_rules, packs_vectors
 from .private_views import (
     _NATIVE_POINTERS,
@@ -54,8 +55,12 @@ _STATEMENTS = (
 
 
 class _Copies(ScopedWalker):
-    def __init__(self, program, layouts):
+    def __init__(self, program, layouts, target):
         super().__init__(program)
+        # HLSL and GLSL have a form of their own for a view of a structure, unless the program is asked for words.
+        self.structures = target not in ("directx", "opengl") or bool(
+            program.annotations.get(WORD_VIEWS)
+        )
         self.layouts = layouts
         self.functions = {}
         for function in iter_functions(program):
@@ -99,7 +104,7 @@ class _Copies(ScopedWalker):
                 continue
             if declares and _only_dereferenced(self.function, statement.name):
                 continue
-            array = cast.expression.name
+            array = _viewed_name(cast)
             if not self.only_read(rest if declares else [statement], array, ()):
                 continue
             name = self.unused(f"{array}_view")
@@ -123,9 +128,11 @@ class _Copies(ScopedWalker):
 
     def count(self, cast):
         """How many elements the view ``cast`` of a private array has, or ``None``."""
-        name = cast.expression.name
+        name = _viewed_name(cast)
         declared = self.scope.lookup(name) if name in self.locals else None
-        if not isinstance(declared, A.ArrayType):
+        if not isinstance(declared, A.ArrayType) and not (
+            self.structures and isinstance(declared, A.NamedType)
+        ):
             return None
         layouts = self.layouts
         try:
@@ -251,10 +258,16 @@ def _views(statement):
             parent = node
             while isinstance(child, A.BinaryOpNode) and child.operator in ("+", "-"):
                 parent, field, key, child = child, "left", None, child.left
-            if isinstance(child, A.PointerReinterpretNode) and isinstance(
-                child.expression, A.IdentifierNode
-            ):
+            if isinstance(child, A.PointerReinterpretNode) and _viewed_name(child):
                 yield parent, field, key, child
+
+
+def _viewed_name(cast):
+    """The array or, behind ``&``, the structure whose address ``cast`` reads as another type."""
+    source = cast.expression
+    if isinstance(source, A.UnaryOpNode) and source.operator == "&":
+        source = source.operand
+    return source.name if isinstance(source, A.IdentifierNode) else None
 
 
 def _pointer_sources(node):
@@ -306,4 +319,4 @@ def copy_private_views(program, target, source="") -> None:
     if not any(_has_casts(f) for f in iter_functions(program)):
         return
     layouts = _Layouts(program, layout_rules(source), packs_vectors(source), False)
-    _Copies(program, layouts).run_program()
+    _Copies(program, layouts, target).run_program()
