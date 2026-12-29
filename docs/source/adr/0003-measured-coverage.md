@@ -150,6 +150,12 @@ on both devices. Compare only if both layouts have the same contiguous lanes, th
 the reference elects exactly one active lane per subgroup. Check the original, unmodified shaders' output
 words including inactive lanes and the trailing guard. A different width or assignment leaves the pair unmeasured.
 
+For `specialization-array-size` from GLSL, GLSL ES, Slang and SPIR-V, the same naga rejection can affect the translated
+WGSL. The reference must execute on Vulkan with the original input and intact guards. Dawn then runs the WGSL
+unchanged with its default array length in 64 one-invocation workgroups. The result covers every output word
+and guard. Its runtime is `vulkan-lavapipe-to-webgpu-vulkan` on lavapipe. The original Vulkan validation failure
+stays in `unrun` and a comparison on Dawn cannot clear that failure.
+
 A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.

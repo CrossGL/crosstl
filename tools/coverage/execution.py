@@ -93,6 +93,7 @@ language that does not lower to SPIR-V keeps its validation result.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import struct
@@ -1695,7 +1696,7 @@ def _pass(
 # naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
 # VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
 # These six constructs have a WGSL reference with one input and one invocation per workgroup.
-# Only the native WGSL rows and WGSL source pairs have the specialization-array-size reference.
+# For specialization-array-size a native Vulkan reference can also check a WGSL translation.
 _WGSL_SHARED_ARRAYS = frozenset(
     {
         "barrier-in-loop",
@@ -1774,7 +1775,11 @@ def comparison_tools(results: list[Result]) -> set[str]:
     }
     tools = set()
     for device, ends in comparisons:
-        if device == _WEBGPU or device.startswith(_MIXED):
+        if (
+            device == _WEBGPU
+            or device.startswith(_MIXED)
+            or device.endswith("-to-" + _WEBGPU)
+        ):
             tools.add("tint")
         if not device.removeprefix(_MIXED).startswith("vulkan-"):
             continue
@@ -1804,6 +1809,30 @@ def _mixed_wgsl(result: Result) -> bool:
                 and _INPUT.findall(result.sources[0]) == ["fin"]
             )
         )
+    )
+
+
+def _wgsl_array_output(result: Result) -> bool:
+    """Pairs whose translated specialization array has one invocation per workgroup."""
+    feature = result.feature
+    if not (
+        result.direction == PAIR
+        and result.into == "wgsl"
+        and not result.reference
+        and feature.language in {"glsl", "gles", "slang", "spirv"}
+        and feature.category == "compute"
+        and feature.name == "specialization-array-size"
+        and input_buffers(result.sources[0]) == ("fin",)
+    ):
+        return False
+    # Dispatch only literal unit groups. A shader with another layout, host overrides
+    # or nested block comments keeps the ordinary Vulkan check.
+    source = re.sub(r"//[^\r\n]*", "", result.sources[1])
+    sizes = re.findall(r"@\s*workgroup_size\s*\(([^)]*)\)", source)
+    return bool(
+        "/*" not in result.sources[1]
+        and len(sizes) == 1
+        and re.fullmatch(r"\s*1[ui]?(?:\s*,\s*1[ui]?){0,2}\s*", sizes[0])
     )
 
 
@@ -1863,14 +1892,111 @@ def _election_reference(
     )
 
 
+def _array_stride_rejection(diagnostic: str) -> bool:
+    return all(
+        text in diagnostic
+        for text in ("[VUID-StandaloneSpirv-None-10684]", "Workgroup", "ArrayStride")
+    )
+
+
+def _judge_wgsl_output(result, records, index, floating) -> tuple[Result, bool]:
+    """Compare a WGSL translation on Dawn only after its real Vulkan reference ran."""
+    import numpy as np
+
+    checked = _judge(result, *records, index, floating=floating)
+    native, translated, outputs, _, rebound, via_spirv, exact, within = records
+    diagnostic = (
+        _quoted(translated)
+        if translated and translated.get("outcome") == "invalid"
+        else ""
+    )
+    if (
+        checked.runtime
+        or not via_spirv
+        or rebound
+        or not _array_stride_rejection(diagnostic.partition("\n")[0])
+        or not native
+        or native["outcome"] != "preserved"
+        or native.get("case") != f"{index:05d}-native"
+        or translated.get("case") != f"{index:05d}-translated"
+        or (native.get("execution") or {}).get("status") != "executed"
+        or not native["runtime"].startswith("vulkan-")
+        or native["execution"].get("runtime") != native["runtime"]
+        or native.get("inputUnchanged") is not True
+        or native.get("outputGuardIntact") is not True
+        or native["runtime"] != translated.get("runtime")
+    ):
+        return checked, False
+    reference = outputs.get(f"{index:05d}-native")
+    count = THREADS * WORDS
+    if (
+        not isinstance(reference, np.ndarray)
+        or reference.shape != (count,)
+        or reference.dtype != np.uint32
+        or np.any(reference[:THREADS] == _UNWRITTEN)
+        or np.any(reference[THREADS:] != _UNWRITTEN)
+    ):
+        return checked, False
+    (name,) = input_buffers(result.sources[0])
+    words = probe_inputs(result.feature, name).view(np.uint32)
+    # runner.prepare hashes the raw bytes of the single input buffer. Even matching
+    # Vulkan records can be stale relative to the words about to be sent to Dawn.
+    digest = hashlib.sha256(words.tobytes()).hexdigest()
+    if not (native.get("inputSHA256") == translated.get("inputSHA256") == digest):
+        return checked, False
+    bits = words.tolist()
+    values, reason = tint.translation(result.sources[1], bits, count)
+    if values is None:
+        missing = " (no Vulkan adapter)" if reason == "no Vulkan adapter" else ""
+        return (
+            replace(
+                checked,
+                unrun=f"{checked.unrun}\nNo usable WGSL translation readback on {_WEBGPU}{missing}.",
+            ),
+            False,
+        )
+    runtime = f"{native['runtime']}-to-{_WEBGPU}"
+    if values[count:] != bits:
+        found = _BROKEN["memory-corruption"]
+    else:
+        found = difference(
+            reference,
+            np.asarray(values[:count], np.uint32),
+            exact,
+            within,
+            floating=floating,
+        )
+    compiler = "SPIR-V"
+    if result.feature.language != "spirv":
+        compiler += " from " + validators.TOOLS[result.feature.language]
+    note = (
+        f"The native probe ran as {compiler} on {native['runtime']}. "
+        f"Dawn/Tint ran the WGSL translation on {_WEBGPU}. "
+        f"spirv-val rejected naga's output.\n{diagnostic}"
+    )
+    return (
+        replace(
+            checked,
+            outcome="wrong" if found else "supported",
+            runtime=runtime,
+            detail=(f"on {runtime}, the translation {found}\n" if found else "") + note,
+            # This comparison cannot clear a separate failure on the SPIR-V route.
+            unrun=f"on {native['runtime']}, {checked.unrun}",
+        ),
+        True,
+    )
+
+
 def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
-    """Return the judgment and whether Dawn supplied the native readback.
+    """Return the judgment and whether Dawn supplied one of the readbacks.
 
     Keep the Vulkan translation and its verdict. For election, the Vulkan reference
     record measures the subgroup layout. For workgroup arrays it is the original probe.
     """
     import numpy as np
 
+    if result.into == "wgsl":
+        return _judge_wgsl_output(result, records, index, floating)
     native, translated = records[:2]
     if result.feature.name == "subgroupElect":
         values, evidence = _election_reference(result.sources[0], records, index)
@@ -1886,14 +2012,7 @@ def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
         diagnostic = (
             _quoted(native) if native and native["outcome"] == "invalid" else ""
         )
-        if not translated or not all(
-            text in diagnostic
-            for text in (
-                "[VUID-StandaloneSpirv-None-10684]",
-                "Workgroup",
-                "ArrayStride",
-            )
-        ):
+        if not translated or not _array_stride_rejection(diagnostic):
             return _judge(result, *records, index, floating=floating), False
         (name,) = input_buffers(result.sources[0])
         # Use the full buffers, including the Vulkan input span and every output guard.
@@ -1933,11 +2052,12 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
 
     ``runtimes`` is the harness's selection: ``available``, or a comma-separated list of runtime ids. A translation
     matrix result normally runs as SPIR-V with its native probe or the probe that stands in for it. A mixed
-    WGSL pair also accepts the recorded WebGPU-to-Vulkan runtime name. A result the selected runtime did not run,
+    WGSL pair also accepts the recorded pair of runtime names. A result the selected runtime did not run,
     or ran without a verdict, says why in ``unrun``.
     """
     # A recorded mixed runtime selects both the source and target devices on replay.
     runtimes = runtimes.replace(_MIXED, _WEBGPU + ",")
+    runtimes = runtimes.replace("-to-" + _WEBGPU, "," + _WEBGPU)
     results = list(results)
     # Direct runtimes use their own device checks and do not share the conformance execution cache.
     selected = runtimes.split(",")
@@ -1981,7 +2101,9 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
             continue
         if runtimes == "none":
             continue
-        if webgpu and _mixed_wgsl(result):
+        if webgpu and _wgsl_array_output(result):
+            mixed.add(index)
+        elif webgpu and _mixed_wgsl(result):
             if result.feature.name != "subgroupElect":
                 mixed.add(index)
             elif _missing_election(result.sources[0]):
@@ -2078,7 +2200,7 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                         )
                         if readback:
                             # A translation failure also needs the mixed runtime on replay.
-                            where[index] = _MIXED + where[index]
+                            where[index] = judged.runtime or _MIXED + where[index]
                             used.add(_WEBGPU)
                     else:
                         judged = _judge(judged, *records, index, floating=floating)
