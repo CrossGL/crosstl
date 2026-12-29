@@ -90,3 +90,63 @@ def test_grouped_assignments_reach_glsl(tmp_path, extension):
             [validator, "-S", "comp", str(shader)], capture_output=True, text=True
         )
         assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+COMPONENT_BODY = """
+    float2 a[2];
+    float2 v = VALUE;
+    a[0] = v;
+    a[1] = v;
+    float2* t = a;
+    float g = (a[0] = v).x;
+    float h = (a[0] += v).y;
+    float k = (a[1] = v)[1];
+    (t = a + 1)->x = 3.0f;
+    float m = (t = a)[1].y;
+    f[0] = g + h + k + m;
+}
+"""
+
+COMPONENT_SOURCES = {
+    "cu": (
+        "__global__ void k(float* f) {"
+        + COMPONENT_BODY.replace("VALUE", "make_float2(5.0f, 6.0f)")
+    ),
+    "hip": (
+        "__global__ void k(float* f) {"
+        + COMPONENT_BODY.replace("VALUE", "make_float2(5.0f, 6.0f)")
+    ),
+    "cl": (
+        "__kernel void k(__global float* f) {"
+        + COMPONENT_BODY.replace("VALUE", "(float2)(5.0f, 6.0f)")
+    ),
+}
+
+
+@pytest.mark.parametrize("extension", sorted(COMPONENT_SOURCES))
+def test_members_and_elements_of_an_assignment_keep_it_grouped(tmp_path, extension):
+    path = tmp_path / f"kernel.{extension}"
+    path.write_text(COMPONENT_SOURCES[extension])
+    code = _flat(crosstl.translate(str(path), backend="cgl", format_output=False))
+    assert "var g: f32 = (a[0] = v).x;" in code
+    assert "var h: f32 = (a[0] += v).y;" in code
+    assert "var k: f32 = (a[1] = v)[1];" in code
+    assert "(t = (a + 1))->x = 3.0f;" in code
+    assert "var m: f32 = (t = a)[1].y;" in code
+
+
+@pytest.mark.parametrize(
+    ("selection", "written"),
+    [("s1", "(a = v).y"), ("hi", "(a = v).zw"), ("even", "(a = v).xz")],
+)
+def test_opencl_selections_of_an_assignment_are_respelled(tmp_path, selection, written):
+    path = tmp_path / "kernel.cl"
+    kind = "float" if selection == "s1" else "float2"
+    path.write_text(
+        "__kernel void k(__global float4* f) {\n"
+        "    float4 a; float4 v = f[0];\n"
+        f"    {kind} g = (a = v).{selection};\n"
+        "    f[0] = a; f[1].xy = g;\n}\n"
+    )
+    code = _flat(crosstl.translate(str(path), backend="cgl", format_output=False))
+    assert f"= {written};" in code

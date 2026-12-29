@@ -63,3 +63,23 @@ def test_targets_keep_the_assignment_grouped(tmp_path, backend):
     code = _flat(_translate(tmp_path, COMPUTE, backend))
     grouped = re.search(r"float c = \(*b = \(?b \+ 1\.0\)?\) \* 2\.0\)?;", code)
     assert grouped, code
+
+
+COMPONENTS = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Data { float values[]; } data;
+void main() {
+    vec2 a = vec2(0.0);
+    vec2 v = vec2(5.0, 6.0);
+    float g = (a = v).x;
+    float h = (a += v).y;
+    data.values[0] = a.y + g + h;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["cgl", "opengl", "metal", "directx"])
+def test_components_of_an_assignment_keep_it_grouped(tmp_path, backend):
+    code = _flat(_translate(tmp_path, COMPONENTS, backend))
+    assert re.search(r"float g = \(+a = v\)+\.x;", code), code
+    assert re.search(r"float h = \(+a \+= v\)+\.y;", code), code

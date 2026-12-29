@@ -1,0 +1,1 @@
+OpenCL, CUDA, HIP and GLSL input keeps the parentheses around an assignment before `.x`, `->x` or `[i]`: `(a = b).x` no longer becomes `a = b.x`. OpenCL selections such as `.s1` and `.hi` are now also recognized there.
