@@ -32,7 +32,11 @@ from .scoped_walk import ScopedWalker
 from .statement_split import StatementSplitter
 from .written_stage_inputs import INTRINSIC_OUTPUT_ARGUMENTS
 
-__all__ = ["ReferenceCallOrderError", "evaluate_writes_before_references"]
+__all__ = [
+    "ReferenceCallOrderError",
+    "argument_reference",
+    "evaluate_writes_before_references",
+]
 
 # These have references and pointers of their own: only what they pass as a copy, a ``const`` reference, is at stake.
 _POINTING = frozenset({"cuda", "hip", "opencl", "rust", "rust-gpu", "mojo"})
@@ -121,16 +125,18 @@ class _Reference:
         self.names_argument = self.pointer or bool(spaces)
         self.writes = not self.copied and "const" not in qualifiers
 
-    @classmethod
-    def of(cls, parameter):
-        """The reference that ``parameter`` is, or ``None`` when it is a value."""
-        declared = getattr(parameter, "param_type", None)
-        if isinstance(declared, A.PointerType):
-            return cls(parameter)
-        qualifiers = _names(getattr(parameter, "qualifiers", None))
-        if qualifiers & _SPACES or qualifiers & _WRITTEN:
-            return cls(parameter)
-        return None
+
+def argument_reference(parameter):
+    """How ``parameter`` refers to its argument, or ``None`` when it is a value."""
+    declared = getattr(parameter, "param_type", None)
+    qualifiers = _names(getattr(parameter, "qualifiers", None))
+    if (
+        isinstance(declared, A.PointerType)
+        or qualifiers & _SPACES
+        or qualifiers & _WRITTEN
+    ):
+        return _Reference(parameter)
+    return None
 
 
 class _Write:
@@ -163,7 +169,7 @@ class _Functions:
         found = {}
         for function in functions:
             for position, parameter in enumerate(function.parameters or []):
-                reference = _Reference.of(parameter)
+                reference = argument_reference(parameter)
                 if reference is None:
                     continue
                 known = found.setdefault(position, reference)
@@ -302,7 +308,7 @@ class _Calls(ScopedWalker):
         self.own = {
             parameter.name: reference
             for parameter in function.parameters or []
-            if (reference := _Reference.of(parameter)) is not None
+            if (reference := argument_reference(parameter)) is not None
         }
         super().run(function, stage)
 
