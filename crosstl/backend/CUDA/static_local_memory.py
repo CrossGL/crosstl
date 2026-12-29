@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from ..common_ast import ASTNode
+from ..common_ast import ASTNode, FunctionNode
 from .keyword_renames import source_identifier_names
 from .local_memory_spaces import STATIC_STORAGE_MEMORY_SPACES
 from .object_writes import ObjectChanges
@@ -85,7 +85,7 @@ def hoist_static_locals_of_statements(program, refuse) -> None:
     statements = program.statements
     hoist_static_locals(
         program,
-        [item for item in statements if getattr(item, "body", None) is not None],
+        [item for item in statements if isinstance(item, FunctionNode)],
         [item for item in statements if hasattr(item, "vtype")],
         lambda variable, function: statements.insert(
             statements.index(function), variable

@@ -203,6 +203,13 @@ int runs() { static int count = 0; return ++count; }
     assert not re.search(r"var<.*> count", code)
 
 
+def test_a_loop_outside_functions_is_no_function(tmp_path):
+    # A fragment that another file includes in its kernel.
+    path = tmp_path / "fragment.cl"
+    path.write_text("for (int i = 0; i < 4; i++) { static int n = 1; n++; }\n")
+    crosstl.translate(str(path), backend="cgl", format_output=False)
+
+
 def test_metal_refuses_a_counter_it_has_no_memory_for(translate):
     with pytest.raises(Exception, match="one object shared by every invocation"):
         translate(in_a_kernel("static int hits = 3; out[0] = hits++;"), "metal")

@@ -13,6 +13,7 @@ reference.
 from __future__ import annotations
 
 import re
+from functools import cached_property
 
 from ..common_ast import (
     ArrayAccessNode,
@@ -116,12 +117,7 @@ class ObjectChanges:
     """What the ``functions`` of ``program`` may do to the objects they name."""
 
     def __init__(self, program, functions):
-        self.members = {
-            str(node.name).rpartition("::")[2]: dict(map(_name_and_type, node.members))
-            for node in nodes(program)
-            if isinstance(getattr(node, "members", None), list)
-        }
-        self.aliases = _type_aliases(program)
+        self.program = program
         self.functions, self.visited = {}, set()
         for function in functions:
             if function.body is not None:
@@ -131,6 +127,19 @@ class ObjectChanges:
         self.undefined = {_bare_name(function.name) for function in functions} - set(
             self.functions
         )
+
+    @cached_property
+    def members(self):
+        return {
+            str(node.name).rpartition("::")[2]: dict(map(_name_and_type, node.members))
+            for node in nodes(self.program)
+            if hasattr(node, "name")
+            and isinstance(getattr(node, "members", None), list)
+        }
+
+    @cached_property
+    def aliases(self):
+        return _type_aliases(self.program)
 
     def may_change(self, function, variable) -> bool:
         """Whether ``function`` may change its ``variable``, itself or through another function."""
