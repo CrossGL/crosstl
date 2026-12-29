@@ -15,6 +15,7 @@ from .value_array_parameters import (
     fixed_array_dimensions,
     plan_value_array_copies,
     value_array_copy_lines,
+    written_parameter_names,
 )
 
 
@@ -97,6 +98,15 @@ class HipFunctionPartsMixin:
                 self.register_variable_type(param_name, param_type, param)
                 self.stage_builtin_aliases[param_name] = builtin_role
                 self.stage_builtin_alias_types[param_name] = param_type
+                if param_name in written_parameter_names(
+                    getattr(node, "body", None), self.function_parameters_by_name
+                ):
+                    # The built-in's expression is not an lvalue, so a written one is copied to a local.
+                    declarator = self.format_typed_declarator(param_type, param_name)
+                    value = self.hip_stage_builtin_alias_expression(param_name)
+                    value_array_copy_statements.append(f"{declarator} = {value};")
+                    del self.stage_builtin_aliases[param_name]
+                    del self.stage_builtin_alias_types[param_name]
                 continue
 
             if param_name in value_array_copies:
