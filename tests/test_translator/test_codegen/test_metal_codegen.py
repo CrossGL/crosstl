@@ -902,6 +902,74 @@ shader MetalEntryScopedCompute {
 """
 
 
+SCOPED_ENUM_SOURCE = """
+shader Cases {
+    const int bias = 6;
+    const int unused = 9;
+    enum Foundation { Start = bias, Next, }
+    enum Storage { Selected = Foundation::Next, Last, }
+    enum Discarded { Unused = unused, }
+    int choose(int n) { return n == Storage::Last ? Storage::Last : Storage::Selected; }
+    compute {
+        buffer int* outp;
+        @stage_entry @workgroup_size(64,1,1) void use() {
+            int i = int(gl_LocalInvocationID.x);
+            outp[i] = choose(i);
+        }
+    }
+}
+"""
+
+
+def test_metal_entry_retains_qualified_enum_dependencies():
+    ast = parse_code(tokenize_code(SCOPED_ENUM_SOURCE))
+    scoped = MetalCodeGen().entry_scoped_ast(ast, "use")
+    assert [item.name for item in scoped.constants] == ["bias"]
+    assert [item.name for item in scoped.structs] == ["Foundation", "Storage"]
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_metal_entry_keeps_just_the_enums_used_by_its_helpers(tmp_path, suffix):
+    path = tmp_path / ("entries" + suffix)
+    path.write_text("""
+        enum Storage { Selected = 7, Next, Last };
+        enum Discarded { Unused = 18 };
+        __device__ int choose(int n) { return n == Next ? Last : Selected; }
+        __global__ void use(int *out) { int i = int(threadIdx.x); out[i] = choose(i); }
+        __global__ void other(int *out) { out[threadIdx.x] = Unused; }
+    """)
+
+    def translate_entry(name):
+        return crosstl.translate(
+            str(path),
+            backend="metal",
+            entry_point=name,
+            format_output=False,
+            source_options={"threadgroup_size": (64, 1, 1)},
+        )
+
+    first = translate_entry("use")
+    assert "constant int Storage_Next = 8;" in first
+    assert "return n == Storage_Next ? Storage_Last : Storage_Selected;" in first
+    assert "Storage::" not in first
+    assert "Discarded" not in first
+    second = translate_entry("other")
+    assert "constant int Discarded_Unused = 18;" in second
+    assert "Discarded::" not in second
+    assert "Storage" not in second
+
+
+def test_metal_entry_with_transitive_enum_values_compiles(tmp_path):
+    path = tmp_path / "entries.cgl"
+    path.write_text(SCOPED_ENUM_SOURCE)
+    source = crosstl.translate(
+        str(path), backend="metal", entry_point="use", format_output=False
+    )
+    assert "constant int Storage_Selected = Foundation_Next;" in source
+    assert "Discarded" not in source
+    compile_with_metal_if_available(source)
+
+
 def test_metal_entry_scoped_generation_prunes_unreachable_program(tmp_path):
     ast = parse_code(tokenize_code(METAL_ENTRY_SCOPED_COMPUTE_SOURCE))
 
