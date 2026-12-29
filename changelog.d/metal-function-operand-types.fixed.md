@@ -5,3 +5,5 @@
 - WGSL output: `!` of a vector comparison converts to numbers component by component.
 - `abs` of unsigned integers translates to OpenGL, SPIR-V, Rust, CUDA and HIP.
 - `clz`, `ctz` and `median3` take references to values.
+- HLSL output: a list of vectors can hold the results of functions on `half` vectors, such as `half2 r[2] = {cos(a), sin(a)};`, and those of `abs` on integers and of `fma`.
+- Two values of one 8- or 16-bit type keep it in `c ? a : b`, as in C++: `extract_bits` and `rotate` of such a choice worked on 32 bits.

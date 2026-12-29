@@ -108,7 +108,8 @@ kernel void k(device int* o [[buffer(0)]], device const int* v [[buffer(1)]],
   T a = p.a;
   thread const T& b = p.b;
   T r[9] = {{T(absdiff(a, b)), addsat(p.a, b), T(clz(b)), mulhi(same(a), p.b), reverse_bits(a),
-            T(popcount(b)), rotate(a, T(3)), median3(a, b, T(4)), extract_bits(same(b), 1, 2)}};
+            T(popcount(b)), rotate(i < 9 ? a : b, T(3)), median3(a, b, T(4)),
+            extract_bits(i < 9 ? b : a, 1, 2)}};
   for (int j = 0; j < 9; ++j) o[9 * i + j] = int(r[j]{lane});
 }}
 """
@@ -243,6 +244,32 @@ kernel void k(device float* o [[buffer(0)]], device const float* v [[buffer(1)]]
     expected += [int(a) == int(b) for a, b in zip(left, right)]
     expected += [not (a and b) for a, b in zip(above, large)]
     assert out == [float(value) for value in expected]
+
+
+@pytest.mark.parametrize("name", ["float", "half"])
+@pytest.mark.parametrize("target", TARGETS)
+def test_lists_hold_the_results_of_functions(tmp_path, target, name):
+    source = f"""{HEADER}
+using V = {name}2;
+kernel void k(device float* o [[buffer(0)]], device const float* v [[buffer(1)]]) {{
+  V a = V(v[0], v[1]), b = V(v[2], v[3]);
+  V r[8] = {{floor(a), fma(a, b, a), step(a, b), smoothstep(V(0), V(4), b), abs(a), trunc(b), fmod(b, V(1)), sqrt(b)}};
+  int2 n[2] = {{abs(int2(a)), int2(b)}};
+  for (int j = 0; j < 8; ++j) {{ o[2 * j] = r[j].x; o[2 * j + 1] = r[j].y; }}
+  o[16] = n[0].x + n[0].y + n[1].x;
+}}
+"""
+    out = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("f", [0.0] * 17), ("f", [-1.5, 2.5, 2.25, 0.25])],
+        1,
+        **OPTIONS,
+    )[0]
+    expected = [-2.0, 2.0, -4.875, 3.125, 1.0, 0.0, 0.59326171875, 0.01123046875]
+    expected += [1.5, 2.5, 2.0, 0.0, 0.25, 0.25, 1.5, 0.5, 5.0]
+    assert out == pytest.approx(expected, abs=1e-3)
 
 
 def test_metal_output_keeps_its_own_bit_fields(tmp_path):
