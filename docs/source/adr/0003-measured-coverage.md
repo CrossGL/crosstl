@@ -437,9 +437,21 @@ viewport inside a 6 by 6 RGBA32F framebuffer with both triangle windings. A host
 checks every component, including discarded pixels, the border, fragment coordinates, flat
 interpolation and both attachments of the multiple-output probe. The native shader must agree
 with this calculation before the translated shader can earn a readback.
+
+A second triangle preceded by an offscreen primitive checks a nonzero primitive ID. Two point
+sizes check the point-coordinate origin, each footprint and the untouched pixels around it.
+For fragment depth, the worker primes each column of a DEPTH_COMPONENT32F attachment with its
+expected value. Both windings must pass the equality test and fail the inequality test while
+depth writes are disabled. This verifies the depth result without relying on the colour alone.
+
 For direct ES derivatives, three smooth input planes have distinct, nonzero slopes along each
 axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
 varying in alpha. Pair and IR checks keep the original buffer-based probes.
+
+The vertex checks use transform feedback before clipping. Three positions across two instances
+expose both indices, all four position components, point size and signed clip or cull distances.
+Four guard words catch extra writes. Each extension still requires its independent driver
+validation. Position values alone cannot verify an invariant declaration.
 
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a

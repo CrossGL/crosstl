@@ -106,6 +106,12 @@ class DriverCheck:
             )
         return replace(
             result,
+            # The vertex worker reads the exact pair that passed these driver checks.
+            sources=(
+                (native, translated)
+                if not partner and not result.into and feature.stage == "vertex"
+                else result.sources
+            ),
             validator=compiler,
             linked=context,
             detail=f"compiled and linked by {compiler}\n{diagnostic}",
