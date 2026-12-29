@@ -17,7 +17,7 @@ from .matrix_instructions import matrix_instruction_definition
 from .minifloats import _PROGRAM_LISTS, _walk
 from .packed_integers import packed_integer_definition
 
-__all__ = ["define_library_functions"]
+__all__ = ["define_library_functions", "drop_inlined_instructions"]
 
 
 def _portable(name):
@@ -29,6 +29,26 @@ def _calls(functions):
         for node in _walk(function):
             if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
                 yield function, node
+
+
+def drop_inlined_instructions(program, instructions):
+    """Drop only generated instructions whose last use disappeared during import.
+
+    A call with several outputs in the same array can become a copy of the
+    instruction body. An unused definition would leave a warp operation
+    outside the entry point even after every call had been inlined.
+    """
+    from .unreferenced_functions import _follow_uses, _names_in
+
+    candidates = [(function.name, function) for function in instructions]
+    ids = {id(function) for function in instructions}
+    live = _follow_uses(candidates, _names_in(program, omit=ids))
+    unused = ids - live
+    if unused:
+        for field in _PROGRAM_LISTS:
+            items = getattr(program, field, None)
+            if isinstance(items, list):
+                items[:] = [item for item in items if id(item) not in unused]
 
 
 def _definition(name, bfloat):
@@ -54,6 +74,7 @@ def define_library_functions(program, type_of, parse) -> bool:
     definitions, made, added, pending = {}, {}, [], items
     while pending:
         sources = []
+        instructions = set()
         for caller, node in _calls(pending):
             name = node.name.removeprefix("::")
             if name in defined:
@@ -66,6 +87,7 @@ def define_library_functions(program, type_of, parse) -> bool:
                 if key not in made:
                     count = sum(other == name for other, _ in made)
                     made[key] = f"{name}_{count}" if count else name
+                    instructions.add(made[key])
                     source = matrix_instruction_definition(name, types)
                     sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
                 node.name = made[key]
@@ -88,6 +110,10 @@ def define_library_functions(program, type_of, parse) -> bool:
                 sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
             node.name = made[key]
         pending = parse("".join(sources)) if sources else []
+        if instructions:
+            for function in pending:
+                if function.name in instructions:
+                    function.generated_matrix_instruction = True
         added = [*pending, *added]
     if not added:
         return False

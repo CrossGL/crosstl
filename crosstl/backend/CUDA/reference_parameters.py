@@ -475,7 +475,10 @@ class ReferenceParameters:
         self.kinds, self.pointer_arguments = {}, {}
         self.resolved_types = {}
         declarators = {}
+        instructions = []
         for function in self.functions:
+            if getattr(function, "generated_matrix_instruction", False):
+                instructions.append(function)
             name = _short_name(getattr(function, "name", ""))
             self.by_name.setdefault(name, []).append(function)
             parameters = _parameters(function)
@@ -498,6 +501,10 @@ class ReferenceParameters:
         self.isolated = self._find_isolated()
         for function in self.functions:
             self._check_calls(function, program)
+        if instructions:
+            from .library_functions import drop_inlined_instructions
+
+            drop_inlined_instructions(program, instructions)
 
     def resolve(self, type_text):
         """``type_text`` with the program's type aliases replaced by their declarators, as in ``Ref`` -> ``State &``."""
