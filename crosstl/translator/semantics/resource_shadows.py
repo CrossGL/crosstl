@@ -7,7 +7,9 @@ parameter, with its uses in its scope, a name of its own. An entry point's param
 part of the stage's interface, and so do pointer parameters, which stand for the buffer they are called with.
 
 The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
-WGSL output lets a local hide a resource as its source does.
+WGSL output lets a local hide a resource as its source does. There a local may not hide a parameter that is passed by
+reference, so :func:`rename_reference_shadows` renames it. GLSL output calls a copy of a function for each image it is
+given, and :func:`rename_image_parameters` keeps the parameter apart from an image of the same name.
 """
 
 from __future__ import annotations
@@ -19,7 +21,12 @@ from .declaration_scopes import ScopedRenamer, declared_names
 from .hub_types import element_type_node, iter_functions
 from .scoped_walk import program_stages
 
-__all__ = ["rename_resource_shadows", "rename_workgroup_shadows"]
+__all__ = [
+    "rename_image_parameters",
+    "rename_reference_shadows",
+    "rename_resource_shadows",
+    "rename_workgroup_shadows",
+]
 
 _RESOURCE = re.compile(
     r"[iu]?(image|sampler|texture|subpassInput)\w*|comparison_sampler"
@@ -27,11 +34,14 @@ _RESOURCE = re.compile(
     r"|Sampler\w*|accelerationStructure\w*|RaytracingAccelerationStructure"
 )
 
+_IMAGE = re.compile(r"[iu]?image(\d|Cube|Buffer)|(RW|RasterizerOrdered)Texture")
+
 _KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "wgsl"})
 _MODULE_WORKGROUP_TARGETS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "vulkan", "spirv", "slang", "rust"}
 )
 _WORKGROUP = frozenset({"threadgroup", "groupshared", "workgroup", "shared"})
+_WRITTEN = frozenset({"inout", "out"})
 _BUFFER = re.compile(
     r"(RW|RasterizerOrdered|Append|Consume)?(Structured|ByteAddress)?Buffer\w*"
 )
@@ -47,6 +57,19 @@ def _is_resource(type_node, buffers=True):
             )
         type_node = element_type_node(type_node)
     return False
+
+
+def _is_image(type_node):
+    while type_node is not None and not isinstance(type_node, str):
+        name = getattr(type_node, "name", None)
+        if isinstance(name, str):
+            return _IMAGE.match(name) is not None
+        type_node = element_type_node(type_node)
+    return False
+
+
+def _is_plain(type_node):
+    return not _is_pointer(type_node) and not _is_resource(type_node)
 
 
 def _is_pointer(type_node):
@@ -101,15 +124,73 @@ def rename_workgroup_shadows(program, target) -> None:
         _rename(program, names, _is_shared)
 
 
+def rename_image_parameters(program, target) -> None:
+    """Rename the image parameters of ``program``'s functions that share a name with a resource of the program.
+
+    A kernel ``f(texture2d<uint, access::read_write> t)`` declares the resource ``t`` in GLSL output, whose format was
+    taken for that of a function's own ``t``.
+    """
+    if str(target or "").lower() not in {"opengl", "glsl"}:
+        return
+    names = _resource_names(program, buffers=False)
+    for stage in program_stages(program):
+        entry = getattr(stage, "entry_point", None)
+        names |= {
+            parameter.name
+            for parameter in getattr(entry, "parameters", None) or []
+            if _is_resource(parameter.param_type, buffers=False)
+        }
+    if names:
+        _rename(program, names, None, _is_image)
+
+
+def rename_reference_shadows(program, target) -> None:
+    """Rename the locals of ``program`` that hide a parameter their function writes for its caller.
+
+    WGSL passes such a parameter as a pointer, and its generator writes ``(*v)`` for every ``v`` in the function.
+    """
+    if str(target or "").lower() != "wgsl" or not isinstance(program, A.ShaderNode):
+        return
+    renamer = None
+    names = set()
+    for function in iter_functions(program):
+        names.clear()
+        names.update(
+            parameter.name
+            for parameter in function.parameters or []
+            if any(str(word).lower() in _WRITTEN for word in parameter.qualifiers or [])
+            or isinstance(parameter.param_type, A.ReferenceType)
+        )
+        body = getattr(function, "body", None)
+        if (
+            not names
+            or not isinstance(body, A.BlockNode)
+            or not any(
+                isinstance(node, A.VariableNode) and node.name in names
+                for node in body.walk()
+            )
+        ):
+            continue
+        if renamer is None:
+            taken = declared_names(program, include_reads=True)
+            taken |= {str(known.name) for known in iter_functions(program)}
+            renamer = ScopedRenamer(taken, lambda node: node.name in names)
+        renamer.statements(body.statements or [], {})
+
+
 def _is_shared(variable):
     return any(str(word).lower() in _WORKGROUP for word in variable.qualifiers or [])
 
 
-def _rename(program, names, keeps):
-    """Give each local and parameter called one of ``names`` another name, except the locals that ``keeps`` accepts."""
+def _rename(program, names, keeps, renames_parameter=_is_plain):
+    """Give the locals and parameters called one of ``names`` other names.
+
+    The locals that ``keeps`` accepts keep theirs, all of them where it is ``None``. ``renames_parameter`` picks the
+    parameters by their types.
+    """
 
     def hides(node):
-        return node.name in names and not keeps(node)
+        return keeps is not None and node.name in names and not keeps(node)
 
     entries = {
         id(getattr(stage, "entry_point", None)) for stage in program_stages(program)
@@ -125,8 +206,7 @@ def _rename(program, names, keeps):
             for parameter in function.parameters or []
             if id(function) not in entries
             and parameter.name in names
-            and not _is_pointer(parameter.param_type)
-            and not _is_resource(parameter.param_type)
+            and renames_parameter(parameter.param_type)
         ]
         if not parameters and not any(
             isinstance(node, A.VariableNode) and hides(node) for node in body.walk()

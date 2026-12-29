@@ -16,8 +16,11 @@ import pytest
 
 import crosstl
 from crosstl.translator import ast as A
+from crosstl.translator.codegen import hlsl_entry_arguments
 from crosstl.translator.codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
+    rename_entry_arguments,
+    rename_references,
     separate_entry_argument_names,
 )
 
@@ -184,3 +187,93 @@ def test_programs_without_hoisted_arguments_are_returned_unchanged():
     assert separate_entry_argument_names(program) is program
     program.cbuffers[0].add_annotation(ENTRY_ARGUMENT_ANNOTATION, "first")
     assert separate_entry_argument_names(program) is program
+
+
+def test_aliased_argument_lists_and_indices_are_renamed_only_once():
+    access = A.ArrayAccessNode(A.IdentifierNode("x"), A.IdentifierNode("y"))
+    call = A.FunctionCallNode(A.IdentifierNode("x"), [access])
+    function = A.FunctionNode(
+        "compute",
+        A.PrimitiveType("void"),
+        [],
+        A.BlockNode([A.ExpressionStatementNode(call)]),
+    )
+    rename_references(function, {"x": "y", "y": "z", "z": "other"})
+    assert call.function.name == "x"
+    assert call.args is call.arguments
+    assert call.arguments[0].array_expr.name == "y"
+    assert call.arguments[0].index_expr.name == "z"
+
+
+def test_reserved_names_include_locals_from_each_compute_stage():
+    program = A.ShaderNode(
+        "kernels",
+        A.ExecutionModel.GRAPHICS_PIPELINE,
+        cbuffers=[
+            _hoisted_scalar_block("first", "n"),
+            _hoisted_scalar_block("second", "n"),
+        ],
+    )
+    for entry, local in [("first", "second_n"), ("second", "second_n_2")]:
+        body = A.BlockNode([A.VariableNode(local, A.PrimitiveType("int"))])
+        function = A.FunctionNode(entry, A.PrimitiveType("void"), [], body)
+        stage = A.ShaderStage.COMPUTE
+        program.stages.append(stage, A.StageNode(stage, function))
+
+    renamed = separate_entry_argument_names(program)
+    assert renamed.cbuffers[1].members[0].name == "second_n_3"
+    assert program.cbuffers[1].members[0].name == "n"
+
+
+def test_entries_own_names_before_detached_blocks_and_each_overload_is_updated():
+    def reading(name):
+        body = A.BlockNode([A.ExpressionStatementNode(A.IdentifierNode("n"))])
+        return A.FunctionNode(name, A.PrimitiveType("void"), [], body)
+
+    first, second, overload = reading("first"), reading("second"), reading("second")
+    program = A.ShaderNode(
+        "kernels",
+        A.ExecutionModel.GRAPHICS_PIPELINE,
+        functions=[overload],
+        cbuffers=[
+            _hoisted_scalar_block(name, "n") for name in ("other", "second", "first")
+        ],
+    )
+    for entry in (first, second):
+        stage = A.ShaderStage.COMPUTE
+        program.stages.append(stage, A.StageNode(stage, entry))
+
+    rename_entry_arguments(program)
+    assert [block.members[0].name for block in program.cbuffers] == [
+        "other_n",
+        "second_n",
+        "n",
+    ]
+    assert [
+        fn.body.statements[0].expression.name for fn in (first, second, overload)
+    ] == [
+        "n",
+        "second_n",
+        "second_n",
+    ]
+
+
+def test_a_kernel_library_does_not_scan_all_argument_owners_per_entry(monkeypatch):
+    blocks = [_hoisted_scalar_block(f"kernel_{i}", "n") for i in range(12)]
+    program = A.ShaderNode(
+        "kernels", A.ExecutionModel.GRAPHICS_PIPELINE, cbuffers=blocks
+    )
+    owner = hlsl_entry_arguments.entry_argument_owner
+    calls = []
+
+    def counted(declaration):
+        calls.append(declaration)
+        return owner(declaration)
+
+    monkeypatch.setattr(hlsl_entry_arguments, "entry_argument_owner", counted)
+    rename_entry_arguments(program)
+    assert [block.members[0].name for block in blocks] == [
+        "n",
+        *(f"kernel_{i}_n" for i in range(1, 12)),
+    ]
+    assert len(calls) <= 2 * len(blocks)

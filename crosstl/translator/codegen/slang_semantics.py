@@ -531,11 +531,12 @@ class SlangSemanticsMixin:
         return not array_suffix and base_type == "uint"
 
     def is_slang_render_target_type(self, type_name):
+        """Whether a render target takes ``type_name``, or consecutive ones take its elements."""
         mapped_type = self.convert_type(type_name)
         if mapped_type is None:
             return False
         base_type, array_suffix = split_array_type_suffix(str(mapped_type))
-        return not array_suffix and bool(
+        return array_suffix.count("[") < 2 and bool(
             re.fullmatch(r"(?:float|half|int|uint)[1-4]?", base_type)
         )
 

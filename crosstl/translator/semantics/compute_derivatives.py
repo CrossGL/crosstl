@@ -132,7 +132,7 @@ class _QuadDerivatives(_BaseLevelRewriter):
     def _write_gradients(self, node, operation):
         explicit, before, after = _SAMPLES[operation]
         arguments = node.arguments
-        place = 2 if self._is_separate_sampler(arguments[1]) else 1
+        place = 2 if self.scope.is_separate_sampler(arguments[1]) else 1
         coordinate = arguments[place]
         texture = self.scope.node_type(arguments[0])
         while isinstance(texture, A.ArrayType):

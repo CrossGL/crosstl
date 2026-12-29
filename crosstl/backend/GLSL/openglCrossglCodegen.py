@@ -16,7 +16,7 @@ from ...translator.ray_query_vocabulary import GLSL_HIT_METHODS, GLSL_QUERY_METH
 from ..switch_clauses import ordered_switch_clauses
 from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
-from .aggregate_equality import lower_aggregate_equality
+from .aggregate_equality import constructed_array, lower_aggregate_equality
 from .assumption_import import import_assumption
 from .block_member_names import (
     function_variable_names,
@@ -2999,9 +2999,11 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return self.generate_array_access(node)
         elif isinstance(node, TernaryOpNode):
             condition = self.generate_operand(node.condition)
-            true_expr = self.generate_operand(node.true_expr)
-            false_expr = self.generate_operand(node.false_expr)
-            return f"({condition} ? {true_expr} : {false_expr})"
+            chosen = [
+                constructed_array(self, value, self.generate_operand(value))
+                for value in (node.true_expr, node.false_expr)
+            ]
+            return f"({condition} ? {chosen[0]} : {chosen[1]})"
         elif isinstance(node, VectorConstructorNode):
             args = ", ".join(self.generate_expression(arg) for arg in node.args)
             return f"{self.convert_type(node.type_name)}({args})"

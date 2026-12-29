@@ -44,6 +44,7 @@ from ..ast import (
     ArrayAccessNode,
     ArrayNode,
     AssignmentNode,
+    ASTNode,
     BinaryOpNode,
     BlockNode,
     CaseNode,
@@ -94,27 +95,41 @@ def _increment(codegen: Any, node: Any) -> int | None:
     return INCREMENTS.get(codegen.map_operator(operator))
 
 
-def _children(node: Any):
-    if isinstance(node, (list, tuple)):
-        yield from node
-    elif isinstance(node, dict):
-        yield from node.values()
-    elif hasattr(node, "child_nodes"):
-        yield from node.child_nodes()
+_ACCESS_NODES = (
+    IdentifierNode,
+    AssignmentNode,
+    UnaryOpNode,
+    VariableNode,
+    ArrayNode,
+    FunctionCallNode,
+)
 
 
 def _walk(node: Any):
+    """Yield only potential reads, writes and escapes, in reverse child order.
+
+    All structural children still participate. A call can be hidden under a
+    cast, an array subscript or another expression with no effect of its own.
+    """
     stack, seen = [node], set()
     while stack:
         current = stack.pop()
-        if current is None or isinstance(current, (str, int, float, bool)):
+        key = id(current)
+        if key in seen:
             continue
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        if not isinstance(current, (list, tuple, dict)):
+        seen.add(key)
+        if isinstance(current, _ACCESS_NODES):
             yield current
-        stack.extend(_children(current))
+        if isinstance(current, ASTNode):
+            stack.extend(current.child_nodes())
+        elif isinstance(current, (list, tuple)):
+            stack.extend(current)
+        elif isinstance(current, dict):
+            stack.extend(current.values())
+        elif not isinstance(current, (str, int, float, bool)) and hasattr(
+            current, "child_nodes"
+        ):
+            stack.extend(current.child_nodes())
 
 
 def _root(node: Any) -> Any:
@@ -383,6 +398,8 @@ class _Relations:
 
     def _ambiguous(self, node: Any) -> bool:
         """Whether a name in ``node`` refers to a shadowed declaration."""
+        if len(self.unique) == len(self.declarations):
+            return False
         for child in _walk(node):
             if isinstance(child, IdentifierNode):
                 key = self.references.get(id(child))

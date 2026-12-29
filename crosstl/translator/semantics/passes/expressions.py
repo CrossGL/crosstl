@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from ..aggregate_calls import store_aggregate_calls
 from ..aggregate_equality import lower_aggregate_equality
+from ..assignment_order import mark_assignment_order
 from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..atomic_operand_types import convert_atomic_operands
@@ -117,6 +119,7 @@ def run(program, report, entry_point=None) -> None:
     expand_scalar_swizzles(program)
     repeat_scalar_stores(program, report.target)
     ask_host_about_buffers(program, report.target)
+    store_aggregate_calls(program, report.target)
     lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
     lower_vector_selections(program, report.target, report.source)
@@ -136,5 +139,6 @@ def run(program, report, entry_point=None) -> None:
     lower_atomic_fences(program, report.target)
     if report.may_use_part(*ATOMIC_WORDS):
         hlsl_out_argument_atomics(program, report.target)
+    mark_assignment_order(program, report.source)
     copy_output_arguments(program, report.target)
     copy_constant_arrays(program, report.target)

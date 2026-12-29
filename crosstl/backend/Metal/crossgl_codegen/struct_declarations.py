@@ -96,7 +96,7 @@ class MetalStructDeclarationMixin:
             return (
                 "    // Compute Shader\n"
                 "    compute {\n"
-                + self.kernel_workgroup_size_attribute()
+                + self.kernel_workgroup_size_attribute(function)
                 + self.generate_function(
                     function,
                     stage_entry=self.should_emit_kernel_stage_entry(function),

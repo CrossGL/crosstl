@@ -1000,8 +1000,10 @@ class OpenGLStageIoMixin:
             )
             return
 
+        # Without a component qualifier the declaration starts at component 0.
+        last_component = min(self.stage_io_component_count(mapped_type), 4) - 1
         ranges = used_locations.setdefault((stage_name, direction), [])
-        for used_start, used_end, used_name in ranges:
+        for used_start, used_end, _used_component_end, used_name in ranges:
             if start <= used_end and used_start <= end:
                 if used_start == start and used_end == end and used_name == name:
                     return
@@ -1020,7 +1022,7 @@ class OpenGLStageIoMixin:
             used_index,
             used_name,
         ) in self.stage_io_used_components.get((stage_name, direction), []):
-            if used_index != 0:
+            if used_index != 0 or used_component_start > last_component:
                 continue
             if start <= used_end and used_start <= end:
                 raise InterfaceLocationConflictError(
@@ -1030,7 +1032,7 @@ class OpenGLStageIoMixin:
                     f"overlaps '{used_name}' "
                     f"{self.stage_io_component_location_label(used_start, used_end, used_component_start, used_component_end)}",
                 )
-        ranges.append((start, end, name))
+        ranges.append((start, end, last_component, name))
 
     def reserve_stage_io_component_layout(
         self,
@@ -1050,11 +1052,11 @@ class OpenGLStageIoMixin:
         )
         component_end = component_start + component_count - 1
 
-        for used_start, used_end, used_name in used_locations.get(
+        for used_start, used_end, last_component, used_name in used_locations.get(
             (stage_name, direction), []
         ):
             if start <= used_end and used_start <= end:
-                if index != 0:
+                if index != 0 or component_start > last_component:
                     continue
                 if used_start == start and used_end == end and used_name == name:
                     return
@@ -1309,7 +1311,7 @@ class OpenGLStageIoMixin:
             overlap = next(
                 (
                     (used_start, used_end)
-                    for used_start, used_end, _ in ranges
+                    for used_start, used_end, *_ in ranges
                     if location <= used_end and used_start <= end
                 ),
                 None,

@@ -40,6 +40,7 @@ from .translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
     request_narrow_buffer_layout,
 )
+from .translator.semantics.pointer_members import refused_pointer_members
 from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.semantics.selected_entry import drop_unselected_kernels
 from .translator.semantics.subgroup_matrices import keep_native_matrices
@@ -57,7 +58,10 @@ from .translator.source_registry import (
     SOURCE_REGISTRY,
     register_default_sources,
 )
-from .translator.stage_feasibility import refuse_infeasible_entry_stages
+from .translator.stage_feasibility import (
+    check_kernel_stages,
+    refuse_infeasible_entry_stages,
+)
 
 try:
     from .formatter import format_shader_code
@@ -464,10 +468,17 @@ def _target_program(
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
             target.code = generated_code
             return target
-        # Translate to CrossGL first, then to target backend
+        # A library imported for linking or a selected entry needs normal name resolution.
+        ast = None
+        if (
+            not (imported_only or linked_sources or entry_points)
+            and entry_point is None
+        ):
+            ast = check_kernel_stages(source_spec.name, normalized_backend, parsed)
         intermediate_code = imported_crossgl(
             source_spec,
             shader_code,
+            ast=ast,
             file_path=file_path,
             include_paths=include_paths,
             defines=defines,
@@ -511,7 +522,12 @@ def _target_program(
 
         target.kernel_entries = imported_kernel_entries(program)
         entry_points = [name for _, name in target.kernel_entries]
-    if word_views or needs_word_views(program, normalized_backend):
+    if (
+        word_views
+        or needs_word_views(program, normalized_backend)
+        or not (entry_points or entry_point)
+        and refused_pointer_members(program, normalized_backend)
+    ):
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     keep_native_matrices(program, requested_backend)

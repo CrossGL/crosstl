@@ -54,7 +54,7 @@ from .spirv_values import (
     SpirvId,
     UnsupportedSPIRVFeatureError,
 )
-from .stage_utils import requests_early_fragment_tests
+from .stage_utils import requests_early_fragment_tests, requests_post_depth_coverage
 from .workgroup_size_extents import fold_workgroup_size_extents
 
 # ``min`` and ``max`` of these languages return the operand that is not a NaN; GLSL leaves the choice open.
@@ -98,6 +98,10 @@ class SpirvModuleAssemblyMixin:
             entry_function = getattr(stage, "entry_point", None)
             if requests_early_fragment_tests(entry_function, stage):
                 self.emit(f"OpExecutionMode %{function_id.id} EarlyFragmentTests")
+            if requests_post_depth_coverage(getattr(stage, "layout_qualifiers", None)):
+                self.require_capability("SampleMaskPostDepthCoverage")
+                self.require_extension("SPV_KHR_post_depth_coverage")
+                self.emit(f"OpExecutionMode %{function_id.id} PostDepthCoverage")
             interlock_mode = fragment_interlock_execution_mode(self, function_id.id)
             if interlock_mode is not None:
                 self.emit(f"OpExecutionMode %{function_id.id} {interlock_mode}")

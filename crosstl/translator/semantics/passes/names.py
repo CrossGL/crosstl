@@ -6,6 +6,7 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from ...codegen.spirv_inline_requirements import INLINE_REQUIREMENT_ATTRIBUTES
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
 from ..array_pointer_parameters import point_array_parameters
@@ -19,11 +20,13 @@ from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
 from ..conditional_places import write_to_chosen_places
 from ..cooperative_vectors import lower_cooperative_vectors
+from ..cube_images import lower_cube_images
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..descriptor_heaps import DESCRIPTOR_HEAPS, lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
+from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
@@ -41,6 +44,11 @@ from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
+from ..module_requirements import (
+    EXECUTION_MODES,
+    drop_module_requirements,
+    refuse_execution_modes,
+)
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_enum_overloads, rename_overloaded_functions
@@ -54,7 +62,12 @@ from ..render_target_samples import (
     RENDER_TARGET_SAMPLE_CALLS,
     lower_render_target_samples,
 )
-from ..resource_shadows import rename_resource_shadows
+from ..resource_shadows import (
+    rename_image_parameters,
+    rename_reference_shadows,
+    rename_resource_shadows,
+)
+from ..resource_variables import name_resource_variables
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
     write_atomic_types_as_scalars,
@@ -116,6 +129,10 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
     lower_exported_opencl_math(program, report)
+    if report.may_use(INLINE_REQUIREMENT_ATTRIBUTES):
+        drop_module_requirements(program, report.target)
+    if report.may_use(EXECUTION_MODES):
+        refuse_execution_modes(program, report.target)
     if report.may_use(("char",)):
         write_character_literals(program, report.target)
     if report.may_use(("string",)):
@@ -141,6 +158,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
     evaluate_writes_before_references(program, report.target)
     lower_descriptor_heaps(
@@ -184,8 +202,11 @@ def run(program, report, entry_point=None) -> None:
     lower_atomic_counters(program, report.target)
     lower_wrapping_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
+    lower_cube_images(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
+    rename_image_parameters(program, report.target)
+    rename_reference_shadows(program, report.target)
     rename_function_shadows(program, report.target)
     split_void_returns(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
@@ -205,6 +226,8 @@ def run(program, report, entry_point=None) -> None:
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
+        if report.may_use(("__trap",)):
+            refuse_device_traps(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)

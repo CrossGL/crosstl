@@ -6194,6 +6194,16 @@ def _runtime_dispatch_geometry_from_artifact(
     dispatch = artifact.get("dispatch")
     if not isinstance(dispatch, Mapping):
         return _runtime_dispatch_geometry_from_host_interface(artifact)
+    # The artifact manifest counts reflected entries here. An empty summary
+    # supplies no geometry. A dispatch supplied by a fixture still can.
+    if (
+        dispatch.get("status") in ("unavailable", "not-applicable")
+        and dispatch.get("workgroups") == []
+        and type(dispatch.get("workgroupCount")) is int
+        and dispatch["workgroupCount"] == 0
+        and dispatch.keys() <= {"status", "workgroups", "workgroupCount", "diagnostics"}
+    ):
+        return None
     for index, workgroup in enumerate(
         _runtime_record_sequence(dispatch.get("workgroups"))
     ):

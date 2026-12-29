@@ -320,10 +320,17 @@ def clamped_hlsl_call(
     return join_call_text(callee, arguments)
 
 
+_DEPTH_TAIL = ["0.0", "0.0", "1.0"]
+
+
 def clamped_metal_call(operation, call, base_text, clamp_text):
     """Add ``min_lod_clamp`` to the MSL sample ``base_text``, before its offset when it has one."""
     expected = "sample_compare" if call.form.compare else "sample"
     parts = split_call_text(base_text)
+    if parts is not None and parts[0] == "float4" and parts[1][1:] == _DEPTH_TAIL:
+        # A depth texture returns one number, which the generator makes a vector of.
+        depth = clamped_metal_call(operation, call, parts[1][0], clamp_text)
+        return join_call_text("float4", [depth, *_DEPTH_TAIL])
     if parts is None or _method(parts[0]) != expected:
         raise TextureLodClampUnsupportedError(
             "metal",

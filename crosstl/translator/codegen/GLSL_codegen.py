@@ -244,6 +244,7 @@ from .opengl_group_votes import OpenGLGroupVoteMixin
 from .opengl_image_operations import OpenGLImageOperationMixin
 from .opengl_interface_blocks import OpenGLInterfaceBlockMixin
 from .opengl_local_identifiers import OpenGLLocalIdentifierMixin
+from .opengl_loop_writes import loop_write_query
 from .opengl_mesh_layouts import OpenGLMeshLayoutMixin
 from .opengl_metal_builtins import OpenGLMetalBuiltinMixin
 from .opengl_metal_math import OpenGLMetalMathMixin
@@ -350,6 +351,7 @@ from .subgroup_control_flow import (
 )
 from .subgroup_loop_carried import loop_carried_names
 from .subgroup_reassignments import ReassignmentFlow
+from .type_query_memo import scoped_type_query
 from .uniform_returns import UniformReturnAnalysis, storage_load_call
 from .workgroup_size_extents import glsl_workgroup_size_declaration_layout
 
@@ -581,6 +583,7 @@ class GLSLCodeGen(
         self.glsl_resource_specialized_source_names = set()
         self.glsl_generic_helper_refusals = {}
         self.glsl_generic_helper_code = {}
+        self.glsl_generic_helper_names = {}
         self.glsl_resource_function_call_plans = {}
         self.glsl_resource_function_semantic_call_plans = {}
         self.current_glsl_resource_function_call_semantic_locations = {}
@@ -3018,6 +3021,7 @@ class GLSLCodeGen(
         self.glsl_function_call_source_edges = {}
         self.glsl_generic_helper_refusals = {}
         self.glsl_generic_helper_code = {}
+        self.glsl_generic_helper_names = {}
         self.collect_preserved_nonuniform_sampler_resources(ast, functions)
         self.validate_glsl_tessellation_control_barriers(ast, target_stage, functions)
         self.glsl_resource_function_specializations = {}
@@ -4498,8 +4502,6 @@ class GLSLCodeGen(
                     func,
                     stage_context=helper_stage_context,
                 )
-                if getattr(func, "name", None) in self.glsl_generic_helper_refusals:
-                    self.glsl_generic_helper_code[func.name] = function_code
                 code += wrap_glsl_helper_stage_guard(
                     self, function_code, func, helper_stage_macros
                 )
@@ -5088,7 +5090,13 @@ class GLSLCodeGen(
                 ):
                     active_intervals.pop(interval_key, None)
 
+        # Overload sets stay fixed during the proof, including loop replays.
+        calls = {}
+
         def call_candidates(node):
+            found = calls.get(id(node))
+            if found is not None:
+                return found
             function_name = self.function_call_name(node)
             candidates = list(
                 self.glsl_function_overloads_by_name.get(function_name, ())
@@ -5096,6 +5104,7 @@ class GLSLCodeGen(
             fallback = self.function_definitions.get(function_name)
             if fallback is not None and fallback not in candidates:
                 candidates.append(fallback)
+            calls[id(node)] = candidates
             return candidates
 
         def call_argument_mutation_keys(candidates, argument_index, argument):
@@ -5142,77 +5151,13 @@ class GLSLCodeGen(
                     result.add(f"{argument_name}{key[len(parameter_name) :]}")
             return result
 
-        def mutation_interval_keys(value, declaration=None):
-            mutated = set()
-
-            def relevant(target):
-                if declaration is None:
-                    return True
-                name = lexical["declarations"][declaration]["node"].name
-                return any(
-                    isinstance(child, IdentifierNode)
-                    and child.name == name
-                    and lexical["reference_bindings"].get(id(child))
-                    in {None, declaration}
-                    for child in self.walk_ast(target)
-                )
-
-            def collect(node):
-                if node is None or isinstance(node, (str, int, float, bool)):
-                    return
-                if isinstance(node, dict):
-                    for child in node.values():
-                        collect(child)
-                    return
-                if isinstance(node, (list, tuple, set)):
-                    for child in node:
-                        collect(child)
-                    return
-                if isinstance(node, AssignmentNode):
-                    target = getattr(
-                        node,
-                        "target",
-                        getattr(node, "left", None),
-                    )
-                    if relevant(target):
-                        mutated.update(target_interval_keys(target))
-                elif isinstance(node, UnaryOpNode) and (
-                    self.map_operator(node.op) in {"++", "--"}
-                    or node.op in {
-                        "PRE_INCREMENT",
-                        "PRE_DECREMENT",
-                        "POST_INCREMENT",
-                        "POST_DECREMENT",
-                    }
-                ):
-                    if relevant(node.operand):
-                        mutated.update(target_interval_keys(node.operand))
-                elif isinstance(node, FunctionCallNode):
-                    candidates = call_candidates(node)
-                    if candidates:
-                        for index, argument in enumerate(node.arguments or ()):
-                            if relevant(argument):
-                                mutated.update(
-                                    call_argument_mutation_keys(
-                                        candidates, index, argument
-                                    )
-                                )
-                if hasattr(node, "child_nodes"):
-                    for child in node.child_nodes():
-                        collect(child)
-                    return
-                if hasattr(node, "__dict__"):
-                    for field, child in vars(node).items():
-                        if field not in {
-                            "annotations",
-                            "parent",
-                            "source_location",
-                            "_glsl_control_flow_intervals",
-                        }:
-                            collect(child)
-
-            collect(value)
-            return mutated
+        mutation_interval_keys = loop_write_query(
+            self,
+            lexical,
+            call_candidates,
+            target_interval_keys,
+            call_argument_mutation_keys,
+        )
 
         def visit_sequence(value, intervals):
             if isinstance(value, BlockNode):
@@ -6095,38 +6040,37 @@ class GLSLCodeGen(
                     bounded_zero_trip.add(id(value))
                     return
                 possibly_entered_loops.add(id(value))
-                pointer_array_loop = any(
-                    isinstance(child, ArrayAccessNode)
-                    and pointer_array_extent(child.array) is not None
-                    for child in self.walk_ast(value.body)
-                )
-                aggregate_loop_names = {
-                    child.name
-                    for child in self.walk_ast(value.body)
-                    if isinstance(child, IdentifierNode)
-                    and child.name not in escaped_names
-                    and self.glsl_struct_member_types(
-                        self.type_name_string(stable_lexical_type(child))
-                    )
-                    and any(key.startswith(f"{child.name}.") for key in intervals)
-                }
                 annotate_expression(value.condition, loop_intervals)
-                exact_values = (
-                    self.glsl_storage_pointer_array_loop_iteration_values(
-                        value,
-                        counter_mutated=value.init.name in mutation_interval_keys(
-                            value.body, id(value.init)
-                        ),
+                exact_values = None
+                if count is not None and count <= replay_budget:
+                    owners = {key.partition(".")[0] for key in intervals if "." in key}
+                    aggregate_loop_names = (
+                        {
+                            child.name
+                            for child in self.walk_ast(value.body)
+                            if isinstance(child, IdentifierNode)
+                            and child.name in owners
+                            and child.name not in escaped_names
+                            and self.glsl_struct_member_types(
+                                self.type_name_string(stable_lexical_type(child))
+                            )
+                        }
+                        if owners
+                        else set()
                     )
-                    if count is not None
-                    and (pointer_array_loop or aggregate_loop_names)
-                    else None
-                )
-                if (
-                    exact_values is not None
-                    and len(exact_values) == count
-                    and count <= replay_budget
-                ):
+                    if aggregate_loop_names or any(
+                        isinstance(child, ArrayAccessNode)
+                        and pointer_array_extent(child.array) is not None
+                        for child in self.walk_ast(value.body)
+                    ):
+                        exact_values = (
+                            self.glsl_storage_pointer_array_loop_iteration_values(
+                                value,
+                                counter_mutated=value.init.name
+                                in mutation_interval_keys(value.body, id(value.init)),
+                            )
+                        )
+                if exact_values is not None and len(exact_values) == count:
                     # Replay proven iterations on source state, joining facts at
                     # each repeated occurrence rather than keeping the last visit.
                     replay = dict(intervals)
@@ -9070,6 +9014,7 @@ class GLSLCodeGen(
         self.current_structured_buffer_access_parameters = (
             previous_structured_buffer_access_parameters
         )
+        function_key = self.current_glsl_function_key
         self.current_glsl_function_key = previous_glsl_function_key
         self.current_glsl_source_function_id = previous_glsl_source_function_id
         self.current_glsl_source_function_name = previous_glsl_source_function_name
@@ -9082,6 +9027,8 @@ class GLSLCodeGen(
             self, shader_type, entry_name, code, interlock_body_start
         )
         code += "}\n\n"
+        if function_key in self.glsl_generic_helper_refusals:
+            self.glsl_generic_helper_code[function_key] = code
         return code
 
     def generate_statement(self, stmt, indent=0):
@@ -10171,6 +10118,7 @@ class GLSLCodeGen(
             rendered_columns.append(f"{column_type}({', '.join(rendered_values)})")
         return f"{mapped_type}({', '.join(rendered_columns)})"
 
+    @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
             return None
@@ -10763,9 +10711,7 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
-        rendered = [self.generate_expression(arg) for arg in args]
-        if func_name in {"fmin", "fmax"}:
-            infos, rendered = self.glsl_common_floating_operands(infos, rendered)
+        infos, rendered = self.glsl_metal_math_operands(func_name, args, infos)
         value = infos[0]
         values = infos[:2] if func_name != "fabs" else infos
         # abs, isnan and the conditional operator exist in GLSL 3.30, GLSL ES 3.00 and WebGL 2; only a 64-bit
@@ -11011,7 +10957,7 @@ class GLSLCodeGen(
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 3 and self.is_multisample_storage_image_type(texture_type):
-                sample = self.generate_expression(args[2])
+                sample = self.glsl_signed_coordinate_expression(args[2])
                 load_expr = f"imageLoad({image_name}, {coord}, {sample})"
             else:
                 load_expr = f"imageLoad({image_name}, {coord})"
@@ -11024,7 +10970,7 @@ class GLSLCodeGen(
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 4 and self.is_multisample_storage_image_type(texture_type):
-                sample = self.generate_expression(args[2])
+                sample = self.glsl_signed_coordinate_expression(args[2])
                 value_arg = args[3]
             else:
                 sample = None

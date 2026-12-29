@@ -130,13 +130,25 @@ def test_block_union_member_without_a_known_layout_is_refused():
     with pytest.raises(MetalFunctionLocalTypeResolutionError) as error:
         _convert("""
             uint read_word() {
-                union { uint word; atomic_uint counter; } value;
+                union { uint word; sampler filter; } value;
                 value.word = 0u;
                 return value.word;
             }
             """)
     assert error.value.type_name == "<unnamed union>"
-    assert "union storage layout cannot be proven for atomic_uint" in str(error.value)
+    assert "unresolved or unsupported type 'sampler'" in str(error.value)
+
+
+def test_block_union_with_an_atomic_member_has_the_size_of_its_value():
+    crossgl = _convert("""
+        uint read_word() {
+            union { uint word; atomic_uint counter; } value;
+            value.word = 7u;
+            return value.word;
+        }
+        """)
+    assert "@union_layout(4, 4, little_endian, metal)" in crossgl
+    assert "@union_member_layout(0, 4, 4) uint counter;" in crossgl
 
 
 def test_union_layout_rounds_the_largest_member_to_the_strictest_alignment():

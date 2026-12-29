@@ -38,6 +38,12 @@ from crosstl.backend.Metal.type_layout import metal_type_layout, metal_type_size
         ("float64_t", 8),
         ("size_t", 8),
         ("ptrdiff_t", 8),
+        ("atomic_int", 4),
+        ("atomic_uint", 4),
+        ("atomic_float", 4),
+        ("atomic_ulong", 8),
+        ("atomic<uint>", 4),
+        ("atomic_int[3]", 12),
     ],
 )
 def test_metal_type_size_supports_scalar_spelling_and_fixed_width_aliases(
@@ -160,7 +166,7 @@ def test_metal_type_layout_reports_object_alignment(type_text, expected):
         None,
         "",
         "void",
-        "atomic_int",
+        "atomic<float4>",
         "sampler",
         "Widget",
         "struct Widget",

@@ -95,6 +95,37 @@ OpDecorate %sampler DescriptorSet 0
     }
 
 
+@pytest.mark.parametrize(
+    "wrapper", ["OpTypeArray %block %one", "OpTypeRuntimeArray %block"]
+)
+@pytest.mark.parametrize(
+    "decoration,mode", [("Block", "uniform"), ("BufferBlock", "inout")]
+)
+def test_descriptor_arrays_take_the_buffer_mode_from_the_element(
+    wrapper, decoration, mode
+):
+    text = _bound("buffers", 6, 2) + f"""
+OpDecorate %block {decoration}
+%uint = OpTypeInt 32 0
+%one = OpConstant %uint 1
+%block = OpTypeStruct %uint
+%array = {wrapper}
+%pointer = OpTypePointer Uniform %array
+%buffers = OpVariable %pointer Uniform
+"""
+    assert vulkan_resources.buffer_bindings(text) == {(2, 6): mode}
+
+
+def test_a_missing_array_element_cannot_default_to_a_uniform_buffer():
+    text = _bound("data", 0) + """
+%array = OpTypeRuntimeArray
+%ptr = OpTypePointer Uniform %array
+%data = OpVariable %ptr Uniform
+"""
+    with pytest.raises(InterfaceChanged, match="no element type"):
+        vulkan_resources.buffer_bindings(text)
+
+
 def test_buffer_aliases_share_one_descriptor_and_keep_its_mode():
     shared = _HEADER.replace("Binding 1", "Binding 0")
     assert vulkan_resources.buffer_bindings(shared + _TYPES) == {(0, 0): "inout"}
@@ -252,6 +283,58 @@ def test_single_store_keeps_texels_before_and_after_the_selected_layer():
     for layer, value in ((-1, texel), (100, texel), (1, b"short")):
         with pytest.raises(ValueError, match="does not fit"):
             vulkan_resources.after_store([record], "2DArray", "rgba32f", layer, value)
+
+
+@pytest.mark.parametrize("count", (1, 2))
+def test_storage_update_uses_the_first_image_and_guards_both(count, tmp_path):
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=count,
+        dimension="2D",
+        format="r32f",
+        ordinal=3,
+        set=0,
+        binding=4,
+    )
+    vulkan_resources.manifest([record], tmp_path)
+    before = (tmp_path / "resource0.bin").read_bytes()
+    expected = bytearray(before)
+    (value,) = struct.unpack_from("<f", before)
+    offset = len(before) // count * (count - 1)
+    struct.pack_into("<f", expected, offset, value + 0.75)
+    assert before != expected
+    assert vulkan_resources.after_image_update([record], count, 0.75) == expected
+    for changed in (
+        [],
+        [record, record],
+        [dict(record, count=3 - count)],
+        [dict(record, format="rgba32f")],
+        [dict(record, dimension="2DArray")],
+        [dict(record, type=vulkan_resources.SAMPLED)],
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_resources.after_image_update(changed, count, 0.75)
+
+
+def test_storage_update_binds_the_scalar_host_view_for_unformatted_float_images():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=2,
+        dimension="2D",
+        ordinal=0,
+        format="rgba32f",
+        element="float",
+        implicit_format=True,
+    )
+    explicit = dict(record, format="r32f", implicit_format=False)
+    integer = dict(record, format="rgba32ui", element="uint")
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.after_image_update([integer], 2, 0.75)
+    assert integer["format"] == "rgba32ui"
+    assert vulkan_resources.after_image_update([record], 2, 0.75) == (
+        vulkan_resources.after_image_update([explicit], 2, 0.75)
+    )
+    assert record["format"] == "r32f"
 
 
 def test_storage_readback_requires_the_right_descriptor_and_format():
@@ -449,6 +532,42 @@ def test_widened_textures_keep_the_source_rows_and_mip_levels(tmp_path, depth, a
         assert (tmp_path / f"resource{index}.bin").read_bytes() == (
             vulkan_resources.element_bytes(original[index], index)
         )
+
+
+@pytest.mark.parametrize("array", (0, 1))
+def test_gles_widens_storage_images_without_changing_texels(tmp_path, array):
+    source = _SEPARATE.replace("2D 0 0 0 1 Unknown", f"1D 0 {array} 0 2 Rgba32f")
+    translated = source.replace("1D", "2D").replace("Binding 3", "Binding 2")
+    original = vulkan_resources.declarations(source)
+    records = vulkan_resources.declarations(translated)
+    vulkan_resources.bind_texture_rows(records, source, target="gles")
+    lines = vulkan_resources.manifest(records, tmp_path).read_text().splitlines()
+    for index in (0, 1):
+        # A 2D view, 64 texels per row, one row per layer and a single mip.
+        assert list(map(int, lines[index].split()[5:12])) == [
+            1,
+            5 if array else 1,
+            64,
+            1,
+            1,
+            2 if array else 1,
+            1,
+        ]
+        assert (tmp_path / f"resource{index}.bin").read_bytes() == (
+            vulkan_resources.element_bytes(original[index], index)
+        )
+
+
+def test_gles_row_matching_preserves_storage_format_and_layers():
+    source = _SEPARATE.replace("2D 0 0 0 1 Unknown", "1D 0 0 0 2 Rgba32f")
+    for change in (
+        source.replace("1D", "2D").replace("Rgba32f", "R32f"),
+        source.replace("1D 0 0", "2D 0 1"),
+        _SEPARATE,
+    ):
+        records = vulkan_resources.declarations(change)
+        vulkan_resources.bind_texture_rows(records, source, target="gles")
+        assert records == vulkan_resources.declarations(change)
 
 
 def test_native_2d_images_and_unrelated_changes_keep_their_own_shape():

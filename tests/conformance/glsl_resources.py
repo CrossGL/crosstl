@@ -68,6 +68,7 @@ GL_LEQUAL = 0x0203
 GL_NEAREST = 0x2600
 GL_NEAREST_MIPMAP_NEAREST = 0x2700
 GL_REPEAT = 0x2901
+GL_RED = 0x1903
 GL_RGBA = 0x1908
 GL_RGBA_INTEGER = 0x8D99
 GL_RED_INTEGER = 0x8D94
@@ -648,6 +649,7 @@ def bind(job: dict) -> dict:
 # External format, component type and byte length per texel. Rows are always
 # multiples of four bytes, including for normalized and single-channel images.
 _READBACK = {
+    "r32f": (GL_RED, GL_FLOAT, 4),
     "rgba32f": (GL_RGBA, GL_FLOAT, 16),
     "rgba8": (GL_RGBA, GL_UNSIGNED_BYTE, 4),
     "r32ui": (GL_RED_INTEGER, GL_UNSIGNED_INT, 4),
@@ -655,20 +657,24 @@ _READBACK = {
 
 
 def read_storage(job: dict, made: dict) -> bytes:
-    """Read the sole image, or the backing store of the buffer texture, after the update barrier."""
+    """Read all images in binding order, or the buffer texture, after the update barrier."""
     (record,) = job["resources"]
-    (texture,) = made["textures"]
     gl = made["gl"]
     dimension = record["dimension"]
     external, component, stride = _READBACK[record["format"]]
     size = math.prod(_SHAPES[dimension][1]) * stride
-    data = ctypes.create_string_buffer(size)
+    data = ctypes.create_string_buffer(size * record["count"])
     if dimension == "Buffer":
         (buffer,) = made["buffers"]
         gl.glBindBuffer(GL_TEXTURE_BUFFER, buffer)
         gl.glGetBufferSubData(GL_TEXTURE_BUFFER, 0, size, data)
     else:
-        gl.glGetTextureImage(texture, 0, external, component, size, data)
+        if len(made["textures"]) != record["count"]:
+            raise RuntimeError("Storage image count changed during readback")
+        for index, texture in enumerate(made["textures"]):
+            gl.glGetTextureImage(
+                texture, 0, external, component, size, ctypes.byref(data, index * size)
+            )
     gl.check("reading storage texels")
     return data.raw
 

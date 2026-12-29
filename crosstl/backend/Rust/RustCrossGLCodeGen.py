@@ -818,6 +818,7 @@ class RustToCrossGLConverter(
                 qualifier = "inout"
             if shader_type is not None and semantic:
                 semantic = self.stage_parameter_semantic(semantic, qualifier)
+                param_type = self.entry_image_array_type(param_type)
             bound = self.bind_ray_stage_parameter(
                 param, param_type, name, semantic, shader_type, used_names
             )

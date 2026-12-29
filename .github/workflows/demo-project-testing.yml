@@ -658,6 +658,14 @@ jobs:
           set -euo pipefail
           python -m pip install -e ".[directx-runtime]" pytest pytest-xdist numpy "PyYAML>=6,<7" \
             2>&1 | tee .mlx-gather-directx/dependencies.log
+      # The Python worker discovers cl.exe on PATH. Run vcvars once per job
+      # before adding the pinned DXC, so SDK tools cannot shadow that copy.
+      - &step-directx-msvc
+        name: Configure MSVC for the DirectX worker
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+        with:
+          arch: x64
       - name: Install pinned DirectX tools
         shell: pwsh
         run: ./demos/integrations/mlx/install_directx_tools.ps1
@@ -1347,6 +1355,7 @@ jobs:
           set -euo pipefail
           python -m pip install moderngl PyOpenGL 2>&1 | tee -a .mlx-portable-host/dependencies.log
           python -c "import moderngl, OpenGL; print(moderngl.__version__, OpenGL.__version__)"
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -2529,6 +2538,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-small-rows/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-small-rows/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -2805,6 +2815,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-upstream-ops/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-upstream-ops/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -3015,6 +3026,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-half/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-half/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -3269,6 +3281,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-quantized/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-quantized/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -3554,6 +3567,7 @@ jobs:
             demos/integrations/mlx/tests/host/test_portable_upstream_qmm_vjp.py
       - *step-install-moderngl-and-pyopengl
       - *step-verify-macos-metal-toolchain
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -3640,6 +3654,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-integer64/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-integer64/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -3779,6 +3794,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-slice-update/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-slice-update/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -3941,6 +3957,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-conv/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-conv/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -4068,6 +4085,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-scatter/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-scatter/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -4273,6 +4291,7 @@ jobs:
           python tools/ensure_metal_toolchain.py
           xcrun --sdk macosx metal --version | tee .mlx-portable-reductions/metal-version.txt
           xcrun --sdk macosx swiftc --version | tee .mlx-portable-reductions/swift-version.txt
+      - *step-directx-msvc
       - name: Install pinned DirectX tools
         if: runner.os == 'Windows'
         shell: pwsh

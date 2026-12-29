@@ -16,6 +16,7 @@ MISSING = "slangc or spirv-dis is not installed"
 COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
 IMAGE = "native image probe failed the host check: computes different results from the native probe\n"
 SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
+PIXELS = "native fragment pixels differ from the expected framebuffer"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -401,11 +402,32 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     "name,group,unchecked,reason",
     [
         (
+            "modf",
+            "math",
+            "mod",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 9 is 0x00000000, expected -0 within 0.",
+        ),
+        (
+            "remquo",
+            "math",
+            "remainder",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 1 is 0x00000000, expected 2 within 0.",
+        ),
+        (
             "as_float",
             "as-type",
             "as_half",
             "native as_type result differs from the original word\n"
             "Native word 1 is 0x00000000, expected 0x00800000.",
+        ),
+        (
+            "as_char",
+            "as-type",
+            "as_short",
+            "native as_type result differs from the original word\n"
+            "Native word 23 is 0x00000080, expected 0xffffff80.",
         ),
         (
             "convert_char_sat_rte",
@@ -438,6 +460,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native work-item or workgroup result differs from the host grid",
         ),
         (
+            "convert_float_rtp",
+            "explicit-conversions",
+            "convert_double_rtp",
+            "native signed integer conversion differs from the expected binary32 words",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",
@@ -448,6 +476,25 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "cl_khr_subgroup_shuffle",
             "sub_group_reduce_add",
             "native subgroup result differs from the verified lane layout",
+        ),
+        (
+            "vstoren",
+            "vector-data-load-and-store",
+            "vstore_halfn",
+            "native vector result differs from the expected words\n"
+            "Native word 3 is 0x3f800000, expected 0x40000000.",
+        ),
+        (
+            "shuffle2",
+            "miscellaneous-vector",
+            "shuffle4",
+            "native vector result differs from the expected words",
+        ),
+        (
+            "cross",
+            "geometric",
+            "dot",
+            "native vector result differs from the expected words",
         ),
     ],
 )
@@ -511,6 +558,11 @@ def _runtime_cell(target, *features, source="spirv"):
             "native atomic update differs from the expected words",
         ),
         (
+            "function",
+            "atomicCompSwap",
+            "native atomic return differs from the expected words",
+        ),
+        (
             "compute",
             "atomic-compare-exchange",
             "native shared atomic results differ from the expected values",
@@ -525,6 +577,9 @@ def _runtime_cell(target, *features, source="spirv"):
             "shared-2d-array",
             "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
         ),
+        ("stage", "fragment", PIXELS),
+        ("graphics", "front-facing", PIXELS),
+        ("control-flow", "discard", PIXELS),
         (
             "function",
             "atomicCounter",
@@ -684,6 +739,26 @@ def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
     feature = _supported(
         "shared-memory",
         category="compute",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the translation needs a different fragment interface",
+        "missing ES fragment context",
+        "native fragment pixels differ",
+        PIXELS + "\nunrelated diagnostic",
+    ],
+)
+def test_unverified_fragment_pixels_are_not_diagnoses(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "fragment-coordinate",
+        category="graphics",
         linked=device,
         unrun=[f"on {device}, {reason}"],
     )

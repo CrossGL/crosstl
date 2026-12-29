@@ -18,6 +18,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.semantics import StorageBufferParameterUnsupportedError
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 TARGETS = ("directx", "opengl", "vulkan", "metal", "slang")
 
@@ -172,9 +173,8 @@ def test_sized_buffer_parameter_length_is_its_declared_count(tmp_path):
     [
         (VECTOR3, "holds elements of another type"),
         (STD140, "has an std140 layout"),
-        (SHADOWED, "where a local declaration shadows it"),
     ],
-    ids=["vec3", "std140", "shadowed-length"],
+    ids=["vec3", "std140"],
 )
 def test_buffer_parameters_without_one_layout_are_refused(
     tmp_path, backend, source, why
@@ -182,6 +182,39 @@ def test_buffer_parameters_without_one_layout_are_refused(
     with pytest.raises(StorageBufferParameterUnsupportedError, match=why) as caught:
         _translate(tmp_path, source, backend)
     assert caught.value.code.endswith("-storage-buffer-parameter-unsupported")
+
+
+def test_a_local_that_hides_a_buffer_parameter_has_its_own_length(tmp_path):
+    code = _flat(_translate(tmp_path, SHADOWED, "metal"))
+    assert re.search(r"values_1\[0\] = uint\((int\()?2\)", code), code
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_lengths_and_elements_on_both_sides_of_a_hidden_name(tmp_path, target):
+    source = """
+shader Lengths {
+    buffer uint data[] @binding(0);
+    void put(buffer uint values[], uint i) {
+        uint before = uint(values.length());
+        {
+            uint values[2];
+            values[0] = uint(values.length());
+            values[1] = 7u;
+            before = before * 100u + values[0] * 10u + values[1];
+        }
+        values[i] = before;
+        values[i + 1u] = uint(values.length());
+    }
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() { put(data, 1u); }
+    }
+}
+"""
+    results = kernel_values(
+        tmp_path, source, target, [("I", [0] * 5)], 1, suffix=".cgl"
+    )
+    assert results == [[0, 527, 5, 0, 0]]
 
 
 def test_hlsl_output_compiles_with_dxc(tmp_path):
@@ -271,7 +304,8 @@ def test_metal_output_compiles(tmp_path):
     )
 
 
-def test_local_length_does_not_read_the_outer_readonly_storage_buffer(tmp_path):
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_local_length_does_not_read_the_outer_readonly_storage_buffer(tmp_path, target):
     source = """
     shader LocalLength {
         readonly buffer uint src[] @binding(0);
@@ -285,8 +319,6 @@ def test_local_length_does_not_read_the_outer_readonly_storage_buffer(tmp_path):
         }
         %s}
     """ % (COMPUTE % "dst[0] = count(src);")
-    with pytest.raises(
-        StorageBufferParameterUnsupportedError,
-        match="where a local declaration shadows it",
-    ):
-        _translate(tmp_path, source, "slang")
+    buffers = [("I", [1, 2, 3, 4, 5]), ("I", [0, 9])]
+    results = kernel_values(tmp_path, source, target, buffers, 1, suffix=".cgl")
+    assert results == [[1, 2, 3, 4, 5], [3, 9]]

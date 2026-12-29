@@ -153,20 +153,26 @@ def _is_pointer(statement):
     )
 
 
-def _indirect_names(function):
-    """The pointers of ``function``, except into uniform memory, and the variables whose address it takes."""
-    names = {
+def _exit_names(function):
+    """Choose an unused flag and find the variables that pointers may reach in one walk."""
+    taken = {parameter.name for parameter in function.parameters or []}
+    indirect = {
         parameter.name
         for parameter in function.parameters or []
         if isinstance(parameter.param_type, A.PointerType)
         and not _uniform_memory(parameter.param_type)
     }
     for node in _nodes(function.body):
+        if isinstance(node, (A.IdentifierNode, A.VariableNode)):
+            taken.add(getattr(node, "name", None))
         if _is_pointer(node):
-            names.add(node.name)
+            indirect.add(node.name)
         elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
-            names.add(_root(node.operand))
-    return names
+            indirect.add(_root(node.operand))
+    flag = FLAG
+    while flag in taken:
+        flag += "_"
+    return flag, indirect
 
 
 def _is_shared(declaration):
@@ -342,7 +348,8 @@ class _Program:
             held += "_"
         self.held[key] = held
         same = {parameter.name for parameter, even in zip(parameters, uniform) if even}
-        self.added.append((function, _Exits(self, function, same).held(held)))
+        values = _Uniformity(self, function, same)
+        self.added.append((function, _Exits(self, function, values).held(held)))
         return held
 
     def is_barrier(self, statement):
@@ -543,23 +550,13 @@ class _Uniformity:
 class _Exits:
     """Rewrites the returns of one function that only some invocations take before a barrier."""
 
-    def __init__(self, program, function, uniform=()):
+    def __init__(self, program, function, values):
         self.program = program
         self.function = function
-        self.values = _Uniformity(program, function, uniform)
+        self.values = values
         self.needed = set()
         # The variables that only invocations which still run have the values of, and those that pointers may reach.
         self.partial = set()
-        self.indirect = _indirect_names(function)
-        taken = {
-            getattr(node, "name", None)
-            for node in _nodes(function.body)
-            if isinstance(node, (A.IdentifierNode, A.VariableNode))
-        }
-        taken |= {parameter.name for parameter in function.parameters or []}
-        self.flag = FLAG
-        while self.flag in taken:
-            self.flag += "_"
 
     def rewrite(self):
         """The new statements of the function, or ``None`` when it keeps its own."""
@@ -570,6 +567,7 @@ class _Exits:
                 break
         else:
             return None
+        self.flag, self.indirect = _exit_names(self.function)
         start = A.LiteralNode(True, A.PrimitiveType("bool"))
         region = statements[index:]
         if self._is_exit(statement):
@@ -589,6 +587,7 @@ class _Exits:
 
     def held(self, name):
         """A copy of the function, called ``name``, that also takes whether its invocation is still running."""
+        self.flag, self.indirect = _exit_names(self.function)
         function = clone(self.function)
         function.name = name
         flag = A.ParameterNode(self.flag, A.PrimitiveType("bool"))
@@ -1085,7 +1084,7 @@ def keep_barriers_in_step(program, target) -> int:
     return _rewrite_exits(program, target, kernels, _Program(program, target))
 
 
-def _rewrite_exits(program, target, kernels, facts, functions=None):
+def _rewrite_exits(program, target, kernels, facts, functions=None, uniformity=None):
     """Rewrite exits using a barrier scan of the current program."""
     if facts.initial_sync.isdisjoint(facts.returning):
         return 0
@@ -1104,7 +1103,10 @@ def _rewrite_exits(program, target, kernels, facts, functions=None):
             or (target in SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue
-        statements = _Exits(facts, function, uniform).rewrite()
+        values = uniformity.get(id(function)) if uniformity is not None else None
+        if values is None:
+            values = _Uniformity(facts, function, uniform)
+        statements = _Exits(facts, function, values).rewrite()
         if statements is not None:
             function.body = A.BlockNode(statements)
             changed += 1

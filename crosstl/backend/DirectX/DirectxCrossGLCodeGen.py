@@ -67,6 +67,7 @@ from .import_tables import (
     HLSL_TEXTURE_GATHER_COMPONENTS,
     HLSL_TEXTURE_METHODS,
 )
+from .inline_spirv_builtins import builtin_conversions, place_builtins
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
 from .memory_barriers import write_memory_barriers
 from .min_precision_storage import store_min_precision
@@ -571,7 +572,7 @@ class HLSLToCrossGLConverter(
                 candidate = f"{candidate}_"
             renames[name] = candidate
             used_names.add(candidate)
-        return renames
+        return {**renames, **builtin_conversions(ast, self.map_type)}
 
     def render_function_identifier(self, name):
         if not isinstance(name, str):
@@ -753,6 +754,7 @@ class HLSLToCrossGLConverter(
         """Resolve the namespaces, element types, default arguments and templates of ``ast``."""
         add_default_argument_overloads(ast)
         resolve_namespaces(ast, self.refuse_import)
+        place_builtins(ast, self.refuse_import)
         self.name_resource_element_types(ast)
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)

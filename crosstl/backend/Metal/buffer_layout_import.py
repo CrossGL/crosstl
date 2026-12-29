@@ -444,6 +444,8 @@ class MetalBufferLayoutImport:
     def metal_layout_type(self, type_text, resolving):
         text = self.resolve_type_alias(type_text.strip())
         text = re.sub(r"^(?:(?:const|volatile)\s+)+", "", str(text)).strip()
+        # An atomic object has the size and alignment of its value (MSL section 6.15.2).
+        text = self.atomic_element_type(text.removeprefix("metal::")) or text
         generic = _GENERIC_VECTOR.match(text)
         if generic:
             text = f"{generic.group(1).split('::')[-1]}{generic.group(2)}"

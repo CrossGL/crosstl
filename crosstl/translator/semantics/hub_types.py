@@ -409,6 +409,17 @@ _WAVE_RESULTS = {
 }
 
 
+_SEPARATE_SAMPLER_TYPES = frozenset(
+    {
+        "sampler",
+        "samplerShadow",
+        "comparison_sampler",
+        "SamplerState",
+        "SamplerComparisonState",
+    }
+)
+
+
 class TypeScope:
     """Lexical scopes of declared names, plus the program's structures, constants and functions."""
 
@@ -478,6 +489,16 @@ class TypeScope:
     def is_declared(self, name) -> bool:
         return any(name in frame for frame in self._frames) or name in self._fallback
 
+    def is_separate_sampler(self, expr) -> bool:
+        """Whether ``expr`` is a sampler by itself, as the second argument of a texture call is in most languages."""
+        if isinstance(expr, A.FunctionCallNode):
+            return call_name(expr) == "sampler"
+        kind = self.node_type(expr)
+        while (element := element_type_node(kind)) is not None:
+            kind = element
+        name = kind if isinstance(kind, str) else getattr(kind, "name", None)
+        return name in _SEPARATE_SAMPLER_TYPES
+
     # Inference ------------------------------------------------------------------------------------------------
     def node_type(self, expr):
         """The ``TypeNode`` of a named, indexed or member expression (aggregates included), or ``None``."""
@@ -517,6 +538,10 @@ class TypeScope:
         """The member types of the structure that the type ``node`` names, in order, or ``None``."""
         members = self.structs.get(_struct_name(node))
         return None if members is None else list(members.values())
+
+    def struct_name(self, access):
+        """The name of the structure whose member ``access`` reads, or ``None``."""
+        return _struct_name(self._object_type(access))
 
     def _loads_an_element(self, expr) -> bool:
         """Whether ``expr`` is CrossGL's read of a buffer element, ``buffer_load(buffer, index)``."""
@@ -697,6 +722,8 @@ class TypeScope:
         if name in ("and", "or") and name not in self.functions:
             lanes = [value.lanes for value in map(self.infer, arguments) if value]
             return BOOL.with_lanes(max(lanes, default=1))
+        if name == "select" and len(arguments) == 3 and name not in self.functions:
+            return self._infer_selection(arguments[2], *arguments[:2])
         first = self.infer(arguments[0]) if arguments else None
         lanes = first.lanes if first is not None else 1
         if name in ("asuint", "floatBitsToUint"):
@@ -729,8 +756,6 @@ class TypeScope:
             return _PACKED_DOTS[name]
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
-        if name == "select" and len(arguments) == 3 and name not in self.functions:
-            return self._infer_selection(arguments[2], *arguments[:2])
         if name in SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:

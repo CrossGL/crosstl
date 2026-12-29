@@ -111,6 +111,13 @@ def probe_options(feature: Feature) -> dict:
         and feature.name == "integer-storage-image"
     ):
         return {"storage_image_formats": {"img": "r32ui"}}
+    # A Metal float texture and an OpenCL C image take their channel
+    # count from the host. Use the scalar view of the read/write fixture.
+    if feature.language in ("metal", "opencl") and feature.name in (
+        "read-write-image",
+        "array-of-images",
+    ):
+        return {"storage_image_formats": {"img": "r32f"}}
     # HLSL's normalized probe already carries [[vk::image_format("rgba8")]].
     if (
         feature.language in ("metal", "opencl")
@@ -257,9 +264,35 @@ def _validated(
     language: str, source: str, stage: str, entry: str = "", target: str = ""
 ) -> validators.Verdict:
     verdict = _verdict(language, source, stage, entry, target)
-    if verdict.accepted:
+    if verdict.accepted or verdict.timed_out:
         return verdict
     return validators.Verdict(False, validators.first_error(verdict.log, language))
+
+
+def validation_timeout(
+    feature: Feature,
+    direction: str,
+    language: str,
+    verdict: validators.Verdict,
+    *,
+    native: bool = False,
+    semantic: str = "",
+    partner: Feature | None = None,
+) -> Result:
+    """Keep the original score, with no compiler verdict or rejected shader to replay."""
+    subject = "the native probe" if native else "the translation"
+    tool = validators.TOOLS[language]
+    return Result(
+        feature,
+        direction,
+        "untested" if native else "wrong",
+        f"could not verify {subject}: {verdict.log}",
+        "" if native else tool,
+        semantic,
+        into=language if partner else "",
+        partner_target=partner.target if partner else "",
+        validation_timeout=tool,
+    )
 
 
 def _checked_translation(probe: probes.Probe, backend: str) -> str:
@@ -320,10 +353,18 @@ def _native_verdict(
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
     if feature.language == "gles" and language in ("gles", "crossgl"):
-        from . import gles_shared
+        from . import gles_fragments, gles_shared
 
+        dialect = probes.DIALECTS[language]
+        if gles_fragments.derivative(feature):
+            source = gles_fragments.derivative_source(feature.name, dialect)
+            return probes.Probe(
+                language,
+                source,
+                dialect.entry,
+                dialect.fragment_suffix or dialect.suffix,
+            )
         if gles_shared.accepts(feature):
-            dialect = probes.DIALECTS[language]
             source = gles_shared.source(feature.name, dialect)
             return probes.Probe(language, source, dialect.entry, dialect.suffix)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
@@ -340,20 +381,21 @@ def _output_reference(feature: Feature, language: str) -> probes.Probe:
     return _row_probe(feature, language)
 
 
-def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
-    """The feature as it is probed, and why the target rejects its own probe: an empty string when the target accepts
-    the probe or the check cannot run."""
+def _native_rejection(
+    feature: Feature, language: str
+) -> tuple[Feature, validators.Verdict | None]:
+    """Keep the typed failure of the target's own probe, including timeouts."""
     if language not in probes.DIALECTS or not validators.available(
         language, feature.target
     ):
-        return feature, ""
+        return feature, None
     try:
         native = _output_reference(feature, language)
     except probes.ProbeError:
-        return feature, ""
+        return feature, None
     _keep(feature, "output", language, "native" + native.suffix, native.source)
     feature, verdict = _native_verdict(feature, language, native.source, native.entry)
-    return feature, "" if verdict.accepted else verdict.log
+    return feature, None if verdict.accepted else verdict
 
 
 def _runs(feature: Feature, language: str) -> bool:
@@ -374,7 +416,7 @@ def _missing_validator(language: str, target: str) -> str:
 
 def _with_sources(result: Result, native: str, translated: str) -> Result:
     if result.feature.language == "opencl" and (
-        detail := opencl_output_difference(native, translated)
+        detail := opencl_output_difference(native, translated, result.feature)
     ):
         prefix = "after the round trip: " if result.direction == "input" else ""
         return replace(
@@ -405,9 +447,13 @@ def run_output(feature: Feature, language: str) -> Result:
     # has no spelling for it: the target lacks the feature, so a refusal would not be a gap of CrossTL's.
     probed, rejected = _native_rejection(feature, language)
     if rejected:
-        driver = gles_extensions.retry(feature, language, rejected)
+        if rejected.timed_out:
+            return validation_timeout(
+                probed, "output", language, rejected, native=True, semantic=semantic
+            )
+        driver = gles_extensions.retry(feature, language, rejected.log)
         if not driver:
-            return result("untested", f"the probe itself is rejected: {rejected}")
+            return result("untested", f"the probe itself is rejected: {rejected.log}")
     if probe is None:
         return result("refused", refusal)
     # The semantic id stays the one :func:`.semantic.lower` found for the usual target.
@@ -430,6 +476,10 @@ def run_output(feature: Feature, language: str) -> Result:
     if feature.target == "optix" and optix.query(translated) != feature.name:
         return result("wrong", f"translation lost the {feature.name} traversal query")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
+    if verdict.timed_out:
+        return validation_timeout(
+            feature, "output", language, verdict, semantic=semantic
+        )
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", verdict.log)
     comment = placeholders.placeholder(translated)
@@ -547,6 +597,8 @@ def run_input(feature: Feature, language: str) -> Result:
     if not validators.available(language, feature.target):
         return result("untested", _missing_validator(language, feature.target))
     feature, native = _native_verdict(feature, language, probe.source, probe.entry)
+    if native.timed_out:
+        return validation_timeout(feature, "input", language, native, native=True)
     if not native.accepted:
         driver = gles_extensions.retry(feature, language, native.log)
         if not driver:
@@ -578,6 +630,8 @@ def run_input(feature: Feature, language: str) -> Result:
     if feature.target == "optix" and optix.query(translated) != feature.name:
         return result("wrong", f"translation lost the {feature.name} traversal query")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
+    if verdict.timed_out:
+        return validation_timeout(feature, "input", language, verdict)
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", f"after the round trip: {verdict.log}")
     # A placeholder in the CrossGL import is gone from the translation back, which writes only its neutral value.

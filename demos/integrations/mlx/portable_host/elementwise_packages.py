@@ -192,6 +192,10 @@ PROFILES = (
 BINARY32 = frozenset({"float32", "bfloat16"})
 # Complex operations whose polar forms the unary proofs pin with atan2.
 COMPLEX_ATAN2 = frozenset({"Log", "Log2", "Log10", "ArcSin", "ArcCos"})
+# Complex operations that call Metal's plain ``sin`` and ``cos``. Direct3D lets
+# its own be off by 0.0008, more than MLX's tests allow (``mx.cos(z) ** 2``).
+COMPLEX_SINE = frozenset({"Exp", "LogAddExp", "Power"})
+ACCURATE_SINE = ("binary32_trigonometric_accuracy_profile", "portable")
 
 
 def signature(entry):
@@ -224,7 +228,11 @@ def operation_profiles(kernel, operation, dtype):
             profiles.extend(LOG2_PROFILES)
         if dtype == COMPLEX and operation in COMPLEX_ATAN2:
             profiles.append(("binary32_atan2_profile", "flush-subnormals"))
+        if dtype == COMPLEX and operation in COMPLEX_SINE:
+            profiles.append(ACCURATE_SINE)
         return tuple(profiles)
+    if dtype == COMPLEX and operation in COMPLEX_SINE:
+        profiles.append(ACCURATE_SINE)
     if operation == "ArcTan2":
         profiles.append(("binary32_atan2_profile", "flush-subnormals"))
     if operation == "Remainder" and dtype == "float16":

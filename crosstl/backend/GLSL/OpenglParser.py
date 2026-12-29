@@ -371,6 +371,7 @@ GEOMETRY_BUILTINS = {
 FRAGMENT_LAYOUT_QUALIFIERS = {
     "early_and_late_fragment_tests",
     "early_fragment_tests",
+    "post_depth_coverage",
     "depth_any",
     "depth_greater",
     "depth_less",
@@ -2923,14 +2924,18 @@ class GLSLParser:
         while True:
             self.skip_newlines()
             if self.is_array_constructor_suffix(expr):
+                element_type, sizes = expr.name, []
                 while self.current_token[0] == "LBRACKET":
                     self.eat("LBRACKET")
+                    size = None
                     if self.current_token[0] != "RBRACKET":
-                        self.parse_expression()
+                        size = self.parse_expression()
+                    sizes.append(size)
                     self.eat("RBRACKET")
                     self.skip_newlines()
                 args = self.parse_call_arguments()
                 expr = InitializerListNode(args)
+                expr.constructed_type = element_type, sizes
                 continue
             if self.current_token[0] == "LBRACKET":
                 self.eat("LBRACKET")

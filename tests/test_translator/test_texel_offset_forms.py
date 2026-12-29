@@ -1,4 +1,4 @@
-"""Scalar texel offsets and offsets on multisample textures, which HLSL alone has, on the targets that take vectors."""
+"""Texel offsets that are scalars or on multisample textures, which HLSL alone has, and offsets beside a level."""
 
 import re
 
@@ -54,6 +54,29 @@ def test_a_scalar_offset_becomes_a_vector(tmp_path, target, offsets):
     generated = translate(tmp_path, SCALAR, target)
     for offset in offsets:
         assert offset in generated
+    accepted(generated, target)
+
+
+@pytest.mark.parametrize("sampler", ["sampler s [[sampler(0)]]", ""])
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan", "wgsl", "slang"])
+def test_the_level_of_a_comparison_is_no_offset(tmp_path, target, sampler):
+    """``comparison_sampler``, as Metal's samplers are read for depth textures, is an argument of its own."""
+    path = tmp_path / "shader.metal"
+    parameter = f", {sampler}" if sampler else ""
+    local = "" if sampler else "constexpr sampler s(compare_func::less);"
+    path.write_text(f"""#include <metal_stdlib>
+using namespace metal;
+fragment float4 shadow(float4 p [[position]], float2 uv [[user(uv)]], depth2d<float> d [[texture(0)]],
+                       depth2d_array<float> layers [[texture(1)]]{parameter}) {{
+  {local}
+  float near = d.sample_compare(s, uv, 0.5f, level(0), int2(1, -1));
+  return float4(near, layers.sample_compare(s, uv, 1, 0.5f, level(0), int2(2, 3)), 0, 1);
+}}
+""")
+    generated = crosstl.translate(str(path), backend=target, format_output=False)
+    vector = {"opengl": "ivec2(", "wgsl": "vec2<i32>("}.get(target, "int2(")
+    if target != "vulkan":
+        assert f"{vector}2, 3)" in generated
     accepted(generated, target)
 
 

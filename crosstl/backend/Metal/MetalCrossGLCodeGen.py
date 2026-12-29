@@ -114,6 +114,7 @@ from .crossgl_codegen.texture_access import MetalTextureAccessMixin
 from .crossgl_codegen.type_mapping import MetalTypeMappingMixin
 from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
+from .cube_texels import read_cubes_as_arrays
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
 from .free_operator_names import OPERATOR_HELPER_PREFIX
@@ -132,6 +133,7 @@ from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
 )
+from .texture_atomics import mark_atomic_textures
 from .texture_levels import reads_texture_levels
 from .unreachable_recursion import drop_unused_recursive_functions
 
@@ -515,6 +517,8 @@ class MetalToCrossGLConverter(
         lower_array_pointers(ast)
         drop_helper_buffer_indices(ast)
         mark_const_cast_written_buffers(ast)
+        read_cubes_as_arrays(ast)
+        mark_atomic_textures(ast)
         import_function_constant_defaults(ast)
         self.read_textures_are_sampled = reads_texture_levels(ast)
         if self.bound_storage_formats is not None:
@@ -662,8 +666,8 @@ class MetalToCrossGLConverter(
         if getattr(self, "no_contraction_scope", False):
             linkage_annotations.append("@precise")
         code += "    " * indent
-        implicit_buffer_bindings = (
-            self.apply_implicit_stage_entry_buffer_bindings(func) if stage_entry else []
+        implicit_bindings = (
+            self.apply_implicit_stage_entry_bindings(func) if stage_entry else []
         )
         previous_variable_types = self.current_variable_types
         self.current_variable_types = dict(self.global_variable_types)
@@ -758,7 +762,7 @@ class MetalToCrossGLConverter(
         finally:
             self.current_parameter_scope = previous_parameter_scope
             self.current_elided_parameter_uses = previous_elided_parameter_uses
-            for param, attributes in implicit_buffer_bindings:
+            for param, attributes in implicit_bindings:
                 param.attributes = attributes
             self.pop_identifier_scope()
             self.template_binding_shadow_scopes.pop()
@@ -1200,6 +1204,9 @@ float {scalar}(float base, float exponent) {{
             if not isinstance(attr, AttributeNode):
                 continue
             name = attr.name
+            if name == "post_depth_coverage":
+                # A layout of the stage: see generate_fragment_execution_layouts.
+                continue
             args = (
                 [self.format_metadata_argument(a) for a in attr.args]
                 if attr.args

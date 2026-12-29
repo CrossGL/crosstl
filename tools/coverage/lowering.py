@@ -155,6 +155,9 @@ def lower(
     }
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-") as scratch:
         if language == "glsl":
+            source, error = validators.gles_patch_source(source, stage, scratch)
+            if error:
+                return "", error.log
             source = vulkan_glsl(source)
         elif language == "wgsl":
             source = validators.naga_source(source)
@@ -234,6 +237,7 @@ _EXTENSION_CAPABILITIES = {
     },
     "SPV_EXT_shader_stencil_export": {"StencilExportEXT"},
     "SPV_KHR_fragment_shader_barycentric": {"FragmentBarycentricKHR"},
+    "SPV_KHR_post_depth_coverage": {"SampleMaskPostDepthCoverage"},
     "SPV_KHR_ray_query": {"RayQueryKHR", "RayTraversalPrimitiveCullingKHR"},
     "SPV_KHR_ray_tracing": {"RayTracingKHR", "RayTraversalPrimitiveCullingKHR"},
     "SPV_KHR_ray_tracing_position_fetch": {

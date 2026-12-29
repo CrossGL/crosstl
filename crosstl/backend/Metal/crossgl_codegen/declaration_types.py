@@ -15,6 +15,7 @@ from ..MetalAst import (
     MemberAccessNode,
     VariableNode,
 )
+from ..texture_atomics import atomic_texel_format
 from ..type_layout import metal_type_layout
 from .support import (
     MetalAutoTypeInferenceError,
@@ -250,11 +251,7 @@ class MetalDeclarationTypeMixin:
             return False
         if descriptor[0] == "pointer":
             return True
-        if descriptor[0] not in {"scalar", "vector", "object"}:
-            return False
-        if descriptor[0] == "object" and self.is_metal_resource_type(metal_type):
-            return False
-        return True
+        return descriptor[0] in {"scalar", "vector", "object"}
 
     def inferred_metal_declaration_type(self, declaration, initializer=None):
         declared_type = self.metal_declaration_expression_type(declaration)
@@ -515,7 +512,7 @@ class MetalDeclarationTypeMixin:
                 return f"@{fmt}{marker}"
         if element_type == "half":
             return "@rgba16f @metal_texture_element_half"
-        return ""
+        return atomic_texel_format(var, element_type)
 
     def split_generic_arguments(self, inner):
         args = []

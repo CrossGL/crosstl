@@ -505,6 +505,81 @@ def test_dispatch_refuses_guard_damage_and_audit_refuses_wrong_values(
         audit(monkeypatch, event, "metal")
 
 
+@pytest.mark.parametrize(
+    ("dtype", "words", "quieted", "other"),
+    [
+        ("float16", [0x4200, 0x7D00, 0x4000, 0], 0x7F00, 0x7F01),
+        ("bfloat16", [0x4040, 0x7F81, 0x4000, 0], 0x7FC1, 0x7FC0),
+        ("float32", [0x40400000, 0x7FA00000, 0x40000000, 0], 0x7FE00000, 0x7FC00000),
+        (
+            "complex64",
+            [0x7FA0000040400000, 0x40000000, 0x3F80000000000000, 0],
+            0x7FE0000040400000,
+            0x7FE0000040400001,
+        ),
+    ],
+)
+def test_audit_accepts_a_nan_with_its_quiet_bit_set(
+    monkeypatch, tmp_path, dtype, words, quieted, other
+):
+    entry = sort_layout.entry_name("block", dtype, 4)
+    metadata = block_metadata(entry, (4,), (1,), 0)
+    outputs, event = run(
+        monkeypatch, tmp_path, "directx", entry, metadata, {"inp": words}, 4
+    )
+    signaling = max(words)
+    assert outputs["out"][3] == signaling
+
+    def change(word):
+        event["outputValues"]["out"][3] = word
+        event["outputHash"] = sort_dispatch.output_hash(entry, event["outputValues"])
+
+    change(quieted)
+    assert audit(monkeypatch, event, "directx")
+    change(other)
+    with pytest.raises(ValueError, match="stable LessThan order: out"):
+        audit(monkeypatch, event, "directx")
+
+
+@pytest.mark.parametrize(
+    ("target", "source", "changed"),
+    [
+        ("directx", 0x7F00, 0x7D00),
+        ("directx", 0xFF00, 0xFD00),
+        ("opengl", 0x7D00, 0x7F00),
+        ("metal", 0x7D00, 0x7F00),
+    ],
+)
+def test_sort_audit_keeps_the_original_nan_bits_except_for_directx_quieting(
+    monkeypatch, tmp_path, target, source, changed
+):
+    entry = sort_layout.entry_name("block", "float16", 4)
+    metadata = block_metadata(entry, (4,), (1,), 0)
+    _, event = run(
+        monkeypatch,
+        tmp_path,
+        target,
+        entry,
+        metadata,
+        {"inp": [0x4200, source, 0x4000, 0]},
+        4,
+    )
+    event["outputValues"]["out"][3] = source
+    event["outputHash"] = sort_dispatch.output_hash(entry, event["outputValues"])
+    assert audit(monkeypatch, event, target)
+    event["outputValues"]["out"][3] = changed
+    event["outputHash"] = sort_dispatch.output_hash(entry, event["outputValues"])
+    with pytest.raises(ValueError, match="stable LessThan order: out"):
+        audit(monkeypatch, event, target)
+
+
+def test_audit_compares_positions_exactly(monkeypatch, tmp_path):
+    # As a binary16 value this position would be a signaling NaN.
+    assert sort_evidence.quieted(sort_layout.INDEX_TYPE, 0x7D00) == 0x7D00
+    entry = sort_layout.entry_name("block", "float16", 4, argsort=True)
+    assert sort_layout.operand_types(entry)["out"] == sort_layout.INDEX_TYPE
+
+
 def test_compacted_records_keep_extents(monkeypatch, tmp_path):
     monkeypatch.setattr(sort_dispatch, "RETAINED_LIMIT", 64)
     monkeypatch.setattr(sort_evidence, "RETAINED_LIMIT", 64)

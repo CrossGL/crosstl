@@ -106,7 +106,7 @@ def test_spirv_uses_frem_for_the_operator_and_fmod_for_mod(tmp_path):
     assert code.count("OpFMod") == 1
 
 
-@pytest.mark.parametrize("backend", ["metal", "opengl", "cuda", "hip"])
+@pytest.mark.parametrize("backend", ["metal", "opengl"])
 def test_side_effecting_remainder_target_is_refused(tmp_path, backend):
     with pytest.raises(Exception, match="float-remainder-assignment-unsupported"):
         _translate(tmp_path, SIDE_EFFECT_TARGET, backend)
@@ -117,6 +117,13 @@ def test_native_remainder_assignment_evaluates_the_target_once(tmp_path, backend
     code = _translate(tmp_path, SIDE_EFFECT_TARGET, backend)
     assert code.count("k++") == 1
     assert "%= 2.0;" in code
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_cuda_and_hip_remainder_assignment_evaluates_the_target_once(tmp_path, backend):
+    code = _translate(tmp_path, SIDE_EFFECT_TARGET, backend)
+    assert code.count("k++") == 1
+    assert "fmodf(" in code
 
 
 def test_webgl_fragment_remainder_assignment(tmp_path):

@@ -93,9 +93,7 @@ class SlangStageParametersMixin:
         if fragment_output_rewrite is not None and not self.statement_body_terminates(
             body_statements
         ):
-            result += (
-                f"{self.indent()}return " f"{fragment_output_rewrite['local_name']};\n"
-            )
+            result += f"{self.indent()}{self.slang_return(fragment_output_rewrite['local_name'])}\n"
 
         if returns_value and body_statements and end_is_reachable(body_statements):
             # slangc wants a value where control reaches the end, which C++ leaves undefined.

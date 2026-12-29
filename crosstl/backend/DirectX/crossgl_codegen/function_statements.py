@@ -50,6 +50,8 @@ from ..tiled_status_reads import (
 from ..vk_locations import VK_LOCATION_ATTRIBUTE, check_function_return_vk_location
 from ..work_graph_import import NODE_STAGE, crossgl_node_entry_attributes
 
+_POST_DEPTH_COVERAGE = "vk::post_depth_coverage"
+
 
 def _binary32(value):
     try:
@@ -73,21 +75,23 @@ class FunctionStatementMixin:
         attributes = getattr(func, "attributes", []) or []
         if getattr(func, "qualifier", None) == NODE_STAGE:
             attributes = crossgl_node_entry_attributes(attributes)
-        early_tests = any(
-            str(getattr(attribute, "name", "")).lower() == "earlydepthstencil"
-            for attribute in attributes
-        )
+        names = {
+            str(getattr(attribute, "name", "")).lower() for attribute in attributes
+        }
+        early_tests = "earlydepthstencil" in names
         code = ""
         if early_tests and getattr(func, "qualifier", None) == "fragment":
             # [earlydepthstencil] is CrossGL's early_fragment_tests stage layout, as MSL's
             # [[early_fragment_tests]] imports; it is not a semantic of the function.
             code += "    " * indent + "layout(early_fragment_tests) in;\n"
+        if _POST_DEPTH_COVERAGE in names:
+            code += "    " * indent + "layout(post_depth_coverage) in;\n"
         check_function_return_vk_location(self, func)
         code += self.format_attributes(
             attributes,
             indent,
             set(skip_attribute_names or ())
-            | {VK_LOCATION_ATTRIBUTE}
+            | {VK_LOCATION_ATTRIBUTE, _POST_DEPTH_COVERAGE}
             | ({"earlydepthstencil"} if early_tests else set()),
         )
         precise_as_attribute = (

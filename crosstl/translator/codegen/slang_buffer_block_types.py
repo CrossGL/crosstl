@@ -1,24 +1,20 @@
-"""GLSL buffer blocks in the Slang generator: block discovery, scalar layout members and the Slang resource types that replace them."""
+"""GLSL buffer blocks in the Slang generator: block discovery and the Slang resource types that replace them."""
 
-from ..ast import ArrayNode
 from ..semantics.shader_records import is_shader_record_buffer
 from .array_utils import (
     evaluate_literal_int_expression,
     split_array_type_suffix,
 )
 from .glsl_buffer_layout import (
-    align_to,
+    GLSL_BUFFER_LAYOUTS,
     collect_lowered_glsl_buffer_blocks,
     glsl_buffer_block_node_type,
-    std430_layout_type_name,
 )
 from .hlsl_byteaddress_typed_access import hlsl_byteaddress_component_refusal
 
 
 class SlangBufferBlockTypesMixin:
     """GLSL buffer-block type members of ``SlangCodeGen``."""
-
-    byte_address_8_bit_access = True
 
     def collect_slang_glsl_buffer_blocks(self, node):
         declarations = self.collect_slang_resource_declaration_nodes(node)
@@ -44,13 +40,8 @@ class SlangBufferBlockTypesMixin:
             component_refusal=lambda info: hlsl_byteaddress_component_refusal(
                 self, info
             ),
+            layouts=GLSL_BUFFER_LAYOUTS,
         )
-        scalar_blocks, scalar_failures, scalar_struct_failures = (
-            self.collect_scalar_glsl_buffer_blocks(declarations)
-        )
-        self.lowered_glsl_buffer_blocks.update(scalar_blocks)
-        self.glsl_buffer_block_lowering_failures.update(scalar_failures)
-        self.glsl_buffer_block_struct_lowering_failures.update(scalar_struct_failures)
         self.decorate_slang_lowered_glsl_buffer_blocks(declarations)
         self.glsl_buffer_block_struct_names = {
             block["type_name"]
@@ -86,274 +77,6 @@ class SlangBufferBlockTypesMixin:
             if layout:
                 return layout
         return "std430"
-
-    def collect_scalar_glsl_buffer_blocks(self, declarations):
-        blocks = {}
-        var_failures = {}
-        struct_failures = {}
-        for node in declarations:
-            var_name = getattr(node, "name", getattr(node, "variable_name", None))
-            node_type = glsl_buffer_block_node_type(node)
-            if (
-                not var_name
-                or str(self.glsl_buffer_block_layout(node)).lower() != "scalar"
-                or not self.is_glsl_buffer_block_variable(node, node_type)
-            ):
-                continue
-
-            type_name = str(self.resource_base_type(node_type))
-            struct = self.structs_by_name.get(type_name)
-            if struct is None:
-                continue
-
-            members, failure_reason = self.scalar_glsl_buffer_struct_members(struct)
-            if not members:
-                if failure_reason:
-                    var_failures[var_name] = failure_reason
-                    struct_failures.setdefault(type_name, failure_reason)
-                continue
-
-            runtime_array = next(
-                (
-                    name
-                    for name, member in members.items()
-                    if member.get("runtime_array")
-                ),
-                None,
-            )
-            blocks[var_name] = {
-                "type_name": type_name,
-                "layout": "scalar",
-                "readonly": False,
-                "members": members,
-                "runtime_array": runtime_array,
-            }
-        return blocks, var_failures, struct_failures
-
-    def scalar_glsl_buffer_struct_members(self, struct):
-        offset = 0
-        members = {}
-        struct_members = getattr(struct, "members", []) or []
-        for index, member in enumerate(struct_members):
-            member_name = getattr(member, "name", None)
-            member_info = self.scalar_glsl_buffer_member_info(member)
-            if member_info is None:
-                return {}, (
-                    f"unsupported member {member_name or '<unnamed>'}: "
-                    "type is not supported by Slang scalar ByteAddressBuffer lowering"
-                )
-            if not member_name:
-                return {}, "unsupported unnamed buffer block member"
-
-            if member_info["is_array"]:
-                offset = align_to(offset, member_info["align"])
-                stride = align_to(member_info["size"], member_info["align"])
-                if member_info["array_size"] is None:
-                    if index != len(struct_members) - 1:
-                        return {}, (
-                            f"unsupported member {member_name}: runtime arrays "
-                            "must be the final buffer block member"
-                        )
-                    members[member_name] = {
-                        **member_info,
-                        "offset": offset,
-                        "stride": stride,
-                        "runtime_array": True,
-                    }
-                    continue
-
-                array_count = evaluate_literal_int_expression(
-                    member_info["array_size"], self.literal_int_constants
-                )
-                if array_count is None:
-                    return {}, (
-                        f"unsupported member {member_name}: fixed array size "
-                        "must be a literal integer"
-                    )
-                members[member_name] = {
-                    **member_info,
-                    "offset": offset,
-                    "stride": stride,
-                    "array_count": array_count,
-                    "runtime_array": False,
-                }
-                offset += stride * array_count
-                continue
-
-            offset = align_to(offset, member_info["align"])
-            members[member_name] = {
-                **member_info,
-                "offset": offset,
-                "runtime_array": False,
-            }
-            offset += member_info["size"]
-
-        return members, None
-
-    def scalar_glsl_buffer_member_info(self, member, type_stack=()):
-        member_type = getattr(member, "member_type", None)
-        is_array = False
-        array_size = None
-        if member_type is not None:
-            if str(type(member_type)).find("ArrayType") != -1:
-                is_array = True
-                array_size = member_type.size
-                member_type = member_type.element_type
-            type_name = self.convert_type_node_to_string(member_type)
-        elif isinstance(member, ArrayNode):
-            is_array = True
-            array_size = member.size
-            type_name = getattr(member, "element_type", getattr(member, "vtype", None))
-        elif hasattr(member, "vtype"):
-            type_name = member.vtype
-        else:
-            return None
-
-        type_name = str(type_name)
-        layout_type_name = std430_layout_type_name(type_name)
-        if layout_type_name is None:
-            # Not a value type: a structure is laid out, and named, as declared.
-            layout_type_name = type_name
-            type_info = self.scalar_glsl_buffer_struct_type_info(type_name, type_stack)
-        else:
-            type_info = self.scalar_glsl_buffer_type_info(layout_type_name, type_stack)
-        if type_info is None:
-            return None
-        return {
-            "type": type_name,
-            "layout_type": layout_type_name,
-            **type_info,
-            "slang_type": self.map_type(type_name),
-            "is_array": is_array,
-            "array_size": array_size,
-        }
-
-    def scalar_glsl_buffer_type_info(self, type_name, type_stack=()):
-        scalar_types = {
-            "bool": "bool",
-            "float": "float",
-            "int": "int",
-            "uint": "uint",
-        }
-        if type_name in scalar_types:
-            return {
-                "size": 4,
-                "align": 4,
-                "components": 1,
-                "component_type": scalar_types[type_name],
-            }
-
-        for prefix, component_type in (
-            ("bvec", "bool"),
-            ("vec", "float"),
-            ("ivec", "int"),
-            ("uvec", "uint"),
-            *((name, name) for name in scalar_types),
-        ):
-            if type_name.startswith(prefix):
-                suffix = type_name[len(prefix) :]
-                if suffix in {"2", "3", "4"}:
-                    components = int(suffix)
-                    return {
-                        "size": components * 4,
-                        "align": 4,
-                        "components": components,
-                        "component_type": component_type,
-                    }
-
-        matrix_info = self.scalar_glsl_buffer_matrix_type_info(type_name)
-        if matrix_info is not None:
-            return matrix_info
-
-        return self.scalar_glsl_buffer_struct_type_info(type_name, type_stack)
-
-    def scalar_glsl_buffer_matrix_type_info(self, type_name):
-        for columns in range(2, 5):
-            for rows in range(2, 5):
-                names = {f"mat{columns}x{rows}", f"float{rows}x{columns}"}
-                if columns == rows:
-                    names.add(f"mat{columns}")
-                if type_name not in names:
-                    continue
-                column_stride = rows * 4
-                return {
-                    "size": columns * column_stride,
-                    "align": 4,
-                    "matrix_columns": columns,
-                    "matrix_rows": rows,
-                    "column_stride": column_stride,
-                    "component_type": "float",
-                }
-        return None
-
-    def scalar_glsl_buffer_struct_type_info(self, type_name, type_stack):
-        if type_name in type_stack:
-            return None
-        struct = self.structs_by_name.get(type_name)
-        if struct is None:
-            return None
-
-        members, failure_reason = self.scalar_glsl_buffer_struct_members_with_layout(
-            struct, (*type_stack, type_name)
-        )
-        if failure_reason or not members:
-            return None
-
-        offset = 0
-        max_align = 0
-        for member in members.values():
-            offset = max(offset, member["offset"])
-            if member.get("runtime_array"):
-                return None
-            if member.get("is_array"):
-                offset += member["stride"] * member["array_count"]
-            else:
-                offset += member["size"]
-            max_align = max(max_align, member["align"])
-        if max_align == 0:
-            return None
-        return {
-            "size": align_to(offset, max_align),
-            "align": max_align,
-            "members": members,
-            "is_struct": True,
-        }
-
-    def scalar_glsl_buffer_struct_members_with_layout(self, struct, type_stack):
-        offset = 0
-        members = {}
-        struct_members = getattr(struct, "members", []) or []
-        for member in struct_members:
-            member_name = getattr(member, "name", None)
-            member_info = self.scalar_glsl_buffer_member_info(member, type_stack)
-            if member_info is None or not member_name:
-                return {}, "unsupported nested scalar buffer block member"
-            offset = align_to(offset, member_info["align"])
-            if member_info["is_array"]:
-                if member_info["array_size"] is None:
-                    return {}, "unsupported nested runtime array member"
-                array_count = evaluate_literal_int_expression(
-                    member_info["array_size"], self.literal_int_constants
-                )
-                if array_count is None:
-                    return {}, "unsupported nested nonliteral array size"
-                stride = align_to(member_info["size"], member_info["align"])
-                members[member_name] = {
-                    **member_info,
-                    "offset": offset,
-                    "stride": stride,
-                    "array_count": array_count,
-                    "runtime_array": False,
-                }
-                offset += stride * array_count
-                continue
-            members[member_name] = {
-                **member_info,
-                "offset": offset,
-                "runtime_array": False,
-            }
-            offset += member_info["size"]
-        return members, None
 
     def is_glsl_buffer_block_attribute(self, attr):
         attr_name = getattr(attr, "name", None)

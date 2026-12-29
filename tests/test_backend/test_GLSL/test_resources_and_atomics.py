@@ -4870,25 +4870,23 @@ def test_codegen_multisample_image_resource_array_queries_keep_explicit_formats(
     shader_ast = parse_crossgl(crossgl)
     assert shader_ast is not None
 
-    hlsl, hlsl_refusal = hlsl_partial_output(HLSLCodeGen().generate, shader_ast)
+    hlsl = HLSLCodeGen().generate(shader_ast)
     metal, metal_refusal = metal_partial_output(MetalCodeGen().generate, shader_ast)
     glsl = GLSLCodeGen().generate(shader_ast)
 
-    assert "Texture2DMS<float4> colorImages[4] : register(t0);" in hlsl
-    assert "Texture2DMSArray<uint4> counterLayers[4] : register(t4);" in hlsl
-    assert "int2 imageSize(Texture2DMS<float4> image)" in hlsl
-    assert "int textureSamples(Texture2DMSArray<uint4> tex)" in hlsl
-    assert "int2 queryColorSize(Texture2DMS<float4> images[4], int layer)" in hlsl
+    assert "RWTexture2DMS<float4> colorImages[4] : register(u0);" in hlsl
+    assert "RWTexture2DMSArray<uint4> counterLayers[4] : register(u4);" in hlsl
+    assert "int2 imageSize(RWTexture2DMS<float4> image)" in hlsl
+    assert "int textureSamples(RWTexture2DMSArray<uint4> tex)" in hlsl
+    assert "int2 queryColorSize(RWTexture2DMS<float4> images[4], int layer)" in hlsl
     assert (
-        "int queryCounterSamples(Texture2DMSArray<uint4> images[4], int layer)" in hlsl
+        "int queryCounterSamples(RWTexture2DMSArray<uint4> images[4], int layer)"
+        in hlsl
     )
     assert "return imageSize(images[layer]);" in hlsl
     assert "return textureSamples(images[layer]);" in hlsl
     assert "uint4 count = counterLayers[input.layer].Load(int3(0, 1, 2), 3);" in hlsl
-    assert (
-        "multisample image store: imageStore on RWTexture2DMSArray<uint4>"
-        in hlsl_refusal
-    )
+    assert "counterLayers[input.layer].sample[3][int3(0, 1, 2)] = " in hlsl
     assert "imageSamples(" not in hlsl
     assert "imageStore(" not in hlsl
 
@@ -13471,12 +13469,13 @@ def test_codegen_multisample_image_switch_match_fallbacks_stay_in_case_blocks():
     metal, metal_refusal = metal_partial_output(MetalCodeGen().generate, shader_ast)
     glsl = GLSLCodeGen().generate(shader_ast)
 
-    assert "Texture2DMS<float4> colorImage : register(t0);" in hlsl
-    assert "Texture2DMS<uint> counters : register(t1);" in hlsl
+    assert "RWTexture2DMS<float4> colorImage : register(u0);" in hlsl
+    assert "RWTexture2DMS<uint> counters : register(u1);" in hlsl
     assert "case 0:\n        case 1: {" in hlsl
     assert hlsl.count("case 0: {") == 1
     assert hlsl.count("float4 scoped") == 4
-    assert "multisample image store" in hlsl_refusal
+    assert hlsl.count("colorImage.sample[0][int2(") == 4
+    assert "multisample image store" not in hlsl_refusal
     assert "multisample image atomic" in hlsl_refusal
     assert "imageStore(" not in hlsl
     assert "imageAtomicAdd(counters" not in hlsl

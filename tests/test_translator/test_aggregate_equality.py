@@ -6,6 +6,7 @@ verbatim, which every reference compiler rejected, and CUDA and HIP compiled an 
 comparison.
 """
 
+import re
 import shutil
 import subprocess
 import textwrap
@@ -228,11 +229,22 @@ def test_operand_with_side_effects_is_refused(tmp_path, backend):
         Pair q;
         q.a = 1.0;
         q.b = 1.0;
-        outp[i] = make(outp[i]) == q ? 1.0 : 0.0;
+        while (make(outp[i]) == q) { outp[i] = 2.0; }
     """
     with pytest.raises(AggregateEqualityOperandError) as raised:
         translate(tmp_path, program(PAIR, body, helpers), backend)
     assert raised.value.code.endswith("aggregate-equality-impure-operand")
+    # Outside the header of a loop, the operand is stored once in front of the statement.
+    body = body.replace(
+        "while (make(outp[i]) == q) { outp[i] = 2.0; }",
+        "outp[i] = make(outp[i]) == q ? 1.0 : 0.0;",
+    )
+    code = translate(tmp_path, program(PAIR, body, helpers), backend)
+    if backend == "vulkan":
+        assert code.count("OpFunctionCall") == 1
+    else:
+        assert re.search(r"cgl_result_0\b.* = make\(", code)
+        assert len(re.findall(r"= make\(", code)) == 1
 
 
 def test_comparison_beyond_the_leaf_limit_is_refused(tmp_path):
@@ -247,13 +259,18 @@ def test_comparison_beyond_the_leaf_limit_is_refused(tmp_path):
     assert raised.value.code.endswith("aggregate-equality-unsupported")
 
 
-def test_struct_constructor_operand_is_refused_rather_than_repeated(tmp_path):
+def test_struct_constructor_operand_is_never_repeated(tmp_path):
     body = """
         Pair q;
         q.a = 1.0;
         q.b = 2.0;
         outp[i] = q != Pair(1.0, outp[i]++) ? 1.0 : 0.0;
     """
+    code = translate(tmp_path, program(PAIR, body), "metal")
+    assert "Pair cgl_result_0 = Pair{1.0, outp[i]++};" in code
+    assert code.count("outp[i]++") == 1
+    body = body.replace("outp[i] = q != Pair(1.0, outp[i]++) ? 1.0 : 0.0;", "")
+    body += "while (q != Pair(1.0, outp[i]++)) { q.a = 2.0; }"
     with pytest.raises(AggregateEqualityOperandError):
         translate(tmp_path, program(PAIR, body), "directx")
 

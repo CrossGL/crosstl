@@ -78,7 +78,8 @@ def test_a_constructor_takes_the_members_of_the_source(tmp_path):
             code.index("fn crosstl_make_O(") :
         ]
     )
-    assert len(re.findall(r"= crosstl_make_O\(", code)) == 2
+    assert "var o: O = O();" in code
+    assert len(re.findall(r"= crosstl_make_O\(", code)) == 1
     _validate(tmp_path, code)
 
 

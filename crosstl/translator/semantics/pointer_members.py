@@ -36,6 +36,7 @@ import copy
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import program_function_nodes
+from .builtin_input_reads import stage_entries
 from .hub_types import call_name, is_pure_callee, iter_functions, iter_structs
 from .memory_places import literal_int, pointee_type
 from .memory_pointer_arrays import is_pointer_array
@@ -53,7 +54,7 @@ from .rewrite import (
 from .scoped_walk import program_stages
 from .warp_helpers import HelperInliner
 
-__all__ = ["split_pointer_members"]
+__all__ = ["refused_pointer_members", "split_pointer_members"]
 
 # The targets whose output has no pointer that a structure could hold, whatever memory it points into. OpenCL C has one,
 # whose type names an address space that the declaration of a member often does not tell.
@@ -776,6 +777,43 @@ class _Splitter:
 
     # Functions ----------------------------------------------------------------------------------------------------
 
+    def touches_functions(self):
+        """Whether a function may need a split, or would prevent one.
+
+        A header can declare structures with pointers solely for the host.
+        Check the types and names that the splitter follows, including a
+        cast or a constructor without a declaration. A lambda always makes
+        the split fail, even if it never mentions the structure.
+        """
+        holders = self.pointers.keys()
+        for function in program_function_nodes(self.program):
+            if holders & _type_names(function.return_type) or any(
+                holders & _type_names(p.param_type) for p in function.parameters or []
+            ):
+                return True
+            if function.body is None:
+                continue
+            if not isinstance(function.body, A.BlockNode):
+                return True
+            for node in function.body.walk():
+                if isinstance(node, A.LambdaNode):
+                    return True
+                if isinstance(node, A.IdentifierNode) and node.name in holders:
+                    return True
+                if isinstance(node, A.FunctionCallNode) and call_name(node) in holders:
+                    return True
+                if isinstance(node, A.VariableNode):
+                    declared = node.var_type
+                elif isinstance(node, (A.CastNode, A.PointerReinterpretNode)):
+                    declared = node.target_type
+                elif isinstance(node, A.ConstructorNode):
+                    declared = node.constructor_type
+                else:
+                    continue
+                if holders & _type_names(declared):
+                    return True
+        return False
+
     def signature(self, function):
         """Parameter position -> ``(struct, form)`` for the parameters of ``function`` that are split."""
         found = {}
@@ -844,6 +882,10 @@ class _Splitter:
                 name in ("compute", "kernel") for name in _names(function.attributes)
             )
             self.function(function, is_entry)
+        self.split_declarations()
+
+    def split_declarations(self):
+        """Remove the pointer members and the structures that have no other fields."""
         for name, struct in self.structs.items():
             if name in self.pointers:
                 struct.members = [
@@ -928,6 +970,53 @@ def _in_shared_memory(program, structs):
     )
 
 
+def refused_pointer_members(program, target) -> bool:
+    """Whether the generator of ``target`` always refuses ``program`` for the pointers that its structures hold.
+
+    HLSL output writes such pointers itself in a program of one kernel only (:mod:`..codegen.resource_aggregates`).
+    """
+    if target != "directx" or len(program_stages(program)) < 2:
+        return False
+    holders = {
+        struct.name
+        for struct in program.structs or []
+        if isinstance(struct, A.StructNode)
+        and not getattr(struct, "generic_params", None)
+        and not _is_union_layout(struct)
+        for member in struct.members or []
+        if hasattr(member, "member_type")
+        and isinstance(_held_pointer(member), A.PointerType)
+    }
+    if not holders or _in_shared_memory(program, holders):
+        return False
+    entries = {id(entry) for _, entry, _, _ in stage_entries(program)}
+    taken, declared = set(), set()
+    for function in iter_functions(program):
+        names = taken if id(function) in entries else declared
+        for parameter in function.parameters or []:
+            names |= _type_names(parameter.param_type)
+        if isinstance(function.body, A.BlockNode):
+            for node in function.body.walk():
+                if isinstance(node, A.VariableNode):
+                    declared |= _type_names(node.var_type)
+    # The pointers in an argument buffer are resources of their own.
+    return bool(holders & declared) and not holders & _with_members(program, taken)
+
+
+def _with_members(program, names):
+    """``names`` and the types that the members of the structures of these names have."""
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    found, pending = set(), list(names)
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for member in getattr(structs.get(name), "members", None) or []:
+            pending.extend(_type_names(getattr(member, "member_type", None)))
+    return found
+
+
 def split_pointer_members(program, target, source="") -> None:
     """Keep the pointers of the structures of ``program`` in variables of their own for ``target``."""
     target = str(target or "").lower()
@@ -952,19 +1041,25 @@ def split_pointer_members(program, target, source="") -> None:
         # another type.
         program.annotations.setdefault(WORD_VIEWS, False)
         return
-    work = copy.deepcopy(program)
-    structs = {s.name: s for s in iter_structs(work) if isinstance(s, A.StructNode)}
-    splitter = _Splitter(work, structs, _taken(work))
+    structs = {s.name: s for s in iter_structs(program) if isinstance(s, A.StructNode)}
+    splitter = _Splitter(program, structs, set())
     # A union gives the bytes of its pointer to its other members.
-    if _in_shared_memory(work, set(splitter.pointers)) or any(
+    if _in_shared_memory(program, set(splitter.pointers)) or any(
         _is_union_layout(structs[name]) for name in splitter.pointers
     ):
         return
-    try:
-        splitter.run()
-    except _Unsplit:
-        return
-    vars(program).update(vars(work))
+    if splitter.touches_functions():
+        # Function rewriting can refuse partway through. Copy the member
+        # tables with the program so both refer to the same declarations.
+        splitter = copy.deepcopy(splitter)
+        splitter.taken = _taken(splitter.program)
+        try:
+            splitter.run()
+        except _Unsplit:
+            return
+        vars(program).update(vars(splitter.program))
+    else:
+        splitter.split_declarations()
     if target in _SPIRV_TARGETS:
         # Its generator has no form for a pointer that is declared without a value or passed by reference.
         program.annotations[WORD_VIEWS] = True

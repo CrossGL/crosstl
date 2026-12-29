@@ -30,6 +30,7 @@ from ..common_ast import (
     StructNode,
     VariableNode,
 )
+from .inline_spirv_builtins import name_builtins
 
 __all__ = [
     "TYPE_FIELDS",
@@ -189,6 +190,16 @@ class _Namespaces:
             taken.add(flat)
             self.table[key] = flat
         self._collect_enumerators()
+        for declaration, builtin in name_builtins(self.ast, self.refuse):
+            # A built-in value has CrossGL's name wherever the program names the variable.
+            path, name = (
+                tuple(getattr(declaration, "hlsl_namespace", ()) or ()),
+                declaration.name,
+            )
+            self.table[path + (name,)] = builtin
+            if not path:
+                self.global_names.discard(name)
+                namespaced.append(("global_variables", declaration, path, name))
         return namespaced
 
     def _collect_enumerators(self):

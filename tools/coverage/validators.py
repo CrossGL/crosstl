@@ -12,8 +12,10 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -260,6 +262,34 @@ def available(language: str, target: str = "") -> bool:
     return not missing(language, target)
 
 
+def _run_compiler(
+    arguments: list[str], *, cwd: str, env: dict[str, str] | None, timeout: int
+) -> subprocess.CompletedProcess[str]:
+    """Limit the whole compiler invocation, including the programs a driver launches."""
+    if os.name != "posix":
+        return subprocess.run(
+            arguments, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout
+        )
+    with subprocess.Popen(
+        arguments,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as driver:
+        try:
+            stdout, stderr = driver.communicate(timeout=timeout)
+        finally:
+            # A driver such as hipcc may leave children holding files or pipes. Signal
+            # only its private process group, before the context reaps the leader.
+            if driver.returncode is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(driver.pid, signal.SIGKILL)
+        return subprocess.CompletedProcess(arguments, driver.returncode, stdout, stderr)
+
+
 def run(
     arguments: list[str],
     cwd: str,
@@ -270,17 +300,17 @@ def run(
     the log leaves out standard output, where slangc lists the SPIR-V it failed to validate ahead of the error.
     """
     try:
-        result = subprocess.run(
+        result = _run_compiler(
             arguments,
-            capture_output=True,
-            text=True,
             timeout=TIMEOUT,
             cwd=cwd,
             env={**os.environ, **environment} if environment else None,
         )
     except subprocess.TimeoutExpired:
         return Verdict(
-            False, f"{arguments[0]} timed out after {TIMEOUT} s", timed_out=True
+            False,
+            f"{Path(arguments[0]).name} timed out after {TIMEOUT} s",
+            timed_out=True,
         )
     log = _ANSI.sub("", (result.stdout if stdout else "") + result.stderr)
     # Some compilers (mojo) print the scratch directory's real path, which on macOS is under /private; the longer
@@ -341,12 +371,50 @@ def _essl(name: str, source: str, scratch: str) -> Verdict:
 _GLES_VERSION = re.compile(r"\A(?:\s|//[^\n]*\n)*#\s*version\s+3[012]0\s+es\b")
 
 
+_ES_PATCH_STAGES = ("tessellation-control", "tessellation-evaluation")
+
+
+def gles_patch_source(
+    source: str, stage: str, scratch: str
+) -> tuple[str, Verdict | None]:
+    """Use the same stage as the project host for a guarded ES hull/domain pair.
+
+    glslang can accept an empty ES translation unit when both stage guards
+    are inactive. Check the raw file too so a malformed conditional cannot
+    disappear during stage selection. Do not inject reserved GL_ names.
+    """
+    if (
+        stage not in _ES_PATCH_STAGES
+        or "GL_TESS_" not in source
+        or not _GLES_VERSION.match(source)
+    ):
+        return source, None
+    from crosstl.project.pipeline import _toolchain_smoke_stdin
+
+    original = Path(scratch, "guarded." + GLSL_STAGES[stage])
+    original.write_text(source, encoding="utf-8")
+    selected = _toolchain_smoke_stdin("opengl", ["-S", GLSL_STAGES[stage]], original)
+    if selected != source:
+        syntax = run([*command("glslangValidator"), original.name], scratch)
+        if not syntax.accepted:
+            return "", syntax
+    return selected, None
+
+
 def _gles(name: str, source: str, stage: str, target: str, scratch: str) -> Verdict:
     """Check a shader with glslang as GLSL ES 3.00, 3.10 or 3.20, as its ``#version`` line names."""
     if not _GLES_VERSION.match(source):
         return Verdict(
             False, "error: the shader does not begin with #version 300, 310 or 320 es"
         )
+    if stage in _ES_PATCH_STAGES:
+        selected, error = gles_patch_source(source, stage, scratch)
+        if error:
+            return error
+        if selected != source:
+            name = "selected." + GLSL_STAGES[stage]
+            Path(scratch, name).write_text(selected, encoding="utf-8")
+        return _glsl(name, selected, stage, target, scratch, link=True)
     return _glsl(name, source, stage, target, scratch)
 
 
@@ -600,7 +668,9 @@ COMPILE_ARGUMENTS = {
 }
 
 
-def _glsl(name: str, source: str, stage: str, target: str, scratch: str) -> Verdict:
+def _glsl(
+    name: str, source: str, stage: str, target: str, scratch: str, *, link: bool = False
+) -> Verdict:
     # GL_EXT_ray_tracing and GL_EXT_mesh_shader exist only for SPIR-V 1.4 and later, so those shaders are checked
     # for Vulkan, as are probes whose feature only GLSL for Vulkan has.
     if stage in SPIRV_1_4_STAGES:
@@ -612,6 +682,8 @@ def _glsl(name: str, source: str, stage: str, target: str, scratch: str) -> Verd
     sized = host_sized_glsl(source)
     if sized != source:
         Path(scratch, name).write_text(sized)
+    if link:
+        environment.append("-l")
     return run([*command("glslangValidator"), *environment, name], scratch)
 
 
@@ -749,9 +821,10 @@ def naga_source(source: str) -> str:
 
 
 # The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
-# report nothing but the unknown name. naga's view index needs no directive.
+# report nothing but the unknown name. naga's view index and early depth test need no directive.
 _NAGA_EXTENSION = re.compile(
-    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)", re.M
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\(",
+    re.M,
 )
 
 

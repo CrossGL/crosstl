@@ -427,6 +427,77 @@ def test_spirv_metadata_shares_walks_only_until_the_pass_ends(monkeypatch):
     assert extra in generator.collect_ast_functions(shader)
 
 
+def test_spirv_metadata_reuses_only_the_original_function_list(monkeypatch):
+    from crosstl.translator.ast import FunctionNode
+
+    # A back link can make the list walk visit "second" before "nested".
+    # The program walk visits the nested function first.
+    nested = FunctionNode("nested", "void", [], [])
+    first = FunctionNode("first", "void", [], [nested])
+    second = FunctionNode("second", "void", [], [])
+    shader = ASTNode()
+    shader.functions = [first, second]
+    first.parent = shader
+    generator = VulkanSPIRVCodeGen()
+    functions = generator.collect_ast_functions(shader)
+    assert functions == [first, nested, second]
+    visits = []
+    walk = generator.walk_ast_nodes
+
+    def counted(root):
+        if root is functions:
+            visits.append(root)
+        return walk(root)
+
+    def inspect(program, group):
+        for _ in range(2):
+            found = generator.collect_ast_functions(group)
+            assert found == [first, second, nested]
+            found.clear()
+        assert len(visits) == 1
+
+        # A new specialization and edits to its body must be visible.
+        generated = FunctionNode("specialized", "void", [], [])
+        group[-1] = generated
+        assert generated in generator.collect_ast_functions(group)
+        extra = FunctionNode("extra", "void", [], [])
+        generated.body.append(extra)
+        assert extra in generator.collect_ast_functions(group)
+        group[-1] = second
+
+    monkeypatch.setattr(generator, "walk_ast_nodes", counted)
+    monkeypatch.setattr(generator, "_collect_spirv_function_metadata", inspect)
+    generator.collect_spirv_function_metadata(shader, functions)
+    first.body.clear()
+    shader.functions.pop()
+    assert generator.collect_ast_functions([first]) == [first]
+    assert generator._metadata_list_functions is None
+
+
+def test_fragment_interlock_search_uses_the_metadata_walk(monkeypatch):
+    from crosstl.translator.ast import FunctionCallNode
+    from crosstl.translator.codegen import spirv_fragment_interlock as interlock
+
+    shader = Parser(Lexer(SHADER).get_tokens()).parse()
+    shader.functions[0].body.statements.append(
+        FunctionCallNode(IdentifierNode("beginInvocationInterlockARB"), [])
+    )
+    generator = VulkanSPIRVCodeGen()
+
+    def inspect(program, functions):
+        interlock.plan_fragment_interlock(generator, program)
+        assert generator.fragment_interlock_calls
+
+    def repeated_walk(root):
+        pytest.fail("fragment interlock started a separate program walk")
+
+    monkeypatch.setattr(interlock, "walk_ast_values", repeated_walk)
+    monkeypatch.setattr(generator, "_collect_spirv_function_metadata", inspect)
+    generator.collect_spirv_function_metadata(
+        shader, generator.collect_ast_functions(shader)
+    )
+
+
 def test_spirv_call_index_keeps_stage_and_global_overloads_separate():
     source = """
     shader Program {

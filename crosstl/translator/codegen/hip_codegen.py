@@ -24,6 +24,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import HipRefusal
+from ..semantics.assignment_order import AssignmentOrder, assignment_order
 from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
@@ -31,6 +32,7 @@ from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
 from ..semantics.unsized_arrays import is_launch_sized
+from ..semantics.value_effects import ValueEffects
 from ..unhandled import UNHANDLED
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .comma_expressions import (
@@ -44,6 +46,7 @@ from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
+from .cuda_hip_assignment_values import assignment_with_target_once
 from .cuda_hip_compound_assignments import lowered_compound_assignment
 from .cuda_hip_pointee_types import dereferenced_type
 from .cuda_library_functions import rename_cuda_library_functions
@@ -260,6 +263,8 @@ class HipCodeGen(
         self.variable_counter = 0
         self.match_temp_variable_index = 0
         self.variable_types = {}
+        self.assignment_order = AssignmentOrder()
+        self.value_effects = ValueEffects()
         self.image_resource_accesses = {}
         self.surface_texels = {}
         self.buffer_resource_accesses = {}
@@ -321,6 +326,8 @@ class HipCodeGen(
         pending, and a rendered program that still carries a ``/* unsupported ... */`` loss marker is refused.
         """
         refuse_cooperative_matrices(node, label="HIP", target="hip")
+        self.assignment_order = assignment_order(node)
+        self.value_effects = ValueEffects(node)
         return merge_adjacent_cuda_barriers(
             self.refusals.run(self.render_checked_program, node)
         )
@@ -652,6 +659,9 @@ class HipCodeGen(
             )
         if diagnostic is not None:
             return diagnostic
+        in_steps = assignment_with_target_once(self, node)
+        if in_steps is not None:
+            return in_steps
         product = matrix_product_assignment(self, node.left, node.right, operator)
         if product is not None:
             return self.format_assignment_expression(product)

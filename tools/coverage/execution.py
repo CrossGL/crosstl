@@ -51,9 +51,9 @@ translation must declare that block too. Probes with different ordered inputs ke
 one that reads a clock or queries a ray query, because two runs of it need not agree.
 Integer inputs are small and non-negative, except for the signed overflow case of Rust saturating division.
 No probe shifts, extracts or inserts bits outside what every language defines. An atomic operation works on the
-output element, which starts as the harness's fill word, and none of those
-inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
-one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
+output element. The harness starts it at the fill word, except for the GLSL and WGSL functions returning
+the old word, where distinct starting values expose reads from the wrong lane. Atomic operands include
+the fill word and values on each side of it (:data:`_ATOMIC_WORDS`) to exercise both comparison outcomes.
 
 The two probes must write the same words. When the native output buffer holds only floats, NaNs may differ in their
 payloads. An integer such as -1 has the bits of a NaN too, so integer and mixed outputs keep every bit.
@@ -104,9 +104,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
+    atomic_results,
     bit_queries,
     executed,
     float_predicates,
+    float_results,
     gles_compute,
     gles_vulkan,
     half_words,
@@ -124,6 +126,7 @@ from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
+from .storage_writes import image_update
 
 # Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
@@ -378,7 +381,7 @@ def _writes_floats(native: str, language: str = "spirv") -> bool:
 
 def executable(result: Result) -> bool:
     """Whether a native host can evaluate this row, or the compute harness can supply its input buffers.
-    WebGL 2 runs graphics probes on its own browser host.
+    WebGL 2 runs graphics probes on its browser host. GLES can draw selected fragment rows.
 
     A translation matrix cell runs both modules as SPIR-V (:func:`runs_pair`), so :func:`_execute` compares the
     inputs the two modules bind there (:func:`bound_inputs`) instead of the names in the sources. A translation need
@@ -390,6 +393,10 @@ def executable(result: Result) -> bool:
         return True
     if result.feature.language == "webgl":
         return not result.into and webgl.accepts(result)
+    if result.feature.language == "gles" and result.feature.stage == "fragment":
+        from . import gles_fragments
+
+        return gles_fragments.accepts(result)
     if result.feature.stage != "compute" or ray_addresses.synthetic_address(
         result.feature
     ):
@@ -626,12 +633,33 @@ def as_spirv(
         **({"rust_profile": rust_profile} if rust_profile else {}),
     )
     if diagnostics is not None and not assembly and log.strip():
-        diagnostics.append(_excerpt(log))
+        diagnostics.append(log)
     if language == "hlsl":
         return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
         return lowering.without_unused_capabilities(assembly)
     return assembly
+
+
+_EMISSION_ERROR = re.compile(
+    r"^error\[(E[0-9]{4,5})\]:[^\n]*"
+    r"(?:\n[ \t]*--> probe(\.rs|\.slang):([1-9][0-9]{0,6}):([1-9][0-9]{0,5})$)?",
+    re.MULTILINE,
+)
+
+
+def _missing_module(role: str, language: str, diagnostics: list[str]) -> str:
+    """Identify an unmeasured shader without publishing paths, source lines or free-form compiler output."""
+    match = _EMISSION_ERROR.search(diagnostics[0]) if diagnostics else None
+    if not match:
+        return role
+    code, suffix, line, column = match.groups()
+    location = (
+        f", line {line}, column {column}"
+        if suffix == validators.SUFFIX[language]
+        else ""
+    )
+    return f"{role} ({code}{location})"
 
 
 def inputs(buffer: str, atomic: bool = False):
@@ -758,7 +786,7 @@ def mantissas(feature: Feature):
     keeps the argument's sign, or ``None`` when ``feature`` is not CrossGL's ``frexp`` of a float scalar or vector.
 
     The probe reads the argument as :func:`remainders` describes, passes a local for the exponent, and stores the
-    mantissa.
+    mantissa. The paired HLSL overload stores the exponents in the last two lanes of the same vector.
     """
     import numpy as np
 
@@ -775,7 +803,12 @@ def mantissas(feature: Feature):
     ):
         return None
     [x] = _arguments(result, 1)
-    return np.frexp(x)[0].astype(np.float32).reshape(-1).view(np.uint32)
+    fractions, powers = np.frexp(x)
+    if feature.language == "hlsl" and float_results.accepts(feature):
+        # The native check already requires these exact powers. Only the
+        # mantissa sign can differ under DXC's DXIL lowering.
+        fractions = np.column_stack((fractions, powers))
+    return fractions.astype(np.float32).reshape(-1).view(np.uint32)
 
 
 def saturations(feature: Feature):
@@ -1336,23 +1369,33 @@ def _case(
     capture,
     group: int,
     *,
+    interlocked=None,
+    out_init=None,
+    paired=None,
     bit_query=None,
     slots=None,
     omitted_input=False,
     half_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
+    update=None,
     classification=None,
 ):
     import numpy as np
 
     from tests.conformance.cases import Case
 
+    reads_storage = storage_write is not None or update is not None
     if receiver and identity.endswith("-translated"):
         receiver, data = receiver.translated(data)
 
     def check(_, output):
         capture[identity] = np.array(output)
+        if interlocked is not None:
+            kind = "atomic" if out_init is not None else "interlocked"
+            return atomic_results.check_native(
+                interlocked, capture[identity], THREADS, kind
+            )
         if bit_query is not None:
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
@@ -1377,9 +1420,19 @@ def _case(
                         f"expected {int(expected[i]):#010x} ({rule})"
                     )
                 }
+        if paired is not None:
+            # Apply the matrix's existing bound for approximate functions to
+            # the native reference only. Translation comparison stays unchanged.
+            return float_results.check_native(
+                paired,
+                capture[identity],
+                THREADS * WORDS,
+                _UNWRITTEN,
+                _ROUNDING * _LARGEST_DOT,
+            )
         if classification is not None:
             return float_predicates.check_native(classification, output, _UNWRITTEN)
-        if storage_write is not None and output[0] != 0:
+        if reads_storage and output[0] != 0:
             return False, {
                 "reason": "the storage probe must also write zero to outp[0]"
             }
@@ -1388,8 +1441,8 @@ def _case(
     threads, out_count = THREADS, THREADS * WORDS
     if receiver:
         threads, out_count = receiver.threads, receiver.out_count
-    elif storage_write is not None:
-        # Write-only image templates store to a fixed texel. A second lane would race
+    elif reads_storage:
+        # Storage image templates store to a fixed texel. A second lane would race
         # the first. Guard the output immediately after the one zero they also write.
         threads = out_count = 1
     return Case(
@@ -1402,9 +1455,11 @@ def _case(
         threads=threads,
         group=group,
         out_count=out_count,
+        out_init=out_init,
         writable_inputs=receiver.writable_inputs if receiver else (),
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
+        image_update=update,
         check=check,
         constants=constants,
         slots=slots,
@@ -1535,45 +1590,59 @@ def _execute(
         bit_query = bit_queries.prepare(
             result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
         )
+        interlocked = out_init = None
+        if not result.reference and atomic_results.accepts(result.feature):
+            out_init, interlocked = atomic_results.prepare(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if interlocked is None:
+                skipped[index] = (
+                    "the interlocked probe requires its original scalar input"
+                )
+                continue
+        paired = float_results.prepare(result, runtime, names, data, THREADS)
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
-        write = None
+        write = update = None
         if runs_as in ("spirv", "glsl") and (
-            expected := expected_storage_write(result.feature)
+            (expected := expected_storage_write(result.feature))
+            or (update := image_update(result.feature))
         ):
             if names != ("fin",):
                 skipped[index] = (
                     "its single-texel store requires a single float input buffer"
                 )
                 continue
-            data[0][0], write = expected
+            if update:
+                data[0][0] = update[1]
+            else:
+                data[0][0], write = expected
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
             # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
-            translation_errors = [] if cell else None
+            roles = ("native", "translated")
+            errors = {"native": [], "translated": []}
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
-                    diagnostics=translation_errors if role == "translated" else None,
+                    diagnostics=errors[role],
                     **(
                         {"rust_profile": result.rust_profile}
                         if spoken == "rust" and result.rust_profile
                         else {}
                     ),
                 )
-                for role, spoken, text in zip(
-                    ("native", "translated"), languages(result), result.sources
-                )
+                for role, spoken, text in zip(roles, languages(result), result.sources)
             ]
             if not all(texts):
-                if texts[0] and translation_errors:
+                if cell and texts[0] and errors["translated"]:
                     # Only compilation is known here. The reference has not run yet.
                     compiler = validators.TOOLS[result.into]
                     skipped[index] = (
-                        f"{compiler} writes no SPIR-V for the translation\n{translation_errors[0]}"
+                        f"{compiler} writes no SPIR-V for the translation\n{_excerpt(errors['translated'][0])}"
                         + (f"\n{STAND_IN}." if result.reference else "")
                     )
                     continue
@@ -1586,6 +1655,15 @@ def _execute(
                 )
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
+                if result.direction != PAIR:
+                    # The same compiler builds both shaders of a row. Name each missing
+                    # module without inferring that a shader compiled on its own has run.
+                    missing = [
+                        _missing_module(role, result.feature.language, errors[role])
+                        for role, text in zip(roles, texts)
+                        if not text
+                    ]
+                    skipped[index] += "\nMissing SPIR-V: " + " and ".join(missing)
                 continue
             if (
                 cell
@@ -1636,7 +1714,13 @@ def _execute(
         if half_reference is not None:
             within, floating = None, False
         elif _cell(result):
-            within = rounding(texts)
+            # Approximate arithmetic introduced by a translation cannot relax
+            # an exact word transfer, even when its output type is float.
+            within = (
+                None
+                if bit_query is not None or interlocked is not None
+                else rounding(texts)
+            )
             floating = within is not None
         else:
             within = None
@@ -1714,21 +1798,26 @@ def _execute(
                 constants,
                 outputs,
                 group,
+                interlocked=interlocked if role == "native" else None,
+                out_init=out_init,
+                paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
                 half_reference=half_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
+                update=update,
                 classification=classification if role == "native" else None,
             )
-            # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
+            # Supply the same texels when the target widens a 1D image to a single row.
             if (
                 role == "translated"
-                and result.into == "wgsl"
+                and result.into in {"wgsl", "gles"}
                 and _IMAGE_1D.search(texts[0])
             ):
                 case.row_texture_source = paths[0]
+                case.row_texture_target = result.into
             cases.append(case)
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
@@ -2096,7 +2185,7 @@ def comparison_tools(results: list[Result]) -> set[str]:
     comparisons = {
         (device, languages(result))
         for result in results
-        if result.direction == PAIR or gles_vulkan.accepts(result)
+        if result.direction == PAIR or _gles_vulkan_row(result)
         for device in (result.runtime, *result.runtime_failures)
         if device
     }
@@ -2436,7 +2525,7 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         if (
             not result.into
             and result.feature.language in _DIRECT
-            and not gles_vulkan.accepts(result)
+            and not _gles_vulkan_row(result)
         ):
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
@@ -2582,8 +2671,17 @@ def _kept(runtimes: str) -> executed.Kept | None:
     return executed.open_kept(runtimes, identities)
 
 
+def _gles_vulkan_row(result: Result) -> bool:
+    """Route an eligible ES row by its profile. Compute and graphics check eligibility separately."""
+    return (
+        result.feature.language == "gles"
+        and result.feature.target == "vulkan"
+        and not result.into
+    )
+
+
 def _label(result: Result) -> str:
-    if gles_vulkan.accepts(result):
+    if _gles_vulkan_row(result):
         return "gles (Vulkan)"
     own = result.feature.language
     return f"{own} to {result.into}" if result.into and result.into != own else own
@@ -2634,7 +2732,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
                 for r in results
                 if r.feature.language != "gles"
                 or r.into
-                or gles_vulkan.accepts(r) == vulkan
+                or _gles_vulkan_row(r) == vulkan
             ]
     # A WebGPU readback alone cannot establish that ordinary WGSL execution works for this row or cell.
     needs_naga = {

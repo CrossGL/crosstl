@@ -209,9 +209,13 @@ def test_wgsl_result_structures_name_their_concrete_types_and_probes_read_them()
     assert exchange.signature.result == Type.other(
         "__atomic_compare_exchange_result_i32"
     )
-    # The probe keeps the fraction, which the other languages' frexp and modf return.
-    assert "var r: vec3<f32> = frexp(a0).fract;" in probes.build(frexp, "wgsl").source
-    assert "var r: vec3<f32> = modf(a0).fract;" in probes.build(modf, "wgsl").source
+    # Read both fields from a single call and keep the lanes in separate output slots.
+    for feature, second in ((frexp, "vec3<f32>(pair.exp)"), (modf, "pair.whole")):
+        source = probes.build(feature, "wgsl").source
+        assert source.count(f"{feature.name}(") == 1
+        assert f"let pair = {feature.name}(a0);" in source
+        assert "outp[2u * i] = pair.fract;" in source
+        assert f"outp[2u * i + 1u] = {second};" in source
     # An atomic probe keeps its buffer element, so it drops the structure.
     exchanged = probes.build(exchange, "wgsl").source
     assert "_ = atomicCompareExchangeWeak(&outp[i], a1, a2);" in exchanged

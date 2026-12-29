@@ -366,37 +366,19 @@ class DirectXWaveIntrinsicMixin:
                 fill_expression=fill,
                 modulo_expression=modulo,
             )
-            return self.hlsl_wave_shuffle_result_conversion(operation, args, result)
+            return result
         self.required_hlsl_wave_shuffle_and_fill_up_types.add(mapped_value_type)
         helper_name = self.hlsl_wave_shuffle_and_fill_up_helper_name(mapped_value_type)
         result = f"{helper_name}({value}, {fill}, {delta}, {modulo})"
-        return self.hlsl_wave_shuffle_result_conversion(operation, args, result)
+        return result
 
-    def hlsl_wave_shuffle_bool_conversion(self, operation, args):
-        if operation not in self.HLSL_WAVE_SHUFFLE_VALUE_INTRINSICS or not args:
+    def hlsl_wave_number_as_bool(self, operation, args):
+        """Whether ``operation`` gives a number where the expression around it takes a bool, ``if (WaveActiveSum(x))``."""
+        expected = self.type_name_string(self.current_expression_expected_type)
+        if not expected or self.map_type(expected) != "bool":
             return False
-        expected_type = self.map_type(
-            self.type_name_string(self.current_expression_expected_type)
-        )
-        actual_type = self.map_type(
-            self.hlsl_wave_intrinsic_return_type(operation, args)
-        )
-        return expected_type == "bool" and actual_type in {
-            "int",
-            "int16_t",
-            "min16int",
-            "min12int",
-            "uint",
-            "uint16_t",
-            "min16uint",
-            "int64_t",
-            "uint64_t",
-        }
-
-    def hlsl_wave_shuffle_result_conversion(self, operation, args, expression):
-        if self.hlsl_wave_shuffle_bool_conversion(operation, args):
-            return f"(({expression}) != 0)"
-        return expression
+        actual = self.hlsl_wave_intrinsic_return_type(operation, args)
+        return self.is_scalar_value_type(actual) and self.map_type(actual) != "bool"
 
     def hlsl_wave_intrinsic_return_type(self, operation, args):
         if operation in WAVE_EXTENDED_OPERATIONS:
@@ -544,8 +526,6 @@ class DirectXWaveIntrinsicMixin:
         if not actual_type:
             return
         if self.hlsl_wave_result_context_matches(operation, actual_type, expected_type):
-            return
-        if self.hlsl_wave_shuffle_bool_conversion(operation, args):
             return
 
         raise DirectXRefusal(

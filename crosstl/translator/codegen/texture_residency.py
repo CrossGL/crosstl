@@ -123,15 +123,29 @@ _METAL_SPARSE_METHODS = frozenset(
 )
 _SIMPLE_OPERAND = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 _METAL_HELPER = "crosstl_texture_residency"
-# One overload per address space the texel may live in; the residency code is 0 when every texel was resident.
-_METAL_HELPER_TEXT = "".join(
-    f"template <typename T, typename U>\n"
-    f"inline int {_METAL_HELPER}(sparse_color<T> result, {space} U& texel) {{\n"
-    f"  texel = U(result.value());\n"
-    f"  return result.resident() ? 0 : 1;\n"
-    f"}}\n"
-    for space in ("thread", "threadgroup", "device")
-)
+_METAL_DEPTH_HELPER = "crosstl_depth_texture_residency"
+
+
+def _metal_helper_text(name, value):
+    """One overload per address space the texel may live in; the code is 0 when every texel was resident."""
+    return "".join(
+        f"template <typename T, typename U>\n"
+        f"inline int {name}(sparse_color<T> result, {space} U& texel) {{\n"
+        f"  texel = U({value});\n"
+        f"  return result.resident() ? 0 : 1;\n"
+        f"}}\n"
+        for space in ("thread", "threadgroup", "device")
+    )
+
+
+# A depth texture's texel is one number, which CrossGL reads as the first of four components.
+_DEPTH_TAIL = ["0.0", "0.0", "1.0"]
+_METAL_HELPER_TEXTS = {
+    _METAL_HELPER: _metal_helper_text(_METAL_HELPER, "result.value()"),
+    _METAL_DEPTH_HELPER: _metal_helper_text(
+        _METAL_DEPTH_HELPER, "float4(result.value(), 0.0, 0.0, 1.0)"
+    ),
+}
 
 
 def is_texture_residency_operation(operation) -> bool:
@@ -231,6 +245,10 @@ def metal_texture_residency_call(codegen, args, call_node=None):
     read, texel = split_texture_residency_call("metal", args, call_node)
     base_text = _render_read(codegen, read)
     parts = split_call_text(base_text)
+    helper = _METAL_HELPER
+    if parts and parts[0] == "float4" and parts[1][1:] == _DEPTH_TAIL:
+        helper = _METAL_DEPTH_HELPER
+        parts = split_call_text(parts[1][0])
     callee = parts[0] if parts else ""
     receiver, _, method = callee.rpartition(".")
     if not receiver or method not in _METAL_SPARSE_METHODS:
@@ -243,10 +261,10 @@ def metal_texture_residency_call(codegen, args, call_node=None):
             call_node,
         )
     sparse_text = join_call_text(f"{receiver}.sparse_{method}", parts[1])
-    codegen.__dict__.setdefault("metal_texture_residency_helpers", {})[
-        _METAL_HELPER
-    ] = _METAL_HELPER_TEXT
-    return f"{_METAL_HELPER}({sparse_text}, {codegen.generate_expression(texel)})"
+    codegen.__dict__.setdefault("metal_texture_residency_helpers", {})[helper] = (
+        _METAL_HELPER_TEXTS[helper]
+    )
+    return f"{helper}({sparse_text}, {codegen.generate_expression(texel)})"
 
 
 def metal_texture_resident_call(codegen, args, call_node=None):

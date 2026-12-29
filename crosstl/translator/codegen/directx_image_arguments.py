@@ -1265,6 +1265,17 @@ class DirectXImageArgumentMixin:
             component_kind, {"float": "float", "int": "int", "uint": "uint"}
         )
 
+    def sampled_texel_type(self, arguments):
+        """The four components that a sample, a gather or a fetch returns from its texture."""
+        texture = self.texture_argument_resource_type(arguments[0])
+        if texture is None:
+            texture = self.type_name_string(self.expression_result_type(arguments[0]))
+        texture = str(texture or "")
+        if re.match(r"[iu](?:sampler|texture)", texture):
+            return f"{texture[0]}vec4"
+        integer = re.search(r"<\s*(u?)int[1-4]?\b", texture)
+        return "vec4" if integer is None else f"{integer.group(1) or 'i'}vec4"
+
     def hlsl_storage_image_element_count(self, image_type):
         """Components of the HLSL element type of a storage image, or ``None``."""
         component_type = self.hlsl_storage_image_component_type(image_type)

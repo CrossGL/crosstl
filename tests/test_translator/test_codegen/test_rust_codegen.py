@@ -15658,6 +15658,28 @@ def test_vector_comparison_binary_operands_emit_boolean_lanes(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
+def test_bitwise_masks_broadcast_a_boolean_once_in_operand_order(tmp_path):
+    code = """
+    bool makeFlag() { return true; }
+    bvec4 makeMask() { return bvec4(false, true, false, true); }
+
+    void probe(bool enabled, bvec2 a, bvec3 b) {
+        let pair = (a & enabled);
+        let triple = (makeFlag() | b);
+        let flipped = (makeMask() ^ makeFlag());
+        let combined = (a & pair);
+        let scalar = (enabled ^ false);
+    }
+    """
+    generated = generate_code(parse_code(tokenize_code(code)))
+    assert "let pair: BVec2 = (a & BVec2::splat(enabled));" in generated
+    assert "let triple: BVec3 = (BVec3::splat(makeFlag()) | b);" in generated
+    assert "let flipped: BVec4 = (makeMask() ^ BVec4::splat(makeFlag()));" in generated
+    assert "let combined: BVec2 = (a & pair);" in generated
+    assert "let scalar: bool = (enabled ^ false);" in generated
+    assert_generated_rust_smoke_compiles(generated, tmp_path)
+
+
 def test_bool_vector_logical_binary_operands_emit_boolean_lanes(tmp_path):
     code = """
     bvec3 makeMask() {

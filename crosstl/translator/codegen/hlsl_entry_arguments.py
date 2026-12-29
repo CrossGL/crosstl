@@ -55,6 +55,7 @@ _SKIPPED_FIELDS = frozenset(
 )
 # A call's callee is a function name, never a reference to a hoisted argument.
 _CALLEE_FIELDS = frozenset({"function", "name"})
+_REFERENCE_CHILDREN = (A.ASTNode, list)
 
 
 def entry_argument_owner(declaration):
@@ -121,38 +122,37 @@ def drop_other_entry_arguments(program, entry_name):
         )
 
 
-def _kernel_order(program):
-    """The kernels that own hoisted declarations, in the order of their entries, then of their declarations."""
-    order = []
+def _kernel_functions(program):
+    """Every named entry, then every named module function, in source order."""
     for _stage_type, stage in getattr(program, "stages", {}).items():
-        name = getattr(getattr(stage, "entry_point", None), "name", None)
-        if isinstance(name, str) and name not in order:
-            order.append(name)
+        entry = getattr(stage, "entry_point", None)
+        if isinstance(getattr(entry, "name", None), str):
+            yield entry
     for function in getattr(program, "functions", []) or []:
-        name = getattr(function, "name", None)
-        if isinstance(name, str) and name not in order:
-            order.append(name)
-    for attribute in _DECLARATION_GROUPS:
-        for declaration in getattr(program, attribute, []) or []:
-            entry = entry_argument_owner(declaration)
-            if entry is not None and entry not in order:
-                order.append(entry)
-    return order
+        if isinstance(getattr(function, "name", None), str):
+            yield function
 
 
-def _kernel_declarations(program, kernel):
-    """``(node, signature)`` for each name ``kernel``'s hoisted declarations put in the global namespace.
+def _kernel_declarations(program):
+    """Group hoisted declarations once, preserving which kernel first owns a name.
 
-    A resource's signature is its declaration's structure; a cbuffer member has none, since a member of another
-    cbuffer is always a second declaration of the name.
+    Entries precede declarations whose kernels are no longer present. A resource has
+    a structural signature. A cbuffer member always defines a separate global name.
     """
+    grouped = {function.name: [] for function in _kernel_functions(program)}
     for declaration in getattr(program, "global_variables", []) or []:
-        if entry_argument_owner(declaration) == kernel:
-            yield declaration, declaration_signature(declaration)
+        kernel = entry_argument_owner(declaration)
+        if kernel is not None:
+            grouped.setdefault(kernel, []).append(
+                (declaration, declaration_signature(declaration))
+            )
     for cbuffer in getattr(program, "cbuffers", []) or []:
-        if entry_argument_owner(cbuffer) == kernel:
+        kernel = entry_argument_owner(cbuffer)
+        if kernel is not None:
+            members = grouped.setdefault(kernel, [])
             for member in getattr(cbuffer, "members", []) or []:
-                yield member, None
+                members.append((member, None))
+    return grouped
 
 
 def _taken_names(program):
@@ -175,9 +175,12 @@ def _taken_names(program):
             value = getattr(item, field, None)
             if isinstance(value, str):
                 taken.add(value)
-        stack.extend(
-            value for field, value in vars(item).items() if field not in _SKIPPED_FIELDS
-        )
+        # Names above are the only strings this walk reads. Keep nested
+        # containers, including a module's complete stage map.
+        for field, value in vars(item).items():
+            if value is None or type(value) is str or field in _SKIPPED_FIELDS:
+                continue
+            stack.append(value)
     return taken
 
 
@@ -186,8 +189,8 @@ def _rename_plan(program):
     owners = {}
     plan = {}
     taken = None
-    for kernel in _kernel_order(program):
-        for node, signature in _kernel_declarations(program, kernel):
+    for kernel, declarations in _kernel_declarations(program).items():
+        for node, signature in declarations:
             name = getattr(node, "name", None)
             if not isinstance(name, str) or not name:
                 continue
@@ -214,14 +217,29 @@ def _rename_plan(program):
 
 def _children(node):
     """The fields of ``node`` that can hold nodes, each distinct object once (a call keeps its args twice)."""
-    seen = set()
+    first = second = None
+    seen = None
     call = isinstance(node, A.FunctionCallNode)
     for field, value in vars(node).items():
+        if value is first or value is second or type(value) is str:
+            continue
         if field in _SKIPPED_FIELDS or (call and field in _CALLEE_FIELDS):
             continue
-        if id(value) in seen:
+        # The reference walk visits only nodes and lists. Most have at
+        # most two distinct children under several different field names.
+        if not isinstance(value, _REFERENCE_CHILDREN):
             continue
-        seen.add(id(value))
+        if first is None:
+            first = value
+        elif second is None:
+            second = value
+        else:
+            if seen is None:
+                seen = set()
+            key = id(value)
+            if key in seen:
+                continue
+            seen.add(key)
         yield value
 
 
@@ -304,16 +322,6 @@ def rename_references(function, renames):
     _References().visit(getattr(function, "body", None), dict(renames))
 
 
-def _kernel_functions(program, kernel):
-    for _stage_type, stage in getattr(program, "stages", {}).items():
-        entry = getattr(stage, "entry_point", None)
-        if getattr(entry, "name", None) == kernel:
-            yield entry
-    for function in getattr(program, "functions", []) or []:
-        if getattr(function, "name", None) == kernel:
-            yield function
-
-
 def _is_separate(program) -> bool:
     return not any(
         entry_argument_owner(declaration) is not None
@@ -324,13 +332,20 @@ def _is_separate(program) -> bool:
 
 def _apply_plan(program, plan) -> None:
     """Rename the declarations of ``plan``, nodes of ``program``, with their kernels' references to them."""
+    if not plan:
+        return
+    # Keep all overloads, including duplicate stages that share a name.
+    functions = {kernel: [] for kernel in plan}
+    for function in _kernel_functions(program):
+        if function.name in functions:
+            functions[function.name].append(function)
     references = _References()
     for kernel, declarations in plan.items():
         renames = {}
         for node, fresh in declarations:
             renames[node.name] = fresh
             node.name = fresh
-        for function in _kernel_functions(program, kernel):
+        for function in functions[kernel]:
             references.function(function, renames)
 
 

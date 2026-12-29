@@ -83,6 +83,8 @@ class Case:
     src: Path | None = None
     # Native SPIR-V whose one-dimensional textures the translation binds as single-row images.
     row_texture_source: Path | None = None
+    # GLSL ES has no 1D textures at all. WGSL keeps ordinary 1D textures.
+    row_texture_target: str = "wgsl"
     # A SPIR-V probe can omit the harness's unused input at slot 0 while retaining its output at slot 1.
     omitted_input: bool = False
     # A one-word load or store through the first input's Vulkan device address.
@@ -93,6 +95,9 @@ class Case:
     # A single write to the first texel of a storage image layer or texel buffer.
     # The tuple gives the dimension, format, layer and packed little-endian texel.
     storage_write: tuple[str, str, int, bytes] | None = None
+    # Add the increment to image zero's first texel and write it to the last image.
+    # The pair gives the descriptor count and the increment.
+    image_update: tuple[int, float] | None = None
     # Source compilation policy required by the case's oracle, independent of target flags.
     source_options: dict = field(default_factory=dict)
     # Vary deterministic Vulkan sampled-image payloads without changing the descriptor layout.

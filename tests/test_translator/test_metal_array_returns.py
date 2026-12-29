@@ -181,7 +181,7 @@ def test_glsl_array_returns_compile(tmp_path):
         ),
         (
             "float[2] same(float x[2]) { return x; }",
-            "S s = S(same(a), 1.0); outp[i] = s.v[1];",
+            "while (S(same(a), v).w < 3.0) { v += 1.0; } outp[i] = v;",
             "array member initializer",
         ),
     ],

@@ -21223,7 +21223,7 @@ kernel void k(device float* o [[buffer(0)]],
 
             compute {
                 void main() {
-                    ivec4 coord = ivec4(1, 2, 3, 0);
+                    ivec3 coord = ivec3(1, 2, 3);
                     vec4 color = imageLoad(cubeLayers, coord);
                     imageStore(cubeLayers, coord, color);
                 }

@@ -9,6 +9,7 @@ from ..CudaAst import (
     MemberAccessNode,
     VariableNode,
 )
+from ..function_literals import FunctionNameLiteral
 from ..keyword_renames import spells_built_in_type
 from ..ptx_half import half_bits_assignment
 
@@ -263,6 +264,8 @@ class CudaImportStatementMixin:
         return f"{obj}{operator}{member}"
 
     def visit_ArrayAccessNode(self, node):
+        if isinstance(node.array, FunctionNameLiteral):
+            return node.array.element(self, node.index)
         array = grouped_operand(self, node.array)
         index = self.visit(node.index)
         return f"{array}[{index}]"

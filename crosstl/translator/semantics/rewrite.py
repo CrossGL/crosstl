@@ -146,19 +146,37 @@ def child_values(node):
     if plan is None:
         plan = _field_plan(attributes)
     children = []
+    if not plan:
+        return children
     kinds = A.FIELD_KINDS
-    seen = ()
+    # As in child_slot_list, compare the first two fields by identity.
+    # A unary or binary expression often stores each child twice.
+    first = second = None
+    seen = None
     for field in plan:
         value = attributes[field]
         kind = kinds.get(type(value))
+        if kind == _LEAF:
+            continue
         if kind is None:
             kind = A.field_kind(value)
         if kind not in _SLOT_KINDS:
             continue
-        key = id(value)
-        if key in seen:
+        if first is None:
+            first = value
+        elif value is first:
             continue
-        seen += (key,)
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            if seen is None:
+                seen = set()
+            key = id(value)
+            if key in seen:
+                continue
+            seen.add(key)
         if kind == _NODE:
             children.append(getattr(node, field))
         elif kind == _LIST:
@@ -340,6 +358,11 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
         )
     if isinstance(expr, A.UnaryOpNode):
         return expr.op not in ("++", "--") and is_pure(expr.operand, pure_functions)
+    if isinstance(expr, A.TernaryOpNode):
+        return all(
+            is_pure(operand, pure_functions)
+            for operand in (expr.condition, expr.true_expr, expr.false_expr)
+        )
     if isinstance(expr, (A.CastNode, A.PointerReinterpretNode)):
         return is_pure(expr.expression, pure_functions)
     if isinstance(expr, A.FunctionCallNode):

@@ -317,6 +317,27 @@ class GlslExpressionTypes:
         return _arithmetic_type(op, left, right)
 
 
+def constructed_array(importer, operand, text):
+    """The operand ``text``; an array constructor keeps its type where nothing around a brace list gives it one."""
+    element_type, sizes = getattr(operand, "constructed_type", (None, []))
+    if element_type is None or None in sizes[1:]:
+        return text
+    extents = [
+        (
+            str(len(operand.elements))
+            if size is None
+            else importer.generate_expression(size)
+        )
+        for size in sizes
+    ]
+    suffix = "".join(f"[{extent}]" for extent in extents)
+    elements = ", ".join(
+        constructed_array(importer, element, importer.generate_expression(element))
+        for element in operand.elements
+    )
+    return f"{importer.convert_type(element_type)}{suffix}({elements})"
+
+
 def lower_aggregate_equality(importer, node, left, right):
     """CrossGL text for the GLSL equality ``node`` whose operands rendered as ``left`` and ``right``.
 
@@ -349,6 +370,8 @@ def lower_aggregate_equality(importer, node, left, right):
         ]
         return "(" + f" {joiner} ".join(terms) + ")"
     if kinds:
+        left = constructed_array(importer, node.left, left)
+        right = constructed_array(importer, node.right, right)
         return f"({left} {operator} {right})"
     raise GlslAggregateEqualityError(
         f"cannot determine the operand types of GLSL '{left} {operator} {right}'; GLSL compares vectors and matrices "

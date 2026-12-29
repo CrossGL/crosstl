@@ -378,10 +378,16 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
         "tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_every_pixel",
+        "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_point_coordinates",
+        "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample",
+        "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_routes_both_halves",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
+        "tests/test_translator/test_private_view_writes.py",
+        "tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
+        "tests/test_translator/test_union_shared_byte_writes.py",
     ]
     assert samplers["run"].split() == [
         *required,

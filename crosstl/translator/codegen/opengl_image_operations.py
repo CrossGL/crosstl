@@ -1307,10 +1307,10 @@ class OpenGLImageOperationMixin:
         source_name = self.current_glsl_source_function_name
         if (
             key
-            and key[1] == source_name
+            and key[1] in self.glsl_generic_helper_names.get(source_name, ())
             and source_name in self.glsl_resource_specialized_source_names
         ):
-            self.glsl_generic_helper_refusals.setdefault(source_name, []).append(reason)
+            self.glsl_generic_helper_refusals.setdefault(key, []).append(reason)
             return placeholder
         return self.refuse_lowering(reason, placeholder)
 
@@ -1322,7 +1322,11 @@ class OpenGLImageOperationMixin:
         its prototype stays, which GLSL accepts for a function that is never
         called. A refusal in a generic copy that is still called stands.
         """
-        dead = set(self.glsl_resource_specialized_source_names)
+        dead = {
+            emitted_name
+            for name in self.glsl_resource_specialized_source_names
+            for emitted_name in self.glsl_generic_helper_names.get(name, ())
+        }
         while True:
             called = {
                 target_key[1]
@@ -1334,9 +1338,9 @@ class OpenGLImageOperationMixin:
             if not live:
                 break
             dead -= live
-        for name, reasons in sorted(self.glsl_generic_helper_refusals.items()):
-            function_code = self.glsl_generic_helper_code.get(name)
-            if name in dead and function_code and code.count(function_code) == 1:
+        for key, reasons in sorted(self.glsl_generic_helper_refusals.items()):
+            function_code = self.glsl_generic_helper_code.get(key)
+            if key[1] in dead and function_code and code.count(function_code) == 1:
                 code = code.replace(function_code, "", 1)
                 continue
             for reason in reasons:
@@ -1349,6 +1353,12 @@ class OpenGLImageOperationMixin:
         rendered = [self.generate_expression(arg) for arg in args]
         if len(args) >= 2:
             rendered[1] = self.glsl_signed_coordinate_expression(args[1], rendered[1])
+            if self.is_multisample_storage_image_type(
+                self.texture_resource_type(args[0])
+            ):
+                rendered[2] = self.glsl_signed_coordinate_expression(
+                    args[2], rendered[2]
+                )
         return "{}({})".format(func_name, ", ".join(rendered))
 
     def is_integer_image_type(self, texture_type):

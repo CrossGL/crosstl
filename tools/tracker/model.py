@@ -73,6 +73,8 @@ class Finding:
     order_prefix: str = field(default="", kw_only=True)
     # Exact reports of individual jobs that failed again in this group, including the same step.
     previous: tuple[Finding, ...] = ()
+    # An older key shared by unrelated failures can still identify this exact cell.
+    previous_cell_key: str = field(default="", kw_only=True)
     # If these paths changed, earlier coverage can still establish the independent part of a group.
     recheck_after: tuple[str, ...] = ()
     independent: Finding | None = None

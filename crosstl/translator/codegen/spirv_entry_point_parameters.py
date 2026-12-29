@@ -499,7 +499,8 @@ class SpirvEntryPointParameterMixin:
             "3D": 3,
             "Cube": 3,
         }.get(metadata.get("dim", "2D"), 2)
-        if metadata.get("arrayed"):
+        # The third component of a cube array's coordinate numbers the faces of all its cubes.
+        if metadata.get("arrayed") and metadata.get("dim") != "Cube":
             component_count += 1
         return component_count
 
@@ -668,6 +669,7 @@ class SpirvEntryPointParameterMixin:
             "max_primitives",
             "max_total_threads_per_threadgroup",
             "max_total_threadgroups_per_mesh_grid",
+            "required_threads_per_threadgroup",
             "max_vertices",
             "maxprimitives",
             "maxtessfactor",

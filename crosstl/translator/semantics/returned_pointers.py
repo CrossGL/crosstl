@@ -7,6 +7,9 @@ with such a function was refused. :func:`inline_pointer_functions` replaces each
 an expression of its parameters by that expression, where the pointer it makes is used in place. Scalar arguments are
 converted to the parameter's type, as the call would.
 
+No target but Metal has a function that returns a texture, a sampler or an image either. :func:`inline_resource_functions`
+replaces its calls alike.
+
 A call stays when the function is overloaded, generic or does anything besides returning, or when an argument has an
 effect that would happen more or less than once. A function that no call names any more is dropped.
 
@@ -17,13 +20,21 @@ a call returns cannot be assigned. A written call that has to stay is refused.
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, type_from_node
+from .opaque_structs import _is_opaque
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import program_stages
 
-__all__ = ["TARGETS", "WrittenCallError", "inline_pointer_functions"]
+__all__ = [
+    "TARGETS",
+    "WrittenCallError",
+    "inline_pointer_functions",
+    "inline_resource_functions",
+]
 
 TARGETS = frozenset(
     {
@@ -67,7 +78,23 @@ def inline_pointer_functions(program, target) -> int:
     return replaced
 
 
-def _inline_all(program, accessors):
+def inline_resource_functions(program) -> int:
+    """Replace the calls of functions that only return a texture, a sampler or an image; returns how many."""
+    candidates = [f for f in iter_functions(program) if _is_opaque(f.return_type)]
+    if not candidates:
+        return 0
+    # A non-resource overload with the same name also makes a call ambiguous.
+    names = Counter(f.name for f in iter_functions(program))
+    accessors = {}
+    for function in candidates:
+        if names[function.name] == 1:
+            value = _returned(function)
+            if value is not None:
+                accessors[function.name] = (function, value)
+    return _inline_all(program, accessors, drop_unused=True) if accessors else 0
+
+
+def _inline_all(program, accessors, *, drop_unused=False):
     replaced = 0
     for _round in range(_DEPTH):
         found = sum(
@@ -76,7 +103,9 @@ def _inline_all(program, accessors):
         if not found:
             break
         replaced += found
-    if replaced:
+    # A target without resource returns also needs unused accessors removed,
+    # even when there were no calls to inline.
+    if replaced or drop_unused:
         _drop_uncalled(program, accessors)
     return replaced
 
@@ -348,13 +377,18 @@ def _drop_uncalled(program, accessors):
             for name, (function, _value) in accessors.items()
             if name not in called
         }
+        if not unused:
+            return
         before = len(list(iter_functions(program)))
         program.functions = [f for f in program.functions or [] if id(f) not in unused]
         for stage in program_stages(program):
             local = getattr(stage, "local_functions", None)
             if local:
                 stage.local_functions = [f for f in local if id(f) not in unused]
-        if len(list(iter_functions(program))) == before:
+        if (
+            len(unused) == len(accessors)
+            or len(list(iter_functions(program))) == before
+        ):
             return
 
 

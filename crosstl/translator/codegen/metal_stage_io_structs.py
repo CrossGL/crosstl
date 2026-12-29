@@ -282,6 +282,13 @@ class MetalStageIOStructMixin:
         }
 
     def metal_stage_io_lowered_field_semantics(self, semantic, field_count):
+        # The elements of a fragment output array go to consecutive colour attachments.
+        color = re.search(
+            r"\bcolor\((\d+)\)", self.map_semantic(semantic) if semantic else ""
+        )
+        if color is not None:
+            first = int(color[1])
+            return [f"color({first + index})" for index in range(field_count)]
         attribute_index = self.metal_attribute_index_from_semantic(semantic)
         if attribute_index is None:
             return [None] * field_count

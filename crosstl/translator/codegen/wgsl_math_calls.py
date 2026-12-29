@@ -387,7 +387,6 @@ class WGSLMathCallMixin:
                 "WGSL target supports clamp() calls with exactly 3 arguments; got "
                 f"{len(node.arguments)}"
             )
-        value_expr = self.generate_expression(node.arguments[0])
         value_type = self.expression_type(node.arguments[0])
         vector_type_name = self.vector_type_name(value_type)
         float_component = self.float_call_component("clamp", node.arguments)
@@ -397,27 +396,22 @@ class WGSLMathCallMixin:
         ):
             args = wgsl_mixed_integer_call_arguments(self, node.arguments)
             return f"clamp({', '.join(args)})"
+        args = self.convert_integer_call_arguments(
+            "clamp",
+            node.arguments,
+            [self.generate_expression(argument) for argument in node.arguments],
+        )
         if vector_type_name is None:
             # A float argument picks the float overload, so each integer argument converts to
             # float from its own value; through the mixed-integer u32 form a negative int
             # would wrap first.
-            args = self.convert_integer_call_arguments(
-                "clamp",
-                node.arguments,
-                [self.generate_expression(argument) for argument in node.arguments],
-            )
             return f"clamp({', '.join(args)})"
         if float_component is not None:
             vector_type_name = (
                 f"vec{self.vector_component_count(value_type)}<{float_component}>"
             )
         # generate_clamp_bound replicates a scalar bound, converted or not.
-        value_expr, lower, upper = self.convert_integer_call_arguments(
-            "clamp",
-            node.arguments,
-            [value_expr]
-            + [self.generate_expression(bound) for bound in node.arguments[1:]],
-        )
+        value_expr, lower, upper = args
         lower = self.generate_clamp_bound(node.arguments[1], vector_type_name, lower)
         upper = self.generate_clamp_bound(node.arguments[2], vector_type_name, upper)
         return f"clamp({value_expr}, {lower}, {upper})"
@@ -466,6 +460,15 @@ class WGSLMathCallMixin:
     BOOLEAN_CLASSIFICATION_FUNCTIONS = {"isnan", "isinf"}
     BOOLEAN_REDUCTION_FUNCTIONS = {"any", "all"}
 
+    def is_boolean_reduction(self, expr):
+        """Whether ``expr`` is ``any(...)`` or ``all(...)``, which make one bool of a vector."""
+        return (
+            isinstance(expr, FunctionCallNode)
+            and getattr(expr.function, "name", None) in self.BOOLEAN_REDUCTION_FUNCTIONS
+            and len(expr.arguments) == 1
+            and not self.is_user_function_name(expr.function.name)
+        )
+
     def boolean_expression_width(self, expr):
         """Component count of a ``bool`` or ``vecN<bool>`` expression, else ``None``."""
         expr_type = self.expression_type(expr)
@@ -500,14 +503,14 @@ class WGSLMathCallMixin:
             and not self.is_user_function_name(expr.function.name)
         ):
             return self.vector_component_count(self.expression_type(expr.arguments[0]))
+        if self.is_boolean_reduction(expr):
+            return 1
         if (
             isinstance(expr, FunctionCallNode)
             and isinstance(expr.function, IdentifierNode)
             and len(expr.arguments) == 1
             and not self.is_user_function_name(expr.function.name)
         ):
-            if expr.function.name in self.BOOLEAN_REDUCTION_FUNCTIONS:
-                return 1
             if expr.function.name in self.BOOLEAN_CLASSIFICATION_FUNCTIONS:
                 argument_type = self.expression_type(expr.arguments[0])
                 if argument_type is None:

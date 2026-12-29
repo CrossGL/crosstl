@@ -64,11 +64,8 @@ class _Projections(ScopedWalker):
         texture = self.scope.node_type(arguments[0]) if arguments else None
         count = _dimensions(texture)
         # A separate sampler stands between the texture and the coordinate.
-        at = 1
-        if len(arguments) > 1:
-            second = self.scope.node_type(arguments[1])
-            if str(getattr(second, "name", "")).lower().startswith("sampler"):
-                at = 2
+        separate = len(arguments) > 1 and self.scope.is_separate_sampler(arguments[1])
+        at = 2 if separate else 1
         coordinate = arguments[at] if len(arguments) > at else None
         value = self.scope.infer(coordinate) if coordinate is not None else None
         if count is None or value is None or not count < value.lanes <= 4:

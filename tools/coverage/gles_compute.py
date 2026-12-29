@@ -7,7 +7,15 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
-from . import bit_queries, gles_atomics, gles_counters, gles_images, gles_samplers
+from . import (
+    atomic_results,
+    bit_queries,
+    float_results,
+    gles_atomics,
+    gles_counters,
+    gles_images,
+    gles_samplers,
+)
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
@@ -123,13 +131,38 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
-    if feature.name in bit_queries.GLES and (
-        not bit_queries.es_row(result)
-        or inputs != ("iin",)
-        or not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source)
-        or not re.search(r"\bivec3\s+outp\s*\[\s*\]\s*;", source)
+    if feature.name in gles_atomics.OPERATIONS and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not atomic_results.accepts(feature)
+        or inputs != ("uin",)
     ):
         return False
+    if feature.name in float_results.GLES and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not float_results.accepts(feature)
+        or inputs != ("fin",)
+        or not re.search(r"\bfloat\s+fin\s*\[\s*\]\s*;", source)
+        or not re.search(r"\bvec3\s+outp\s*\[\s*\]\s*;", source)
+    ):
+        return False
+    if feature.name in bit_queries.GLES:
+        if not bit_queries.es_row(result):
+            return False
+        kind = feature.signature.params[0].type.scalar
+        buffer = "uin" if kind == "uint" else "iin"
+        output = "uvec3" if kind == "uint" else "ivec3"
+        if feature.signature.result.scalar == "float":
+            output = "vec3"
+        if (
+            inputs != (buffer,)
+            or not re.search(rf"\b{kind}\s+{buffer}\s*\[\s*\]\s*;", source)
+            or not re.search(rf"\b{output}\s+outp\s*\[\s*\]\s*;", source)
+        ):
+            return False
     return bool(
         result.feature.target != "vulkan"
         and inputs
@@ -143,7 +176,10 @@ def run(items: list[tuple[int, Result]], root: Path, workers: int):
     """Link and run the eligible GLSL ES probes on the same OpenGL ES context."""
     from . import linking
 
-    yield from linking.readbacks(items, root, workers)
+    # Draw on the fresh worker before any compute program can be marked for
+    # deletion while still current. The original result indexes remain intact.
+    ordered = sorted(items, key=lambda item: item[1].feature.stage != "fragment")
+    yield from linking.readbacks(ordered, root, workers)
 
 
 def _interface(source: str, count: int) -> bool:
@@ -293,13 +329,22 @@ def compare(
         atomic = feature in gles_atomics.OPERATIONS
         sampled = feature if feature in gles_samplers.PROBES else None
         bit_reference = None
+        paired = None
         if feature in bit_queries.GLES:
-            values = execution.inputs("iin")
+            values = execution.inputs(names[0])
             bit_reference = bit_queries.es_words(
                 feature, values, execution.THREADS, execution._UNWRITTEN
             )
             if bit_reference is None:
                 return {"unrun": "unexpected ES bit query input size"}
+            inputs = [values.tobytes()]
+        elif feature in float_results.GLES:
+            if tuple(names) != ("fin",):
+                return {"unrun": "expected one floating-point input for decomposition"}
+            values = execution.inputs("fin")
+            paired = float_results.parts(feature, values, execution.THREADS)
+            if paired is None:
+                return {"unrun": "unexpected ES decomposition input size"}
             inputs = [values.tobytes()]
         elif sampled:
             inputs = [gles_samplers.inputs(sampled, names).tobytes()]
@@ -315,10 +360,21 @@ def compare(
         vectors, width = _shape(native, kind)
         # Each three-component vector, including a matrix column, occupies four words.
         stride = 4 if width == 3 else width
-        count = execution.THREADS * (vectors * stride or execution.WORDS)
+        # Extended integer arithmetic and floating-point decomposition store two
+        # three-component vectors per invocation.
+        if atomic:
+            count = 2 * execution.THREADS
+        elif bit_reference is not None:
+            count = bit_reference.size
+        elif paired is not None:
+            count = execution.THREADS * 8
+        else:
+            count = execution.THREADS * (vectors * stride or execution.WORDS)
         initial = np.full(
             count + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
         )
+        if atomic:
+            atomic_results.seed(initial[: execution.THREADS], execution._UNWRITTEN)
         data = initial.tobytes()
         end = count * 4
         constants = _constants(feature)
@@ -329,8 +385,13 @@ def compare(
             if touched or reference[end:] != data[end:]:
                 return {"unrun": "its native probe did not produce a valid readback"}
             words = np.frombuffer(reference, dtype=np.uint32, count=count)
-            if bit_reference is not None:
-                ok, detail = bit_queries.check_native(bit_reference, words)
+            if paired is not None or bit_reference is not None:
+                if paired is not None:
+                    ok, detail = float_results.check_native(
+                        paired, words, count, execution._UNWRITTEN
+                    )
+                else:
+                    ok, detail = bit_queries.check_native(bit_reference, words)
                 if not ok:
                     return {
                         "unrun": (
@@ -357,12 +418,18 @@ def compare(
             elif atomic:
                 # A conditional update may legitimately leave a slot unchanged. Check
                 # every word and require some updates to have taken effect.
-                old = initial[:count]
+                old = initial[: execution.THREADS]
                 values = np.frombuffer(inputs[0], dtype=np.uint32)
                 expected = gles_atomics.expected(feature, values, old)
-                if np.array_equal(words, old) or not np.array_equal(words, expected):
+                if np.array_equal(expected, old) or not np.array_equal(
+                    words[: execution.THREADS], expected
+                ):
                     return {
                         "unrun": "native atomic update differs from the expected words"
+                    }
+                if not np.array_equal(words[execution.THREADS :], ~old):
+                    return {
+                        "unrun": "native atomic return differs from the expected words"
                     }
             else:
                 # Require every declared component, excluding padding. For structs with

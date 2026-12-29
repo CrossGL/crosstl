@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import validators
 
 HLSL = """
@@ -150,3 +151,28 @@ def test_kernels_translated_together_keep_their_own_buffers(tmp_path, backend):
         if validators.available(LANGUAGES[backend]):
             verdict = validators.validate(LANGUAGES[backend], shaders[name], "compute")
             assert verdict.accepted, verdict.log
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_local_hides_a_parameter_of_the_caller(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+void add(thread float& v, float k) { float t = v + k; v = t; }
+void outer(thread float& v, thread float& w) {
+  add(v, 1.0f);
+  { float v = w + 3.0f; add(v, 1.0f); w += v; }
+  for (int v = 0; v < 3; v++) w += float(v);
+  { float w = v; if (w > 2.0f) v += w; }
+  v *= 2;
+}
+[[kernel, max_total_threads_per_threadgroup(1)]]
+void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v = o[i], w = 1;
+  outer(v, w);
+  { float v = 2; o[i] += v; }
+  o[i] += v + 100 * w;
+}
+"""
+    options = {"source_options": {"threadgroup_size": (1, 1, 1)}}
+    (out,) = kernel_values(tmp_path, source, target, [("f", [1, 3])], 2, **options)
+    assert out == [907, 921]

@@ -70,6 +70,23 @@ def test_mlx_workflow_stays_below_the_size_github_accepts():
     assert size < 500_000, size
 
 
+def test_directx_workers_inherit_the_compiler_before_the_pinned_dxc():
+    workflow = yaml.safe_load((WORKFLOW_DIR / "demo-project-testing.yml").read_text())
+    for name, job in workflow["jobs"].items():
+        steps = job.get("steps", ())
+        installers = [step for step in steps if step.get("run") == DIRECTX_TOOLS_STEP]
+        if not installers:
+            continue
+        [compiler] = [
+            step
+            for step in steps
+            if step.get("uses", "").startswith("ilammy/msvc-dev-cmd@")
+        ]
+        assert compiler["if"] == "runner.os == 'Windows'", name
+        assert compiler["with"]["arch"] == "x64", name
+        assert steps.index(compiler) < steps.index(installers[0]), name
+
+
 def test_every_pinned_directx_tools_step_runs_the_one_checked_installer():
     """The Windows legs share one installer, so its pins cannot drift per job."""
 

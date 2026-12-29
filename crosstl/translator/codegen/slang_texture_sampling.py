@@ -82,7 +82,7 @@ class SlangTextureSamplingMixin:
                 if bias_reason:
                     return self.unsupported_texture_offset_call(func_name, bias_reason)
             expected_reason = self.texture_result_expected_type_unsupported_reason(
-                func_name, "float4"
+                func_name, self.sampled_value_type(args)
             )
             if expected_reason:
                 return self.unsupported_texture_offset_call(func_name, expected_reason)
@@ -110,7 +110,7 @@ class SlangTextureSamplingMixin:
             if offset_reason:
                 return self.unsupported_texture_offset_call(func_name, offset_reason)
             expected_reason = self.texture_result_expected_type_unsupported_reason(
-                func_name, "float4"
+                func_name, self.sampled_value_type(args)
             )
             if expected_reason:
                 return self.unsupported_texture_offset_call(func_name, expected_reason)
@@ -135,7 +135,7 @@ class SlangTextureSamplingMixin:
         if offset_reason:
             return self.unsupported_texture_offset_call(func_name, offset_reason)
         expected_reason = self.texture_result_expected_type_unsupported_reason(
-            func_name, "float4"
+            func_name, self.sampled_value_type(args)
         )
         if expected_reason:
             return self.unsupported_texture_offset_call(func_name, expected_reason)
@@ -145,6 +145,9 @@ class SlangTextureSamplingMixin:
         return self.slang_texture_method_call(
             texture_name, "SampleGrad", args, coord, ddx, ddy, offset
         )
+
+    def sampled_value_type(self, args):
+        return self.sampled_texture_value_type(self.get_expression_type(args[0]))
 
     def unsupported_texture_offset_call(self, func_name, reason):
         fallback = self.texture_result_diagnostic_fallback("float4")
@@ -210,7 +213,7 @@ class SlangTextureSamplingMixin:
         if func_name == "textureProj":
             if not extra_args:
                 expected_reason = self.texture_result_expected_type_unsupported_reason(
-                    func_name, "float4"
+                    func_name, self.sampled_value_type(args)
                 )
                 if expected_reason:
                     return self.unsupported_texture_projected_call(
@@ -226,7 +229,7 @@ class SlangTextureSamplingMixin:
                         func_name, bias_reason
                     )
                 expected_reason = self.texture_result_expected_type_unsupported_reason(
-                    func_name, "float4"
+                    func_name, self.sampled_value_type(args)
                 )
                 if expected_reason:
                     return self.unsupported_texture_projected_call(
@@ -250,7 +253,7 @@ class SlangTextureSamplingMixin:
                         func_name, offset_reason
                     )
                 expected_reason = self.texture_result_expected_type_unsupported_reason(
-                    func_name, "float4"
+                    func_name, self.sampled_value_type(args)
                 )
                 if expected_reason:
                     return self.unsupported_texture_projected_call(
@@ -274,7 +277,7 @@ class SlangTextureSamplingMixin:
                         func_name, bias_reason
                     )
                 expected_reason = self.texture_result_expected_type_unsupported_reason(
-                    func_name, "float4"
+                    func_name, self.sampled_value_type(args)
                 )
                 if expected_reason:
                     return self.unsupported_texture_projected_call(
@@ -298,7 +301,7 @@ class SlangTextureSamplingMixin:
             if lod_reason:
                 return self.unsupported_texture_projected_call(func_name, lod_reason)
             expected_reason = self.texture_result_expected_type_unsupported_reason(
-                func_name, "float4"
+                func_name, self.sampled_value_type(args)
             )
             if expected_reason:
                 return self.unsupported_texture_projected_call(
@@ -323,7 +326,7 @@ class SlangTextureSamplingMixin:
             if offset_reason:
                 return self.unsupported_texture_projected_call(func_name, offset_reason)
             expected_reason = self.texture_result_expected_type_unsupported_reason(
-                func_name, "float4"
+                func_name, self.sampled_value_type(args)
             )
             if expected_reason:
                 return self.unsupported_texture_projected_call(
@@ -346,7 +349,7 @@ class SlangTextureSamplingMixin:
             if grad_reason:
                 return self.unsupported_texture_projected_call(func_name, grad_reason)
             expected_reason = self.texture_result_expected_type_unsupported_reason(
-                func_name, "float4"
+                func_name, self.sampled_value_type(args)
             )
             if expected_reason:
                 return self.unsupported_texture_projected_call(
@@ -373,7 +376,7 @@ class SlangTextureSamplingMixin:
         if offset_reason:
             return self.unsupported_texture_projected_call(func_name, offset_reason)
         expected_reason = self.texture_result_expected_type_unsupported_reason(
-            func_name, "float4"
+            func_name, self.sampled_value_type(args)
         )
         if expected_reason:
             return self.unsupported_texture_projected_call(func_name, expected_reason)
@@ -704,9 +707,15 @@ class SlangTextureSamplingMixin:
                 texture_name, "SampleCmpLevel", args, coord, compare, lod, offset
             )
 
-        if len(extra_args) != 2:
+        has_offset = func_name == "textureCompareGradOffset"
+        if len(extra_args) != (3 if has_offset else 2):
             return self.unsupported_texture_compare_call(
-                func_name, "requires gradient x and gradient y arguments"
+                func_name,
+                (
+                    "requires gradient x, gradient y, and offset arguments"
+                    if has_offset
+                    else "requires gradient x and gradient y arguments"
+                ),
             )
         grad_reason = self.shadow_compare_gradient_rank_unsupported_reason(
             args[0], extra_args[0]
@@ -715,10 +724,19 @@ class SlangTextureSamplingMixin:
         )
         if grad_reason:
             return self.unsupported_texture_compare_call(func_name, grad_reason)
-        ddx = self.generate_expression(extra_args[0])
-        ddy = self.generate_expression(extra_args[1])
+        if has_offset:
+            offset_reason = self.shadow_compare_offset_rank_unsupported_reason(
+                args[0], extra_args[2]
+            )
+            if offset_reason:
+                return self.unsupported_texture_compare_call(func_name, offset_reason)
         return self.slang_texture_method_call(
-            texture_name, "SampleCmpGrad", args, coord, compare, ddx, ddy
+            texture_name,
+            "SampleCmpGrad",
+            args,
+            coord,
+            compare,
+            *(self.generate_expression(operand) for operand in extra_args),
         )
 
     def generate_texture_gather_compare(self, func_name, args):

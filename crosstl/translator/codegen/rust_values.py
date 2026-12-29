@@ -463,7 +463,7 @@ class RustValueMixin:
         return None
 
     def bool_vector_logical_plan(self, left_type, right_type, operator=None):
-        if operator not in {"&&", "||"}:
+        if operator not in {"&&", "||", "&", "|", "^"}:
             return None
 
         left_vector = self.vector_type_info(left_type)
