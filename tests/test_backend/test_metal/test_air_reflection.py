@@ -209,7 +209,6 @@ def _round_trip(monkeypatch, translated: str, moved: str):
     monkeypatch.setattr(
         runner, "_native_rejection", lambda feature, language: (feature, "")
     )
-    monkeypatch.setattr(runner, "parse_crossgl", lambda source: None)
     monkeypatch.setattr(runner, "_runs", lambda feature, language: False)
     translations = {"cgl": "r = sin(a0);", "metal": translated, "hip": translated}
     monkeypatch.setattr(
@@ -271,7 +270,6 @@ def _output(monkeypatch, stage: str, moved: str):
     monkeypatch.setattr(
         runner, "_native_rejection", lambda feature, language: (feature, "")
     )
-    monkeypatch.setattr(runner, "parse_crossgl", lambda source: None)
     monkeypatch.setattr(runner, "_runs", lambda feature, language: False)
     monkeypatch.setattr(runner, "translate", lambda *args: "fragment float4 f();")
     monkeypatch.setattr(
@@ -281,7 +279,10 @@ def _output(monkeypatch, stage: str, moved: str):
 
     def build(feature, dialect):
         checked.append(dialect)
-        return type("Probe", (), {"source": f"{dialect} probe", "suffix": ".cgl"})()
+        if dialect == "metal":
+            return probes.Probe(dialect, "metal probe", "f", ".metal")
+        source = f"shader Probe {{ {stage} {{ void main() {{}} }} }}"
+        return probes.Probe(dialect, source, "main", ".cgl")
 
     monkeypatch.setattr(probes, "build", build)
     differences = []

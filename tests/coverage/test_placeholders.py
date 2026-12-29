@@ -62,7 +62,6 @@ def _accept_everything(monkeypatch, translations):
     monkeypatch.setattr(
         runner, "_native_rejection", lambda feature, language: (feature, "")
     )
-    monkeypatch.setattr(runner, "parse_crossgl", lambda source: None)
     monkeypatch.setattr(
         runner, "translate", lambda source, suffix, backend, _: translations[backend]
     )

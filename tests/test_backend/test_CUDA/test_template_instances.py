@@ -152,3 +152,38 @@ def test_substitution_builds_one_matcher_per_instance(monkeypatch):
         ]
         assert field.member == "N"
     assert patterns == [("T", "N"), ("T", "N")]
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_type_traits_are_detected_once_but_folded_per_specialization(
+    tmp_path, monkeypatch, suffix
+):
+    from crosstl.backend.CUDA import template_instances
+
+    seen = []
+    original = template_instances.names_traits
+
+    def names_traits(function, parameters):
+        seen.append(function.name)
+        return original(function, parameters)
+
+    monkeypatch.setattr(template_instances, "names_traits", names_traits)
+    source = """
+        #include <type_traits>
+        template <typename T> __device__ int step(T a) {
+            if constexpr (std::is_same_v<T,int>) return int(a) + 3;
+            else return int(a) + 7;
+        }
+        template <int N> __device__ int inc(int a) { return a + N; }
+        __global__ void run(int* data) {
+            int x = data[0];
+            data[0] = inc<2>(step<int>(x));
+            data[1] = inc<4>(step<float>(float(x)));
+        }
+    """
+    code = _translate(tmp_path, source, "cgl", suffix)
+    assert sorted(seen) == ["inc", "step"]
+    assert "inc_2(step_int(x))" in code
+    assert "inc_4(step_float(f32(x)))" in code
+    assert "return (i32(a) + 3);" in code
+    assert "return (i32(a) + 7);" in code

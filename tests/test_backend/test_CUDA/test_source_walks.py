@@ -157,3 +157,20 @@ def test_library_lookup_only_types_operands_of_known_intrinsics():
     assert bfloat.name == "cgl_hadd_sat_bf16"
     assert "__half cgl_hadd_sat(" in sources[0]
     assert "__nv_bfloat16 cgl_hadd_sat_bf16(" in sources[0]
+
+
+def test_walk_finishes_operands_once_in_source_order_without_recursing():
+    first = VariableNode("int", "x")
+    second = VariableNode("int", "y")
+    call = FunctionCallNode("f", [first, (second, first)])
+    second.detail = SimpleNamespace(parent=call)
+    # Shared operands and metadata cycles must not lead to repeated rewrites.
+    assert list(walk(call, operands_first=True)) == [first, second.detail, second, call]
+
+    root = call
+    for _ in range(2500):
+        root = BinaryOpNode(root, "+", "1")
+    nodes = list(walk(root, operands_first=True))
+    assert len(nodes) == 2504
+    assert nodes[3] is call
+    assert nodes[-1] is root

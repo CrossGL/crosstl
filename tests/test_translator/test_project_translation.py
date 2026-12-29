@@ -414,6 +414,10 @@ SIMPLE_COMPUTE_CROSSL = textwrap.dedent("""
     }
     """).strip()
 KERNEL_ONLY_TARGETS = frozenset({"cuda", "hip"})
+INSTANTIATE_KERNEL = (
+    "#define instantiate_kernel(name, func, ...) template [[host_name(name)]] "
+    "[[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;\n"
+)
 
 ENTRY_SCOPED_COMPUTE_CROSSL = textwrap.dedent("""
     shader EntryScopedCompute {
@@ -2930,6 +2934,25 @@ def test_scan_report_records_runtime_reference_evidence(tmp_path):
             "symbol": "cudaMalloc",
         }
     ]
+
+
+def test_runtime_references_preserve_all_columns_and_rule_order_on_sparse_hits():
+    text = (
+        "\nno_cudaFree\r\n"
+        "hipFree(a); cudaMalloc(b); cudaFree(c); hipFree(d);\u2028"
+        "find_package(CUDAToolkit)\n"
+    )
+    references = (
+        (3, 13, "cuda", "runtime-api", "cudaMalloc"),
+        (3, 28, "cuda", "runtime-api", "cudaFree"),
+        (3, 1, "hip", "runtime-api", "hipFree"),
+        (3, 41, "hip", "runtime-api", "hipFree"),
+    )
+    scan = project_pipeline._runtime_text_references
+    assert scan(text, build_candidate=False) == references
+    assert scan(text, build_candidate=True) == references + (
+        (4, 1, "cuda", "build-system", "cuda-build-system"),
+    )
 
 
 def test_runtime_reference_scan_prunes_output_directory_before_descent(
@@ -12911,6 +12934,7 @@ def test_translate_project_materializes_mlx_metal_instantiate_kernel_entries(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_arange(name, itype, offset) \\
                 instantiate_kernel("arange" #name, arange, itype, offset)
 
@@ -12988,6 +13012,7 @@ def test_translate_project_materializes_template_helper_when_instantiations_exce
                 out[index] = in[index] + T(blocks);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("grid_float", grid_kernel, float)
             instantiate_kernel("grid_int", grid_kernel, int)
             instantiate_kernel("grid_uint", grid_kernel, uint)
@@ -13117,6 +13142,7 @@ def test_translate_project_materialized_metal_functor_header_empty_member_to_tar
         textwrap.dedent("""
             #include "ops.h"
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_binary(name, itype, op) \\
               instantiate_kernel("binary_" #name, binary_kernel, itype, op)
 
@@ -13231,6 +13257,7 @@ def test_translate_project_opengl_keeps_mlx_arange_instantiation_bindings_per_en
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_arange(tname, type) \\
                 instantiate_kernel("arange" #tname, arange, type)
 
@@ -13383,6 +13410,7 @@ def test_translate_project_opengl_materializes_mlx_explicit_template_helpers(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_copy(name, type, idx_type, offset) \\
                 instantiate_kernel("copy" #name, copy_values, type, idx_type, offset)
 
@@ -13441,6 +13469,7 @@ def test_translate_project_ignores_comment_words_before_mlx_metal_helpers(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_random(name, type) \\
                 instantiate_kernel("random" #name, random_values, type)
 
@@ -13484,6 +13513,7 @@ def test_translate_project_opengl_materializes_mlx_pointer_and_value_bindings(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_scale(name, type, out_type) \\
                 instantiate_kernel("scale" #name, scale_values, type, out_type)
 
@@ -13551,6 +13581,7 @@ def test_translate_project_ignores_unreachable_metal_template_family(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_copy(name, type) \\
                 instantiate_kernel("copy" #name, copy_values, type)
 
@@ -14154,6 +14185,7 @@ def test_translate_project_materializes_metal_rope_template_defaults_to_targets(
                 dst[gid] = freqs[gid] + T(N) + T(pos);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("rope_float32", rope, float, uint)
             instantiate_kernel("rope_freqs_float32", rope_freqs, float, uint)
             """).strip() + "\n",
@@ -15101,6 +15133,7 @@ kernel void gather_index(
   out[gid] = uint(loc) + uint(in[gid] != T(0));
 }
 
+#define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
 instantiate_kernel("gather_index_float", gather_index, float)
 """.strip() + "\n",
         encoding="utf-8",
@@ -16165,6 +16198,7 @@ def test_translate_project_bounds_mlx_like_plain_helper_scan_across_targets(tmp_
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_fp_quantized_nax(name, type) \\
                 instantiate_kernel("fp_quantized_nax_" #name, fp_quantized_nax, type)
 
@@ -16352,6 +16386,7 @@ def test_translate_project_opengl_materializes_mlx_accumulator_template_default(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_softmax(name, type) \\
                 instantiate_kernel("softmax" #name, softmax, type)
 
@@ -16459,6 +16494,7 @@ def test_translate_project_opengl_selects_specialization_through_local_alias(
                 out[gid] = T(Limits<U>::finite_min);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("use_limit_float", use_limit, float)
             """).strip() + "\n",
         encoding="utf-8",
@@ -16511,6 +16547,7 @@ def test_translate_project_opengl_resolves_local_constant_in_struct_template(
                 out[gid] = loader.values[0];
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("use_loader_float", use_loader, float)
             """).strip(),
         encoding="utf-8",
@@ -16671,6 +16708,7 @@ def test_translate_project_materializes_plain_helper_from_dependent_local_aliase
                 destination[gid] = loader_w.value;
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel(
                 "quantized_gather_float_nt",
                 quantized_gather,
@@ -16775,6 +16813,7 @@ def test_translate_project_folds_concrete_metal_sizeof_across_targets(tmp_path):
                 destination[gid] = scratch[lid];
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel(
                 "padded_copy_float", padded_copy, float, 64, 64)
             """).strip(),
@@ -16945,6 +16984,7 @@ def test_metal_project_materialization_resolves_struct_trait_default(tmp_path):
             out[gid] = T(shared[0]);
         }
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         instantiate_kernel("gemv_float", gemv, float)
         """).strip() + "\n"
     source_path = shader_dir / "gemv.metal"
@@ -17016,6 +17056,7 @@ def test_translate_project_opengl_materializes_mlx_softmax_implicit_helper(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_softmax(name, type) \\
                 instantiate_kernel("softmax" #name, softmax, type, float)
 
@@ -17092,6 +17133,7 @@ def test_translate_project_opengl_inlines_mlx_ordering_dependent_aliases(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_sort(name, type) \\
                 instantiate_kernel("sort" #name, block_sort, type)
 
@@ -17162,6 +17204,7 @@ def test_translate_project_opengl_materializes_mlx_auxiliary_template_default(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_attention(name, type) \\
                 instantiate_kernel("attention" #name, scaled_dot_product_attention, type)
 
@@ -17243,6 +17286,7 @@ def test_translate_project_opengl_materializes_quantized_local_template_alias(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_quantized(name, type, group_size, bits) \\
                 instantiate_kernel(#name "_" #type "_gs_" #group_size "_b_" #bits, name, type, group_size, bits)
 
@@ -17333,6 +17377,7 @@ def test_translate_project_metal_materializes_quantized_uint64_conditional_alias
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_quantized(name, type, group_size, bits) \
                 instantiate_kernel(#name "_" #type "_gs_" #group_size "_b_" #bits, name, type, group_size, bits)
 
@@ -17464,6 +17509,7 @@ def test_metal_project_materialization_propagates_local_constexpr_extents(
             output[0] = values[0] + T(shared[0]);
         }
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         instantiate_kernel("dispatch_float_4", dispatch, float, 4)
         """).strip() + "\n"
     source_path = shader_dir / "dispatch.metal"
@@ -17525,6 +17571,7 @@ def test_translate_project_materializes_helper_arguments_from_local_type_aliases
                 destination[gid] = T(value);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("local_alias_float", local_alias, float)
             """).strip(),
         encoding="utf-8",
@@ -17609,6 +17656,7 @@ def test_translate_project_resolves_scalar_alias_from_partial_specialization(
                 destination[gid] = T(value);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel(
                 "conditional_alias_float", conditional_alias, float, 4)
             """).strip(),
@@ -17690,6 +17738,7 @@ def test_translate_project_deduces_helpers_from_nested_lexical_declarations(
                 }
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("nested_helper_float", nested_helper, float)
             """).strip(),
         encoding="utf-8",
@@ -17742,6 +17791,7 @@ def test_translate_project_opengl_materializes_fft_auxiliary_template_alias(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_fft(tg_mem_size, in_T, out_T, step, real) \\
                 instantiate_kernel("four_step_mem_" #tg_mem_size "_" #in_T "_" #out_T, four_step_fft, tg_mem_size, in_T, out_T, step, real)
 
@@ -18514,6 +18564,7 @@ def test_translate_project_materializes_masked_gemv_local_kernel_alias(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_gemv(name, type, out_mask_t, op_mask_t, bm, bn) \\
                 instantiate_kernel(#name "_" #type "_" #out_mask_t "_" #op_mask_t, name, type, out_mask_t, op_mask_t, bm, bn)
 
@@ -18643,6 +18694,7 @@ def test_translate_project_opengl_propagates_steel_conv_helper_template_binding(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_conv(name, type) \\
                 instantiate_kernel("steel_conv_" #name, steel_conv_general, type)
 
@@ -18715,6 +18767,7 @@ def test_translate_project_opengl_propagates_steel_gemm_accumulator_binding(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_gemm(name, type) \\
                 instantiate_kernel("steel_gemm_" #name, steel_gemm_splitk, type)
 
@@ -18798,6 +18851,7 @@ def test_metal_project_materialization_concretizes_steel_attention_tile_helper(
         #include <metal_stdlib>
         using namespace metal;
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         #define instantiate_attn(name, type, bq, bk) \\
             instantiate_kernel("steel_attention_" #name, attention, type, bq, bk, float)
 
@@ -18901,6 +18955,7 @@ def test_metal_project_materialization_deduces_tile_helper_from_struct_fields(
         #include <metal_stdlib>
         using namespace metal;
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         #define instantiate_attn(name, type, rows, cols, depth) \\
             instantiate_kernel("steel_attention_fields_" #name, attention, type, rows, cols, depth)
 
@@ -19123,6 +19178,7 @@ def test_translate_project_opengl_prototypes_later_materialized_steel_helper(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_attention(name, type) \
                 instantiate_kernel("steel_attention_" #name, attention, type)
 
@@ -19332,6 +19388,7 @@ def test_metal_project_materialization_concretizes_steel_attention_load_helper(
         #include <metal_stdlib>
         using namespace metal;
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         #define instantiate_attn(name, type, rows, cols) \\
             instantiate_kernel("steel_attention_nax_" #name, attention_nax, type, rows, cols)
 
@@ -19409,6 +19466,7 @@ def test_translate_project_opengl_missing_accumulator_template_diagnostic(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_reduce(name, type) \\
                 instantiate_kernel("reduce" #name, reduce_values, type)
 
@@ -19446,7 +19504,7 @@ def test_translate_project_opengl_missing_accumulator_template_diagnostic(
             "reason": "missing-template-arguments",
             "sourceDeclaration": {
                 "file": "shaders/reduction.metal",
-                "line": 7,
+                "line": 8,
                 "column": 1,
                 "name": "reduce_values",
             },
@@ -19663,6 +19721,7 @@ def test_translate_project_opengl_rejects_post_materialization_template_type_lea
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_attention(name, type) \\
                 instantiate_kernel("attention_" #name, attention, type)
 
@@ -19728,7 +19787,7 @@ def test_translate_project_opengl_rejects_post_materialization_template_type_lea
                 "reason": "missing-template-arguments",
                 "sourceDeclaration": {
                     "file": "steel_attention_epilogue.metal",
-                    "line": 7,
+                    "line": 8,
                     "column": 1,
                     "name": "BlockMMA",
                 },
@@ -19760,7 +19819,7 @@ def test_translate_project_opengl_rejects_post_materialization_template_type_lea
                 "targetBackend": "opengl",
                 "declarationLocation": {
                     "file": "steel_attention_epilogue.metal",
-                    "line": 7,
+                    "line": 8,
                     "column": 1,
                 },
             }
@@ -19801,6 +19860,7 @@ def test_translate_project_opengl_materializes_mlx_sdpa_block_typedef_alias(
               out[gid] = T(q[0]);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("sdpa_vector_float32", sdpa_vector, float)
             """).strip() + "\n",
         encoding="utf-8",
@@ -19883,6 +19943,7 @@ def test_translate_project_opengl_materializes_mlx_steel_gemm_epilogue_default(
               out[gid] = mma_op.value;
             }}
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("{host_name}", {kernel_name}, half)
             """).strip() + "\n",
         encoding="utf-8",
@@ -35255,6 +35316,7 @@ def test_translate_project_directx_translates_mlx_steel_issue_943_frontier(
                 #include <metal_stdlib>
                 using namespace metal;
 
+                #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
                 #define instantiate_steel(name, itype, offset) \\
                     instantiate_kernel("issue943_" #name, steel_kernel, itype, offset)
 
@@ -49795,6 +49857,7 @@ def test_translate_project_evaluates_specialized_struct_member_assertions(tmp_pa
                 out[0] = T(loader.value);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("launch_one", launch, int, 1, 2, 16)
             instantiate_kernel("launch_two", launch, int, 2, 2, 8)
             """).strip(),
@@ -49896,6 +49959,7 @@ def test_translate_project_rejects_unproven_struct_member_assertions(
                 out[0] = T(limits.value);
             }}
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("launch_int", launch, int)
             """).strip(),
         encoding="utf-8",
@@ -49994,6 +50058,7 @@ def test_translate_project_folds_materialized_metal_type_traits(tmp_path, target
                 out[gid] = integral ? T(traits.value) : T(0);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("trait_kernel_int", trait_kernel, int)
             """).strip(),
         encoding="utf-8",
@@ -50774,6 +50839,7 @@ def test_metal_materialization_resolves_late_member_nested_constexpr_helpers(
             output[0] = values[0];
         }
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         instantiate_kernel("launch_float_2", launch, float, 2)
         """).strip()
     source_path = tmp_path / "late_nested_helpers.metal"
@@ -50854,6 +50920,7 @@ def test_translate_project_metal_source_instantiation_propagates_plain_helper_bi
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_unary(name, type) \\
                 instantiate_kernel("unary" #name, unary_v, type)
             #define instantiate_copy(name, itype, otype) \\
@@ -51270,6 +51337,7 @@ def test_translate_project_metal_materialization_budget_tracks_reachable_graph(
             }
             """).strip()
         + "\n\n"
+        + INSTANTIATE_KERNEL
         + unrelated_instantiations
         + "\n"
         + 'instantiate_kernel("entry_left_float", entry_left, float)\n'
@@ -51360,6 +51428,7 @@ def test_validate_project_report_template_materialization_accounting_is_optional
                 out[0] = T(1);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("launch_float", launch, float)
             """).strip(),
         encoding="utf-8",
@@ -51437,6 +51506,7 @@ def test_translate_project_metal_source_instantiation_work_limit_blocks_material
                 out[gid] = adjust_value(T(gid));
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("launch_f32_a", launch, float)
             instantiate_kernel("launch_f32_b", launch, float)
             instantiate_kernel("launch_f32_c", launch, float)
@@ -51484,7 +51554,7 @@ def test_translate_project_metal_source_instantiation_work_limit_blocks_material
     assert diagnostic["sourceBackend"] == "metal"
     assert diagnostic["missingCapabilities"] == ["template.specialization"]
     assert diagnostic["location"]["file"] == "bounded_source_instantiations.metal"
-    assert diagnostic["location"]["line"] == 19
+    assert diagnostic["location"]["line"] == 20
     assert diagnostic["location"]["column"] == 1
     assert "reachable source entry 'launch_f32_c'" in diagnostic["message"]
     assert diagnostic["details"]["templateMaterialization"] == {
@@ -51540,6 +51610,7 @@ def test_metal_project_materialization_default_work_budget_scales_source_instant
             out[gid] = adjust_value(T(gid));
         }}
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         {instantiations}
         """).strip() + "\n"
     source_path = repo / "large_source_instantiations.metal"
@@ -51604,6 +51675,7 @@ def test_translate_project_applies_metal_target_source_pattern_materialization_w
             out[gid] = adjust_value(T(gid));
         }
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         instantiate_kernel("launch_f32_a", launch, float)
         instantiate_kernel("launch_f32_b", launch, float)
         instantiate_kernel("launch_f32_c", launch, float)
@@ -52617,6 +52689,7 @@ def test_translate_project_source_instantiation_materializes_sizing_templates(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_sizing(name, type, bm, bn, sm, sn, tm, tn, batch, axpby) \\
                 instantiate_kernel("sizing" #name, sizing, type, bm, bn, sm, sn, tm, tn, batch, axpby)
 
@@ -52938,6 +53011,7 @@ def test_translate_project_lowers_materialized_pointer_reinterpretation(tmp_path
                 out_values[gid] = values[gid];
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel(
                 "reinterpret_words_u8",
                 reinterpret_words,
@@ -53348,6 +53422,7 @@ def test_translate_project_metal_reduction_source_instantiation_records_nontype_
                 out[gid] = acc;
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("arg_reduce_add_f32_4", arg_reduce_general, float, AddOp, 4);
             """).strip(),
         encoding="utf-8",
@@ -53417,6 +53492,7 @@ def test_translate_project_metal_reduction_materializes_shared_helper_templates(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_arg_reduce(name, type, op, reads) \\
                 instantiate_kernel("arg_reduce" #name, arg_reduce_general, type, op, reads)
 
@@ -53520,6 +53596,7 @@ def test_translate_project_metal_const_for_loop_partial_template_materializes_to
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_loop(name, type) \\
                 instantiate_kernel("loop" #name, loop_kernel, type)
 
@@ -53647,6 +53724,7 @@ def test_translate_project_canonicalizes_metal_template_aliases_for_targets(
                 out[gid] = T(Int<4>::value);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("alias_float", alias_kernel, float)
             """).strip(),
         encoding="utf-8",
@@ -53727,6 +53805,7 @@ def test_translate_project_materializes_relocated_member_integral_aliases(tmp_pa
                 out[0] = tile.load(1.0f);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("dispatch_36", dispatch, 36)
             """).strip() + "\n",
         encoding="utf-8",
@@ -53885,6 +53964,7 @@ def test_translate_project_resolves_local_constant_member_arguments_for_targets(
                 out[0] = Writer::value<Padding>();
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel(
                 "local_constant_member_4",
                 local_constant_member,
@@ -53952,6 +54032,7 @@ def test_translate_project_rejects_runtime_member_template_value(
                 out[0] = Loader::load(Int<Padding>{});
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel(
                 "runtime_member_value_int",
                 runtime_member_value,
@@ -54012,6 +54093,7 @@ def test_translate_project_materializes_loop_local_plain_helper_for_targets(tmp_
                 }
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("plain_helper_float", plain_helper, float)
             """).strip(),
         encoding="utf-8",
@@ -54082,6 +54164,7 @@ def test_translate_project_expands_const_for_loop_callback_iteration_escape(tmp_
                 });
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("write_indices_2_2", write_indices, 2, 2)
             """).strip(),
         encoding="utf-8",
@@ -54119,6 +54202,7 @@ def test_translate_project_resolves_function_local_typedefs_for_targets(tmp_path
                 out[gid] = T(value);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("scale_values_float", scale_values, float)
             """).strip(),
         encoding="utf-8",
@@ -54168,6 +54252,7 @@ def test_translate_project_resolves_owner_aliases_in_explicit_casts(tmp_path):
                 result[gid] = converter.cast(input);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("convert_value_float", convert_value, float)
             instantiate_kernel("convert_value_int", convert_value, int)
             """).strip(),
@@ -54225,6 +54310,7 @@ def test_translate_project_preserves_materialized_partial_struct_alias(tmp_path)
                 out[gid] = values[gid & 1u];
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel(
                 "partial_alias_kernel_float", partial_alias_kernel, float)
             """).strip(),
@@ -54504,6 +54590,7 @@ def test_metal_project_materialization_concretizes_dispatch_bool_functor_helper(
         #include <metal_stdlib>
         using namespace metal;
 
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         #define instantiate_dispatch(name, type) \\
             instantiate_kernel("dispatch" #name, dispatch_kernel, type)
 
@@ -54862,6 +54949,7 @@ def test_translate_project_metal_multi_entry_instantiations_scope_vulkan_binding
                 out[0] = rope_impl<T, IdxT, N>(src, IdxT(0)) + T(1);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("rope_float32", rope, float, uint)
             instantiate_kernel("rope_freqs_float32", rope_freqs, float, uint)
             """).strip(),
@@ -54940,6 +55028,7 @@ def test_translate_project_skips_standalone_metal_template_utility_artifacts(
             #include "common.metal"
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_reduce(name, type) \\
                 instantiate_kernel("reduce" #name, reduce_kernel, type)
 
@@ -55008,6 +55097,7 @@ def test_translate_project_metal_norm_materializes_variadic_shared_helper(
             #include <metal_stdlib>
             using namespace metal;
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             #define instantiate_norm(name, type, reads) \\
                 instantiate_kernel("layer_norm" #name, layer_norm_single_row, type, reads)
 
@@ -55413,6 +55503,7 @@ def test_translate_project_metal_void_cast_before_unresolved_helper_is_diagnosti
                 out[0] = convert_value(gid);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("launch_f32", launch, float)
             """).strip(),
         encoding="utf-8",
@@ -57907,6 +57998,7 @@ def test_translate_project_materializes_primary_around_partial_struct_specializa
                 out[gid] = layout.value;
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("nested_layout_f32", nested_layout, float)
             """).strip(),
         encoding="utf-8",
@@ -59248,6 +59340,7 @@ def test_metal_project_materialization_selects_partial_and_nested_explicit_speci
                 dst[gid] = cast_to<bool>(src[gid]);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("copy_complex", copy, complex_t_float)
             """).strip() + "\n",
         encoding="utf-8",
@@ -59330,6 +59423,7 @@ def test_metal_project_materialization_preserves_bfloat_bool_bit_specialization(
                 dst[gid] = cast_to<bool>(src[gid]);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("copy_bfloat", copy, bfloat16_t)
             """).strip() + "\n",
         encoding="utf-8",
@@ -59602,6 +59696,7 @@ def test_metal_project_materialization_selects_deduced_explicit_specialization(
                 dst[gid] = choose<uint>(gid);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("chosen", copy, uint)
             """).strip() + "\n",
         encoding="utf-8",
@@ -59942,6 +60037,7 @@ def test_metal_project_materialization_selects_qualified_alias_specialization(
                 dst[gid] = choose<uint>(gid);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("chosen", copy, uint)
             """).strip() + "\n",
         encoding="utf-8",
@@ -60101,6 +60197,7 @@ def test_metal_project_materialization_selects_alias_equivalent_specialization(
                 dst[gid] = choose<LocalWord>(gid);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("chosen", copy, uint)
             """).strip() + "\n",
         encoding="utf-8",
@@ -60334,6 +60431,7 @@ def test_metal_project_helper_infers_explicit_address_space_pointer_dereference(
                 out[0] = cast_to<U>(*row);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("reduce_bool", reduce, bool, bool)
             """).strip() + "\n",
         encoding="utf-8",
@@ -60460,6 +60558,7 @@ def test_metal_project_default_overload_does_not_duplicate_inferred_definition(
                         1));
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("locate_int64", locate, int64_t)
             """).strip() + "\n",
         encoding="utf-8",

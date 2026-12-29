@@ -87,6 +87,17 @@ _HALF_GRID = ("256.0", "0.00390625")
 # feature of theirs marks a 3-component output with the layout the native probe has.
 _STRUCTURED = {"hlsl": "hlsl_structured"}
 
+# RWByteAddressBuffer exchange methods return the original value through
+# their final out parameter. Keep this separate from their storage effects.
+_EXCHANGE_RESULTS = {
+    "InterlockedExchange": "uint",
+    "InterlockedCompareExchange": "uint",
+    "InterlockedExchangeFloat": "float",
+    "InterlockedCompareExchangeFloatBitwise": "float",
+    "InterlockedExchange64": "int64",
+    "InterlockedCompareExchange64": "int64",
+}
+
 
 @dataclass(frozen=True)
 class Probe:
@@ -124,9 +135,11 @@ _STORAGE = {
     "usize": "uint",
 }
 
+_SIGNED_BIT_QUERIES = {"bitCount", "findLSB", "findMSB"}
 _UNSIGNED_BIT_QUERIES = {"countbits", "firstbithigh", "firstbitlow"}
 _BIT_QUERIES = {
-    "glsl": {"bitCount", "findLSB", "findMSB"},
+    "glsl": _SIGNED_BIT_QUERIES,
+    "gles": _SIGNED_BIT_QUERIES,
     "hlsl": _UNSIGNED_BIT_QUERIES,
     "slang": _UNSIGNED_BIT_QUERIES,
 }
@@ -492,9 +505,10 @@ class _Builder:
         atomic = output is not None and signature.atomic
         dimensions = self.receiver is not None and name == "GetDimensions"
         exchange = (
-            self.receiver is not None
+            _EXCHANGE_RESULTS.get(name)
+            if self.receiver is not None
             and self.receiver.owner == "RWByteAddressBuffer"
-            and name in ("InterlockedExchange", "InterlockedCompareExchange")
+            else None
         )
         if self.receiver:
             name = self.receiver.call(name)
@@ -572,12 +586,22 @@ class _Builder:
             exchange
             and result == VOID
             and signature.params
-            and signature.params[-1] == Param(Type("uint"), "out")
+            and signature.params[-1] == Param(Type(exchange), "out")
         ):
             # The original word is observable independently of the write. A failed
             # compare-exchange must return it even when the buffer is unchanged.
-            output = Type("uint")
-            stores = [dialect.statement(call), dialect.store(arguments[-1])]
+            output, previous = Type(exchange), arguments[-1]
+            if exchange == "int64":
+                # A scalar buffer store would narrow away the high word.
+                output = Type("uint", (2,))
+                previous = dialect.construct(
+                    output,
+                    [
+                        dialect.cast(Type("uint"), previous),
+                        dialect.cast(Type("uint"), f"({previous} >> 32)"),
+                    ],
+                )
+            stores = [dialect.statement(call), dialect.store(previous)]
         elif name in {"InterlockedAddF16Emulated", "InterlockedAddF16x2"}:
             # The pointer update is a side effect. Observe the previous value separately,
             # including both lanes of the vector add.
@@ -804,6 +828,12 @@ def build(
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
+    if lanes.glsl_collective(feature) and dialect.language in {
+        feature.language,
+        "crossgl",
+    }:
+        source, reads = lanes.glsl_kernel(feature, dialect, execution.THREADS, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if lanes.rust_group_barrier(feature) and dialect.language in {"rust", "crossgl"}:
         from . import rust_sync
 

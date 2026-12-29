@@ -57,9 +57,11 @@ class OpenGLAggregateAssignmentMixin:
             )
             return constructor, expected_count, element_types
 
-        member_types = self.struct_member_types.get(
-            self.glsl_source_type_identifier_name(mapped_type)
-        )
+        member_types = self.struct_member_types.get(mapped_type)
+        if member_types is None:
+            member_types = self.struct_member_types.get(
+                self.glsl_source_type_identifier_name(mapped_type)
+            )
         if member_types is not None:
             element_types = list(member_types.values())
             return mapped_type, len(element_types), element_types
@@ -121,7 +123,7 @@ class OpenGLAggregateAssignmentMixin:
                 self.glsl_value_initialized_expression(expr, member_type)
                 for member_type in member_types.values()
             ]
-            if not elements and source_mapped_type in self.structs_by_name:
+            if not elements:
                 return f"{mapped_type}(0)"
             return f"{mapped_type}({', '.join(elements)})"
 
@@ -185,7 +187,8 @@ class OpenGLAggregateAssignmentMixin:
             self.glsl_value_initialized_expression(expr, element_types[index])
             for index in range(len(elements), expected_count)
         )
-        if not rendered and self.glsl_struct_node(constructor) is not None:
+        # Only a structure can have zero elements in the contract above.
+        if not rendered:
             return f"{constructor}(0)"
         return f"{constructor}({', '.join(rendered)})"
 

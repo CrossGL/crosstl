@@ -247,10 +247,11 @@ python demos/integrations/computesharp/precision/run_probe.py \
   --output /path/to/metal-precision
 ```
 
-Qualify downloaded workflow artifacts (or local directories with the same
-layout: `discovery/`, `run/` and `precision/` for each target,
-`suites/<project>/` for each companion suite and, in the Windows artifacts,
-`retained/<project>/` for each retained project):
+For a partial rerun, use the archive from each profile's successful attempt.
+The workflow selects the upload by ID. For a local check, unpack each archive
+into the directory shown below, removing the `-attempt-N` suffix from the
+directory name. Keep `discovery/`, `run/`, `precision/` and `suites/<project>/`
+under each profile and `retained/<project>/` under the Windows profile.
 
 ```sh
 python demos/integrations/computesharp/qualify.py \

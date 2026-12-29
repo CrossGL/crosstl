@@ -13,6 +13,7 @@ from tools.coverage import (
     publish,
     report,
     runner,
+    storage_writes,
     validators,
 )
 from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
@@ -149,6 +150,44 @@ def test_a_binding_the_source_does_not_state_is_not_wrong():
     assert execution.REBOUND in metal.detail and execution.STAND_IN in metal.detail
 
 
+def test_only_a_measured_view_with_an_explicit_format_can_contradict_the_host():
+    result = replace(
+        stood_in("opencl", name="unorm-storage-image"), storage_format="rgba8"
+    )
+    ran = dict(PRESERVED, execution={"status": "executed"}, storageSHA256="a" * 64)
+    changed = {
+        "outcome": "interface-changed",
+        "message": (
+            "Expected one 2D rgba8 storage image, found 1 2D rgba32f storage image"
+        ),
+        "storageFormatMismatch": "rgba8",
+    }
+
+    def check(row=result, native=ran, translated=changed):
+        return execution._judge(
+            row, native, translated, {}, False, "", True, None, None, 0
+        )
+
+    wrong = check()
+    assert wrong.outcome == "wrong" and wrong.runtime == ran["runtime"]
+    assert execution.REBOUND in wrong.detail and execution.STAND_IN in wrong.detail
+    assert changed["message"] in wrong.detail
+    for unmeasured in (
+        check(replace(result, storage_format="")),
+        check(replace(result, storage_format="r32f")),
+        check(native=PRESERVED),
+        check(native=dict(ran, storageSHA256="")),
+        check(native=dict(ran, outcome="diverged")),
+        check(native=dict(ran, execution={"status": "timeout"})),
+        check(translated=dict(changed, storageFormatMismatch="")),
+        check(
+            translated={"outcome": "interface-changed", "message": changed["message"]}
+        ),
+    ):
+        assert unmeasured.outcome == "supported" and not unmeasured.runtime
+        assert unmeasured.unrun
+
+
 @pytest.mark.parametrize(
     "language,name,offset",
     [
@@ -242,6 +281,97 @@ def _spirv_runtime():
     except Exception:
         return False
     return any(available.available for _, available in selection.get("spirv", []))
+
+
+@pytest.mark.parametrize("language", ["cuda", "hip"])
+def test_only_the_quantized_surface_probe_requests_an_unsigned_byte_view(language):
+    feature = construct_feature(language, "unorm-storage-image")
+    assert "surf2Dwrite(make_uchar4(" in probes.build(feature, language).source
+    assert storage_writes.surface_format(feature) == "rgba8ui"
+    assert not storage_writes.surface_format(replace(feature, category="function"))
+    assert not storage_writes.surface_format(replace(feature, language="opencl"))
+    for name in ("storage-image", "integer-storage-image"):
+        assert not storage_writes.surface_format(construct_feature(language, name))
+
+
+@pytest.mark.skipif(
+    not (validators.available("glsl") and lowering.can_lower("glsl")),
+    reason="glslang or spirv-dis is not installed",
+)
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize("language", ["cuda", "hip"])
+def test_surface_store_uses_raw_bytes_beside_the_normalized_reference(language):
+    name = "unorm-storage-image"
+    feature = construct_feature(language, name)
+    result = pairs.run_pair(feature, language, "glsl", construct_feature("glsl", name))
+    assert result.outcome == "supported" and result.reference == "glsl"
+    assert result.storage_format == "rgba8ui"
+    native, translated = result.sources
+    assert "layout(rgba8," in native and "layout(rgba8ui," in translated
+
+    def changed(before, after):
+        assert before in translated
+        return replace(result, sources=(native, translated.replace(before, after)))
+
+    controls = [
+        changed("255.0", "245.0"),
+        changed("ivec2(0, 0)", "ivec2(1, 0)"),
+        changed("outp[i] = 0.0", "outp[i] = 1.0"),
+        changed("layout(rgba8ui,", "layout(rgba32ui,"),
+    ]
+    bad_reference = native.replace("vec4(fin[i])", "vec4(0.0)")
+    assert bad_reference != native
+    failed_reference = replace(
+        controls[-1], sources=(bad_reference, controls[-1].sources[1])
+    )
+    (same, *faults, unknown, unmeasured), _ = execution.run(
+        [result, *controls, replace(result, storage_format=""), failed_reference],
+        workers=1,
+    )
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    for wrong in faults:
+        assert wrong.outcome == "wrong" and wrong.runtime == same.runtime, wrong.unrun
+        assert execution.STAND_IN in wrong.detail
+    assert execution.REBOUND in faults[-1].detail and "rgba32ui" in faults[-1].detail
+    assert unknown.outcome == "supported" and not unknown.runtime
+    assert execution.REBOUND in unknown.unrun
+    assert unmeasured.outcome == "supported" and not unmeasured.runtime
+    assert unmeasured.unrun
+
+
+@pytest.mark.skipif(
+    not (validators.available("glsl") and lowering.can_lower("glsl")),
+    reason="glslang or spirv-dis is not installed",
+)
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize(
+    "name, view, other",
+    [
+        ("unorm-storage-image", "rgba8", "rgba32f"),
+        ("integer-storage-image", "r32ui", "rgba32ui"),
+    ],
+)
+def test_the_vulkan_comparison_keeps_an_explicit_opencl_image_view(name, view, other):
+    result = pairs.run_pair(
+        construct_feature("opencl", name),
+        "opencl",
+        "glsl",
+        construct_feature("glsl", name),
+    )
+    assert result.outcome == "supported" and result.storage_format == view
+    native, translated = result.sources
+    changed = translated.replace(f"layout({view},", f"layout({other},")
+    assert changed != translated
+    mismatch = replace(result, sources=(native, changed))
+    (same, wrong, unknown), _ = execution.run(
+        [result, mismatch, replace(mismatch, storage_format="")], workers=1
+    )
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    assert wrong.outcome == "wrong" and wrong.runtime == same.runtime, wrong.unrun
+    assert execution.STAND_IN in wrong.detail
+    assert execution.REBOUND in wrong.detail and other in wrong.detail
+    assert unknown.outcome == "supported" and not unknown.runtime
+    assert execution.REBOUND in unknown.unrun
 
 
 @pytest.mark.skipif(

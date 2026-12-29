@@ -694,6 +694,27 @@ class MetalStructScopedAliasMixin:
             )
         return aliases
 
+    @staticmethod
+    def _scan_local_type_aliases(code: str) -> Tuple[Tuple[int, str, str], ...]:
+        """Raw declarations only. Owner and visibility filters vary by pass."""
+        aliases = []
+        for keyword, pattern in (
+            (
+                "using",
+                r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
+            ),
+            (
+                "typedef",
+                r"\btypedef\s+(?P<target>[^;{}]+?)\s+(?P<alias>[A-Za-z_]\w*)\s*;",
+            ),
+        ):
+            if keyword in code:
+                aliases.extend(
+                    (match.start(), match["alias"], match["target"])
+                    for match in re.finditer(pattern, code, re.DOTALL)
+                )
+        return tuple(sorted(aliases))
+
     def _collect_local_type_alias_bindings(
         self,
         code: str,
@@ -701,30 +722,16 @@ class MetalStructScopedAliasMixin:
         *,
         skip_spans: Optional[List[Tuple[int, int]]] = None,
     ) -> Dict[str, List[_MetalTypeAliasBinding]]:
-        raw_aliases: List[Tuple[int, str, str]] = []
-
-        for match in re.finditer(
-            r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*" r"(?P<target>[^;{}]+?)\s*;",
-            code,
-            re.DOTALL,
-        ):
-            if self._containing_span(match.start(), owner_spans) is None:
-                continue
-            raw_aliases.append(
-                (match.start(), match.group("alias"), match.group("target"))
-            )
-
-        for match in re.finditer(
-            r"\btypedef\s+(?P<target>[^;{}]+?)\s+" r"(?P<alias>[A-Za-z_]\w*)\s*;",
-            code,
-            re.DOTALL,
-        ):
-            if self._containing_span(match.start(), owner_spans) is None:
-                continue
-            raw_aliases.append(
-                (match.start(), match.group("alias"), match.group("target"))
-            )
-
+        declarations = memoized(
+            self._source_analysis(code).values,
+            "local_type_aliases",
+            lambda: self._scan_local_type_aliases(code),
+        )
+        raw_aliases = [
+            alias
+            for alias in declarations
+            if self._containing_span(alias[0], owner_spans) is not None
+        ]
         if not raw_aliases:
             return {}
         ignored_spans = sorted(
@@ -741,7 +748,7 @@ class MetalStructScopedAliasMixin:
         lexical_scopes = self._find_lexical_brace_scopes(code)
         namespace_spans = self._find_namespace_spans(code)
         namespace_scopes = {(start, end) for start, end, _namespace in namespace_spans}
-        for declaration_position, alias, target in sorted(raw_aliases):
+        for declaration_position, alias, target in raw_aliases:
             resolved_target = self._resolve_type_aliases_at(
                 target,
                 aliases,

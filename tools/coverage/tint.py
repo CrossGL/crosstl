@@ -89,6 +89,16 @@ def readback(source: str, words: list[int], count: int) -> tuple[list[int] | Non
     return _readback((source, None, words, {}, count), count)
 
 
+def translation(
+    source: str, words: list[int], count: int, *, single_group: bool = False
+) -> tuple[list[int] | None, str]:
+    """Read all the WGSL translation's output words, then the input buffer after dispatch."""
+    request = (None, source, words, {}, count)
+    if single_group:
+        request += (None, True)
+    return _readback(request, count + len(words))
+
+
 def election(source: str, count: int) -> tuple[list[int] | None, str]:
     """Return the original election readback followed by the subgroup layout, both with guards."""
     return _readback((source, None, None, {}, count, ELECTION_LAYOUT), 2 * count)

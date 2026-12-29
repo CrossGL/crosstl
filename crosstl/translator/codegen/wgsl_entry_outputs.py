@@ -19,10 +19,12 @@ import copy
 
 from ..ast import (
     AST_CHILD_FIELD_EXCLUSIONS,
+    ArrayType,
     ASTNode,
     AttributeNode,
     BlockNode,
     CaseNode,
+    CastNode,
     ExpressionNode,
     FunctionCallNode,
     IdentifierNode,
@@ -37,6 +39,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import TranslationRefusal
+from .wgsl_integer_builtins import sample_mask_input, sample_mask_word
 from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = [
@@ -120,6 +123,7 @@ class _Context:
         self.codegen = codegen
         self.entry_point = entry_point
         self.stage_name = stage_name
+        self.array_masks = set()
         self.structs_by_name = structs_by_name
         self.function_name = getattr(entry_point, "name", "<anonymous>")
 
@@ -180,12 +184,26 @@ def _output_members(context, parameters, used_member_names):
                 context.fail(
                     f"output parameter {parameter.name} has no stage output semantic"
                 )
+            value = IdentifierNode(parameter.name)
+            if (
+                isinstance(parameter_type, ArrayType)
+                and context.codegen.wgsl_attributes(attributes)
+                == "@builtin(sample_mask)"
+            ):
+                word = sample_mask_word(parameter)
+                if word is None:
+                    context.fail(
+                        f"sample mask {parameter.name} must contain one 32-bit integer"
+                    )
+                context.array_masks.add(parameter.name)
+                parameter_type = PrimitiveType("uint")
+                value = CastNode(word, parameter_type)
             members.append(
                 StructMemberNode(
                     parameter.name, parameter_type, attributes=list(attributes)
                 )
             )
-            values.append(IdentifierNode(parameter.name))
+            values.append(value)
             continue
         for field in getattr(struct, "members", None) or []:
             if context.struct_of(getattr(field, "member_type", None)) is not None:
@@ -313,12 +331,17 @@ def lower_entry_output_parameters(
         initial_value = None
         if qualifier == "inout":
             incoming = copy.copy(parameter)
-            incoming.name = _unique(f"{parameter.name}_in", reserved)
             incoming.qualifiers = [
                 qualifier
                 for qualifier in getattr(parameter, "qualifiers", None) or []
                 if str(qualifier).lower() not in _OUTPUT_QUALIFIERS
             ]
+            if parameter.name in context.array_masks:
+                received, statements = sample_mask_input(incoming, reserved)
+                parameters.append(received)
+                locals_.extend(statements)
+                continue
+            incoming.name = _unique(f"{parameter.name}_in", reserved)
             parameters.append(incoming)
             initial_value = IdentifierNode(incoming.name)
         locals_.append(

@@ -2,15 +2,15 @@
 
 ``static float area(float r)`` in a structure ``S`` takes no object, so it is a function of the program that is named
 through the structure ([class.static.mfct]). :func:`hoist_static_functions` declares it as ``S_area`` and names it
-where the program calls ``S::area(r)``, ``s.area(r)``, or ``area(r)`` in a member function of ``S`` or of a structure
-derived from it.
+where the program calls ``S::area(r)``, or ``area(r)`` in a member function of ``S`` or of a structure derived from it.
+Calls through an object require its type and are resolved with the other member calls in :mod:`.struct_methods`.
 """
 
 from __future__ import annotations
 
 import re
 
-from ..common_ast import FunctionCallNode, FunctionNode, MemberAccessNode, StructNode
+from ..common_ast import FunctionCallNode, FunctionNode, StructNode
 from .function_templates import template_parameters
 from .keyword_renames import source_identifier_names
 from .record_types import base_names, walk
@@ -101,25 +101,13 @@ def _hoist(program, structs):
             items = getattr(struct, field, None)
             if items:
                 setattr(struct, field, [i for i in items if not is_static_function(i)])
-    instance_members = {
-        str(getattr(item, "name", ""))
-        for struct in structs
-        for field in _FUNCTION_FIELDS
-        for item in getattr(struct, field, None) or []
-    }
-    selected = {}
-    for known in names.values():
-        for name, spelled in known.items():
-            selected.setdefault(name, set()).add(spelled)
-    selected = {
-        name: spelled.pop()
-        for name, spelled in selected.items()
-        if len(spelled) == 1 and name not in instance_members
-    }
     for struct in structs:
+        known = names[str(struct.name)]
+        if known:
+            struct.hoisted_static_functions = known
         for function in own[id(struct)]:
-            _name_calls(function, names[str(struct.name)], names, selected)
-    _name_calls(program, {}, names, selected)
+            _name_calls(function, known, names)
+    _name_calls(program, {}, names)
     for struct, function in hoisted:
         function.name = names[str(struct.name)][str(function.name)]
         function.struct_method_owner = None
@@ -131,14 +119,12 @@ def _hoist(program, structs):
     return hoisted
 
 
-def _name_calls(node, bare, names, selected):
+def _name_calls(node, bare, names):
     for call in walk(node):
         if not isinstance(call, FunctionCallNode):
             continue
         name = call.name
-        if isinstance(name, MemberAccessNode):
-            call.name = selected.get(str(name.member), name)
-        elif isinstance(name, str) and "::" in name:
+        if isinstance(name, str) and "::" in name:
             match = _QUALIFIED.fullmatch(name)
             if match is not None:
                 call.name = names.get(match["owner"], {}).get(match["name"], name)

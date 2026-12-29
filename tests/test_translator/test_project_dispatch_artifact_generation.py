@@ -329,6 +329,7 @@ def test_dispatch_artifact_materializes_only_selected_metal_entry_graph(tmp_path
                 output[gid] = adjust<T>(T(gid));
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("selected_float", launch, float)
             instantiate_kernel("unselected_uint", launch, uint)
             """).strip() + "\n",
