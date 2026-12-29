@@ -108,6 +108,7 @@ from . import (
     float_predicates,
     gles_compute,
     gles_vulkan,
+    half_words,
     lanes,
     lowering,
     opencl_compute,
@@ -1167,11 +1168,6 @@ def _hlsl_half_grid(
     return defined, buffers[1], grid.astype(np.float16)
 
 
-def _vector2(defined, ident, scalar):
-    op, args = defined.get(ident, ("", []))
-    return op == "OpTypeVector" and args[1:] == ["2"] and defined.get(args[0]) == scalar
-
-
 def _half_reinterpret(result: Result, assembly: str, data):
     """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
     import numpy as np
@@ -1189,10 +1185,14 @@ def _half_reinterpret(result: Result, assembly: str, data):
 
     def converts(opcode, source, target):
         for op, args in defined.values():
-            if op != opcode or len(args) != 2 or not _vector2(defined, args[0], target):
+            if (
+                op != opcode
+                or len(args) != 2
+                or not half_words.vector2(defined, args[0], target)
+            ):
                 continue
             _, operand = defined.get(args[1], ("", []))
-            if operand and _vector2(defined, operand[0], source):
+            if operand and half_words.vector2(defined, operand[0], source):
                 return True
         return False
 
@@ -1208,7 +1208,9 @@ def _half_reinterpret(result: Result, assembly: str, data):
         extend = "OpSConvert" if kind == "int16" else "OpUConvert"
         if not converts("OpBitcast", half, narrow):
             return None
-    if not _vector2(defined, output, wide) or not converts(extend, narrow, wide):
+    if not half_words.vector2(defined, output, wide) or not converts(
+        extend, narrow, wide
+    ):
         return None
 
     if kind == "half":
@@ -1233,14 +1235,14 @@ def _half_products(defined, output):
         if (
             op == "OpFMul"
             and len(args) == 3
-            and _vector2(defined, args[0], ("OpTypeFloat", ["16"]))
+            and half_words.vector2(defined, args[0], ("OpTypeFloat", ["16"]))
         ):
             products.add(ident)
         elif (
             op == "OpFConvert"
             and len(args) == 2
             and args[1] in products
-            and _vector2(defined, args[0], wide)
+            and half_words.vector2(defined, args[0], wide)
         ):
             widened.add(ident)
         elif (
@@ -1294,6 +1296,24 @@ def _half_dot(result: Result, assembly: str, data):
 
 def _half_reference(result: Result, assembly: str, data):
     """Exact words, diagnostic name, active length and rule for a checked binary16 probe."""
+    if half_words.accepts(result):
+        import numpy as np
+
+        if sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]:
+            return None
+        expected = half_words.prepare(
+            result.feature, *_spirv_buffers(assembly), data, THREADS, SPAN
+        )
+        if expected is None:
+            return None
+        words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+        words[: len(expected)] = expected
+        return (
+            words,
+            result.feature.name,
+            len(expected),
+            "binary16 conversion in the low 16 bits",
+        )
     if (words := _half_square(result, assembly, data)) is not None:
         return words, "half square", THREADS, "binary16 input and product"
     if (words := _half_unpack(result, assembly, data)) is not None:
@@ -1576,11 +1596,19 @@ def _execute(
             )
             continue
         half_reference = None
-        if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
-            if selection["spirv"][0][0].id == "vulkan-lavapipe":
+        # DXC can pack and unpack halves without declaring OpTypeFloat 16.
+        conversion = runtime == "vulkan-lavapipe" and half_words.accepts(result)
+        if runs_as == "spirv" and (
+            conversion or any(_FLOAT16.search(text) for text in texts)
+        ):
+            if runtime == "vulkan-lavapipe":
                 half_reference = _half_reference(result, texts[0], data)
             if half_reference is None:
-                skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
+                skipped[index] = (
+                    "its native SPIR-V lacks a verified half conversion and buffer layout"
+                    if conversion
+                    else "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
+                )
                 continue
         if runs_as == "spirv" and any(_UNREPEATABLE.search(text) for text in texts):
             skipped[index] = (
