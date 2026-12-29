@@ -61,7 +61,7 @@ def values(k):
 
 
 def native_difference(name, values, expected):
-    """Locate the first component outside the reference envelope on SwiftShader."""
+    """Locate the first component outside the native reference envelope."""
     # All arithmetic references are finite and nonzero. The polynomial angle
     # approximations need more headroom than the other builtins. Apply these
     # bounds only to the native probe and keep the fourth channel exact.
@@ -75,3 +75,26 @@ def native_difference(name, values, expected):
         ):
             return i
     return None
+
+
+def checked_original(name, expected, browser, original):
+    """Return the exact EGL reference with its evidence, or why it cannot be used."""
+    if not isinstance(original, list) or len(original) != len(expected):
+        return None, "incomplete same-device WebGL readback"
+    for values, reference, role in (
+        (original, expected, "host arithmetic"),
+        (original, browser, "the browser"),
+        (browser, original, "the original shader on GL"),
+    ):
+        slot = native_difference(name, values, reference)
+        if slot is not None:
+            return None, (
+                f"{name} native comparison exceeded its bound against {role} at "
+                f"component {slot} ({values[slot]} versus {reference[slot]})"
+            )
+    differences = sum(x != y for x, y in zip(browser, original))
+    return original, (
+        f"The unchanged WebGL shader on the GL target differed from Chromium at "
+        f"{differences} of {len(browser)} components within the native bounds. "
+        "The GL readback is the exact reference."
+    )

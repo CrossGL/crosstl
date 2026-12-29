@@ -326,7 +326,30 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
     return {"values": values}
 
 
-def _render(driver, context, source, names, samples, feature):
+def _loose_input(driver, program, feature):
+    """The unchanged WebGL math source has one loose fin[32] array."""
+    from . import webgl_math
+
+    for key, expected in ((_ACTIVE_UNIFORMS, 1), (_ACTIVE_UNIFORM_BLOCKS, 0)):
+        count = _I()
+        driver.glGetProgramiv(program.glo, key, ct.byref(count))
+        if count.value != expected:
+            return False
+    if "fin" not in program:
+        return False
+    field = program["fin"]
+    # Mesa reports the active prefix up to the last statically accessed
+    # index. One or two vec3 inputs consume exactly three or six words.
+    words = 6 if feature in webgl_math.BINARY else 3
+    return (
+        field.location >= 0
+        and field.gl_type == _FLOAT
+        and field.array_length in (words, 32)
+        and _outputs(driver._gl, program) == [(_VEC4, 1, 0)]
+    )
+
+
+def _render(driver, context, source, names, samples, feature, *, loose=False):
     with ExitStack() as stack:
 
         def own(resource):
@@ -360,7 +383,10 @@ def _render(driver, context, source, names, samples, feature):
             if feature in webgl_textures.NAMES
             else None
         )
-        if not _interface(driver, program, names, params, texture):
+        if loose:
+            if names != ["fin"] or not _loose_input(driver, program, feature):
+                return {"unrun": "unexpected WebGL math uniform or output layout"}
+        elif not _interface(driver, program, names, params, texture):
             return {
                 "rebound": (
                     "expected the declared std140 blocks and one vec4 at location 0"
@@ -371,8 +397,12 @@ def _render(driver, context, source, names, samples, feature):
         vao = own(context.vertex_array(program, []))
         color = own(context.renderbuffer((18, 3), components=4, dtype="f4"))
         _framebuffer(driver._gl, [color], stack)
-        buffer = own(context.buffer(reserve=512 * len(names)))
-        buffer.bind_to_uniform_block(0)
+        if loose:
+            driver._gl("glUseProgram", None, _U)(program.glo)
+            upload_floats = driver._gl("glUniform1fv", None, _I, _I, _P)
+        else:
+            buffer = own(context.buffer(reserve=512 * len(names)))
+            buffer.bind_to_uniform_block(0)
         if params:
             # Both uniform blocks default to binding zero. The two validated
             # program-local indices are independent of these binding points.
@@ -380,7 +410,15 @@ def _render(driver, context, source, names, samples, feature):
             constants = own(context.buffer(reserve=_block_size(params)))
             constants.bind_to_uniform_block(1)
         for k in range(16):
-            buffer.write(_uniforms(names, samples, k, feature))
+            uniforms = _uniforms(names, samples, k, feature)
+            if loose:
+                # Upload all 32 elements, including the guard words.
+                floats = (ct.c_float * 32)(
+                    *(x for x, in struct.iter_unpack("f12x", uniforms))
+                )
+                upload_floats(program["fin"].location, 32, floats)
+            else:
+                buffer.write(uniforms)
             if params:
                 data = struct.pack(f'{params["size"]}I', *params["rows"][k])
                 upload = data.ljust(_block_size(params), b"\xa5")
@@ -420,7 +458,7 @@ def _version(es, feature):
 
 def draw(driver, api, identity, job):
     """Use the isolated EGL worker and its exact compiler profile."""
-    from . import linking, webgl_pairs
+    from . import linking, webgl_math, webgl_pairs
 
     if identity != f"{api}-llvmpipe":
         return {"unrun": "no llvmpipe context"}
@@ -433,7 +471,8 @@ def draw(driver, api, identity, job):
     if not source.startswith(_version(es, job["feature"])):
         return {"unrun": f"unexpected translated {stage} version"}
     checked = driver.link(linking.SHADER_TYPES[stage], source)
-    if checked["status"] != "linked":
+    math_probe = job["feature"] in webgl_math.NAMES
+    if not math_probe and checked["status"] != "linked":
         return {"rejected": linking._said(checked), "version": version}
     try:
         import moderngl
@@ -441,11 +480,33 @@ def draw(driver, api, identity, job):
         return {"unrun": "ModernGL is unavailable"}
     try:
         context = moderngl.get_context()
-        result = _render(
-            driver, context, source, job["names"], job["samples"], job["feature"]
-        )
+        info = {"version": version}
+        args = job["names"], job["samples"], job["feature"]
+        if math_probe:
+            # A desktop context must accept this exact ES 300 source. Never
+            # replace the version, precision, bindings or expressions.
+            native = job.get("original") or ""
+            if (
+                not native.startswith("#version 300 es\n")
+                or "uniform float fin[32];" not in native
+            ):
+                return {"unrun": "missing original WebGL math source"}
+            native_link = driver.link(linking.SHADER_TYPES[stage], native)
+            if native_link["status"] != "linked":
+                return {"unrun": "original WebGL shader " + linking._said(native_link)}
+            reference = _render(driver, context, native, *args, loose=True)
+            if (error := context.error) != "GL_NO_ERROR":
+                return {"unrun": f"original WebGL draw failed: {error}"}
+            if "values" not in reference:
+                return {
+                    "unrun": reference.get("unrun", "missing original WebGL readback")
+                }
+            info["original"] = reference["values"]
+            if checked["status"] != "linked":
+                return {"rejected": linking._said(checked), **info}
+        result = _render(driver, context, source, *args)
         if (error := context.error) != "GL_NO_ERROR":
             return {"unrun": error}
-        return {**result, "version": version}
+        return {**result, **info}
     except (OSError, RuntimeError, moderngl.Error) as error:
         return {"unrun": str(error)[:400]}
