@@ -92,9 +92,11 @@ class Case:
     # Input indices whose final contents are also results. A custom check receives their
     # bytes after the ordinary output, in input order and viewed as out_dtype.
     writable_inputs: tuple[int, ...] = ()
-    # A single write to the first texel of a storage image layer or texel buffer.
-    # The tuple gives the dimension, format, layer and packed little-endian texel.
+    # A write to the first texel of a layer or buffer, or to each supplied 2D coordinate.
+    # The tuple gives the dimension, format, layer and packed little-endian texels.
     storage_write: tuple[str, str, int, bytes] | None = None
+    # One distinct pixel per invocation of an imageStore or textureStore probe.
+    storage_positions: tuple[tuple[int, int], ...] = field(default=(), kw_only=True)
     # Add the increment to image zero's first texel and write it to the last image.
     # The pair gives the descriptor count and the increment.
     image_update: tuple[int, float] | None = None

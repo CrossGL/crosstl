@@ -127,7 +127,7 @@ from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
-from .storage_writes import image_update
+from .storage_writes import image_store, image_update, seed_image_store
 
 # Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
@@ -1381,6 +1381,7 @@ def _case(
     half_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
+    storage_positions=(),
     update=None,
     classification=None,
 ):
@@ -1435,19 +1436,24 @@ def _case(
             )
         if classification is not None:
             return float_predicates.check_native(classification, output, _UNWRITTEN)
-        if reads_storage and output[0] != 0:
-            return False, {
-                "reason": "the storage probe must also write zero to outp[0]"
-            }
+        if reads_storage:
+            if output.shape != (out_count,):
+                return False, {"reason": "the storage probe has an incomplete readback"}
+            if len(changed := np.flatnonzero(output)):
+                return False, {
+                    "reason": (
+                        f"the storage probe must also write zero to outp[{changed[0]}]"
+                    )
+                }
         return True, {}
 
     threads, out_count = THREADS, THREADS * WORDS
     if receiver:
         threads, out_count = receiver.threads, receiver.out_count
     elif reads_storage:
-        # Storage image templates store to a fixed texel. A second lane would race
-        # the first. Guard the output immediately after the one zero they also write.
-        threads = out_count = 1
+        # Only a function probe with a distinct coordinate per lane may write
+        # more than one texel. Guard the output immediately after its zero words.
+        threads = out_count = len(storage_positions) or 1
     return Case(
         id=identity,
         cls="coverage",
@@ -1462,6 +1468,7 @@ def _case(
         writable_inputs=receiver.writable_inputs if receiver else (),
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
+        storage_positions=storage_positions,
         image_update=update,
         check=check,
         constants=constants,
@@ -1606,7 +1613,16 @@ def _execute(
         paired = float_results.prepare(result, runtime, names, data, THREADS)
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
         write = update = None
-        if runs_as in ("spirv", "glsl") and (
+        positions = ()
+        if runs_as in ("spirv", "glsl") and image_store(result.feature):
+            prepared = seed_image_store(result.feature, names, data)
+            if prepared is None:
+                skipped[index] = (
+                    "its image store requires RGBA and signed coordinate inputs"
+                )
+                continue
+            write, positions = prepared
+        elif runs_as in ("spirv", "glsl") and (
             (expected := expected_storage_write(result.feature))
             or (update := image_update(result.feature))
         ):
@@ -1810,6 +1826,7 @@ def _execute(
                 half_reference=half_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
+                storage_positions=positions,
                 update=update,
                 classification=classification if role == "native" else None,
             )

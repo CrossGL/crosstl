@@ -614,6 +614,12 @@ reference at its own slots. The host checks both interfaces and compares the sam
 bytes. An unexpected slot still prevents the comparison. Running the target pair provides
 no evidence of native execution on the source platform.
 
+The `imageStore` and `textureStore` function probes on desktop OpenGL and Vulkan write
+zero to their output buffers. Four invocations write distinct RGBA32F colors to the
+pixels (1, 2), (2, 3), (3, 0) and (0, 1) in a 4 by 4 image. The host checks all four
+colors, the twelve untouched pixels and the four output words. A failed native check
+leaves the comparison unmeasured. The direct OpenGL ES host uses its own two image sizes.
+
 The HLSL `cross` probe writes a `float3` every twelve bytes. The Slang translation requests
 `ScalarDataLayout`. On lavapipe, the harness carries that request into SPIR-V validation only
 after checking both compiled modules. They must bind a float input and a packed `float3` output

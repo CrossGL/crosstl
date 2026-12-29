@@ -232,7 +232,7 @@ def prepare(
                 )
             else:
                 cell.expected_storage = vulkan_resources.after_store(
-                    resources, *case.storage_write
+                    resources, *case.storage_write, positions=case.storage_positions
                 )
         except InterfaceChanged as error:
             cell.outcome = "interface-changed"
