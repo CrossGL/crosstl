@@ -94,9 +94,22 @@ def is_metal_varying_builtin(canonical) -> bool:
 def varying_user_key(semantic, *, location=None, user_name=None, offset=0, name="?"):
     """The ``[[user(...)]]`` key for one slot of a varying, or None when the varying links by name.
 
-    ``location`` wins over ``user_name``, which wins over ``semantic``; ``offset`` is the slot's index within a
+    For user varyings, ``location`` wins over ``user_name``, which wins over ``semantic``. ``offset`` is the slot's index within a
     varying that occupies several slots.
     """
+    # MSL 4.1 sections 5.2.3.4 and 6.18. Mapping screen coordinates to
+    # physical pixels does not recover the rate of a fragment invocation.
+    if semantic is not None and str(semantic).strip().lower() in {
+        "gl_shadingrateext",
+        "sv_shadingrate",
+    }:
+        raise MetalVaryingLinkError(
+            name,
+            f"Metal has no fragment input for the shading rate '{semantic}'. "
+            "A rasterization rate map converts coordinates. To read the rate "
+            "in the shader, supply the encoded rate in a texture or buffer "
+            "from the host, or remove the rate-dependent branch",
+        )
     if location is not None:
         return f"locn{int(location) + offset}"
     if user_name is not None:
