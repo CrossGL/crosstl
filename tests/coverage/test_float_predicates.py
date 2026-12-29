@@ -35,6 +35,8 @@ def _probe(language, name, width):
         ("slang", "isnan", 2, (8, 9)),
         ("spirv", "OpIsInf", 3, (6, 7)),
         ("spirv", "OpIsNan", 3, (8, 9)),
+        ("rust", "Vec3::is_finite_mask", 3, (0, 1, 2, 3, 4, 5)),
+        ("rust", "Vec3::is_nan_mask", 3, (8, 9)),
     ],
 )
 def test_row_and_pair_read_the_first_component_of_each_invocation(
@@ -54,6 +56,66 @@ def test_row_and_pair_read_the_first_component_of_each_invocation(
         np.testing.assert_array_equal(data[10:], execution.inputs("fin")[10:])
 
 
+def _rust_predicate(name, argument):
+    signature = Signature(Type("bool"), (Param(argument),))
+    feature = Feature("rust", "function", name, signature, crossgl=name)
+    return Result(feature, "output", "supported")
+
+
+@pytest.mark.parametrize(
+    "method,truth",
+    [
+        ("is_finite", (0, 1, 2, 3, 4, 5, 10, 11, 12, 13)),
+        ("is_infinite", (6, 7)),
+        ("is_nan", (8, 9)),
+        ("is_normal", (2, 3, 4, 5)),
+        ("is_subnormal", (10, 11, 12, 13)),
+    ],
+)
+def test_rust_scalar_categories(method, truth):
+    row = _rust_predicate("Float::" + method, Type("float"))
+    data = execution.inputs("fin")
+    expected = float_predicates.prepare(
+        row, VULKAN, ("fin",), (data,), execution.THREADS
+    )
+    assert tuple(np.flatnonzero(expected[:14])) == truth
+    if method in ("is_normal", "is_subnormal"):
+        assert np.all((np.abs(data[10:14]) > 0) & (np.abs(data[10:14]) < 2.0**-126))
+
+
+@pytest.mark.parametrize(
+    "receiver,argument,width",
+    [
+        ("Mat4", Type("float", (4, 4)), 16),
+        ("Quat", Type.other("Quat"), 4),
+        ("Vec3", Type("float", (3,)), 3),
+    ],
+)
+@pytest.mark.parametrize("method", ["is_finite", "is_nan"])
+def test_rust_reductions_cover_each_component_independently(
+    receiver, argument, width, method
+):
+    row = _rust_predicate(receiver + "::" + method, argument)
+    data = execution.inputs("fin")
+    expected = float_predicates.prepare(
+        row, VULKAN, ("fin",), (data,), execution.THREADS
+    )
+    samples = [data[i : i + width] for i in range(execution.THREADS)]
+    if method == "is_nan":
+        truth = [np.isnan(values).any() for values in samples]
+    else:
+        truth = [np.isfinite(values).all() for values in samples]
+    np.testing.assert_array_equal(expected, truth)
+    # Only a single component can explain a change from the all-finite case.
+    # This catches omitted columns and reductions on just the first lane.
+    for lane in range(width):
+        assert any(
+            np.isnan(values[lane]) and np.isfinite(values).sum() == width - 1
+            for values in samples
+        )
+    assert set(expected) == {0, 1}
+
+
 def test_masks_do_not_change_other_devices_shapes_or_stand_ins():
     row = _probe("hlsl", "isnan", 2)
     before = execution.inputs("fin")
@@ -67,6 +129,9 @@ def test_masks_do_not_change_other_devices_shapes_or_stand_ins():
         (VULKAN, _probe("hlsl", "isnan", 3), ("fin",)),
         (VULKAN, _probe("hlsl", "sin", 2), ("fin",)),
         (VULKAN, _probe("metal", "isnan", 3), ("fin",)),
+        (VULKAN, _rust_predicate("Quat::is_nan", Type("float", (4,))), ("fin",)),
+        (VULKAN, _rust_predicate("Vec3::is_normalized", Type("float", (3,))), ("fin",)),
+        (VULKAN, _rust_predicate("Vec3::is_nan_mask", Type("float", (3,))), ("fin",)),
     ):
         assert (
             float_predicates.prepare(result, runtime, names, (data,), execution.THREADS)
