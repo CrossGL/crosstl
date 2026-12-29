@@ -31,7 +31,7 @@ invocation's element of per-vertex output arrays and ``gl_out[]``, and writes ``
   backend drops it: it is an optimisation hint, and GLSL clamps levels to ``gl_MaxTessGenLevel`` itself;
 * the domain entry point becomes ``<entry>_domain_point``, called by a new entry that rebuilds the patch-constant
   structure from ``gl_TessLevel*`` and the ``patch in`` variables and writes the returned vertex to the stage
-  outputs. In GLSL output, a domain entry point that returns a value rather than a structure
+  outputs. A domain entry point that returns a single value
   (``float4 main(...) : SV_Position``) writes it to the built-in or the one located output its semantic names.
   GLSL declares the spacing and winding on the evaluation shader, HLSL on the hull, so the domain stage takes
   ``@partitioning`` and ``@outputtopology`` from the program's hull stage. A GLSL domain stage translated without
@@ -153,8 +153,7 @@ def lower_tessellation_patches(program, target) -> int:
     """Rewrite HLSL-style tessellation stages of ``program`` for GLSL, SPIR-V or rust-gpu; returns how many stages
     changed.
 
-    rust-gpu (``target="rust"``) declares the same interface as SPIR-V, as entry-point parameters, so it takes the
-    SPIR-V form, except that a domain entry point that returns a value is rewritten as for GLSL.
+    rust-gpu (``target="rust"``) declares the same interface as SPIR-V, as entry-point parameters.
     """
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in (
@@ -162,20 +161,24 @@ def lower_tessellation_patches(program, target) -> int:
     ):
         return 0
     found = {}
+    value_domain = None
     for stage in stages(program):
         name = stage_name(stage)
         if name in ("tessellation_control", "tessellation_evaluation"):
             entry = getattr(stage, "entry_point", None)
             if entry is None:
                 continue
-            # SPIR-V output reads a domain entry point that returns a value in place: its patch-constant
-            # structure parameter takes the leading elements of the level built-ins and a Patch input per member.
-            if _returns_struct(program, stage, entry) or (
-                name == "tessellation_evaluation"
-                and target in GLSL_TARGETS | _RUST_GPU_TARGETS
-                and _result_semantic(entry)
-            ):
+            if _returns_struct(program, stage, entry):
                 found[name] = stage
+            elif name == "tessellation_evaluation" and _result_semantic(entry):
+                value_domain = stage
+    # The hull writes one array per returned member. Its domain stage must
+    # read those same arrays, even when its own result is a single value.
+    # Without a linked hull, SPIR-V handles a value return in place.
+    if value_domain is not None and (
+        target not in SPIRV_TARGETS or "tessellation_control" in found
+    ):
+        found["tessellation_evaluation"] = value_domain
     if not found:
         return 0
     _spell_system_values(program, found.values(), target)

@@ -112,6 +112,25 @@ def test_every_pinned_directx_tools_step_runs_the_one_checked_installer():
     assert script.index("ea44b77eb30e") < script.index("Copy-Item")
 
 
+def test_same_run_artifact_lookups_retry_transient_api_errors():
+    jobs = yaml.safe_load(_workflow_texts()["demo-project-testing.yml"])["jobs"]
+    selectors = set()
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            if step.get("id") not in {"host-artifact", "row-artifacts"}:
+                continue
+            selectors.add(step["name"])
+            assert step["uses"].startswith("actions/github-script@")
+            assert step["with"]["retries"] == 3
+            assert "retry-exempt-status-codes" not in step["with"]
+            assert "continue-on-error" not in step
+    assert selectors == {
+        "Select same-run host packages",
+        "Select same-run integer64 packages",
+        "Select same-run row shards",
+    }
+
+
 def test_host_package_downloads_unpack_outside_the_artifact_stream():
     """Windows extraction stalls the 30 s blob stream, so unpack in a later step."""
     jobs = yaml.safe_load(_workflow_texts()["demo-project-testing.yml"])["jobs"]

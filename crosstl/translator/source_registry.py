@@ -773,10 +773,13 @@ def _reverse_hip(threadgroup_size=None, binary32_multiplication_profile=None):
     )
 
 
-def _reverse_opencl(threadgroup_size=None):
+def _reverse_opencl(threadgroup_size=None, storage_image_formats=None):
     from crosstl.backend.OpenCL.OpenCLCrossGLCodeGen import OpenCLToCrossGLConverter
 
-    return OpenCLToCrossGLConverter(threadgroup_size=threadgroup_size)
+    return OpenCLToCrossGLConverter(
+        threadgroup_size=threadgroup_size,
+        storage_image_formats=storage_image_formats,
+    )
 
 
 def register_default_sources() -> None:

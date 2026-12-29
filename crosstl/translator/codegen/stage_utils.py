@@ -59,6 +59,45 @@ def is_parameter_direction(parameter, direction):
     )
 
 
+def exports_stencil_reference(codegen, return_type, semantic, parameters, semantic_key):
+    """Check only the fragment entry's output types, including nested structures."""
+
+    def stencil(value):
+        # SV_StencilRef has one legal index. Both compilers accept an explicit zero.
+        return value is not None and semantic_key(value).rstrip("0") == "sv_stencilref"
+
+    if stencil(semantic):
+        return True
+    pending = [return_type]
+    for param in parameters:
+        if not (
+            is_parameter_direction(param, "out")
+            or is_parameter_direction(param, "inout")
+        ):
+            continue
+        if stencil(codegen.semantic_from_node(param)):
+            return True
+        pending.append(
+            codegen.type_name_string(
+                getattr(param, "param_type", getattr(param, "vtype", None))
+            )
+        )
+
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        struct = codegen.structs_by_name.get(name)
+        for member in getattr(struct, "members", ()):
+            if stencil(codegen.semantic_from_node(member)):
+                return True
+            member_type = getattr(member, "member_type", getattr(member, "vtype", None))
+            pending.append(codegen.type_name_string(member_type))
+    return False
+
+
 def is_fragment_output_semantic(semantic):
     if semantic is None:
         return False

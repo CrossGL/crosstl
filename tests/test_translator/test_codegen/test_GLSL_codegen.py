@@ -13488,6 +13488,7 @@ def test_opengl_materialized_generic_pointer_array_element_mutation_validates_na
         result[0] = row[0];
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("run_float", run, float)
     """
     shader_path = tmp_path / "generic-pointer-array-element-mutation.metal"
@@ -22422,7 +22423,9 @@ def test_for_statement_preserves_declaration_initializers():
 
     generated_code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
-    assert "const float weights[2];" in generated_code
+    # GLSL has no const variable without a value (GLSL 4.60 section 4.3.3).
+    assert "    float weights[2];" in generated_code
+    assert "const float weights" not in generated_code
     assert "for (int i = 0; (i < 2); (i++))" in generated_code
     assert "for (i = 0; (i < 4); (i++))" in generated_code
     # ``fixed`` is reserved for future use in GLSL and is escaped.

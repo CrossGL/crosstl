@@ -17,10 +17,8 @@ is not the method the operand attaches to, the operation is refused rather than 
 from __future__ import annotations
 
 from ..semantics.texture_operands import (
-    COMPARE_BIAS,
-    GATHER_COMPARE_COMPONENT,
     GATHER_COMPARE_FORMS,
-    register_texture_operand_target,
+    HLSL_TEXTURE_OPERAND_TARGETS,
     split_compare_bias,
 )
 from .texture_lod_clamp import join_call_text, split_call_text
@@ -34,7 +32,6 @@ __all__ = [
     "split_gather_compare_component",
 ]
 
-HLSL_TEXTURE_OPERAND_TARGETS = ("directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12")
 # The HLSL method that gathers each component of a depth comparison; component 0 is GatherCmp (GatherCmpRed).
 HLSL_GATHER_COMPARE_METHODS = {
     0: "GatherCmp",
@@ -42,9 +39,6 @@ HLSL_GATHER_COMPARE_METHODS = {
     2: "GatherCmpBlue",
     3: "GatherCmpAlpha",
 }
-
-for _feature in (COMPARE_BIAS, GATHER_COMPARE_COMPONENT):
-    register_texture_operand_target(_feature, *HLSL_TEXTURE_OPERAND_TARGETS)
 
 
 def _component_value(argument):

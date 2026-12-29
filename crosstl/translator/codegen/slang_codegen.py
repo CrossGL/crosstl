@@ -1407,6 +1407,8 @@ class SlangCodeGen(
             params_str,
             ret_type,
             semantic_str,
+            semantic,
+            effective_param_list,
         )
         self.variable_types = saved_variable_types
         self.image_resource_types = saved_image_resource_types

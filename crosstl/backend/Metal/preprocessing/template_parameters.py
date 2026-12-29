@@ -22,6 +22,8 @@ from .support import (
     _TemplateParameter,
 )
 
+_PARAMETER_ANGLE_STOP = re.compile(r"[\"'(<>]|//|/\*")
+
 
 class MetalTemplateParameterMixin:
     """Members of ``MetalPreprocessor``: standard type aliases, template parameter lists, defaults and constraints, and namespace scans."""
@@ -247,6 +249,10 @@ class MetalTemplateParameterMixin:
         i = start + 1
         n = len(code)
         while i < n:
+            match = _PARAMETER_ANGLE_STOP.search(code, i)
+            if match is None:
+                return None
+            i = match.start()
             ch = code[i]
             if ch in "\"'":
                 _literal, consumed = self._read_string(code, i)
@@ -435,6 +441,19 @@ class MetalTemplateParameterMixin:
         return parts
 
     def _parse_template_parameter_list(self, text: str) -> List[_TemplateParameter]:
+        # Names, defaults and constraints read the same declaration. Only
+        # the frozen records can be shared. Each caller owns its list.
+        return list(
+            memoized(
+                self._source_analysis(text).values,
+                "template_parameters",
+                lambda: self._scan_template_parameter_list(text),
+            )
+        )
+
+    def _scan_template_parameter_list(
+        self, text: str
+    ) -> Tuple[_TemplateParameter, ...]:
         # Parse a template-parameter list into structured records, classifying
         # each entry as a bindable type parameter or an anonymous SFINAE
         # constraint. A non-type parameter that DOES name a bindable value (e.g.
@@ -526,7 +545,7 @@ class MetalTemplateParameterMixin:
                     constraint_text=declarator.strip(),
                 )
             )
-        return records
+        return tuple(records)
 
     def _template_parameter_default_split(
         self, parameter: str

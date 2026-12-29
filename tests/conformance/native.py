@@ -254,6 +254,8 @@ def execute_vulkan(job):
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     directory = Path(job["directory"])
     args = [executable, job["binary"], job["entry"], _groups(job), 1, 1]
+    if "specialization" in job:
+        args.append(f"spec0:{job['specialization']:08x}")
     for binding, filename in zip(
         job["bindings"], buffer_files(len(job["bindings"]) - 1)
     ):
@@ -279,6 +281,36 @@ def execute_vulkan(job):
     # lavapipe runs the workgroups in index order without worker threads, so image atomics do not depend on
     # scheduling (:mod:`.vulkan_resources`).
     env = {**os.environ, "LP_NUM_THREADS": "0"} if job.get("ordered") else None
+    return _run_vulkan(job, args, env)
+
+
+def execute_vulkan_draw(job):
+    """Draw the descriptor-free, two-quad fragment fixture with a fresh readback."""
+    executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
+    colors = job["colors"]
+    if type(colors) is not int or colors not in (1, 2):
+        raise ValueError("Expected one or two color attachments")
+    output = Path(job["directory"]) / "pixels.bin"
+    output.unlink(missing_ok=True)
+    args = [
+        executable,
+        "--draw" if colors == 1 else "--draw-mrt",
+        job["vertex"],
+        job["binary"],
+        job["entry"],
+        output,
+    ]
+    if job.get("vulkan_memory_model"):
+        args.append("--vulkan-memory-model")
+    if job.get("geometry_shader"):
+        args.append("--geometry-shader")
+    identity = _run_vulkan(job, args)
+    if not output.is_file() or output.stat().st_size != colors * 4 * 4 * 16:
+        raise RuntimeError("Missing or incomplete Vulkan color readback")
+    return identity
+
+
+def _run_vulkan(job, args, env=None):
     result = run(args, timeout=job.get("timeout", VULKAN_TIMEOUT), env=env)
     if result.status == "timeout":
         raise ExecutionTimeout(f"vkrun exceeded {job.get('timeout', VULKAN_TIMEOUT)} s")
@@ -288,7 +320,10 @@ def execute_vulkan(job):
         raise RuntimeUnavailable(
             result.log.removeprefix("unavailable ").strip()[-1500:]
         )
-    if re.match(r"error (vkCreateShaderModule|vkCreateComputePipelines)", result.log):
+    if re.match(
+        r"error (vkCreateShaderModule|vkCreateComputePipelines|vkCreateGraphicsPipelines)",
+        result.log,
+    ):
         raise DriverRejected(result.log[-1500:])
     if result.status != "accepted" or not result.log.startswith("ok"):
         raise RuntimeError(f"Vulkan execution {result.status}: {result.log[-1500:]}")

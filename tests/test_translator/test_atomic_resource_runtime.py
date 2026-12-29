@@ -28,11 +28,22 @@ from tests.test_translator.test_software_subgroup_product import _package
 
 REQUIRE_ENV = "CROSTL_REQUIRE_ATOMIC_RESOURCE_RUNTIME"
 OPERATIONS = ("add", "min", "max", "and", "or", "xor", "exchange", "store")
-CASES = (*OPERATIONS, "alias", "selection", "effects", "contention", "scalar", "owned")
+CASES = (
+    *OPERATIONS,
+    "alias",
+    "selection",
+    "field-selection",
+    "effects",
+    "contention",
+    "scalar",
+    "owned",
+)
 GUARD = 0x7155AACC
 
 
 def _source(case, scalar):
+    if case == "field-selection":
+        return _source("selection", scalar).replace("counters", "p")
     operation = case if case in OPERATIONS else "add"
     intrinsic = (
         operation if operation in {"exchange", "store"} else f"fetch_{operation}"
@@ -106,7 +117,9 @@ def _workload(case, scalar):
         "observed": typed(observed),
     }
     for tid in range(count):
-        destination = second if case == "selection" and tid & 1 else first
+        destination = (
+            second if case in {"selection", "field-selection"} and tid & 1 else first
+        )
         index = 1 if case == "contention" else tid + 1
         old, value = destination[index], values[tid % 4]
         operation = case if case in OPERATIONS else "add"
@@ -140,14 +153,14 @@ def _workload(case, scalar):
     return inputs, outputs, (16 if case == "contention" else 1), count
 
 
-def _request(root, target, case, scalar):
+def _request(root, target, case, scalar, *, source=None):
     inputs, outputs, width, count = _workload(case, scalar)
     original, descriptor, package = _package(
         root,
         target,
         scalar,
         (width, 1, 1),
-        source=_source(case, scalar),
+        source=source if source is not None else _source(case, scalar),
         software_subgroups=False,
         index_range_assertions=(
             (
@@ -201,6 +214,19 @@ def test_resource_atomics_execute_natively(tmp_path, scalar, case):
         original_source=original,
         original_entry="resource_atomic",
     )
+
+
+@pytest.mark.parametrize("field", list("rgbastpq"))
+def test_glsl_preserves_both_destinations_for_fields_named_like_swizzles(
+    tmp_path, field
+):
+    # The generated helper chooses its storage by the identity nested inside
+    # view.<field>. Updating that field must invalidate the initial identity.
+    source = _source("selection", "uint").replace("counters", field)
+    _, request, _ = _request(tmp_path, "opengl", "selection", "uint", source=source)
+    code = request.artifact_path.read_text(encoding="utf-8")
+    assert "atomicAdd(results[" in code
+    assert "atomicAdd(alternate[" in code
 
 
 @pytest.mark.parametrize("target", VALUE_TARGETS)

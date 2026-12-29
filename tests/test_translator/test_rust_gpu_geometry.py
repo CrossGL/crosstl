@@ -59,7 +59,8 @@ def test_input_primitives_become_execution_modes(input_layout, count, mode, tmp_
         )
     )
     assert (
-        f"#[spirv(geometry({mode}, output_points, output_vertices = 1))]" in code
+        f"#[spirv(geometry({mode}, output_points, output_vertices = 1, invocations = 1))]"
+        in code
     ), code
     assert re.search(
         rf"#\[spirv\(location = 0\)\]\s*inPosition\s*:\s*\[Vec4; {count}\]", code
@@ -161,6 +162,19 @@ def test_geometry_values_rust_gpu_cannot_declare_are_refused(
 ):
     with pytest.raises(RustLoweringRefused, match=message):
         _rust(_geometry(layouts, body, declarations=declarations))
+
+
+@pytest.mark.parametrize("count", ["0", "-1", "numInvocations"])
+def test_an_invalid_explicit_geometry_count_does_not_become_one(count):
+    with pytest.raises(
+        RustLoweringRefused, match="invocations must be a positive integer literal"
+    ):
+        _rust(
+            _geometry(
+                f"layout(points, invocations = {count}) in; layout(points, max_vertices = 1) out;",
+                "EmitVertex();",
+            )
+        )
 
 
 def test_non_constant_stream_is_refused():

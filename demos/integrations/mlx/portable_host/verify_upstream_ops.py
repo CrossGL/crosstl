@@ -94,6 +94,7 @@ from demos.integrations.mlx.portable_host import (
     sort_dispatch,
     sort_evidence,
     sort_layout,
+    upstream_subtest_details,
     upstream_subtest_shards,
     upstream_test_seeds,
     wide_column_dispatch,
@@ -794,6 +795,9 @@ NO_DISPATCH_TESTS = frozenset(
         "test_conv.TestConv.test_basic_grad_shapes",
         # Checks the output types of gated-delta graphs it never evaluates.
         "test_fast_gated_delta.TestGatedDelta.test_gated_delta_dtypes",
+        # einsum_path selects a contraction order using shapes alone.
+        "test_einsum.TestEinsum.test_simple_path",
+        "test_einsum.TestEinsum.test_longer_paths",
     )
 )
 # Tests the pinned suite skips when CI is set, as too slow on its Metal
@@ -1103,7 +1107,7 @@ def worker(args):
         with metal_source(mx, name, native=host is not None):
             result, subtests = run_upstream_test(name)
         count = host.dispatch_count - start if host else 0
-        records.append(_test_record(name, result, subtests, count, seed))
+        records.append(_test_record(name, result, subtests, count, seed, mx=mx))
         write_json(output / "upstream.json", {"tests": records})
     if audit is not None:
         (output / Path(TRACE_AUDIT).name).write_text(
@@ -1204,7 +1208,56 @@ def run_upstream_test(name):
     return result, dict(tally)
 
 
-def _test_record(name, result, subtests, count, seed):
+_FUNCTION = re.compile(r"<nanobind\.nb_func object at (0x[0-9a-fA-F]{1,16})>$")
+_BLOCK_LIMIT = re.compile(
+    r"error: Too many compute shader storage blocks \(([0-9]{1,5})/([0-9]{1,5})\)"
+)
+
+
+def _diagnostic(traceback, mx):
+    """Keep the first failure's exception and only verified details from the same failure."""
+    lines = traceback.rstrip().splitlines()
+    index = next(
+        (
+            i
+            for i in reversed(range(len(lines)))
+            if re.match(r"^[\w.]+(?:Error|Exception):", lines[i])
+        ),
+        len(lines) - 1,
+    )
+    reason = " ".join(lines[index].split()) if lines else ""
+    if reason.endswith(
+        "OpenGL compute shader compilation or linking failed: GLSL Linker failed"
+    ):
+        # The linker prints the device limit below the exception. Do not include
+        # arbitrary shader text, runner paths or other lines from the traceback.
+        limits = [
+            m
+            for line in lines[index + 1 :]
+            if (m := _BLOCK_LIMIT.fullmatch(line.strip()))
+        ]
+        if len(limits) == 1 and int(limits[0][1]) > int(limits[0][2]) > 0:
+            reason += ". " + limits[0][0]
+    if reason.startswith("AssertionError:") and (match := _FUNCTION.search(reason)):
+        # Several unchanged upstream tests pass str(fn) as the assertion message.
+        # Only the worker that ran the test can resolve the process-local address.
+        address = int(match[1], 16)
+        names = [
+            name
+            for name, fn in (vars(mx).items() if mx is not None else ())
+            if id(fn) == address
+            and name.isidentifier()
+            and not name.startswith("_")
+            and getattr(fn, "__name__", None) == name
+            and getattr(fn, "__module__", None) == "mlx.core"
+            and str(fn) == match[0]
+        ]
+        operation = f"mlx.core.{names[0]}" if len(names) == 1 else "<nanobind.nb_func>"
+        reason = reason[: match.start()] + operation
+    return reason[:400]
+
+
+def _test_record(name, result, subtests, count, seed, *, mx=None):
     record = {
         "test": name,
         "testsRun": result.testsRun,
@@ -1219,20 +1272,36 @@ def _test_record(name, result, subtests, count, seed):
     # original traceback out of the stderr tail printed by report_failed_workers.
     failures = result.errors or result.failures
     if failures:
-        lines = failures[0][1].rstrip().splitlines()
-        reason = next(
-            (s for s in reversed(lines) if re.match(r"^[\w.]+(?:Error|Exception):", s)),
-            lines[-1] if lines else "",
-        )
-        record["diagnostic"] = " ".join(reason.split())[:400]
+        record["diagnostic"] = _diagnostic(failures[0][1], mx)
+        if cases := upstream_subtest_details.capture(failures, mx):
+            record["failedSubtests"] = cases
     return record
+
+
+def _additional_failures(tests):
+    """Show other failed tests before the worker's stderr tail hides them."""
+    failed = [
+        item
+        for item in tests
+        if any(type(item.get(k)) is int and item[k] > 0 for k in ("failures", "errors"))
+    ]
+    summary = ""
+    for item in failed[:2]:
+        summary += f" Also failed {item['test']} (test seed {item.get('seed')})."
+        if limit := _BLOCK_LIMIT.fullmatch(
+            str(item.get("diagnostic")).rpartition(". ")[2]
+        ):
+            summary += " " + limit[0]
+    if len(failed) > 2:
+        summary += f" See upstream.json for {len(failed) - 2} more."
+    return summary
 
 
 def validate_upstream(record, *, native, inventory=UPSTREAM_TESTS):
     tests = record.get("tests", [])
     if [item.get("test") for item in tests] != list(inventory):
         raise ValueError("Upstream op test inventory is incomplete")
-    for item in tests:
+    for index, item in enumerate(tests):
         skips = int(not native and item.get("test") in GPU_ONLY_TESTS)
         expected = {"testsRun": 1, "failures": 0, "errors": 0, "skips": skips}
         count = item.get("dispatchCount")
@@ -1250,6 +1319,8 @@ def validate_upstream(record, *, native, inventory=UPSTREAM_TESTS):
                 f"(test seed {item.get('seed')}, {counts}, dispatchCount={count!r}, "
                 f"expected skips={skips} and {required} dispatches)"
                 + (f" {detail}" if detail else "")
+                + upstream_subtest_details.summary(item)
+                + _additional_failures(tests[index + 1 :])
             )
         upstream_subtest_shards.validate(
             item["test"], item.get("subtests"), ran=not skips
@@ -1684,8 +1755,8 @@ def verify(args):
         if any(value["returncode"] for value in evidence["workers"].values()):
             report_failed_workers(output, evidence["workers"])
             raise RuntimeError(
-                f"An upstream op worker failed with seed {args.seed}; "
-                "inspect retained logs"
+                "An upstream op worker failed. Check the retained logs and replay "
+                f"verify_upstream_ops with the same group, packages and --seed {args.seed} (run seed)."
             )
         upstream = {}
         for mode in ("cpu", "native"):

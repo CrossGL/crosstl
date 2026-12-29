@@ -6,7 +6,9 @@ Each lowering computes what CrossGL defines for the operand types, with every op
 - ``expm1``, ``log1p``, ``log10`` and ``rcp`` are num-traits' ``Float`` methods ``exp_m1``, ``ln_1p``, ``log10``
   and ``recip``, which rust-gpu computes through its libm intrinsics
   (rustc_codegen_spirv/src/builder/libm_intrinsics.rs); a vector applies them to each component with glam's
-  ``map``, except ``recip``, which glam defines;
+  ``map``, except ``recip``, which glam defines. For binary32, ``expm1`` and ``log1p`` use a series near zero to
+  avoid cancellation in rust-gpu's Exp(x) - 1 and Log(x + 1). Large positive ``expm1`` arguments use range
+  reduction to keep the rounding of the exponential from growing with the argument.
 - ``cbrt`` is the real cube root, negative for a negative operand as C's is. rust-gpu writes ``Float::cbrt`` as
   GLSL.std.450 ``Pow`` with exponent 1/3, which is undefined for a negative base (GLSL.std.450 section 2.1), so the
   generator raises the magnitude and gives the result the operand's sign: ``|x|.powf(1 / 3).copysign(x)``;
@@ -87,6 +89,34 @@ _FLOAT_METHODS = {
     "rcp": "recip",
 }
 _GLAM_VECTOR_METHODS = frozenset({"recip"})
+
+# For |x| <= 2^-25, both series round to x, even for the smallest subnormal. Evaluate
+# expm1 through x^9 and log1p as 2 atanh(x/(2+x)) through the thirteenth power.
+# From 8, reduce x by n ln(2) with a split constant. The high part has only
+# 15 significant bits, so its product with n <= 127 is exact in binary32. The first f32 x for which exp(x)
+# overflows is 88.72284, and the previous f32 times LOG2_E rounds below 128.
+_F32_CORRECTIONS = {
+    "expm1": (
+        "if c.abs() <= 2.9802322e-8 { c } else if c.abs() < 0.5 { "
+        "let p = 0.0013888889 + c * (0.0001984127 + c * (0.0000248015873 + c * 0.00000275573192)); "
+        "let p = 0.5 + c * (0.16666667 + c * (0.041666668 + c * (0.0083333333 + c * p))); "
+        "c + c * c * p "
+        "} else if c >= 88.72284 { f32::INFINITY } else if c >= 8.0 { "
+        "let n = (c * core::f32::consts::LOG2_E) as u32; "
+        "let r = (c - n as f32 * 0.69314575) - n as f32 * 1.4286068e-6; "
+        "r.exp() * f32::from_bits((n + 127) << 23) - 1.0 "
+        "} else { c.exp_m1() }"
+    ),
+    "log1p": (
+        "if c.abs() <= 2.9802322e-8 { c } else if c.abs() < 0.3 { "
+        "let s = c / (2.0 + c); let t = s * s; "
+        "let p = 0.14285715 + t * (0.11111111 + t * (0.09090909 + t * 0.07692308)); "
+        "2.0 * s + 2.0 * s * t * (0.33333334 + t * (0.2 + t * p)) "
+        "} else if c == -1.0 { f32::NEG_INFINITY } else if c < -1.0 { f32::NAN } "
+        "else { c.ln_1p() }"
+    ),
+}
+
 # GLSL packing functions: CrossGL name -> (spirv_std::float function, operand vector size or 0 for a uint).
 _PACKING = {
     "packHalf2x16": ("vec2_to_f16x2", 2),
@@ -229,6 +259,11 @@ def math_value_call(name, shapes, values):
     (size,) = sizes
     receiver = typed_receiver(values[0], scalar) if values else None
     if name in _FLOAT_METHODS and len(values) == 1:
+        if scalar == "f32" and name in _F32_CORRECTIONS:
+            expression = _F32_CORRECTIONS[name]
+            if size:
+                return _method(values[0], "map", f"|c| {expression}")
+            return f"{{ let c: f32 = {values[0]}; {expression} }}"
         method = _FLOAT_METHODS[name]
         if size and method not in _GLAM_VECTOR_METHODS:
             return _method(values[0], "map", f"|c| c.{method}()")

@@ -54,6 +54,7 @@ import re
 from .. import ast as A
 from ..binary32_atan2 import binary32_atan2
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..math_namespaces import METAL_MATH_NAMESPACE_ANNOTATION
 from .builtin_definitions import PRECISE_TARGETS
 from .declaration_scopes import FreshNames
 from .helpers import HELPER_MARK, is_helper
@@ -412,6 +413,15 @@ def signed_zero_name(name, kind_bits, lanes=1):
 
 def _signed_zero_source(name, kind_bits):
     """``sinpi``'s zero takes the sign of the operand (sinPi(+n) = +0, sinPi(-n) = -0), ``cospi``'s is ``+0``."""
+    if kind_bits == _F32:
+        # A fast-math compiler can discard the sign of a floating zero
+        # even when the library call uses the precise implementation.
+        fixed = "(asuint(x) & 0x80000000u)" if name == "sinpi" else "0u"
+        return _source(
+            f"float {signed_zero_name(name, kind_bits)}(float x) {{\n"
+            f"    uint r = asuint({name}(x));\n"
+            f"    return asfloat((r & 0x7fffffffu) == 0u ? {fixed} : r);\n}}"
+        )
     spelling = _scalar_spelling(kind_bits)
     zero = f"{spelling}(0.0)"
     fixed = f"copysign({zero}, x)" if name == "sinpi" else zero
@@ -593,6 +603,13 @@ class _Calls(ScopedWalker):
                     _keys(name, scalar, common.lanes),
                 )
             elif name in _SIGNED_ZERO.get(self.target, ()) and scalar in (_F16, _F32):
+                # An explicitly qualified Metal call requests that implementation,
+                # including its own zero signs. Preserve the source namespace.
+                if node.get_annotation(METAL_MATH_NAMESPACE_ANNOTATION) in (
+                    "fast",
+                    "precise",
+                ):
+                    return
                 keys = [("signed", name, scalar)]
                 if common.lanes > 1:
                     keys.append(("signed", name, scalar, common.lanes))

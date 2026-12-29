@@ -1036,6 +1036,8 @@ class OpenGLProgramStructureMixin:
     def generate_glsl_struct_like_declaration(self, source_name, fields):
         type_name = self.glsl_type_identifier_name(source_name)
         code = f"struct {type_name} {{\n"
+        if not fields:
+            code += "    int _crossgl_empty;\n"
         for field_name, field_type in fields:
             member_name = self.glsl_struct_member_name(source_name, field_name)
             declaration = format_c_style_array_declaration(

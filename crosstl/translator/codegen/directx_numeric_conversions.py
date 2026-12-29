@@ -1258,63 +1258,62 @@ class DirectXNumericConversionMixin:
             and left_is_vector
         )
 
-    def hlsl_integer_arithmetic_type_info(self, vtype):
+    def _hlsl_arithmetic_shape(self, vtype, bases):
         type_name = self.type_name_string(vtype)
         if not type_name:
             return None
-        mapped_type = self.map_type(type_name)
-        for base_type in self.HLSL_INTEGER_ARITHMETIC_BASE_TYPES:
-            if mapped_type == base_type:
-                width = 1
-            elif mapped_type in {f"{base_type}2", f"{base_type}3", f"{base_type}4"}:
-                width = int(mapped_type[-1])
-            else:
-                continue
-            return {
-                "mapped_type": mapped_type,
-                "base_type": base_type,
-                "width": width,
-                "minimum_precision": (
-                    base_type in self.HLSL_MINIMUM_PRECISION_INTEGER_BASE_TYPES
-                ),
-            }
-        return None
+        mapped = self.map_type(type_name)
+        # Recognize an exact scalar first, then a single HLSL lane suffix.
+        # A matrix or another trailing digit cannot be part of the base.
+        if mapped in bases:
+            base, width = mapped, 1
+        elif (
+            isinstance(mapped, str)
+            and mapped.endswith(("2", "3", "4"))
+            and mapped[:-1] in bases
+        ):
+            base, width = mapped[:-1], int(mapped[-1])
+        else:
+            return None
+        return {"mapped_type": mapped, "base_type": base, "width": width}
+
+    def hlsl_integer_arithmetic_type_info(self, vtype):
+        info = self._hlsl_arithmetic_shape(
+            vtype, self.HLSL_INTEGER_ARITHMETIC_BASE_TYPES
+        )
+        if info is not None:
+            info["minimum_precision"] = (
+                info["base_type"] in self.HLSL_MINIMUM_PRECISION_INTEGER_BASE_TYPES
+            )
+        return info
 
     def hlsl_floating_arithmetic_type(self, vtype):
         return self.hlsl_floating_arithmetic_type_info(vtype) is not None
 
     def hlsl_floating_arithmetic_type_info(self, vtype):
-        type_name = self.type_name_string(vtype)
-        if not type_name:
-            return None
-        mapped_type = self.map_type(type_name)
-        for base_type in (
-            "float16_t",
-            "min16float",
-            "min10float",
-            "double",
-            "float",
-            "half",
-        ):
-            if mapped_type == base_type:
-                width = 1
-            elif mapped_type in {f"{base_type}2", f"{base_type}3", f"{base_type}4"}:
-                width = int(mapped_type[-1])
-            else:
-                continue
-            return {
-                "mapped_type": mapped_type,
-                "base_type": base_type,
-                "width": width,
-                "native_16_bit": base_type == "float16_t",
-            }
-        return None
+        info = self._hlsl_arithmetic_shape(
+            vtype, ("float16_t", "min16float", "min10float", "double", "float", "half")
+        )
+        if info is not None:
+            info["native_16_bit"] = info["base_type"] == "float16_t"
+        return info
 
     def hlsl_mixed_floating_type(self, left_type, right_type):
-        """The floating type of an operation on a floating and an integer operand, or ``None`` for other operands."""
+        """The type of an operation on a floating and an integer operand, or on a ``double`` and a narrower one.
+
+        ``None`` for other operands.
+        """
         floating = self.hlsl_floating_arithmetic_type_info(left_type)
-        integer = self.hlsl_integer_arithmetic_type_info(right_type)
-        if floating is None:
+        if floating is not None:
+            other = self.hlsl_floating_arithmetic_type_info(right_type)
+            if other is not None and "double" in {
+                floating["base_type"],
+                other["base_type"],
+            }:
+                width = max(floating["width"], other["width"])
+                return f"double{width}" if width > 1 else "double"
+            integer = self.hlsl_integer_arithmetic_type_info(right_type)
+        else:
             floating = self.hlsl_floating_arithmetic_type_info(right_type)
             integer = self.hlsl_integer_arithmetic_type_info(left_type)
         if floating is None or integer is None:
@@ -1363,28 +1362,21 @@ class DirectXNumericConversionMixin:
 
         left_floating = self.hlsl_floating_arithmetic_type_info(left_type)
         right_floating = self.hlsl_floating_arithmetic_type_info(right_type)
-        left_integer = self.hlsl_integer_arithmetic_type_info(left_type)
-        right_integer = self.hlsl_integer_arithmetic_type_info(right_type)
-
-        if (
-            left_floating is not None
-            and left_floating["base_type"] == "float"
-            and right_integer is not None
-            and right_integer["base_type"] in {"uint", "int64_t", "uint64_t"}
-        ):
+        if left_floating is not None and left_floating["base_type"] == "float":
             floating = left_floating
-            integer = right_integer
+            integer = self.hlsl_integer_arithmetic_type_info(right_type)
             integer_side = "right"
-        elif (
-            right_floating is not None
-            and right_floating["base_type"] == "float"
-            and left_integer is not None
-            and left_integer["base_type"] in {"uint", "int64_t", "uint64_t"}
-        ):
+        elif right_floating is not None and right_floating["base_type"] == "float":
             floating = right_floating
-            integer = left_integer
+            integer = self.hlsl_integer_arithmetic_type_info(left_type)
             integer_side = "left"
         else:
+            return None
+        if integer is None or integer["base_type"] not in {
+            "uint",
+            "int64_t",
+            "uint64_t",
+        }:
             return None
 
         if (

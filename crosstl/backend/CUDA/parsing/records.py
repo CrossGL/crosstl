@@ -647,6 +647,22 @@ class CudaRecordMixin:
             return [VariableNode(vtype, name, attributes=attributes)]
 
         self.eat("SEMICOLON")
+        # Adjacent anonymous unions need separate storage. Keep the extent
+        # on the first flat member, and leave nested aggregates unmeasured.
+        if (
+            members
+            and aggregate_type == "union"
+            and not attributes
+            and all(
+                getattr(member, "anonymous_aggregate", None) is None
+                for member in members
+            )
+        ):
+            members[0].anonymous_union_width = len(members)
+        else:
+            for member in members:
+                if hasattr(member, "anonymous_union_width"):
+                    del member.anonymous_union_width
         for member in members:
             # The members join the enclosing record; whether they overlapped or followed each other is kept here,
             # and so is the alignment the anonymous aggregate declared.

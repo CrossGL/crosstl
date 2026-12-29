@@ -1,7 +1,10 @@
 """Struct method parsing, receiver contracts and the rendering of lowered structs."""
 
 import re
+from bisect import bisect_left
 from dataclasses import replace
+from itertools import accumulate
+from operator import itemgetter
 from typing import (
     Dict,
     List,
@@ -494,6 +497,11 @@ class MetalStructMethodMixin:
         return_type = self._canonicalize_struct_scoped_type(
             method.return_type, struct, structs_by_name
         )
+        # The helper is emitted at global scope. Its types still look up
+        # unqualified aliases in the namespace of the original class.
+        namespace = self._materialized_struct_specialization_namespaces.get(struct.name)
+        if namespace:
+            self.lowered_member_namespaces[method.free_name] = namespace
         self._record_known_member_function_return_type(method.free_name, return_type)
         specialized_body = self._specialize_concrete_method_body(
             struct, method, method.body, structs_by_name
@@ -586,15 +594,26 @@ class MetalStructMethodMixin:
         excluded_spans: List[Tuple[int, int]],
         existing_replacements: List[Tuple[int, int, str]],
     ) -> List[Tuple[int, int, str]]:
+        if not call_replacements:
+            return []
+        # A kernel only uses the calls inside its own body. Keep ties in the
+        # order _apply_text_replacements uses for overlapping edits.
+        calls = sorted(call_replacements, key=itemgetter(0))
+        call_starts = [left for left, _, _ in calls]
+        edits = sorted(existing_replacements, key=itemgetter(0))
+        edit_starts = [left for left, _, _ in edits]
+        edit_ends = list(accumulate((right for _, right, _ in edits), max))
         replacements = []
         for function in self._find_non_template_function_definitions(
             code, excluded_spans
         ):
             start, end = function.body_span
+            first = bisect_left(call_starts, start)
+            last = bisect_left(call_starts, end, first)
             body_replacements = [
                 (left - start, right - start, value)
-                for left, right, value in call_replacements
-                if start <= left < right <= end
+                for left, right, value in calls[first:last]
+                if left < right <= end
             ]
             if not body_replacements:
                 continue
@@ -606,10 +625,10 @@ class MetalStructMethodMixin:
             left, right = parameter_span
             left += header_start + 1
             right += header_start
-            if any(
-                old_left < right and left < old_right
-                for old_left, old_right, _ in existing_replacements
-            ):
+            # Among edits starting before the parameter list ends, an older
+            # enclosing edit may reach farther than the most recent one.
+            before = bisect_left(edit_starts, right)
+            if before and left < edit_ends[before - 1]:
                 continue
             body = code[start:end]
             parameters = self._preserve_parameter_usage(

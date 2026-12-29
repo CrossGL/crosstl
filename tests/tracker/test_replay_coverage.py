@@ -180,6 +180,40 @@ def test_worker_replays_the_same_filename_and_source_options(monkeypatch, tmp_pa
     assert "translation" not in json.dumps(result)
 
 
+def test_an_unchanged_shader_is_not_filtered_by_replaying_the_wrong_host_view(
+    monkeypatch, tmp_path
+):
+    from tests.coverage.construct_grammar import construct_feature
+    from tools.coverage import probes, runner
+
+    name = "integer-storage-image"
+    feature = construct_feature("opencl", name)
+    probe = probes.build(feature, "opencl")
+    shader = runner.translate(
+        probe.source, probe.suffix, "directx", "opencl", **runner.probe_options(feature)
+    )
+    item = rejected(name, hashlib.sha256(shader.encode()).hexdigest())
+    item["category"] = feature.category
+    item["rejected"].update(source=probe.source, suffix=probe.suffix)
+    data = measurement(item)
+    data["pairs"][0].update(source="opencl", target="hlsl")
+    monkeypatch.setattr(replay_coverage.replay_fuzz, "isolated", worker.run_job)
+    assert replay_coverage.verify(data, HEAD, tmp_path) == {}
+
+
+def test_replay_options_come_from_the_probe_definition_and_compiler_only():
+    cell = {"source": "hlsl", "target": "glsl"}
+    item = rejected("integer-storage-image") | {"category": "resource"}
+    item["source_options"] = {"enable_16bit_types": False}
+    item["rejected"].update(suffix=".hlsl", source_options={"img": "rgba32ui"})
+    assert replay_coverage._job(cell, item)["source_options"] == {
+        "enable_16bit_types": True,
+        "storage_image_formats": {"img": "r32ui"},
+    }
+    for field in ("category", "name"):
+        assert replay_coverage._job(cell, item | {field: None}) is None
+
+
 def test_only_a_read_only_collector_rechecks_historical_rejections():
     root = Path(__file__).resolve().parents[2]
     jobs = yaml.safe_load((root / ".github/workflows/issue-tracker.yml").read_text())[

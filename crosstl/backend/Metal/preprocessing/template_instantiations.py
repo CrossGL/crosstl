@@ -7,12 +7,14 @@ from typing import (
     Any,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
     Tuple,
 )
 
+from ..identifier_scan import named_identifiers
 from ..namespaced_specializations import specialization_namespaces
 from ..return_type_enablers import return_type_enabler_condition
 from ..struct_head_specifiers import skip_struct_head_specifiers
@@ -20,7 +22,6 @@ from ..text_scanners import next_template_head
 from .support import (
     IDENTIFIER_RE,
     MLX_HOST_NAME_DECL_RE,
-    MLX_INSTANTIATE_KERNEL_RE,
     _MetalTemplateFunction,
     _MetalTemplateStruct,
     _MLXKernelInstantiation,
@@ -39,7 +40,6 @@ class MetalTemplateInstantiationMixin:
         self, code: str
     ) -> List[_MLXKernelInstantiation]:
         instantiations: List[_MLXKernelInstantiation] = []
-        instantiations.extend(self._find_raw_mlx_kernel_instantiations(code))
         instantiations.extend(self._find_declared_mlx_kernel_instantiations(code))
         instantiations.extend(self._find_declared_template_instantiations(code))
         instantiations = self._dedupe_template_instantiations(instantiations)
@@ -79,35 +79,6 @@ class MetalTemplateInstantiationMixin:
             if (start, end) != existing.span:
                 unique[key] = replace(existing, span=(start, end))
         return list(unique.values())
-
-    def _find_raw_mlx_kernel_instantiations(
-        self, code: str
-    ) -> List[_MLXKernelInstantiation]:
-        instantiations: List[_MLXKernelInstantiation] = []
-        for match in MLX_INSTANTIATE_KERNEL_RE.finditer(code):
-            open_paren = code.find("(", match.start())
-            args, consumed = self._parse_macro_args(code, open_paren)
-            if not consumed or len(args) < 3:
-                continue
-            end = open_paren + consumed
-            while end < len(code) and code[end].isspace():
-                end += 1
-            if end < len(code) and code[end] == ";":
-                end += 1
-
-            host_name = self._evaluate_metal_string_expression(args[0])
-            function_name = args[1].strip()
-            if not host_name or not IDENTIFIER_RE.fullmatch(function_name):
-                continue
-            instantiations.append(
-                _MLXKernelInstantiation(
-                    host_name=host_name,
-                    function_name=function_name,
-                    template_arguments=[arg.strip() for arg in args[2:]],
-                    span=(match.start(), end),
-                )
-            )
-        return instantiations
 
     def _find_declared_template_instantiations(
         self, code: str
@@ -313,6 +284,28 @@ class MetalTemplateInstantiationMixin:
             )
             pos = body_end
         return templates
+
+    def _struct_template_references(
+        self,
+        code: str,
+        names: Mapping[str, _MetalTemplateStruct],
+        excluded_spans: List[Tuple[int, int]],
+    ) -> Iterator[Tuple[int, str, int]]:
+        """Yield the start, name and opening angle of each possible struct template use."""
+        resume = 0
+        for match in named_identifiers(code, names):
+            start = match.start()
+            if start < resume:
+                continue
+            span = self._containing_span(start, excluded_spans)
+            if span is not None:
+                resume = span[1]
+                continue
+            angle = match.end()
+            while angle < len(code) and code[angle].isspace():
+                angle += 1
+            if angle < len(code) and code[angle] == "<":
+                yield start, match.group(), angle
 
     def _find_template_structs(
         self, code: str, *, include_forward_declarations: bool = False
