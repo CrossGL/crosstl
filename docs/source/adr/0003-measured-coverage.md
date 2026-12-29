@@ -125,6 +125,11 @@ store the fraction and the exponent or whole part independently. The host checks
 the same finite binary32 inputs and checks every padding word in the two output vectors.
 The WGSL and SPIR-V probes keep their native result forms and operation identities.
 
+For HLSL and Slang the two-lane decomposition probes pack both vectors in one four-lane
+store. DXC can clear the signs of the `frexp` mantissas in DXIL. Only this native check
+allows a consistently nonnegative mantissa vector in place of the signed one. Both
+exponent lanes remain exact and the Vulkan reference always keeps the input signs.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the

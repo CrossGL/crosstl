@@ -50,11 +50,11 @@ def test_only_the_native_pair_overload_and_single_float_input_have_a_reference()
     def prepare(r=row, device="vulkan-lavapipe", values=source):
         return float_results.prepare(r, device, ("fin",), (values,), execution.THREADS)
 
-    name, expected = prepare()
-    assert name == "sincos"
-    for other, terms in (prepare(device="d3d12-warp"), prepare(_row("slang"))):
-        assert name == other
-        np.testing.assert_array_equal(expected, terms)
+    expected = prepare()
+    assert expected.name == "sincos"
+    for other in (prepare(device="d3d12-warp"), prepare(_row("slang"))):
+        assert expected.name == other.name
+        np.testing.assert_array_equal(expected.vectors, other.vectors)
     assert prepare(_row("slang"), "d3d12-warp") is None
     assert prepare(replace(row, reference="hlsl")) is None
     assert prepare(replace(row, into="spirv"), "d3d12-warp") is None
@@ -78,7 +78,7 @@ def test_each_lane_is_finite_checked_and_followed_by_the_original_guard():
     expected = float_results.prepare(
         row, "vulkan-lavapipe", ("fin",), (source,), execution.THREADS
     )
-    terms = expected[1].ravel()
+    terms = expected.vectors.ravel()
     np.testing.assert_allclose(terms[:8], [0, 1, 1, 0, 1, -1, 0, 0], atol=1e-7)
     count = execution.THREADS * execution.WORDS
     guard = execution._UNWRITTEN
@@ -220,15 +220,17 @@ def test_each_decomposition_lane_and_padding_word_is_checked_exactly(
 ):
     values = np.array([-3.5, 0.125, 2, 7.75], dtype=np.float32)
     expected = float_results.parts(name, values, 2)
-    assert expected[0] == name
+    assert expected.name == name
     np.testing.assert_array_equal(
-        expected[1], [first[:3], second[:3], first[1:], second[1:]]
+        expected.vectors, [first[:3], second[:3], first[1:], second[1:]]
     )
     assert float_results.parts(name, values[:3], 2) is None
     assert float_results.parts(name, values.view(np.uint32), 2) is None
     sentinel = execution._UNWRITTEN
     words = np.full(18, sentinel, np.uint32)
-    words[:16].reshape(-1, 4)[:, :3] = expected[1].astype(np.float32).view(np.uint32)
+    words[:16].reshape(-1, 4)[:, :3] = expected.vectors.astype(np.float32).view(
+        np.uint32
+    )
 
     def check(readback):
         return float_results.check_native(expected, readback, len(words), sentinel, 1.0)
@@ -302,3 +304,118 @@ def test_a_lost_second_vector_is_detected_for_both_decompositions(
         assert wrong.outcome == "wrong" and wrong.runtime == device
         assert reference.outcome == "supported" and not reference.runtime
         assert f"native {good.feature.crossgl} wrote" in reference.unrun
+
+
+def _two(language, name):
+    pair = Type("float", (2,))
+    second = Type("int", (2,)) if language == "slang" and name == "frexp" else pair
+    return replace(
+        _row(language).feature,
+        name=name,
+        crossgl=name,
+        signature=Signature(pair, (Param(pair), Param(second, "out"))),
+    )
+
+
+@pytest.mark.parametrize("language", ["slang", "hlsl"])
+def test_two_lane_decomposition_parameters_match_the_pinned_overloads(language):
+    try:
+        catalog = {f.name: f for f in features.load(language, offline=True)}
+    except UpstreamError:
+        pytest.skip(f"the {language} feature sources are not cached")
+    for name in ("frexp", "modf"):
+        f = _two(language, name)
+        assert catalog[name] == f and float_results.accepts(f)
+        for target, kind in ((language, "float"), ("crossgl", "vec")):
+            source = probes.build(f, target).source
+            second = "a1"
+            if language == "slang" and name == "frexp":
+                second = "(float2)a1" if target == "slang" else "vec2(a1)"
+            assert f"outp[i] = {kind}4(r, {second});" in source
+            assert source.count(f"{name}(") == 1
+            base = probes.build(f, target, baseline=True).source
+            assert f"{name}(" not in base and f"{kind}4(a0, a0)" in base
+        if name == "frexp":
+            other = "hlsl" if language == "slang" else "slang"
+            assert not float_results.accepts(
+                replace(f, signature=_two(other, name).signature)
+            )
+
+
+def test_only_dxil_can_drop_the_mantissa_sign_and_never_the_exponent_sign():
+    f = _two("hlsl", "frexp")
+    row = Result(f, "input", "supported")
+    values = execution.inputs("fin")
+
+    def prepare(runtime):
+        return float_results.prepare(
+            row, runtime, ("fin",), (values,), execution.THREADS
+        )
+
+    dxil = prepare("d3d12-warp")
+    vk = prepare("vulkan-lavapipe")
+    source = probes.build(f, "hlsl").source
+    exact = execution.exact_words(f, "hlsl", source)
+    assert execution.exact_words(f, "spirv", source) is None
+    signed = exact.view(np.float32).reshape(-1, 4)
+    np.testing.assert_array_equal(signed, dxil.vectors)
+    np.testing.assert_array_equal(signed, vk.vectors)
+    assert (signed[:, 2:] < 0).any()
+    magnitude = signed.copy()
+    magnitude[:, :2] = np.abs(magnitude[:, :2])
+
+    def check(reference, words):
+        bits = words.ravel().view(np.uint32)
+        return float_results.check_native(
+            reference, bits, len(bits), execution._UNWRITTEN
+        )[0]
+
+    assert check(dxil, magnitude) and check(dxil, signed)
+    assert check(vk, signed) and not check(vk, magnitude)
+    assert (
+        execution.difference(magnitude.ravel().view(np.uint32), exact, exact=exact)
+        == ""
+    )
+    mixed = signed.copy()
+    row, column = np.argwhere(signed[:, :2] < 0)[0]
+    mixed[row, column] *= -1
+    assert not check(dxil, mixed)
+    for lane in range(4):
+        broken = signed.copy()
+        broken[-1, lane] += 1
+        assert not check(dxil, broken)
+        assert execution.difference(
+            magnitude.ravel().view(np.uint32),
+            broken.ravel().view(np.uint32),
+            exact=exact,
+        )
+
+
+@pytest.mark.parametrize("language", ["slang", "hlsl"])
+def test_second_vector_must_come_from_the_call_on_vulkan(language, monkeypatch):
+    if not lowering.can_lower(language):
+        pytest.skip("requires the source compiler and SPIR-V tools")
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    cases = []
+    for name in ("frexp", "modf"):
+        f = _two(language, name)
+        source = probes.build(f, language).source
+        second = "(float2)a1" if language == "slang" and name == "frexp" else "a1"
+        changed = source.replace(f"float4(r, {second})", "float4(r, r)")
+        assert source != changed
+        cases.extend(
+            Result(f, "input", "supported", sources=pair)
+            for pair in ((source, source), (source, changed), (changed, changed))
+        )
+    rows, used = execution.run(cases, "vulkan-lavapipe", workers=1)
+    if not used:
+        pytest.skip("no software device")
+    assert used == ["vulkan-lavapipe"] and len(rows) == 6
+    for good, wrong, broken in zip(rows[::3], rows[1::3], rows[2::3]):
+        assert (
+            good.runtime == wrong.runtime == "vulkan-lavapipe"
+            and good.outcome == "supported"
+        )
+        assert wrong.outcome == "wrong"
+        assert broken.outcome == "supported" and not broken.runtime
+        assert f"native {good.feature.name} wrote" in broken.unrun

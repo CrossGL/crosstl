@@ -759,7 +759,7 @@ def mantissas(feature: Feature):
     keeps the argument's sign, or ``None`` when ``feature`` is not CrossGL's ``frexp`` of a float scalar or vector.
 
     The probe reads the argument as :func:`remainders` describes, passes a local for the exponent, and stores the
-    mantissa.
+    mantissa. The paired HLSL overload stores the exponents in the last two lanes of the same vector.
     """
     import numpy as np
 
@@ -776,7 +776,12 @@ def mantissas(feature: Feature):
     ):
         return None
     [x] = _arguments(result, 1)
-    return np.frexp(x)[0].astype(np.float32).reshape(-1).view(np.uint32)
+    fractions, powers = np.frexp(x)
+    if feature.language == "hlsl" and float_results.accepts(feature):
+        # The native check already requires these exact powers. Only the
+        # mantissa sign can differ under DXC's DXIL lowering.
+        fractions = np.column_stack((fractions, powers))
+    return fractions.astype(np.float32).reshape(-1).view(np.uint32)
 
 
 def saturations(feature: Feature):

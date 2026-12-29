@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
 from .model import VOID, Param, Signature, Type
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _PAIR = Type("float", (2,))
 _SINCOS = Signature(VOID, (Param(_PAIR), Param(_PAIR, "out"), Param(_PAIR, "out")))
@@ -14,6 +20,13 @@ _PARTS = {
 GLES = frozenset(_PARTS)
 
 
+@dataclass(frozen=True)
+class _Reference:
+    name: str
+    vectors: np.ndarray
+    dxil_mantissas: bool = False
+
+
 def accepts(feature, *, building=False):
     if (
         feature.category != "function"
@@ -23,13 +36,23 @@ def accepts(feature, *, building=False):
     ):
         return False
     name = feature.crossgl
-    if name == "sincos":
+    if (feature.language, feature.group) in {("hlsl", "intrinsics"), ("slang", "hlsl")}:
+        if name not in ("frexp", "modf", "sincos"):
+            return False
+        other = (
+            Type("int", (2,))
+            if name == "frexp" and feature.language == "slang"
+            else _PAIR
+        )
+        signature = (
+            _SINCOS
+            if name == "sincos"
+            else Signature(_PAIR, (Param(_PAIR), Param(other, "out")))
+        )
         return (
             feature.name == name
-            and (feature.language, feature.group)
-            in {("hlsl", "intrinsics"), ("slang", "hlsl")}
             and not (feature.spelling or feature.counterpart)
-            and feature.signature == _SINCOS
+            and feature.signature == signature
         )
     if name not in _PARTS:
         return False
@@ -60,15 +83,13 @@ def accepts(feature, *, building=False):
 
 def stores(dialect, arguments, signature, call, baseline):
     """Keep both results in the same order as the host reference."""
-    if signature == _SINCOS:
-        kind = Type("float", (4,))
-        pair = [arguments[0], arguments[0]] if baseline else arguments[1:]
-        lines = [] if baseline else [dialect.statement(call)]
-        lines.append(dialect.store(dialect.construct(kind, pair)))
-        return kind, lines
+    kind = signature.params[0].type
     if baseline:
         lines = []
         first = second = arguments[0]
+    elif signature == _SINCOS:
+        lines = [dialect.statement(call)]
+        first, second = arguments[1:]
     elif dialect.language == "wgsl":
         lines = [f"let pair = {call};"]
         first = "pair.fract"
@@ -78,10 +99,14 @@ def stores(dialect, arguments, signature, call, baseline):
             else "pair.whole"
         )
     else:
-        lines = [dialect.declare(_TRIPLE, "r", call)]
+        lines = [dialect.declare(kind, "r", call)]
         first, second = "r", arguments[1]
         if signature.params[1].type.scalar == "int":
-            second = dialect.cast(_TRIPLE, second)
+            second = dialect.cast(kind, second)
+    if kind == _PAIR:
+        output = Type("float", (4,))
+        lines.append(dialect.store(dialect.construct(output, [first, second])))
+        return output, lines
     return _TRIPLE, [
         *lines,
         f"outp[2u * i] = {first};",
@@ -102,7 +127,7 @@ def parts(name, source, threads):
         return None
     values = np.column_stack([source[j : j + threads] for j in range(3)])
     first, second = np.frexp(values) if name == "frexp" else np.modf(values)
-    return name, np.stack((first, second), axis=1).reshape(-1, 3)
+    return _Reference(name, np.stack((first, second), axis=1).reshape(-1, 3))
 
 
 def prepare(result, runtime, names, data, threads):
@@ -126,21 +151,31 @@ def prepare(result, runtime, names, data, threads):
 
     source = data[0]
     name = result.feature.crossgl
-    if name != "sincos":
+    if result.feature.signature.params[0].type == _TRIPLE:
         return parts(name, source, threads)
     if source.dtype != np.float32 or source.ndim != 1 or len(source) < threads + 1:
         return None
     # Compute in double precision from the exact float32 words sent to the shader.
-    angles = np.column_stack((source[:threads], source[1 : threads + 1])).astype(
+    values = np.column_stack((source[:threads], source[1 : threads + 1])).astype(
         np.float64
     )
-    return name, np.column_stack((np.sin(angles), np.cos(angles)))
+    if name == "sincos":
+        pair = np.sin(values), np.cos(values)
+    elif name == "modf":
+        pair = np.modf(values)
+    else:
+        pair = np.frexp(values)
+    return _Reference(
+        name,
+        np.column_stack(pair),
+        dxil_mantissas=runtime == "d3d12-warp" and name == "frexp",
+    )
 
 
 def check_native(expected, actual, count, unwritten, tolerance=0.0):
     import numpy as np
 
-    name, terms = expected
+    name, terms = expected.name, expected.vectors
     rows, width = terms.shape
     used = rows * 4
     if actual.dtype != np.uint32 or actual.shape != (count,) or used > count:
@@ -151,6 +186,11 @@ def check_native(expected, actual, count, unwritten, tolerance=0.0):
     words = actual[:used].reshape(rows, 4)
     values = words[:, :width]
     floats = values.view(np.float32)
+    # DXC's DXIL lowering can clear the sign of every mantissa. Its exponent
+    # lanes must still have their original signs. A mixture of modes is invalid.
+    if expected.dxil_mantissas and np.all(floats[:, :2] >= 0):
+        terms = terms.copy()
+        terms[:, :2] = np.abs(terms[:, :2])
     wrong = (
         (values == unwritten)
         | ~np.isfinite(floats)
