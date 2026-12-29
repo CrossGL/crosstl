@@ -118,6 +118,9 @@ NEGATIVE_CHECKS = {
     "unary-allocation": "exceeds its allocation",
     "unary-strided-allocation": "exceeds its allocation",
     "unary-large-allocation": "exceeds its allocation",
+    "view-before": "CrossTL dtype view exceeds its allocation",
+    "view-after": "CrossTL dtype view exceeds its allocation",
+    "view-width": "must be a multiple of the requested type size",
     "copy-dtype": FLOAT64_REFUSAL,
     "copy-large-allocation": "exceeds its allocation",
     "copy-allocation": "exceeds its allocation",
@@ -134,6 +137,9 @@ UNDISPATCHED_CHECKS = frozenset(
         "unsupported",
         "over-limit",
         "unary-dtype",
+        "view-before",
+        "view-after",
+        "view-width",
         "copy-dtype",
         "binary-dtype",
         "cast-dtype",
@@ -220,6 +226,14 @@ def worker(args):
                     mx.as_strided(mx.array([1.0, 2.0, 3.0]), (65536,), (1,)),
                     stream=mx.gpu,
                 )
+            elif args.worker == "view-before":
+                source = mx.as_strided(mx.array([1.0, 2.0, 3.0]), (2,), (-1,))
+                value = source.view(mx.uint32)
+            elif args.worker == "view-after":
+                source = mx.as_strided(mx.array([1.0, 2.0, 3.0]), (2,), (1,), 2)
+                value = source.view(mx.uint16)
+            elif args.worker == "view-width":
+                value = mx.array([1, 2, 3], dtype=mx.uint8).view(mx.uint16)
             elif args.worker == "copy-dtype":
                 # MLX converts NumPy float64 to float32 unless asked otherwise.
                 source = mx.array(np.arange(12).reshape(3, 4), dtype=mx.float64)

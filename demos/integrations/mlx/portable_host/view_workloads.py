@@ -14,6 +14,85 @@ def _record(name, value):
     }
 
 
+# Include both zeros, signed NaNs with payloads, infinities and subnormals.
+_WORDS = (
+    0x3F800000,
+    0xC0000000,
+    0x80000000,
+    0,
+    0x7FC12345,
+    0xFFC56789,
+    0x7F800000,
+    0xFF800000,
+    1,
+    0x80000001,
+    0x007FFFFF,
+    0x807FFFFF,
+)
+
+
+def _expected_views(np):
+    words = np.array(_WORDS, np.uint32)
+    return [
+        _record("float-bits", words),
+        _record("reversed-singleton", words[4:5].view(np.uint16)),
+        _record("broadcast-singleton", words[2:3].view(np.uint16)),
+        _record("strided-singletons", words[1:3].view(np.uint16).reshape(2, 2)),
+        _record("transposed-halves", words.reshape(3, 4).T.copy().view(np.uint16)),
+        _record("widened-offset", words[1:5]),
+        _record("half-offset", words.view(np.uint16)[1:9].view(np.uint32)),
+        _record("bfloat-bits", np.array([0x3F80, 0xC000], np.uint16)),
+        _record("square-through-bits", np.array([16, 1, 0.0625, 256], np.float32)),
+    ]
+
+
+def _dtype_views(mx, np):
+    def shared(source, view):
+        storage, result = np.asarray(source), np.asarray(view)
+        if storage.ctypes.data != result.ctypes.data or not np.shares_memory(
+            storage, result
+        ):
+            raise RuntimeError("MLX dtype view lost its source allocation or offset")
+        return result
+
+    words = mx.array(np.array(_WORDS, np.uint32))
+    floats = shared(words, words.view(mx.float32))
+    if floats.dtype != np.float32:
+        raise RuntimeError("MLX float view has the wrong dtype")
+    records = [_record("float-bits", floats.view(np.uint32))]
+    matrix = words.reshape(3, 4)
+    for name, source in (
+        ("reversed-singleton", words[4:3:-1]),
+        ("broadcast-singleton", mx.broadcast_to(words[2:3].reshape(()), (1,))),
+        ("strided-singletons", matrix.T[1:3, :1]),
+    ):
+        halves = shared(source, source.view(mx.uint16))
+        if halves.strides[-1] != halves.itemsize:
+            raise RuntimeError(f"{name} did not expose adjacent halfwords")
+        records.append(_record(name, halves))
+
+    # A non-contiguous last axis needs a translated copy in logical order.
+    records.append(_record("transposed-halves", np.asarray(matrix.T.view(mx.uint16))))
+    offset = words.view(mx.uint16)[2:10]
+    records.append(_record("widened-offset", shared(offset, offset.view(mx.uint32))))
+    half_offset = words.view(mx.uint16)[1:9]
+    records.append(
+        _record("half-offset", shared(half_offset, half_offset.view(mx.uint32)))
+    )
+    bfloat = mx.array([1, -2], dtype=mx.bfloat16)
+    records.append(_record("bfloat-bits", np.asarray(bfloat.view(mx.uint16))))
+
+    squared = mx.square(mx.array([-2.0, -1.0, 0.5, 4.0]))
+    bits = squared.view(mx.uint32)
+    if shared(squared, bits).dtype != np.uint32:
+        raise RuntimeError("MLX integer view has the wrong dtype")
+    del squared
+    records.append(
+        _record("square-through-bits", np.asarray(mx.square(bits.view(mx.float32))))
+    )
+    return records
+
+
 def expected_records():
     import numpy as np
 
@@ -57,6 +136,7 @@ def expected_records():
         records.append(_record(name, value))
         if square:
             records.append(_record(name + "/square", value * value))
+    records.extend(_expected_views(np))
     records.extend(
         [
             _record("dependency", np.array([3, -2, -5], dtype=np.float32)),
@@ -127,6 +207,7 @@ def run(mx, np):
         records.append(_record(name, np.array(value)))
         if square:
             records.append(_record(name + "/square", np.array(mx.square(value))))
+    records.extend(_dtype_views(mx, np))
     records.extend(
         [
             _record("dependency", np.array(dependency)),
@@ -169,5 +250,5 @@ def dispatches():
             for count in (4, 7, 6, 4, 6, 6)
             for entry in ((copy, count), (square, count))
         ]
-        + [(square, 4)]
+        + [(square, 4), (copy, 12), (square, 4), (square, 4)]
     )

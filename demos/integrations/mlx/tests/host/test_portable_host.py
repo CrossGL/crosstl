@@ -1488,6 +1488,12 @@ def test_cpu_reference_profile_matches_pinned_build(
     assert unary_workloads.cpu_reference_profile() == expected
 
 
+@pytest.mark.parametrize("mode", ["view-before", "view-after", "view-width"])
+def test_invalid_dtype_views_must_fail_before_dispatch(mode):
+    assert mode in verify.NEGATIVE_CHECKS
+    assert mode in verify.UNDISPATCHED_CHECKS
+
+
 def test_view_adapter_preserves_upstream_shared_buffer_operations():
     source = (prepare.HERE / "backend.cpp").read_text()
     for name in prepare.VIEW_PRIMITIVES:
@@ -1524,14 +1530,24 @@ def test_view_adapter_preserves_upstream_shared_buffer_operations():
         "nonfinite",
         "slice-order",
         "strided-square",
+        "lost-sign",
+        "nan-payload",
+        "repeated-half",
+        "numeric-bfloat",
+        "kernel-roundtrip",
         "empty-square",
     ],
 )
 def test_view_verifier_requires_complete_independent_results(fault):
     records = view_workloads.expected_records()
-    assert len(records) == 59
-    assert sum(len(record["values"]) for record in records) == 461
-    assert len(view_workloads.dispatches()) == 34
+    assert len(records) == 68
+    assert sum(len(record["values"]) for record in records) == 519
+    assert len(view_workloads.dispatches()) == 37
+    assert view_workloads.dispatches()[-3:] == [
+        ("ggn2_dynamic_copyuint32uint32", 12),
+        ("v_Squarefloat32float32", 4),
+        ("v_Squarefloat32float32", 4),
+    ]
     assert view_workloads.dispatches()[8:11] == [
         ("v_Squarefloat32float32", 4),
         ("v_Squarefloat32float32", 1),
@@ -1561,6 +1577,25 @@ def test_view_verifier_requires_complete_independent_results(fault):
     elif fault == "slice-order":
         record = next(record for record in records if record["case"] == "slice-matrix")
         record["values"].reverse()
+    elif fault in {"lost-sign", "nan-payload"}:
+        record = next(record for record in records if record["case"] == "float-bits")
+        if fault == "lost-sign":
+            record["values"][2] = 0
+        else:
+            record["values"][4] ^= 1
+    elif fault == "repeated-half":
+        record = next(
+            record for record in records if record["case"] == "broadcast-singleton"
+        )
+        record["values"][1] = record["values"][0]
+    elif fault == "numeric-bfloat":
+        record = next(record for record in records if record["case"] == "bfloat-bits")
+        record["values"][0] = 1
+    elif fault == "kernel-roundtrip":
+        record = next(
+            record for record in records if record["case"] == "square-through-bits"
+        )
+        record["values"][-1] = 16
     elif fault == "strided-square":
         record = next(record for record in records if record["case"] == "gapped/square")
         record["values"][2] = 9.0
@@ -2280,7 +2315,7 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
         if fault in {"source-before", "test-source-before"}:
             assert calls == []
         if fault == "command":
-            assert len(calls) == 19
+            assert len(calls) == 22
             assert (
                 json.loads((args.output_dir / "cpu.command.json").read_text())[
                     "returncode"
@@ -2288,7 +2323,7 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
                 == 124
             )
         if fault == "native-timeout":
-            assert len(calls) == 19
+            assert len(calls) == 22
             for mode in ("cpu", "native", *verify.NEGATIVE_CHECKS):
                 command_result = json.loads(
                     (args.output_dir / f"{mode}.command.json").read_text()
@@ -2296,7 +2331,7 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
                 assert command_result["returncode"] == (124 if mode == "native" else 0)
     else:
         evidence = verify.verify(args)
-        assert len(calls) == 19 and evidence["dispatchCount"] == 533 + len(
+        assert len(calls) == 22 and evidence["dispatchCount"] == 536 + len(
             boolean_workloads.dispatches()
         )
         assert evidence["lazyEntries"] == [lazy_entry]
