@@ -843,10 +843,12 @@ class PointerLowering:
         return binding, declared, place
 
     def _local_array(self, instance, place):
-        """The fixed-size array whose elements the local pointer ``place`` moves over, or ``None``."""
+        """The fixed-size array or the vector that the local pointer ``place`` moves over, or ``None``."""
         if not place.path or place.path[-1][0] != INDEX:
             return None
         holder = self._typed(instance, place.root, place.path[:-1])
+        if isinstance(holder, A.VectorType):
+            return holder
         if not isinstance(holder, A.ArrayType) or not self.has_constant_size(holder):
             return None
         return holder
@@ -1043,6 +1045,9 @@ class PointerLowering:
             return null_place(pointee)
         if place.type is not None and self.types.same(place.type, pointee):
             return place
+        component = self._first_component(place, pointee)
+        if component is not None:
+            return component
         if self.target not in _VIEW_TARGETS or place.space not in (
             "global",
             "entry",
@@ -1054,6 +1059,26 @@ class PointerLowering:
                 raise _Unlowerable("a view of an inout parameter")
             raise self._needs_view(instance, place)
         return self._view_from(place, pointee)
+
+    def _first_component(self, place, pointee):
+        """The first component of the local vector ``place``, if ``pointee`` is the type of its components.
+
+        ``(thread float*)&vector`` steps over the components, as over the elements of an array. In an array of vectors
+        or in a structure it could step on to what follows, which takes a view of the bytes. OpenCL C and Mojo keep the
+        address (:mod:`.component_addresses`).
+        """
+        if (
+            self.target in _OWN_REFUSALS
+            or place.space != "local"
+            or place.viewed
+            or place.path
+            or not isinstance(place.type, A.VectorType)
+        ):
+            return None
+        component = self.types.element(place.type)
+        if component is None or not self.types.same(component, pointee):
+            return None
+        return place.extended(INDEX, (), component)
 
     def movable(self, instance, place):
         """``place`` as an element of the memory around it, so that a pointer to it can move.

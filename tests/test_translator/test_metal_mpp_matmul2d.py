@@ -415,6 +415,25 @@ def test_lowered_source_names_no_library_entity():
     assert "half ct_a[8] = {};" in lowered and "float ct_c[16] = {};" in lowered
 
 
+@pytest.mark.parametrize(
+    "directives",
+    [
+        "using namespace mpp::tensor_ops;",
+        "using namespace mpp;\nusing namespace mpp::tensor_ops;",
+        "using namespace ::mpp :: tensor_ops ;",
+    ],
+)
+def test_using_directives_do_not_keep_the_library(directives):
+    # MLX's gated delta kernels open the namespace and also spell every name in full.
+    source = _portable_kernel(16, 32, 16, 0, 0, 1).replace(
+        "using namespace metal;", f"using namespace metal;\n{directives}"
+    )
+    lowered = _lower(source)
+    assert "using namespace metal;" in lowered
+    assert lowered.count("using namespace") == 1 and "tensor_ops" not in lowered
+    assert "MetalPerformancePrimitives" not in lowered
+
+
 def test_uniform_layouts_shuffle_once_per_operand_element():
     lowered = _lower(_portable_kernel(16, 32, 16, 1, 1, 1))
     assert lowered.count("simd_shuffle(") == 2
