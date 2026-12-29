@@ -2870,6 +2870,7 @@ class GLSLCodeGen(
         )
         self.glsl_vulkan_resources = VulkanResourceForms.plan(self, separate_ast, ast)
         self.glsl_narrow_scalars_promote = narrow_scalars_promote(ast)
+        self.glsl_preserve_zero_products = self.glsl_ieee_products_required(ast)
         ast = self.with_glsl_builtin_option_prelude(ast)
         if self.software_subgroup_width is not None:
             ast = converge_subgroup_divergent_barriers(
