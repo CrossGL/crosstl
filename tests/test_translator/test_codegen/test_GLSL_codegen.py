@@ -13488,6 +13488,7 @@ def test_opengl_materialized_generic_pointer_array_element_mutation_validates_na
         result[0] = row[0];
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("run_float", run, float)
     """
     shader_path = tmp_path / "generic-pointer-array-element-mutation.metal"
