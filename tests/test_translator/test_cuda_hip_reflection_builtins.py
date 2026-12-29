@@ -265,8 +265,29 @@ def test_half2_operands_get_helpers(tmp_path, backend):
 def test_uncovered_operands_are_refused(tmp_path, backend, label, statements, call):
     source = REFUSED_KERNEL.format(statements=statements)
 
-    with pytest.raises(TranslationDiagnostic) as refused:
+    from crosstl.translator.codegen.cuda_codegen import CudaCodeGen
+    from crosstl.translator.codegen.hip_codegen import HipCodeGen
+    from crosstl.translator.source_registry import (
+        SOURCE_REGISTRY,
+        register_default_sources,
+    )
+
+    with pytest.raises(TranslationDiagnostic) as checked:
         translate(tmp_path, backend, source)
+    if call in {"reflect(", "refract("}:
+        assert checked.value.code == "project.translate.crossgl-invalid-argument"
+    else:
+        assert checked.value.code == f"project.translate.{backend}-lowering-unsupported"
+        assert checked.value.target == backend
+        assert f"{label} cannot lower 1 construct: {call}" in str(checked.value)
+
+    # Direct generator callers must still get the original backend refusal
+    # even when public translation now catches the shape in the front end.
+    register_default_sources()
+    tree = SOURCE_REGISTRY.get("cgl").parse(source)
+    generator = CudaCodeGen() if backend == "cuda" else HipCodeGen()
+    with pytest.raises(TranslationDiagnostic) as refused:
+        generator.generate(tree)
 
     assert refused.value.code == f"project.translate.{backend}-lowering-unsupported"
     assert refused.value.target == backend

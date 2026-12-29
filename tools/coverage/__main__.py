@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--execute",
         action="store_true",
-        help="also run supported compute and WebGL graphics probes on available runtimes and compare them with the "
+        help="also run supported compute and graphics probes on available runtimes and compare them with the "
         "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
     )
     run.add_argument(
@@ -360,7 +360,7 @@ def _run(args: argparse.Namespace) -> int:
         results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} probes on {', '.join(used) or 'no runtime'}")
-        idle = execution.idle(results)
+        idle = execution.idle(results, runtimes=args.runtimes)
         if args.strict and idle:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2

@@ -56,16 +56,19 @@ def _static_constants(code: str, start: int, end: int, members) -> list:
 
 def class_scope_definitions(preprocessor, code: str) -> list[_MetalFunctionDefinition]:
     """The constructors and data members of the concrete structures of ``code`` that hold a call."""
-    structs = preprocessor._find_concrete_struct_definitions(code)
+    structs = preprocessor._concrete_struct_snapshot(code)
     definitions = []
-    for struct in structs:
+    for index, struct in enumerate(structs):
         start, end = struct.body_span
         members = [method.span for method in struct.methods + struct.template_methods]
-        members += [
-            inner.span
-            for inner in structs
-            if inner is not struct and start <= inner.span[0] and inner.span[1] <= end
-        ]
+        # The snapshot is in source order, so all nested declarations follow
+        # their owner and precede the first declaration outside its body.
+        for inner in range(index + 1, len(structs)):
+            span = structs[inner].span
+            if span[0] >= end:
+                break
+            if start <= span[0] and span[1] <= end:
+                members.append(span)
         for constructor in struct.constructors:
             if constructor.span is not None:
                 members.append(constructor.span)

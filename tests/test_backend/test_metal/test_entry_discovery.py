@@ -200,6 +200,7 @@ def test_discovers_direct_included_and_host_named_metal_entries(tmp_path):
 
 def test_ignores_commented_entries_and_reports_dynamic_host_name():
     source = textwrap.dedent("""
+        #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
         // instantiate_kernel("commented", convert, float)
         /*
         template [[host_name("also_commented")]] [[kernel]]
@@ -262,10 +263,10 @@ def test_discovery_exclusions_match_half_open_interval_membership(spans):
 
 
 def test_unresolved_host_names_keep_locations_outside_unsorted_exclusions():
-    source = "host_name(FIRST) host_name(SECOND) instantiate_kernel(THIRD, f, float)"
+    source = "host_name(FIRST) host_name(SECOND) host_name(THIRD)"
     first = source.index("host_name")
     second = source.index("host_name", first + 1)
-    third = source.index("instantiate_kernel")
+    third = source.index("host_name", second + 1)
     spans = [(third + 1, len(source)), (first, second), (first, first + 1)]
 
     diagnostics = _unresolved_metal_host_name_diagnostics(

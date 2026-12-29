@@ -5,6 +5,7 @@ from functools import reduce
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
+    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     MatchNode,
@@ -144,9 +145,11 @@ class MojoResultTypeMixin:
                 if info is not None and info[0] == "DType.bool":
                     return operand_type
                 return "bool"
-            if op in {"+", "-", "~"}:
+            if op in {"+", "-", "~", "++", "--"}:
                 return operand_type
             return None
+        if isinstance(expr, AssignmentNode):
+            return self.expression_result_type(expr.target)
         if isinstance(expr, BinaryOpNode):
             left_type = self.expression_result_type(expr.left)
             right_type = self.expression_result_type(expr.right)

@@ -17,12 +17,13 @@ from ..block_parameters import specialize_block_parameters
 from ..buffer_array_arguments import pass_buffer_array_indices
 from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
+from ..conditional_places import write_to_chosen_places
 from ..constant_buffers import pass_constant_buffers_as_values
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
-from ..descriptor_heaps import lower_descriptor_heaps
+from ..descriptor_heaps import DESCRIPTOR_HEAPS, lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
 from ..double_atomics import exchange_doubles
 from ..endless_generic_structs import refuse_endless_generic_structs
@@ -40,7 +41,7 @@ from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
-from ..metal_half_unpacks import lower_metal_half_unpacks
+from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import (
@@ -53,7 +54,11 @@ from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
-from ..render_target_samples import lower_render_target_samples
+from ..reference_call_order import evaluate_writes_before_references
+from ..render_target_samples import (
+    RENDER_TARGET_SAMPLE_CALLS,
+    lower_render_target_samples,
+)
 from ..resource_shadows import rename_resource_shadows
 from ..resource_values import pass_resources_beside_values
 from ..shared_atomic_types import (
@@ -117,8 +122,10 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
     lower_exported_opencl_math(program, report)
-    write_character_literals(program, report.target)
-    write_text_arguments(program, report.target)
+    if report.may_use(("char",)):
+        write_character_literals(program, report.target)
+    if report.may_use(("string",)):
+        write_text_arguments(program, report.target)
     respell_sized_types(program, report.target)
     if report.may_use({"TextureBuffer"}):
         read_texture_buffers(program, report.target)
@@ -126,10 +133,13 @@ def run(program, report, entry_point=None) -> None:
         pass_constant_buffers_as_values(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
-    lower_metal_half_unpacks(program, report.target)
-    lower_render_target_samples(program, report.target)
+    if report.may_use(METAL_HALF_UNPACKS):
+        lower_metal_half_unpacks(program, report.target)
+    if report.may_use(RENDER_TARGET_SAMPLE_CALLS):
+        lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
-    declare_switch_locals_first(program)
+    if report.may_use(("SwitchNode",)):
+        declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
     rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
@@ -138,11 +148,22 @@ def run(program, report, entry_point=None) -> None:
         lower_workgroup_collectives(program, report.target)
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
-    lower_cooperative_vectors(program, report.target)
+    if report.may_use_part("coopvec"):
+        lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
     pass_resources_beside_values(program, report.target)
-    lower_descriptor_heaps(program, report.target, report.source)
-    pass_launch_sized_memory(program, report.target)
+    write_to_chosen_places(program, report.target)
+    evaluate_writes_before_references(program, report.target)
+    lower_descriptor_heaps(
+        program,
+        report.target,
+        report.source,
+        may_use_heaps=report.may_use(DESCRIPTOR_HEAPS),
+    )
+    # CUDA and HIP rebuild the statement lists. Other targets only
+    # need this pass for arrays with a shared memory qualifier.
+    if report.target in {"cuda", "hip"} or report.may_use_part("shared", "workgroup"):
+        pass_launch_sized_memory(program, report.target)
     # Copying a host structure would otherwise make the binding pass load every
     # pointer, even one the kernel never reads.
     unread = keep_places_of_unread_pointers(program, report.target)

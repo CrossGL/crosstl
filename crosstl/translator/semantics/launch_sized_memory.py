@@ -62,7 +62,7 @@ class _Function:
                 names.add(node.name)
             elif isinstance(node, A.FunctionCallNode):
                 self.calls.append(node)
-        own = _declared_names(function)
+        own = _declared_names(function) if shared else ()
         self.shared = [
             variable
             for name, variable in shared.items()

@@ -81,6 +81,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .constant_ordering import partition_constants_by_struct_dependency
+from .cooperative_matrix_inputs import widen_fragment_inputs
 from .enum_utils import (
     collect_enum_struct_variant_fields,
     collect_enum_type_names,
@@ -110,7 +111,6 @@ from .generic_global_types import (
     glsl_preliminary_global_variable_types,
 )
 from .generic_struct_utils import (
-    collect_generic_struct_definitions,
     collect_generic_struct_specialization_member_types,
     collect_generic_struct_specializations,
     infer_struct_constructor_type,
@@ -118,6 +118,7 @@ from .generic_struct_utils import (
 from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
 from .glsl_compute_derivative_groups import compute_derivative_group_layouts
+from .glsl_constant_locals import GLSLConstantLocalsMixin
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
 from .glsl_device_memory import glsl_device_memory_type
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
@@ -393,6 +394,7 @@ class GLSLCodeGen(
     OpenGLResourceBindingMixin,
     OpenGLInterfaceBlockMixin,
     GLSLNarrowVectorMixin,
+    GLSLConstantLocalsMixin,
     GLSLDescriptorSetBindingsMixin,
     LoweringRefusalMixin,
     GLSLEmulatedMatrices,
@@ -540,6 +542,8 @@ class GLSLCodeGen(
         self.glsl_module_generated_identifier_names = {}
         self.glsl_module_used_identifier_names = set()
         self.glsl_type_identifier_names = {}
+        self.enum_type_names = set()
+        self.enum_struct_type_names = set()
         self.glsl_generic_enum_constructor_names = {}
         self.glsl_compile_time_global_node_ids = set()
         self.glsl_compile_time_bitcast_substitution_node_ids = set()
@@ -694,11 +698,7 @@ class GLSLCodeGen(
         self.required_glsl_metal_math_helpers = set()
         self.glsl_exponent_helpers = {}
         self.glsl_quad_lane_read_helpers = {}
-        self.glsl_half_helper_names = {}
-        self.glsl_half_bitcast_helper_names = {}
-        self.glsl_bfloat_helper_names = {}
-        self.glsl_bfloat_integer_helper_name = None
-        self.glsl_bfloat_wide_integer_helper_required = False
+        self.reset_glsl_half_helpers()
         self.glsl_float_selection_helper_names = {}
         self.glsl_storage_structure_copy_helper_names = {}
         self.glsl_integer_float_helper_names = {}
@@ -2836,17 +2836,28 @@ class GLSLCodeGen(
             name = name[len("hlsl_") :]
         return name == "wavesize"
 
-    def _generate_program_attempt(self, ast, target_stage, early_exits):
+    def _lower_shared_views(self, ast):
         ast = lower_resource_aggregates(
             ast,
+            storage_word_views=True,
+            workgroup_float_views=True,
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )
+        self.software_matrix_exchange = None
+        if (
+            self.cooperative_matrix_software_lowering
+            and self.software_subgroup_width == 32
+        ):
+            ast, self.software_matrix_exchange = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast)
         ast = lower_private_vector_views(ast, "opengl")
         # Shared arrays cannot alias another element type, so views of
         # another width share one array of 32-bit words.
-        ast = lower_glsl_groupshared_word_views(ast)
+        return lower_glsl_groupshared_word_views(ast)
+
+    def _generate_program_attempt(self, ast, target_stage, early_exits):
+        ast = self._lower_shared_views(ast)
         separate_ast = ast
         ast, self.combined_sampler_records = lower_combined_sampler_pairs(
             ast, self.LOWERING_REFUSAL_TYPE.label
@@ -3176,11 +3187,7 @@ class GLSLCodeGen(
         self.required_glsl_boolean_order_helpers = set()
         self.required_glsl_metal_math_helpers = set()
         self.glsl_exponent_helpers = {}
-        self.glsl_half_helper_names = {}
-        self.glsl_half_bitcast_helper_names = {}
-        self.glsl_bfloat_helper_names = {}
-        self.glsl_bfloat_integer_helper_name = None
-        self.glsl_bfloat_wide_integer_helper_required = False
+        self.reset_glsl_half_helpers()
         self.glsl_float_selection_helper_names = {}
         self.glsl_storage_structure_copy_helper_names = {}
         self.glsl_integer_float_helper_names = {}
@@ -3243,12 +3250,8 @@ class GLSLCodeGen(
         self.generic_enum_struct_definitions = collect_generic_enum_struct_definitions(
             structs
         )
-        self.generic_struct_definitions = collect_generic_struct_definitions(
-            structs,
-            excluded_names=set(self.generic_enum_struct_definitions),
-        )
         self.generic_struct_definitions = self.glsl_instance_generic_struct_definitions(
-            self.generic_struct_definitions
+            structs
         )
         self.generic_enum_specializations = collect_generic_enum_specializations(
             ast,
@@ -3447,6 +3450,7 @@ class GLSLCodeGen(
             self.glsl_resource_binding_layouts_supported(version_line)
         )
         self.glsl_vulkan_resources.activate(self, version_line)
+        extra_lines = self.glsl_vulkan_resources.es_precisions(extra_lines)
         exact_subgroup_width = self.glsl_stage_exact_subgroup_width(ast, target_stage)
         self.current_glsl_exact_subgroup_width = exact_subgroup_width
         self.set_glsl_stage_group_vote_suffix(ast, target_stage)
@@ -4990,10 +4994,21 @@ class GLSLCodeGen(
                     replay_intervals[id(expression)] = bounds
                 expression._glsl_control_flow_intervals = NodeFacts(bounds)
 
+        def assigned_field_key(target):
+            # Before emission the function's locals are only available in the
+            # lexical map. A field named p must invalidate owner.p (including
+            # nested fields), not the z component of a hypothetical vector.
+            if not isinstance(target, MemberAccessNode):
+                return None
+            with self.glsl_lexical_source_type_scope(
+                lexical_source_types(target.object)
+            ):
+                return self.glsl_declared_struct_member_interval_key(target)
+
         def target_interval_keys(target):
             if isinstance(target, UnaryOpNode) and self.map_operator(target.op) == "&":
                 return target_interval_keys(target.operand)
-            field_key = self.glsl_declared_struct_member_interval_key(target)
+            field_key = assigned_field_key(target)
             if field_key is not None:
                 return {field_key}
             if isinstance(target, ArrayAccessNode):
@@ -5730,7 +5745,7 @@ class GLSLCodeGen(
                         target.object,
                         component_index,
                     )
-                    field_key = self.glsl_declared_struct_member_interval_key(target)
+                    field_key = assigned_field_key(target)
                     if field_key is not None:
                         key = field_key
                         component_index = None
@@ -8424,6 +8439,7 @@ class GLSLCodeGen(
         )
         self.local_variable_types = {}
         self.local_variable_source_types = {}
+        self.glsl_constant_locals = frozenset()
         self.current_glsl_precise_return_type = None
         self.current_glsl_ieee_operator_arithmetic = (
             self.glsl_is_metal_free_arithmetic_operator(func)

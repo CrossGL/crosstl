@@ -98,12 +98,7 @@ class MetalOverloadResolutionMixin:
         name = str(getattr(function, "name", ""))
         if "__" not in name:
             return ""
-        owners = {
-            str(getattr(struct, "namespace", "") or "")
-            for struct in self.alias_template_structs
-            if name.startswith(f"{struct.name}__")
-        }
-        return owners.pop() if len(owners) == 1 else ""
+        return self.member_function_owners.namespace(name)
 
     def qualified_function_lookup_names(self, function_name, explicitly_global):
         """The full names ``philox::rand`` may have, innermost enclosing namespace first ([basic.lookup.qual])."""
@@ -150,22 +145,26 @@ class MetalOverloadResolutionMixin:
                 if None not in ranks:
                     yield ranks
 
-        library = list(
-            viable(
-                [VariableNode(spelling, "argument") for spelling in parameters]
-                for parameters in library_lists
-            )
-        )
-        return any(
-            all(
+        # Without a viable source declaration the library already wins.
+        # Rank the library once, when the first comparison needs it.
+        library = None
+        for ranks in viable(
+            getattr(function, "params", None) or []
+            for function in self.metal_user_function_overloads(name)
+        ):
+            if library is None:
+                library = list(
+                    viable(
+                        [VariableNode(spelling, "argument") for spelling in parameters]
+                        for parameters in library_lists
+                    )
+                )
+            if all(
                 ranks != other and all(a >= b for a, b in zip(ranks, other))
                 for other in library
-            )
-            for ranks in viable(
-                getattr(function, "params", None) or []
-                for function in self.metal_user_function_overloads(name)
-            )
-        )
+            ):
+                return True
+        return False
 
     def resolve_transported_metal_source_overload(
         self, function_name, arguments, source_location=None

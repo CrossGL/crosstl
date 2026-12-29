@@ -113,6 +113,10 @@ jobs:
     timeout-minutes: 45
     env:
       CI_RUNNER_DOTNET_TEST_PLATFORM: x64
+    # Rerunning one producer can leave an incomplete archive with a higher
+    # ID than its replacement. Keep each attempt distinct and pass its ID.
+    outputs:
+      evidence: ${{ steps.profile.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -202,9 +206,10 @@ jobs:
           dotnet run --project $probe -c Release -p:Platform=x64 "-p:ComputeSharpRoot=$root" --no-build -- export (Join-Path $evidence "shaders")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
+        id: profile
         if: always()
         with:
-          name: original-compute-directx-baseline
+          name: original-compute-directx-baseline-attempt-${{ github.run_attempt }}
           path: evidence/
           retention-days: 7
 
@@ -246,7 +251,7 @@ jobs:
           evidence/adapted-discovery
       - uses: actions/download-artifact@v8
         with:
-          name: original-compute-directx-baseline
+          artifact-ids: ${{ needs.original-directx.outputs.evidence || '0' }}
           path: original
       - name: Require identical inventory and generated HLSL
         run: >-
@@ -270,6 +275,8 @@ jobs:
     if: ${{ needs.plan.outputs.execute == 'true' }}
     runs-on: macos-15
     timeout-minutes: 60
+    outputs:
+      evidence: ${{ steps.profile.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -349,9 +356,10 @@ jobs:
         if: always()
         run: find evidence -name evidence.jsonl -exec gzip -9 {} \;
       - uses: actions/upload-artifact@v7
+        id: profile
         if: always()
         with:
-          name: translated-metal
+          name: translated-metal-attempt-${{ github.run_attempt }}
           path: evidence/
           retention-days: 7
 
@@ -361,6 +369,8 @@ jobs:
     if: ${{ needs.plan.outputs.execute == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      evidence: ${{ steps.profile.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -445,9 +455,10 @@ jobs:
         if: always()
         run: find evidence -name evidence.jsonl -exec gzip -9 {} \;
       - uses: actions/upload-artifact@v7
+        id: profile
         if: always()
         with:
-          name: translated-opengl
+          name: translated-opengl-attempt-${{ github.run_attempt }}
           path: evidence/
           retention-days: 7
 
@@ -469,15 +480,15 @@ jobs:
         run: python -m pip install numpy==2.5.4 pillow==13.0.0
       - uses: actions/download-artifact@v8
         with:
-          name: original-compute-directx-baseline
+          artifact-ids: ${{ needs.original-directx.outputs.evidence || '0' }}
           path: profiles/directx
       - uses: actions/download-artifact@v8
         with:
-          name: translated-metal
+          artifact-ids: ${{ needs.translated-metal.outputs.evidence || '0' }}
           path: profiles/metal
       - uses: actions/download-artifact@v8
         with:
-          name: translated-opengl
+          artifact-ids: ${{ needs.translated-opengl.outputs.evidence || '0' }}
           path: profiles/opengl
       - name: Qualify every profile and companion suite against the frozen contracts
         env:

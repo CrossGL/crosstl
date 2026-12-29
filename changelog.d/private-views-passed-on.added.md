@@ -1,0 +1,1 @@
+CUDA and HIP kernels may pass a local array to a function as another type, as ggml's `Q4_K`, `Q5_K` and `Q6_K` kernels pass the scales of a block as bytes. A copy is made only when the view and its backing storage remain read-only, including through previously saved pointers.

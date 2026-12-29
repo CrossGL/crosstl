@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from tools.coverage import probes, spellings, validators
@@ -18,6 +20,64 @@ def test_crossgl_probe_reads_buffers_and_stores_the_result():
     assert "vec3 a2 = vec3(fin[i + 6u], fin[i + 7u], fin[i + 8u]);" in source
     assert "vec3 r = mix(a0, a1, a2);" in source
     assert "outp[i] = r;" in source
+
+
+@pytest.mark.parametrize("language", ["hlsl", "slang", "glsl", "gles"])
+@pytest.mark.parametrize(
+    "intrinsic,spelling",
+    [
+        ("countbits", "bitCount"),
+        ("firstbithigh", "findMSB"),
+        ("firstbitlow", "findLSB"),
+    ],
+)
+def test_bit_queries_check_signedness_before_assignment(language, intrinsic, spelling):
+    glsl = language in ("glsl", "gles")
+    name = spelling if glsl else intrinsic
+    width = 3 if glsl else 2
+    result = Type("int" if glsl else "uint", (width,))
+    query = Feature(
+        language,
+        "function",
+        name,
+        Signature(result, (Param(Type("int", (width,))),)),
+        crossgl=spelling,
+    )
+    native = probes.build(query, language)
+    crossgl = probes.build(query, "crossgl")
+    assert native.reads == crossgl.reads
+    stored = "ivec3" if glsl else "uint2"
+    assert f"{stored} r = {name}(a0);" in native.source
+    assert (
+        f"outp[i] = r ^ ({stored}((~{name}(a0)) >> 1) ^ {stored}((~r) >> 1));"
+        in native.source
+    )
+    # The CrossGL operation is signed even when the final buffer holds unsigned words.
+    stored = "ivec3" if glsl else "uvec2"
+    local = "r" if glsl else "ivec2(r)"
+    assert (
+        f"outp[i] = r ^ ({stored}((~{spelling}(a0)) >> 1) ^ {stored}((~{local}) >> 1));"
+        in crossgl.source
+    )
+    baseline = probes.build(query, "crossgl", baseline=True)
+    assert spelling not in baseline.source and ">>" not in baseline.source
+    fragment = probes.build(replace(query, stage="fragment"), language, uniforms=True)
+    assert "outp[i] = r;" in fragment.source and ">>" not in fragment.source
+
+
+def test_other_signed_word_results_keep_their_direct_store():
+    word = Type("int", (2,))
+    reverse = Feature(
+        "slang",
+        "function",
+        "reversebits",
+        Signature(word, (Param(word),)),
+        crossgl="bitfieldReverse",
+    )
+    for language, name in (("slang", "reversebits"), ("crossgl", "bitfieldReverse")):
+        source = probes.build(reverse, language).source
+        assert source.count(f"{name}(a0)") == 1
+        assert "outp[i] = r;" in source
 
 
 @pytest.mark.parametrize("language", ["glsl", "hlsl", "metal", "slang", "wgsl", "cuda"])
@@ -221,7 +281,10 @@ def test_16_bit_scalars_are_read_and_stored_through_32_bit_buffers():
     assert "RWStructuredBuffer<int2> outp : register(u1);" in source
     # An HLSL probe converts a 16-bit argument from a value binary16 holds (probes._TOWARD_ZERO); this feature is
     # GLSL's, so it reads the input itself.
-    assert "half2 a0 = half2((half)fin[i + 0u], (half)fin[i + 1u]);" in source
+    assert (
+        "float16_t2 a0 = float16_t2((float16_t)fin[i + 0u], (float16_t)fin[i + 1u]);"
+        in source
+    )
     assert "int16_t2 r = asint16(a0);" in source
     assert "outp[i] = (int2)r;" in source
     assert "int16_t a0 = (int16_t)iin[i + 0u];" in probes.build(asuint16, "hlsl").source

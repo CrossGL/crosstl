@@ -16,7 +16,8 @@ branch into an ``if``, so that it does not run unconditionally. A ``for`` update
 l-value calls a function, because the lowering evaluates that l-value twice.
 
 WGSL has no comma operator either. A comma expression ``(a, b)`` is lowered the same way: ``a`` becomes a
-statement in the prelude and ``b`` takes the comma's place. A discarded operand with no side effect and no call
+statement in the prelude and ``b`` takes the comma's place. The operands and arguments before the comma expression
+are evaluated before ``a``, so a ``let`` keeps their values. A discarded operand with no side effect and no call
 is dropped. One with a side effect or a call in a conditional position raises ``ValueError``.
 
 A ``while`` condition is lowered to ``loop { ...; if (!c) { break; } body }``
@@ -103,6 +104,11 @@ def contains_value_side_effect(value):
         if not isinstance(node, LambdaNode):
             stack.extend(node.child_nodes())
     return False
+
+
+def contains_comma(value):
+    """Whether ``value`` is or contains a comma expression."""
+    return any(isinstance(node, CommaExpressionNode) for node in value.walk())
 
 
 def statement_operand_side_effects(expr):
@@ -308,6 +314,8 @@ class WGSLValueSideEffectsMixin:
         if isinstance(expr, BinaryOpNode):
             left = hoist(expr.left, prelude, conditional)
             right_conditional = conditional or expr.operator in SHORT_CIRCUIT_OPERATORS
+            if not right_conditional and contains_comma(expr.right):
+                left = self._saved_operand(expr, 0, left, prelude)
             right = hoist(expr.right, prelude, right_conditional)
             return replaced(expr, left=left, right=right)
         if isinstance(expr, TernaryOpNode):
@@ -324,9 +332,15 @@ class WGSLValueSideEffectsMixin:
                 getattr(expr, "function", None)
             ) or contains_value_side_effect(getattr(expr, "named_arguments", None)):
                 self.reject_unordered_side_effect(expr)
-            arguments = [
-                hoist(argument, prelude, conditional) for argument in expr.arguments
-            ]
+            arguments, saved = [], 0
+            for argument in expr.arguments:
+                if not conditional and contains_comma(argument):
+                    for index in range(saved, len(arguments)):
+                        arguments[index] = self._saved_operand(
+                            expr, index, arguments[index], prelude
+                        )
+                    saved = len(arguments)
+                arguments.append(hoist(argument, prelude, conditional))
             return replaced(expr, arguments=arguments)
         if isinstance(expr, ArrayLiteralNode):
             elements = [hoist(item, prelude, conditional) for item in expr.elements]

@@ -10,6 +10,7 @@ from typing import (
 from .spirv_exact_lookups import (
     SPIRV_DERIVATIVE_OPCODES,
     SPIRV_INTEGER_BIT_BUILTINS,
+    SPIRV_SCALAR_SPELLINGS,
     spirv_scalar_key,
 )
 from .spirv_fragment_interlock import end_entry_interlock
@@ -1289,7 +1290,10 @@ class SpirvBuiltinCallMixin:
         return spirv_scalar_key(type_name, self.BFLOAT16_TYPE_NAME)
 
     def normalize_generic_vector_type(self, type_str: str) -> str:
-        compact = re.sub(r"\s+", "", str(type_str))
+        text = str(type_str)
+        if text in SPIRV_SCALAR_SPELLINGS:
+            return text
+        compact = re.sub(r"\s+", "", text)
         generic_prefix = re.match(r"(?:::)?(?:metal::)?vec<", compact)
         generic_parts = None
         if generic_prefix is not None and compact.endswith(">"):
@@ -1383,13 +1387,16 @@ class SpirvBuiltinCallMixin:
         return f"{prefixes.get(element_type, 'vec')}{size}"
 
     def normalize_hlsl_matrix_type(self, type_str: str) -> str:
-        compact = re.sub(r"\s+", "", str(type_str))
+        text = str(type_str)
+        if text in SPIRV_SCALAR_SPELLINGS:
+            return text
+        compact = re.sub(r"\s+", "", text)
         match = re.fullmatch(
             r"(float|double|half|min16float|float16_t)([234])x([234])",
             compact,
         )
         if not match:
-            return str(type_str)
+            return text
 
         component_type, rows, cols = match.groups()
         prefix = "dmat" if component_type == "double" else "mat"
@@ -1403,6 +1410,8 @@ class SpirvBuiltinCallMixin:
         self, type_str: str
     ) -> Optional[Tuple[str, int]]:
         type_str = self.normalize_generic_vector_type(type_str)
+        if type_str in SPIRV_SCALAR_SPELLINGS:
+            return None
         internal_match = re.fullmatch(
             r"v([234])(float|double|int|uint|bool|i64|u64|bfloat16)", type_str
         )
@@ -1423,7 +1432,10 @@ class SpirvBuiltinCallMixin:
         return None
 
     def normalize_resource_type_name(self, type_str: str) -> str:
-        compact = re.sub(r"\s+", "", str(type_str))
+        text = str(type_str)
+        if text in SPIRV_SCALAR_SPELLINGS:
+            return text
+        compact = re.sub(r"\s+", "", text)
         direct_aliases = {
             "Texture1D": "sampler1D",
             "Texture1DArray": "sampler1DArray",

@@ -1,0 +1,1 @@
+Rust mesh shaders now reuse a value written earlier to the same fixed output slot in a straight-line block. This keeps the original type for subsequent calculations and avoids invalid loads from write-only Vulkan mesh outputs. Reads without a known value now give a translation diagnostic.

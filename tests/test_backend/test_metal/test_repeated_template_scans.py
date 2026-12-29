@@ -191,3 +191,37 @@ def test_work_grows_with_the_source_and_not_with_its_square(
     large = _count(monkeypatch, tmp_path, 32, owner, name)
     # Four times the source is four times the work; these grew 11 to 15 times.
     assert large <= 6 * small
+
+
+def test_struct_template_scans_skip_bindings_without_references(monkeypatch):
+    source = """
+    template <typename T> struct Cell { T value; };
+    template <typename T> struct Box { Cell<T> item; };
+    // Cell<half> unused;
+    const char* label = "Box<int>";
+    void f() { int Cell = 0; /* Cell<float> */ }
+    """
+    p = MetalPreprocessor()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("built a binding table with no struct template use")
+
+    monkeypatch.setattr(p, "_collect_local_integral_constant_bindings", unexpected)
+    assert p._materialize_explicit_template_struct_instantiations(source) == source
+
+
+def test_struct_template_scan_keeps_first_and_later_references():
+    source = """
+    template <typename T, int N> struct Cell { T data[N]; };
+    void first() {
+        using Elem = float;
+        constexpr int n = 4;
+        Cell
+          <Elem, n> a;
+        Cell<half, 8> b;
+    }
+    """
+    p = MetalPreprocessor()
+    result = p._materialize_explicit_template_struct_instantiations(source)
+    assert "Cell_float_4 a;" in result
+    assert "Cell_half_8 b;" in result
