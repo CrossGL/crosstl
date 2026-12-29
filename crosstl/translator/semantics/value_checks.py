@@ -12,10 +12,13 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
-from .hub_types import call_name, iter_functions, type_from_node
+from .hub_types import call_name, component_result, iter_functions, type_from_node
 from .initializer_shapes import ShapeWalker, refuse_initializer_shape_mismatches
 from .lane_reads import type_spelling
 from .scoped_walk import parameter_type
+
+_COMPONENT_OPS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
+_ASSIGNMENTS = {"="} | {op + "=" for op in _COMPONENT_OPS}
 
 # Only the vector operands share a width. The last argument to refract
 # is a scalar ratio even for a vector incident ray and normal.
@@ -105,6 +108,7 @@ class _CheckedValues(ShapeWalker):
     def __init__(self, program, target, entry_point):
         super().__init__(program, target)
         self.function = None
+        self.arithmetic = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
         for function in iter_functions(program):
@@ -115,14 +119,23 @@ class _CheckedValues(ShapeWalker):
 
     def run(self, function, stage):
         if id(function) not in self.skip:
+            self.arithmetic.clear()
             self.function = function
             self.result = type_from_node(function.return_type)
             super().run(function, stage)
 
     def _vector(self, value):
+        source = self._operand(value)
+        return source if source and source.lanes > 1 else None
+
+    def _operand(self, value):
+        if isinstance(value, A.BinaryOpNode):
+            cached = self.arithmetic.pop(value, None)
+            if cached:
+                return cached
         source = self.scope.infer_certain(value)
         if not source or source.lanes == 1:
-            return None
+            return source
         # Comparisons can yield a scalar or a mask depending on the target.
         # Explicit boolean constructors can also be parsed as calls. For a
         # call, value_shape requires a known constructor or declared result.
@@ -156,12 +169,30 @@ class _CheckedValues(ShapeWalker):
             self._conversion(
                 self.result, node.value, f"in return from '{self.function.name}'"
             )
-        elif isinstance(node, A.AssignmentNode) and node.operator == "=":
+        elif isinstance(node, A.AssignmentNode) and node.operator in _ASSIGNMENTS:
             self._conversion(
                 self.scope.infer_certain(node.target), node.value, "in assignment"
             )
+        elif isinstance(node, A.BinaryOpNode) and node.operator in _COMPONENT_OPS:
+            self._check_arithmetic(node)
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
+
+    def _check_arithmetic(self, node):
+        # A scalar can broadcast on either side. Matrices have their own
+        # product rules. Only two known vectors constrain each other.
+        left, right = self._operand(node.left), self._operand(node.right)
+        if not left or not right:
+            return
+        if left.lanes != right.lanes and min(left.lanes, right.lanes) > 1:
+            raise InvalidConversionError(
+                node.right, right, left, f"in '{node.operator}' expression", self.target
+            )
+        # The walk visits children first. Reuse their checked result instead
+        # of inferring an increasingly long chain of sums at each '+'.
+        result = component_result(node.operator, left, right)
+        if result and result.kind != "b":
+            self.arithmetic[node] = result
 
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
