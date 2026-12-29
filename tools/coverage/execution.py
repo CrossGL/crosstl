@@ -117,6 +117,7 @@ from . import (
     lanes,
     lowering,
     opencl_compute,
+    opencl_from_gles,
     opengl_counter_pairs,
     ray_addresses,
     rust_runtime_arrays,
@@ -143,6 +144,12 @@ from .storage_writes import image_store, image_update, seed_image_store
 # Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
 _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
+
+# Mixed direct comparators need both devices, in the recorded direction.
+DIRECT_PAIRS = {
+    ("opencl", "gles"): gles_from_opencl,
+    ("gles", "opencl"): opencl_from_gles,
+}
 
 # Runtime comparisons and driver links can both launch native compiler processes.
 DEFAULT_WORKERS = 4
@@ -428,8 +435,8 @@ def executable(result: Result) -> bool:
         return opengl_counter_pairs.accepts(result)
     if gles_vulkan.accepts(result):
         return input_buffers(result.sources[0]) == ("fin",)
-    if gles_from_opencl.supports(result.feature.language, result.into):
-        return gles_from_opencl.accepts(result)
+    if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
+        return host.accepts(result)
     if not result.into and (host := _DIRECT.get(result.feature.language)):
         return host.accepts(result)
     native = input_buffers(result.sources[0])
@@ -2687,8 +2694,8 @@ def run(
     webgpu = runtimes == "available" or _WEBGPU in selected
     separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
     separate.update(webgl_pairs.device(t) for t in webgl_pairs.DEVICES)
-    separate.add(gles_from_opencl.RUNTIME)
-    compute_pairs = []
+    separate.update(host.RUNTIME for host in DIRECT_PAIRS.values())
+    compute_pairs = {}
     browser_pairs = []
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
@@ -2706,12 +2713,18 @@ def run(
                     result, unrun="the acceleration structure address is synthetic"
                 )
             continue
-        if gles_from_opencl.supports(result.feature.language, result.into):
-            result = replace(result, runtime="", linked="", unrun="")
-            if gles_from_opencl.selected(selected):
-                compute_pairs.append((index, result))
+        if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
+            result = replace(
+                result, runtime="", linked="", unrun="", runtime_failures={}
+            )
+            if (
+                "available" in selected
+                or host.RUNTIME in selected
+                or set(host.DEVICES).issubset(selected)
+            ):
+                compute_pairs.setdefault(host, []).append((index, result))
             else:
-                results[index] = replace(result, unrun=gles_from_opencl.NOT_SELECTED)
+                results[index] = replace(result, unrun=host.NOT_SELECTED)
             continue
         if result.feature.language == "webgl" and result.into:
             result = replace(result, runtime="", linked="", unrun="")
@@ -2771,13 +2784,11 @@ def run(
         own = result.feature.language
         by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
-        if compute_pairs:
-            for index, checked in gles_from_opencl.run(
-                compute_pairs, Path(scratch, "compute-pairs")
-            ):
+        for host, items in compute_pairs.items():
+            for index, checked in host.run(items, Path(scratch, host.RUNTIME)):
                 results[index] = checked
                 if checked.runtime:
-                    used.update(gles_from_opencl.DEVICES)
+                    used.update(host.DEVICES)
         if browser_pairs:
             for index, checked in webgl_pairs.run(
                 browser_pairs, Path(scratch, "browser-pairs")
@@ -2921,9 +2932,7 @@ def _attempted(result: Result) -> bool:
     """Whether :func:`run` tries to execute ``result``: a row's result in a language the harness runs, or a cell's
     that :func:`runs_pair` allows or another probe stands in for."""
     own = result.feature.language
-    if webgl_pairs.supports(own, result.into) or gles_from_opencl.supports(
-        own, result.into
-    ):
+    if webgl_pairs.supports(own, result.into) or (own, result.into) in DIRECT_PAIRS:
         return True
     return runs(own) if result.into in ("", own) else _cell(result)
 
@@ -2939,7 +2948,7 @@ def unlowered(results: list[Result]) -> list[str]:
             if r.into
             and r.into != r.feature.language
             and not webgl_pairs.supports(r.feature.language, r.into)
-            and not gles_from_opencl.supports(r.feature.language, r.into)
+            and (r.feature.language, r.into) not in DIRECT_PAIRS
             and executable(r)
             and _attempted(r)
             and not opengl_counter_pairs.applies(r)
@@ -2998,7 +3007,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         and r.unrun != opengl_counter_pairs.NOT_SELECTED
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
-        and r.unrun != gles_from_opencl.NOT_SELECTED
+        and all(r.unrun != host.NOT_SELECTED for host in DIRECT_PAIRS.values())
         and _attempted(r)
         and r.unrun != vulkan_draws.NOT_SELECTED
     }
