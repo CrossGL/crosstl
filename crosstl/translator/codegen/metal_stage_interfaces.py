@@ -621,6 +621,9 @@ class MetalStageInterfaceMixin:
         declarations = []
         for parameter in parameters:
             declaration = parameter.get("declaration")
+            if getattr(parameter.get("nested_struct"), "holds_interpolants", False):
+                # Metal interpolates the stage input itself, not a copy of it.
+                declaration = f"thread {parameter['mapped_type']}& {parameter['name']}"
             if declaration is None:
                 declaration = format_c_style_array_declaration(
                     parameter["mapped_type"],

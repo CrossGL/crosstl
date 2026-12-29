@@ -12,6 +12,7 @@ from .generic_function_utils import (
 )
 from .metal_builtin_call_forms import MetalBuiltinCallFormMixin
 from .metal_imageblocks import metal_imageblock_method_call
+from .metal_interpolants import interpolant_read
 from .pointer_device_memory import pointer_device_memory_call
 
 
@@ -51,6 +52,10 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
             callee = func_expr
         else:
             callee = self.generate_expression(func_expr)
+
+        interpolated = interpolant_read(self, expr, func_name)
+        if interpolated is not None:
+            return interpolated
 
         device_memory = pointer_device_memory_call(
             self, func_name, expr.args, metal=True

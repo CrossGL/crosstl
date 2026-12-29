@@ -21,7 +21,8 @@ member at ``TEXCOORD2`` and the next at ``TEXCOORD3``. An interpolation modifier
 count, as in a GLSL interface block. In an array of structures without a semantic of its own, each element takes the
 semantic indices after those of the element before it, as DXC assigns them. An array whose structure has explicit
 locations, built-ins or another such array, and an outer HLSL semantic over a matrix or an array, are refused. The GLSL, Metal and SPIR-V generators number the members of a structure under ``@location`` and of an interface
-block themselves, so there such a structure stays.
+block themselves, so there such a structure stays. Metal joins the members of a nested structure of the two stages by
+their names only, so one with locations is flattened there.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from .argument_buffer_data import _type_names
 from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
+from .shared_locals import pass_local
 from .stage_varyings import explicit_location, literal_int, location_span, stages
 from .written_stage_inputs import (
     _declared_names,
@@ -64,7 +66,7 @@ _NESTING_TARGETS = frozenset(
 # Targets that declare a vertex attribute and a varying of the same structure differently.
 _ROLE_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl", "metal"})
 # Targets whose generators number the members of a structure from the ``@location`` of the member that holds it.
-_LOCATED_TARGETS = _ROLE_TARGETS | {"vulkan", "spirv", "spir-v"}
+_LOCATED_TARGETS = (_ROLE_TARGETS - {"metal"}) | {"vulkan", "spirv", "spir-v"}
 _STAGES = frozenset({"vertex", "fragment"})
 _OUTPUT_QUALIFIERS = frozenset({"out", "inout"})
 _MODIFIERS = frozenset(
@@ -95,9 +97,9 @@ def flatten_nested_stage_interfaces(program, target) -> None:
     if target in _NESTING_TARGETS - {"slang"} or not isinstance(program, A.ShaderNode):
         return
     interfaces = _Interfaces(program, target)
-    for function, _functions, structs in _entries(program):
+    for function, functions, structs in _entries(program):
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
-            interfaces.flatten(function, structs)
+            interfaces.flatten(function, functions, structs)
     interfaces.release_members()
 
 
@@ -172,6 +174,13 @@ class _Interfaces:
         elif self.target in _LOCATED_TARGETS and (
             "location" in _names(member) or "glsl_interface_block" in _names(struct)
         ):
+            struct = None
+        elif (
+            self.target == "metal"
+            and "glsl_interface_block" in _names(struct)
+            and not any("location" in _names(m) for m in (member, *struct.members))
+        ):
+            # Metal joins the members of such a block by their names, also inside a structure.
             struct = None
         return struct, is_array
 
@@ -364,7 +373,7 @@ class _Interfaces:
                 members += 1
         return uses == members
 
-    def flatten(self, function, structs):
+    def flatten(self, function, functions, structs):
         returned = self.nested(function.return_type, structs) or self.shared(
             function.return_type, structs
         )
@@ -394,7 +403,8 @@ class _Interfaces:
                 # The members of the second structure have the same names.
                 parameter.param_type = A.NamedType(self.flat_struct(struct, structs)[0])
                 continue
-            before.append(A.VariableNode(name, declared))
+            local = A.VariableNode(name, declared)
+            before.append(local)
             if "out" not in qualifiers:
                 flat, places = self.flat_struct(struct, structs)
                 parameter.name = _unique(f"{name}_interface", locals_used)
@@ -403,7 +413,14 @@ class _Interfaces:
                     q for q in parameter.qualifiers if str(q).lower() != "inout"
                 ]
                 replacements.append(parameter)
-                before += _copies(name, parameter.name, places, inward=True)
+                copies = _copies(name, parameter.name, places, inward=True)
+                before += copies
+                members = {
+                    tuple(place): flat_name for flat_name, place, _count in places
+                }
+                local.interface_copy = (parameter.name, members, len(copies))
+                if self.target == "metal":
+                    pass_local(function, functions, name, declared)
             if qualifiers & _OUTPUT_QUALIFIERS:
                 # One output parameter per member, the form every generator takes.
                 for place, member, attributes in self.leaves(struct, structs):

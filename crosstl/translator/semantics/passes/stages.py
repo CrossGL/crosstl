@@ -67,6 +67,7 @@ from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
 from ..private_views import lower_private_views
 from ..program_words import WAVE_WORDS
+from ..pulled_inputs import interpolate_inputs
 from ..ray_queries import adapt_ray_queries
 from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
@@ -221,3 +222,4 @@ def run(program, report, entry_point=None) -> None:
     keep_barriers_in_step(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
+    interpolate_inputs(program, report.target)

@@ -762,6 +762,13 @@ class OpenGLWaveOperationMixin:
                     )
                 )
 
+        chosen = ""
+        if isinstance(args[0], MemberAccessNode) and self.is_vector_value_type(
+            self.expression_result_type(args[0].object_expr)
+        ):
+            # Before GLSL 4.60 the operand is a whole input, not a component of one.
+            chosen = f".{args[0].member}"
+            args = [args[0].object_expr, *args[1:]]
         generated = [self.generate_expression(arg) for arg in args]
         if func_name == "interpolateAtSample":
             # GLSL declares the sample number ``int`` and converts no other integer type to it (GLSL 4.60 sections
@@ -769,7 +776,7 @@ class OpenGLWaveOperationMixin:
             sample_type = self.expression_result_type(args[1])
             if sample_type is not None and self.map_type(sample_type) != "int":
                 generated[1] = f"int({generated[1]})"
-        return f"{func_name}({', '.join(generated)})"
+        return f"{func_name}({', '.join(generated)}){chosen}"
 
     def generate_derivative_call(self, func_name, args):
         expected_args = self.GLSL_DERIVATIVE_FUNCTIONS.get(func_name)

@@ -20,6 +20,7 @@ from .glsl_buffer_block_arrays import (
 from .metal_call_result_types import MetalCallResultTypeMixin
 from .metal_hlsl_matrix import hlsl_emulated_matrix_shape
 from .metal_imageblocks import metal_imageblock_method_result_type
+from .metal_interpolants import interpolant_read_type
 from .pointer_device_memory import pointer_device_memory_type
 
 
@@ -243,6 +244,9 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
         if imageblock_type is not None:
             return imageblock_type
         func_name = getattr(func_expr, "name", func_expr)
+        interpolated = interpolant_read_type(self, expr, func_name)
+        if interpolated is not None:
+            return interpolated
         device_type = pointer_device_memory_type(func_name)
         if device_type is not None:
             return device_type
