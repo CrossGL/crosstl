@@ -39,6 +39,7 @@ def _write_rows_fixture(repo):
                 }
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("tile_float", tile, float, 4)
             instantiate_kernel("strided_float", strided, float, 4)
             """).strip() + "\n",

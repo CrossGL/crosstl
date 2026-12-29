@@ -31,6 +31,7 @@ template <typename T, int Offset>
                       uint gid [[thread_position_in_grid]]) {
     out[gid] = adjust<T>(T(gid + Offset + BIAS));
 }
+#define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
 instantiate_kernel("first", launch, float, 1)
 instantiate_kernel("second", launch, float, 2)
 """
@@ -405,6 +406,7 @@ template <typename T>
                               uint tid [[thread_position_in_grid]]) {
     output[tid] = T(simd_sum(tid));
 }
+#define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
 instantiate_kernel("subgroup_uint", subgroup_copy, uint)
 """
 

@@ -283,6 +283,37 @@ def test_plain_numeric_types_skip_resource_and_matrix_resolution(monkeypatch):
         assert generator.map_type(source) == expected
 
 
+def test_numeric_spellings_skip_unrelated_alias_and_generic_lookups(monkeypatch):
+    generator = GLSLCodeGen()
+    generator.current_type_aliases["Count"] = "int"
+    generator.current_generic_function_substitutions["T"] = "vec2"
+
+    def unexpected(*args):
+        pytest.fail("unshadowed numeric names need no alias or generic resolution")
+
+    monkeypatch.setattr(generator, "resolve_glsl_type_alias", unexpected)
+    monkeypatch.setattr(bindings, "substitute_generic_type_name", unexpected)
+    assert generator.map_type("i32") == "int"
+    assert generator.map_type("uint") == "uint"
+    assert generator.map_type("float3") == "vec3"
+
+
+def test_numeric_name_checks_follow_live_aliases_and_nested_substitutions():
+    generator = GLSLCodeGen()
+    assert generator.map_type("int") == "int"
+    generator.current_generic_function_substitutions["int"] = "uint"
+    assert generator.map_type("int") == "uint"
+    assert generator.map_type("atomic<int>") == "uint"
+    generator.current_type_aliases["int"] = "vec2"
+    assert generator.map_type("int") == "vec2"
+    generator.current_type_aliases.update({"int": "uint", "uint": "int"})
+    with pytest.raises(bindings.OpenGLRefusal, match="int -> uint -> int"):
+        generator.map_type("int")
+    generator.current_type_aliases.clear()
+    generator.current_generic_function_substitutions.clear()
+    assert generator.map_type("int") == "int"
+
+
 def test_an_unbounded_expression_needs_no_operand_range_checks(monkeypatch):
     from crosstl.translator.ast import BinaryOpNode, IdentifierNode
 

@@ -219,6 +219,7 @@ template <typename T>
 [[kernel]] void subgroup_copy(device T* output [[buffer(0)]], uint tid [[thread_position_in_grid]]) {
     output[tid] = T(simd_sum(tid));
 }
+#define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
 instantiate_kernel("subgroup_uint", subgroup_copy, uint)
 """)
         packages.append(_package(root, "directx", region, config=config)[:2])
@@ -492,6 +493,7 @@ template <typename T>
                           uint3 size [[threads_per_threadgroup]]) {
     output[index] = T(simd_sum(index) + size.x);
 }
+#define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
 instantiate_kernel("region_uint", region_copy, uint)
 """,
         encoding="utf-8",

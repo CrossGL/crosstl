@@ -75,7 +75,6 @@ METAL_ENTRY_FUNCTION_RE = re.compile(
     r"intersection|anyhit|closesthit|miss|callable)\b|"
     r"\[\[\s*kernel\s*\]\]"
 )
-MLX_INSTANTIATE_KERNEL_RE = re.compile(r"\binstantiate_kernel\s*\(")
 MLX_HOST_NAME_DECL_RE = re.compile(
     r"\btemplate\s*\[\[\s*host_name\s*\(\s*(?P<host>"
     + METAL_STRING_EXPRESSION_PATTERN
