@@ -152,7 +152,10 @@ class _Places(ScopedWalker):
             positions = self.references.setdefault(key, {})
             for position, parameter in enumerate(function.parameters or []):
                 reference = argument_reference(parameter)
-                if reference is not None:
+                # :mod:`.chosen_locals` gathers what a chosen pointer can point at.
+                if reference is not None and not isinstance(
+                    parameter.param_type, A.PointerType
+                ):
                     positions[position] = reference.writes or positions.get(position)
 
     def run(self, function, stage):
