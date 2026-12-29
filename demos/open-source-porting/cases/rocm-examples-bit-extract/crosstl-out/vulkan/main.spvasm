@@ -6,7 +6,7 @@ OpCapability Shader
 OpCapability Int64
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %13 "bit_extract_kernel" %33 %42
+OpEntryPoint GLCompute %13 "bit_extract_kernel" %34 %42
 OpExecutionMode %13 LocalSize 1 1 1
 OpName %16 "d_outputBuffer"
 OpMemberName %16 0 "d_output"
@@ -18,8 +18,8 @@ OpName %22 "bit_extract_kernel_sizeUniformBlock"
 OpMemberName %22 0 "size"
 OpName %24 "sizeUniform"
 OpName %30 "size"
-OpName %33 "gl_GlobalInvocationID"
-OpName %34 "offset"
+OpName %31 "offset"
+OpName %34 "gl_GlobalInvocationID"
 OpName %38 "stride"
 OpName %40 "gl_WorkGroupSize"
 OpName %42 "gl_NumWorkGroups"
@@ -38,7 +38,7 @@ OpDecorate %22 Block
 OpMemberDecorate %22 0 Offset 0
 OpDecorate %24 DescriptorSet 0
 OpDecorate %24 Binding 2
-OpDecorate %33 BuiltIn GlobalInvocationId
+OpDecorate %34 BuiltIn GlobalInvocationId
 OpDecorate %40 BuiltIn WorkgroupSize
 OpDecorate %42 BuiltIn NumWorkgroups
 %2 = OpTypeVoid
@@ -62,38 +62,38 @@ OpDecorate %42 BuiltIn NumWorkgroups
 %25 = OpConstant %4 0
 %26 = OpTypePointer Uniform %11
 %29 = OpTypePointer Function %11
-%31 = OpTypeVector %9 3
-%32 = OpTypePointer Input %31
+%32 = OpTypeVector %9 3
+%33 = OpTypePointer Input %32
 %39 = OpConstant %9 1
-%40 = OpConstantComposite %31 %39 %39 %39
+%40 = OpConstantComposite %32 %39 %39 %39
 %57 = OpTypePointer Uniform %9
 %60 = OpConstant %4 8
 %63 = OpConstant %9 15
 %18 = OpVariable %17 Uniform
 %21 = OpVariable %20 Uniform
 %24 = OpVariable %23 Uniform
-%33 = OpVariable %32 Input
-%42 = OpVariable %32 Input
+%34 = OpVariable %33 Input
+%42 = OpVariable %33 Input
 %13 = OpFunction %2 None %12
 %14 = OpLabel
 %30 = OpVariable %29 Function
-%34 = OpVariable %29 Function
+%31 = OpVariable %29 Function
 %38 = OpVariable %29 Function
 %47 = OpVariable %29 Function
 %27 = OpAccessChain %26 %24 %25
 %28 = OpLoad %11 %27
 OpStore %30 %28
-%35 = OpLoad %31 %33
+%35 = OpLoad %32 %34
 %36 = OpCompositeExtract %9 %35 0
 %37 = OpUConvert %11 %36
-OpStore %34 %37
+OpStore %31 %37
 %41 = OpCompositeExtract %9 %40 0
-%43 = OpLoad %31 %42
+%43 = OpLoad %32 %42
 %44 = OpCompositeExtract %9 %43 0
 %45 = OpIMul %9 %41 %44
 %46 = OpUConvert %11 %45
 OpStore %38 %46
-%48 = OpLoad %11 %34
+%48 = OpLoad %11 %31
 OpStore %47 %48
 OpBranch %49
 %49 = OpLabel
