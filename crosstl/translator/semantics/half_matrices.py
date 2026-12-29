@@ -323,8 +323,8 @@ class MatrixRules:
         shapes = [self.matrix_value(argument) for argument in arguments]
         if not any(shapes):
             return self.rewrite_outer_product(name, arguments, node)
-        if _FLOAT_MATRIX.fullmatch(name):
-            # A float or double matrix holds every binary16 value exactly.
+        if _FLOAT_MATRIX.fullmatch(name) or name in self.scope.structs:
+            # A float or double matrix holds every binary16 value exactly, and a structure takes its members.
             return node
         if len(arguments) == 1:
             columns, rows = shapes[0]

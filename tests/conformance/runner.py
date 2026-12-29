@@ -158,21 +158,40 @@ def prepare(
         return cell
     base["artifactSHA256"] = digest(artifact.read_bytes())
     try:
-        abi = interface(
-            artifact,
-            target,
-            case.group,
-            case.constants is not None,
-            input_count=len(case.input_buffers),
-            slots=case.slots,
-            omitted_input=case.omitted_input,
-            spec_id_zero=case.spec_id_zero,
-            specialize_group_x=case.specialize_group_x,
-        )
-        if case.specialize_group_x and (
-            case.threads <= 0 or case.threads % abi["group"][0]
-        ):
-            raise InterfaceChanged("Specialized dispatch needs whole workgroups")
+        if case.address_word:
+            from .vulkan_addresses import word_interface
+
+            if (
+                target != "spirv"
+                or route != "reference"
+                or case.threads != 1
+                or case.constants is not None
+                or case.spec_id_zero is not None
+                or case.specialize_group_x
+                or case.omitted_input
+                or len(case.input_buffers) != 2
+                or any(buffer.nbytes < 4 for buffer in case.input_buffers)
+            ):
+                raise InterfaceChanged(
+                    "Expected a one-lane SPIR-V reference with two input buffers"
+                )
+            abi = word_interface(artifact, case.address_word)
+        else:
+            abi = interface(
+                artifact,
+                target,
+                case.group,
+                case.constants is not None,
+                input_count=len(case.input_buffers),
+                slots=case.slots,
+                omitted_input=case.omitted_input,
+                spec_id_zero=case.spec_id_zero,
+                specialize_group_x=case.specialize_group_x,
+            )
+            if case.specialize_group_x and (
+                case.threads <= 0 or case.threads % abi["group"][0]
+            ):
+                raise InterfaceChanged("Specialized dispatch needs whole workgroups")
         if case.writable_inputs and case.threads % abi["group"][0]:
             raise InterfaceChanged(
                 "A writable buffer fixture must dispatch whole workgroups"

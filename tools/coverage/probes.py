@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from . import (
     constructs,
     execution,
+    extended_arithmetic,
     glam_arrays,
     lanes,
     optix,
@@ -38,7 +39,7 @@ from .model import (
     tuple_element,
     tuple_of,
 )
-from .objects import Receiver, Uniforms, local_object
+from .objects import Receiver, Uniform, Uniforms, local_object
 from .rust_rotations import EXPRESSIONS as ROTATIONS
 from .rust_rotations import kernel as rotation_kernel
 from .rustgpu import SLICE_COPY
@@ -478,6 +479,7 @@ class _Builder:
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
+        extended_result: bool = False,
     ) -> tuple[list[str], Type]:
         """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
@@ -523,6 +525,11 @@ class _Builder:
         if assigned and (not baseline or dialect.language != "crossgl"):
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
+        if extended_result:
+            output, stores = extended_arithmetic.stores(
+                dialect, arguments, signature, call, baseline
+            )
+            return self.lines + stores, output
         if (
             name == "concat"
             and result == tuple_of("int", 2)
@@ -848,6 +855,17 @@ def build(
         feature.language in _TOWARD_ZERO,
         struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
     )
+    if feature.language == language == "gles":
+        from . import gles_image_functions
+
+        # ES requires a memory qualifier for RGBA32F. Match the direct
+        # CrossGL image so a load or a store can exercise all four channels.
+        if gles_image_functions.accepts(feature):
+            access = gles_image_functions.access(feature.name)
+            builder.uniforms.table = {
+                **builder.uniforms.table,
+                "image2D": Uniform(f"{access} image2D", "rgba32f"),
+            }
     if (
         feature.language == "rust"
         and feature.stage == "compute"
@@ -883,6 +901,11 @@ def build(
             and feature.category == "function"
             and feature.name in _BIT_QUERIES.get(feature.language, ())
             and language in (feature.language, "crossgl")
+        ),
+        extended_result=(
+            not uniforms
+            and language in ("glsl", "gles", "crossgl")
+            and extended_arithmetic.accepts(feature, building=True)
         ),
     )
     buffers = [

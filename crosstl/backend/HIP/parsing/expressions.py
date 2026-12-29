@@ -1,5 +1,6 @@
 """Expression precedence levels, postfix expressions, template suffixes, function calls, kernel launches and primary expressions in the HIP parser."""
 
+from ...CUDA.function_literals import sizeof_expression
 from ..HipAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -242,7 +243,7 @@ class HipExpressionMixin:
         ):
             # ``sizeof x``: an expression may stand without parentheses, and a type may not.
             self.advance()
-            return FunctionCallNode("sizeof", [self.parse_unary_expression()])
+            return sizeof_expression(self.parse_unary_expression())
 
         return self.parse_postfix_expression()
 
@@ -585,6 +586,8 @@ class HipExpressionMixin:
         return part.replace("_", "").isalnum()
 
     def parse_function_call_node(self, function_name, args):
+        if function_name == "sizeof" and len(args) == 1:
+            return sizeof_expression(args[0])
         named_cast = self.parse_cpp_named_cast_call(function_name, args)
         if named_cast is not None:
             return named_cast
@@ -693,6 +696,8 @@ class HipExpressionMixin:
 
             name = self.current_token.value
             self.advance()
+            if name in {"__func__", "__FUNCTION__"} and self.source_function_name:
+                return self.function_name_literal()
 
             if name in ["threadIdx", "blockIdx", "blockDim", "gridDim"]:
                 component = None

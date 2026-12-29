@@ -250,11 +250,7 @@ class MetalDeclarationTypeMixin:
             return False
         if descriptor[0] == "pointer":
             return True
-        if descriptor[0] not in {"scalar", "vector", "object"}:
-            return False
-        if descriptor[0] == "object" and self.is_metal_resource_type(metal_type):
-            return False
-        return True
+        return descriptor[0] in {"scalar", "vector", "object"}
 
     def inferred_metal_declaration_type(self, declaration, initializer=None):
         declared_type = self.metal_declaration_expression_type(declaration)
