@@ -103,6 +103,9 @@ ACCESSES = """
     values[2] = (p = p + 1)[1];
     values[3] = (p = values)[0];
     (p = values + 4)[1] = 9;
+    values[5] = (v += w).y;
+    Pair* t = &b;
+    (t = &a)->n[1] = 7;
 }
 """
 PAIR = "typedef struct { int n[2]; } Pair;\n"
@@ -127,11 +130,20 @@ def test_member_and_index_accesses_keep_the_assignment_grouped(
     assert "= (p = (p + 1))[1];" in code
     assert "= (p = values)[0];" in code
     assert "(p = (values + 4))[1] = 9;" in code
+    assert "= (v += w).y;" in code
+    assert "(t = (&a))->n[1] = 7;" in code
 
 
 @pytest.mark.parametrize(
     ("selection", "expected"),
-    [("s2", "z"), ("lo", "xy"), ("hi", "zw"), ("odd", "yw"), ("hi.x", "z")],
+    [
+        ("s2", "z"),
+        ("lo", "xy"),
+        ("hi", "zw"),
+        ("odd", "yw"),
+        ("even", "xz"),
+        ("hi.x", "z"),
+    ],
 )
 def test_opencl_selections_of_an_assignment_use_letters(tmp_path, selection, expected):
     path = tmp_path / "kernel.cl"
