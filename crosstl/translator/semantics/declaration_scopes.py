@@ -332,20 +332,26 @@ def separate_pointer_names(program, is_pointer=None) -> None:
             continue
         parameters = [p.name for p in function.parameters or []]
         types = {}
-        for name, declared in [
-            *((p.name, p.param_type) for p in function.parameters or []),
-            *(
-                (node.name, node.var_type)
-                for node in function.body.walk()
-                if isinstance(node, A.VariableNode)
-            ),
-        ]:
-            types.setdefault(name, []).append(declared)
+        buffers = set()
+        for parameter in function.parameters or []:
+            types.setdefault(parameter.name, []).append(parameter.param_type)
+            # Storage parameters keep their name until length() is resolved.
+            # Renaming a shadowing local early can bind its length to the buffer.
+            if isinstance(parameter.param_type, A.ArrayType) and any(
+                str(q).lower() == "buffer" for q in parameter.qualifiers or []
+            ):
+                buffers.add(parameter.name)
+        for node in function.body.walk():
+            if isinstance(node, A.VariableNode):
+                types.setdefault(node.name, []).append(node.var_type)
         names = {
             name
             for name, found in types.items()
             if len(found) > 1
-            and (any(map(is_pointer, found)) or (arrays and _are_other_arrays(found)))
+            and (
+                any(map(is_pointer, found))
+                or (arrays and name not in buffers and _are_other_arrays(found))
+            )
         }
         if names:
             if taken is None:
