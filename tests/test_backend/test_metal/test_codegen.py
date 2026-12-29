@@ -7997,7 +7997,7 @@ def test_codegen_rejects_wide_vector_constructor_from_narrow_vector():
 @pytest.mark.parametrize(
     ("expression", "operation"),
     [
-        ("-value", "-"),
+        ("--value", "--"),
         ("metal::abs(value)", "call metal::abs"),
     ],
 )

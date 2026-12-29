@@ -44,6 +44,7 @@ from ..ast import (
 from ..cooperative_matrix import get_cooperative_matrix_fragment_mapping
 from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics import quad_inputs
 from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
@@ -1103,6 +1104,8 @@ class HLSLCodeGen(
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         ast = self._lower_shared_views(ast, owned)
+        if self.software_subgroup_width is None:
+            quad_inputs.lower_quad_lanes(ast, clustered=True)
         self.hlsl_type_aliases = {
             node.name: getattr(node, "var_type", None)
             for node in getattr(ast, "global_variables", []) or []

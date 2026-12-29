@@ -62,7 +62,7 @@ def test_a_name_used_only_in_decltype_needs_no_storage_parameter():
 
 def test_block_shadowing_only_changes_uses_inside_that_block():
     lowered = _lift("{ half v = 0; use<decltype(v)>(n); } use<decltype(v)>(n);")
-    assert "use<decltype(v)>(n); } use<float>(n);" in lowered
+    assert "use<half>(n); } use<float>(n);" in lowered
 
 
 @pytest.mark.parametrize(
@@ -74,8 +74,8 @@ def test_incomplete_or_qualified_types_do_not_become_plain_values(before):
 
 
 def test_decltype_of_a_parameter_or_an_init_capture_does_not_use_the_outer_type():
-    assert "use<decltype(v)>" in _lift("use<decltype(v)>(v);", parameters="uint v")
-    assert "use<decltype(v)>" in _lift("use<decltype(v)>(n);", capture="v = 2u")
+    assert "use<uint>(v)" in _lift("use<decltype(v)>(v);", parameters="uint v")
+    assert "use<uint>(n)" in _lift("use<decltype(v)>(n);", capture="v = 2u")
 
 
 def test_parenthesized_value_and_shadowed_type_alias_keep_their_meaning():
@@ -87,4 +87,23 @@ def test_parenthesized_value_and_shadowed_type_alias_keep_their_meaning():
 
 def test_an_unrecognized_attribute_is_not_stripped():
     source = _UPDATE.replace("always_inline", "unknown_attribute")
+    lowered = lift_local_lambdas(MetalPreprocessor(), source)
+    assert "[&](uint x) __attribute__((unknown_attribute)) {" in lowered
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "[&](uint v) __attribute__((unused))",
+        "[v = 2u](uint n) mutable __attribute__((aligned(8)))",
+        "[&](uint v) __attribute__((always_inline)) __attribute__((unused))",
+    ],
+)
+def test_an_unrecognized_lambda_attribute_still_delimits_a_scope(head):
+    source = f"""void f() {{
+    float v = 1;
+    auto use = {head} {{ emit<decltype(v)>(v); }};
+    use(2u);
+}}
+"""
     assert lift_local_lambdas(MetalPreprocessor(), source) == source

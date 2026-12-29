@@ -18,6 +18,8 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 _IF_HEAD_RE = re.compile(r"\bif\s*(?:constexpr\s*)?\(\s*\Z")
+_ADDRESS_SPACES = frozenset({"thread", "threadgroup", "device", "constant"})
+_OPERAND_POSITION_RE = re.compile(r"(?:[=+\-*/%&|^!?\[]|\breturn)\s*\Z")
 
 
 class ReceiverDeclarationSweep:
@@ -63,6 +65,15 @@ class ReceiverDeclarationSweep:
             if candidate.scope_start <= position < candidate.scope_end:
                 return candidate
         return None
+
+
+def is_product(masked: str, match: "re.Match[str]") -> bool:
+    """Whether the ``q * p`` that ``match`` reads as a declaration is an operand, as in ``r = q * p;``."""
+    if not match["indirection"] or match["type"] in _ADDRESS_SPACES:
+        # The ``thread& p`` of ``device float* thread& p`` is a part of a declaration.
+        return False
+    start = match.start()
+    return _OPERAND_POSITION_RE.search(masked, max(0, start - 32), start) is not None
 
 
 def parameter_scope_end(

@@ -10,7 +10,7 @@ An assertion inside a template declaration is not concrete: each instantiation m
 """
 
 import re
-from typing import Any, List, Tuple
+from typing import Any, Iterable, List, Set, Tuple
 
 _STATIC_ASSERT_RE = re.compile(r"\bstatic_assert\s*\(")
 
@@ -37,3 +37,20 @@ def concrete_static_assertion_conditions(
             continue
         conditions.append(code[open_paren + 1 : close_paren])
     return conditions
+
+
+def asserting_template_names(
+    preprocessor: Any, code: str, templates: Iterable[Any]
+) -> Set[str]:
+    """The function templates that assert something about their parameters, which only an instantiation can check."""
+    names: Set[str] = set()
+    if "static_assert" not in code:
+        return names
+    masked = preprocessor._mask_comments_and_literals(code)
+    for template in templates:
+        parameters = set(template.template_parameters)
+        for match in _STATIC_ASSERT_RE.finditer(masked, *template.span):
+            condition = masked[match.end() : masked.find(";", match.end())]
+            if parameters.intersection(re.findall(r"[A-Za-z_]\w*", condition)):
+                names.add(template.name)
+    return names

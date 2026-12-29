@@ -13,12 +13,13 @@ for the rest, so the call is refused. Two common shapes had no rule:
 
 Both rules type their operands with the same inference, and fail closed: an operand without an inferred type, a
 pointer, an assignment, mixed scalar and vector arms, arms of two different non-arithmetic types, and two floating
-types of equal size (``half`` and ``bfloat``) all yield ``None``. A struct operand of a unary sign yields ``None``,
-since a user-defined ``operator-`` chooses its own result type.
+types of equal size (``half`` and ``bfloat``) all yield ``None``. A struct operand of a unary sign has the result type
+of the program's ``operator-`` for it, and yields ``None`` without one.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Optional
 
 __all__ = ["infer_conditional_type", "infer_unary_sign_type"]
@@ -70,7 +71,7 @@ def infer_unary_sign_type(preprocessor, expr: str, infer: Infer) -> str | None:
     normalized = preprocessor._normalize_inferred_type(operand_type)
     decomposed = preprocessor._scalar_and_width(normalized)
     if decomposed is None:
-        return None
+        return _named_operator_result(preprocessor, expr[0], normalized)
     base, width = decomposed
     if width != 1:
         return None if base == "bool" else normalized
@@ -79,6 +80,19 @@ def infer_unary_sign_type(preprocessor, expr: str, infer: Infer) -> str | None:
     if base in _FLOATING_RANKS:
         return normalized
     return None
+
+
+def _named_operator_result(preprocessor, operator: str, operand: str) -> str | None:
+    """What the program's own ``operator-`` returns for a structure, once it has the name of a helper."""
+    structure = (
+        preprocessor._resolve_struct_type_alias_at(
+            preprocessor._source_type_alias_bindings, operand, 0
+        )
+        or operand
+    )
+    helper = preprocessor._free_operator_helper_name(operator, [structure])
+    result = preprocessor._free_operator_results.get(helper)
+    return None if result is None else re.sub(r"\bMETAL_FUNC\b", " ", result).strip()
 
 
 def _common_arm_type(preprocessor, true_type: str, false_type: str) -> str | None:

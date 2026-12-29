@@ -4,6 +4,7 @@ import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
+from ..aliased_member_owners import aliased_member_owner
 from ..bit_field_members import storage_members
 from ..initialized_array_extents import declarator_array_parts
 from ..MetalAst import (
@@ -237,6 +238,9 @@ class MetalIdentifierMixin:
         struct_name, member_name = name.rsplit("::", 1)
         alias_target = self.local_struct_type_aliases.get(struct_name)
         resolved_struct = self.resolve_local_type_aliases(alias_target or struct_name)
+        if resolved_struct not in self.struct_name_map:
+            # ``typedef Tile<float, 2> Row;`` of the file: ``Row::kSize`` is a member of the tile.
+            resolved_struct = aliased_member_owner(self, resolved_struct)
         if resolved_struct not in self.struct_name_map:
             try:
                 match = self.struct_templates_for_dependent_owner(resolved_struct)

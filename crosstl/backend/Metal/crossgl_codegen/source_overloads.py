@@ -938,6 +938,8 @@ class MetalSourceOverloadMixin:
                     if candidate_name.startswith(prefix)
                     else ""
                 )
+                # An operator that the source writes for several address spaces.
+                conversion_suffix = conversion_suffix.split("__metal_receiver_")[0]
                 result_spellings = {
                     str(result_type or ""),
                     self.normalized_metal_type(result_type),

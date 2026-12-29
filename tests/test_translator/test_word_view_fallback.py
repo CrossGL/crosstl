@@ -6,7 +6,10 @@ import pytest
 
 import crosstl
 from crosstl.translator.ast import ShaderNode
-from crosstl.translator.codegen.directx_values import DirectXContextualConversionError
+from crosstl.translator.codegen.directx_values import (
+    DirectXContextualConversionError,
+    DirectXPrivatePointerParameterError,
+)
 from crosstl.translator.codegen.resource_array_bounds import (
     ResourceArrayIndexUnboundedError,
 )
@@ -124,6 +127,29 @@ def test_the_missing_lengths_of_arrays_of_buffers_are_the_reported_refusal(
     ):
         crosstl.translate(str(path), backend="opengl", format_output=False)
     assert len(translations) == 2
+
+
+@pytest.mark.parametrize(
+    ("reason", "reported"),
+    [
+        ("view-out-of-bounds", "requires elements 0 through 27"),
+        ("unprovable-view-offset", "needs a range"),
+    ],
+)
+def test_a_pointer_that_leaves_its_array_is_the_reported_refusal(reason, reported):
+    """One kernel of a file needs the second form, and another one reads past its own array."""
+    first = DirectXPrivatePointerParameterError("a copy needs a range", reason="copy")
+    second = DirectXPrivatePointerParameterError(
+        "'total.x' requires elements 0 through 27", reason=reason
+    )
+    program, again = ShaderNode("k", None), ShaderNode("k", None)
+    program.annotations[WORD_VIEWS] = False
+
+    def generate(tree):
+        raise first if tree is program else second
+
+    with pytest.raises(DirectXPrivatePointerParameterError, match=reported):
+        generate_or_view_words(program, generate, lambda: again)
 
 
 HELD = """#include <metal_stdlib>

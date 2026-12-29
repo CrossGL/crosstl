@@ -50,6 +50,7 @@ __all__ = [
     "ConstantReferenceLayoutError",
     "hoist_constant_reference_layouts",
     "is_constant_reference",
+    "mark_constant_block_conflicts",
     "is_stage_entry",
     "stage_entry_ids",
 ]
@@ -218,6 +219,39 @@ def _module_values(program):
     return {value.name for value in values}
 
 
+_CONFLICT = "constant_block_name_conflict"
+
+
+def _block_key(parameter):
+    return (
+        _type_key(parameter.param_type.referenced_type),
+        tuple(_attribute_key(attribute) for attribute in parameter.attributes),
+    )
+
+
+def mark_constant_block_conflicts(stages, dropped):
+    """Keep the same block names when the first declaration belongs to an unselected kernel.
+
+    Only inspect explicitly laid out parameter declarations. An unselected body or an invalid layout
+    in it must not prevent the selected kernels from translating.
+    """
+    first = {}
+    for stage in stages:
+        function = stage.entry_point
+        for parameter in getattr(function, "parameters", None) or []:
+            if (
+                not is_constant_reference(parameter)
+                or declared_buffer_layout(parameter.attributes) is None
+            ):
+                continue
+            key = _block_key(parameter)
+            if (
+                first.setdefault(parameter.name, key) != key
+                and id(function) not in dropped
+            ):
+                parameter.add_annotation(_CONFLICT, True)
+
+
 def hoist_constant_reference_layouts(program, target) -> int:
     """Move marked constant-reference parameters of stage entries into module constant buffers; returns how many
     blocks were declared."""
@@ -242,11 +276,12 @@ def hoist_constant_reference_layouts(program, target) -> int:
     for function, parameter, _layout in hoisted:
         referenced = parameter.param_type.referenced_type
         name = parameter.name
-        key = (
-            _type_key(referenced),
-            tuple(_attribute_key(attribute) for attribute in parameter.attributes),
-        )
-        if name in declared or (name in blocks and blocks[name][0] != key):
+        key = _block_key(parameter)
+        if (
+            parameter.get_annotation(_CONFLICT)
+            or name in declared
+            or (name in blocks and blocks[name][0] != key)
+        ):
             name = _unused_name(f"{function.name}_{name}", taken)
             rename_references(function, {parameter.name: name})
         if name in blocks:

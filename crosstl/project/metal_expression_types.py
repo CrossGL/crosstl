@@ -629,7 +629,8 @@ class _Typer:
     def _name_type(self, name: str) -> str | None:
         declared = self.environment.get(name)
         if declared is not None:
-            return declared
+            # A `device float* thread& p` is an lvalue of type `device float*` ([expr.type]/1).
+            return _POINTER_REFERENCE_RE.sub("*", declared)
         name = name.lstrip(": ")
         return self.source_types.constants.get(name) or metal_predefined_constant_type(
             name
@@ -728,6 +729,11 @@ def _skip_space(text: str, position: int) -> int:
     while position < len(text) and text[position].isspace():
         position += 1
     return position
+
+
+_POINTER_REFERENCE_RE = re.compile(
+    r"\*\s*(?:(?:const|volatile)\s+)*(?:(?:thread|threadgroup|device|constant)\s*)?&\s*\Z"
+)
 
 
 def _unreferenced(type_text: str) -> str:

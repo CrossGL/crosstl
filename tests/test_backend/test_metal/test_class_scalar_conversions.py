@@ -8,6 +8,7 @@ import pytest
 import crosstl
 from crosstl.backend.Metal.aggregate_scalar_conversions import drop_unused_conversions
 from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
 from tools.coverage import execution, lowering
 
@@ -233,3 +234,46 @@ def test_the_conversions_compute_what_their_bodies_say(tmp_path, target):
     assert written == pytest.approx(
         [_expected(index, value) for index, value in enumerate(values)]
     )
+
+
+# A complex number, as in MLX: its conversions are written for each address space. ``Axpby<float, float>`` in MLX's
+# matrix products takes one for each of its ``float`` parameters, which gives the real part.
+COMPLEX = """
+#include <metal_stdlib>
+using namespace metal;
+template <typename T> struct NAME {
+  T real; T imag;
+  constexpr NAME(T r, T i) thread : real(r), imag(i) {}
+  template <typename U, typename = typename enable_if<is_convertible_v<U, T>>::type>
+  constexpr NAME(U x) thread : real(static_cast<T>(x)), imag(0) {}
+  template <typename U, typename = typename enable_if<is_convertible_v<T, U>>::type>
+  constexpr operator U() const thread { return static_cast<U>(real); }
+  template <typename U, typename = typename enable_if<is_convertible_v<T, U>>::type>
+  constexpr operator U() const device { return static_cast<U>(real); }
+};
+using complex64_t = NAME<float>;
+template <typename O, typename I> struct Axpby {
+  const float alpha; const float beta;
+  Axpby(const float a, const float b) thread : alpha(a), beta(b) {}
+  static O apply(I x) { return static_cast<O>(x); }
+  O apply(I x, O c) const thread { return static_cast<O>(x * static_cast<I>(alpha) + (static_cast<O>(beta) * c)); }
+};
+float twice(float x) { return x * 2; }
+int whole(int x) { return x; }
+kernel void go(const device complex64_t* s [[buffer(0)]], device float* d [[buffer(1)]]) {
+  const Axpby<float, float> op(3, 2);
+  complex64_t out = op.apply(complex64_t(s[0].real, 7), s[1]);
+  d[0] = out.real; d[1] = out.imag;
+  d[2] = twice(s[1]) + whole(s[2]);
+  float real = s[2]; d[3] = real;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("name", ["complex_t", "pair"])
+def test_a_complex_argument_gives_its_real_part(tmp_path, name, target):
+    source = COMPLEX.replace("NAME", name)
+    buffers = [("f", [1.0, 9.0, 4.0, 9.0, 5.5, 9.0]), ("f", [0.0] * 4)]
+    _read, written = kernel_values(tmp_path, source, target, buffers, 1)
+    assert [*written] == [1 * 3 + 2 * 4, 0, 13, 5.5]

@@ -373,6 +373,7 @@ class MetalConverterSetupMixin:
         self.small_vector_index_operations = set()
         self.wide_vector_types = {}
         self.wide_vector_binary_helpers = set()
+        self.wide_vector_unary_helpers = set()
         self.wide_vector_compound_helpers = set()
         self.wide_vector_reserved_names = set()
         self.metal_precise_math_helper_names = {}

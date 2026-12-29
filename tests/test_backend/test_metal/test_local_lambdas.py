@@ -183,6 +183,31 @@ def test_a_name_the_body_declares_is_not_captured(tmp_path):
     assert "float f_lambda(float x)" in output
 
 
+def test_the_type_of_a_captured_variable_can_be_named(tmp_path):
+    source = """
+template <typename T, int N> struct Row { using element = T; T v[N]; thread T& at(int j) { return v[j]; } };
+template <typename A, typename B> A as_type_of(B value) {
+  static_assert(is_same_v<A, float> || is_same_v<A, int>, "An element of a row.");
+  return A(value);
+}
+kernel void run(device float* d [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  Row<float, 2> total; Row<int, 2> counts; auto scale = d[i];
+  auto step = [&](int j, auto twice) {
+    if constexpr (decltype(twice)::value) counts.at(j) = 2; else counts.at(j) = 1;
+    total.at(j) = as_type_of<typename decltype(total)::element>(counts.at(j)) * decltype(scale)(3);
+    { Row<int, 2> total; total.at(j) = as_type_of<typename decltype(total)::element>(scale); counts = total; }
+  };
+  step(0, true_type{}); step(1, false_type{});
+  d[i] = total.at(0) + total.at(1) + counts.at(0) + counts.at(1);
+}
+"""
+    output = re.sub(r"\s+", " ", _translate(tmp_path, source, "metal"))
+    assert "decltype" not in output
+    assert re.search(r"inline float as_type_of\w*float\w*\(int value\)", output)
+    assert re.search(r"inline int as_type_of\w*int\w*\(float value\)", output)
+    assert "* float(3)" in output
+
+
 def test_a_reference_parameter_may_refer_to_a_captured_variable(tmp_path):
     output = _kernel(
         tmp_path,

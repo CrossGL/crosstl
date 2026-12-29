@@ -499,7 +499,9 @@ class MetalStructMethodMixin:
         )
         # The helper is emitted at global scope. Its types still look up
         # unqualified aliases in the namespace of the original class.
-        namespace = self._materialized_struct_specialization_namespaces.get(struct.name)
+        namespace = self._materialized_struct_specialization_namespaces.get(
+            struct.name, (struct.qualified_name or "").rpartition("::")[0]
+        )
         if namespace:
             self.lowered_member_namespaces[method.free_name] = namespace
         self._record_known_member_function_return_type(method.free_name, return_type)

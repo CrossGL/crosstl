@@ -5,6 +5,11 @@
 emitted the bare, undeclared ``acc_type``.
 """
 
+import re
+import textwrap
+
+import pytest
+
 import crosstl
 
 SOURCE = """#include <metal_stdlib>
@@ -70,3 +75,36 @@ def test_member_alias_of_an_instantiated_struct_template(tmp_path):
         str(path), backend="cgl", format_output=False, source_backend="metal"
     )
     assert "threadgroup float[32] tgp;" in cgl
+
+
+@pytest.mark.parametrize("alias", ["using Tile = {type};", "typedef {type} Tile;"])
+@pytest.mark.parametrize(
+    "body", ["return count;", "int value = count; return value + 10;"]
+)
+def test_static_member_uses_the_alias_in_each_kernel(tmp_path, alias, body):
+    # Moving methods out of their structures shifts both kernels. At the old
+    # positions the second read could see the first kernel's alias instead.
+    source = tmp_path / "counts.metal"
+    source.write_text(textwrap.dedent(f"""
+        struct First {{
+          static constexpr constant int count = 13;
+          static int value() {{ {body} }}
+        }};
+        struct Second {{
+          static constexpr constant int count = 29;
+          static int value() {{ {body} }}
+        }};
+        kernel void first(device int* out [[buffer(0)]]) {{
+          {alias.format(type='First')}
+          out[0] = Tile::count;
+        }}
+        kernel void second(device int* out [[buffer(0)]]) {{
+          {alias.format(type='Second')}
+          out[0] = Tile::count;
+        }}
+        """))
+
+    cgl = crosstl.translate(
+        str(source), backend="cgl", format_output=False, source_backend="metal"
+    )
+    assert re.findall(r"buffer_store\(\w+, 0, (\d+)\)", cgl) == ["13", "29"]
