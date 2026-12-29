@@ -98,6 +98,11 @@ on llvmpipe. The host checks the result of each lane, including the
 signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
 Only a verified native result can establish a translation mismatch.
 
+GLSL and GLSL ES `intBitsToFloat` and `uintBitsToFloat` and Slang's integer `asfloat`
+overload carry finite binary32 words. The inputs vary the sign, exponent and fraction one bit
+at a time. The host checks the original words exactly, even if a translation introduces
+approximate arithmetic. Slang's scalar `bit_cast<int>` probe uses the full signed integer range.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
