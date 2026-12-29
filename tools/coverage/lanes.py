@@ -12,9 +12,10 @@ An operation that reads the value of a lane it names (a shuffle, a broadcast fro
 rotation) returns an undefined value when that lane is inactive (GL_KHR_shader_subgroup, ``subgroupShuffle()``), so
 its probe keeps every invocation active, and so does the probe of an operation that every invocation of the subgroup
 must call: OpenCL C's ``cl_khr_subgroups`` functions and its subgroup pipe reservations ("must be encountered by all
-work items in a sub-group", OpenCL C 3.0, section 6.15.16). Rust's synchronizing barriers exchange values between
-invocations. The Rust storage image write probe uses one to publish each texel to the group. Other barriers
-return no value to compare and stay single-invocation probes.
+work items in a sub-group", OpenCL C 3.0, section 6.15.16). In GLSL and GLSL ES the ``barrier`` probe publishes one
+invocation's word to the whole group. Rust's synchronizing barriers also exchange values between invocations. Its
+storage image write probe uses one to publish each texel to the group. Other barriers return no value to compare and
+stay single-invocation probes.
 
 A workgroup collective (CrossGL's ``workgroupAdd``, OpenCL C's ``work_group_reduce_add``, ...) combines the values of
 every invocation of the workgroup, so its probe runs as the same one workgroup too, and every invocation makes the
@@ -26,7 +27,8 @@ from __future__ import annotations
 import re
 
 from . import rust_images, spellings
-from .model import VOID, Feature, Signature
+from .dialect import Dialect
+from .model import VOID, Feature, Signature, Type
 
 # Every invocation whose index is a multiple of this one skips the call.
 SKIPPED = 3
@@ -103,9 +105,74 @@ def rust_group_barrier(feature: Feature) -> bool:
     )
 
 
+def glsl_collective(feature: Feature) -> bool:
+    """The two argument-free GLSL and GLSL ES calls whose probes consume a live input word."""
+    return (
+        feature.language in {"glsl", "gles"}
+        and feature.category == "function"
+        and feature.stage == "compute"
+        and not feature.spelling
+        and not feature.target
+        and feature.crossgl in ("", feature.name)
+        and feature.counterpart is None
+        and (
+            (feature.name == "barrier" and feature.signature == Signature(VOID, ()))
+            or (
+                feature.name == "subgroupElect"
+                and feature.signature == Signature(Type("bool"), ())
+            )
+        )
+    )
+
+
+def glsl_kernel(
+    feature: Feature, dialect: Dialect, count: int, baseline: bool
+) -> tuple[str, tuple[str, ...]]:
+    """Keep both bindings observable even when the collective has no arguments."""
+    declarations = []
+    call = dialect.call(feature.name, [])
+    if feature.name == "barrier":
+        word, key = Type("uint"), "uin"
+        declarations.append(dialect.workgroup(word, "tile"))
+        # Input words lie in 0..15. Tag each one with its lane and let a single
+        # nonzero invocation publish its word to the entire workgroup.
+        body = [
+            f"uint value = {dialect.read(key, 0)} + i * 16u;",
+            f"if (i == {count // 2}u) {{",
+            "    tile = value ^ 1u;",
+            "}",
+        ]
+        if baseline:
+            body.append("outp[i] = value ^ 1u;")
+        else:
+            body.extend([dialect.statement(call), "outp[i] = tile ^ value;"])
+    else:
+        word, key = Type("int"), "iin"
+        body = [f"int value = {dialect.read(key, 0)};"]
+        if baseline:
+            body.append("outp[i] = value + 1;")
+        else:
+            body.extend(
+                [f"bool elected = {call};", "outp[i] = value + (elected ? 1 : 0);"]
+            )
+        body = dialect.active(body, SKIPPED)
+    source = dialect.kernel(
+        [(dialect.type(word), name) for name in (key, "outp")],
+        body,
+        lanes=count,
+        declarations=declarations,
+        prelude=dialect.enable(feature.extension) if feature.extension else [],
+    )
+    return source, (word.scalar, f"-> {word!r}")
+
+
 def cooperative(feature: Feature) -> bool:
     """Whether ``feature`` runs as one workgroup to exchange values between invocations."""
-    if rust_group_barrier(feature) or rust_images.storage_write(feature):
+    if (
+        glsl_collective(feature)
+        or rust_group_barrier(feature)
+        or rust_images.storage_write(feature)
+    ):
         return True
     signature = feature.signature
     if feature.stage != "compute" or signature is None or signature.result == VOID:
@@ -116,7 +183,8 @@ def cooperative(feature: Feature) -> bool:
 def divergent(feature: Feature) -> bool:
     """Whether the probe of the subgroup operation ``feature`` leaves the invocations :data:`SKIPPED` names inactive."""
     if (
-        rust_group_barrier(feature)
+        (feature.name == "barrier" and glsl_collective(feature))
+        or rust_group_barrier(feature)
         or rust_images.storage_write(feature)
         or _subgroup_query(feature)
         or feature.group in _UNIFORM.get(feature.language, ())
