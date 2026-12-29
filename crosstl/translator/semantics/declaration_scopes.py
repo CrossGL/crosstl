@@ -14,7 +14,7 @@ sources never take this path in practice; the pass applies only to GLSL and Cros
 HLSL has no pointers: output keeps the offset of a pointer ``k`` in a variable ``k_offset``, and writes ``++k`` as
 ``k_offset += 1``. :func:`separate_local_names` renames a local that hides a pointer of that name, such as the counter
 of ``for (short k = 0; k < 4; ++k)`` in a kernel with a parameter ``device float* k``, whose increments moved the
-pointer instead.
+pointer instead. In WGSL it renames a local that hides an ``inout`` parameter, which is a pointer there.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ CXX_SCOPED_TARGETS = frozenset(
     }
 )
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+_WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
 _GLSL_SCOPED_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", ""})
 _SKIPPED = frozenset({"parent", "annotations", "source_location", "expression_type"})
 _CALLEE_FIELDS = frozenset({"function", "name"})
@@ -250,8 +251,31 @@ class ScopedRenamer:
 def separate_local_names(program, source, target) -> None:
     """Rename the locals that ``target`` would confuse with another variable of the same name."""
     separate_initializer_scopes(program, source, target)
-    if str(target or "").lower() in _HLSL_TARGETS and isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode):
+        return
+    if str(target or "").lower() in _HLSL_TARGETS:
         separate_pointer_names(program, _is_pointer_or_buffer)
+    if str(target or "").lower() in _WGSL_TARGETS:
+        _separate_reference_names(program)
+
+
+def _separate_reference_names(program) -> None:
+    """Rename the locals that hide an ``inout`` parameter, whose uses WGSL writes as ``*name``."""
+    names = None
+    for function in iter_functions(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        references = {
+            parameter.name
+            for parameter in function.parameters or []
+            if {"inout", "out"} & {str(q).lower() for q in parameter.qualifiers or []}
+        }
+        if references and any(
+            isinstance(node, A.VariableNode) and node.name in references
+            for node in function.body.walk()
+        ):
+            names = names or FreshNames(program)
+            names.hide(function.body, *references)
 
 
 class BindingRenamer(ScopedRenamer):
