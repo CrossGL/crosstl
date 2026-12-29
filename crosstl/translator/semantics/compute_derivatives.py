@@ -227,9 +227,7 @@ def _declare_groups(program, graph, reach, target):
                     "dFdx",
                     "compute",
                     "derivatives need a thread group whose x and y are even, or whose size is a multiple of four",
-                    source_location=getattr(
-                        stage.entry_point, "source_location", None
-                    ),
+                    source_location=getattr(stage.entry_point, "source_location", None),
                 )
             if group is not None:
                 stage.layout_qualifiers = [

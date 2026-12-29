@@ -279,7 +279,11 @@ class _StageReach:
             stage_node = graph.stage_of(index)
             if stage_node is not None:
                 stage = normalize_stage_name(getattr(stage_node, "stage", None))
-                if quads and stage == "compute" and declared_derivative_group(stage_node):
+                if (
+                    quads
+                    and stage == "compute"
+                    and declared_derivative_group(stage_node)
+                ):
                     stage = COMPUTE_WITH_QUADS
             else:
                 stage = _function_stage_qualifier(function)

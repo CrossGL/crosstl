@@ -206,7 +206,9 @@ def collect_metal_grid_quad_widths(codegen, ast, functions):
         if not entry_name:
             continue
         # Entry points of several stages may share a name, so the calls of this one are read from its own body.
-        reached = {entry_name} if _direct_grid_quad_operations(codegen, entry) else set()
+        reached = (
+            {entry_name} if _direct_grid_quad_operations(codegen, entry) else set()
+        )
         for name in codegen.called_user_function_names(entry):
             if name != entry_name:
                 reached |= _reachable(name, {**calls, entry_name: ()})
