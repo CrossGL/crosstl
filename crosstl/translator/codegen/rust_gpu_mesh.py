@@ -59,6 +59,7 @@ from ..ast import (
     PrimitiveType,
     VariableNode,
 )
+from ..semantics.declaration_scopes import ScopedRenamer
 from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
 from ..semantics.stage_varyings import (
     explicit_location,
@@ -77,6 +78,8 @@ from .stage_io_semantic_locations import allocate_locations, semantic_location
 __all__ = [
     "MESH_STAGES",
     "generate_rust_mesh_call",
+    "is_mesh_line_store",
+    "mesh_line_store",
     "lower_rust_mesh_stages",
     "rust_mesh_stage_attribute",
 ]
@@ -509,6 +512,15 @@ def lower_rust_mesh_stages(generator, ast) -> None:
                 _plan_builtin_input(generator, plan, func, parameter)
             attribute = "task_ext"
         else:
+            # Output records are keyed by name. Distinguish nested declarations
+            # before rewriting member accesses or forwarding a stored value.
+            local_names = function_local_names(func)
+            parameters = {parameter.name for parameter in func.parameters or ()}
+            used.update(local_names, parameters)
+            if local_names & parameters:
+                ScopedRenamer(used, lambda node: node.name in parameters).visit(
+                    func.body, {}
+                )
             plan = _plan_mesh_entry(generator, func, used, outside)
             attribute = "mesh_ext"
             _write_whole_vertices(generator, func, plan, used)
@@ -524,7 +536,6 @@ def lower_rust_mesh_stages(generator, ast) -> None:
                 if record["kind"] == STAGE_OUTPUT_KIND
                 and record["attribute"] != _PAYLOAD_ATTRIBUTE
             }
-            used.update(function_local_names(func))
             preserve_mesh_output_values(
                 generator,
                 ast,
@@ -534,8 +545,95 @@ def lower_rust_mesh_stages(generator, ast) -> None:
                 _literal,
             )
         generator.rust_stage_values.update(plan.records)
+        if "output_lines_ext" in plan.modes and func.body is not None:
+            _pair_line_endpoints(generator, func.body)
         modes = [f"threads({', '.join(threads)})", *plan.modes]
         generator.rust_mesh_modes[id(func)] = f"{attribute}({', '.join(modes)})"
+
+
+def is_mesh_line_store(generator, target, operator):
+    """Only a whole element of the line-index output, after local-value forwarding."""
+    if (
+        operator != "="
+        or not isinstance(target, ArrayAccessNode)
+        or not isinstance(target.array, IdentifierNode)
+    ):
+        return False
+    record = generator.rust_stage_values.get(target.array.name)
+    return bool(record and record.get("attribute") == "primitive_line_indices_ext")
+
+
+def _endpoint(generator, statement):
+    """A literal component store into one statically selected line."""
+    assignment = getattr(statement, "expression", statement)
+    if (
+        not isinstance(assignment, AssignmentNode)
+        or not isinstance(assignment.value, LiteralNode)
+        or _literal(assignment.value) is None
+        or getattr(statement, "is_tail_expression", False)
+    ):
+        return None
+    target = assignment.target
+    if isinstance(target, MemberAccessNode):
+        slot = target.object
+        lane = {"x": 0, "y": 1, "r": 0, "g": 1}.get(target.member)
+    elif isinstance(target, ArrayAccessNode):
+        slot = target.array
+        lane = _literal(target.index)
+    else:
+        return None
+    if lane not in (0, 1) or not is_mesh_line_store(
+        generator, slot, assignment.operator
+    ):
+        return None
+    index = _literal(slot.index)
+    if index is None:
+        return None
+    return (slot.array.name, index), lane, slot, assignment.value
+
+
+def _pair_line_endpoints(generator, body):
+    """Adjacent complementary literal writes can use the same vector store.
+
+    Run after the read proof. A partial write must not turn an unproven read
+    into a known value. Never move a store across another instruction.
+    """
+    for block in body.walk():
+        if not isinstance(block, BlockNode):
+            continue
+        previous = None
+        result = []
+        for statement in block.statements:
+            current = _endpoint(generator, statement)
+            if current and previous:
+                first, prior_lane, _, prior_value = previous
+                second, lane, slot, value = current
+                if first == second and prior_lane != lane:
+                    args = [prior_value, value] if lane == 1 else [value, prior_value]
+                    pair = FunctionCallNode(IdentifierNode("uvec2"), args)
+                    result[-1] = AssignmentNode(slot, pair)
+                    previous = None
+                    continue
+            result.append(statement)
+            previous = current
+        block.statements[:] = result
+
+
+def mesh_line_store(generator, lhs, rhs):
+    """Store the two endpoints together and yield the local value for assignment expressions.
+
+    rust-gpu can split a UVec2 assignment into two scalar stores. Lavapipe
+    then loses the line, even with constant indices. Only load the local
+    copy. MeshEXT Output is write-only (VUID-StandaloneSpirv-MeshEXT-07107).
+    """
+    names = set(generator.variable_types) | set(generator.rust_stage_values)
+    names.update(generator.user_function_names)
+    pair = generator.rust_unique_local_identifier("cgl_line_indices", names)
+    return (
+        f"{{ let {pair}: UVec2 = {rhs}; "
+        'unsafe { asm!("%pair = OpLoad _ {value}", "OpStore {dst} %pair", '
+        f"value = in(reg) &{pair}, dst = in(reg) &mut {lhs}) }}; {pair} }}"
+    )
 
 
 def rust_mesh_stage_attribute(generator, func) -> str:

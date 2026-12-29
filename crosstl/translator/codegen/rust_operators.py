@@ -12,6 +12,7 @@ from ..ast import (
 )
 from ..refusals import RustRefusal
 from .assignment_values import is_reevaluable_place
+from .rust_gpu_mesh import is_mesh_line_store, mesh_line_store
 from .rust_integer_casts import integer_cast
 from .rust_narrow_integers import promoted_operand_type
 
@@ -947,6 +948,8 @@ class RustOperatorMixin:
             in self.acceleration_locals
         ):
             rhs = f"*({rhs})"
+        if self.rust_mesh_modes and is_mesh_line_store(self, target_expr, op):
+            return mesh_line_store(self, lhs, rhs)
         return f"{lhs} {op} {rhs}"
 
     def generate_vector_compound_assignment(self, target, value, operator):
