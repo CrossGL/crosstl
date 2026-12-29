@@ -3,6 +3,7 @@
 //   Draw twelve triangle vertices, or one point for --draw-point, with vertex entry main and no descriptors.
 //   The output contains one or two tightly packed 4x4 RGBA32F color images in location order.
 //   --draw-depth appends the 4x4 D32_SFLOAT depth attachment to a single color image.
+//   --draw-stencil appends sixteen S8_UINT bytes. The first and last rows keep their clear values.
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
 //   --draw-viewports reads one color image split between two side-by-side viewports.
 //   --draw-views renders one pass into three views, leaving the last row of each image clear.
@@ -390,7 +391,7 @@ static SampleReader sample_reader(VkDevice dev, VkImageView image) {
 typedef enum {
   DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VIEWS, DRAW_VERTICES, DRAW_INSTANCES,
   DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX,
-  DRAW_SIZE, DRAW_CLIP, DRAW_CULL
+  DRAW_SIZE, DRAW_CLIP, DRAW_CULL, DRAW_STENCIL
 } DrawRoute;
 typedef struct {
   uint32_t colors;
@@ -431,6 +432,10 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     scissors[i] = (VkRect2D){{(int32_t)(i * width), 0}, {width, area.extent.height}};
   }
   if (pass.route == DRAW_VIEWS) scissors[0].extent.height -= 1;
+  if (pass.route == DRAW_STENCIL) {
+    scissors[0].offset.y = 1;
+    scissors[0].extent.height -= 2;
+  }
   VkPipelineViewportStateCreateInfo viewports = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, windows,
                                                  viewport, windows, scissors};
   VkPipelineVertexInputStateCreateInfo vertex = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -488,6 +493,13 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
   if (pass.depth) {
     depth_state.depthTestEnable = depth_state.depthWriteEnable = VK_TRUE;
     depth_state.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    pipeline.pDepthStencilState = &depth_state;
+  } else if (pass.route == DRAW_STENCIL) {
+    // Both windings replace the stencil with the fragment output. Keep
+    // the fixed-function reference distinct from both the clear and probe values.
+    depth_state.stencilTestEnable = VK_TRUE;
+    depth_state.front = depth_state.back = (VkStencilOpState){
+        VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xff, 0xff, 0x5a};
     pipeline.pDepthStencilState = &depth_state;
   }
   VkPipeline pipe;
@@ -565,12 +577,15 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   const VkExtent3D extent = {4, 4, 1};
   const VkDeviceSize plane = sizeof(float) * extent.width * extent.height;
   const uint32_t outputs = unpack ? 4 : colors;
-  const uint32_t planes = outputs + depth;
+  const int stencil = route == DRAW_STENCIL;
+  const uint32_t planes = outputs + depth + stencil;
   const int multiview = route == DRAW_VIEWS;
   const uint32_t layers = multiview ? 3 : (route == DRAW_LAYERS ? 2 : 1);
-  const VkDeviceSize size = plane * (4 * outputs + depth) * layers;
+  const VkDeviceSize size = plane * (4 * outputs + depth) * layers + (stencil ? extent.width * extent.height : 0);
   const uint32_t count = planes + (unpack != NULL);
-  const VkFormat color_format = VK_FORMAT_R32G32B32A32_SFLOAT, depth_format = VK_FORMAT_D32_SFLOAT;
+  const VkFormat color_format = VK_FORMAT_R32G32B32A32_SFLOAT;
+  const VkFormat ds_format = stencil ? VK_FORMAT_S8_UINT : VK_FORMAT_D32_SFLOAT;
+  const VkImageAspectFlags ds_aspect = stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
   const VkImageUsageFlags color_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   const VkImageUsageFlags depth_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   const VkImageUsageFlags multisample_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
@@ -579,9 +594,9 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   if (unpack)
     require_draw_format(pd, color_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, multisample_usage,
                         VK_SAMPLE_COUNT_4_BIT, 1, "RGBA32F input");
-  if (depth)
-    require_draw_format(pd, depth_format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, depth_usage,
-                        VK_SAMPLE_COUNT_1_BIT, 1, "D32_SFLOAT depth");
+  if (depth || stencil)
+    require_draw_format(pd, ds_format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, depth_usage,
+                        VK_SAMPLE_COUNT_1_BIT, 1, stencil ? "S8_UINT stencil" : "D32_SFLOAT depth");
   VkImage images[5];
   VkDeviceMemory memory[5];
   VkImageView views[5];
@@ -591,14 +606,14 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   for (uint32_t i = 0; i < count; ++i) {
     VkImageCreateInfo image = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     image.imageType = VK_IMAGE_TYPE_2D;
-    const int is_depth = depth && i == outputs;
+    const int is_ds = (depth || stencil) && i == outputs;
     const int multisample = i == planes;
-    image.format = is_depth ? depth_format : color_format;
+    image.format = is_ds ? ds_format : color_format;
     image.extent = extent;
     image.mipLevels = 1;
     image.arrayLayers = layers;
     image.samples = multisample ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
-    image.usage = multisample ? multisample_usage : (is_depth ? depth_usage : color_usage);
+    image.usage = multisample ? multisample_usage : (is_ds ? depth_usage : color_usage);
     CHECK(vkCreateImage(dev, &image, NULL, &images[i]));
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(dev, images[i], &req);
@@ -610,7 +625,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     view.image = images[i];
     view.viewType = layers == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     view.format = image.format;
-    VkImageAspectFlags aspect = is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageAspectFlags aspect = is_ds ? ds_aspect : VK_IMAGE_ASPECT_COLOR_BIT;
     view.subresourceRange = (VkImageSubresourceRange){aspect, 0, 1, 0, layers};
     CHECK(vkCreateImageView(dev, &view, NULL, &views[i]));
     attachments[i].format = image.format;
@@ -621,9 +636,15 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     attachments[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     attachments[i].finalLayout = multisample ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                               : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    if (is_depth) {
+    if (is_ds) {
+      if (stencil) {
+        attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[i].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachments[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+      }
       refs[i] = (VkAttachmentReference){i, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
-      clear[i].depthStencil = (VkClearDepthStencilValue){1.0f, 0};
+      clear[i].depthStencil = (VkClearDepthStencilValue){1.0f, 0xa5};
     } else {
       // The four-sample input follows four readback planes, so its clear color starts at -51.
       refs[i] = (VkAttachmentReference){i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
@@ -638,7 +659,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkSubpassDependency barrier = {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                                  VK_ACCESS_TRANSFER_READ_BIT, 0};
-  if (depth) {
+  if (depth || stencil) {
     subpasses[0].pDepthStencilAttachment = &refs[colors];
     barrier.srcStageMask |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     barrier.srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -720,9 +741,9 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   vkCmdEndRenderPass(cb);
   for (uint32_t i = 0; i < planes; ++i) {
     VkBufferImageCopy copy = {0};
-    // Depth follows a full RGBA32F image. Array layers occupy consecutive planes.
+    // Depth or stencil follows a full RGBA32F image. Array layers occupy consecutive planes.
     copy.bufferOffset = i * 4 * plane * layers;
-    VkImageAspectFlags aspect = i == outputs ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageAspectFlags aspect = i == outputs ? ds_aspect : VK_IMAGE_ASPECT_COLOR_BIT;
     copy.imageSubresource = (VkImageSubresourceLayers){aspect, 0, 0, layers};
     copy.imageExtent = extent;
     vkCmdCopyImageToBuffer(cb, images[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
@@ -761,6 +782,7 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-layers")) route = DRAW_LAYERS;
   if (argc > 1 && !strcmp(argv[1], "--draw-viewports")) route = DRAW_VIEWPORTS;
   if (argc > 1 && !strcmp(argv[1], "--draw-views")) route = DRAW_VIEWS;
+  if (argc > 1 && !strcmp(argv[1], "--draw-stencil")) route = DRAW_STENCIL;
   if (argc > 1 && !strcmp(argv[1], "--capture-vertices")) route = DRAW_VERTICES;
   if (argc > 1 && !strcmp(argv[1], "--capture-instances")) route = DRAW_INSTANCES;
   if (argc > 1 && !strcmp(argv[1], "--capture-base-vertex")) route = DRAW_BASE_VERTEX;
@@ -941,10 +963,21 @@ int main(int argc, char **argv) {
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, NULL);
   VkExtensionProperties *dprops = calloc(n_dext ? n_dext : 1, sizeof *dprops);
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, dprops);
-  int has_subset = 0;
-  for (uint32_t i = 0; i < n_dext; i++)
+  int has_subset = 0, stencil_export = 0;
+  for (uint32_t i = 0; i < n_dext; i++) {
     if (!strcmp(dprops[i].extensionName, "VK_KHR_portability_subset")) has_subset = 1;
-  const char *dexts[] = {"VK_KHR_portability_subset"};
+    if (!strcmp(dprops[i].extensionName, "VK_EXT_shader_stencil_export")) stencil_export = 1;
+  }
+  const char *dexts[2];
+  uint32_t enabled = 0;
+  if (has_subset) dexts[enabled++] = "VK_KHR_portability_subset";
+  if (route == DRAW_STENCIL) {
+    if (!stencil_export) {
+      printf("unavailable the device has no shader stencil export\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    dexts[enabled++] = "VK_EXT_shader_stencil_export";
+  }
   VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
@@ -1056,7 +1089,7 @@ int main(int argc, char **argv) {
   dci.pNext = props.apiVersion >= VK_API_VERSION_1_1 ? &features : NULL;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = has_subset ? 1 : 0;
+  dci.enabledExtensionCount = enabled;
   dci.ppEnabledExtensionNames = dexts;
   VkDevice dev;
   CHECK(vkCreateDevice(pd, &dci, NULL, &dev));

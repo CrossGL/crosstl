@@ -345,13 +345,14 @@ def execute_vulkan_draw(job):
         "layer": ("--draw-layers", 2),
         "viewport-index": ("--draw-viewports", 1),
         "view-index": ("--draw-views", 3),
+        "stencil-export": ("--draw-stencil", 1),
     }
     routes = captures if capture is not None else ("", *fragment_routes)
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A vertex, multiview, layer or viewport draw requires one single-sample color attachment"
+            "A vertex, multiview, stencil, layer or viewport draw requires one single-sample color attachment"
         )
     layers = 1
     mode = "--draw" if colors == 1 else "--draw-mrt"
@@ -390,9 +391,11 @@ def execute_vulkan_draw(job):
     if parameters:
         args.append("--draw-parameters")
     identity = _run_vulkan(job, args)
-    # The optional D32_SFLOAT plane follows the tightly packed RGBA32F image.
+    # The optional depth or S8_UINT plane follows the tightly packed RGBA32F image.
     outputs = 4 if reader is not None else colors * layers
     expected = (outputs * 4 + int(depth)) * 4 * 4 * 4
+    if route == "stencil-export":
+        expected += 4 * 4
     if not output.is_file() or output.stat().st_size != expected:
         raise RuntimeError("Missing or incomplete Vulkan color readback")
     return identity

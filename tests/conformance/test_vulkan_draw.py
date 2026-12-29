@@ -89,19 +89,23 @@ def _module(root, name, source):
     reason="set CROSSTL_CONFORMANCE_NATIVE=1 for a Vulkan draw",
 )
 @pytest.mark.parametrize(
-    "colors, mode", [(1, ""), (2, ""), (1, "depth"), (1, "greater")]
+    "colors, mode", [(1, ""), (2, ""), (1, "depth"), (1, "greater"), (1, "stencil")]
 )
 def test_lavapipe_draw_reads_every_pixel(tmp_path, colors, mode):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     device = runtimes.provision(runtime)
     if not device.available:
         pytest.skip(device.reason)
-    depth = bool(mode)
+    stencil = mode == "stencil"
+    depth = mode in ("depth", "greater")
     greater = mode == "greater"
     vertex = _module(
         tmp_path, "tiles.vert", vulkan_draw.vertex(conservative_depth=greater)
     )
     source = """#version 450
+#ifdef STENCIL
+#extension GL_ARB_shader_stencil_export : require
+#endif
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
 #ifdef GREATER
@@ -119,6 +123,10 @@ void main() {
 #ifdef DEPTH
     gl_FragDepth = uv.x * 0.5 + 0.25;
 #endif
+#ifdef STENCIL
+    if (uv.x < 0.25 && uv.y < 0.5) discard;
+    gl_FragStencilRefARB = int(gl_FragCoord.x) + int(gl_FragCoord.y) * 4;
+#endif
 }
 """
     if colors == 2:
@@ -127,9 +135,18 @@ void main() {
         source = source.replace("#version 450", "#version 450\n#define DEPTH")
     if greater:
         source = source.replace("#version 450", "#version 450\n#define GREATER")
+    if stencil:
+        source = source.replace("#version 450", "#version 450\n#define STENCIL")
     fragment = _module(tmp_path, "colors.frag", source)
     job = vulkan_draw.stage(
-        tmp_path / "draw", runtime, vertex, fragment, "main", colors, depth=depth
+        tmp_path / "draw",
+        runtime,
+        vertex,
+        fragment,
+        "main",
+        colors,
+        depth=depth,
+        route="stencil-export" if stencil else "",
     )
     [result] = runtimes.execute(device, [job], tmp_path)
     assert result["status"] == "executed", result
@@ -140,7 +157,7 @@ void main() {
         for y in range(4):
             for x in range(4):
                 u, v = (x + 0.5) / 4, (y + 0.5) / 4
-                if (x, y) == (0, 3):
+                if (x, y) == (0, 3) or (stencil and (y in (0, 3) or (x, y) == (0, 1))):
                     rgba = [-11 - attachment * 10 - channel for channel in range(4)]
                 elif attachment:
                     rgba = (x + 0.5, y + 0.5, v, u)
@@ -153,6 +170,10 @@ void main() {
         depths = [0.3125, 0.4375, 0.5625, 0.6875] * 4
         depths[12] = 1.0
         expected.extend(struct.pack("<16f", *depths))
+    if stencil:
+        # The scissor protects the border. Discard must also leave both
+        # attachments untouched at (0,1), next to three covered neighbors.
+        expected.extend([0xA5] * 5 + [5, 6, 7, 8, 9, 10, 11] + [0xA5] * 4)
     assert pixels == expected
 
 
@@ -419,7 +440,9 @@ void main() {{
         {"route": False},
     ],
 )
-@pytest.mark.parametrize("route", ["layer", "viewport-index", "view-index"])
+@pytest.mark.parametrize(
+    "route", ["layer", "viewport-index", "view-index", "stencil-export"]
+)
 def test_unsupported_routing_combinations_never_reach_the_device(changes, route):
     with pytest.raises(ValueError, match="layer or viewport"):
         native.execute_vulkan_draw(dict(colors=1, route=route) | changes)
@@ -431,6 +454,7 @@ def test_unsupported_routing_combinations_never_reach_the_device(changes, route)
         ("layer", "--draw-layers"),
         ("viewport-index", "--draw-viewports"),
         ("view-index", "--draw-views"),
+        ("stencil-export", "--draw-stencil"),
     ],
 )
 def test_missing_vertex_routing_support_cannot_fall_back_to_zero(
