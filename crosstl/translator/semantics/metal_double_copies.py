@@ -15,7 +15,11 @@ from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
 from .metal_double_calls import drop_unused_double_overloads
 from .metal_double_comparisons import COMPARISONS, compare_double_words
-from .metal_double_conversions import conversion_operand, convert_double_words
+from .metal_double_conversions import (
+    UNSIGNED64_NAMES,
+    conversion_operand,
+    convert_double_words,
+)
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["copy_double_words"]
@@ -23,6 +27,9 @@ __all__ = ["copy_double_words"]
 _VALUE = "value"
 _BUFFER = "buffer"
 _STORE = "store"
+_INDEX_PRODUCT = "index_product"
+_FLOAT_CASTS = {"float", "f32"}
+_WIDENING_BUILTINS = {"findMSB", "clz", "crosstl_findMSB_uint"}
 _BUFFERS = {"ptr", "StructuredBuffer", "RWStructuredBuffer"}
 
 
@@ -55,6 +62,7 @@ class _Copies(ScopedWalker):
     def __init__(self, program, source_backend):
         super().__init__(program)
         self.source_backend = source_backend
+        self.scaled_indices = {}
         self.kinds = {}
         self.signatures = {}
         self.function_names = set()
@@ -111,14 +119,14 @@ class _Copies(ScopedWalker):
     def kind(self, node):
         return self.kinds.get(id(node))
 
-    def is_float_cast(self, node):
-        # The CUDA and HIP readers write an explicit single-precision cast
+    def is_scalar_cast(self, node, names):
+        # The CUDA and HIP readers write an explicit cast
         # as a call to the scalar constructor. A user name has no such proof.
         if not isinstance(node, A.FunctionCallNode):
             return False
         name = call_name(node)
         return (
-            name in {"float", "f32"}
+            name in names
             and len(node.arguments) == 1
             and not node.generic_suffix_present
             and name not in self.function_names
@@ -142,7 +150,12 @@ class _Copies(ScopedWalker):
                 return
         if not any(self.kind(child) for child in node.child_nodes()):
             return
-        if self.is_float_cast(node):
+        if self.is_scalar_cast(node, UNSIGNED64_NAMES):
+            if self.kind(node.arguments[0]) != _INDEX_PRODUCT:
+                raise _NotACopy
+            self.scaled_indices[id(node)] = node
+            return
+        if self.is_scalar_cast(node, _FLOAT_CASTS):
             load = node.arguments[0]
             if (
                 self.kind(load) == _VALUE
@@ -158,6 +171,24 @@ class _Copies(ScopedWalker):
                 return
         if isinstance(node, A.BinaryOpNode):
             left, right = self.kind(node.left), self.kind(node.right)
+            # CUDA rounds a converted uint64 index, then the product.
+            # Only an immediate uint64 cast may consume this temporary.
+            if (
+                self.source_backend == "cuda"
+                and node.operator == "*"
+                and left is None
+                and right == _VALUE
+                and isinstance(node.left, A.IdentifierNode)
+                and isinstance(node.right, (A.IdentifierNode, A.ArrayAccessNode))
+                and self.function_names.isdisjoint(_WIDENING_BUILTINS)
+            ):
+                declared = self.scope.node_type(node.left)
+                if (
+                    isinstance(declared, A.PrimitiveType)
+                    and declared.name in UNSIGNED64_NAMES
+                ):
+                    self.kinds[id(node)] = _INDEX_PRODUCT
+                    return
             if node.operator in COMPARISONS and left == right == _VALUE:
                 self.comparisons[id(node)] = node
                 return
@@ -207,7 +238,7 @@ class _Copies(ScopedWalker):
         # (e.g. an E4M3 decoder) in an explicit single-precision cast.
         if target == _VALUE and source is None:
             widen = True
-            if self.is_float_cast(node.value):
+            if self.is_scalar_cast(node.value, _FLOAT_CASTS):
                 operand = node.value.arguments[0]
                 if not isinstance(operand, A.FunctionCallNode):
                     return None
@@ -233,9 +264,7 @@ class _Copies(ScopedWalker):
             return None
         # Metal resolves user functions before the builtins used by the
         # conversion helpers. Do not call a user overload by accident.
-        if widen and not self.function_names.isdisjoint(
-            {"findMSB", "clz", "crosstl_findMSB_uint"}
-        ):
+        if widen and not self.function_names.isdisjoint(_WIDENING_BUILTINS):
             return None
         if (
             scalar == "float"
@@ -285,7 +314,9 @@ def copy_double_words(program, source_backend):
         # arithmetic. Only retry after entry selection drops unreachable code.
         program.metal_double_retry_source = source_backend
         return
-    if check.stores or check.comparisons or check.conversions:
+    if check.stores or check.comparisons or check.conversions or check.scaled_indices:
         check.rewrite()
         compare_double_words(program, check.comparisons)
-        convert_double_words(program, check.conversions, source_backend)
+        convert_double_words(
+            program, check.conversions, source_backend, check.scaled_indices
+        )
