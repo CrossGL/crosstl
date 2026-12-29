@@ -1,0 +1,1 @@
+Rust output now forwards a task shader's active `taskPayloadSharedEXT` record to mesh shaders when GLSL or SPIR-V supplies the payload implicitly. A task without a live payload still emits a payload-free launch.

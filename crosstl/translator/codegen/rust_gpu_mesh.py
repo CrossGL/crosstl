@@ -575,11 +575,30 @@ def generate_rust_mesh_call(generator, expr):
         if len(arguments) != 2:
             return None
         return f"unsafe {{ spirv_std::arch::set_mesh_outputs_ext({values[0]}, {values[1]}) }}"
+    records = getattr(generator, "rust_stage_values", None) or {}
     if len(arguments) == 3:
-        return f"unsafe {{ spirv_std::arch::emit_mesh_tasks_ext({', '.join(values)}) }}"
-    payload = arguments[3] if len(arguments) == 4 else None
-    payload_name = getattr(payload, "name", None)
-    record = (getattr(generator, "rust_stage_values", None) or {}).get(payload_name)
+        # GLSL and the SPIR-V importer carry the implicit operand on the
+        # declaration. Only a payload used by this entry is passed on.
+        references = generator.current_rust_workgroup_references
+        implicit = [
+            key
+            for key, record in records.items()
+            if key in references
+            and record.get("attribute") == _PAYLOAD_ATTRIBUTE
+            and "taskpayloadsharedext" in _lower_names(record["node"].attributes)
+        ]
+        if not implicit:
+            return f"unsafe {{ spirv_std::arch::emit_mesh_tasks_ext({', '.join(values)}) }}"
+        if len(implicit) != 1:
+            return generator.refuse_lowering(
+                f"function: '{name}' has multiple taskPayloadSharedEXT variables",
+                "()",
+            )
+        payload_name = implicit[0]
+    else:
+        payload = arguments[3] if len(arguments) == 4 else None
+        payload_name = getattr(payload, "name", None)
+    record = records.get(payload_name)
     if (
         record is None
         or record.get("attribute") != _PAYLOAD_ATTRIBUTE
@@ -589,5 +608,5 @@ def generate_rust_mesh_call(generator, expr):
             f"function: '{name}' hands on a payload that is not the task payload variable",
             "()",
         )
-    reference = generator.rust_identifier(payload.name)
+    reference = generator.rust_identifier(payload_name)
     return f"unsafe {{ spirv_std::arch::emit_mesh_tasks_ext_payload({', '.join(values)}, {reference}) }}"
