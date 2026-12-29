@@ -1003,6 +1003,7 @@ class SlangCodeGen(
                 "ray_payload_write",
                 "max_total_threads_per_threadgroup",
                 "max_total_threadgroups_per_mesh_grid",
+                "required_threads_per_threadgroup",
             ):
                 # HLSL shader model 6.7 payload access qualifiers; Slang declares a ray payload as a plain struct.
                 # Metal's limits only bound the sizes that numthreads and DispatchMesh fix.

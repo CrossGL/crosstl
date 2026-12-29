@@ -60,7 +60,11 @@ from ..render_target_samples import (
     RENDER_TARGET_SAMPLE_CALLS,
     lower_render_target_samples,
 )
-from ..resource_shadows import rename_resource_shadows
+from ..resource_shadows import (
+    rename_image_parameters,
+    rename_reference_shadows,
+    rename_resource_shadows,
+)
 from ..resource_variables import name_resource_variables
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
@@ -198,6 +202,8 @@ def run(program, report, entry_point=None) -> None:
     lower_rectangle_textures(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
+    rename_image_parameters(program, report.target)
+    rename_reference_shadows(program, report.target)
     rename_function_shadows(program, report.target)
     split_void_returns(program, report.target)
     hoist_stage_constant_blocks(program, report.target)

@@ -1183,8 +1183,10 @@ class DirectXStageSemanticMixin:
             # max_total_threadgroups_per_mesh_grid only bounds the DispatchMesh grid.
             if attr_name in {
                 "numthreads",
+                "workgroup_size",
                 "max_total_threads_per_threadgroup",
                 "max_total_threadgroups_per_mesh_grid",
+                "required_threads_per_threadgroup",
             }:
                 continue
 

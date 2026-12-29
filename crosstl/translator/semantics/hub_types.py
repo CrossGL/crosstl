@@ -409,6 +409,17 @@ _WAVE_RESULTS = {
 }
 
 
+_SEPARATE_SAMPLER_TYPES = frozenset(
+    {
+        "sampler",
+        "samplerShadow",
+        "comparison_sampler",
+        "SamplerState",
+        "SamplerComparisonState",
+    }
+)
+
+
 class TypeScope:
     """Lexical scopes of declared names, plus the program's structures, constants and functions."""
 
@@ -477,6 +488,16 @@ class TypeScope:
 
     def is_declared(self, name) -> bool:
         return any(name in frame for frame in self._frames) or name in self._fallback
+
+    def is_separate_sampler(self, expr) -> bool:
+        """Whether ``expr`` is a sampler by itself, as the second argument of a texture call is in most languages."""
+        if isinstance(expr, A.FunctionCallNode):
+            return call_name(expr) == "sampler"
+        kind = self.node_type(expr)
+        while (element := element_type_node(kind)) is not None:
+            kind = element
+        name = kind if isinstance(kind, str) else getattr(kind, "name", None)
+        return name in _SEPARATE_SAMPLER_TYPES
 
     # Inference ------------------------------------------------------------------------------------------------
     def node_type(self, expr):

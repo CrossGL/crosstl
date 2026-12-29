@@ -15,6 +15,7 @@ from ..MetalAst import (
     MemberAccessNode,
     VariableNode,
 )
+from ..texture_atomics import atomic_texel_format
 from ..type_layout import metal_type_layout
 from .support import (
     MetalAutoTypeInferenceError,
@@ -511,7 +512,7 @@ class MetalDeclarationTypeMixin:
                 return f"@{fmt}{marker}"
         if element_type == "half":
             return "@rgba16f @metal_texture_element_half"
-        return ""
+        return atomic_texel_format(var, element_type)
 
     def split_generic_arguments(self, inner):
         args = []

@@ -11,6 +11,8 @@ read becomes the texel and its residency code::
     int crosstl_sparse_c_code = textureResidency(texture(t, s, uv), crosstl_sparse_c_value);
 
 and ``c.value()`` reads ``crosstl_sparse_c_value`` while ``c.resident()`` is ``textureResident(crosstl_sparse_c_code)``.
+CrossGL reads the depth of a depth texture as the first of four components, so its local is a ``vec4`` and
+``c.value()`` its ``x``.
 The read itself goes through the importer's ordinary texture path, as ``t.sample(s, uv)`` would. ``value()`` of a
 sparse read used directly in an expression is that ordinary read. Every other use of a ``sparse_color`` value (a
 parameter, struct member, copy or return, or ``resident()`` of a read with no local to hold its texel) has no CrossGL
@@ -62,7 +64,10 @@ _MEMBERS = frozenset({"value", "resident"})
 
 class _SparseColorLocal(str):
     """The type recorded for a local imported as a texel and residency code, as opposed to a ``sparse_color``
-    parameter, which has neither."""
+    parameter, which has neither. ``reads_depth`` says that the texel's first component is the value.
+    """
+
+    reads_depth = False
 
 
 def sparse_color_element(metal_type):
@@ -129,19 +134,27 @@ def _plain_read(expr):
 
 
 def _render_read(codegen, sparse_call, read, is_main):
-    """CrossGL for the ordinary read, refused when it is not a read CrossGL can report residency for."""
+    """CrossGL for the ordinary read, refused when it is not a read CrossGL can report residency for.
+
+    Returns the read and whether it is of a depth texture, whose value is the first component of what is read.
+    """
     pending = len(codegen.refusals.reasons)
     text = codegen.generate_expression(read, is_main)
     if len(codegen.refusals.reasons) > pending:
-        return text
+        return text, False
+    reads_depth = text.endswith(").x")
+    text = text[:-2] if reads_depth else text
     name = text.split("(", 1)[0].strip() if text.endswith(")") else ""
     if name not in TEXTURE_RESIDENCY_READS:
-        return codegen.refuse_import(
-            f"sparse texture {sparse_call.method}: the read imports as '{text}', which has no residency-reporting "
-            "CrossGL form",
-            placeholder=text,
+        return (
+            codegen.refuse_import(
+                f"sparse texture {sparse_call.method}: the read imports as '{text}', which has no residency-reporting "
+                "CrossGL form",
+                placeholder=text,
+            ),
+            False,
         )
-    return text
+    return text, reads_depth
 
 
 def _element_type(codegen, declaration, sparse_call, read):
@@ -187,7 +200,7 @@ def import_sparse_color_assignment(codegen, stmt, is_main, indent):
             placeholder=f"int {left.name}",
         )
     value_name, code_name = _local_names(left.name)
-    read_text = _render_read(codegen, stmt.right, read, is_main)
+    read_text, reads_depth = _render_read(codegen, stmt.right, read, is_main)
     query = f"{TEXTURE_RESIDENCY_OPERATION}({read_text}, {value_name})"
     if not declares:
         return f"{code_name} = {query};\n"
@@ -197,13 +210,13 @@ def import_sparse_color_assignment(codegen, stmt, is_main, indent):
             f"sparse texture {stmt.right.method}: the texel type of '{left.name}' could not be determined",
             placeholder="\n",
         )
-    codegen.current_variable_types[left.name] = _SparseColorLocal(
-        f"sparse_color<{element}>"
-    )
+    local = _SparseColorLocal(f"sparse_color<{element}>")
+    local.reads_depth = reads_depth
+    codegen.current_variable_types[left.name] = local
     getattr(codegen, "current_variable_type_qualifiers", {}).pop(left.name, None)
     pad = "    " * indent
     return (
-        f"{codegen.map_type(element)} {value_name};\n"
+        f"{'vec4' if reads_depth else codegen.map_type(element)} {value_name};\n"
         f"{pad}int {code_name} = {query};\n"
     )
 
@@ -227,10 +240,12 @@ def import_sparse_color_member(codegen, expr, is_main):
     if local is not None:
         value_name, code_name = _local_names(local)
         if expr.method == "value":
-            return value_name
+            depth = codegen.current_variable_types[local].reads_depth
+            return f"{value_name}.x" if depth else value_name
         return f"{TEXTURE_RESIDENT_OPERATION}({code_name})"
     if expr.method == "value":
-        return _render_read(codegen, expr.object, read, is_main)
+        text, reads_depth = _render_read(codegen, expr.object, read, is_main)
+        return f"{text}.x" if reads_depth else text
     return codegen.refuse_import(
         f"sparse texture {expr.object.method}(...).resident(): CrossGL reports residency through "
         "textureResidency, which needs a local to receive the texel; declare the sparse_color as a local"

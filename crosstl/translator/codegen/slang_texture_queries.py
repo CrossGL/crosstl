@@ -99,6 +99,11 @@ class SlangTextureQueriesMixin:
                 expected_reason,
                 self.zero_value_for_type(self.current_expression_expected_type),
             )
+        shape = self.sampled_texture_shape_type(self.get_expression_type(args[0]))
+        if shape and "Array" in shape:
+            # The level of an array texture depends on the coordinate within a layer.
+            components = "xyzw"[: self.sampled_texture_coordinate_rank(shape) - 1]
+            coord = f"({coord}).{components}"
         lod_args = ", ".join(self.slang_texture_method_args(args, coord))
         clamped = f"{texture_name}.CalculateLevelOfDetail({lod_args})"
         unclamped = f"{texture_name}.CalculateLevelOfDetailUnclamped({lod_args})"

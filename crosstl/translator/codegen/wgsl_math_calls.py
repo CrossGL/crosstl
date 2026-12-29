@@ -459,6 +459,15 @@ class WGSLMathCallMixin:
     BOOLEAN_CLASSIFICATION_FUNCTIONS = {"isnan", "isinf"}
     BOOLEAN_REDUCTION_FUNCTIONS = {"any", "all"}
 
+    def is_boolean_reduction(self, expr):
+        """Whether ``expr`` is ``any(...)`` or ``all(...)``, which make one bool of a vector."""
+        return (
+            isinstance(expr, FunctionCallNode)
+            and getattr(expr.function, "name", None) in self.BOOLEAN_REDUCTION_FUNCTIONS
+            and len(expr.arguments) == 1
+            and not self.is_user_function_name(expr.function.name)
+        )
+
     def boolean_expression_width(self, expr):
         """Component count of a ``bool`` or ``vecN<bool>`` expression, else ``None``."""
         expr_type = self.expression_type(expr)
@@ -493,14 +502,14 @@ class WGSLMathCallMixin:
             and not self.is_user_function_name(expr.function.name)
         ):
             return self.vector_component_count(self.expression_type(expr.arguments[0]))
+        if self.is_boolean_reduction(expr):
+            return 1
         if (
             isinstance(expr, FunctionCallNode)
             and isinstance(expr.function, IdentifierNode)
             and len(expr.arguments) == 1
             and not self.is_user_function_name(expr.function.name)
         ):
-            if expr.function.name in self.BOOLEAN_REDUCTION_FUNCTIONS:
-                return 1
             if expr.function.name in self.BOOLEAN_CLASSIFICATION_FUNCTIONS:
                 argument_type = self.expression_type(expr.arguments[0])
                 if argument_type is None:

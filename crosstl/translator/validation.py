@@ -507,6 +507,7 @@ FUNCTION_STAGE_ATTRIBUTE_NAMES = {
     "outputtopology": "outputtopology",
     "partitioning": "partitioning",
     "patchconstantfunc": "patchconstantfunc",
+    "required_threads_per_threadgroup": "required_threads_per_threadgroup",
     "shader": "shader",
     "workgroup_size": "threadgroup_size",
 }

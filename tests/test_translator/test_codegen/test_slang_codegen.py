@@ -16541,8 +16541,9 @@ def test_texture_query_lod_emits_slang_lod_methods():
     )
     assert (
         "float2 arrayLod = float2("
-        "layers.CalculateLevelOfDetail(querySampler, uvw), "
-        "layers.CalculateLevelOfDetailUnclamped(querySampler, uvw));" in generated_code
+        "layers.CalculateLevelOfDetail(querySampler, (uvw).xy), "
+        "layers.CalculateLevelOfDetailUnclamped(querySampler, (uvw).xy));"
+        in generated_code
     )
     assert (
         "float2 volumeLod = float2("

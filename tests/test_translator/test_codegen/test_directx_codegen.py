@@ -28884,11 +28884,11 @@ def test_directx_wave_multi_prefix_rejects_invalid_values_and_masks(body, match)
         ),
         (
             """
-                bool wrong = WaveMultiPrefixCountBits(predicate, mask);
-                return wrong ? 1u : 0u;
+                bvec2 wrong = WaveMultiPrefixCountBits(predicate, mask);
+                return wrong.x ? 1u : 0u;
             """,
             "DirectX wave intrinsic 'WaveMultiPrefixCountBits' requires "
-            "uint result context, got bool",
+            "uint result context, got bool2",
         ),
     ],
 )
@@ -28927,11 +28927,11 @@ def test_directx_wave_multi_prefix_validates_result_contexts(body, match):
         ),
         (
             """
-                bool wrong = WaveActiveSum(value);
-                return wrong ? 1u : 0u;
+                bvec2 wrong = WaveActiveSum(value);
+                return wrong.x ? 1u : 0u;
             """,
             "DirectX wave intrinsic 'WaveActiveSum' requires "
-            "uint result context, got bool",
+            "uint result context, got bool2",
         ),
         (
             """
