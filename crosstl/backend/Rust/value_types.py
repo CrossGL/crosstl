@@ -12,6 +12,7 @@ from .RustAst import (
     BinaryOpNode,
     BreakNode,
     CastNode,
+    ClosureNode,
     ContinueNode,
     DereferenceNode,
     ForNode,
@@ -718,11 +719,13 @@ class RustValueTypeMixin:
 
         # An external method cannot match a local impl. Formatting its untyped
         # receiver here recursively generates every prefix of a builder chain.
-        # Keep the normal preparation of resource and other specialized calls.
+        # Closures can allocate names while formatting their parameters.
+        receiver = member_access.object
         if (
             receiver_type is None
-            and isinstance(member_access.object, FunctionCallNode)
-            and isinstance(member_access.object.name, MemberAccessNode)
+            and isinstance(receiver, FunctionCallNode)
+            and isinstance(receiver.name, MemberAccessNode)
+            and not any(isinstance(arg, ClosureNode) for arg in receiver.args)
             and not self.method_call_may_need_special_format(
                 method_name, expression.args
             )
