@@ -9,10 +9,9 @@ from . import (
     gles_compute,
     gles_opencl_atomics,
     gles_opencl_functions,
-    opencl_atomics,
-    opencl_compute,
-    webgl,
 )
+from . import gles_opencl_ids as ids
+from . import opencl_atomics, opencl_compute, webgl
 from .model import PAIR
 
 DEVICES = (opencl_compute.RUNTIME, gles_compute.RUNTIME)
@@ -47,6 +46,8 @@ def _construct(feature):
 def matches(feature, partner):
     if not supports(feature.language, partner.language):
         return False
+    if feature.name in ids.NAMES:
+        return ids.matches(feature, partner)
     if feature.name in gles_opencl_atomics.OPERATIONS:
         return gles_opencl_atomics.matches(feature, partner)
     if feature.category == "function":
@@ -73,6 +74,8 @@ def accepts(row):
         and len(row.sources) == 2
     ):
         return False
+    if row.feature.name in ids.NAMES:
+        return ids.accepts(row)
     native = row.sources[0]
     if row.feature.name in gles_opencl_atomics.OPERATIONS:
         return gles_opencl_atomics.accepts(row.feature, native, opencl_compute._KERNEL)
@@ -114,6 +117,8 @@ def _per_invocation(body):
 
 
 def _interface(source, name):
+    if name in ids.NAMES:
+        return ("fin",), "float"
     if name in gles_opencl_atomics.OPERATIONS:
         return ("iin",), "int"
     return opencl_compute._interface(_entry(source))
@@ -141,6 +146,8 @@ def _inputs(names, name):
         buffers = [operand]
     elif name in gles_opencl_functions.FUNCTIONS:
         buffers, _ = gles_opencl_functions.samples(name)
+    elif name in ids.NAMES:
+        buffers = [ids.samples(name, False)[0]]
     elif name == "short-circuit-logic":
         buffers = [execution.direct_inputs(name, n) for n in names]
     else:
@@ -150,11 +157,13 @@ def _inputs(names, name):
     return buffers, initial
 
 
-def _expected(feature, values):
+def _expected(feature, values, *, wide=False):
     import numpy as np
 
     from . import execution
 
+    if feature.name in ids.NAMES:
+        return np.array_equal(ids.samples(feature.name, wide)[1], values)
     if feature.name in gles_opencl_atomics.OPERATIONS:
         _, _, expected = gles_opencl_atomics.samples(feature.name)
         return np.array_equal(expected, values)
@@ -178,7 +187,7 @@ def scalar_words(feature):
     return expected.view(np.uint32)
 
 
-def reference(queue, source, name):
+def reference(queue, source, name, *, wide=False):
     """Inside the PoCL worker. _dispatch also verifies the inputs and guard words."""
     import pyopencl as cl
 
@@ -186,7 +195,9 @@ def reference(queue, source, name):
         if name in gles_opencl_atomics.OPERATIONS:
             opencl_atomics.check_layout(queue.context)
         names, _ = _interface(source, name)
-        result = opencl_compute._dispatch(queue, source, *_inputs(names, name))
+        result = opencl_compute._dispatch(
+            queue, source, *_inputs(names, name), grid=ids.GRID if wide else None
+        )
     except (cl.Error, RuntimeError, ValueError) as error:
         return {"unrun": str(error)}
     if result is None:
@@ -219,10 +230,14 @@ def dispatch(driver, identity, job):
     resources = source
     if job["feature"] in gles_opencl_atomics.OPERATIONS:
         resources = gles_opencl_atomics.remaining(source)
-    dimensions = gles_compute._SIZE.findall(source)
+    wide = job.get("wide", False)
+    if job["feature"] in ids.NAMES:
+        sized = ids.es_size(source, wide)
+    else:
+        dimensions = gles_compute._SIZE.findall(source)
+        sized = ("x", "1") in dimensions and all(size == "1" for _, size in dimensions)
     if (
-        ("x", "1") not in dimensions
-        or any(size != "1" for _, size in dimensions)
+        not sized
         or len(declarations) != len(gles_compute._BLOCK.findall(source))
         or gles_compute._extra_resources(
             resources, job["feature"], native=bool(job.get("native"))
@@ -241,7 +256,10 @@ def dispatch(driver, identity, job):
     elif job["feature"] in gles_opencl_functions.FUNCTIONS:
         bounded = gles_opencl_functions.bounded
     version_line = "#version 320 es\n" if job.get("native") else "#version 310 es\n"
-    before, index, body = source.partition("uint i = gl_GlobalInvocationID.x;")
+    address = "uint i = gl_GlobalInvocationID.x;"
+    if wide:
+        address = ids.ES_INDEX if job.get("native") else ids.ES_TRANSLATED_INDEX
+    before, index, body = source.partition(address)
     if (
         not index
         or not before.startswith(version_line)
@@ -266,6 +284,7 @@ def dispatch(driver, identity, job):
             initial.tobytes(),
             [None],
             first_binding=first_binding,
+            groups=ids.ES_GROUPS if wide else None,
         )
     except (RuntimeError, moderngl.Error) as error:
         return {"unrun": str(error)}
@@ -332,12 +351,20 @@ def judge(row, native, other, devices):
 
 
 def run(items, root):
+    yield from ids.run(items, root, _launch)
+
+
+def _launch(items, root, *, wide=False):
     from . import linking, pairs
 
     for start in range(0, len(items), 48):
         batch = items[start : start + 48]
         path = root / str(start)
-        jobs = [(i, r.feature.name, "", {"reference": r.sources[0]}) for i, r in batch]
+        mode = {"wide": True} if wide else {}
+        jobs = [
+            (i, r.feature.name, "", {"reference": r.sources[0], **mode})
+            for i, r in batch
+        ]
         native = opencl_compute._batch((path / "opencl", jobs))
         shaders = []
         for i, row in batch:
@@ -354,7 +381,7 @@ def run(items, root):
             ):
                 reason = record.get("unrun") or "no native OpenCL readback"
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
-            elif not _expected(row.feature, record["words"]):
+            elif not _expected(row.feature, record["words"], wide=wide):
                 yield i, replace(
                     row,
                     unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the scalar probe.",
@@ -365,6 +392,7 @@ def run(items, root):
                     {
                         "id": i,
                         "opencl_pair": row.sources[1],
+                        **mode,
                         # Program constants reserve bindings before the kernel arguments.
                         # The native source determines the offset, never the ES declarations.
                         "first_binding": pairs._storage_offset(

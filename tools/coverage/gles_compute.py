@@ -243,6 +243,7 @@ def _readbacks(
     driver=None,
     output=False,
     first_binding=0,
+    groups=None,
 ):
     import moderngl
 
@@ -287,7 +288,13 @@ def _readbacks(
                 raise _UniformMismatch(f"unexpected uniform block size of {size} bytes")
         return [
             _dispatch(
-                context, shader, inputs, initial, values, first_binding=first_binding
+                context,
+                shader,
+                inputs,
+                initial,
+                values,
+                first_binding=first_binding,
+                groups=groups,
             )
             for values in constants
         ], size

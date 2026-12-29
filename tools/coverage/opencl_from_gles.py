@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from . import gles_compute
 from . import gles_from_opencl as shared
+from . import gles_opencl_ids as ids
 from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
 from .model import PAIR
 
@@ -29,6 +30,8 @@ def profile(name):
 def matches(feature, partner):
     if feature.language != "gles" or partner.language != "opencl":
         return False
+    if feature.name in ids.NAMES:
+        return ids.matches(feature, partner)
     if check := profile(feature.name):
         return check.matches(feature, partner)
     return (
@@ -55,6 +58,8 @@ def accepts(row):
     ):
         return False
     check = profile(row.feature.name)
+    if row.feature.name in ids.NAMES:
+        return ids.accepts(row)
     eligible = check.accepts if check else shared._construct
     if not eligible(row.feature):
         return False
@@ -74,11 +79,12 @@ def accepts(row):
     )
 
 
-def _bounded(source, names, name=""):
+def _bounded(source, names, name="", *, wide=False):
     """Only the expected positional arguments, accessed by the unchanged global ID."""
     if not source.startswith(_HEADER):
         return False
-    prefix, entry, kernel = source[len(_HEADER) :].partition(_ENTRY)
+    header = _ENTRY.replace(*ids.CL_PROFILE) if wide else _ENTRY
+    prefix, entry, kernel = source[len(_HEADER) :].partition(header)
     check = profile(name)
     types = (
         check.kernel_types(name)
@@ -87,7 +93,9 @@ def _bounded(source, names, name=""):
     )
     params = ", ".join(f"__global {kind}* b{i}" for i, kind in enumerate(types))
     # Inout swizzles need a private scalar temporary before the index declaration.
-    signature, index, body = kernel.partition(_INDEX)
+    signature, index, body = kernel.partition(
+        ids.CL_TRANSLATED_INDEX if wide else _INDEX
+    )
     if (
         not entry
         or not index
@@ -109,9 +117,16 @@ def _bounded(source, names, name=""):
     residue = body
     for slot in range(len(names) + 1):
         residue = re.sub(rf"\bb{slot}\[i\]", "", residue)
+    remaining = prefix + "\n" + residue
+    if name in ids.NAMES:
+        remaining = re.sub(
+            r"\bget_(?:(?:local|group|global)_id\([012]\)|local_linear_id\(\))",
+            "",
+            remaining,
+        )
     return not re.search(r"\bi\b", residue) and not re.search(
         r"\b(?:__global|global|__local|local|__kernel|kernel|barrier|atomic_\w*|get_\w+_id|b[0-9]+)\b|#|/\*|//|\\",
-        prefix + "\n" + residue,
+        remaining,
     )
 
 
@@ -122,7 +137,8 @@ def dispatch(queue, job, name, started):
     from . import execution
 
     source, names = job["translation"], job["inputs"]
-    if not _bounded(source, names, name):
+    wide = job.get("wide", False)
+    if not _bounded(source, names, name, wide=wide):
         return {"unrun": "unverified OpenCL kernel arguments or storage indexing"}
     check = profile(name)
     if check is opencl_es_unsigned:
@@ -136,7 +152,9 @@ def dispatch(queue, job, name, started):
     started()
     version = queue.device.version
     try:
-        words = opencl_compute._dispatch(queue, source, *inputs)
+        words = opencl_compute._dispatch(
+            queue, source, *inputs, grid=ids.GRID if wide else None
+        )
     except cl.Error as error:
         if error.code in (
             cl.status_code.BUILD_PROGRAM_FAILURE,
@@ -155,7 +173,7 @@ def dispatch(queue, job, name, started):
     return {"words": words.tolist(), "version": version}
 
 
-def _unverified(row, native):
+def _unverified(row, native, *, wide=False):
     from . import execution
 
     if (
@@ -165,6 +183,8 @@ def _unverified(row, native):
         return f"on {RUNTIME}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
+    if row.feature.name in ids.NAMES:
+        expected = ids.samples(row.feature.name, wide)[1]
     if (
         native.get("unrun")
         or native.get("wrong")
@@ -193,16 +213,22 @@ def _unverified(row, native):
 
 
 def run(items, root):
+    yield from ids.run(items, root, _launch)
+
+
+def _launch(items, root, *, wide=False):
     from . import linking
 
     for start in range(0, len(items), 48):
         batch = items[start : start + 48]
         path = root / str(start)
+        mode = {"wide": True} if wide else {}
         shaders = [
             {
                 "id": i,
                 "feature": row.feature.name,
                 "native": True,
+                **mode,
                 "opencl_pair": row.sources[0],
                 "inputs": _inputs(row.sources[0]),
                 "output": (
@@ -220,10 +246,14 @@ def run(items, root):
         jobs = []
         for i, row in batch:
             record = native.get(i, {}) if device == gles_compute.RUNTIME else {}
-            if reason := _unverified(row, record):
+            if reason := _unverified(row, record, wide=wide):
                 yield i, replace(row, unrun=reason)
             else:
-                job = {"translation": row.sources[1], "inputs": _inputs(row.sources[0])}
+                job = {
+                    "translation": row.sources[1],
+                    "inputs": _inputs(row.sources[0]),
+                    **mode,
+                }
                 jobs.append((i, row.feature.name, "", job))
         if jobs:
             replies = opencl_compute._batch((path / "opencl", jobs))

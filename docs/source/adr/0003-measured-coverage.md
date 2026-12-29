@@ -516,6 +516,16 @@ returned word. Both regions must match the independent host values. Before a lau
 PoCL must confirm that the size and alignment of `atomic_uint` match those of `uint`.
 These disjoint accesses measure values and do not establish ordering between lanes.
 
+The direct ES and OpenCL C workgroup comparisons require two launches in each
+direction. The original single-invocation group stays intact. A second native
+program changes only the group size and the address calculation before translation.
+Eight groups of four by two invocations cover 32 columns and two rows. The independent
+reference distinguishes local X from the linear index on row two and the group
+index from global X in every group. It checks the X dimensions of group size and
+group count as well. Each direct or helper probe needs both readbacks, all 64
+input and output words and eight untouched guards. Failed native checks and
+missing companions leave the existing cell unmeasured.
+
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
