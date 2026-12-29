@@ -178,6 +178,7 @@ def _is_unused_name(codegen, name):
             codegen.variable_types,
             codegen.function_return_types,
             codegen.structs_by_name,
+            codegen.enum_variant_constants,
             codegen.enum_variant_constants.values(),
         )
     )

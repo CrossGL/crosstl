@@ -2,7 +2,7 @@
 
 import re
 
-from ..ast import EnumNode, StructNode
+from ..ast import EnumNode, FunctionCallNode, IdentifierNode, StructNode
 from ..refusals import TargetRefusal
 from .array_utils import format_c_style_array_declaration
 
@@ -307,6 +307,54 @@ def collect_enum_variant_constants(enums):
                 enum.name, variant.name
             )
     return constants
+
+
+def enumerators_and_names(root):
+    """``(enumerators, names)`` of a program.
+
+    The enumerators are the ``(enum, variant)`` names of its plain enums, each once, and the names those of its
+    other declarations and of the types and functions it uses.
+    """
+    enumerators, names = {}, set()
+    pending, visited = [root], set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, (list, tuple, set)):
+            pending.extend(value)
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif hasattr(value, "__dict__") and id(value) not in visited:
+            visited.add(id(value))
+            if isinstance(value, EnumNode):
+                variants = value.variants or []
+                if not any(map(enum_variant_has_payload, variants)):
+                    enumerators.update(
+                        ((value.name, variant.name), None) for variant in variants
+                    )
+                continue
+            if isinstance(value, FunctionCallNode):
+                function = value.function
+                names.add(getattr(function, "name", function))
+            elif not isinstance(value, IdentifierNode):
+                names.add(getattr(value, "name", None))
+            pending.extend(vars(value).values())
+    return list(enumerators), names
+
+
+def unqualified_enum_constants(root, constants):
+    """``{variant: constant}`` of the variants that ``root`` may name without their enum.
+
+    ``Low`` alone stands for ``Mode::Low`` when nothing else in the program has that name.
+    """
+    enumerators, names = enumerators_and_names(root)
+    variants = [variant for _enum, variant in enumerators]
+    return {
+        variant: constants[f"{enum}::{variant}"]
+        for enum, variant in enumerators
+        if f"{enum}::{variant}" in constants
+        and variant not in names
+        and variants.count(variant) == 1
+    }
 
 
 def enum_constant_name(enum_name, variant_name):

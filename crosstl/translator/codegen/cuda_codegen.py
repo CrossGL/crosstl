@@ -1,7 +1,6 @@
 """CrossGL-to-CUDA code generator."""
 
 from ..ast import (
-    EnumNode,
     FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
@@ -96,6 +95,11 @@ from .cuda_unions import NativeUnions
 from .cuda_vector_types import CudaVectorTypeMixin
 from .cuda_visitor import CudaVisitorMixin
 from .cuda_wave_ops import CudaWaveOpMixin
+from .enum_utils import (
+    enum_constant_name,
+    enumerators_and_names,
+    unqualified_enum_constants,
+)
 from .float_remainder_assignment import float_remainder_assignment
 from .generic_function_utils import (
     generic_function_call_name,
@@ -487,44 +491,20 @@ class CudaCodeGen(
         return result
 
     def collect_cuda_enum_variant_constants(self, root):
-        """Collect plain enum path names that CUDA can lower to C++ enumerators."""
+        """The C++ enumerator of each plain enum path: ``Mode_Low`` for ``Mode::Low``.
+
+        A C++ enumerator is in scope where its enum is, next to the variables, functions and other enumerators of
+        the program, so its own name could read another one's value.
+        """
+        enumerators, names = enumerators_and_names(root)
         constants = {}
-        visited = set()
-
-        def visit(value):
-            if value is None or isinstance(value, (str, int, float, bool)):
-                return
-            if isinstance(value, (list, tuple, set)):
-                for item in value:
-                    visit(item)
-                return
-            if isinstance(value, dict):
-                for item in value.values():
-                    visit(item)
-                return
-
-            value_id = id(value)
-            if value_id in visited:
-                return
-            visited.add(value_id)
-
-            if isinstance(value, EnumNode):
-                if any(
-                    self.cuda_enum_variant_has_payload(variant)
-                    for variant in getattr(value, "variants", []) or []
-                ):
-                    return
-                for variant in getattr(value, "variants", []) or []:
-                    constants[f"{value.name}::{variant.name}"] = variant.name
-                return
-
-            if not hasattr(value, "__dict__"):
-                return
-            for child in vars(value).values():
-                visit(child)
-
-        visit(root)
-        return constants
+        for enum_name, variant_name in enumerators:
+            constant = enum_constant_name(enum_name, variant_name)
+            while constant in names:
+                constant += "_"
+            names.add(constant)
+            constants[f"{enum_name}::{variant_name}"] = constant
+        return {**unqualified_enum_constants(root, constants), **constants}
 
     def collect_structs_by_name(self, root):
         """Return plain struct declarations visible to CUDA expression lowering."""

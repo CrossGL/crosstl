@@ -14,6 +14,7 @@ from .enum_utils import (
     collect_plain_enums,
     collect_struct_payload_enums,
     enum_struct_fields,
+    unqualified_enum_constants,
 )
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
@@ -105,6 +106,10 @@ class HipStageCheckMixin:
             **collect_generic_enum_variant_constants(
                 self.generic_enum_struct_definitions
             ),
+        }
+        self.enum_variant_constants = {
+            **unqualified_enum_constants(ast_node, self.enum_variant_constants),
+            **self.enum_variant_constants,
         }
         self.struct_member_types.update(
             self.generic_struct_definition_member_types(self.generic_struct_definitions)
