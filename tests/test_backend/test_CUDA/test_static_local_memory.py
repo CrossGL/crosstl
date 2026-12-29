@@ -231,6 +231,25 @@ template <typename T> __device__ void write_any(T& x) { x++; }
 __device__ int overloaded(int x) { return x; }
 __device__ int overloaded(float& x) { x++; return 1; }
 """
+ALIASES = """
+using Value = int;
+using Ref = int&;
+using Again = Ref;
+typedef const int& Reading;
+typedef int* Pointer;
+typedef int Two[2];
+template <typename T> using RefTo = T&;
+struct Types { using Ref = int&; };
+struct Holder { Ref r; };
+__device__ int by_value(Value x) { return x++; }
+__device__ int by_reading(Reading x) { return x + 1; }
+__device__ int by_ref(Ref x) { return x++; }
+__device__ int by_again(Again x) { return x++; }
+__device__ int by_template(RefTo<int> x) { return x++; }
+__device__ int by_member(Types::Ref x) { return x++; }
+__device__ int by_pointer(Pointer x) { return x[0]++; }
+__device__ Ref ref_to(int& x) { return x; }
+"""
 SCALAR = "static int s = 7; "
 ARRAY = "static int s[2] = {3, 4}; "
 TABLE = "static int s[2][2] = {{3, 4}, {5, 6}}; "
@@ -259,12 +278,18 @@ RECORD = "static P s = {7, {1, 2}}; "
         RECORD + "return n_of(s);",
         "static float3 s = {1, 2, 3}; float x = s.x; return plus((int)s.z) + x;",
         "static float s = 4; return (int)sqrtf(s);",
+        SCALAR + "return by_value(s);",
+        SCALAR + "return by_reading(s);",
+        SCALAR + "Value p = s; return p++;",
+        SCALAR + "typedef int Mine; Mine p = s; return p++;",
+        "static Value s = 7; return by_value(s);",
+        "static Two s = {3, 4}; return by_value(s[1]);",
     ],
 )
 def test_a_call_that_cannot_change_a_static_variable_leaves_it_in_its_function(
     translate, body
 ):
-    source = f"{HELPERS}__device__ int step() {{ {body} }}\n"
+    source = f"{HELPERS}{ALIASES}__device__ int step() {{ {body} }}\n"
     code = translate(source + in_a_kernel("out[0] = step();"))
     assert not re.search(r"var<.*> (step_)?s: ", code)
     assert re.search(r"(var|let) s: ", code)
@@ -300,14 +325,52 @@ def test_a_call_that_cannot_change_a_static_variable_leaves_it_in_its_function(
         "static M s = {7}; s.add(1); return s.a;",
         "static float3 s = {1, 2, 3}; float& r = s.x; r += 1; return (int)s.x;",
         "static float s = 7; overloaded(s); return (int)s;",
+        SCALAR + "return by_ref(s);",
+        SCALAR + "return by_again(s);",
+        SCALAR + "return by_template(s);",
+        SCALAR + "return by_member(s);",
+        SCALAR + "typedef int& Mine; Mine p = s; return p++;",
+        SCALAR + "using Mine = int&; Mine p = s; return p++;",
+        SCALAR + "Ref p = s; return p++;",
+        SCALAR + "return ((Ref)s)++;",
+        SCALAR + "return static_cast<Ref>(s)++;",
+        SCALAR + "decltype((s)) p = s; return p++;",
+        SCALAR + "ref_to(s)++; return s;",
+        ARRAY + "return by_pointer(s);",
+        ARRAY + "Pointer p = s; return p[0]++;",
+        ARRAY + "for (Ref x : s) x++; return s[0];",
+        "static Two s = {3, 4}; return by_pointer(s);",
+        "static Two s = {3, 4}; return by_ref(s[1]);",
     ],
 )
 def test_a_static_variable_that_another_name_changes_is_a_device_variable(
     translate, body
 ):
-    source = f"{HELPERS}__device__ int step() {{ {body} }}\n"
+    source = f"{HELPERS}{ALIASES}__device__ int step() {{ {body} }}\n"
     code = translate(source + in_a_kernel("out[0] = step();"))
     assert re.search(r"var<(device|storage, read_write)> (step_)?s: ", code)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Holder h{s}; return h.r++;",
+        "Holder h = {s}; return h.r++;",
+        "Outer h{{s}, 1}; return h.inner.r++;",
+        "return step_of({s});",
+        "return step_of(Holder{s});",
+    ],
+)
+def test_a_reference_member_can_change_a_static_variable(tmp_path, body):
+    source = (
+        "using Ref = int&;\nstruct Holder { Ref r; };\nstruct Outer { Holder inner; int n; };\n"
+        "__device__ int step_of(Holder h) { return h.r++; }\n"
+        f"__device__ int step() {{ {SCALAR}{body} }}\n"
+    )
+    path = tmp_path / "kernel.cu"
+    path.write_text(source + in_a_kernel("out[0] = step();"), encoding="utf-8")
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    assert re.search(r"__device__ int (step_)?s = 7;", code)
 
 
 @pytest.mark.parametrize("target", ["cuda", "hip"])
@@ -317,12 +380,16 @@ def test_a_static_variable_that_another_name_changes_is_a_device_variable(
         ("static int hits = 7; return ((int&)hits)++;", [7, 8]),
         ("static int hits = 7; int& p = (int&)hits; return p++;", [7, 8]),
         ("static int hits = 7; return plus(hits);", [8, 8]),
+        ("static int hits = 7; return by_ref(hits);", [7, 8]),
+        ("static int hits = 7; typedef int& Mine; Mine p = hits; return p++;", [7, 8]),
+        ("static Two hits = {7, 1}; return by_pointer(hits);", [7, 8]),
+        ("static int hits = 7; return by_value(hits);", [7, 7]),
     ],
 )
 def test_the_second_call_sees_what_the_first_one_wrote(
     tmp_path, translate, target, body, expected
 ):
-    source = f"__device__ int plus(int x) {{ return x + 1; }}\n__device__ int step() {{ {body} }}\n"
+    source = f"{HELPERS}{ALIASES}__device__ int step() {{ {body} }}\n"
     code = translate(source + in_a_kernel("out[0] = step(); out[1] = step();"), target)
     caller = (
         "float* o; void compute_main() { int v[2]; k(v); o[0] = v[0]; o[1] = v[1]; }"

@@ -6,7 +6,8 @@ reference or a pointer to it is another name for it, so the uses of that name co
 the program's functions that get it as an argument. An argument passed by value is only read.
 
 A use that cannot be followed counts as a change: a pointer stored in another variable, an argument of a function
-object, and the text of a lambda or an ``asm`` statement.
+object, and the text of a lambda or an ``asm`` statement. A type alias stands for its type, and ``decltype`` for a
+reference.
 """
 
 from __future__ import annotations
@@ -26,12 +27,14 @@ from ..common_ast import (
     RangeForNode,
     ReturnNode,
     TernaryOpNode,
+    TypeAliasNode,
     UnaryOpNode,
 )
 
-__all__ = ["may_change", "nodes", "texts"]
+__all__ = ["ObjectChanges", "nodes", "texts"]
 
 _WORD = re.compile(r"\w+")
+_TYPE_FUNCTION = re.compile(r"\bdecltype\b|_reference")
 _FIRST_EXTENT = re.compile(r"\[[^\[\]]*\]")
 _VECTOR = re.compile(r"[a-z]+[1-4]")
 _COMMA = "cuda_comma_expression"
@@ -72,19 +75,6 @@ def texts(root):
                 yield node, key, value
 
 
-def may_change(function, variable, functions, structures) -> bool:
-    """Whether ``function`` may change its ``variable``, itself or through one of the program's ``functions``."""
-    members = {
-        str(item.name).rpartition("::")[2]: dict(
-            map(_name_and_type, getattr(item, "members", None) or [])
-        )
-        for item in structures
-    }
-    return _Changes(functions, members).of(
-        function, variable.name, str(variable.vtype).replace("&", "")
-    )
-
-
 def _name_and_type(declaration):
     if isinstance(declaration, dict):
         return declaration.get("name"), str(declaration.get("type"))
@@ -92,6 +82,20 @@ def _name_and_type(declaration):
         getattr(declaration, "name", None),
         str(getattr(declaration, "vtype", _UNKNOWN)),
     )
+
+
+def _type_aliases(program):
+    """``{name: types}`` of the aliases in ``program``, with those in functions, structures and templates."""
+    aliases = {}
+    for node in nodes(program):
+        if isinstance(node, TypeAliasNode):
+            extents = "".join(
+                f"[{extent if isinstance(extent, str) else ''}]"
+                for extent in getattr(node, "array_sizes", None) or []
+            )
+            suffix = getattr(node, "declarator_type_suffix", "") or extents
+            aliases.setdefault(str(node.name), []).append(f"{node.alias_type}{suffix}")
+    return aliases
 
 
 def _bare_name(name) -> str:
@@ -108,9 +112,16 @@ def _memory_type(vtype) -> str | None:
     return None
 
 
-class _Changes:
-    def __init__(self, functions, members):
-        self.members = members
+class ObjectChanges:
+    """What the ``functions`` of ``program`` may do to the objects they name."""
+
+    def __init__(self, program, functions):
+        self.members = {
+            str(node.name).rpartition("::")[2]: dict(map(_name_and_type, node.members))
+            for node in nodes(program)
+            if isinstance(getattr(node, "members", None), list)
+        }
+        self.aliases = _type_aliases(program)
         self.functions, self.visited = {}, set()
         for function in functions:
             if function.body is not None:
@@ -119,6 +130,37 @@ class _Changes:
         # Functions that the program only declares.
         self.undefined = {_bare_name(function.name) for function in functions} - set(
             self.functions
+        )
+
+    def may_change(self, function, variable) -> bool:
+        """Whether ``function`` may change its ``variable``, itself or through another function."""
+        self.visited = set()
+        vtype = self.spelled(variable.vtype).replace("&", "")
+        return self.of(function, variable.name, vtype)
+
+    def spelled(self, vtype, known=()) -> str:
+        """``vtype`` with the types that its aliases stand for."""
+
+        def meaning(match):
+            name = match[0]
+            if name in known or name not in self.aliases:
+                return name
+            types = [
+                self.spelled(alias, (*known, name)) for alias in self.aliases[name]
+            ]
+            # Two scopes can give a name different types; a reference or a pointer is the one that can change more.
+            return max(types, key=lambda text: _memory_type(text) is not None)
+
+        text = _WORD.sub(meaning, str(vtype))
+        return f"{text}&" if _TYPE_FUNCTION.search(text) else text
+
+    def has_references(self, vtype, known=()) -> bool:
+        """Whether the structure ``vtype`` keeps a reference to another object."""
+        return any(
+            "&" in member
+            or (word not in known and self.has_references(member, (*known, word)))
+            for word in _WORD.findall(vtype)
+            for member in map(self.spelled, self.members.get(word, {}).values())
         )
 
     def of(self, function, name, vtype) -> bool:
@@ -154,11 +196,14 @@ class _Uses:
         if isinstance(node, FunctionCallNode):
             return self._changed_by_call(node)
         if isinstance(node, RangeForNode):
-            return "&" in str(node.vtype) and self._part(node.iterable) is not None
+            reference = "&" in self.changes.spelled(node.vtype)
+            return reference and self._part(node.iterable) is not None
         if isinstance(node, ReturnNode):
-            return self._bound(str(self.function.return_type), node.value)
+            returned = self.changes.spelled(self.function.return_type)
+            return self._bound(returned, node.value)
         if isinstance(node, ASTNode) and hasattr(node, "vtype"):
-            vtype, value = str(node.vtype), getattr(node, "value", None)
+            value = getattr(node, "value", None)
+            vtype = self.changes.spelled(node.vtype)
             other = None if isinstance(value, InitializerListNode) else value
             named = _memory_type(vtype) if self._part(other) is not None else None
             if named is None or "[" in vtype or "auto" in vtype:
@@ -170,9 +215,17 @@ class _Uses:
 
     def _bound(self, vtype, value) -> bool:
         """Whether ``value`` gives something of type ``vtype`` that names the object from then on."""
-        return self._gives_address(value) or (
-            "&" in vtype and self._part(value) is not None
-        )
+        if self._gives_address(value):
+            return True
+        if isinstance(value, InitializerListNode):
+            return self.changes.has_references(vtype) and self._lists_part(value)
+        return "&" in vtype and self._part(value) is not None
+
+    def _lists_part(self, value) -> bool:
+        """Whether an element of the initializer list ``value`` names the object or a part of it."""
+        if isinstance(value, InitializerListNode):
+            return any(map(self._lists_part, value.elements))
+        return self._part(value) is not None
 
     def _changed_by_call(self, call) -> bool:
         if not isinstance(call.name, str):
@@ -187,6 +240,8 @@ class _Uses:
             (called is None and name in _TAKING_REFERENCES)
             or name in self.changes.members
             or name in self.changes.undefined
+            # ``change<int&>(hits)``
+            or "&" in self.changes.spelled(call.name)
             or any(
                 getattr(node, "name", None) == name and hasattr(node, "vtype")
                 for node in nodes(self.function)
@@ -195,6 +250,10 @@ class _Uses:
         for index, argument in enumerate(call.args or []):
             part = self._part(argument)
             if part is None:
+                if isinstance(argument, InitializerListNode) and self._lists_part(
+                    argument
+                ):
+                    return True
                 continue
             if unknown:
                 return True
@@ -207,7 +266,7 @@ class _Uses:
                 if index >= len(parameters):
                     return True
                 parameter, vtype = _name_and_type(parameters[index])
-                named = _memory_type(vtype)
+                named = _memory_type(self.changes.spelled(vtype))
                 if named is None:
                     if "[" in part:
                         return True
@@ -240,7 +299,7 @@ class _Uses:
             for word in _WORD.findall(owner):
                 if word in self.changes.members:
                     known = self.changes.members[word]
-                    return known.get(expression.member, _UNKNOWN)
+                    return self.changes.spelled(known.get(expression.member, _UNKNOWN))
                 if _VECTOR.fullmatch(word):
                     return word[:-1]
             return _UNKNOWN
@@ -249,10 +308,8 @@ class _Uses:
         if isinstance(expression, UnaryOpNode):
             return self._element(expression.operand) if expression.op == "*" else None
         if isinstance(expression, CastNode):
-            part, target = (
-                self._part(expression.expression),
-                str(expression.target_type),
-            )
+            part = self._part(expression.expression)
+            target = self.changes.spelled(expression.target_type)
             if part is None or "&" in target:
                 return part and target.replace("&", "").strip()
             return part if "[" in part else None

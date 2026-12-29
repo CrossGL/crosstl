@@ -21,7 +21,7 @@ import re
 from ..common_ast import ASTNode
 from .keyword_renames import source_identifier_names
 from .local_memory_spaces import STATIC_STORAGE_MEMORY_SPACES
-from .object_writes import may_change
+from .object_writes import ObjectChanges
 from .object_writes import nodes as _nodes
 from .object_writes import texts as _texts
 
@@ -38,14 +38,9 @@ def hoist_static_locals(program, functions, variables, add, refuse) -> None:
     another one that ``function`` uses, and ``refuse`` reports a declaration that cannot be moved.
     """
     declared = {variable.name for variable in variables}
-    structures = [
-        item
-        for name in ("structs", "statements")
-        for item in getattr(program, name, None) or []
-        if hasattr(item, "members")
-    ]
+    changes = ObjectChanges(program, functions)
     moves = [
-        (function, list(_moved_declarations(function, functions, structures)))
+        (function, list(_moved_declarations(function, changes)))
         for function in functions
     ]
     if not any(moved for _function, moved in moves):
@@ -103,7 +98,7 @@ def _index(items, wanted) -> int:
     return next(index for index, item in enumerate(items) if item is wanted)
 
 
-def _moved_declarations(function, functions, structures):
+def _moved_declarations(function, changes):
     device = _DEVICE_FUNCTION & set(getattr(function, "qualifiers", None) or [])
     for owner in _lists(function):
         for node in list(owner):
@@ -113,7 +108,7 @@ def _moved_declarations(function, functions, structures):
             if (
                 device
                 and _is_implicit_device_variable(node, qualifiers)
-                and _needs_storage(function, node, functions, structures)
+                and _needs_storage(function, node, changes)
             ):
                 node.qualifiers = [*node.qualifiers, "__device__"]
                 yield owner, node
@@ -137,13 +132,13 @@ def _is_implicit_device_variable(node, qualifiers) -> bool:
     return "const" not in _WORD.findall(str(node.vtype).rpartition("*")[2])
 
 
-def _needs_storage(function, node, functions, structures) -> bool:
+def _needs_storage(function, node, changes) -> bool:
     if node.value is None:
         return any(
             node.name in _WORD.findall(text)
             for _owner, _key, text in _texts(function.body)
         )
-    return may_change(function, node, functions, structures)
+    return changes.may_change(function, node)
 
 
 def _lists(function):
