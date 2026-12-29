@@ -14,6 +14,7 @@ _NUMERIC = (
 def selected_tests(root):
     """Add the counter and divmod tests only on revisions that contain them."""
     tests = [
+        "tests/coverage/test_mojo_masks.py::test_mojo_boolean_vectors_on_cpu",
         f"{_TRANSLATOR}/test_mojo_builtin_reads.py"
         "::test_sm_id_kernel_compiles_with_mojo",
         f"{_NUMERIC}[scalb]",
