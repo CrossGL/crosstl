@@ -150,6 +150,16 @@ class HipExpressionMixin:
             f"{self.IMPORT_REFUSAL_TYPE.label} {form} {target}: CrossGL has no device heap"
         )
 
+    def visit_GotoNode(self, node):
+        """Refuse a jump in device code; host functions, which use it to clean up, are not translated."""
+        if self.in_device_code:
+            self.refuse_goto(node)
+
+    def refuse_goto(self, node):
+        self.refuse_import(
+            f"{self.IMPORT_REFUSAL_TYPE.label} goto {node.label}: CrossGL has no goto"
+        )
+
     def visit_TypeAliasNode(self, node):
         self.register_type_alias(node.name, node.alias_type)
         if self.is_decltype_type_name(node.alias_type):

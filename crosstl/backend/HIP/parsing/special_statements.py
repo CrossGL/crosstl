@@ -3,6 +3,7 @@
 from ..HipAst import (
     DeleteNode,
     FunctionCallNode,
+    GotoNode,
     PreprocessorNode,
 )
 
@@ -38,16 +39,14 @@ class HipSpecialStatementMixin:
 
     def parse_goto_statement(self):
         self.consume("GOTO")
-
-        if self.is_declarator_name_token():
+        target = []
+        while self.current_token and not self.match("SEMICOLON", "RBRACE"):
+            target.append(str(self.current_token.value))
             self.advance()
-        else:
-            while self.current_token and not self.match("SEMICOLON", "RBRACE"):
-                self.advance()
 
         if self.match("SEMICOLON"):
             self.advance()
-        return None
+        return GotoNode("".join(target))
 
     def parse_throw_statement(self):
         self.advance()
