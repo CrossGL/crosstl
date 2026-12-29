@@ -11,9 +11,12 @@ Metal preprocessor reports them.
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from bisect import bisect_left
+from collections import defaultdict
+from typing import Any, Iterator, Mapping, Sequence
 
 __all__ = [
+    "AliasScopes",
     "alias_visible_at",
     "alias_visible_in_scope",
     "reopened_namespace_scopes",
@@ -67,3 +70,75 @@ def alias_visible_in_scope(
         start < position and end >= scope_end
         for start, end in alias.get("reopened_scopes", ())
     )
+
+
+class AliasScopes:
+    """The aliases of a source by the block that declares them, found from a position without reading them all.
+
+    ``block_spans`` are the brace blocks of the source, which nest. An alias is visible in its own block and in the
+    ones inside it, and in each later block of its namespace, so a position sees the aliases of the blocks around it.
+    """
+
+    def __init__(self, block_spans: Sequence[tuple[int, int]]):
+        self.aliases: list[Mapping[str, Any]] = []
+        self._spans = sorted(block_spans)
+        self._starts = [start for start, _end in self._spans]
+        self._around: list[int] = []
+        open_blocks: list[int] = []
+        for index, (start, _end) in enumerate(self._spans):
+            while open_blocks and self._spans[open_blocks[-1]][1] <= start:
+                open_blocks.pop()
+            self._around.append(open_blocks[-1] if open_blocks else -1)
+            open_blocks.append(index)
+        self._declared: dict[Any, dict[str, list[int]]] = defaultdict(dict)
+
+    def blocks(self, position: int) -> Iterator[tuple[int, int]]:
+        """The blocks around ``position``, innermost first."""
+        index = bisect_left(self._starts, position) - 1
+        while index >= 0:
+            span = self._spans[index]
+            if position < span[1]:
+                yield span
+            index = self._around[index]
+
+    def block(self, position: int) -> tuple[int, int] | None:
+        """The innermost block around ``position``."""
+        return next(self.blocks(position), None)
+
+    def add(self, alias: Mapping[str, Any], block: tuple[int, int]) -> None:
+        """Record ``alias``, declared in ``block``."""
+        index = len(self.aliases)
+        self.aliases.append(alias)
+        for span in {block, *alias.get("reopened_scopes", ())}:
+            named = self._declared[span]
+            named.setdefault(str(alias["name"]), []).append(index)
+
+    def named(self, name: str, position: int) -> list[Mapping[str, Any]]:
+        """The aliases called ``name`` that a use at ``position`` can mean, in source order."""
+        found = {
+            index
+            for block in self.blocks(position)
+            for index in self._declared.get(block, {}).get(name, ())
+        }
+        return [
+            self.aliases[index]
+            for index in sorted(found)
+            if alias_visible_at(self.aliases[index], position)
+        ]
+
+    def types(self, position: int) -> dict[str, str]:
+        """The type of each alias that is visible throughout the innermost block around ``position``."""
+        block = self.block(position)
+        if block is None:
+            return {}
+        found = {
+            index
+            for around in self.blocks(position)
+            for indices in self._declared.get(around, {}).values()
+            for index in indices
+        }
+        return {
+            str(alias["name"]): str(alias["type"])
+            for alias in (self.aliases[index] for index in sorted(found))
+            if alias_visible_in_scope(alias, position, block[1])
+        }

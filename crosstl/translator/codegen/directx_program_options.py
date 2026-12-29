@@ -43,6 +43,7 @@ from ..semantics.direct3d_draw_bases import (
     request_draw_bases,
 )
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
+from ..semantics.pointer_addresses import refuse_left_addresses
 from ..semantics.vulkan_hlsl import SPIRV_GUARD, VULKAN_HLSL, request_vulkan_hlsl
 from .array_utils import evaluate_literal_int_expression
 from .barrier_peephole import merge_adjacent_hlsl_barriers
@@ -559,6 +560,7 @@ class DirectXProgramOptionMixin:
 
         Raises :class:`DirectXLoweringRefused` listing every construct that has no faithful HLSL lowering.
         """
+        refuse_left_addresses(ast, "directx")
         vulkan = self.target_profile == VULKAN_HLSL
         if self.preserve_draw_bases and not ast.annotations.get(DRAW_BASE_PROFILE):
             # A caller of get_codegen() may supply a freshly parsed CGL program.

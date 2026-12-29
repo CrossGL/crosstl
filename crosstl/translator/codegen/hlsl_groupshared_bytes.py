@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from ..semantics.common_group_memory import common_owners
 from .array_utils import split_array_type_suffix
 
 __all__ = ["LIMIT", "byte_arrays_in_16_bits", "declared_in_16_bits"]
@@ -50,8 +51,8 @@ def _size(mapped):
 def byte_arrays_in_16_bits(codegen, declarations):
     """The ids of the nodes in ``declarations`` that are arrays of bytes in a kernel over the limit.
 
-    ``declarations`` has the nodes with their names. An array that a function declares belongs to that function; one
-    at the scope of the stage counts for each.
+    ``declarations`` has the nodes with their names. An array that a function declares belongs to that function, one
+    that several kernels declared alike to each of them, and any other one at the scope of the stage counts for all.
     """
     if codegen.target_profile in {"dx10", "dx11"}:
         return frozenset()
@@ -62,14 +63,15 @@ def byte_arrays_in_16_bits(codegen, declarations):
             codegen.hlsl_groupshared_declaration_type(node)
         )
         size = _size(codegen.map_type(source))
-        owner = owners.get(id(node))
-        if owner is None:
+        users = [owners[id(node)]] if id(node) in owners else common_owners(node)
+        if not users:
             shared += size
-        else:
+        for owner in users:
             sizes[owner] = sizes.get(owner, 0) + size
         base, suffix = split_array_type_suffix(str(source))
         if suffix and _BYTES.fullmatch(base):
-            arrays.setdefault(owner, set()).add(id(node))
+            for owner in users or [None]:
+                arrays.setdefault(owner, set()).add(id(node))
     over = {owner for owner, size in sizes.items() if size + shared > LIMIT}
     if over or shared > LIMIT:
         over.add(None)

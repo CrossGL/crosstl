@@ -30,7 +30,11 @@ from ..semantics.argument_conditions import argument_condition_names
 from ..semantics.mesh_primitive_inputs import reads_primitive_inputs
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import evaluate_literal_int_expression
-from .entry_selection import entry_function_names, entry_type_references
+from .entry_selection import (
+    MentionedStructures,
+    entry_function_names,
+    entry_type_references,
+)
 from .glsl_compute_derivative_groups import compute_derivative_group_extension_lines
 from .glsl_fragment_interlock import fragment_interlock_extension_lines
 from .glsl_invocation_reorder import invocation_reorder_extension_lines
@@ -280,15 +284,6 @@ class OpenGLProgramOptionMixin:
         # The host specializes the constants in the conditions of the kernel's arguments by their numbers.
         referenced_names |= argument_condition_names(entry_function)
 
-        # GLSL keeps struct declarations, so their field types must remain available.
-        structs = list(getattr(ast, "structs", []) or [])
-        for stage in getattr(ast, "stages", {}).values():
-            structs.extend(getattr(stage, "local_structs", []) or [])
-        for declaration in structs:
-            referenced_names.update(
-                entry_type_references(declaration, self.entry_ast_nodes)
-            )
-
         declaration_groups = [
             (ast, "global_variables", False),
             (ast, "constants", False),
@@ -311,10 +306,27 @@ class OpenGLProgramOptionMixin:
                 )
                 declarations.append((declaration, names))
 
+        # A structure stays when something that stays names it, and the types of its members then stay as well.
+        structures = MentionedStructures(getattr(ast, "structs", []) or [])
+        chosen_here = {"structs"}
+        chosen_here.update(
+            attribute for owner, attribute, _ in declaration_groups if owner is ast
+        )
+        reached = structures.add(
+            [value for key, value in vars(ast).items() if key not in chosen_here]
+        )
+        for stage in getattr(ast, "stages", {}).values():
+            reached.extend(getattr(stage, "local_structs", []) or [])
+
         retained_ids = set()
         changed = True
         while changed:
             changed = False
+            for structure in reached:
+                referenced_names.update(
+                    entry_type_references(structure, self.entry_ast_nodes)
+                )
+            reached = []
             for declaration, names in declarations:
                 declaration_id = id(declaration)
                 if declaration_id in retained_ids or not names & referenced_names:
@@ -326,6 +338,7 @@ class OpenGLProgramOptionMixin:
                 referenced_names.update(
                     entry_type_references(declaration, self.entry_ast_nodes)
                 )
+                reached.extend(structures.add(declaration))
                 changed = True
 
         for owner, attribute, _include_members in declaration_groups:
@@ -338,6 +351,11 @@ class OpenGLProgramOptionMixin:
                     if id(declaration) in retained_ids
                 ],
             )
+        ast.structs = [
+            structure
+            for structure in getattr(ast, "structs", []) or []
+            if structure in structures
+        ]
 
     def entry_ast_nodes(self, root):
         walk = getattr(root, "walk", None)
