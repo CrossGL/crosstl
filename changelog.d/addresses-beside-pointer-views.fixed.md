@@ -1,1 +1,1 @@
-- A Metal function that reads the last bits of a buffer's address and also reads the buffer as another type, as PyTorch's `atomic_add_helper` does, now always translates to valid HLSL. Some forms left `uint64_t(data)` of a buffer in the output.
+- A Metal function that reads the last bits of a buffer's address and also reads the buffer as another type, as PyTorch's `atomic_add_helper` does, now translates to valid HLSL. Some forms left `uint64_t(data)` of a buffer in the output.

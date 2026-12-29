@@ -109,6 +109,7 @@ from .pointer_addresses import (
     address_conversion,
     byte_terms,
     integer_conversion,
+    leave_addresses,
     refuse_addresses,
 )
 from .reference_targets import aim_references
@@ -2205,6 +2206,16 @@ def lower_memory_pointers(program, target, source="") -> None:
         lowered = lowered_program(work, target, source)
         if lowered is not None:
             break
+    if (
+        lowered is misread is lost is None
+        and not asked
+        and target in _ON_REQUEST
+        and leave_addresses(program, target, source)
+    ):
+        # The generator refuses them. The form with word views, which also keeps the pointers of structures in variables
+        # of their own, may be able to write them.
+        program.annotations[WORD_VIEWS] = False
+        return
     refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
