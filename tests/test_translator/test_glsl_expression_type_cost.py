@@ -45,6 +45,67 @@ def test_type_arguments_after_alias_resolution_and_substitution():
     assert generator.map_type("T") == "vec2"
 
 
+@pytest.mark.parametrize("profile", [None, "gles"])
+def test_value_type_info_resolves_and_maps_each_query_once(monkeypatch, profile):
+    generator = GLSLCodeGen(target_profile=profile)
+    generator.current_type_aliases = {}
+    normalization, mapping = [], []
+    normalize = generator.glsl_normalized_source_type
+    map_type = generator.map_type
+
+    def normalized(name):
+        normalization.append(name)
+        return normalize(name)
+
+    def mapped(name):
+        mapping.append(name)
+        return map_type(name)
+
+    monkeypatch.setattr(generator, "glsl_normalized_source_type", normalized)
+    monkeypatch.setattr(generator, "map_type", mapped)
+    for source, target, signed in [
+        ("short", "int", True),
+        ("ushort", "uint", False),
+        ("float", "float", None),
+    ]:
+        normalization.clear()
+        mapping.clear()
+        generator.current_type_aliases["Count"] = f"const {source} &"
+        info = generator.glsl_value_type_info("Count")
+        assert info["source"] == source
+        assert info["family"] == info["mapped"] == target
+        assert normalization == ["Count"]
+        assert mapping == [source]
+        if signed is None:
+            assert info["narrow"] is None
+        else:
+            assert info["narrow"] == {
+                "signed": signed,
+                "bits": 16,
+                "width": 1,
+                "mapped": target,
+            }
+
+
+def test_alias_cycles_through_qualifiers_still_name_the_chain():
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"A": "const B &", "B": "volatile A"}
+    with pytest.raises(
+        bindings.OpenGLRefusal, match="Cyclic OpenGL type alias: A -> B -> A"
+    ):
+        generator.glsl_value_type_info("A")
+
+
+def test_string_subclasses_with_type_information_still_use_the_node_name():
+    class NamedType(str):
+        name = "Count"
+
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"Count": "short"}
+    assert generator.map_type(NamedType("float")) == "int"
+    assert generator.map_type("float") == "float"
+
+
 def _program(expression):
     return f"""
 shader Probe {{
