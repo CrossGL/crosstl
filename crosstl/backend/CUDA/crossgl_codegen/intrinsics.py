@@ -13,6 +13,7 @@ from ..function_templates import generic_call_name
 from ..half_intrinsics import format_half_intrinsic
 from ..pointer_math_import import format_pointer_output_call
 from ..sizeof_operands import sizeof_type_operand
+from ..static_assertions import with_constant_values
 from ..value_conversions import format_conversion_call, format_half_conversion_call
 
 
@@ -69,6 +70,7 @@ class CudaImportIntrinsicMixin:
             return f"({node.op}{operand})"
 
     def visit_FunctionCallNode(self, node):
+        node = with_constant_values(node, self.integer_constants)
         if self.is_get_method_call(node):
             return self.visit(node.name.object)
 

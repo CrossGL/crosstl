@@ -480,11 +480,13 @@ def integral_constant_declaration_value(node, constants):
     if not {"const", "constexpr"} & words:
         return None
     type_words = set(vtype.split()) - _DECLARATION_QUALIFIERS
-    if not type_words or not type_words <= _INTEGRAL_WORDS:
+    if not type_words or not type_words <= _INTEGRAL_WORDS | {"bool"}:
         return None
     folded = fold_integer_constant(value, constants)
     if folded is None:
         return None
+    if "bool" in type_words:
+        return int(folded[0] != 0), False
     unsigned = bool(type_words & _UNSIGNED_WORDS)
     if unsigned and folded[0] < 0:
         return None

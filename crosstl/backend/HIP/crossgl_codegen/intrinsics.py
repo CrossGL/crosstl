@@ -10,6 +10,7 @@ from ...CUDA.function_templates import generic_call_name
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.half_intrinsics import format_half_intrinsic
 from ...CUDA.pointer_math_import import format_pointer_output_call
+from ...CUDA.static_assertions import with_constant_values
 from ...CUDA.value_conversions import (
     format_conversion_call,
     format_half_conversion_call,
@@ -22,6 +23,7 @@ class HipIntrinsicMixin:
     """Intrinsic members of ``HipToCrossGLConverter``."""
 
     def visit_FunctionCallNode(self, node):
+        node = with_constant_values(node, self.integer_constants)
         self.validate_record_call_operator(node)
         self.reject_unsupported_record_method_call(node)
         self.validate_record_representation_query(node)
