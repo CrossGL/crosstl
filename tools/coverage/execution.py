@@ -51,9 +51,9 @@ translation must declare that block too. Probes with different ordered inputs ke
 one that reads a clock or queries a ray query, because two runs of it need not agree.
 Integer inputs are small and non-negative, except for the signed overflow case of Rust saturating division.
 No probe shifts, extracts or inserts bits outside what every language defines. An atomic operation works on the
-output element, which starts as the harness's fill word, and none of those
-inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
-one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
+output element. The harness starts it at the fill word, except for the GLSL and WGSL functions returning
+the old word, where distinct starting values expose reads from the wrong lane. Atomic operands include
+the fill word and values on each side of it (:data:`_ATOMIC_WORDS`) to exercise both comparison outcomes.
 
 The two probes must write the same words. When the native output buffer holds only floats, NaNs may differ in their
 payloads. An integer such as -1 has the bits of a NaN too, so integer and mixed outputs keep every bit.
@@ -1344,6 +1344,7 @@ def _case(
     group: int,
     *,
     interlocked=None,
+    out_init=None,
     paired=None,
     bit_query=None,
     slots=None,
@@ -1363,7 +1364,10 @@ def _case(
     def check(_, output):
         capture[identity] = np.array(output)
         if interlocked is not None:
-            return atomic_results.check_native(interlocked, capture[identity], THREADS)
+            kind = "atomic" if out_init is not None else "interlocked"
+            return atomic_results.check_native(
+                interlocked, capture[identity], THREADS, kind
+            )
         if bit_query is not None:
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
@@ -1423,6 +1427,7 @@ def _case(
         threads=threads,
         group=group,
         out_count=out_count,
+        out_init=out_init,
         writable_inputs=receiver.writable_inputs if receiver else (),
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
@@ -1556,9 +1561,9 @@ def _execute(
         bit_query = bit_queries.prepare(
             result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
         )
-        interlocked = None
+        interlocked = out_init = None
         if not result.reference and atomic_results.accepts(result.feature):
-            interlocked = atomic_results.prepare(
+            out_init, interlocked = atomic_results.prepare(
                 result.feature, names, data, THREADS, WORDS, _UNWRITTEN
             )
             if interlocked is None:
@@ -1753,6 +1758,7 @@ def _execute(
                 outputs,
                 group,
                 interlocked=interlocked if role == "native" else None,
+                out_init=out_init,
                 paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,

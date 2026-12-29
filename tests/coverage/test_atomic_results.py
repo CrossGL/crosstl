@@ -67,7 +67,11 @@ def test_check_original_update_and_padding_on_the_actual_input_words(
     n, fill = execution.THREADS, execution._UNWRITTEN
 
     def prepare(names=(buffer,), inputs=(data,)):
-        return atomic_results.prepare(f, names, inputs, n, execution.WORDS, fill)
+        initial, expected = atomic_results.prepare(
+            f, names, inputs, n, execution.WORDS, fill
+        )
+        assert initial is None
+        return expected
 
     assert prepare(()) is None and prepare(inputs=()) is None
     assert prepare(inputs=(data[:n],)) is None

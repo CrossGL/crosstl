@@ -1,4 +1,4 @@
-"""Observe the original word separately from each HLSL or Slang atomic update."""
+"""Observe the original word separately from the result of an atomic update."""
 
 from __future__ import annotations
 
@@ -10,20 +10,46 @@ _OVERLOADS = {
     ("hlsl", "InterlockedExchange"): "float",
     ("slang", "InterlockedCompareExchange"): "int",
 }
+_UPDATES = {
+    "atomicAdd",
+    "atomicAnd",
+    "atomicExchange",
+    "atomicMax",
+    "atomicMin",
+    "atomicOr",
+    "atomicXor",
+}
+_RETURNED = {
+    "glsl": ("atomic-memory-functions", "uint", _UPDATES | {"atomicCompSwap"}),
+    "wgsl": ("atomics", "int", _UPDATES | {"atomicLoad", "atomicSub"}),
+}
 
 
 def accepts(feature):
-    scalar = _OVERLOADS.get((feature.language, feature.name))
     if (
-        not scalar
-        or feature.group != ("intrinsics" if feature.language == "hlsl" else "hlsl")
-        or feature.category != "function"
+        feature.category != "function"
         or feature.stage != "compute"
         or feature.name != feature.crossgl
         or feature.spelling
         or feature.counterpart
         or feature.extension
         or feature.target
+    ):
+        return False
+    if feature.language in _RETURNED:
+        group, scalar, names = _RETURNED[feature.language]
+        word = Type(scalar)
+        inputs = {"atomicCompSwap": 2, "atomicLoad": 0}.get(feature.name, 1)
+        return (
+            feature.group == group
+            and feature.name in names
+            and feature.signature == Signature(
+                word, (Param(word, "inout"),) + (Param(word),) * inputs
+            )
+        )
+    scalar = _OVERLOADS.get((feature.language, feature.name))
+    if not scalar or feature.group != (
+        "intrinsics" if feature.language == "hlsl" else "hlsl"
     ):
         return False
     word = Type(scalar)
@@ -39,21 +65,74 @@ def stores(dialect, arguments, signature, call, baseline):
     from .execution import THREADS
 
     word = signature.params[0].type
+    slot = f"outp[i + {THREADS}u]"
+    if signature.result != VOID:
+        # Only WGSL's signed overloads require atomic stores. CrossGL spells
+        # the same operation without taking the address of its first argument.
+        signed = word.scalar == "int"
+        if baseline:
+            call = arguments[1] if len(arguments) > 1 else "0"
+        address = "&" if dialect.language == "wgsl" else ""
+        return word, [
+            dialect.declare(word, "original", call),
+            (
+                f"atomicStore({address}{slot}, ~original);"
+                if signed
+                else f"{slot} = ~original;"
+            ),
+        ]
     # Every original value is the fill word. Negation toggles the sign of
     # that finite float. Complementing an integer also distinguishes a lost store.
     op = "-" if word.scalar == "float" else "~"
     original = arguments[1] if baseline else arguments[-1]
     return word, [
         dialect.keep(True) if baseline else dialect.statement(call),
-        f"outp[i + {THREADS}u] = {op}{original};",
+        f"{slot} = {op}{original};",
     ]
 
 
+def _word_buffers(name, dtype, inputs, threads, words, unwritten):
+    """Seed distinct destinations so a constant return or a wrong lane cannot pass."""
+    import numpy as np
+
+    initial = np.full(threads * words, unwritten, dtype=np.uint32)
+    old = initial[:threads]
+    old[:] = np.arange(threads, dtype=np.uint32)
+    old[1::2] = ~old[1::2]
+    # Match the first comparison operand while keeping distinct later destinations.
+    old[0] = unwritten
+    expected = initial.copy()
+    expected[threads : 2 * threads] = ~old
+    operand = inputs[:threads]
+    if name == "atomicCompSwap":
+        expected[:threads] = np.where(old == operand, inputs[1 : threads + 1], old)
+    elif name == "atomicExchange":
+        expected[:threads] = operand
+    elif name in ("atomicMin", "atomicMax"):
+        compare = np.minimum if name == "atomicMin" else np.maximum
+        expected[:threads] = compare(old.view(dtype), operand.view(dtype)).view(
+            np.uint32
+        )
+    elif name != "atomicLoad":
+        op = {
+            "atomicAdd": np.add,
+            "atomicSub": np.subtract,
+            "atomicAnd": np.bitwise_and,
+            "atomicOr": np.bitwise_or,
+            "atomicXor": np.bitwise_xor,
+        }[name]
+        expected[:threads] = op(old, operand)
+    return initial, expected
+
+
 def prepare(feature, names, data, threads, words, unwritten):
-    """Compute the final buffer and encoded original values directly on the input bits."""
+    """Initial contents (None for the default fill), then the required output words."""
     import numpy as np
 
     scalar = feature.signature.params[0].type.scalar
+    if feature.name == "atomicLoad":
+        # A call without operands still declares the generic unused float binding.
+        scalar = "float"
     buffer, dtype = {
         "uint": ("uin", np.uint32),
         "int": ("iin", np.int32),
@@ -66,8 +145,10 @@ def prepare(feature, names, data, threads, words, unwritten):
         or data[0].ndim != 1
         or len(data[0]) < threads + 1
     ):
-        return None
+        return None, None
     inputs = data[0].view(np.uint32)
+    if feature.signature.result != VOID:
+        return _word_buffers(feature.name, dtype, inputs, threads, words, unwritten)
     expected = np.full(threads * words, unwritten, dtype=np.uint32)
     if feature.name == "InterlockedExchange":
         expected[:threads] = inputs[:threads]
@@ -77,14 +158,14 @@ def prepare(feature, names, data, threads, words, unwritten):
         )
     mask = 0x80000000 if scalar == "float" else 0xFFFFFFFF
     expected[threads : 2 * threads] = unwritten ^ mask
-    return expected
+    return None, expected
 
 
-def check_native(expected, output, threads):
+def check_native(expected, output, threads, kind="interlocked"):
     import numpy as np
 
     if output.shape != expected.shape or output.dtype != expected.dtype:
-        return False, {"reason": "incomplete native interlocked readback"}
+        return False, {"reason": f"incomplete native {kind} readback"}
     wrong = np.flatnonzero(expected != output)
     if not len(wrong):
         return True, {}
@@ -92,7 +173,7 @@ def check_native(expected, output, threads):
     role = ("updated word", "original word", "guard")[min(i // threads, 2)]
     return False, {
         "reason": (
-            f"native interlocked {role} at {i} is {int(output[i]):#010x}, "
+            f"native {kind} {role} at {i} is {int(output[i]):#010x}, "
             f"expected {int(expected[i]):#010x}"
         )
     }
