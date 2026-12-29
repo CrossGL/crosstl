@@ -388,6 +388,14 @@ A failed native launch or an incomplete reference leaves the probe unmeasured at
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
 
+The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
+conversion from `float` in a `uint2`. The host computes both words from the same
+binary32 inputs. Inputs include halfway cases and values beyond 32 bits. Only
+saturating conversions receive out-of-range values, infinities and NaN. For
+`upsample(int, uint)`, the low word must match the unsigned argument and the
+high word must retain every bit of the signed argument. A failed native check
+leaves the runtime comparison unmeasured.
+
 The scalar OpenCL C calls to `fract`, `frexp`, `lgamma_r`, `modf`, `remquo` and `sincos` store both the return value
 and the value written through the private pointer in a `float2`. The host checks both lanes against
 the same binary32 inputs. These include both signs of the quotient and of the gamma function.

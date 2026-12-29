@@ -434,6 +434,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native conversion differs from the expected integer words",
         ),
         (
+            "convert_long_sat_rte",
+            "explicit-conversions",
+            "convert_int_sat_rte",
+            "native 64-bit OpenCL result differs from the expected words\n"
+            "Native word 1 is 0x00000100, expected 0x00000000.",
+        ),
+        (
+            "upsample",
+            "integer",
+            "mul_hi",
+            "native 64-bit OpenCL result differs from the expected words",
+        ),
+        (
             "mul_hi",
             "integer",
             "upsample",
