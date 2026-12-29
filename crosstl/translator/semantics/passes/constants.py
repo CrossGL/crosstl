@@ -1,4 +1,7 @@
-"""Compile-time values: calls, bindings and extents become numbers, and colliding names are renamed."""
+"""Compile-time values: calls, bindings and extents become numbers, and colliding names are renamed.
+
+Type aliases are resolved here too, so the passes after :func:`~..type_aliases.resolve_type_aliases` never read one.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ from ..stage_private_variables import (
     hoist_stage_private_variables,
 )
 from ..static_locals import hoist_static_locals
+from ..type_aliases import resolve_type_aliases
 from ..vulkan_slots import bind_vulkan_slots
 
 __all__ = ["run"]
@@ -50,6 +54,8 @@ def run(program, report, entry_point=None) -> None:
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
+    # The definitions of library functions depend on the types of their operands.
+    resolve_type_aliases(program, report.target)
     if report.may_use(SQUARED_LENGTHS):
         write_squared_lengths(program, report.target)
     lower_integer_dot_products(program, report.target)

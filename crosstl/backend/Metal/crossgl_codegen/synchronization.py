@@ -165,7 +165,9 @@ class MetalSynchronizationMixin:
         function = bit_scan_function(name, self.user_function_names)
         if function is None or len(args) != 1:
             return None
-        metal_type = self.resolve_type_alias(self.expression_metal_type(args[0]))
+        metal_type = self.metal_source_overload_value_type(
+            self.expression_metal_type(args[0])
+        )
         return lower_bit_scan(
             function,
             self.generate_expression(args[0], is_main),

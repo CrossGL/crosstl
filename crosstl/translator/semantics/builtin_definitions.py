@@ -7,6 +7,8 @@ and adds the helper to the program once, ahead of the program's functions.
 
 - Bit fields: ``bitfieldExtract`` and ``bitfieldInsert`` give 0 and ``base`` for ``bits`` = 0, and take a field that
   ends at bit 32. ``findLSB`` and ``findMSB`` count the bits of a mask, and give -1 where there is no such bit.
+  Only Metal has the bit fields of other than 32-bit integers: those of 8- and 16-bit ones are computed in
+  32 bits and converted back, and those of 64-bit ones by shifts.
 - Extended arithmetic: ``uaddCarry``, ``usubBorrow``, ``umulExtended`` and ``imulExtended``. The high half is
   ``mulhi``, which :mod:`.fixed_width_math` defines after this pass.
 - Packing: the ``pack`` and ``unpack`` functions of section 8.4. A normalized value rounds to the nearest integer. A
@@ -55,7 +57,7 @@ from .hub_types import (
 )
 from .integer_types import replace_call
 from .metal_packed_colors import METAL_PACKS, metal_pack_definition
-from .rewrite import call, clone, iter_subtree_nodes
+from .rewrite import call, clone, is_pure, iter_subtree_nodes
 from .rule_table import LIBM_INTRINSICS
 from .scoped_walk import ScopedWalker
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
@@ -85,6 +87,9 @@ _BESSEL = "j0 j1 y0 y1"
 _LONG_BITS = "doubleBitsToLong longBitsToDouble"
 _WORD_PAIRS = "packDouble2x32 unpackDouble2x32"
 _WIDE_BITS = "findLSB.64 findMSB.64 bitfieldReverse.64"
+_SIZED_FIELDS = " ".join(
+    f"{name}.{form}" for name in _FIELDS.split() for form in ("n", "64")
+)
 _ARC = "asinpi acospi atanpi atan2pi"
 _HALF_CASTS = "asuint16 asint16 asfloat16"
 _LONG_BITS_VECTORS = "doubleBitsToLong.v longBitsToDouble.v"
@@ -96,7 +101,8 @@ def _names(text):
 
 
 # Target -> the functions it lacks. ``.v`` stands for the calls with vector operands only,
-# ``.d`` for those with ``double`` operands and ``.64`` for those with 64-bit integers.
+# ``.d`` for those with ``double`` operands, ``.64`` for those with 64-bit integers, ``.n`` for those with 8- and
+# 16-bit integers, ``.u`` for those with unsigned integers and ``.h`` for those with ``half`` operands.
 MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
@@ -132,7 +138,18 @@ for _target in ("mojo", "opencl", "rust"):
 for _target in ("metal", "mojo", "opengl", "rust", "vulkan"):
     MISSING[_target] |= _names(f"bitCount.64 {_WIDE_BITS}")
 MISSING["opencl"] |= _names(_WIDE_BITS)
+# DXC writes no SPIR-V for ``firstbithigh`` and ``firstbitlow`` of 64-bit integers.
+MISSING["directx"] |= _names("findLSB.64 findMSB.64")
+# slangc takes the operand of ``abs(uint)`` for a signed one.
+for _target in ("cuda", "hip", "opengl", "rust", "slang", "vulkan"):
+    MISSING[_target] |= {"abs.u"}
+for _target in ("directx", "vulkan", "wgsl"):
+    MISSING[_target] |= {"frexp.h", "modf.h"}
+# slangc's frexp of a subnormal half gives too large a fraction.
+MISSING["slang"] |= {"frexp.h"}
 for _target in MISSING:
+    if _target != "metal":
+        MISSING[_target] |= _names(f"{_SIZED_FIELDS} isnormal")
     if _target != "mojo":
         MISSING[_target] |= {"scalb", "divmodQuotient", "divmodRemainder"}
     if _target != "metal":
@@ -257,6 +274,44 @@ _COMPONENTS = {
     }
     exponent = int(field) - shift;
     return uintBitsToFloat((bits & 0x807FFFFFu) | 0x3F000000u);""",
+    ),
+    "isnormal": (
+        "f32",
+        "B",
+        "T x",
+        "uint size = floatBitsToUint(x) & 0x7FFFFFFFu;\n    return size >= 0x00800000u && size < 0x7F800000u;",
+    ),
+    # Every binary16 value is a normal binary32 value or a zero.
+    "isnormal.h": (
+        "f16",
+        "B",
+        "T x",
+        "uint size = floatBitsToUint(float(x)) & 0x7FFFFFFFu;\n    return size >= 0x38800000u && size < 0x7F800000u;",
+    ),
+    "modf.h": (
+        "f16",
+        "T",
+        "T x, out T whole",
+        """
+    float wide = float(x);
+    float kept = trunc(wide);
+    whole = T(kept);
+    uint part = floatBitsToUint(wide == kept ? 0.0 : wide - kept);
+    return T(uintBitsToFloat(part | (floatBitsToUint(wide) & 0x80000000u)));""",
+    ),
+    "frexp.h": (
+        "f16",
+        "T",
+        "T x, out I exponent",
+        """
+    uint bits = floatBitsToUint(float(x));
+    uint field = (bits >> 23u) & 255u;
+    if (field == 0u || field == 255u) {
+        exponent = 0;
+        return x;
+    }
+    exponent = int(field) - 126;
+    return T(uintBitsToFloat((bits & 0x807FFFFFu) | 0x3F000000u));""",
     ),
     "divmodQuotient": ("f32", "T", "T x, T y", "return {p}divmod_pair(x, y).x;"),
     "divmodRemainder": ("f32", "T", "T x, T y", "return {p}divmod_pair(x, y).y;"),
@@ -417,6 +472,27 @@ _COMPONENTS = {
     }
     uint mask = (0xFFFFFFFFu >> uint(32 - bits)) << uint(offset);
     return T((U(base) & ~mask) | ((U(insert) << uint(offset)) & mask));""",
+    ),
+    "bitfieldExtract.64": (
+        "w",
+        "T",
+        "T value, int offset, int bits",
+        """
+    if (bits <= 0) {
+        return T(0);
+    }
+    return T(uint64_t(value) << uint(64 - offset - bits)) >> uint(64 - bits);""",
+    ),
+    "bitfieldInsert.64": (
+        "w",
+        "T",
+        "T base, T insert, int offset, int bits",
+        """
+    if (bits <= 0) {
+        return base;
+    }
+    uint64_t mask = (~uint64_t(0) >> uint(64 - bits)) << uint(offset);
+    return T((uint64_t(base) & ~mask) | ((uint64_t(insert) << uint(offset)) & mask));""",
     ),
     "uaddCarry": (
         "u",
@@ -648,6 +724,8 @@ _SCALAR_SPELLINGS = {
     ("f", 16): "float16_t",
     ("f", 32): "float",
     ("f", 64): "double",
+    ("i", 8): "int8_t",
+    ("u", 8): "uint8_t",
     ("i", 32): "int",
     ("i", 64): "int64_t",
     ("u", 64): "uint64_t",
@@ -660,6 +738,8 @@ _VECTOR_SPELLINGS = {
     ("f", 16): "f16vec",
     ("f", 32): "vec",
     ("f", 64): "dvec",
+    ("i", 8): "i8vec",
+    ("u", 8): "u8vec",
     ("i", 32): "ivec",
     ("i", 64): "i64vec",
     ("u", 64): "u64vec",
@@ -875,6 +955,7 @@ def _takes(kinds, value):
 
 _COMPONENTS.update(DOUBLE_COMPONENTS)
 _DOUBLE = HubType("f", 64)
+_HALF = HubType("f", 16)
 
 
 class _Calls(ScopedWalker):
@@ -899,7 +980,10 @@ class _Calls(ScopedWalker):
         name = call_name(node)
         if name in self.user_names:
             return
-        forms = {name, *(f"{name}.{form}" for form in ("v", "b", "d", "64"))}
+        forms = {
+            name,
+            *(f"{name}.{form}" for form in ("v", "b", "d", "64", "n", "u", "h")),
+        }
         if not forms & self.missing:
             return
         arguments = list(node.arguments or [])
@@ -914,6 +998,10 @@ class _Calls(ScopedWalker):
             and (len(types) != 2 or types[0].scalar != FLOAT32 or types[0] != types[1])
         ):
             return
+        if name == "isnormal":
+            if is_pure(arguments[0]):
+                return  # :mod:`.float_relations` writes the test in place.
+            name = "isnormal.h" if types[0].scalar == _HALF else name
         if name == "mix":
             name = "mix.b" if types[-1].kind == "b" else name
         if name == "select" and types[-1].kind != "b":
@@ -928,9 +1016,21 @@ class _Calls(ScopedWalker):
                 return
         if f"{name}.v" in _COMPONENTS and f"{name}.v" in self.missing:
             name = f"{name}.v" if types[0].lanes > 1 else name
+        if types[0].kind == "u" and f"{name}.u" in self.missing:
+            # The absolute value of an unsigned integer, which most languages do not declare.
+            if len(types) == 1:
+                value = call(value_spelling(types[0]), arguments)
+                value.annotations["cgl_rule_type"] = types[0]
+                replace_call(node, value)
+            return
+        if types[0].bits in (8, 16) and f"{name}.n" in self.missing:
+            self._write_wider(node, arguments, types)
+            return
         if f"{name}.64" in self.missing and types[0].bits == 64:
             name = f"{name}.64"
-        if name not in self.missing and not (
+        if f"{name}.h" in self.missing and types[0].scalar == _HALF:
+            name = f"{name}.h"
+        if name not in (*self.missing, "isnormal.h") and not (
             f"{name}.v" in self.missing and any(value.lanes > 1 for value in types)
         ):
             return
@@ -974,6 +1074,25 @@ class _Calls(ScopedWalker):
         if result is not None:
             replacement.annotations["cgl_rule_type"] = result
         replace_call(node, replacement)
+
+    def _write_wider(self, node, arguments, types):
+        """The function of 32-bit integers for operands of 8 or 16 bits, and its result in their type."""
+        narrow = types[0]
+        if narrow.kind not in "iu":
+            return
+        wide = HubType(narrow.kind, 32, narrow.lanes)
+        operands = []
+        for argument, value in zip(arguments, types):
+            if value == narrow:
+                argument = call(value_spelling(wide), [argument])
+                argument.annotations["cgl_rule_type"] = wide
+            operands.append(argument)
+        inner = call(call_name(node), operands)
+        inner.annotations["cgl_rule_type"] = wide
+        self.visit(inner)
+        outer = call(value_spelling(narrow), [inner])
+        outer.annotations["cgl_rule_type"] = narrow
+        replace_call(node, outer)
 
     def _wide_bit_cast(self, name):
         """The helper of a function of :mod:`.wide_bit_casts` and the texts of those it calls."""
@@ -1073,6 +1192,8 @@ class _Calls(ScopedWalker):
             if letter != "int"
         )
         common = common.with_lanes(lanes)
+        if name == "signbit" and common.scalar == _HALF:
+            common = HubType("f", 32, lanes)
         narrow = None
         if name in SPECIAL_FUNCTIONS and common.scalar == HubType("f", 16):
             # binary32 holds the operands, and the result rounds once more.

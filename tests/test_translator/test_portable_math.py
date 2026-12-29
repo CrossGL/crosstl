@@ -307,17 +307,10 @@ def test_a_native_function_of_any_operand_needs_no_operand_types():
         P.lower_portable_math(program, "opengl")
 
 
-@pytest.mark.parametrize(
-    "body, message",
-    [
-        ("outp[i] = float(nextafter(half(x), half(y)));", "nextafter of 16-bit"),
-        ("outp[i] = sinpi(i);", "floating-point operands"),
-    ],
-)
-def test_calls_without_a_helper_are_refused(tmp_path, body, message):
+def test_calls_without_a_helper_are_refused(tmp_path):
     with pytest.raises(P.PortableMathError) as raised:
-        _translate(tmp_path, body, "vulkan")
-    assert message in str(raised.value)
+        _translate(tmp_path, "outp[i] = sinpi(i);", "vulkan")
+    assert "floating-point operands" in str(raised.value)
     assert raised.value.code == "project.translate.portable-math-unsupported"
 
 

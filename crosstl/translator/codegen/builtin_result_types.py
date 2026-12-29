@@ -164,7 +164,11 @@ _FLOAT_ONLY = frozenset(
     {"log10", "fmod", "ldexp", "step", "smoothstep", "length", "distance", "pow", "faceforward", "refract"}
 )  # fmt: skip
 # Built-ins that the HLSL generator types with builtin_call_result_type.
-_HLSL_TYPED = _LOGICAL | _FLOAT_ONLY | {"f16tof32", "f32tof16"}
+_HLSL_TYPED = (
+    _LOGICAL
+    | _FLOAT_ONLY
+    | {"bitfieldExtract", "bitfieldInsert", "f16tof32", "f32tof16"}
+)
 # Functions with a fixed result scalar and their argument's width (sections 8.3 and 8.8).
 _FIXED_SCALAR = {
     "floatBitsToInt": "int",

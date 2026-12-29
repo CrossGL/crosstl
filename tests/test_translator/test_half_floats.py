@@ -793,11 +793,6 @@ def test_half_matrices_convert_from_pointed_at_matrices(tmp_path):
             "    half4x4 m = half4x4(half(a[i]));\n    o[i] = float((m / half(2.0h))[0][0]);",
             "matrix-division",
         ),
-        (
-            "    half h = half(a[i]);\n    half whole;\n"
-            "    o[i] = float(modf(h, whole)) + float(whole);",
-            "remainder",
-        ),
     ],
 )
 @pytest.mark.parametrize("target", TARGETS)
