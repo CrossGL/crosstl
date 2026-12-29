@@ -123,7 +123,9 @@ def accepts(result: Result) -> bool:
             return False
         kind = feature.signature.params[0].type.scalar
         buffer = "uin" if kind == "uint" else "iin"
-        output = "vec3" if feature.signature.result.scalar == "float" else "ivec3"
+        output = "uvec3" if kind == "uint" else "ivec3"
+        if feature.signature.result.scalar == "float":
+            output = "vec3"
         if (
             inputs != (buffer,)
             or not re.search(rf"\b{kind}\s+{buffer}\s*\[\s*\]\s*;", source)
@@ -315,7 +317,12 @@ def compare(
         vectors, width = _shape(native, kind)
         # Each three-component vector, including a matrix column, occupies four words.
         stride = 4 if width == 3 else width
-        count = execution.THREADS * (vectors * stride or execution.WORDS)
+        # Extended integer arithmetic stores two three-component vectors per invocation.
+        count = (
+            bit_reference.size
+            if bit_reference is not None
+            else execution.THREADS * (vectors * stride or execution.WORDS)
+        )
         initial = np.full(
             count + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
         )

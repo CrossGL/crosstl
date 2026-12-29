@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from . import (
     constructs,
     execution,
+    extended_arithmetic,
     glam_arrays,
     lanes,
     optix,
@@ -478,6 +479,7 @@ class _Builder:
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
+        extended_result: bool = False,
     ) -> tuple[list[str], Type]:
         """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
@@ -523,6 +525,11 @@ class _Builder:
         if assigned and (not baseline or dialect.language != "crossgl"):
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
+        if extended_result:
+            output, stores = extended_arithmetic.stores(
+                dialect, arguments, signature, call, baseline
+            )
+            return self.lines + stores, output
         if (
             name == "concat"
             and result == tuple_of("int", 2)
@@ -883,6 +890,11 @@ def build(
             and feature.category == "function"
             and feature.name in _BIT_QUERIES.get(feature.language, ())
             and language in (feature.language, "crossgl")
+        ),
+        extended_result=(
+            not uniforms
+            and language in ("glsl", "gles", "crossgl")
+            and extended_arithmetic.accepts(feature, building=True)
         ),
     )
     buffers = [

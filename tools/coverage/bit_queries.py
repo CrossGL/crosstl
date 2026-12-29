@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import bit_fields
+from . import bit_fields, extended_arithmetic
 from .model import Param, Signature, Type
 
 _HLSL = {
@@ -18,7 +18,7 @@ _GLSL = {
     "bitfieldReverse": "reverse",
 }
 _CASTS = {"intBitsToFloat": "float", "uintBitsToFloat": "float"}
-GLES = _GLSL | _CASTS | bit_fields.GLES
+GLES = _GLSL | _CASTS | bit_fields.GLES | extended_arithmetic.GLES
 _PROBES = {
     ("hlsl", "intrinsics"): (2, _HLSL),
     ("slang", "hlsl"): (2, _HLSL | {"asfloat": "float"}),
@@ -132,6 +132,10 @@ def prepare(result, runtime, names, data, threads, words, unwritten):
         return None
     if feature.name in bit_fields.NAMES:
         return bit_fields.prepare(feature, names, data, threads, words, unwritten)
+    if feature.name in extended_arithmetic.NAMES:
+        return extended_arithmetic.prepare(
+            feature, names, data, threads, words, unwritten
+        )
     query = _query(feature)
     buffer = "uin" if _input(feature.name) == "uint" else "iin"
     if query is None or names != (buffer,):
@@ -147,14 +151,20 @@ def es_row(result):
         and not result.feature.target
         and not result.into
         and not result.reference
-        and (_query(result.feature) is not None or bit_fields.accepts(result.feature))
+        and (
+            _query(result.feature) is not None
+            or bit_fields.accepts(result.feature)
+            or extended_arithmetic.accepts(result.feature)
+        )
     )
 
 
 def es_words(name, inputs, threads, unwritten):
-    """ES returns three lanes with a four-word stride and a separate tail guard."""
+    """ES returns three-lane vectors with four-word strides and a separate tail guard."""
     if name in bit_fields.GLES:
         return bit_fields.es_words(name, inputs, threads, unwritten)
+    if name in extended_arithmetic.GLES:
+        return extended_arithmetic.seed(name, inputs, threads, 8, unwritten)
     return _seed(GLES[name], 3, _input(name), (inputs,), threads, 4, unwritten)
 
 
