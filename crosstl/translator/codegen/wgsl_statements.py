@@ -344,8 +344,8 @@ class WGSLStatementMixin:
             return matrix_scalar
         if writes_stage_member_element(self, node.target):
             raise WGSLRefusal(
-                "WGSL target writes an element that a run-time index selects from a split stage-interface member in "
-                "a statement of its own only; move the assignment out of the loop header"
+                "WGSL target writes a split stage-interface array, or an element that a run-time index selects from "
+                "one, in a statement of its own only; move the assignment out of the loop header"
             )
         target_type = self.expression_type(node.target)
         stage_matrix = self.stage_interface_matrix_access(node.target)

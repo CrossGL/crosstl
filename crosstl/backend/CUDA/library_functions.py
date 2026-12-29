@@ -30,6 +30,15 @@ def _calls(functions):
                 yield function, node
 
 
+def _definition(name, bfloat):
+    return (
+        packed_integer_definition(name)
+        or half_definition(name, bfloat)
+        or math_definition(name)
+        or complex_definition(name)
+    )
+
+
 def define_library_functions(program, type_of, parse) -> None:
     """Add the definitions of the library functions that ``program`` calls, in place.
 
@@ -40,12 +49,18 @@ def define_library_functions(program, type_of, parse) -> None:
         item for field in _PROGRAM_LISTS for item in getattr(program, field, None) or []
     ]
     defined = {item.name for item in items if isinstance(item, FunctionNode)}
-    made, added, pending = {}, [], items
+    definitions, made, added, pending = {}, {}, [], items
     while pending:
         sources = []
         for caller, node in _calls(pending):
             name = node.name.removeprefix("::")
             if name in defined:
+                continue
+            # The operand type selects a spelling, never whether the
+            # library defines this name. Skip type lookup for other calls.
+            if name not in definitions:
+                definitions[name] = _definition(name, False)
+            if not definitions[name]:
                 continue
             operands = [
                 getattr(item, "name", None) if known is None else known
@@ -54,17 +69,10 @@ def define_library_functions(program, type_of, parse) -> None:
             ]
             key = name, any("bfloat16" in str(item) for item in operands)
             if key not in made:
-                source = (
-                    packed_integer_definition(name)
-                    or half_definition(*key)
-                    or math_definition(name)
-                    or complex_definition(name)
-                )
-                made[key] = source and _portable(name) + ("_bf16" if key[1] else "")
-                if source:
-                    sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
-            if made[key]:
-                node.name = made[key]
+                source = _definition(*key) if key[1] else definitions[name]
+                made[key] = _portable(name) + ("_bf16" if key[1] else "")
+                sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
+            node.name = made[key]
         pending = parse("".join(sources)) if sources else []
         added = [*pending, *added]
     if not added:

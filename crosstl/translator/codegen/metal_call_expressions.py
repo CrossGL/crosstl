@@ -114,7 +114,7 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
         self.validate_function_resource_argument_types(func_name, call_args)
         self.validate_function_image_access_arguments(func_name, call_args)
         args = self.generate_function_call_arguments(argument_func_name, call_args)
-        if self.function_call_matches_known_signature(func_name, call_args):
+        if self.metal_call_takes_context(func_name, call_args):
             args.extend(self.required_function_stage_output_argument_names(func_name))
             args.extend(
                 self.required_function_stage_parameter_argument_names(func_name)
@@ -138,6 +138,19 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
         ):
             return f"metal::precise::{func_name}({args})"
         return f"{callee}({args})"
+
+    def metal_call_takes_context(self, func_name, args):
+        # The parameter table used by resource validation holds just one
+        # declaration. Every declared arity takes the same implicit arguments.
+        if self.function_call_matches_known_signature(func_name, args):
+            return True
+        if func_name not in self.user_function_names:
+            return False
+        count = len(args or ())
+        return any(
+            len(getattr(func, "parameters", getattr(func, "params", ())) or ()) == count
+            for func in self.function_overloads_by_name.get(func_name, ())
+        )
 
     def generate_metal_matrix_select_call(self, expr, func_name):
         """``select(f, t, c)`` over two matrices as ``(c ? t : f)``, or ``UNHANDLED``.

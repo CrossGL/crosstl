@@ -5,14 +5,16 @@ from __future__ import annotations
 import ctypes
 import re
 from contextlib import ExitStack
+from functools import partial
 from typing import NamedTuple
 
-from . import gles_atomics, storage_writes
+from . import gles_atomics, gles_layered, gles_units, storage_writes
 
 OPERATIONS = {
     "image" + key[0].upper() + key[1:]: key for key in gles_atomics.OPERATIONS
 }
-STORAGE = {
+LAYERED = {"storage-image-3d", "storage-image-array", "storage-texel-buffer"}
+STORAGE = LAYERED | {
     "storage-image",
     "unorm-storage-image",
     "integer-storage-image",
@@ -22,7 +24,7 @@ STORAGE = {
 PROBES = set(OPERATIONS) | STORAGE
 _IMAGE = re.compile(
     r"layout\((r32ui|rgba32f|rgba8|r32f), (?:binding = \d+|CROSSGL_BINDING\(0, [23], \d+\))\) "
-    r"(?:writeonly )?uniform (?:highp |writeonly )?u?image2D (?:u0|img)(?:\[\d+\])?;"
+    r"(?:writeonly )?uniform (?:highp |writeonly )?(u?image2D|image3D|image2DArray|imageBuffer) (?:u0|img)(?:\[\d+\])?;"
 )
 _CALL = re.compile(r"\b(image(?:Atomic\w+|Load|Store))\((?:u0|img)(?:\[[01]\])?,")
 _ARRAY = re.compile(r"\b(u?int|float) (\w+)\[\];")
@@ -60,9 +62,14 @@ def input_names(feature):
     return ("iin", "uin") if feature in OPERATIONS else ("fin",)
 
 
+def _type(fmt, dimension):
+    return ("uimage" if fmt == "r32ui" else "image") + dimension
+
+
 def remaining(source, feature, *, native):
     """Check for the exact storage interface and leave unrelated resources visible."""
     calls = _CALL.findall(source)
+    write = storage_writes.by_name(feature)
     if feature in OPERATIONS:
         if _ARRAY.findall(source) != [
             ("int", "iin"),
@@ -77,43 +84,27 @@ def remaining(source, feature, *, native):
     else:
         if _ARRAY.findall(source) != [("float", "fin"), ("float", "outp")]:
             return None
-        operations = (
-            ["imageStore"]
-            if storage_writes.by_name(feature)
-            else ["imageStore", "imageLoad"]
-        )
+        operations = ["imageStore"] if write else ["imageStore", "imageLoad"]
         if native and calls != operations:
             return None
         if any(name not in ("imageStore", "imageLoad") for name in calls):
             return None
-    source = source.replace("precision highp uimage2D;", "").replace(
-        "precision highp image2D;", ""
-    )
+    if write:
+        dimension, fmt, _, _ = write[1]
+    else:
+        dimension, fmt = "2D", "r32ui" if feature in OPERATIONS else "r32f"
+    spelling = _type(fmt, dimension)
+    if native:
+        match = _IMAGE.search(source)
+        if not match or match.groups() != (fmt, spelling):
+            return None
+        if feature in LAYERED and (
+            "writeonly" not in match[0] or "binding = 4)" not in match[0]
+        ):
+            return None
+    source = source.replace(f"precision highp {spelling};", "")
     source = _IMAGE.sub("", source, count=1)
     return _CALL.sub("(", source)
-
-
-def _bound(driver, shader, slot, name, count, layout):
-    """Query the ES image units directly. ModernGL's sampler accessor does not handle images."""
-    import moderngl
-
-    if name not in shader or not isinstance(shader[name], moderngl.Uniform):
-        return False
-    resource = shader[name]
-    if resource.gl_type != layout.uniform or resource.array_length != count:
-        return False
-    locate = driver._gl("glGetUniformLocation", _I, _U, ctypes.c_char_p)
-    get = driver._gl("glGetUniformiv", None, _U, _I, ctypes.POINTER(_I))
-    for index in range(count):
-        identifier = f"{name}[{index}]" if count > 1 else name
-        location = locate(shader.glo, identifier.encode())
-        if location < 0:
-            return False
-        actual = _I(-1)
-        get(shader.glo, location, ctypes.byref(actual))
-        if actual.value != slot + index:
-            return False
-    return True
 
 
 def _read(driver, context, frame, image, layout):
@@ -179,7 +170,7 @@ def _atomic(feature):
     values[:n:8] = old[::8]
     expected = image.copy()
     expected[pixels] = gles_atomics.expected(OPERATIONS[feature], values, old)
-    return "r32ui", [image], [expected], [coords.tobytes(), values.tobytes()], old
+    return "2D", "r32ui", [image], [expected], [coords.tobytes(), values.tobytes()], old
 
 
 def _storage(feature):
@@ -190,22 +181,37 @@ def _storage(feature):
 
     write = storage_writes.by_name(feature)
     if write:
-        value, (_, fmt, _, texel) = write
+        value, (dimension, fmt, layer, texel) = write
     else:
-        value, fmt = 0.75, "r32f"
+        value, dimension, fmt = 0.75, "2D", "r32f"
     count = 2 if feature == "array-of-images" else 1
     layout = _FORMATS[fmt]
     dtype = "u1" if fmt == "rgba8" else layout.dtype
     # Distinguish a read from the wrong texel from a store to the wrong texel.
     shape = count, 5, 7, layout.channels
+    if feature in LAYERED:
+        shape = (
+            (count, 1, 1, 7, layout.channels)
+            if dimension == "Buffer"
+            else (count, 3, 5, 7, layout.channels)
+        )
     images = np.arange(1, 1 + np.prod(shape), dtype=dtype).reshape(shape)
     expected = [image.copy() for image in images]
-    expected[-1][0, 0] = (
-        np.frombuffer(texel, dtype=dtype) if write else images[0][0, 0] + value
-    )
+    if write:
+        at = (layer, 0, 0) if feature in LAYERED else (0, 0)
+        expected[-1][at] = np.frombuffer(texel, dtype=dtype)
+    else:
+        expected[-1][0, 0] = images[0][0, 0] + value
     data = execution.inputs("fin")
     data[0] = value
-    return fmt, images, expected, [data.tobytes()], np.zeros(1, dtype=np.uint32)
+    return (
+        dimension,
+        fmt,
+        images,
+        expected,
+        [data.tobytes()],
+        np.zeros(1, dtype=np.uint32),
+    )
 
 
 def difference(context, driver, source, feature, *, output=False):
@@ -215,7 +221,7 @@ def difference(context, driver, source, feature, *, output=False):
     from . import execution, gles_compute
 
     atomic = feature in OPERATIONS
-    fmt, images, expected, inputs, words = (
+    dimension, fmt, images, expected, inputs, words = (
         _atomic(feature) if atomic else _storage(feature)
     )
     n, count = len(words), len(images)
@@ -223,28 +229,33 @@ def difference(context, driver, source, feature, *, output=False):
     layout = _FORMATS[fmt]
     slot = 0 if output else (8 if atomic else 4)
     name = "u0" if atomic else "img"
+    uniform = gles_layered.TYPES[dimension][1] if feature in LAYERED else layout.uniform
+    spelling = _type(fmt, dimension)
     with ExitStack() as stack:
         shader = context.compute_shader(source)
         stack.callback(shader.release)
-        if _IMAGE.findall(source) != [fmt] or not _bound(
-            driver, shader, slot, name, count, layout
+        if _IMAGE.findall(source) != [(fmt, spelling)] or not gles_units.bound(
+            driver, shader, slot, name, count, uniform
         ):
             raise gles_compute._UniformMismatch(
                 f"expected {count} {fmt} image(s) at unit {slot}"
             )
-        frames = []
+        readers = []
         for index, image in enumerate(images):
-            frame = _bind(driver, context, stack, slot + index, image, layout)
-            if not np.array_equal(_read(driver, context, frame, image, layout), image):
+            if feature in LAYERED:
+                read = gles_layered.bind(
+                    driver, context, stack, slot, dimension, image, layout.internal
+                )
+            else:
+                frame = _bind(driver, context, stack, slot + index, image, layout)
+                read = partial(_read, driver, context, frame, image, layout)
+            if not np.array_equal(read(), image):
                 raise RuntimeError(f"{fmt} upload did not round trip")
-            frames.append(frame)
+            readers.append(read)
         result, touched = gles_compute._dispatch(
             context, shader, inputs, initial.tobytes(), None, groups=n
         )
-        observed = [
-            _read(driver, context, frame, image, layout)
-            for frame, image in zip(frames, images)
-        ]
+        observed = [read() for read in readers]
     if touched or result[4 * n :] != initial[n:].tobytes():
         return execution._BROKEN["memory-corruption"]
     if result[: 4 * n] != words.tobytes():
@@ -254,6 +265,10 @@ def difference(context, driver, source, feature, *, output=False):
             else "Expected a zero output word."
         )
         return f"{execution.DIVERGED}\n{message}"
+    if feature in LAYERED:
+        # Each depth slice or array layer is one 2D image. A texture buffer
+        # is a single row in image zero.
+        observed, expected = observed[0], expected[0]
     for index, (found, wanted) in enumerate(zip(observed, expected)):
         if not np.array_equal(found, wanted):
             y, x = np.argwhere(found != wanted)[0, :2]

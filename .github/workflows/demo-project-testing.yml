@@ -2540,6 +2540,7 @@ jobs:
         env:
           MLX_TARGET: ${{ matrix.target }}
         with:
+          retries: 3
           script: |
             const prefix = `mlx-portable-host-${process.env.MLX_TARGET}-`;
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
@@ -3789,6 +3790,7 @@ jobs:
         env:
           MLX_TARGET: ${{ matrix.target }}
         with:
+          retries: 3
           script: |
             const prefix = `mlx-portable-integer64-${process.env.MLX_TARGET}-`;
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
@@ -4308,6 +4310,7 @@ jobs:
         env:
           MLX_TARGET: ${{ matrix.target }}
         with:
+          retries: 3
           script: |
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
               owner: context.repo.owner, repo: context.repo.repo, run_id: context.runId, per_page: 100
@@ -7634,7 +7637,7 @@ jobs:
               --junitxml=mlx-current-results/${{ matrix.group }}.xml \
               demos/integrations/mlx/tests/kernels/test_current_steel_conv_general.py
 
-      # 38 of steel_attention.metal's 52 entries and four more frozen
+      # 50 of steel_attention.metal's 52 entries and four more frozen
       # constant sets, in three shards.
       - name: Prove current MLX steel attention native parity
         if: matrix.family == 'steel-attention' && env.MLX_LEG_SELECTED == 'true'

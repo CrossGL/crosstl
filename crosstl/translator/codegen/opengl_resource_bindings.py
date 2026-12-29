@@ -54,7 +54,9 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
         if vtype is None:
             return "float"
 
-        if isinstance(vtype, CooperativeMatrixType):
+        if type(vtype) is str:
+            vtype_str = vtype
+        elif isinstance(vtype, CooperativeMatrixType):
             if self.cooperative_matrix_software_lowering:
                 return self.glsl_cooperative_matrix_fragment_contract(
                     vtype,
@@ -77,12 +79,12 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
                 source_location=getattr(vtype, "source_location", None),
             )
 
-        if isinstance(vtype, PointerType):
+        elif isinstance(vtype, PointerType):
             return f"{self.map_type(vtype.pointee_type)}*"
-        if isinstance(vtype, ReferenceType):
+        elif isinstance(vtype, ReferenceType):
             return self.map_type(vtype.referenced_type)
 
-        if hasattr(vtype, "name") or hasattr(vtype, "element_type"):
+        elif hasattr(vtype, "name") or hasattr(vtype, "element_type"):
             vtype_str = self.convert_type_node_to_string(vtype)
         else:
             vtype_str = str(vtype)
@@ -126,9 +128,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
         if resolved_alias != vtype_str:
             return self.map_type(resolved_alias)
 
-        substitutions = (
-            getattr(self, "current_generic_function_substitutions", {}) or {}
-        )
+        substitutions = getattr(self, "current_generic_function_substitutions", None)
         if substitutions:
             substituted_type = substitute_generic_type_name(vtype_str, substitutions)
             if substituted_type != vtype_str:
@@ -233,6 +233,8 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
 
     def resolve_glsl_type_alias(self, type_name):
         aliases = getattr(self, "current_type_aliases", {})
+        if type_name not in aliases:
+            return type_name
         resolved = type_name
         seen = []
         while resolved in aliases:

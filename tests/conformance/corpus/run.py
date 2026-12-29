@@ -9,8 +9,9 @@ Every (unit, target) cell gets one outcome:
 - ``translator-error``, ``timeout``, ``worker-crash``: an untyped exception, the time limit, or a dead process;
 - ``validator-timeout``, ``unvalidated``, ``harness-error``: the cell could not be checked.
 
-A cell is feasible when the target language can express every stage of the unit, partial when it can express
-some, and infeasible otherwise; usable shares are computed over feasible cells. Translation latency is measured
+A cell is feasible when the target profile can express every stage of the unit, partial when it can express
+some, and infeasible otherwise. The GLSL checker uses Vulkan for ray, task and mesh stages. Usable shares
+are computed over feasible cells. Translation latency is measured
 inside a persistent worker around ``crosstl.translate`` alone, and its median, p95 and maximum wall time and its
 p95 CPU time per source language are checked against ``budgets.json``. The scoreboard records one outcome code per cell; a run fails when a cell in its scope
 is worse than recorded, a cell cannot be checked, or a latency budget is exceeded.
@@ -93,10 +94,18 @@ UNCHECKED = {"V", "N", "H"}
 
 
 def feasibility(stages, target):
+    """Language support alone, with desktop core rules for GLSL."""
     expressible = set(stages) & TARGET_STAGES[target]
     if expressible == set(stages):
         return "feasible"
     return "partial" if expressible else "infeasible"
+
+
+def checked_feasibility(stages, target):
+    """Use the corpus checker's stage profile even if translation stops before compilation."""
+    if target == "glsl" and checks.glsl_environment(stages):
+        return "feasible"
+    return feasibility(stages, target)
 
 
 def cell_id(unit, target):
@@ -375,7 +384,7 @@ def measure(
             "tag": unit.tag,
             "target": target,
             "stages": list(unit.stages),
-            "feasibility": feasibility(unit.stages, target),
+            "feasibility": checked_feasibility(unit.stages, target),
             "outcome": classify(translation, verdict, artifact, target),
             "seconds": translation.get("seconds"),
             "cpuSeconds": translation.get("cpuSeconds"),
@@ -604,7 +613,7 @@ def pair_shares(cells, manifest):
     for identity, code in cells.items():
         unit, target = identity.rsplit("|", 1)
         language, unit_stages = stages[unit]
-        if feasibility(unit_stages, target) == "feasible":
+        if checked_feasibility(unit_stages, target) == "feasible":
             counts[f"{language}->{target}"][OUTCOMES[code]] += 1
     return {
         pair: {

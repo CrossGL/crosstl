@@ -87,6 +87,17 @@ _HALF_GRID = ("256.0", "0.00390625")
 # feature of theirs marks a 3-component output with the layout the native probe has.
 _STRUCTURED = {"hlsl": "hlsl_structured"}
 
+# RWByteAddressBuffer exchange methods return the original value through
+# their final out parameter. Keep this separate from their storage effects.
+_EXCHANGE_RESULTS = {
+    "InterlockedExchange": "uint",
+    "InterlockedCompareExchange": "uint",
+    "InterlockedExchangeFloat": "float",
+    "InterlockedCompareExchangeFloatBitwise": "float",
+    "InterlockedExchange64": "int64",
+    "InterlockedCompareExchange64": "int64",
+}
+
 
 @dataclass(frozen=True)
 class Probe:
@@ -122,6 +133,15 @@ _STORAGE = {
     "int8x4_packed": "uint",
     "uint8x4_packed": "uint",
     "usize": "uint",
+}
+
+_SIGNED_BIT_QUERIES = {"bitCount", "findLSB", "findMSB"}
+_UNSIGNED_BIT_QUERIES = {"countbits", "firstbithigh", "firstbitlow"}
+_BIT_QUERIES = {
+    "glsl": _SIGNED_BIT_QUERIES,
+    "gles": _SIGNED_BIT_QUERIES,
+    "hlsl": _UNSIGNED_BIT_QUERIES,
+    "slang": _UNSIGNED_BIT_QUERIES,
 }
 
 
@@ -457,8 +477,9 @@ class _Builder:
         address_query: bool = False,
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
+        check_bit_result: bool = False,
     ) -> tuple[list[str], Type]:
-        """Statements that call ``name`` once, and the element type of the output buffer."""
+        """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
         arguments, output = self._arguments(signature, array_result=bool(array_shape))
         if webgl_draw and name.endswith("Offset"):
@@ -484,9 +505,10 @@ class _Builder:
         atomic = output is not None and signature.atomic
         dimensions = self.receiver is not None and name == "GetDimensions"
         exchange = (
-            self.receiver is not None
+            _EXCHANGE_RESULTS.get(name)
+            if self.receiver is not None
             and self.receiver.owner == "RWByteAddressBuffer"
-            and name in ("InterlockedExchange", "InterlockedCompareExchange")
+            else None
         )
         if self.receiver:
             name = self.receiver.call(name)
@@ -564,12 +586,22 @@ class _Builder:
             exchange
             and result == VOID
             and signature.params
-            and signature.params[-1] == Param(Type("uint"), "out")
+            and signature.params[-1] == Param(Type(exchange), "out")
         ):
             # The original word is observable independently of the write. A failed
             # compare-exchange must return it even when the buffer is unchanged.
-            output = Type("uint")
-            stores = [dialect.statement(call), dialect.store(arguments[-1])]
+            output, previous = Type(exchange), arguments[-1]
+            if exchange == "int64":
+                # A scalar buffer store would narrow away the high word.
+                output = Type("uint", (2,))
+                previous = dialect.construct(
+                    output,
+                    [
+                        dialect.cast(Type("uint"), previous),
+                        dialect.cast(Type("uint"), f"({previous} >> 32)"),
+                    ],
+                )
+            stores = [dialect.statement(call), dialect.store(previous)]
         elif name in {"InterlockedAddF16Emulated", "InterlockedAddF16x2"}:
             # The pointer update is a side effect. Observe the previous value separately,
             # including both lanes of the vector add.
@@ -582,6 +614,8 @@ class _Builder:
             if output is None:
                 output = Type("uint")
                 stores.append(dialect.store(dialect.literal(output)))
+        elif check_bit_result:
+            output, stores = self._bit_query(result, call)
         else:
             output, stores = self._kept(result, call)
         if baseline:
@@ -592,6 +626,25 @@ class _Builder:
                     stores += dialect.retain(kind, local, keep)
                 stores.append(keep)
         return self.lines + stores, output
+
+    def _bit_query(self, kind: Type, call: str) -> tuple[Type, list[str]]:
+        """Check the signedness of a bit query before assignment can convert its result."""
+        dialect = self.dialect
+        # CrossGL and GLSL return signed integers. The HLSL and Slang rows still
+        # store unsigned words when their CrossGL probes exercise the same call.
+        local = "r"
+        if dialect.language == "crossgl" and kind.scalar == "uint":
+            local = dialect.cast(kind.with_scalar("int"), local)
+        # These pure queries can be repeated. Complementing a small positive count
+        # sets its high bit, so a logical and an arithmetic shift disagree. On a
+        # correct translation the two shifts cancel and every original bit survives.
+        stored = dialect.type(kind)
+        nested = f"{stored}((~{call}) >> 1)"
+        assigned = f"{stored}((~{local}) >> 1)"
+        return kind, [
+            dialect.declare(kind, "r", call),
+            dialect.store(f"r ^ ({nested} ^ {assigned})"),
+        ]
 
     def _updated(self, kind: Type, local: str) -> tuple[Type, list[str]]:
         """Observe every component of a changed receiver, including those the method should preserve."""
@@ -775,6 +828,12 @@ def build(
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
+    if lanes.glsl_collective(feature) and dialect.language in {
+        feature.language,
+        "crossgl",
+    }:
+        source, reads = lanes.glsl_kernel(feature, dialect, execution.THREADS, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if lanes.rust_group_barrier(feature) and dialect.language in {"rust", "crossgl"}:
         from . import rust_sync
 
@@ -816,6 +875,14 @@ def build(
         address_query=(
             dialect.language in {"rust", "crossgl"}
             and ray_addresses.synthetic_address(feature)
+        ),
+        check_bit_result=(
+            not uniforms
+            and not baseline
+            and feature.stage == "compute"
+            and feature.category == "function"
+            and feature.name in _BIT_QUERIES.get(feature.language, ())
+            and language in (feature.language, "crossgl")
         ),
     )
     buffers = [

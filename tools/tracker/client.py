@@ -254,10 +254,53 @@ class GitHub(CoverageGitHub):
 
     def jobs(self, run: int) -> list[dict]:
         """Read a complete job list before deciding whether a scheduled failure has recovered."""
+        return self._jobs(run, active=False)
+
+    def active_schedule(
+        self, workflow: str, latest: int
+    ) -> tuple[dict, list[dict]] | None:
+        """Look at the next schedule for ordering only. Discard a cancelled or superseded read."""
+        path = (
+            f"actions/workflows/{workflow}/runs?event=schedule&branch=main&per_page=2"
+        )
+
+        def current():
+            runs = self._api("GET", path)["workflow_runs"]
+            if (
+                len(runs) != 2
+                or runs[1]["id"] != latest
+                or runs[1].get("run_attempt") != 1
+                or runs[1].get("status") != "completed"
+                or runs[1].get("conclusion") != "failure"
+            ):
+                return None
+            run = runs[0]
+            if (
+                type(run["id"]) is int
+                and run["id"] > latest
+                and run.get("status") in ("queued", "in_progress")
+                and run["conclusion"] is None
+                and run.get("run_attempt") == 1
+            ):
+                return run
+            return None
+
+        run = current()
+        if not run:
+            return None
+        jobs = self._jobs(run["id"], active=True)
+        again = current()
+        if again and again["id"] == run["id"] and again["head_sha"] == run["head_sha"]:
+            return again, jobs
+        return None
+
+    def _jobs(self, run: int, *, active: bool) -> list[dict]:
         jobs: dict[int, dict] = {}
         expected = None
         page = 1
         while True:
+            if active and page > 20:
+                raise GitHubError(f"Run {run} exceeds the optional ordering budget")
             # A hundred jobs with their steps can exceed a megabyte.
             found = self._api(
                 "GET",
@@ -274,19 +317,21 @@ class GitHub(CoverageGitHub):
                 or (expected is not None and count != expected)
             ):
                 raise GitHubError(f"Invalid or changing job count for run {run}")
+            if active and count > 1000:
+                raise GitHubError(f"Run {run} exceeds the optional ordering budget")
             expected = count
             for job in batch:
                 if not isinstance(job, dict) or not job.get("name"):
                     raise GitHubError(f"Invalid job in run {run}")
                 number = job.get("id")
                 # A rerun can start between page requests. Job names can repeat, but IDs cannot.
+                finished = job.get("status") == "completed" and job.get("conclusion")
                 if (
                     type(number) is not int
                     or number < 1
                     or number in jobs
                     or job.get("run_id", run) != run
-                    or job.get("status") != "completed"
-                    or not job.get("conclusion")
+                    or not (active or finished)
                 ):
                     raise GitHubError(f"Duplicate or incomplete job in run {run}")
                 jobs[number] = job

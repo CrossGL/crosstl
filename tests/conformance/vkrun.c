@@ -1,12 +1,17 @@
-// vkrun: execute one SPIR-V compute entry point on the first Vulkan device the loader exposes.
+// vkrun: execute one SPIR-V dispatch or draw on the first Vulkan device the loader exposes.
+// usage: vkrun <--draw|--draw-mrt> <vertex.spv> <fragment.spv> <fragment-entry> <output> [--vulkan-memory-model] [--geometry-shader]
+//   The draw fixture issues twelve vertices, with vertex entry main and no descriptors.
+//   The output contains one or two tightly packed 4x4 RGBA32F color images in location order.
 //
 // usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform|addresses|uniform-addresses>:<file>[:<bytes>] ...
-//              [push:<file>] [res:<manifest>] [readback:<file>]
+//              [push:<file>] [res:<manifest>] [readback:<file>] [spec0:<word>]
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
 //   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
 //   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
 //   An `addresses` buffer is a storage buffer that holds the 64-bit device address of every buffer, in the order of
 //   the arguments; its file is not read. `uniform-addresses` binds the same table as a uniform buffer.
+//   `spec0:<word>` overrides specialization ID 0 with eight hexadecimal digits (one 32-bit scalar).
+//   Omit it to create the pipeline with the shader's defaults. The host checks the type and dispatch shape.
 //   `push:<file>` pushes the file's first bytes, up to maxPushConstantsSize, as compute push constants at offset 0.
 //   `res:<manifest>` binds images, samplers and texel buffers, one per manifest line:
 //     <set> <binding> <VkDescriptorType> <count> <VkFormat> <VkImageType> <VkImageViewType> <width> <height>
@@ -340,19 +345,220 @@ static void write_memory(VkDevice dev, VkDeviceMemory mem, VkDeviceSize size, co
   vkUnmapMemory(dev, mem);
 }
 
+static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const char *fragment, const char *entry,
+                                    VkRenderPass render, VkRect2D area, uint32_t count) {
+  VkPipelineShaderStageCreateInfo stages[2] = {0};
+  for (uint32_t i = 0; i < 2; ++i) {
+    VkShaderModuleCreateInfo module = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    module.pCode = read_file(i ? fragment : vertex_path, &module.codeSize);
+    if (!module.pCode || !module.codeSize || module.codeSize % 4) {
+      printf("error invalid SPIR-V stage %u\n", i);
+      exit(1);
+    }
+    stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
+    stages[i].pName = i ? entry : "main";
+    CHECK(vkCreateShaderModule(dev, &module, NULL, &stages[i].module));
+    free((void *)module.pCode);
+  }
+  VkViewport viewport = {0, 0, (float)area.extent.width, (float)area.extent.height, 0, 1};
+  VkPipelineViewportStateCreateInfo viewports = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1,
+                                                 &viewport, 1, &area};
+  VkPipelineVertexInputStateCreateInfo vertex = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  VkPipelineInputAssemblyStateCreateInfo assembly = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkPipelineRasterizationStateCreateInfo raster = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+  raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
+  raster.lineWidth = 1.0f;
+  VkPipelineMultisampleStateCreateInfo samples = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+  samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  VkPipelineColorBlendAttachmentState blend[2] = {0};
+  for (uint32_t i = 0; i < count; ++i)
+    blend[i].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                             VK_COLOR_COMPONENT_A_BIT;
+  VkPipelineColorBlendStateCreateInfo colors = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+  colors.attachmentCount = count;
+  colors.pAttachments = blend;
+  VkPipelineLayoutCreateInfo layout = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  VkGraphicsPipelineCreateInfo pipeline = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+  CHECK(vkCreatePipelineLayout(dev, &layout, NULL, &pipeline.layout));
+  pipeline.renderPass = render;
+  pipeline.stageCount = 2;
+  pipeline.pStages = stages;
+  pipeline.pVertexInputState = &vertex;
+  pipeline.pInputAssemblyState = &assembly;
+  pipeline.pViewportState = &viewports;
+  pipeline.pRasterizationState = &raster;
+  pipeline.pMultisampleState = &samples;
+  pipeline.pColorBlendState = &colors;
+  VkPipeline pipe;
+  CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &pipeline, NULL, &pipe));
+  return pipe;
+}
+
+// One small draw with no descriptors, no depth test and one or two exact RGBA32F targets.
+static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi, const char *vertex_path,
+                 const char *fragment, const char *entry, const char *output, uint32_t count) {
+  const VkFormat format = VK_FORMAT_R32G32B32A32_SFLOAT;
+  const VkExtent3D extent = {4, 4, 1};
+  const VkDeviceSize bytes = 4 * sizeof(float) * extent.width * extent.height;
+  VkFormatProperties formats;
+  vkGetPhysicalDeviceFormatProperties(pd, format, &formats);
+  VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+  if ((formats.optimalTilingFeatures & needed) != needed) {
+    printf("unavailable RGBA32F color attachment readback\n");
+    exit(VKRUN_UNAVAILABLE);
+  }
+  VkImageFormatProperties supported;
+  VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  if (vkGetPhysicalDeviceImageFormatProperties(pd, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0,
+                                                &supported) != VK_SUCCESS ||
+      !(supported.sampleCounts & VK_SAMPLE_COUNT_1_BIT)) {
+    printf("unavailable single-sample RGBA32F rendering\n");
+    exit(VKRUN_UNAVAILABLE);
+  }
+  VkImage images[2];
+  VkDeviceMemory memory[2];
+  VkImageView views[2];
+  VkAttachmentDescription attachments[2] = {0};
+  VkAttachmentReference refs[2];
+  VkClearValue clear[2];
+  for (uint32_t i = 0; i < count; ++i) {
+    VkImageCreateInfo image = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image.imageType = VK_IMAGE_TYPE_2D;
+    image.format = format;
+    image.extent = extent;
+    image.mipLevels = image.arrayLayers = 1;
+    image.samples = VK_SAMPLE_COUNT_1_BIT;
+    image.usage = usage;
+    CHECK(vkCreateImage(dev, &image, NULL, &images[i]));
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(dev, images[i], &req);
+    VkMemoryAllocateInfo alloc = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size,
+                                   find_mem(pd, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    CHECK(vkAllocateMemory(dev, &alloc, NULL, &memory[i]));
+    CHECK(vkBindImageMemory(dev, images[i], memory[i], 0));
+    VkImageViewCreateInfo view = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view.image = images[i];
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = format;
+    view.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    CHECK(vkCreateImageView(dev, &view, NULL, &views[i]));
+    attachments[i].format = format;
+    attachments[i].samples = VK_SAMPLE_COUNT_1_BIT;
+    attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachments[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachments[i].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachments[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachments[i].finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    refs[i] = (VkAttachmentReference){i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    for (int c = 0; c < 4; ++c) clear[i].color.float32[c] = -11.0f - 10.0f * i - c;
+  }
+  VkSubpassDescription subpass = {0};
+  subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  subpass.colorAttachmentCount = count;
+  subpass.pColorAttachments = refs;
+  // Make the final color writes and layout transition visible to the image copies.
+  VkSubpassDependency barrier = {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                 VK_ACCESS_TRANSFER_READ_BIT, 0};
+  VkRenderPassCreateInfo pass = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, attachments, 1,
+                                 &subpass, 1, &barrier};
+  VkRenderPass render;
+  CHECK(vkCreateRenderPass(dev, &pass, NULL, &render));
+  VkFramebufferCreateInfo fbi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, NULL, 0, render, count, views,
+                                 extent.width, extent.height, 1};
+  VkFramebuffer frame;
+  CHECK(vkCreateFramebuffer(dev, &fbi, NULL, &frame));
+  VkRect2D area = {{0, 0}, {extent.width, extent.height}};
+  VkPipeline pipe = graphics_pipeline(dev, vertex_path, fragment, entry, render, area, count);
+
+  VkBuffer buffer;
+  VkDeviceMemory readback = host_buffer(pd, dev, bytes * count, VK_BUFFER_USAGE_TRANSFER_DST_BIT, NULL, &buffer);
+  VkCommandPoolCreateInfo pool = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, qfi};
+  VkCommandPool cp;
+  CHECK(vkCreateCommandPool(dev, &pool, NULL, &cp));
+  VkCommandBufferAllocateInfo alloc = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, cp,
+                                       VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+  VkCommandBuffer cb;
+  CHECK(vkAllocateCommandBuffers(dev, &alloc, &cb));
+  VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  CHECK(vkBeginCommandBuffer(cb, &begin));
+  VkRenderPassBeginInfo start = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, render, frame, area, count, clear};
+  vkCmdBeginRenderPass(cb, &start, VK_SUBPASS_CONTENTS_INLINE);
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+  // The paired vertex fixture draws two half-width quads with opposite winding.
+  vkCmdDraw(cb, 12, 1, 0, 0);
+  vkCmdEndRenderPass(cb);
+  for (uint32_t i = 0; i < count; ++i) {
+    VkBufferImageCopy copy = {0};
+    copy.bufferOffset = i * bytes;
+    copy.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = extent;
+    vkCmdCopyImageToBuffer(cb, images[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+  }
+  VkMemoryBarrier host = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+  vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+  CHECK(vkEndCommandBuffer(cb));
+  VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &cb;
+  CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+  CHECK(vkQueueWaitIdle(queue));
+  write_memory(dev, readback, bytes * count, output);
+}
+
+static int finish(VkPhysicalDevice pd, VkPhysicalDeviceProperties props, double gpu_ns) {
+  VkPhysicalDeviceDriverProperties driver = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+  if (props.apiVersion >= VK_API_VERSION_1_2) {
+    VkPhysicalDeviceProperties2 props2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+    vkGetPhysicalDeviceProperties2(pd, &props2);
+  }
+  printf("ok gpu_ns=%.0f\n", gpu_ns);
+  printf("driver=%s\n", driver.driverName[0] ? driver.driverName : "unknown");
+  printf("driver_info=%s\n", driver.driverInfo);
+  printf("api=%u.%u.%u\n", VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+         VK_API_VERSION_PATCH(props.apiVersion));
+  printf("device=%s\n", props.deviceName);
+  return 0;
+}
+
 int main(int argc, char **argv) {
-  if (argc < 7) {
+  uint32_t colors = 0;
+  if (argc > 1 && !strcmp(argv[1], "--draw")) colors = 1;
+  if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
+  const int geometry_shader = colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
+  if (geometry_shader) --argc;
+  const int vulkan_memory_model = colors && argc == 7 && !strcmp(argv[6], "--vulkan-memory-model");
+  if (vulkan_memory_model) --argc;
+  if (colors ? (argc != 6 || !*argv[4] || !*argv[5]) : argc < 7) {
     printf("error usage\n");
     return 1;
   }
   const char *spv_path = argv[1], *entry = argv[2];
-  uint32_t gx = (uint32_t)atoi(argv[3]), gy = (uint32_t)atoi(argv[4]), gz = (uint32_t)atoi(argv[5]);
+  uint32_t gx = 0, gy = 0, gz = 0;
+  if (!colors) {
+    gx = (uint32_t)atoi(argv[3]);
+    gy = (uint32_t)atoi(argv[4]);
+    gz = (uint32_t)atoi(argv[5]);
+  }
   int nb = 0;
   Buf *bufs = calloc((size_t)(argc - 6), sizeof(Buf));
   const char *push_path = NULL, *readback = NULL;
   Res *res = NULL;
-  int nr = 0, use_addresses = 0;
+  int nr = 0, use_addresses = 0, specialize = 0;
+  uint32_t word = 0;
   for (int a = 6; a < argc; a++) {
+    if (!strncmp(argv[a], "spec0:", 6)) {
+      const char *hex = argv[a] + 6;
+      if (specialize || strlen(hex) != 8 || strspn(hex, "0123456789abcdefABCDEF") != 8) {
+        printf("error invalid specialization word\n");
+        return 1;
+      }
+      word = (uint32_t)strtoul(hex, NULL, 16);
+      specialize = 1;
+      continue;
+    }
     if (!strncmp(argv[a], "res:", 4)) {
       if (res) {
         printf("error more than one resource manifest\n");
@@ -460,10 +666,14 @@ int main(int argc, char **argv) {
   vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, qf);
   uint32_t qfi = 0;
   for (uint32_t i = 0; i < nq; i++)
-    if (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+    if (qf[i].queueFlags & (colors ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT)) {
       qfi = i;
       break;
     }
+  if (colors && (!nq || !(qf[qfi].queueFlags & VK_QUEUE_GRAPHICS_BIT))) {
+    printf("unavailable no graphics queue\n");
+    return VKRUN_UNAVAILABLE;
+  }
   float prio = 1.0f;
   VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, qfi, 1, &prio};
   uint32_t n_dext = 0;
@@ -486,6 +696,16 @@ int main(int argc, char **argv) {
   if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
+  // A primitive ID in a fragment shader requires Geometry even without a geometry stage.
+  if (geometry_shader && !features.features.geometryShader) {
+    printf("unavailable the device has no geometry shader support\n");
+    return VKRUN_UNAVAILABLE;
+  }
+  // Below API 1.2 the runner does not request VK_KHR_vulkan_memory_model.
+  if (vulkan_memory_model && !f12.vulkanMemoryModel) {
+    printf("unavailable the device has no Vulkan memory model\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (use_addresses && !f12.bufferDeviceAddress) {
     printf("unavailable the device has no buffer device addresses\n");
     return VKRUN_UNAVAILABLE;
@@ -509,6 +729,10 @@ int main(int argc, char **argv) {
   VkQueue q;
   vkGetDeviceQueue(dev, qfi, 0, &q);
 
+  if (colors) {
+    draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], colors);
+    return finish(pd, props, 0);
+  }
   size_t spv_n = 0;
   uint32_t *spv = read_file(spv_path, &spv_n);
   if (!spv) {
@@ -581,6 +805,10 @@ int main(int argc, char **argv) {
   cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
   cpci.stage.module = sm;
   cpci.stage.pName = entry;
+  VkSpecializationMapEntry map = {0, 0, sizeof word};
+  VkSpecializationInfo info = {1, &map, sizeof word, &word};
+  if (specialize)
+    cpci.stage.pSpecializationInfo = &info;
   cpci.layout = pl;
   VkPipeline pipe;
   CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe));
@@ -737,16 +965,5 @@ int main(int argc, char **argv) {
     write_memory(dev, bufs[i].mem, bufs[i].size, bufs[i].path);
   }
   if (readback) write_memory(dev, res->readback_memory, res->element, readback);
-  VkPhysicalDeviceDriverProperties driver = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-  if (props.apiVersion >= VK_API_VERSION_1_2) {
-    VkPhysicalDeviceProperties2 props2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
-    vkGetPhysicalDeviceProperties2(pd, &props2);
-  }
-  printf("ok gpu_ns=%.0f\n", gpu_ns);
-  printf("driver=%s\n", driver.driverName[0] ? driver.driverName : "unknown");
-  printf("driver_info=%s\n", driver.driverInfo);
-  printf("api=%u.%u.%u\n", VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
-         VK_API_VERSION_PATCH(props.apiVersion));
-  printf("device=%s\n", props.deviceName);
-  return 0;
+  return finish(pd, props, gpu_ns);
 }

@@ -5,6 +5,7 @@ import re
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
+    AssignmentNode,
     BinaryOpNode,
     BlockNode,
     CommaExpressionNode,
@@ -100,6 +101,8 @@ class RustResultTypeMixin:
             return "int"
         if isinstance(expr, float):
             return "float"
+        if isinstance(expr, AssignmentNode):
+            return self.expression_result_type(expr.target)
         if isinstance(expr, ArrayAccessNode):
             column_type = rust_gpu_ray_query_column_type(
                 self,

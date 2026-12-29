@@ -170,7 +170,11 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         for workflow in runs.scheduled(Path(".github/workflows")):
             try:
                 found += runs.scan(
-                    [workflow], github.scheduled_runs, github.jobs, args.repository
+                    [workflow],
+                    github.scheduled_runs,
+                    github.jobs,
+                    args.repository,
+                    active=github.active_schedule,
                 )
             except GitHubError as error:
                 # Nothing else depends on these answers, and the next run asks again.

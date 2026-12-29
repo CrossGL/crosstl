@@ -7,6 +7,9 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.directx_values import (
+    DirectXPrivatePointerParameterError,
+)
 from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParameterError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.kernel_value_helpers import run_code
@@ -18,10 +21,35 @@ def _translate(tmp_path, source, target):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
-def _assembly(tmp_path, source, target):
+def _assembly(tmp_path, source, target, *, lanes=1):
     code = _translate(tmp_path, source, target)
     if target == "vulkan":
         return code
+    if target == "directx":
+        if not all(map(shutil.which, ("dxc", "spirv-dis"))):
+            pytest.skip("needs DXC and SPIRV-Tools")
+        shader, binary = tmp_path / "tile.hlsl", tmp_path / "tile.spv"
+        shader.write_text(code)
+        subprocess.run(
+            [
+                "dxc",
+                "-spirv",
+                "-fspv-target-env=vulkan1.1",
+                "-WX",
+                "-T",
+                "cs_6_0",
+                "-E",
+                "CSMain",
+                f"-DCROSSGL_WORKGROUP_SIZE_X={lanes}",
+                "-DCROSSGL_WORKGROUP_SIZE_Y=1",
+                "-DCROSSGL_WORKGROUP_SIZE_Z=1",
+                shader,
+                "-Fo",
+                binary,
+            ],
+            check=True,
+        )
+        return subprocess.check_output(["spirv-dis", binary], text=True)
     from tools.coverage import execution, validators
 
     if not validators.available("glsl"):
@@ -59,7 +87,7 @@ extern "C" __global__ void run(const int* src, int* dst) {
 """
 
 
-@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
 def test_shared_array_is_per_declaration_not_per_call(tmp_path, target):
     code = _assembly(tmp_path, REPEATED, target)
     assert len(re.findall(r"OpVariable %\S+ Workgroup\b", code)) == 2
@@ -67,7 +95,7 @@ def test_shared_array_is_per_declaration_not_per_call(tmp_path, target):
     assert dst == [11, 13, 17]
 
 
-@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
 def test_caller_and_callee_share_arrays_with_different_views(tmp_path, target):
     source = """
 __device__ void allocate(int** words, int** spare) {
@@ -92,7 +120,7 @@ extern "C" __global__ void run(const int* src, int* dst) { dst[0] = load(src[0],
     assert dst == [42]
 
 
-@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
 def test_a_lane_can_read_another_lanes_write_through_a_second_call(tmp_path, target):
     source = """
 __device__ void share(int **out) {
@@ -110,8 +138,16 @@ extern "C" __global__ void run(const int* src, int* dst) {
     dst[lane] = reader[(lane + 1u) % blockDim.x];
 }
 """
-    code = _assembly(tmp_path, source, target)
+    code = _assembly(tmp_path, source, target, lanes=4)
     assert len(re.findall(r"OpVariable %\S+ Workgroup\b", code)) == 1
+    assembly = code if target == "directx" else _four_lanes(tmp_path, code)
+    _, dst = run_code(
+        tmp_path, None, assembly, [("i", [11, 13, 19, 23]), ("i", [-1] * 5)], 1
+    )
+    assert dst == [13, 19, 23, 11, -1]
+
+
+def _four_lanes(tmp_path, code):
     # CUDA leaves the launch size to the caller. Specialize the x dimension to four
     # lanes to distinguish one array per workgroup from copies private to each lane.
     if not all(map(shutil.which, ("spirv-as", "spirv-opt", "spirv-dis"))):
@@ -127,11 +163,7 @@ extern "C" __global__ void run(const int* src, int* dst) {
         ["spirv-opt", "--set-spec-const-default-value", "0:4", binary, "-o", sized],
         check=True,
     )
-    assembly = subprocess.check_output(["spirv-dis", sized], text=True)
-    _, dst = run_code(
-        tmp_path, None, assembly, [("i", [11, 13, 19, 23]), ("i", [-1] * 5)], 1
-    )
-    assert dst == [13, 19, 23, 11, -1]
+    return subprocess.check_output(["spirv-dis", sized], text=True)
 
 
 @pytest.mark.parametrize(
@@ -146,12 +178,17 @@ extern "C" __global__ void run(const int* src, int* dst) {
     ],
     ids=["other-side-effect", "conditional-call", "unused-argument-effect"],
 )
-@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
 def test_partial_lowering_cannot_drop_a_call_or_an_effect(tmp_path, source, target):
     if target == "opengl":
         error, reason = (
             OpenGLPrivatePointerParameterError,
             "no concrete fixed backing array",
+        )
+    elif target == "directx":
+        error, reason = (
+            DirectXPrivatePointerParameterError,
+            "unlowered private pointer local|no provable bounded span",
         )
     else:
         error, reason = SpirvLoweringRefused, "points to a generic pointer"

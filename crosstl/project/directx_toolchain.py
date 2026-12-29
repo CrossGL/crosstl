@@ -16,6 +16,7 @@ from crosstl.translator.codegen.hlsl_specialization_macros import (
 from crosstl.translator.codegen.host_workgroup_size_ids import (
     HOST_WORKGROUP_SIZE_MACROS,
 )
+from crosstl.translator.semantics.vulkan_hlsl import SPIRV_GUARD
 
 _HLSL_NATIVE_16_BIT_TYPE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:float16_t|int16_t|uint16_t)(?:[1-4])?" r"(?![A-Za-z0-9_])"
@@ -336,6 +337,22 @@ def dxc_compiler_arguments_for_source(source: str) -> tuple[str, ...]:
     return ()
 
 
+def is_vulkan_hlsl(source: str) -> bool:
+    """Whether the generated source starts with the SPIR-V-only profile guard."""
+    prefix = (source or "").lstrip("\ufeff \t\r\n")[
+        : len(SPIRV_GUARD) + SPIRV_GUARD.count("\n")
+    ]
+    return prefix.replace("\r\n", "\n").startswith(SPIRV_GUARD)
+
+
+def dxc_validation_arguments_for_source(source: str) -> tuple[str, ...]:
+    """Validation may target SPIR-V. Native DirectX compilation must still produce DXIL."""
+    arguments = dxc_compiler_arguments_for_source(source)
+    if is_vulkan_hlsl(source):
+        return ("-spirv", "-fspv-target-env=vulkan1.1", *arguments)
+    return arguments
+
+
 def _has_directx_12_stage_attribute(source: str, code: str) -> bool:
     # The stage name is a string literal, which masking blanks out, so match
     # the raw source and keep only attributes that masking left in place.
@@ -348,6 +365,8 @@ def _has_directx_12_stage_attribute(source: str, code: str) -> bool:
 def directx_target_profiles_for_source(source: str) -> tuple[str, ...]:
     """Return DirectX API profiles compatible with the generated source."""
 
+    if is_vulkan_hlsl(source):
+        return ()
     code = _mask_hlsl_comments_and_literals(source)
     if (
         _HLSL_NATIVE_16_BIT_TYPE_RE.search(code) is not None

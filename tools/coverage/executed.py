@@ -195,6 +195,7 @@ class Kept:
             result.direction,
             result.into,
             str(result.storage_offset),
+            result.storage_format,
             result.partner_target,
             *result.sources,
         )

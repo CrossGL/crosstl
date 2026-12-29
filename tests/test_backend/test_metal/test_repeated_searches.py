@@ -87,3 +87,58 @@ def test_words_of_a_tree():
         name="alpha", args=[SimpleNamespace(name="beta", parent="gamma")], text="a.b(c)"
     )
     assert mentioned_words(tree) == {"alpha", "beta", "a", "b", "c"}
+
+
+def test_free_and_conversion_operators_share_the_name_scan():
+    from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalToCrossGLConverter
+
+    class Overloads(dict):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    def conversion(result):
+        value = SimpleNamespace(vtype="Scale", qualifiers=["const", "thread"])
+        return SimpleNamespace(
+            name=f"Scale__operator_{result}", return_type=result, params=[value]
+        )
+
+    converter = MetalToCrossGLConverter()
+    converter.struct_member_types = {"Scale": {}, "Scale2": {}}
+    first, second = conversion("float"), conversion("half")
+    add = SimpleNamespace(params=["a", "b"])
+    overloads = Overloads(
+        {
+            first.name: [first],
+            "unrelated": [],
+            converter.metal_free_operator_helper_prefix + "add__Scale": [add],
+        }
+    )
+    converter.user_function_overloads_by_name = overloads
+    candidates = converter.metal_lowered_readonly_scalar_conversions
+    assert converter.metal_free_operator_candidates("+", 2) == [add]
+    assert candidates("Scale") == [(first, "float")]
+    assert candidates("Scale2") == []
+    assert overloads.scans == 1
+
+    # Only the names are stable. New overloads and their qualifiers must be seen.
+    later = conversion("float")
+    overloads[first.name].append(later)
+    assert candidates("Scale") == [(first, "float"), (later, "float")]
+    later.params[0].qualifiers.remove("const")
+    assert candidates("Scale") == [(first, "float")]
+    assert overloads.scans == 1
+
+    overloads[second.name] = [second]
+    assert candidates("Scale") == [(first, "float"), (second, "half")]
+    assert overloads.scans == 2
+    replacement = Overloads(reversed(list(dict.items(overloads))))
+    converter.user_function_overloads_by_name = replacement
+    assert candidates("Scale") == [(second, "half"), (first, "float")]
+    assert replacement.scans == 1

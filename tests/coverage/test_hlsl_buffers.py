@@ -48,6 +48,41 @@ def test_raw_reads_require_the_correct_byte_address_and_width(
         assert not probe.check_native(wrong)[0]
 
 
+@pytest.mark.parametrize(
+    "owner,slot", [("StructuredBuffer", 4), ("RWStructuredBuffer", 8)]
+)
+@pytest.mark.parametrize("direction", ["input", "output"])
+def test_structured_load_checks_each_index_and_every_bit(owner, slot, direction):
+    feature = Feature("hlsl", "method", f"{owner}.Load", None)
+    row = Result(feature, direction, "supported")
+    probe = buffer_probe(row)
+    assert probe.slots(False) == (0, slot, 1)
+    assert probe.slots(True) == (0, 2 if direction == "output" else slot, 1)
+    assert not probe.writable_inputs
+    indices, buffer = probe.inputs()
+    assert indices.dtype == np.int32 and buffer.dtype == np.float32
+    assert probe.threads == probe.out_count == len(indices) == len(buffer)
+    assert sorted(indices) == list(range(len(buffer)))
+    assert np.all(indices != np.arange(len(buffer)))
+    assert len(np.unique(buffer)) == len(buffer)
+    words = buffer[indices].view(np.uint32)
+    assert probe.check_native(words)[0]
+    assert not probe.check_native(buffer.view(np.uint32))[0]
+    assert not probe.check_native(np.roll(words, 1))[0]
+    assert not probe.check_native(words[:-1])[0]
+    for lane in range(probe.threads):
+        wrong = words.copy()
+        wrong[lane] ^= 1
+        assert not probe.check_native(wrong)[0]
+    # Direct3D already creates its own structured resource views.
+    assert not buffer_probe(row, via_spirv=False)
+    assert not buffer_probe(replace(row, direction=PAIR, into="wgsl"))
+    assert not buffer_probe(replace(row, reference="hlsl"))
+    assert not buffer_probe(
+        replace(row, feature=replace(feature, name=feature.name + "2"))
+    )
+
+
 @pytest.mark.parametrize("direction,slot", [("input", 8), ("output", 2)])
 @pytest.mark.parametrize("compare", [True, False])
 def test_byte_exchanges_use_aligned_distinct_offsets(direction, slot, compare):

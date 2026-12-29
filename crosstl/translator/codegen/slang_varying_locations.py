@@ -21,6 +21,7 @@ import re
 from .dual_source_outputs import blend_source
 
 __all__ = [
+    "can_return_fragment_output",
     "entry_parameter_location_prefix",
     "fragment_output_location_node_ids",
     "location_attribute_index",
@@ -84,6 +85,22 @@ def _is_output_parameter(parameter):
         str(qualifier).lower() in {"out", "inout"}
         for qualifier in getattr(parameter, "qualifiers", None) or []
     )
+
+
+def can_return_fragment_output(codegen, parameter, semantic, stage, parameters):
+    """Only a lone output at attachment zero can rely on implicit return placement.
+
+    slangc assigns the return the next free location after explicit outputs
+    and does not accept a Vulkan location attribute on the return itself.
+    """
+    if any(
+        other is not parameter and _is_output_parameter(other) for other in parameters
+    ):
+        return False
+    location = varying_location(parameter)
+    if location is None:
+        location = semantic_location_index(codegen.map_semantic(semantic, stage))
+    return location in (None, 0) and not blend_source(parameter.attributes)
 
 
 def fragment_output_location_node_ids(codegen, ast):

@@ -104,6 +104,9 @@ Every (unit, target) cell is translated in a persistent worker (only `crosstl.tr
 the target's native checker, and classified as usable, degraded (accepted but with a fallback marker or no entry
 point), refused (typed diagnostic), invalid, translator error, timeout or worker crash. `summary.json` reports the
 usable share per (source, target) pair over feasible cells and the p50/p95/max latency per source language.
+The GLSL share includes ray, mesh and task stages checked with glslang's Vulkan 1.2 profile. A typed refusal
+on one of these inputs counts against the share even when it prevents the checker from running. The desktop
+OpenGL and WebGL 2 stage limits still apply to their respective profiles.
 `scoreboards/<profile>.json` stores one outcome code per cell; a cell that gets worse, cannot be checked, or a p95
 above `budgets.json` fails the run. Latency is wall time, and the worker's CPU time is recorded beside it, because
 a loaded runner inflates the first far more than the second. Translations are journalled in

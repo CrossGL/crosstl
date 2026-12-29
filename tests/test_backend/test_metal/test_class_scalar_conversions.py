@@ -6,9 +6,34 @@ import shutil
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.aggregate_scalar_conversions import drop_unused_conversions
 from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalSourceOverloadResolutionError
 from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
 from tools.coverage import execution, lowering
+
+
+def test_unused_conversion_chain_preserves_exact_names_and_live_cycles():
+    functions = [
+        ("Box__operator_int", "return 1;"),
+        ("Box__operator_uint", "return Box__operator_int();"),
+        ("Box__operator_uint2", "return 2;"),
+        ("Box__operator_half", "return Box__operator_float();"),
+        ("Box__operator_float", "return Box__operator_half();"),
+    ]
+    written = {name: f"int {name}() {{ {body} }}\n" for name, body in functions}
+    entry = "int entry() { return Box__operator_uint2() + OtherBox__operator_uint(); }"
+    keep = {name: written[name] for name, _ in functions[2:]}
+    code = "".join(written.values()) + entry
+    assert drop_unused_conversions(code, written) == "".join(keep.values()) + entry
+    assert written == keep
+
+
+def test_qualified_conversion_spelling_counts_its_unqualified_name():
+    written = {"S::convert": "int S::convert();", "convert": "int convert();"}
+    code = "int S::convert(); int convert(); int x = S::convert();"
+    assert drop_unused_conversions(code, written) == code
+    assert list(written) == ["S::convert", "convert"]
+
 
 VALUE = """
 struct Value {

@@ -22,6 +22,7 @@ from ..ast import (
     ReturnNode,
     StructNode,
     SwitchNode,
+    TernaryOpNode,
     UnaryOpNode,
     VariableNode,
     WhileNode,
@@ -1506,7 +1507,9 @@ class SpirvBufferLayoutMixin:
             if self.process_fragment_discard_statement(stmt):
                 return
             self.process_expression(stmt)  # Just evaluate and discard result
-        elif isinstance(stmt, (UnaryOpNode, BinaryOpNode)) or is_comma_expression(stmt):
+        elif isinstance(
+            stmt, (UnaryOpNode, BinaryOpNode, TernaryOpNode)
+        ) or is_comma_expression(stmt):
             self.process_expression(stmt)
         elif hasattr(stmt, "expression"):
             expression = stmt.expression

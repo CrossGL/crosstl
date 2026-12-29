@@ -745,7 +745,21 @@ class DirectXPointerArgumentMixin:
         actual_type = self.hlsl_resource_pointer_element_type(
             binding.get("resource_type")
         )
-        if self.is_hlsl_bfloat16_type(actual_type) or self.hlsl_half_storage.lowered(
+        expected_view_layout = scalar_storage_layout(contract["element_type"])
+        # Root buffers can still name a byte by its source spelling. Give
+        # the layout solver the widened carrier used by the declaration,
+        # keeping the caller's resource kind and logical type separate.
+        if (
+            expected_view_layout is not None
+            and expected_view_layout.bit_width == 8
+            and getattr(self, "hlsl_narrow_pointer_argument_layouts", None) is not None
+            and scalar_storage_layout(actual_type) == expected_view_layout
+            and not binding.get("view_element_type")
+            and binding.get("pointer_reinterpretation") is None
+        ):
+            actual_type = self.hlsl_structured_storage_type(actual_type)
+            binding = {**binding, "resource_type": f"{resource_name}<{actual_type}>"}
+        elif self.is_hlsl_bfloat16_type(actual_type) or self.hlsl_half_storage.lowered(
             actual_type
         ):
             actual_type = self.hlsl_structured_storage_type(
@@ -787,7 +801,6 @@ class DirectXPointerArgumentMixin:
                 reason="access-mismatch",
                 source_location=getattr(argument, "source_location", None),
             )
-        expected_view_layout = scalar_storage_layout(contract["element_type"])
         actual_view_layout = scalar_storage_layout(
             binding.get("view_element_type")
             or binding.get("source_element_type")

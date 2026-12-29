@@ -2,8 +2,8 @@
 
 ``float4 main(...) : SV_Position`` is a domain shader whose result is the vertex position; a value with a user
 semantic is one stage output. The lowered evaluation entry point returns nothing and writes the value to
-``gl_Position`` or to one located ``out`` variable, as it writes the members of a returned structure. SPIR-V output
-reads such a domain shader in place, and the hull it travels with keeps it valid.
+``gl_Position`` or to one located ``out`` variable, as it writes the members of a returned structure. Linked SPIR-V
+stages use matching arrays for the individual control-point members.
 """
 
 import re
@@ -143,6 +143,68 @@ def test_domain_value_with_its_hull_is_valid_spirv(tmp_path):
     positions = re.findall(r"OpDecorate %(\w+) BuiltIn Position", spirv)
     assert set(positions) & set(re.findall(r"%(\w+)", entry.group(1))), spirv
     _spirv_val(tmp_path, spirv)
+
+
+def _point_widths(spirv, stage, storage):
+    """Location and vector width of each array shared across the tessellation stages."""
+    slots = re.search(rf'OpEntryPoint {stage} %\w+ "\w+"([^\n]*)', spirv)[1].split()
+    types = {
+        name: operands.split()
+        for name, operands in re.findall(r"^(%\w+) = (.*)$", spirv, re.M)
+    }
+    result = {}
+    for slot, location in re.findall(r"OpDecorate (%\w+) Location (\d+)", spirv):
+        if slot not in slots or types[slot][2] != storage:
+            continue
+        pointer = types[types[slot][1]]
+        array = types[pointer[2]]
+        assert array[0] == "OpTypeArray"
+        element = types[array[1]]
+        assert element[0] == "OpTypeVector"
+        assert types[element[1]] == ["OpTypeFloat", "32"]
+        result[int(location)] = int(element[2])
+    return result
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("result", ["SV_Position", "TEXCOORD2"])
+def test_spirv_links_a_value_returning_domain_by_control_point_semantic(
+    tmp_path, saved, result
+):
+    # The members have different names and appear in the opposite order.
+    # The hull writes two arrays. A single input array of structs would pass
+    # standalone validation but would not match those outputs.
+    source = (
+        HULL_HLSL
+        + "struct Point { float3 n : NORMAL0; float4 p : POSITION; };\n"
+        + DOMAIN_HLSL.replace("ControlPoint, 3", "Point, 3")
+        .replace("RESULT_SEMANTIC", result)
+        .replace("patch[1].position", "float4(patch[1].n, 1.0)")
+        .replace(".position", ".p")
+    )
+    if saved:
+        path = tmp_path / "patch.cgl"
+        path.write_text(_translate(tmp_path, source, "cgl"))
+        spirv = crosstl.translate(str(path), backend="vulkan", format_output=False)
+    else:
+        spirv = _translate(tmp_path, source, "vulkan")
+    expected = {0: 4, 1: 3}
+    assert _point_widths(spirv, "TessellationControl", "Output") == expected
+    assert _point_widths(spirv, "TessellationEvaluation", "Input") == expected
+    _spirv_val(tmp_path, spirv)
+
+
+def test_spirv_rejects_a_value_returning_domain_with_an_unlinked_member(tmp_path):
+    source = (
+        HULL_HLSL
+        + "struct Point { float4 position : TEXCOORD3; };\n"
+        + DOMAIN_HLSL.replace("ControlPoint, 3", "Point, 3").replace(
+            "RESULT_SEMANTIC", "SV_Position"
+        )
+    )
+    with pytest.raises(TessellationPatchUnsupportedError) as error:
+        _translate(tmp_path, source, "vulkan")
+    assert error.value.reason_code == "unlinked-domain-input"
 
 
 def test_domain_value_without_its_hull_is_still_refused_for_glsl(tmp_path):
