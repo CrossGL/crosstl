@@ -42,7 +42,7 @@ from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
-from ..overloaded_functions import rename_overloaded_functions
+from ..overloaded_functions import rename_enum_overloads, rename_overloaded_functions
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
@@ -200,6 +200,7 @@ def run(program, report, entry_point=None) -> None:
         uses_types=report.may_use_part("half", "f16", "float16", "double", "f64"),
     )
     resolve_unsized_parameters(program, report.target)
+    rename_enum_overloads(program, report.target)
     rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)

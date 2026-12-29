@@ -1,0 +1,2 @@
+- Metal: enumerations declared in a structure or class template (`Light::Mode`, `enum class Kind : uchar`, unnamed enumerations of constants) and structures nested in others are declared in the output, with the right values and layouts.
+- Metal: enumerators named through a namespace (`ops::Max`, `ops::Mode::Max`), enumerations of the same name in two namespaces, and `static constant constexpr` members with an enumerator's value keep their values.
