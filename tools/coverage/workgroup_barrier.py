@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+STORAGE = frozenset({"storageBarrier", "DeviceMemoryBarrierWithGroupSync"})
+
 
 def reference(operation, names, data, threads, words, unwritten):
     """Lane threads // 2 writes its tagged input. All other output words stay guarded."""
@@ -19,7 +21,7 @@ def reference(operation, names, data, threads, words, unwritten):
     expected = np.full(threads * words, unwritten, np.uint32)
     published = tagged[threads // 2] ^ 1
     expected[:threads] = tagged ^ published
-    if operation == "storageBarrier":
+    if operation in STORAGE:
         if len(expected) <= threads:
             return None
         expected[threads] = published
@@ -28,7 +30,7 @@ def reference(operation, names, data, threads, words, unwritten):
 
 
 def _storage_cells(code, defined, threads):
-    """Resolve naga's separate store and load pointers to outp[threads]."""
+    """Resolve both the store and load pointers to outp[threads]."""
     bindings = [
         t[1]
         for t in code
@@ -38,10 +40,13 @@ def _storage_cells(code, defined, threads):
         return None
     (output,) = bindings
     op, variable = defined.get(output, ("", []))
-    if op != "OpVariable" or variable[1:] != ["StorageBuffer"]:
+    if op != "OpVariable" or variable[1:] not in (["StorageBuffer"], ["Uniform"]):
         return None
+    # DXC spells an SSBO as a BufferBlock in Uniform storage.
+    storage = variable[1]
+    layout = "BufferBlock" if storage == "Uniform" else "Block"
     op, pointer = defined.get(variable[0], ("", []))
-    if op != "OpTypePointer" or len(pointer) != 2 or pointer[0] != "StorageBuffer":
+    if op != "OpTypePointer" or len(pointer) != 2 or pointer[0] != storage:
         return None
     block = pointer[1]
     op, members = defined.get(block, ("", []))
@@ -56,26 +61,36 @@ def _storage_cells(code, defined, threads):
         line not in code
         for line in (
             ["OpDecorate", output, "DescriptorSet", "0"],
-            ["OpDecorate", block, "Block"],
+            ["OpDecorate", block, layout],
             ["OpMemberDecorate", block, "0", "Offset", "0"],
             ["OpDecorate", array, "ArrayStride", "4"],
         )
     ):
         return None
 
-    def access(bases, index, target):
+    # DXC and slangc select member zero and its element in one instruction.
+    # The member index can be signed. The stored word must still be uint32.
+    def constant(ident, index):
+        op, args = defined.get(ident, ("", []))
+        if op != "OpConstant" or len(args) != 2 or args[1] != str(index):
+            return False
+        return args[0] == word or (
+            index == 0 and defined.get(args[0]) == ("OpTypeInt", ["32", "1"])
+        )
+
+    def access(bases, target, *indices):
         return {
             name
             for name, (op, args) in defined.items()
-            if op == "OpAccessChain"
-            and len(args) == 3
+            if op in ("OpAccessChain", "OpInBoundsAccessChain")
+            and len(args) == 2 + len(indices)
             and args[1] in bases
-            and defined.get(args[2]) == ("OpConstant", [word, str(index)])
-            and defined.get(args[0]) == ("OpTypePointer", ["StorageBuffer", target])
+            and all(constant(i, n) for i, n in zip(args[2:], indices))
+            and defined.get(args[0]) == ("OpTypePointer", [storage, target])
         }
 
-    arrays = access({output}, 0, array)
-    return access(arrays, threads, word)
+    arrays = access({output}, array, 0)
+    return access(arrays, word, threads) | access({output}, word, 0, threads)
 
 
 def _workgroup_cells(defined):
@@ -93,6 +108,82 @@ def _workgroup_cells(defined):
     if defined.get(args[1]) != ("OpTypeInt", ["32", "0"]):
         return None
     return {cell}
+
+
+def _checked_read(steps, defined, cell):
+    """Recognize rust-gpu's out-of-bounds return just before the load."""
+    if len(steps) < 9:
+        return steps
+    check, merge, branch, yes, jump, no, leave, join, access = steps[-9:]
+    if (
+        len(access) != 6
+        or access[0] != cell
+        or access[2] != "OpInBoundsAccessChain"
+        or len(check) != 6
+        or check[2] != "OpULessThan"
+        or check[4] != access[5]
+        or len(merge) != 3
+        or merge[0] != "OpSelectionMerge"
+        or len(branch) != 4
+        or branch[:2] != ["OpBranchConditional", check[0]]
+        or yes != [branch[2], "=", "OpLabel"]
+        or jump != ["OpBranch", merge[1]]
+        or no != [branch[3], "=", "OpLabel"]
+        or leave != ["OpReturn"]
+        or join != [merge[1], "=", "OpLabel"]
+    ):
+        return steps
+    # _storage_cells has already proved this access selects the published
+    # word. The check must compare that index to the length of the same array.
+    _, array = defined.get(access[4], ("", []))
+    op, args = defined.get(check[5], ("", []))
+    if len(array) != 3 or op != "OpArrayLength" or args[1:] != [array[1], "0"]:
+        return steps
+    return steps[:-9]
+
+
+def _ordered(steps, defined, storage):
+    barriers = []
+    for step in steps:
+        if step[2:3] in (["OpLoad"], ["OpAccessChain"]):
+            continue
+        if (step[0], len(step)) not in (
+            ("OpControlBarrier", 4),
+            ("OpMemoryBarrier", 3),
+        ):
+            return None
+        operands = []
+        for ident in step[1:]:
+            op, args = defined.get(ident, ("", []))
+            if op != "OpConstant" or len(args) != 2 or not args[1].isdecimal():
+                return None
+            operands.append(int(args[1]))
+        barriers.append(operands)
+    if not any(len(b) == 3 for b in barriers):
+        # Memory fences alone do not wait for the publishing invocation.
+        return False
+    if len(barriers) == 1:
+        execution, scope, semantics = barriers[0]
+    elif storage and len(barriers) == 3:
+        # Slang and rust-gpu bracket a workgroup rendezvous with two
+        # device fences. Only the fences need to cover the storage buffer.
+        before, control, after = barriers
+        if (
+            len(before) != 2
+            or before != after
+            or control not in ([2, 2, 0], [2, 2, 264])
+        ):
+            return None
+        execution = control[0]
+        scope, semantics = before
+    else:
+        return None
+    # Workgroup execution with acquire-release or stronger ordering for
+    # the affected memory. A broader device memory scope is also sufficient.
+    if execution != 2 or scope not in (1, 2) or not semantics & (0x8 | 0x10):
+        return None
+    # UniformMemory covers StorageBuffer, WorkgroupMemory covers Workgroup.
+    return bool(semantics & (0x40 if storage else 0x100))
 
 
 def synchronized(
@@ -153,32 +244,7 @@ def synchronized(
     label = [branch[1], "=", "OpLabel"]
     if path.count(label) != 1:
         return None
-    sync = []
-    fence = False
-    for step in path[path.index(label) + 1 :]:
-        if step[0] == "OpControlBarrier" and len(step) == 4:
-            sync.append(step[1:])
-        elif step[0] == "OpMemoryBarrier" and len(step) == 3:
-            # A memory fence alone does not wait for the publishing invocation.
-            # A split fence and control sequence needs its own proof.
-            fence = True
-        elif step[2:3] not in (["OpLoad"], ["OpAccessChain"]):
-            return None
-    if not sync:
-        return False
-    if fence or len(sync) != 1:
-        return None
-
-    constants = []
-    for ident in sync[0]:
-        op, args = defined.get(ident, ("", []))
-        if op != "OpConstant" or len(args) != 2 or not args[1].isdecimal():
-            return None
-        constants.append(int(args[1]))
-    execution, scope, semantics = constants
-    # Workgroup execution with acquire-release or stronger ordering for
-    # the affected memory. A broader device memory scope is also sufficient.
-    if execution != 2 or scope not in (1, 2) or not semantics & (0x8 | 0x10):
-        return None
-    # UniformMemory covers StorageBuffer, WorkgroupMemory covers Workgroup.
-    return bool(semantics & (0x40 if storage else 0x100))
+    steps = path[path.index(label) + 1 :]
+    if storage:
+        steps = _checked_read(steps, defined, code[reads[0]][4])
+    return _ordered(steps, defined, storage)

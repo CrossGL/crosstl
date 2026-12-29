@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 
-from . import rust_images, spellings
+from . import rust_images, spellings, workgroup_barrier
 from .dialect import Dialect
 from .model import VOID, Feature, Signature, Type
 
@@ -133,6 +133,12 @@ def checked_group_barrier(feature: Feature) -> bool:
             ("wgsl", "workgroupBarrier", "barrier", ""),
             ("wgsl", "storageBarrier", "memoryBarrierBuffer", ""),
             ("slang", "GroupMemoryBarrierWithGroupSync", "barrier", ""),
+            (
+                "slang",
+                "DeviceMemoryBarrierWithGroupSync",
+                "DeviceMemoryBarrierWithGroupSync",
+                "",
+            ),
             ("spirv", "OpControlBarrier", "barrier", "barrier"),
         }
         and (feature.language != "spirv" or feature.group == "core-barrier")
@@ -156,7 +162,7 @@ def collective_kernel(
         word, key = Type("uint"), "uin"
         # Publish in the memory class ordered by this operation. Keep the
         # storage word separate from every invocation's result slot.
-        if feature.name == "storageBarrier":
+        if feature.name in workgroup_barrier.STORAGE:
             cell = f"outp[{count}u]"
         else:
             declarations.append(dialect.workgroup(word, "tile"))

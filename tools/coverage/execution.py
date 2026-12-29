@@ -1832,7 +1832,7 @@ def _execute(
                     text,
                     _spirv_buffers(text)[0],
                     THREADS,
-                    storage=result.feature.name == "storageBarrier",
+                    storage=result.feature.name in workgroup_barrier.STORAGE,
                 )
                 for text in texts
             )
@@ -2119,7 +2119,11 @@ def _judge(
             return replace(
                 result, unrun="the shared word exchange lacks verified native results"
             )
-        memory = "storage" if result.feature.name == "storageBarrier" else "workgroup"
+        memory = (
+            "storage"
+            if result.feature.name in workgroup_barrier.STORAGE
+            else "workgroup"
+        )
         detail = (
             f"{where}, the translation {LOST_BARRIER}\n"
             "The native exchange matched every lane. The translated SPIR-V lacks a "

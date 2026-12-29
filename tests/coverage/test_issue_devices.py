@@ -47,6 +47,7 @@ def _open(row):
         ("wgsl", "workgroupBarrier", "naga"),
         ("wgsl", "storageBarrier", "naga"),
         ("slang", "GroupMemoryBarrierWithGroupSync", "slangc"),
+        ("slang", "DeviceMemoryBarrierWithGroupSync", "slangc"),
         ("spirv", "OpControlBarrier", ""),
     ],
 )
