@@ -63,6 +63,14 @@ class CudaFunctionPartsMixin:
                 self.value_array_struct_names,
             )
         )
+        # Only a compute stage has built-in parameters to copy.
+        written_parameters = (
+            written_parameter_names(
+                getattr(node, "body", None), self.function_parameters_by_name
+            )
+            if stage_name == "compute"
+            else set()
+        )
         value_array_copy_statements = []
         for param in param_list:
             if hasattr(param, "param_type"):
@@ -79,9 +87,7 @@ class CudaFunctionPartsMixin:
                 self.register_variable_type(param_name, declaration_type, param)
                 self.stage_builtin_aliases[param_name] = builtin_role
                 self.stage_builtin_alias_types[param_name] = declaration_type
-                if param_name in written_parameter_names(
-                    getattr(node, "body", None), self.function_parameters_by_name
-                ):
+                if param_name in written_parameters:
                     # The built-in's expression is not an lvalue, so a written one is copied to a local.
                     declarator = self.format_typed_declarator(
                         declaration_type, param_name

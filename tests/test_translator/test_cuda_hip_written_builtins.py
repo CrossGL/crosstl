@@ -39,6 +39,45 @@ void CSMain(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
 }
 """
 
+# The parameter is named like the function that builds its value. The first kernel only passes it to a function that has
+# an overload with an inout parameter.
+CONSTRUCTOR_NAMES = {
+    "overload": (
+        """
+RWStructuredBuffer<uint> outp : register(u0);
+uint readit(uint3 v) { return v.x; }
+uint readit(inout float v) { v += 1; return (uint)v; }
+
+[numthreads(4, 2, 2)]
+void CSMain(uint3 make_uint3 : SV_DispatchThreadID) {
+    outp[0] = readit(make_uint3);
+}
+"""
+    ),
+    "make_uint3": (
+        """
+RWStructuredBuffer<uint> outp : register(u0);
+
+[numthreads(4, 2, 2)]
+void CSMain(uint3 make_uint3 : SV_DispatchThreadID) {
+    make_uint3.y += 2;
+    outp[0] = make_uint3.y;
+}
+"""
+    ),
+    "make_uint2": (
+        """
+RWStructuredBuffer<uint> outp : register(u0);
+
+[numthreads(4, 2, 2)]
+void CSMain(uint2 make_uint2 : SV_DispatchThreadID) {
+    make_uint2.y += 2;
+    outp[0] = make_uint2.y;
+}
+"""
+    ),
+}
+
 # blockIdx (1, 2, 3), threadIdx (3, 1, 1) and blockDim (4, 2, 2): id starts as (7, 5, 7) and index as 15.
 RUN = """
 #include <cstdio>
@@ -121,14 +160,14 @@ def test_a_written_parameter_named_like_a_builtin_keeps_its_writes(tmp_path, bac
     assert "outp[gl_GlobalInvocationID.x] = gl_GlobalInvocationID.y;" in code
 
 
-@pytest.mark.parametrize("backend", ["cuda", "hip"])
-def test_the_kernel_reads_what_it_wrote(tmp_path, backend):
+def _run_on_host(tmp_path, source, backend):
+    """The six values the kernel stores, compiled as host C++."""
     compiler = shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
     if compiler is None:
         pytest.skip("no host C++ compiler is installed")
     code = "\n".join(
         line
-        for line in _translate(tmp_path, WRITTEN, backend).splitlines()
+        for line in _translate(tmp_path, source, backend).splitlines()
         if not line.startswith("#")
     )
     program = tmp_path / "kernel.cpp"
@@ -143,9 +182,37 @@ def test_the_kernel_reads_what_it_wrote(tmp_path, backend):
         [str(binary)], capture_output=True, text=True, check=True, timeout=60
     )
 
-    assert result.stdout.split() == ["20", "18", "8", "21", "30", "1"]
+    return result.stdout.split()
 
 
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_the_kernel_reads_what_it_wrote(tmp_path, backend):
+    values = _run_on_host(tmp_path, WRITTEN, backend)
+
+    assert values == ["20", "18", "8", "21", "30", "1"]
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+@pytest.mark.parametrize("name", CONSTRUCTOR_NAMES)
+def test_a_copy_does_not_hide_the_function_that_builds_it(tmp_path, backend, name):
+    code = _translate(tmp_path, CONSTRUCTOR_NAMES[name], backend)
+
+    function = "make_uint2" if name == "make_uint2" else "make_uint3"
+    width = function[-1]
+    assert f"uint{width} {function}_ = {function}((blockIdx.x" in code
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+@pytest.mark.parametrize("name", CONSTRUCTOR_NAMES)
+def test_a_parameter_named_like_a_constructor_keeps_its_value(tmp_path, backend, name):
+    assert _run_on_host(tmp_path, CONSTRUCTOR_NAMES[name], backend)[0] == "7"
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [WRITTEN, *CONSTRUCTOR_NAMES.values()],
+    ids=["written", *CONSTRUCTOR_NAMES],
+)
 @pytest.mark.parametrize(
     "backend, tool, flags",
     [
@@ -153,12 +220,14 @@ def test_the_kernel_reads_what_it_wrote(tmp_path, backend):
         ("hip", "hipcc", ["--offload-arch=gfx1100", "-std=c++17", "-c"]),
     ],
 )
-def test_the_reference_compiler_accepts_the_translation(tmp_path, backend, tool, flags):
+def test_the_reference_compiler_accepts_the_translation(
+    tmp_path, backend, tool, flags, kernel
+):
     compiler = shutil.which(tool)
     if compiler is None:
         pytest.skip(f"{tool} is not installed")
     source = tmp_path / ("probe.cu" if backend == "cuda" else "probe.hip")
-    source.write_text(_translate(tmp_path, WRITTEN, backend), encoding="utf-8")
+    source.write_text(_translate(tmp_path, kernel, backend), encoding="utf-8")
     result = subprocess.run(
         [compiler, *flags, str(source), "-o", str(tmp_path / "probe.o")],
         capture_output=True,

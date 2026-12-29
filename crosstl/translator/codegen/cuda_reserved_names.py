@@ -19,7 +19,7 @@ keep theirs: :mod:`.cuda_library_functions` renames the ones that start with ``_
 any other device function into its PTX symbol.
 
 A variable or parameter anywhere in the program that is named like ``blockIdx`` or another of CUDA's thread variables
-is renamed the same way (``blockIdx_``).
+is renamed the same way (``blockIdx_``), and so is one named ``make_uint2`` or ``make_uint3``.
 """
 
 from __future__ import annotations
@@ -31,9 +31,18 @@ from .. import ast as A
 from ..semantics.rewrite import child_slots, get_child
 
 # CUDA and HIP read the position of a thread from these variables, so a program's own ones may not hide them: the
-# generated ``blockIdx.x * blockDim.x + threadIdx.x`` would then read the program's.
+# generated ``blockIdx.x * blockDim.x + threadIdx.x`` would then read the program's. The two functions build a vector
+# of that position, also in the initializer of a local copy, which a parameter of the same name would hide.
 _THREAD_BUILTINS = frozenset(
-    {"threadIdx", "blockIdx", "blockDim", "gridDim", "warpSize"}
+    {
+        "threadIdx",
+        "blockIdx",
+        "blockDim",
+        "gridDim",
+        "warpSize",
+        "make_uint2",
+        "make_uint3",
+    }
 )
 
 __all__ = ["is_reserved_global_name", "rename_reserved_program_names"]
