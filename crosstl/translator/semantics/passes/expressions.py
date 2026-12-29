@@ -16,6 +16,7 @@ from ..buffer_identity import ask_host_about_buffers
 from ..comma_statements import split_comma_statements
 from ..complex_conversions import convert_registered_structures
 from ..composed_functions import lower_composed_functions
+from ..conditional_places import write_to_chosen_places
 from ..constant_table_arguments import copy_constant_arrays
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
@@ -101,7 +102,8 @@ def run(program, report, entry_point=None) -> None:
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
-    lower_local_references(program, report.target)
+    if lower_local_references(program, report.target):
+        write_to_chosen_places(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)

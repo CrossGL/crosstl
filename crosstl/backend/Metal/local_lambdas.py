@@ -238,6 +238,16 @@ def _is_subscript(masked: str, position: int) -> bool:
     return re.search(r"\breturn\Z", masked[max(position - 6, 0) : position + 1]) is None
 
 
+# What follows an expression in parentheses, or stands before it, when the expression may be written to.
+_WRITTEN_AFTER = re.compile(
+    r"(?:\s*(?:\.\s*\w+|\[[^\[\]]*\]))*\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--|\()"
+)
+_WRITTEN_BEFORE = re.compile(
+    r"(?:\+\+|--|(?<![\w\])&\s])\s*&|"
+    r"(?<!\w)(?!(?:return|case|else|if|for|while|switch)\b)\w+)\s*$"
+)
+
+
 def _free_identifiers(masked: str):
     """``(name, position)`` of the identifiers of ``masked`` that are no member and no qualified name."""
     for match in _IDENTIFIER.finditer(masked):
@@ -247,13 +257,36 @@ def _free_identifiers(masked: str):
         yield match.group(), match.start()
 
 
+def _chosen_objects(masked: str) -> str:
+    """The conditionals in parentheses that ``masked`` writes to, takes the address of or calls something with."""
+    found = []
+    opened = []
+    for position, character in enumerate(masked):
+        if character == "(":
+            opened.append(position)
+        elif character == ")" and opened:
+            start = opened.pop()
+            text = masked[start : position + 1]
+            if "?" in text and (
+                _WRITTEN_AFTER.match(masked, position + 1)
+                or _WRITTEN_BEFORE.search(masked[max(start - 80, 0) : start])
+            ):
+                found.append(text)
+    return " ".join(found)
+
+
 def _is_changed(masked: str, name: str) -> bool:
-    """Whether ``masked`` may change ``name``: an assignment, ``&name``, a method call or a call argument."""
+    """Whether ``masked`` may change ``name``: an assignment, ``&name``, a method call or a call argument.
+
+    So may the same of a conditional that can choose ``name``, and a reference to it.
+    """
     path = rf"(?<![\w.]){re.escape(name)}\b(?:\s*(?:\.\s*\w+|\[[^\[\]]*\]))*"
     return bool(
         re.search(rf"{path}\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--|\()", masked)
         or re.search(rf"(?:\+\+|--|(?<![\w\])&\s])\s*&)\s*{path}", masked)
         or re.search(rf"[(,]\s*{path}\s*(?=[,)])", masked)
+        or re.search(rf"[?:]\s*{path}\s*(?=[:,)])", _chosen_objects(masked))
+        or re.search(rf"&\s*\w+\s*(?:=[^;]*?|\(|\{{)\s*{path}\s*[;:)}}]", masked)
     )
 
 

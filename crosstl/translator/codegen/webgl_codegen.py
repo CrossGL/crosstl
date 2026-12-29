@@ -342,8 +342,8 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         ):
             return super().generate_glsl_ternary_expression(expr)
         condition = self.generate_glsl_boolean_context(expr.condition)
-        yes = self.generate_expression(expr.true_expr)
-        no = self.generate_expression(expr.false_expr)
+        yes = self.glsl_structure_arm(expr.true_expr, kind)
+        no = self.glsl_structure_arm(expr.false_expr, kind)
         if condition in ("true", "false"):
             return yes if condition == "true" else no
         mapped = self.map_type(kind)
