@@ -533,6 +533,12 @@ class _Lowering(ScopedWalker):
         ]
         name = f"device_{'volatile_' if volatile else ''}{verb}_{layout.text}"
         node = call(name, arguments)
+        if self.target in ("directx", "hlsl"):
+            if volatile:
+                self.refuse("a coherent or volatile buffer reference")
+            if layout.bits < 32:
+                self.refuse(f"a {layout.bits}-bit buffer reference access")
+            node.annotations["hlsl_device_access"] = (verb, layout.text)
         if verb == "load":
             node.annotations["cgl_rule_type"] = type_from_node(A.NamedType(layout.text))
         return node
@@ -904,6 +910,8 @@ class _Lowering(ScopedWalker):
         return name
 
     def atomic(self, name, place, operands, node):
+        if self.target in ("directx", "hlsl"):
+            self.refuse(f"{name} through a buffer reference", node)
         type_ = place.layout.text
         if type_ not in _ATOMIC_TYPES or place.lanes is not None:
             self.refuse(

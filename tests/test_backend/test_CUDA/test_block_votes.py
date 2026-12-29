@@ -147,8 +147,14 @@ def test_every_target_translates_the_votes(tmp_path, language, backend):
 @pytest.mark.parametrize(
     "language, backend, tool, flags",
     [
-        ("cuda", "cuda", "nvcc", ["-std=c++17", "-c"]),
-        ("hip", "hip", "hipcc", ["--offload-arch=gfx1100", "-std=c++17", "-c"]),
+        pytest.param("cuda", "cuda", "nvcc", ["-std=c++17", "-c"], id="cuda"),
+        pytest.param(
+            "hip",
+            "hip",
+            "hipcc",
+            ["--offload-arch=gfx1100", "-std=c++17", "-c"],
+            id="hip",
+        ),
     ],
 )
 def test_the_round_trip_compiles(tmp_path, language, backend, tool, flags):

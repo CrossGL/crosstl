@@ -189,3 +189,25 @@ def test_overloads_that_convert_different_arguments_stay_refused(tmp_path):
 
     with pytest.raises(MetalSourceMaterializationError, match="f missing T"):
         _translate(tmp_path, source, "directx")
+
+
+def test_value_template_parameters_skip_function_type_searches(monkeypatch):
+    from crosstl.backend.Metal import free_template_overloads as overloads
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    preprocessor = MetalPreprocessor()
+    source = "typedef void (integer)(float value); using boolean = int (*)(int);"
+    searched = []
+    search = overloads.re.search
+
+    def record(pattern, text, *args, **kwargs):
+        if text is source:
+            searched.append(pattern)
+        return search(pattern, text, *args, **kwargs)
+
+    monkeypatch.setattr(overloads.re, "search", record)
+    for name in ("int", "bool", "short", "long", "char", "float", "double"):
+        assert overloads._function_type_parameters(preprocessor, name, source) is None
+    assert not searched
+    for name in ("integer", "boolean"):
+        assert overloads._function_type_parameters(preprocessor, name, source)

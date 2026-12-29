@@ -38,7 +38,6 @@ METAL_INSTANTIATION_STATE = (
 # Methods compared by identity, so a replaced class-level implementation never
 # reuses a result computed by an earlier one.
 METAL_INSTANTIATION_GUARDS = (
-    "_find_raw_mlx_kernel_instantiations",
     "_find_declared_mlx_kernel_instantiations",
     "_find_declared_template_instantiations",
     "_dedupe_template_instantiations",

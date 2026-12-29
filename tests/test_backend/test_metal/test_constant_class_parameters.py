@@ -79,3 +79,136 @@ kernel void k(device int* o [[buffer(0)]]) { o[0] = twice(Int<4>{}, o[1]); }
 """,
     )
     assert "n = 2 * step;" in code
+
+
+def nested_constant():
+    prelude = PRELUDE.format(
+        head="typename", name="integral_constant", suffix="thread noexcept"
+    )
+    return prelude.replace(
+        "template <typename", "namespace lib { namespace tile {\ntemplate <typename"
+    )
+
+
+MEMBER = """
+template <typename T> struct Output {
+    template <typename Step>
+    METAL_FUNC static void write(device T* dst, Step step) {
+        dst[step * 2] = T(7);
+    }
+    METAL_FUNC void run(device T* dst) const thread {
+        Output<T>::write(dst, Int<3>{});
+    }
+};
+} }
+"""
+KERNEL = """
+kernel void go(device float* dst [[buffer(0)]]) {
+    lib::tile::Output<float> x;
+    x.run(dst);
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "",
+        "template <int I> using Int = float;",
+        "namespace other { template <int I> using Int = uint; }",
+    ],
+)
+def test_member_helper_retains_the_class_namespace(tmp_path, other):
+    source = nested_constant().replace("namespace lib", other + "\nnamespace lib")
+    code = translate(tmp_path, source + MEMBER + KERNEL)
+    assert "integral_constant_int_3 step" in code
+    assert "dst[3 * 2] = float(7);" in code
+    assert "Int<" not in code
+
+
+def test_nested_constant_does_not_replace_a_runtime_float(tmp_path):
+    source = nested_constant().replace(
+        "namespace lib", "template <int I> using Int = float;\nnamespace lib"
+    )
+    source += MEMBER + "float plain(Int<3> arg) { return arg + 1.0f; }\n"
+    source += KERNEL.replace("x.run(dst);", "x.run(dst); dst[7] = plain(dst[0]);")
+    code = translate(tmp_path, source)
+    assert "float plain(float arg)" in code
+    assert "return arg + 1.0;" in code
+    assert "dst[3 * 2]" in code
+
+
+def test_qualified_names_imports_and_shadowing_in_parameter_lookup():
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    source = nested_constant() + """} }
+namespace other {
+    template <typename T, T v> struct integral_constant { T field; };
+    template <int v> using Int = integral_constant<int, v>;
+    int plain(Int<4> s) { return s + 1; }
+}
+int qualified(lib::tile::Int<5> s) { return s + 2; }
+int direct(::lib::tile::Int<6> s) { return s + 3; }
+using namespace lib::tile;
+int imported(Int<7> s) { return s + 4; }
+"""
+    code = MetalPreprocessor().preprocess(source)
+    assert "return s + 1;" in code
+    assert "return 5 + 2;" in code
+    assert "return 6 + 3;" in code
+    assert "return 7 + 4;" in code
+
+
+def test_member_namespace_does_not_survive_reusing_a_preprocessor():
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    preprocessor = MetalPreprocessor()
+    preprocessor.preprocess(nested_constant() + MEMBER + KERNEL)
+    assert (
+        preprocessor.lowered_member_namespaces["Output_float__write__Int_3"]
+        == "lib::tile"
+    )
+    preprocessor.preprocess("float plain(float x) { return x; }")
+    assert not preprocessor.lowered_member_namespaces
+
+
+def test_direct_class_argument_keeps_its_conversion(tmp_path):
+    # The preprocessor materializes a direct class instantiation and the
+    # generator calls its conversion operator at the arithmetic use.
+    code = translate(
+        tmp_path,
+        nested_constant() + """} }
+int direct(::lib::tile::integral_constant<int, 6> s) { return s + 3; }
+kernel void go(device int* dst [[buffer(0)]]) {
+    dst[0] = direct(::lib::tile::integral_constant<int, 6>{});
+}
+""",
+    )
+    assert "return 6;" in code
+    assert "return integral_constant_int_6__operator_value_type(s) + 3;" in code
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ["using lib::tile::Int;", "using ::lib::tile::Int;", "using namespace lib::tile;"],
+)
+def test_imported_constant_keeps_its_conversion(tmp_path, declaration):
+    source = nested_constant() + "} }\n" + declaration + """
+int read(Int<6> x) { return x + 3; }
+kernel void go(device int* dst [[buffer(0)]]) { dst[0] = read(Int<6>{}); }
+"""
+    assert "return 6 + 3;" in translate(tmp_path, source)
+
+
+def test_inner_using_declaration_does_not_change_a_global_alias():
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    source = nested_constant() + """} }
+template <int I> using Int = float;
+namespace local { using lib::tile::Int; }
+namespace local { int read(Int<7> x) { return x + 5; } }
+float other(Int<7> x) { return x + 3.0f; }
+"""
+    code = MetalPreprocessor().preprocess(source)
+    assert "return 7 + 5;" in code
+    assert "return x + 3.0f;" in code

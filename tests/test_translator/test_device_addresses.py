@@ -1,4 +1,4 @@
-"""Buffer references in SPIR-V and Slang output read and write the bytes the GLSL program does."""
+"""Buffer references in SPIR-V, Slang and Vulkan HLSL output read and write the bytes the GLSL program does."""
 
 import re
 import shutil
@@ -127,10 +127,18 @@ def _module(tmp_path, source, target, extension):
             assembly = _assembly(tmp_path, assembly, "comp")
         elif target == "slang":
             assembly = execution.as_spirv(target, assembly)
+        elif target == "hlsl-vulkan":
+            diagnostics = []
+            assembly = execution.as_spirv("hlsl", assembly, diagnostics=diagnostics)
+            assert assembly, diagnostics
+            assert "OpCapability PhysicalStorageBufferAddresses" in assembly
+            assert " Aligned " in assembly
         assert assembly
     text = tmp_path / f"{target}.spvasm"
     text.write_text(assembly)
     subprocess.run(["spirv-as", str(text), "-o", str(binary)], check=True)
+    if target == "hlsl-vulkan":
+        subprocess.run(["spirv-val", str(binary)], check=True)
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
     return binary, entry.group(1)
 
@@ -701,3 +709,72 @@ def test_an_address_needs_a_target_with_device_memory(tmp_path):
     path.write_text(HLSL_POINTERS + HLSL_PROGRAMS["structures"] + "}\n")
     with pytest.raises(TranslationDiagnostic, match="64-bit address"):
         crosstl.translate(str(path), backend="wgsl", format_output=False)
+
+
+@pytest.mark.parametrize("name", ["values", "structures", "steps"])
+@pytest.mark.parametrize("extension", ["comp", "spvasm"])
+def test_vulkan_hlsl_reaches_the_same_addressed_words(tmp_path, name, extension):
+    env = _need("glslangValidator", "dxc", "spirv-dis", "spirv-as", "spirv-val")
+    glsl = f"{HEADER}void main() {{ {BODIES[name]} }}\n"
+    expected = _run(tmp_path, env, glsl, "reference")
+    source = glsl if extension == "comp" else _assembly(tmp_path, glsl, "comp")
+    assert _run(tmp_path, env, source, "hlsl-vulkan", extension) == expected
+    assert any(expected[2])
+
+
+def test_vulkan_hlsl_keeps_alignment_and_64_bit_push_fields(tmp_path):
+    source = """#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+layout(local_size_x=1) in;
+layout(buffer_reference, scalar, buffer_reference_align=4) readonly buffer Packed {
+    vec3 p;
+    float w;
+};
+layout(buffer_reference, std430, buffer_reference_align=8) buffer Output { vec2 result; };
+layout(push_constant) uniform Inputs { Packed src; Output dest; } params;
+void main() {
+    params.dest.result = params.src.p.xy + params.src.w;
+}
+"""
+    path = tmp_path / "addresses.comp"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend="hlsl-vulkan", format_output=False)
+    assert "[[vk::offset(0)]] uint64_t src;" in code
+    assert "[[vk::offset(8)]] uint64_t dest;" in code
+    assert "vk::RawBufferLoad<float3>(src, 4)" in code
+    assert "vk::RawBufferLoad<float>((src + uint64_t(12u)), 4)" in code
+    assert re.search(r"vk::RawBufferStore<float2>\(dest, .*?, 8\);", code)
+    with pytest.raises(TranslationDiagnostic, match="buffer reference"):
+        crosstl.translate(str(path), backend="directx", format_output=False)
+
+
+def test_vulkan_hlsl_preserves_user_device_function_names(tmp_path):
+    path = tmp_path / "ordinary.comp"
+    path.write_text("""#version 450
+layout(local_size_x=1) in;
+layout(binding=0, std430) buffer Result { float value; };
+float device_load_float(float x) { return x + 1.0; }
+void main() { value = device_load_float(value); }
+""")
+    code = crosstl.translate(str(path), backend="hlsl-vulkan", format_output=False)
+    assert "device_load_float(" in code and "RawBufferLoad" not in code
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (HEADER + "void main() { atomicAdd(at.node.count, 1u); }", "atomicAdd"),
+        (
+            HEADER.replace("buffer Words", "coherent buffer Words")
+            + "void main() { o[0] = float(at.words.w[0]); }",
+            "coherent or volatile",
+        ),
+        (NARROW_BLOCK, "8-bit"),
+    ],
+)
+def test_vulkan_hlsl_refuses_unrepresentable_accesses(tmp_path, source, reason):
+    path = tmp_path / "access.comp"
+    path.write_text(source)
+    with pytest.raises(DeviceAddressError, match=reason):
+        crosstl.translate(str(path), backend="hlsl-vulkan", format_output=False)

@@ -1120,17 +1120,12 @@ class OpenGLCompoundStatementMixin:
             immutable_reference = isinstance(
                 binding_type, ReferenceType
             ) and not getattr(binding_type, "is_mutable", False)
-            return (
-                "const "
-                if immutable_reference
-                or qualifiers
-                & {
-                    "const",
-                    "constant",
-                    "readonly",
-                }
-                else ""
-            )
+            constant = immutable_reference or qualifiers & {
+                "const",
+                "constant",
+                "readonly",
+            }
+            return "const " if constant and self.glsl_computed_const_allowed() else ""
         self.raise_glsl_for_in_iterable_error(
             node,
             pattern,

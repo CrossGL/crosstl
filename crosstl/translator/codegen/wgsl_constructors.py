@@ -7,8 +7,8 @@ from ..ast import (
     UnaryOpNode,
 )
 from .generic_struct_utils import named_struct_constructor_arguments
-from .wgsl_clip_distances import scalar_clip_distance_value
 from .wgsl_matrix_resize import wgsl_matrix_diagonal, wgsl_matrix_resize
+from .wgsl_whole_stage_members import wgsl_stage_structure_value
 
 
 class WGSLConstructorMixin:
@@ -26,16 +26,15 @@ class WGSLConstructorMixin:
                 if hasattr(member, "member_type")
             ]
             arguments = named_struct_constructor_arguments(struct_name, node, fields)
-            args = ", ".join(
-                scalar_clip_distance_value(
-                    self,
-                    struct_name,
-                    field_name,
-                    self.generate_expression_for_target(arg, field_type),
-                )
-                for (field_name, _), (arg, field_type) in zip(fields, arguments)
+            return wgsl_stage_structure_value(
+                self,
+                struct_name,
+                self.type_name_string(node.constructor_type),
+                [
+                    self.generate_expression_for_target(arg, field_type)
+                    for arg, field_type in arguments
+                ],
             )
-            return f"{self.type_name_string(node.constructor_type)}({args})"
         if len(node.arguments) == 1:
             narrowed = self.generate_vector_narrowing_conversion(
                 node.constructor_type, node.arguments[0]

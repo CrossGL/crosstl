@@ -524,6 +524,7 @@ def test_preprocessor_function_like_macro_expansion():
 
 def test_preprocessor_materializes_mlx_instantiate_kernel_macros():
     code = """
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     #define instantiate_arange(name, itype, offset) \\
         instantiate_kernel("arange" #name, arange, itype, offset)
 
@@ -554,6 +555,7 @@ def test_preprocessor_materializes_mlx_instantiate_kernel_macros():
 
 def test_preprocessor_materializes_multiline_project_instantiation_macro():
     code = """
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     #define instantiate_copy(name, type) \\
         instantiate_kernel("copy_" #name, copy, type)
 
@@ -583,6 +585,7 @@ def test_preprocessor_materializes_multiline_project_instantiation_macro():
 
 def test_preprocessor_materializes_mlx_instantiations_with_template_defaults():
     code = """
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     #define instantiate_rope(name, type, idx_type) \\
         instantiate_kernel("rope_" #name, rope, type, idx_type)
 
@@ -869,6 +872,7 @@ def test_preprocessor_does_not_fall_back_past_variadic_partial_trait():
 
 def test_preprocessor_materializes_multiple_mlx_instantiations_from_one_macro():
     code = """
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     #define instantiate_copy_pair(name, type) \\
         instantiate_kernel("s_copy" #name, copy_s, type, type, 1) \\
         instantiate_kernel("v_copy" #name, copy_v, type, type, 1)
@@ -4260,6 +4264,7 @@ def test_preprocessor_resolves_local_alias_before_struct_specialization_selectio
         out[0] = T(Limits<U>::finite_min);
     }}
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("use_limit_float", use_limit, float)
     """
 
@@ -4411,6 +4416,7 @@ def test_preprocessor_materializes_nested_struct_from_local_conditional_constant
         out[0] = T(sizeof(tile.values));
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("compute_float", compute, float, 2, 4, true)
     instantiate_kernel("compute_float_row_major", compute, float, 2, 4, false)
     """
@@ -4454,6 +4460,7 @@ def test_preprocessor_propagates_constexpr_helper_results_to_local_array_and_cal
         output[0] = values[0];
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("dispatch_float_4", dispatch, float, 4)
     """
 
@@ -4503,6 +4510,7 @@ def test_preprocessor_resolves_namespace_constexpr_during_materialization():
         output[0] = values[0];
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("dispatch_float_4", dispatch, float, 4)
     }
     """
@@ -4543,6 +4551,7 @@ def test_preprocessor_does_not_import_constexpr_from_unrelated_namespace(
         consume<values_per_thread>(output);
     }}
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("dispatch_4", dispatch, 4)
     }}
     """
@@ -4569,6 +4578,7 @@ def test_preprocessor_parameter_shadows_namespace_constexpr_during_materializati
         consume<values_per_thread>(output);
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("dispatch_4", dispatch, 4)
     }
     """
@@ -4836,6 +4846,7 @@ def test_preprocessor_resolves_scalar_alias_from_selected_partial_specialization
         out[0] = uint(value);
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("select_word_pow2", select_word, 4)
     instantiate_kernel("select_word_non_pow2", select_word, 3)
     """
@@ -4871,6 +4882,7 @@ def test_preprocessor_resolves_remove_cv_before_pointer_trait_specialization():
         dst[0] = static_cast<U>(src[0]);
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("copy_value_float", copy_value, device float*)
     """
 

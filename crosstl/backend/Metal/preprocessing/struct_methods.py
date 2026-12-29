@@ -498,6 +498,11 @@ class MetalStructMethodMixin:
         return_type = self._canonicalize_struct_scoped_type(
             method.return_type, struct, structs_by_name
         )
+        # The helper is emitted at global scope. Its types still look up
+        # unqualified aliases in the namespace of the original class.
+        namespace = self._materialized_struct_specialization_namespaces.get(struct.name)
+        if namespace:
+            self.lowered_member_namespaces[method.free_name] = namespace
         self._record_known_member_function_return_type(method.free_name, return_type)
         specialized_body = self._specialize_concrete_method_body(
             struct, method, method.body, structs_by_name

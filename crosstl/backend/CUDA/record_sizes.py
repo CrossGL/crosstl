@@ -29,6 +29,7 @@ from .array_extents import (
 from .buffer_layout_import import RecordAttributes, declared_placement
 from .function_templates import template_parameters
 from .record_types import base_names, walk
+from .record_union_sizes import UnionQueries
 
 __all__ = ["Layouts", "fold_record_sizes", "operand_type"]
 
@@ -327,6 +328,7 @@ def operand_type(operand, layouts, types, function):
 def fold_record_sizes(program, types, language="CUDA"):
     """Write the sizes, alignments and offsets that ``program`` asks of its structures; ``types`` is a ``TypeReader``."""
     layouts = Layouts(program, language)
+    unions = UnionQueries(layouts)
     functions = [
         item
         for name in ("functions", "kernels", "statements")
@@ -338,12 +340,16 @@ def fold_record_sizes(program, types, language="CUDA"):
             for field, value in list(vars(node).items()):
                 if isinstance(value, list):
                     for index, item in enumerate(value):
-                        value[index] = _folded(item, layouts, types, function)
+                        value[index] = _folded(item, layouts, types, function, unions)
                 elif isinstance(value, FunctionCallNode):
-                    setattr(node, field, _folded(value, layouts, types, function))
+                    setattr(
+                        node, field, _folded(value, layouts, types, function, unions)
+                    )
+
+    unions.discard_measured_only(program)
 
 
-def _folded(call, layouts, types, function):
+def _folded(call, layouts, types, function, unions):
     if not isinstance(call, FunctionCallNode) or not isinstance(call.name, str):
         return call
     arguments = call.args or []
@@ -351,6 +357,8 @@ def _folded(call, layouts, types, function):
         if not isinstance(arguments[0], str) or not isinstance(arguments[1], str):
             return call
         offset = layouts.offset(arguments[0].strip(), arguments[1])
+        if offset is None:
+            offset = unions.query(arguments[0].strip(), 2, arguments[1].strip())
         return call if offset is None else str(offset)
     index = _SIZE_CALLS.get(call.name)
     if index is None or len(arguments) != 1:
@@ -359,4 +367,5 @@ def _folded(call, layouts, types, function):
     if text is None or (index == 0 and layouts.is_common(text)):
         return call
     placed = layouts.layout(text)
-    return call if placed is None else str(placed[index])
+    result = unions.query(text, index) if placed is None else placed[index]
+    return call if result is None else str(result)
