@@ -62,6 +62,7 @@ _CONVERTS_HALF_BITS = frozenset({"cuda", "hip", "opencl", "mojo"})
 _INT = HubType("i", 32)
 _UINT = HubType("u", 32)
 _FLOAT = HubType("f", 32)
+_HALF2 = HubType("f", 16, 2)
 _SPELLINGS = {"i": ("int", "ivec"), "u": ("uint", "uvec"), "f": ("float", "vec")}
 
 # Intrinsic -> its parameter types. ``None`` stands for a scalar or vector whose lanes the call fixes.
@@ -130,6 +131,14 @@ _SOURCES = {
         (),
         """float @dot2add(vec2 a, vec2 b, float c) {
     return a.x * b.x + a.y * b.y + c;
+}""",
+    ),
+    # DXC's SPIR-V lowering multiplies two half2 vectors, then widens the
+    # products before both additions (DirectXShaderCompiler #7861).
+    "dot2add_half": (
+        (),
+        """float @dot2add_half(f16vec2 a, f16vec2 b, float c) {
+    return float(a.x * b.x) + float(a.y * b.y) + c;
 }""",
     ),
     # A reference byte of 0 masks its difference out.
@@ -313,13 +322,21 @@ def helper_program_source(names, converts_bits=False) -> str:
     return "\n".join(_source(*key) for key in keys)
 
 
-def lower_hlsl_intrinsics(program, target) -> int:
+def lower_hlsl_intrinsics(program, target, *, source=None) -> int:
     """Rewrite HLSL intrinsics that ``target`` lacks in place; returns how many calls were rewritten."""
     target = str(target or "").lower()
     native = _NATIVE.get(target, frozenset())
     if native is _EVERYTHING or not isinstance(program, A.ShaderNode):
         return 0
-    walker = _Intrinsics(program, native)
+    # Compare these emitters with DXC on Vulkan. DirectX and Slang keep
+    # their native intrinsic and its own arithmetic contract.
+    half_products = source in ("directx", "hlsl") and target in (
+        "rust",
+        "vulkan",
+        "opengl",
+        "wgsl",
+    )
+    walker = _Intrinsics(program, native, half_products)
     walker.run_program()
     if not walker.needed:
         return 0
@@ -386,7 +403,9 @@ def _definition(name, lanes, converts_bits):
 
 def _reserved_names(source):
     """``source`` with its parameters and variables renamed, so that none hides a resource of the program."""
-    names = set(re.findall(r"\b(?:uint|int|float|bool|[iu]?vec[234]) (\w+)", source))
+    names = set(
+        re.findall(r"\b(?:uint|int|float|bool|[iu]?vec[234]|f16vec2) (\w+)", source)
+    )
     for name in names:
         source = re.sub(rf"(?<![.@])\b{name}\b", f"cgl_{name}", source)
     return source
@@ -398,8 +417,9 @@ def _spelling(value):
 
 
 class _Intrinsics(ScopedWalker):
-    def __init__(self, program, native):
+    def __init__(self, program, native, half_products):
         super().__init__(program)
+        self.half_products = half_products
         self.names = (
             (frozenset(_PARAMETERS) | frozenset(_BY_LANES))
             - native
@@ -416,7 +436,12 @@ class _Intrinsics(ScopedWalker):
             return
         arguments = list(node.arguments or [])
         types = [self.scope.infer(argument) for argument in arguments]
-        parameters, lanes = self._parameters(name, types)
+        # Legacy HLSL half2 resolves to float2 and keeps its wider products.
+        if self.half_products and name == "dot2add" and types[:2] == [_HALF2, _HALF2]:
+            name = "dot2add_half"
+            parameters, lanes = (_HALF2, _HALF2, _FLOAT), 1
+        else:
+            parameters, lanes = self._parameters(name, types)
         if parameters is None or len(parameters) != len(arguments):
             return
         for index, (value, parameter) in enumerate(zip(types, parameters)):
