@@ -67,17 +67,19 @@ def test_only_projected_webgl_scalar_pairs_use_two_devices():
         assert not webgl_pairs.matches(row.feature, replace(f, language="gles"))
 
 
-@pytest.mark.parametrize("name,category", sorted(webgl_pairs.FRAGMENTS.items()))
+@pytest.mark.parametrize("name,category", sorted(webgl_pairs.ORIGINALS.items()))
 @pytest.mark.parametrize("target", ("glsl", "gles"))
-def test_fragment_pairs_use_both_unmodified_programs(
+def test_graphics_pairs_use_both_unmodified_programs(
     monkeypatch, name, category, target
 ):
-    feature = Feature("webgl", category, name, None, stage="fragment")
+    stage = "vertex" if name in webgl.VERTEX else "fragment"
+    feature = Feature("webgl", category, name, None, stage=stage)
     other = replace(feature, language=target)
     assert webgl_pairs.matches(feature, other)
     for change in (
         dict(target="vulkan"),
         dict(stage="compute"),
+        dict(stage="fragment" if stage == "vertex" else "vertex"),
         dict(category="function"),
         dict(spelling="alias"),
         dict(extension="GL_EXT_other"),
@@ -97,16 +99,42 @@ def test_fragment_pairs_use_both_unmodified_programs(
     monkeypatch.setattr(runner, "_validated", validate)
     row = pairs.run_pair(feature, "webgl", target, other)
     assert execution.executable(row)
-    assert row.sources == (saved["probe.frag"], saved["translated.frag"])
+    suffix = "vert" if stage == "vertex" else "frag"
+    assert row.sources == (saved[f"probe.{suffix}"], saved[f"translated.{suffix}"])
     assert not row.companion_sources and not any("projected" in key for key in saved)
     for language, shader in zip(("webgl", target), row.sources, strict=True):
-        assert (language, shader, "fragment") in checked
+        assert (language, shader, stage) in checked
     assert not execution.executable(
         replace(row, feature=replace(feature, stage="compute"))
     )
     assert not execution.executable(replace(row, sources=(row.sources[0], "")))
     assert not execution.executable(replace(row, companion_sources=row.sources))
     assert not execution.executable(replace(row, partner_target="vulkan"))
+
+
+@pytest.mark.parametrize(
+    "name", ("vertex", "vertex-index", "instance-index", "point-size")
+)
+def test_feedback_needs_all_instances_and_the_trailing_guard(name):
+    stage = Feature("webgl", webgl_pairs.VERTICES[name], name, None, stage="vertex")
+    row = Result(
+        stage, "pair", "supported", into="gles", sources=("native", "translated")
+    )
+    values = list(webgl._positions(name))
+    assert len(values) == 6 * (5 if name == "point-size" else 4) + 4
+    assert values[-4:] == [-99] * 4
+    valid = {"values": values}
+    for missing in (1, 4, 5, 12):
+        short = {"values": values[:-missing]}
+        for pair in ([valid, short], [short, valid]):
+            result = webgl._judge(row, "Mesa", pair, device=webgl_pairs.device("gles"))
+            assert not result.runtime and "incomplete readback" in result.unrun
+    # Equal vertex results do not establish position invariance by themselves.
+    assert not execution.executable(
+        replace(
+            row, feature=replace(stage, name="invariant-position", category="graphics")
+        )
+    )
 
 
 def test_witness_writes_cannot_hide_other_body_or_guard_changes():

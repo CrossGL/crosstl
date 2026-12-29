@@ -364,6 +364,13 @@ For fragment depth, require the active depth output and run four depth-equality
 draws. Each draw must leave exactly one column colored. Check guard pixels on
 every attachment and pass.
 
+For vertex, vertex-index, instance-index and point-size pairs, both APIs
+capture the original programs' interleaved transform feedback. The GL target
+must accept the vec4 position at location zero and expose the expected position
+and optional point-size fields. Compare all three vertices of both instances
+and the untouched tail against the corresponding WebGL records and independent
+host arithmetic. Position invariance needs separate evidence.
+
 Both APIs check the complete layout of the optional `Params` block before
 assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target
 includes std140 tail padding beyond the last reflected field. All other

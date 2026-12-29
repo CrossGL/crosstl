@@ -114,6 +114,17 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
     assert not matrix(
         replace(coords, feature=replace(coords.feature, category="function"))
     ).findings
+    vertex = replace(
+        invalid,
+        feature=Feature("webgl", "graphics", "instance-index", None, stage="vertex"),
+    )
+    (feedback,) = matrix(vertex).findings
+    assert items_of(feedback.body) == {
+        f"runtime/{runtime}/webgl/gles/graphics/instance-index"
+    }
+    assert not matrix(
+        replace(vertex, feature=replace(vertex.feature, name="invariant-position"))
+    ).findings
     for name in ("acos", "clamp"):
         assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings

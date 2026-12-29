@@ -1,4 +1,4 @@
-"""Exact fragment comparisons between Chromium WebGL 2 and desktop or ES llvmpipe."""
+"""Exact graphics comparisons between Chromium WebGL 2 and desktop or ES llvmpipe."""
 
 from __future__ import annotations
 
@@ -32,9 +32,18 @@ FRAGMENTS = {
 }
 
 
+VERTICES = {
+    "vertex": "stage",
+    "vertex-index": "graphics",
+    "instance-index": "graphics",
+    "point-size": "graphics",
+}
+ORIGINALS = {**FRAGMENTS, **VERTICES}
+
+
 def measured_name(category, name):
-    if name in FRAGMENTS:
-        return FRAGMENTS[name] == category
+    if name in ORIGINALS:
+        return ORIGINALS[name] == category
     if webgl_textures.named(category, name):
         return True
     if category == "resource":
@@ -49,8 +58,11 @@ def measured_name(category, name):
 
 
 def _construct(feature):
+    stage = "compute"
+    if feature.name in ORIGINALS:
+        stage = "vertex" if feature.name in VERTICES else "fragment"
     return (
-        feature.stage == ("fragment" if feature.name in FRAGMENTS else "compute")
+        feature.stage == stage
         and feature.category != "function"
         and not any(
             (
@@ -150,7 +162,7 @@ def accepts(row):
             return False
     elif row.companion_sources:
         return False
-    if row.feature.name in FRAGMENTS:
+    if row.feature.name in ORIGINALS:
         return _construct(row.feature) and all(row.sources)
     names = webgl._uniform_inputs(row)
     if webgl_textures.named(row.feature.category, row.feature.name):
@@ -227,8 +239,8 @@ def _draws(items, root):
                 yield index, replace(row, unrun=f"on {DEVICES[row.into]}, {reason}")
                 continue
             projection = (
-                "Unmodified fragment readback."
-                if row.feature.name in FRAGMENTS
+                f"Unmodified {row.feature.stage} readback."
+                if row.feature.name in ORIGINALS
                 else "Projected color readback."
             )
             kind = companion_kind(row.feature)

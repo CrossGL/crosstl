@@ -625,12 +625,13 @@ def _webgl_pair(row, probe, translated):
     """Preserve the original body and separately validate any companion."""
     feature = row.feature
     source = feature.language
-    verdict = runner._validated(source, probe.source, "fragment", probe.entry)
+    stage = "vertex" if feature.stage == "vertex" else "fragment"
+    verdict = runner._validated(source, probe.source, stage, probe.entry)
     if not verdict.accepted:
         return replace(
-            row, unrun=f"native original fragment failed validation\n{verdict.log}"
+            row, unrun=f"native original {stage} failed validation\n{verdict.log}"
         )
-    if feature.name in execution.webgl_pairs.FRAGMENTS:
+    if feature.name in execution.webgl_pairs.ORIGINALS:
         return replace(row, sources=(probe.source, translated))
     color = execution.webgl.projection(feature, pair=True)
     visible = probes.build(

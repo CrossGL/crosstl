@@ -1353,6 +1353,64 @@ def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
     _assert_draws(cases, expected)
 
 
+def test_webgl_vertex_feedback_on_the_real_browser_and_both_egl_contexts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import features, pairs
+
+    catalog = {f.name: f for f in features.load("webgl", offline=True)}
+    changes = {
+        "vertex": [
+            ("position * 2.0", "position * 1.0"),
+            ("position * 2.0", "position.zwxy * 2.0"),
+            ("position * 2.0", "vec4(position.xyz * 2.0, position.w)"),
+        ],
+        "point-size": [
+            ("gl_PointSize = 2.0", "gl_PointSize = 1.0"),
+            ("position * 2.0", "position * 1.0"),
+            ("gl_PointSize = 2.0", "gl_PointSize = 2.0 + float(gl_InstanceID)"),
+        ],
+        "vertex-index": [
+            ("gl_VertexID", x) for x in ("gl_InstanceID", "0", "gl_VertexID % 2")
+        ],
+        "instance-index": [
+            ("gl_InstanceID", x) for x in ("gl_VertexID", "0", "1 - gl_InstanceID")
+        ],
+    }
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = {f.name: f for f in features.load(target, offline=True)}
+        for name, mutations in changes.items():
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            cases.append(row)
+            expected.append((target, "pass"))
+            for before, after in mutations:
+                assert before in shader
+                cases.append(
+                    replace(row, sources=(native, shader.replace(before, after)))
+                )
+                expected.append((target, execution.DIVERGED))
+            moved = shader.replace("location = 0", "location = 1")
+            cases.append(replace(row, sources=(native, moved)))
+            expected.append((target, execution.REBOUND))
+            before, after = mutations[0]
+            assert before in native
+            cases.append(
+                replace(
+                    row,
+                    sources=(
+                        native.replace(before, after),
+                        shader.replace(before, after),
+                    ),
+                )
+            )
+            expected.append((target, "native"))
+    assert len(cases) == 48
+    _assert_draws(cases, expected)
+
+
 def _check_bindings(catalog, changes, bad_reference):
     from tools.coverage import features, pairs
 

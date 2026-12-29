@@ -333,8 +333,14 @@ def _render(driver, context, source, names, samples, feature):
             stack.callback(resource.release)
             return resource
 
-        from .webgl_pairs import FRAGMENTS
+        from .webgl_pairs import FRAGMENTS, VERTICES
 
+        if feature in VERTICES:
+            from . import webgl_pair_feedback
+
+            color = own(context.renderbuffer((1, 1), components=4, dtype="f4"))
+            _framebuffer(driver._gl, [color], stack)
+            return webgl_pair_feedback.capture(driver, context, source, feature, own)
         if feature in FRAGMENTS:
             return _fragment(driver, context, source, feature, stack, own)
         program = own(
@@ -414,7 +420,7 @@ def _version(es, feature):
 
 def draw(driver, api, identity, job):
     """Use the isolated EGL worker and its exact compiler profile."""
-    from . import linking
+    from . import linking, webgl_pairs
 
     if identity != f"{api}-llvmpipe":
         return {"unrun": "no llvmpipe context"}
@@ -423,9 +429,10 @@ def draw(driver, api, identity, job):
     es = api == "opengles"
     if not version or version.startswith("OpenGL ES") != es:
         return {"unrun": "unexpected GL context"}
+    stage = "vertex" if job["feature"] in webgl_pairs.VERTICES else "fragment"
     if not source.startswith(_version(es, job["feature"])):
-        return {"unrun": "unexpected translated fragment version"}
-    checked = driver.link(linking.SHADER_TYPES["fragment"], source)
+        return {"unrun": f"unexpected translated {stage} version"}
+    checked = driver.link(linking.SHADER_TYPES[stage], source)
     if checked["status"] != "linked":
         return {"rejected": linking._said(checked), "version": version}
     try:
