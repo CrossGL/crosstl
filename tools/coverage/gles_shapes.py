@@ -64,7 +64,7 @@ def expected(feature, coordinates):
     return 1 + 4 * (x + _SIDE * (y + _SIDE * layer))
 
 
-def _texture(driver, stack, slot, target):
+def bind_target(driver, stack, slot, target):
     """Bind a texture target that ModernGL does not expose."""
     active, texture = _I(), _U()
     driver._gl("glGetIntegerv", None, _U, ctypes.POINTER(_I))(
@@ -77,6 +77,7 @@ def _texture(driver, stack, slot, target):
     delete = driver._gl("glDeleteTextures", None, _I, ctypes.POINTER(_U))
     stack.callback(delete, 1, ctypes.byref(texture))
     driver._gl("glBindTexture", None, _U, _U)(target, texture.value)
+    return texture.value
 
 
 def bind(context, driver, stack, feature, slot, shift):
@@ -89,7 +90,7 @@ def bind(context, driver, stack, feature, slot, shift):
             (np.arange(1, 33, dtype=np.float32) + np.float32(shift)).tobytes()
         )
         stack.callback(buffer.release)
-        _texture(driver, stack, slot, _GL_TEXTURE_BUFFER)
+        bind_target(driver, stack, slot, _GL_TEXTURE_BUFFER)
         driver._gl("glTexBuffer", None, _U, _U, _U)(
             _GL_TEXTURE_BUFFER, _GL_RGBA32F, buffer.glo
         )
@@ -101,7 +102,7 @@ def bind(context, driver, stack, feature, slot, shift):
     )
     if feature == "texture-cube-array":
         target = _GL_TEXTURE_CUBE_MAP_ARRAY
-        _texture(driver, stack, slot, target)
+        bind_target(driver, stack, slot, target)
         storage = driver._gl("glTexStorage3D", None, _U, _I, _U, _I, _I, _I)
         storage(target, 1, _GL_RGBA32F, _SIDE, _SIDE, layers)
         upload = driver._gl(

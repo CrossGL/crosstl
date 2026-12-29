@@ -102,6 +102,15 @@ def accepts(result: Result) -> bool:
     """Only native one-invocation kernels with a known storage layout have a reference."""
     from . import execution
 
+    feature = result.feature
+    if feature.name in gles_images.LAYERED and (
+        feature.category != "resource"
+        or feature.signature
+        or feature.counterpart
+        or feature.target
+        or feature.stage != "compute"
+    ):
+        return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
     return bool(
