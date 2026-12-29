@@ -1131,25 +1131,21 @@ def _half_unpack(result: Result, assembly: str, data):
     return words
 
 
-def _half_reinterpret(result: Result, assembly: str, data):
-    """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
+def _hlsl_half_grid(
+    result: Result, assembly: str, data, signature: Signature, span: int
+):
+    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
     import numpy as np
 
     feature = result.feature
-    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
-        feature.name
-    )
     if (
-        not kind
-        or result.reference
+        result.reference
         or feature.language != "hlsl"
         or feature.category != "function"
         or feature.group != "intrinsics"
         or feature.stage != "compute"
         or feature.spelling
-        or feature.signature != Signature(
-            Type(kind, (2,)), (Param(Type("half", (2,))),)
-        )
+        or feature.signature != signature
         or len(data) != 1
         or data[0].dtype != np.float32
         or data[0].shape != (THREADS + SPAN,)
@@ -1163,20 +1159,40 @@ def _half_reinterpret(result: Result, assembly: str, data):
     ):
         return None
 
-    def vector(ident, scalar):
-        op, args = defined.get(ident, ("", []))
-        return (
-            op == "OpTypeVector"
-            and args[1:] == ["2"]
-            and defined.get(args[0]) == scalar
-        )
+    # The cast to int truncates toward zero and discards the sign of zero.
+    source = data[0][: THREADS + span]
+    if not np.all(np.abs(source) <= 4):
+        return None
+    grid = (source * 256).astype(np.int32).astype(np.float32) / 256
+    return defined, buffers[1], grid.astype(np.float16)
+
+
+def _vector2(defined, ident, scalar):
+    op, args = defined.get(ident, ("", []))
+    return op == "OpTypeVector" and args[1:] == ["2"] and defined.get(args[0]) == scalar
+
+
+def _half_reinterpret(result: Result, assembly: str, data):
+    """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
+    import numpy as np
+
+    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
+        result.feature.name
+    )
+    if not kind:
+        return None
+    signature = Signature(Type(kind, (2,)), (Param(Type("half", (2,))),))
+    probe = _hlsl_half_grid(result, assembly, data, signature, 1)
+    if probe is None:
+        return None
+    defined, output, values = probe
 
     def converts(opcode, source, target):
         for op, args in defined.values():
-            if op != opcode or len(args) != 2 or not vector(args[0], target):
+            if op != opcode or len(args) != 2 or not _vector2(defined, args[0], target):
                 continue
             _, operand = defined.get(args[1], ("", []))
-            if operand and vector(operand[0], source):
+            if operand and _vector2(defined, operand[0], source):
                 return True
         return False
 
@@ -1192,16 +1208,9 @@ def _half_reinterpret(result: Result, assembly: str, data):
         extend = "OpSConvert" if kind == "int16" else "OpUConvert"
         if not converts("OpBitcast", half, narrow):
             return None
-    if not vector(buffers[1], wide) or not converts(extend, narrow, wide):
+    if not _vector2(defined, output, wide) or not converts(extend, narrow, wide):
         return None
 
-    # The cast to int in the native shader truncates toward zero and discards
-    # the sign of zero. Every grid point in the probe's [-4, 4] range fits.
-    source = data[0][: THREADS + 1]
-    if not np.all(np.abs(source) <= 4):
-        return None
-    grid = (source * 256).astype(np.int32).astype(np.float32) / 256
-    values = grid.astype(np.float16)
     if kind == "half":
         lanes = values.astype(np.float32)
     elif kind == "int16":
@@ -1214,6 +1223,75 @@ def _half_reinterpret(result: Result, assembly: str, data):
     return words
 
 
+def _half_products(defined, output):
+    """Recognize DXC's half2 multiply, widening, lane sum and float accumulation."""
+    wide = ("OpTypeFloat", ["32"])
+    if defined[output] != wide:
+        return False
+    products, widened, lanes, sums = set(), set(), {}, set()
+    for ident, (op, args) in defined.items():
+        if (
+            op == "OpFMul"
+            and len(args) == 3
+            and _vector2(defined, args[0], ("OpTypeFloat", ["16"]))
+        ):
+            products.add(ident)
+        elif (
+            op == "OpFConvert"
+            and len(args) == 2
+            and args[1] in products
+            and _vector2(defined, args[0], wide)
+        ):
+            widened.add(ident)
+        elif (
+            op == "OpCompositeExtract"
+            and len(args) == 3
+            and args[1] in widened
+            and args[0] == output
+        ):
+            lanes[ident] = args[1:]
+        elif op == "OpFAdd" and len(args) == 3 and args[0] == output:
+            _, x, y = args
+            if x in sums or y in sums:
+                return True
+            if x in lanes and y in lanes:
+                left, i = lanes[x]
+                right, j = lanes[y]
+                if left == right and {i, j} == {"0", "1"}:
+                    sums.add(ident)
+    return False
+
+
+def _half_dot(result: Result, assembly: str, data):
+    """DXC on Vulkan rounds each product before summing. Slang can round the sum as well."""
+    import numpy as np
+
+    if result.feature.name != "dot2add" or result.into not in (
+        "",
+        "hlsl",
+        "rust",
+        "spirv",
+        "wgsl",
+        "glsl",
+        "gles",
+    ):
+        return None
+    pair = Param(Type("half", (2,)))
+    signature = Signature(Type("float"), (pair, pair, Param(Type("float"))))
+    probe = _hlsl_half_grid(result, assembly, data, signature, 4)
+    if probe is None:
+        return None
+    defined, output, grid = probe
+    if not _half_products(defined, output):
+        return None
+    # Adjacent invocations share a product. The fifth input is an unrounded float.
+    products = (grid[: THREADS + 1] * grid[2 : THREADS + 3]).astype(np.float32)
+    values = products[:-1] + products[1:] + data[0][4 : THREADS + 4]
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[:THREADS] = values.view(np.uint32)
+    return words
+
+
 def _half_reference(result: Result, assembly: str, data):
     """Exact words, diagnostic name, active length and rule for a checked binary16 probe."""
     if (words := _half_square(result, assembly, data)) is not None:
@@ -1222,6 +1300,8 @@ def _half_reference(result: Result, assembly: str, data):
         return words, "half unpack", 2 * THREADS, "binary16 low and high lanes"
     if (words := _half_reinterpret(result, assembly, data)) is not None:
         return words, result.feature.name, 2 * THREADS, "binary16 input bits"
+    if (words := _half_dot(result, assembly, data)) is not None:
+        return words, "dot2add", THREADS, "binary16 products and binary32 sums"
     return None
 
 

@@ -115,6 +115,12 @@ extension. Verify every returned word and all untouched padding on the host befo
 a row or a translation pair bit for bit. Slang's `asfloat16` reads unrounded inputs and stays outside
 this check.
 
+For HLSL's `dot2add`, DXC on Vulkan multiplies two pairs of gridded values in binary16. It widens
+the products before adding them and then adds an unrounded binary32 accumulator. Require that
+operation sequence in the native SPIR-V and verify all 64 results and the untouched words against
+the host calculation. Slang can round the sum to binary16 and needs its own check. DirectX keeps
+its native operation and runtime checks.
+
 lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
 instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
 and compare its readback against the host's binary16 conversion and product before checking the translation.
