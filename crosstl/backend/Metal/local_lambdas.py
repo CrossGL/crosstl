@@ -115,6 +115,11 @@ def lift_local_lambdas(preprocessor: Any, code: str) -> str:
                 continue
             candidates.append((start, end, text, body))
             source.callers[start] = text
+        # The functions occupy disjoint spans. Lift one lambda per caller
+        # against the same declaration map, then rescan the rewritten bodies
+        # together for calls that depend on a newly introduced helper.
+        parts = []
+        cursor = 0
         for start, end, text, body in candidates:
             rewrite = _FunctionRewrite(source, text, start, body)
             lifted = rewrite.run()
@@ -124,17 +129,16 @@ def lift_local_lambdas(preprocessor: Any, code: str) -> str:
             definitions, text = lifted
             copied |= rewrite.copied
             lead = len(text) - len(text.lstrip())
-            code = (
-                code[:start]
-                + "\n"
-                + "\n".join(definitions)
-                + "\n"
-                + text[lead:]
-                + code[end:]
-            )
-            break
-        else:
+            replacement = "\n" + "\n".join(definitions) + "\n" + text[lead:]
+            # Only names that survived a successful lift can collide with
+            # names in later functions. Failed probes also try fresh names.
+            source.identifiers.update(_IDENTIFIER.findall(replacement))
+            parts.extend((code[cursor:start], replacement))
+            cursor = end
+        if not parts:
             return _without_unused_templates(preprocessor, code, copied)
+        parts.append(code[cursor:])
+        code = "".join(parts)
 
 
 def instantiate_lambda_templates(
