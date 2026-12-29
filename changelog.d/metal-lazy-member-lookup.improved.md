@@ -1,1 +1,1 @@
-Metal lambda and overload deduction now looks up only the requested receiver and shares declaration analysis across calls in the same function.
+Metal lambda deduction shares declaration analysis across callers in an unchanged source file. Overload resolution avoids searching the entire file for function aliases named by fundamental types and looks up only the requested receiver.

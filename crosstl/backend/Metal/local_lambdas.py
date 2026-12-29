@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, Callable
 
 from .local_scope_declarations import (
@@ -100,9 +101,10 @@ def lift_local_lambdas(preprocessor: Any, code: str) -> str:
     given_up: set[str] = set()
     copied: set[str] = set()
     while True:
-        template_spans = preprocessor._find_template_declaration_spans(code)
+        source = _Source(preprocessor, code)
+        candidates = []
         for function in preprocessor._find_non_template_function_definitions(
-            code, template_spans
+            code, source.template_spans
         ):
             start, end = function.span
             text = code[start:end]
@@ -111,7 +113,10 @@ def lift_local_lambdas(preprocessor: Any, code: str) -> str:
             body = function.body_span[0] - start
             if not _has_lambda(preprocessor._mask_comments_and_literals(text[body:])):
                 continue
-            rewrite = _FunctionRewrite(preprocessor, code, text, body)
+            candidates.append((start, end, text, body))
+            source.callers[start] = text
+        for start, end, text, body in candidates:
+            rewrite = _FunctionRewrite(source, text, start, body)
             lifted = rewrite.run()
             if lifted is None:
                 given_up.add(text)
@@ -252,18 +257,60 @@ def _is_changed(masked: str, name: str) -> bool:
     )
 
 
+@dataclass
+class _Source:
+    """Analysis shared only until the next edit to this translation unit."""
+
+    preprocessor: Any
+    code: str
+    callers: dict[int, str] = field(default_factory=dict)
+
+    @cached_property
+    def template_spans(self):
+        return self.preprocessor._find_template_declaration_spans(self.code)
+
+    @cached_property
+    def identifiers(self):
+        return set(_IDENTIFIER.findall(self.code))
+
+    @cached_property
+    def caller_context(self):
+        # Specializations can precede the typedefs that their local variables
+        # require. As for a generated helper, probe after the whole unit.
+        # Append the callers together so the unit is scanned only once.
+        parts = [self.code]
+        offsets = {}
+        position = len(self.code)
+        for start, text in self.callers.items():
+            offsets[start] = position + 1
+            parts.append(text)
+            position += 1 + len(text)
+        probe = "\n".join(parts)
+        return probe, self.context(probe), offsets
+
+    def context(self, probe):
+        structs = self.preprocessor._find_concrete_struct_definitions(probe)
+        return self.preprocessor._reachability_type_context(
+            probe,
+            self.preprocessor._find_template_declaration_spans(probe),
+            structs,
+            self.preprocessor._find_template_structs(probe),
+        )
+
+
 class _FunctionRewrite:
     """Lifts the first lambda of one function that can be lifted."""
 
-    def __init__(self, preprocessor: Any, code: str, text: str, body: int):
-        self.preprocessor = preprocessor
-        self.code = code
+    def __init__(self, source: _Source, text: str, start: int, body: int):
+        self.source = source
+        self.preprocessor = source.preprocessor
+        self.code = source.code
         self.text = text
+        self.start = start
         self.body = body
-        self.masked = preprocessor._mask_comments_and_literals(text)
-        self.taken = set(_IDENTIFIER.findall(code))
+        self.masked = self.preprocessor._mask_comments_and_literals(text)
+        self.taken = source.identifiers.copy()
         self.copied: set[str] = set()
-        self._caller_context = None
 
     def run(self) -> tuple[list[str], str] | None:
         for expression in _lambda_expressions(self.text, self.masked, self.body):
@@ -285,23 +332,14 @@ class _FunctionRewrite:
     def inferrer(self, text: str, position: int):
         """A function that types an expression written at ``position`` of the function ``text``."""
         preprocessor = self.preprocessor
-        # Calls in the original function see the same declarations, though
-        # shadowing and deduction depend on each call's exact position.
-        # A generated helper has its own parameters and body.
-        if text is self.text and self._caller_context is not None:
-            probe, context = self._caller_context
+        if text is self.text:
+            probe, context, offsets = self.source.caller_context
+            position += offsets[self.start]
         else:
+            # A generated helper has its own parameters and body.
             probe = f"{self.code}\n{text}"
-            structs = preprocessor._find_concrete_struct_definitions(probe)
-            context = preprocessor._reachability_type_context(
-                probe,
-                preprocessor._find_template_declaration_spans(probe),
-                structs,
-                preprocessor._find_template_structs(probe),
-            )
-            if text is self.text:
-                self._caller_context = probe, context
-        position += len(self.code) + 1
+            context = self.source.context(probe)
+            position += len(self.code) + 1
         views = (
             *preprocessor._lazy_variable_type_views_at(
                 probe,
