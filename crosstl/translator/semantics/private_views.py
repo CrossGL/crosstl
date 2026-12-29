@@ -12,7 +12,8 @@ each access as the scalars it covers:
     *(Pair*)&words = p;           cgl_view_store_Pair_to_ivec2(words, p);
 
 - Types are laid out by the rules of the source language, and an access has to stay inside the variable.
-- An index that is not a constant selects a word of a variable that is a vector or an array of 32-bit scalars.
+- An index that is not a constant selects a word of a variable that is a vector, a matrix or an array of 32-bit
+  scalars.
 - A pointer local (``int* p = (int*)&f;``) that is only dereferenced and never moved is the variable it points into.
 
 Other uses, such as a cast pointer that a function receives, stay as they are for the passes and generators after this
@@ -675,7 +676,7 @@ class _Views(ScopedWalker):
         return members[0][:2]
 
     def _element_at(self, memory, wanted):
-        """The scalar of a vector, or of an array of scalars or vectors, that an index which is not constant selects.
+        """The scalar of a vector, a matrix, or an array of scalars or vectors that an index not constant selects.
 
         A structure that only wraps such an array counts as the array.
         """
@@ -691,7 +692,9 @@ class _Views(ScopedWalker):
         whole = self.layouts.shape(declared)
         while (sole := self._sole_member(whole)) is not None:
             place, whole = A.MemberAccessNode(place, sole[0]), sole[1]
-        element = whole.element if whole.form == "array" else whole
+        element = whole
+        if whole.form == "array" or not lanes_of(whole) and whole.form != "struct":
+            element = self.layouts._parts(whole)[0]
         wrapped = self._sole_member(element)
         if wrapped is not None and wrapped[1].form == "array":
             element = wrapped[1].element
@@ -707,7 +710,7 @@ class _Views(ScopedWalker):
         if offset % size or any(factor % size for factor, _node in terms):
             raise _ViewError("an index of a part of a word")
         lanes = 1
-        if whole.form == "array" and (wrapped or lanes_of(element) > 1):
+        if element is not whole and (wrapped or lanes_of(element) > 1):
             lanes = self.layouts._parts(whole)[1] // size
 
         def lane_of(row, lane):

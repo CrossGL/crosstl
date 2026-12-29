@@ -440,7 +440,12 @@ class OpenGLGlobalInitializerMixin:
                 dependencies = [validate(argument) for argument in arguments]
                 specialization_dependent = any(item[0] for item in dependencies)
                 bitcast_dependent = any(item[1] for item in dependencies)
-                if self.glsl_constructor_type(function_name) is not None:
+                element = str(function_name).partition("[")[0]
+                if self.glsl_constructor_type(function_name) is not None or (
+                    # ``float[3](a, b, c)`` inside another array constructor.
+                    element != function_name
+                    and element not in self.function_return_types
+                ):
                     return specialization_dependent, bitcast_dependent
                 if function_name not in {
                     "abs",

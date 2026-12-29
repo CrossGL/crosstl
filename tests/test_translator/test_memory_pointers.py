@@ -18,6 +18,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import execution, lowering
 
 LOCAL = """shader Probe {
@@ -580,25 +581,37 @@ def test_slices_a_rust_helper_takes_are_the_buffers(tmp_path):
     assert "put(i, fetch(i));" in wgsl
 
 
+POINTED = """
+HELPER
+__kernel __attribute__((reqd_work_group_size(1, 1, 1)))
+void k(__global float* a, __global float* b) {
+    int i = get_global_id(0);
+    CALL
+}
+"""
+
+
 @pytest.mark.parametrize("target", TARGETS)
-@pytest.mark.parametrize(
-    "helper, call",
-    [
-        # An atomic operation on memory of another type.
-        ("void f(__global int* p) { atomic_inc(p); }", "f((__global int*)a);"),
-        # A pointer that moves over a scalar.
-        ("void f(float* p) { p[1] = 1.0f; }", "float x; f(&x); a[0] = x;"),
-    ],
-)
-def test_pointers_without_one_memory_are_refused(tmp_path, helper, call, target):
+def test_a_pointer_that_moves_over_a_scalar_is_refused(tmp_path, target):
     path = tmp_path / "kernel.cl"
     path.write_text(
-        f"{helper}\n__kernel __attribute__((reqd_work_group_size(1, 1, 1)))\n"
-        "void k(__global float* a, __global float* b) {\n"
-        f"    int i = get_global_id(0);\n    {call}\n}}\n"
+        POINTED.replace("HELPER", "void f(float* p) { p[1] = 1.0f; }").replace(
+            "CALL", "float x; f(&x); a[0] = x;"
+        )
     )
     with pytest.raises((TranslationDiagnostic, ValueError)):
         crosstl.translate(str(path), backend=target, format_output=False)
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_an_atomic_counts_in_the_words_of_other_memory(tmp_path, target):
+    source = POINTED.replace(
+        "HELPER", "void f(__global int* p) { atomic_inc(p); atomic_add(p + 1, i32); }"
+    ).replace("i32", "-2")
+    source = source.replace("CALL", "f((__global int*)a); b[0] = a[1];")
+    buffers = [("I", [0x3F800000, 0x40000001]), ("I", [0])]
+    values = kernel_values(tmp_path, source, target, buffers, 1, suffix=".cl")
+    assert values == [[0x3F800001, 0x3FFFFFFF], [0x3FFFFFFF]]
 
 
 def test_a_local_that_shares_the_name_of_the_memory_keeps_its_value(tmp_path):

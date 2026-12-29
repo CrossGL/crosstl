@@ -4,6 +4,10 @@ import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ....translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
+from ....translator.semantics.builtin_type_names import (
+    BUILTIN_TYPE_NAMES,
+    MOJO_TYPE_NAMES,
+)
 from ..bit_field_members import collect_bit_fields
 from ..constant_constructor_folding import constant_initialization
 from ..MetalAst import (
@@ -19,6 +23,8 @@ from .support import (
     MetalTemplateArgumentResolutionError,
 )
 
+# The names that CrossGL has a meaning for.
+_TAKEN_NAMES = frozenset(CROSSGL_KEYWORDS) | (BUILTIN_TYPE_NAMES - MOJO_TYPE_NAMES)
 _SCALAR_TYPES = frozenset(
     "bool char uchar short ushort int uint long ulong half float bfloat size_t ptrdiff_t int8_t uint8_t int16_t "
     "uint16_t int32_t uint32_t int64_t uint64_t".split()
@@ -718,18 +724,18 @@ class MetalStructDeclarationMixin:
             if isinstance(struct_node, StructNode)
             and getattr(struct_node, "name", None)
         ]
-        # The CrossGL parser reads a structure name such as ``let`` or ``vec2``, which a Metal program may declare,
-        # as its keyword, so such a structure takes a suffixed name that no other structure keeps.
+        # CrossGL reads a structure name such as ``let``, ``vec2`` or ``RWStructuredBuffer``, which a Metal program may
+        # declare, as its own keyword or type, so such a structure takes a suffixed name that no other structure keeps.
         kept_names = {
             self.sanitize_identifier(struct_node.name) for struct_node in named
-        } - set(CROSSGL_KEYWORDS)
+        } - _TAKEN_NAMES
         for struct_node in named:
             raw_name = struct_node.name
             if raw_name in mapped_names:
                 self.ambiguous_struct_names.add(raw_name)
             base_name = self.sanitize_identifier(raw_name)
             taken = used_names
-            if base_name in CROSSGL_KEYWORDS:
+            if base_name in _TAKEN_NAMES:
                 base_name = f"{base_name}_"
                 taken = used_names | kept_names
             candidate = base_name

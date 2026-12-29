@@ -41,12 +41,16 @@ _TARGETS = frozenset(
 )
 
 
+def _is_constant_table(parameter):
+    """Whether ``parameter`` is a constant array, or an array of such arrays."""
+    return isinstance(parameter.param_type, A.ArrayType) and "constant" in (
+        parameter.qualifiers or []
+    )
+
+
 def _is_constant_array(parameter):
-    held = parameter.param_type
-    return (
-        isinstance(held, A.ArrayType)
-        and not isinstance(held.element_type, A.ArrayType)
-        and "constant" in (parameter.qualifiers or [])
+    return _is_constant_table(parameter) and not isinstance(
+        parameter.param_type.element_type, A.ArrayType
     )
 
 
@@ -223,7 +227,7 @@ class _TableReceivers:
             buffers = {
                 parameter.name: _layout_marks(parameter)
                 for parameter in entry.parameters or []
-                if _is_constant_array(parameter) or _is_constant_buffer(parameter)
+                if _is_constant_table(parameter) or _is_constant_buffer(parameter)
             }
             self.follow(entry.body, buffers)
         functions = list(iter_functions(self.program))
@@ -237,7 +241,7 @@ class _TableReceivers:
 
     @staticmethod
     def take_values(parameter):
-        if _is_constant_array(parameter):
+        if _is_constant_table(parameter):
             parameter.qualifiers = [
                 value for value in parameter.qualifiers if value != "constant"
             ]
@@ -262,7 +266,7 @@ class _TableReceivers:
                 if argument not in names:
                     continue
                 self.held.setdefault(id(node), set()).add(position)
-                if _is_constant_array(parameter) and id(parameter) not in self.reached:
+                if _is_constant_table(parameter) and id(parameter) not in self.reached:
                     self.reached.add(id(parameter))
                     if not _layout_marks(parameter):
                         parameter.attributes = [
@@ -292,7 +296,7 @@ class _TableReceivers:
                 tables = tuple(
                     position
                     for position, parameter in enumerate(called.parameters)
-                    if _is_constant_array(parameter) and position not in held
+                    if _is_constant_table(parameter) and position not in held
                 )
                 if any(
                     id(called.parameters[position]) in self.reached
@@ -310,7 +314,7 @@ class _TableReceivers:
             for position, parameter in enumerate(copied.parameters):
                 if position in tables:
                     self.take_values(parameter)
-                elif _is_constant_array(parameter):
+                elif _is_constant_table(parameter):
                     self.reached.add(id(parameter))
                     buffers[parameter.name] = _layout_marks(parameter)
             self.follow(copied.body, buffers)
