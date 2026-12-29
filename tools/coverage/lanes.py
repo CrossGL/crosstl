@@ -128,18 +128,19 @@ def glsl_collective(feature: Feature) -> bool:
 def checked_group_barrier(feature: Feature) -> bool:
     """The workgroup barriers with a checked native Vulkan exchange."""
     return (
-        (feature.language, feature.name, feature.crossgl)
+        (feature.language, feature.name, feature.crossgl, feature.spelling)
         in {
-            ("wgsl", "workgroupBarrier", "barrier"),
-            ("wgsl", "storageBarrier", "memoryBarrierBuffer"),
-            ("slang", "GroupMemoryBarrierWithGroupSync", "barrier"),
+            ("wgsl", "workgroupBarrier", "barrier", ""),
+            ("wgsl", "storageBarrier", "memoryBarrierBuffer", ""),
+            ("slang", "GroupMemoryBarrierWithGroupSync", "barrier", ""),
+            ("spirv", "OpControlBarrier", "barrier", "barrier"),
         }
+        and (feature.language != "spirv" or feature.group == "core-barrier")
         and feature.category == "function"
         and feature.signature == Signature(VOID, ())
         and feature.stage == "compute"
         and not feature.target
         and not feature.extension
-        and not feature.spelling
         and feature.counterpart is None
     )
 

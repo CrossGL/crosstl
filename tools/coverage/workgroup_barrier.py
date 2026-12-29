@@ -1,4 +1,4 @@
-"""Check the workgroup word exchanged by WGSL and Slang barrier probes."""
+"""Check the workgroup word exchanged by WGSL, Slang and SPIR-V barrier probes."""
 
 from __future__ import annotations
 
@@ -154,14 +154,19 @@ def synchronized(
     if path.count(label) != 1:
         return None
     sync = []
+    fence = False
     for step in path[path.index(label) + 1 :]:
         if step[0] == "OpControlBarrier" and len(step) == 4:
             sync.append(step[1:])
+        elif step[0] == "OpMemoryBarrier" and len(step) == 3:
+            # A memory fence alone does not wait for the publishing invocation.
+            # A split fence and control sequence needs its own proof.
+            fence = True
         elif step[2:3] not in (["OpLoad"], ["OpAccessChain"]):
             return None
     if not sync:
         return False
-    if len(sync) != 1:
+    if fence or len(sync) != 1:
         return None
 
     constants = []

@@ -47,6 +47,7 @@ def _open(row):
         ("wgsl", "workgroupBarrier", "naga"),
         ("wgsl", "storageBarrier", "naga"),
         ("slang", "GroupMemoryBarrierWithGroupSync", "slangc"),
+        ("spirv", "OpControlBarrier", ""),
     ],
 )
 def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover(
@@ -55,7 +56,8 @@ def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover(
     def source(feature):
         return _row(feature) | {"language": language}
 
-    detail = f"on {DEVICE} as SPIR-V from {compiler}, the translation {execution.LOST_BARRIER}"
+    via = f" as SPIR-V from {compiler}" if compiler else ""
+    detail = f"on {DEVICE}{via}, the translation {execution.LOST_BARRIER}"
     failed = source(feature_entry(name, "wrong", detail=detail))
     assert failed["executed"] == 0
     state, bug = _open(failed)

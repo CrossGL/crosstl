@@ -29,7 +29,7 @@ from __future__ import annotations
 import dataclasses
 import re
 
-from . import constructs, lowering, probes, semantic, validators
+from . import constructs, lanes, lowering, probes, semantic, validators
 from .dialect import ProbeError
 from .features.spirv import NAN_AWARE, STRUCT_FORMS, is_core
 from .model import Feature
@@ -170,6 +170,10 @@ def build(feature: Feature, *, uniforms: bool = False) -> probes.Probe:
     if instruction in STRUCT_FORMS:
         spelling, signature = STRUCT_FORMS[instruction]
         glsl = dataclasses.replace(glsl, signature=signature, spelling=spelling)
+    elif instruction == "OpControlBarrier" and lanes.checked_group_barrier(feature):
+        # Use the GLSL exchange itself. A spelling override on the generic
+        # void-call probe would launch one invocation and always write zero.
+        glsl = dataclasses.replace(glsl, name="barrier", spelling="")
     elif instruction:
         if feature.signature is None:
             raise ProbeError(feature.note or "the feature list gives no signature")

@@ -1819,7 +1819,7 @@ def _execute(
             continue
         word_reference = dst_reference or half_reference
         if lanes.checked_group_barrier(result.feature):
-            if not via_spirv or runtime != "vulkan-lavapipe" or result.reference:
+            if runs_as != "spirv" or runtime != "vulkan-lavapipe" or result.reference:
                 skipped[index] = (
                     "the shared word exchange needs its direct Vulkan reference"
                 )
@@ -2069,7 +2069,7 @@ def _judge(
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
     lost_barrier = (
         rebound == LOST_BARRIER
-        and via_spirv
+        and (via_spirv or (result.feature.language == "spirv" and not result.into))
         and lanes.checked_group_barrier(result.feature)
     )
     withheld = rebound and (

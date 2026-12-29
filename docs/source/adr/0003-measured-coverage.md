@@ -243,9 +243,12 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
-The WGSL `workgroupBarrier` and Slang `GroupMemoryBarrierWithGroupSync` probes each run one
-workgroup of 64 invocations on lavapipe. Invocation 32 publishes a tagged input word in
-workgroup memory and every invocation combines it with its own word. WGSL `storageBarrier`
+The WGSL `workgroupBarrier`, Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
+`OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
+SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
+opcode with weaker memory semantics or using a memory fence alone cannot prove the
+exchange. Invocation 32 publishes a tagged input word in workgroup memory and every
+invocation combines it with its own word. WGSL `storageBarrier`
 publishes through output word 64 instead. The host also checks this word, and the checker
 verifies that both pointers refer to it and that the barrier orders storage buffer memory.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer

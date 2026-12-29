@@ -1,5 +1,6 @@
-"""WGSL and Slang workgroup barriers must publish a different invocation's word."""
+"""A synchronizing barrier must publish a different invocation's word."""
 
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -11,6 +12,8 @@ from tools.coverage import (
     lowering,
     probes,
     semantic,
+    spirv_input,
+    validators,
     workgroup_barrier,
 )
 from tools.coverage.model import VOID, Feature, Param, Result, Signature, Type
@@ -27,6 +30,13 @@ SLANG = replace(
     BARRIER, language="slang", name="GroupMemoryBarrierWithGroupSync", group="hlsl"
 )
 STORAGE = replace(BARRIER, name="storageBarrier", crossgl="memoryBarrierBuffer")
+CONTROL = replace(
+    BARRIER,
+    language="spirv",
+    name="OpControlBarrier",
+    spelling="barrier",
+    group="core-barrier",
+)
 HOST = "vulkan-lavapipe"
 barriers = pytest.mark.parametrize(
     "barrier", [BARRIER, SLANG, STORAGE], ids=["wgsl", "slang", "wgsl-storage"]
@@ -57,6 +67,10 @@ def test_workgroup_publish_and_baseline_have_the_same_bindings(barrier, native):
 
 def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
     for other in (
+        replace(CONTROL, name="OpMemoryBarrier"),
+        replace(CONTROL, group="other"),
+        replace(CONTROL, spelling="memoryBarrier"),
+        replace(CONTROL, crossgl="memoryBarrierShared"),
         replace(BARRIER, name="storageBarrier"),
         replace(STORAGE, name="textureBarrier", crossgl="memoryBarrierImage"),
         replace(STORAGE, crossgl="memoryBarrierShared"),
@@ -78,6 +92,77 @@ def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
         replace(BARRIER, target="other"),
     ):
         assert not lanes.checked_group_barrier(other)
+
+
+def test_control_barrier_uses_the_same_live_glsl_and_crossgl_exchange(monkeypatch):
+    assert lanes.cooperative(CONTROL) and not lanes.divergent(CONTROL)
+
+    def lower(feature, language, uniforms):
+        assert language == "glsl"
+        glsl = probes.build(feature, language)
+        crossgl = probes.build(CONTROL, "crossgl")
+        assert glsl.reads == crossgl.reads
+        for probe in (glsl, crossgl):
+            assert execution.input_buffers(probe.source) == ("uin",)
+            write, read = probe.source.split("barrier();")
+            assert "tile = value ^ 1u;" in write
+            assert "outp[i] = tile ^ value;" in read
+        return (
+            "%f = OpFunction %void None %fn\nOpControlBarrier %g %g %order\nOpFunctionEnd",
+            glsl,
+        )
+
+    monkeypatch.setattr(lowering, "can_lower", lambda _: True)
+    monkeypatch.setattr(spirv_input, "_lowered", lower)
+    assert "OpControlBarrier" in spirv_input.build(CONTROL).source
+
+
+def test_lavapipe_withholds_a_weakened_spirv_control_barrier(monkeypatch):
+    from tests.conformance import runner as host
+    from tests.conformance import runtimes
+    from tools.coverage import runner
+
+    if not (lowering.can_lower("glsl") and validators.available("spirv")):
+        pytest.skip("requires glslang and SPIRV-Tools")
+    if not runtimes.provision(runtimes.RUNTIMES[HOST]).available:
+        pytest.skip("requires lavapipe")
+    good = runner.run(
+        [(CONTROL, direction, "spirv") for direction in ("input", "output")], workers=1
+    )
+    cases = list(good)
+    for r in good:
+        assert r.sources, r
+        native, translated = r.sources
+        assert semantic.instructions(native)["OpControlBarrier(2,2,264)"] == 1
+        # The opcode still exists, with storage-only memory semantics.
+        weak = re.sub(r"(OpConstant %\S+ )264\b", r"\g<1>72", translated)
+        assert validators.validate("spirv", weak).accepted
+        assert semantic.instructions(weak)["OpControlBarrier(2,2,72)"] == 1
+        cases.append(replace(r, sources=(native, weak)))
+    weakened = cases[2].sources[1]
+    cases.append(replace(good[0], sources=(weakened, good[0].sources[1])))
+    stock = host.run_suite
+    seen = set()
+
+    def guarded(batch, *args, **kwargs):
+        seen.update(c.id for c in batch)
+        assert not seen & {
+            "00002-translated",
+            "00003-translated",
+            "00004-native",
+            "00004-translated",
+        }
+        return stock(batch, *args, **kwargs)
+
+    monkeypatch.setattr(host, "run_suite", guarded)
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    results, _ = execution.run(cases, HOST, workers=1)
+    for verified in results[:2]:
+        assert verified.outcome == "supported" and verified.runtime == HOST, verified
+    for failed in results[2:4]:
+        assert failed.outcome == "wrong" and not failed.runtime
+        assert execution.failure(failed.detail) == execution.LOST_BARRIER
+    assert not results[4].runtime and "native probe did not run" in results[4].unrun
 
 
 def _require_compiler(barrier):
@@ -175,6 +260,9 @@ def test_only_a_barrier_between_the_writer_and_reader_proves_the_exchange():
     assert _SYNC in before  # A compiler-generated initialization barrier
     assert ordered(before + after) is False
     assert ordered(before + "; " + _SYNC + after) is False
+    fence = "OpMemoryBarrier %group %order\n"
+    assert ordered(before + fence + after) is False
+    assert ordered(before + fence + _SYNC + "\n" + fence + after) is None
     assert ordered(_EXCHANGE.replace("%tile", "%3").replace("264", "328"))
     # A storage-only fence is not a workgroup memory barrier.
     assert ordered(_EXCHANGE.replace("264", "72")) is False
