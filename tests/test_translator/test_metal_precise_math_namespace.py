@@ -329,7 +329,7 @@ def test_opengl_odd_precise_functions_keep_sign_and_nan(tmp_path):
         threshold = "1.0" if operation in ("sinh", "tanh") else "0.5"
         assert (
             f"uint bits = floatBitsToUint(magnitude < {threshold} ? small : "
-            f"{operation}(magnitude)) & 0x7fffffffu;" in generated
+            f"abs({operation}(magnitude)));" in generated
         )
         assert f"{helper}(" in generated.split("void main()", 1)[1]
         assert f"crossgl_precise_{operation}" not in plain
@@ -339,7 +339,9 @@ def test_opengl_odd_precise_functions_keep_sign_and_nan(tmp_path):
     assert "mix(result, value, isnan(value))" in generated
     assert "isnan(value) ? value : result" in generated
     assert "bits | (floatBitsToUint(value) & 0x80000000u)" in generated
-    assert "mix(sinh(magnitude), small, lessThan(magnitude, vec4(1.0)))" in generated
+    assert (
+        "mix(abs(sinh(magnitude)), small, lessThan(magnitude, vec4(1.0)))" in generated
+    )
     # Unannotated calls keep the builtins, as do even functions and functions
     # without the Mesa defect.
     assert "float p = (sinh(x) + tanh(x));" in generated
@@ -988,6 +990,42 @@ def test_round_trip_matches_original_precise_bits_for_every_half(tmp_path):
         ),
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize("operation", ODD_OPERATIONS)
+def test_opengl_precise_odd_product_with_trig(tmp_path, operation):
+    _skip_without_native({"opengl"})
+    # MLX's complex cosh evaluates these two products together. In isolation
+    # every function was accurate, but the second product became subnormal.
+    source = """#include <metal_stdlib>
+using namespace metal;
+
+kernel void paired_math(device const uint* values [[buffer(0)]],
+                        device uint* results [[buffer(1)]],
+                        uint i [[thread_position_in_grid]]) {
+    float x = as_type<float>(values[2u * i]);
+    float y = as_type<float>(values[2u * i + 1u]);
+    results[2u * i] = as_type<uint>(precise::cosh(x) * precise::cos(y));
+    results[2u * i + 1u] = as_type<uint>(precise::OP(x) * precise::sin(y));
+}
+""".replace("::OP(", f"::{operation}(")
+    pairs = [(-0.375, -0.75), (0.25, -0.5), (0.875, 0.25), (-0.125, 1.5)]
+    inputs = [_bits(v) for pair in pairs for v in pair]
+    shader = _translate_text(tmp_path, source, "opengl", "paired.metal")
+    actual = _execute(
+        tmp_path / "generated",
+        "opengl",
+        shader,
+        inputs,
+        [0] * len(inputs) + GUARD,
+        check_outputs=_words,
+        invocations=len(pairs),
+    ).pop("maxUlpError")
+    for row, (x, y) in enumerate(pairs):
+        real = math.cosh(x) * math.cos(y)
+        imag = getattr(math, operation)(x) * math.sin(y)
+        assert _float(actual[2 * row]) == pytest.approx(real, rel=1e-6)
+        assert _float(actual[2 * row + 1]) == pytest.approx(imag, rel=1e-6)
 
 
 def test_opengl_odd_functions_keep_sign_of_zero_and_nan_natively(tmp_path):
