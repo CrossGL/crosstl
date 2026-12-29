@@ -1,0 +1,4 @@
+- A local array of `packed_float3`, or of another packed vector, that a Metal function reads or writes through a pointer of another type has the bytes of packed vectors. The translation read elements 16 bytes apart.
+- Metal output keeps `packed_float3` in the variables and parameters of functions where a pointer, a reference or an array shows their size. `thread packed_float3*` had become `thread float3*`, which Metal does not accept for a packed vector.
+- HLSL output takes `short2 q = 3;` and other scalars assigned to vectors of 8- or 16-bit integers.
+- Metal programs with names such as `let`, `match`, `vector` and `typealias` translate.

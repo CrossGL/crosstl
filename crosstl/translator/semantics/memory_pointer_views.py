@@ -209,17 +209,16 @@ class ViewWriter:
             if whole:
                 raise _PointerFormError(name)
             index = A.BinaryOpNode(self._address(leaf), ">>", _uint(2))
+            if block:
+                return self._block_word(memory, index)
             return A.ArrayAccessNode(memory, index)
         terms, offset = aligned
         if block:
-            word = leaf._replace(terms=terms, offset=offset)
             if not terms:
                 register = A.ArrayAccessNode(memory, _int(offset // 4))
                 return A.MemberAccessNode(register, "xyzw"[offset % 4])
-            index = self._address(word)
-            register = A.BinaryOpNode(index, ">>", _uint(2))
-            lane = A.BinaryOpNode(copy.deepcopy(index), "&", _uint(3))
-            return A.ArrayAccessNode(A.ArrayAccessNode(memory, register), lane)
+            word = leaf._replace(terms=terms, offset=offset)
+            return self._block_word(memory, self._address(word))
         if whole:
             if terms or offset:
                 raise _PointerFormError(name)
@@ -230,6 +229,13 @@ class ViewWriter:
         return A.ArrayAccessNode(
             memory, self._address(leaf._replace(terms=terms, offset=offset))
         )
+
+    @staticmethod
+    def _block_word(memory, index):
+        """The word ``index`` of a constant block, whose words lie in vectors of four."""
+        register = A.BinaryOpNode(index, ">>", _uint(2))
+        lane = A.BinaryOpNode(copy.deepcopy(index), "&", _uint(3))
+        return A.ArrayAccessNode(A.ArrayAccessNode(memory, register), lane)
 
     def _memory(self, place):
         """The declared type of the memory ``place`` is in."""

@@ -29,10 +29,12 @@ from .half_matrices import matrix_shape
 from .hub_types import type_from_node
 from .memory_places import INDEX, MEMBER, VIEW, Buffer, Scaled, literal_int
 from .narrow import narrow_of
+from .packed_locals import is_packed_type
 from .rewrite import call
 from .structured_layouts import (
     StructuredLayoutUnsupportedError,
     _layout,
+    _packed_shape,
     _parse_helpers,
     _round,
     _Shape,
@@ -196,6 +198,12 @@ class _ViewShapes(_Shapes):
     """The shapes of element types, with binary16 matrices as columns of binary16 vectors and all members of unions."""
 
     def of(self, type_node, context):
+        shape = self._of(type_node, context)
+        if is_packed_type(type_node) and shape.form != "array":
+            return _packed_shape(shape, context)
+        return shape
+
+    def _of(self, type_node, context):
         brain = bfloat16_type(type_node)
         if brain is not None:
             return self.opaque(type_node, "bf", 16, brain.lanes)
@@ -243,7 +251,13 @@ class ViewWords:
         if getattr(value_type, "name", None) == "void":
             value_type = A.PrimitiveType("uint8")  # Only bytes are counted in it.
         scalar = type_from_node(value_type) or narrow_of(value_type)
-        if stepped and self.packed and scalar is not None and scalar.lanes == 3:
+        if (
+            stepped
+            and self.packed
+            and scalar is not None
+            and scalar.lanes == 3
+            and not is_packed_type(value_type)
+        ):
             # ``float3*`` steps by 16 bytes and ``packed_float3*`` by 12.
             raise _ViewError("a pointer to vectors that may be packed")
         try:

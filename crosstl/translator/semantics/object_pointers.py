@@ -18,6 +18,9 @@ The indices are read once, where the pointer is declared. A parameter becomes ``
 address of a local object. ``inout`` copies, so a function that is called with one object for two of its parameters
 keeps its pointers.
 
+A pointer cast to another type, ``(thread float*)q``, becomes the address of the object, ``(thread float*)&q``, which
+:mod:`.private_views` follows. Such programs are resolved for every target that has no pointers of its own.
+
 A pointer that is assigned, moved, compared or returned is left for the generators, as is one whose name, or whose
 object's name, is declared twice in the function.
 """
@@ -34,9 +37,10 @@ from ..codegen.generic_pointer_spaces import (
 from .hub_types import call_name, iter_structs
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 
-__all__ = ["TARGETS", "resolve_object_pointers"]
+__all__ = ["TARGETS", "resolve_cast_pointers", "resolve_object_pointers"]
 
 TARGETS = frozenset({"directx", "opengl", "vulkan"})
+_NATIVE_POINTERS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "metal"})
 _THREAD = "thread"
 _WRITING_QUALIFIERS = frozenset({"out", "inout"})
 
@@ -85,6 +89,39 @@ def _object_use(parent, node):
     )
 
 
+def _is_cast(holder):
+    return isinstance(holder, A.PointerReinterpretNode)
+
+
+def _written_root(place):
+    """:func:`_place_root`, through casts and steps of a pointer."""
+    root = _place_root(place)
+    while root is None:
+        if _is_cast(place):
+            place = place.expression
+        elif isinstance(place, A.BinaryOpNode):
+            place = place.left
+        elif isinstance(place, A.ArrayAccessNode):
+            place = place.array_expr
+        elif isinstance(place, A.PointerAccessNode):
+            place = place.pointer_expr
+        elif isinstance(place, A.MemberAccessNode):
+            place = place.object_expr
+        elif isinstance(place, A.UnaryOpNode):
+            place = place.operand
+        else:
+            return None
+        root = _place_root(place)
+    return root
+
+
+def _indexes(place):
+    """Whether the lvalue ``place`` is an element of an array."""
+    while isinstance(place, (A.MemberAccessNode, A.PointerAccessNode)):
+        place = getattr(place, "object_expr", None) or place.pointer_expr
+    return isinstance(place, A.ArrayAccessNode)
+
+
 class _Function:
     """The declarations of one function and the nodes that hold each of its identifiers."""
 
@@ -113,6 +150,11 @@ class _Function:
         }
         self.names = set(declared) | set(self.uses)
 
+    def declarations(self):
+        """``(name, type)`` of the parameters and the variables."""
+        yield from ((name, p.param_type) for name, p in self.parameters.items())
+        yield from ((name, v.var_type) for name, v in self.locals.items())
+
     def declared_type(self, name):
         if name in self.parameters:
             return self.parameters[name].param_type
@@ -127,10 +169,15 @@ class _Function:
             and key is not None
         )
 
+    def is_cast(self, name):
+        """Whether the pointer ``name`` is cast to a pointer of another type."""
+        return any(_is_cast(use[0]) for use in self.uses.get(name, ()))
+
     def stays(self, name):
         """Whether the pointer ``name`` only reaches its object or is passed on."""
         return name in self.single and all(
             _object_use(use[0], use[3])
+            or _is_cast(use[0])
             or self.is_argument(use)
             or (
                 isinstance(use[0], A.VariableNode)
@@ -279,7 +326,10 @@ class _ObjectPointers:
             for index, parameter in enumerate(node.parameters or ()):
                 if (
                     _is_thread_pointer(parameter.param_type)
-                    and self._is_struct(parameter.param_type.pointee_type)
+                    and (
+                        self._is_struct(parameter.param_type.pointee_type)
+                        or view.is_cast(parameter.name)
+                    )
                     and view.stays(parameter.name)
                 ):
                     candidates[(node.name, index)] = (view, parameter)
@@ -289,7 +339,13 @@ class _ObjectPointers:
                 for key in candidates
                 if not self._forwards(candidates, *candidates[key])
                 or not all(
-                    self._passes_object(candidates, view, call, key[1])
+                    self._passes_object(
+                        candidates,
+                        view,
+                        call,
+                        key[1],
+                        candidates[key][1].param_type.pointee_type,
+                    )
                     for view, call in calls[key[0]]
                 )
             }
@@ -325,7 +381,7 @@ class _ObjectPointers:
                 return False
         return True
 
-    def _passes_object(self, candidates, view, call, index):
+    def _passes_object(self, candidates, view, call, index, pointee):
         """Whether ``call`` passes a local object that no other argument can change."""
         if index >= len(call.arguments):
             return False
@@ -348,6 +404,9 @@ class _ObjectPointers:
         elif declared is None or (
             isinstance(declared, A.PointerType) and not _is_thread_pointer(declared)
         ):
+            return False
+        elif not self._is_struct(pointee) and _indexes(place):
+            # The cast pointer may go on to the next element.
             return False
         return not any(
             position != index and self._may_write(call, position, other, root.name)
@@ -382,6 +441,8 @@ class _ObjectPointers:
         if not reads_only and "inout" not in parameter.qualifiers:
             parameter.qualifiers.append("inout")
         for holder, _field, _key, identifier in view.uses.get(parameter.name, ()):
+            if _is_cast(holder):
+                holder.expression = A.UnaryOpNode("&", identifier)
             if not _object_use(holder, identifier):
                 continue
             place = identifier
@@ -400,7 +461,7 @@ class _ObjectPointers:
             elif isinstance(node, A.FunctionCallNode):
                 places = tuple(node.arguments)
             for place in places:
-                root = _place_root(place)
+                root = _written_root(place)
                 if root is not None and root.name == parameter.name:
                     return True
         return False
@@ -413,6 +474,31 @@ def _declared_types(program):
         for node in function_body_nodes(function):
             if isinstance(node, A.VariableNode):
                 yield node.var_type
+
+
+def _casts_pointer(program):
+    """Whether a function of ``program`` casts a pointer variable or parameter in thread memory."""
+    for function in program_function_nodes(program):
+        if getattr(function, "body", None) is None:
+            continue
+        casts = {
+            node.expression.name
+            for node in function_body_nodes(function)
+            if _is_cast(node) and isinstance(node.expression, A.IdentifierNode)
+        }
+        if casts and any(
+            _is_thread_pointer(declared) and name in casts
+            for name, declared in _Function(function).declarations()
+        ):
+            return True
+    return False
+
+
+def resolve_cast_pointers(program, target) -> int:
+    """:func:`resolve_object_pointers` for each target without pointers, where the program casts such a pointer."""
+    if str(target or "").lower() in _NATIVE_POINTERS or not _casts_pointer(program):
+        return 0
+    return _ObjectPointers(program).run()
 
 
 def resolve_object_pointers(program, target) -> int:

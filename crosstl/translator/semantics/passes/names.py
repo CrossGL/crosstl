@@ -57,6 +57,7 @@ from ..overloaded_functions import (
     rename_overloaded_functions,
     rename_reference_overloads,
 )
+from ..packed_locals import note_packed_locals
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
@@ -102,6 +103,7 @@ from ..typed_template_calls import instantiate_typed_calls
 from ..unread_pointer_members import keep_places_of_unread_pointers
 from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
+from ..viewed_shared_objects import declare_viewed_shared_objects
 from ..void_casts import lower_void_casts
 from ..void_returns import split_void_returns
 from ..void_values import refuse_void_values
@@ -146,6 +148,10 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("string",)):
         write_text_arguments(program, report.target)
     respell_sized_types(program, report.target)
+    if report.may_use(("packed",)):
+        note_packed_locals(program, report.target)
+    if report.may_use(("PointerReinterpretNode",)):
+        declare_viewed_shared_objects(program, report.target)
     if report.may_use({"TextureBuffer"}):
         read_texture_buffers(program, report.target)
     if report.may_use({"ConstantBuffer", "TextureBuffer"}):

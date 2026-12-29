@@ -48,6 +48,7 @@ from ..codegen.hlsl_entry_arguments import (
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from ..codegen.union_layout import union_size, valid_union_lane_layout
+from .addressed_references import share_addressed_references
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -2161,6 +2162,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
     if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
         shared_arrays = pass_workgroup_arrays(work)
     aim_references(work)
+    share_addressed_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
     _index_addressed_loads(work)

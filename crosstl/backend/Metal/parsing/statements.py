@@ -253,7 +253,8 @@ class MetalStatementParsingMixin:
                 break
             idx += 1
 
-        return idx < len(self.tokens) and self.tokens[idx][0] == "LPAREN"
+        # ``metal::os_log_default.log("here")``: no declaration has a member access behind its type.
+        return idx < len(self.tokens) and self.tokens[idx][0] in {"LPAREN", "DOT"}
 
     def parse_after_pragma(self, text):
         """The loop that a pragma about unrolling belongs to; ``None`` for another pragma."""

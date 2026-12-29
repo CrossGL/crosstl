@@ -49650,52 +49650,32 @@ def test_hlsl_metal_storage_struct_view_writes_words(tmp_path):
     assert words == [1, 2, 9]
 
 
-@pytest.mark.parametrize(
-    ("struct_body", "helper", "call", "reason"),
-    [
-        pytest.param(
-            "uint words[2];",
-            "inline void inspect(thread uint8_t* values) { values[0] = 1; }",
-            "inspect((thread uint8_t*)&block); output[0] = 0;",
-            "private-view-write-unsupported",
-            id="write",
-        ),
-    ],
-)
-def test_hlsl_metal_private_struct_scalar_view_rejects_unsupported_contract(
-    tmp_path, struct_body, helper, call, reason
-):
-    shader = f"""
+def test_hlsl_metal_private_struct_scalar_view_writes_bytes(tmp_path):
+    shader = """
     #include <metal_stdlib>
     using namespace metal;
 
-    struct WordBlock {{
-        {struct_body}
-    }};
+    struct WordBlock {
+        uint words[2];
+    };
 
-    {helper}
+    inline void mark(thread uint8_t* values, uint place) { values[place] = 0x7f; }
 
-    kernel void rejected_private_view(
-        device uint* output [[buffer(0)]]) {{
+    kernel void write_private_view(
+        device uint* output [[buffer(0)]]) {
         thread WordBlock block;
-        {call}
-    }}
+        block.words[0] = output[0];
+        block.words[1] = output[1];
+        mark((thread uint8_t*)&block, 1);
+        mark((thread uint8_t*)&block, 4 + output[2]);
+        output[0] = block.words[0];
+        output[1] = block.words[1];
+    }
     """
-    shader_path = tmp_path / f"rejected_private_view_{reason}.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(PointerReinterpretationError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = excinfo.value
-    assert diagnostic.reason == reason
-    assert diagnostic.source_type == "WordBlock"
-    assert diagnostic.address_space == "thread"
+    (words,) = _results(
+        tmp_path, "directx", shader, ".metal", [[0x44332211, 0x88776655, 2]]
+    )
+    assert words == [0x44337F11, 0x887F6655, 2]
 
 
 def test_hlsl_metal_private_struct_view_rejects_conflicting_shadowed_backings(

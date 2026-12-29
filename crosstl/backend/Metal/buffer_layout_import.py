@@ -366,7 +366,11 @@ class MetalBufferLayoutImport:
         members CrossGL marks ``@ packed``."""
         if not isinstance(member, VariableNode):
             return False
-        text = str(self.resolve_type_alias(getattr(member, "vtype", None)) or "")
+        return self.metal_packed_type(getattr(member, "vtype", None))
+
+    def metal_packed_type(self, declared):
+        """Whether ``declared`` is an MSL packed vector type or an array of them."""
+        text = str(self.resolve_type_alias(declared) or "")
         text = re.sub(r"^(?:(?:const|volatile)\s+)+", "", text.strip()).strip()
         while (array := _ARRAY.match(text)) is not None:
             text = str(self.resolve_type_alias(array.group(1).strip()) or "").strip()

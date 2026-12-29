@@ -16,8 +16,20 @@ moves::
     aux_view[0] = ((const uint8_t*) aux)[0];  ...  // written by private_views
     const uint8_t* sc = aux_view;
 
-That holds as long as nothing writes through the view, and nothing changes the array while the view is in scope. The
-program stays as it is otherwise, and for views of more than 64 elements.
+That holds as long as nothing writes through the view, and nothing changes the array while the view is in scope.
+
+A function that writes through the pointer gets such an array too, whose values go back after the call, as long as
+the statement has no other way to the variable. So does an object that a function takes by reference::
+
+    fill((thread float*) &m, 16);        m_view[0] = ((thread float*) &m)[0];  ...
+                                         fill(m_view, 16);
+                                         ((thread float*) &m)[0] = m_view[0];  ...
+
+    grow(*(thread Item*) words);         Item words_view = *(thread Item*) words;
+                                         grow(words_view);
+                                         *(thread Item*) words = words_view;
+
+The program stays as it is otherwise, and for views of more than 64 elements.
 """
 
 from __future__ import annotations
@@ -37,7 +49,14 @@ from .private_views import (
     _only_dereferenced,
     _private_cast_names,
 )
-from .rewrite import child_slot_list, clone, get_child, set_child
+from .rewrite import (
+    child_slot_list,
+    child_values,
+    clone,
+    get_child,
+    is_pure,
+    set_child,
+)
 from .scoped_walk import ScopedWalker
 
 __all__ = ["copy_private_views"]
@@ -57,11 +76,11 @@ _STATEMENTS = (
 class _Copies(ScopedWalker):
     def __init__(self, program, layouts, target):
         super().__init__(program)
+        self.layouts = layouts
         # HLSL and GLSL have a form of their own for a view of a structure, unless the program is asked for words.
-        self.structures = target not in ("directx", "opengl") or bool(
+        self.passes_structures = target in ("directx", "opengl") and not (
             program.annotations.get(WORD_VIEWS)
         )
-        self.layouts = layouts
         self.functions = {}
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
@@ -86,39 +105,87 @@ class _Copies(ScopedWalker):
             return
         statements = []
         for index, statement in enumerate(node.statements):
+            before, after = [], []
             if isinstance(statement, _STATEMENTS):
-                statements += self.copies(statement, node.statements[index:])
-            statements.append(statement)
+                self.copy_views(statement, node.statements[index:], before, after)
+                self.copy_objects(statement, before, after)
+            statements += [*before, statement, *after]
         node.statements = statements
 
-    def copies(self, statement, rest):
-        """The arrays for the views that ``statement`` passes on, which reads them from then on.
+    def copy_views(self, statement, rest, before, after):
+        """Make the arrays for the views that ``statement`` passes on, which reads them from then on.
 
-        ``rest`` is the statement and what follows it in its block.
+        ``rest`` is the statement and what follows it in its block. The statements that go ``before`` it declare and
+        fill the arrays; those that go ``after`` it write the values back.
         """
-        made = []
         declares = _declares_pointer(statement)
-        for parent, field, key, cast in _views(statement):
+        for parent, field, key, cast, passed in _views(statement):
             count = self.count(cast)
             if count is None:
                 continue
             if declares and _only_dereferenced(self.function, statement.name):
                 continue
-            array = _viewed_name(cast)
-            if not self.only_read(rest if declares else [statement], array, ()):
+            viewed = _viewed_name(cast)
+            writes = not self.only_read(rest if declares else [statement], viewed, ())
+            if writes and (declares or not self.is_only_way(statement, viewed, passed)):
                 continue
-            name = self.unused(f"{array}_view")
+            name = self.unused(f"{viewed}_view")
             kind = A.ArrayType(clone(cast.target_type.pointee_type), _int(count))
-            made.append(A.VariableNode(name, kind))
+            before.append(A.VariableNode(name, kind))
             for index in range(count):
-                made.append(
-                    A.AssignmentNode(
-                        A.ArrayAccessNode(A.IdentifierNode(name), _int(index)),
-                        A.ArrayAccessNode(clone(cast), _int(index)),
-                    )
-                )
+                element = A.ArrayAccessNode(A.IdentifierNode(name), _int(index))
+                place = A.ArrayAccessNode(clone(cast), _int(index))
+                before.append(A.AssignmentNode(element, place))
+                if writes and not isinstance(statement, A.ReturnNode):
+                    after.append(_assigned(clone(place), clone(element)))
             set_child(parent, field, key, A.IdentifierNode(name))
-        return made
+
+    def copy_objects(self, statement, before, after):
+        """Pass a variable in place of each part of a view that a function of ``statement`` takes by reference."""
+        for node in list(_nodes(statement)):
+            if not isinstance(node, A.FunctionCallNode):
+                continue
+            functions = self.functions.get(call_name(node), ())
+            if len(functions) != 1:
+                continue
+            parameters = functions[0].parameters or []
+            for key in sorted(self.writable.get(functions[0].name, ())):
+                if key >= min(len(parameters), len(node.arguments or [])):
+                    continue
+                place, kind = node.arguments[key], parameters[key].param_type
+                cast = _base(place)
+                if (
+                    place is cast
+                    or not isinstance(cast, A.PointerReinterpretNode)
+                    or isinstance(kind, (A.PointerType, A.ReferenceType, A.ArrayType))
+                    or not is_pure(place)
+                ):
+                    continue
+                viewed = _viewed_name(cast)
+                if viewed not in self.locals or not self.is_only_way(
+                    statement, viewed, node
+                ):
+                    continue
+                name = self.unused(f"{viewed}_view")
+                before.append(A.VariableNode(name, clone(kind), clone(place)))
+                if not isinstance(statement, A.ReturnNode):
+                    after.append(_assigned(clone(place), A.IdentifierNode(name)))
+                set_child(node, "arguments", key, A.IdentifierNode(name))
+
+    def is_only_way(self, statement, name, call):
+        """Whether ``statement`` always makes the ``call`` once and reaches the variable ``name`` in it alone."""
+        self.only_read((), name, ())  # Finds the aliases.
+        if self.aliases[id(self.function)].get(name):
+            return False
+        if isinstance(statement, A.ReturnNode) and any(
+            parameter.name == name for parameter in self.function.parameters or []
+        ):
+            return False
+        named = sum(
+            isinstance(node, A.IdentifierNode) and node.name == name
+            for node in _nodes(statement)
+        )
+        return named == 1 and _always_reached(statement, call)
 
     def unused(self, name):
         while name in self.taken:
@@ -127,12 +194,14 @@ class _Copies(ScopedWalker):
         return name
 
     def count(self, cast):
-        """How many elements the view ``cast`` of a private array has, or ``None``."""
+        """How many elements the view ``cast`` of a private variable has, or ``None``."""
         name = _viewed_name(cast)
         declared = self.scope.lookup(name) if name in self.locals else None
-        if not isinstance(declared, A.ArrayType) and not (
-            self.structures and isinstance(declared, A.NamedType)
+        if declared is None or isinstance(cast.expression, A.IdentifierNode) != (
+            isinstance(declared, A.ArrayType)
         ):
+            return None
+        if self.passes_structures and isinstance(declared, A.NamedType):
             return None
         layouts = self.layouts
         try:
@@ -243,8 +312,36 @@ def _declares_pointer(statement):
     )
 
 
+def _assigned(place, value):
+    return A.ExpressionStatementNode(A.AssignmentNode(place, value))
+
+
+def _viewed_name(cast):
+    """The variable of which ``cast`` gives a whole view, ``(T*)array`` or ``(T*)&object``, or ``None``."""
+    source = cast.expression
+    if isinstance(source, A.UnaryOpNode) and source.operator == "&":
+        source = source.operand
+    return source.name if isinstance(source, A.IdentifierNode) else None
+
+
+def _always_reached(node, call):
+    """Whether evaluating ``node`` always evaluates ``call``, a part of it."""
+    if node is call:
+        return True
+    if isinstance(node, A.TernaryOpNode):
+        return _always_reached(node.condition, call)
+    if isinstance(node, A.BinaryOpNode) and node.operator in ("&&", "||"):
+        return _always_reached(node.left, call)
+    if isinstance(node, A.LambdaNode):
+        return False
+    return any(_always_reached(child, call) for child in child_values(node))
+
+
 def _views(statement):
-    """``(parent, field, key, cast)`` of the casts of a variable that ``statement`` gives a function or a pointer."""
+    """``(parent, field, key, cast, call)`` of the casts of a variable that a function or a pointer gets.
+
+    ``call`` is the call of the function in ``statement``.
+    """
     pending = [statement]
     while pending:
         node = pending.pop()
@@ -259,15 +356,7 @@ def _views(statement):
             while isinstance(child, A.BinaryOpNode) and child.operator in ("+", "-"):
                 parent, field, key, child = child, "left", None, child.left
             if isinstance(child, A.PointerReinterpretNode) and _viewed_name(child):
-                yield parent, field, key, child
-
-
-def _viewed_name(cast):
-    """The array or, behind ``&``, the structure whose address ``cast`` reads as another type."""
-    source = cast.expression
-    if isinstance(source, A.UnaryOpNode) and source.operator == "&":
-        source = source.operand
-    return source.name if isinstance(source, A.IdentifierNode) else None
+                yield parent, field, key, child, node
 
 
 def _pointer_sources(node):

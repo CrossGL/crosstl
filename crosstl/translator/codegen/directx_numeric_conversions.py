@@ -769,8 +769,9 @@ class DirectXNumericConversionMixin:
 
         HLSL constructors preserve the source assignment's numeric conversion and
         evaluate their argument exactly once. They are only valid for identical
-        scalar/vector shapes, so unequal lane counts remain diagnostics instead
-        of being rewritten into a different computation.
+        scalar/vector shapes. A cast gives every lane of a vector the value of a
+        scalar; other unequal lane counts remain diagnostics instead of being
+        rewritten into a different computation.
         """
         expected_info = self.hlsl_integer_arithmetic_type_info(expected_type)
         source_info = self.hlsl_integer_arithmetic_type_info(source_type)
@@ -783,6 +784,8 @@ class DirectXNumericConversionMixin:
             return None
         if expected_bits >= source_bits:
             return None
+        if source_info["width"] == 1 != expected_info["width"]:
+            return f"(({expected_info['mapped_type']})({rendered}))"
         if expected_info["width"] != source_info["width"]:
             raise DirectXContextualConversionError(
                 "DirectX cannot lower source integer narrowing from "
@@ -914,6 +917,14 @@ class DirectXNumericConversionMixin:
         ):
             # ``uint(-2.5)`` has no defined value in HLSL.
             rendered = f"int{byte[2] if byte[2] > 1 else ''}({rendered})"
+        if (
+            byte is not None
+            and byte[2] > 1
+            and self.is_scalar_value_type(source_name)
+            and self.map_type(source_name) != "float16_t"
+        ):
+            # A constructor takes one value for each lane; a cast gives them all the same.
+            rendered = f"(uint{byte[2]})({rendered})"
         byte_conversion = self.hlsl_byte_conversion_expression(rendered, expected_name)
         if byte_conversion is not None:
             return byte_conversion
