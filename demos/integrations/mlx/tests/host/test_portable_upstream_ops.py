@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import platform
 import re
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -48,6 +49,10 @@ def shard_record(name, *, native):
 
 
 def records(*, native):
+    skipped = set() if native else set(ops.GPU_ONLY_TESTS)
+    if platform.system() == "Windows":
+        skipped |= ops.WINDOWS_SKIPPED_TESTS
+    silent = ops.NO_DISPATCH_TESTS | skipped
     return {
         "tests": [
             {
@@ -55,15 +60,47 @@ def records(*, native):
                 "testsRun": 1,
                 "failures": 0,
                 "errors": 0,
-                "skips": int(not native and name in ops.GPU_ONLY_TESTS),
-                "dispatchCount": (
-                    3 if native and name not in ops.NO_DISPATCH_TESTS else 0
-                ),
+                "skips": int(name in skipped),
+                "dispatchCount": 3 if native and name not in silent else 0,
                 **shard_record(name, native=native),
             }
             for name in ops.UPSTREAM_TESTS
         ]
     }
+
+
+@pytest.mark.parametrize("count", [-1, 1.0, True, 0, None])
+def test_a_warm_dispatch_count_must_be_a_positive_integer(count):
+    record = records(native=True)
+    test = next(item for item in record["tests"] if item["test"] in ops.WARMED_TESTS)
+    test["warmDispatchCount"] = count
+    with pytest.raises(ValueError, match="warmDispatchCount"):
+        ops.validate_upstream(record, native=True)
+
+
+@pytest.mark.parametrize("native, warmed", [(False, True), (True, False)])
+def test_only_the_designated_native_kernel_may_claim_warm_dispatches(native, warmed):
+    record = records(native=native)
+    test = next(
+        item for item in record["tests"] if (item["test"] in ops.WARMED_TESTS) == warmed
+    )
+    test["warmDispatchCount"] = 1
+    with pytest.raises(ValueError, match="warmDispatchCount"):
+        ops.validate_upstream(record, native=native)
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_gguf_tests_must_skip_only_on_windows(monkeypatch, native):
+    assert ops.WINDOWS_SKIPPED_TESTS <= set(ops.UPSTREAM_TESTS)
+    systems = {}
+    for system in ("Windows", "Linux"):
+        monkeypatch.setattr(platform, "system", lambda system=system: system)
+        systems[system] = records(native=native)
+        ops.validate_upstream(systems[system], native=native)
+    for system, other in (("Windows", "Linux"), ("Linux", "Windows")):
+        monkeypatch.setattr(platform, "system", lambda system=system: system)
+        with pytest.raises(ValueError, match="test_load_gguf_quantized"):
+            ops.validate_upstream(systems[other], native=native)
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -526,6 +563,30 @@ def test_a_failed_worker_reports_the_run_seed_for_replay(tmp_path, monkeypatch):
     assert evidence["seed"] == 0 and not evidence["passed"]
     assert evidence["error"] == str(caught.value)
     assert str(test_seed) not in evidence["error"]
+
+
+def test_a_test_with_a_time_limit_finds_its_kernel_translated():
+    host = SimpleNamespace(dispatch_count=5)
+
+    def evaluate(value):
+        assert value == [2.0]
+        host.dispatch_count += 1
+
+    mx = SimpleNamespace(
+        array=_Array,
+        compile=lambda function: function,
+        eval=evaluate,
+    )
+    assert set(ops.WARMED_TESTS) <= set(ops.UPSTREAM_TESTS)
+    for name in ops.WARMED_TESTS:
+        assert ops.warm_dispatches(mx, None, name) == 0
+        assert ops.warm_dispatches(mx, host, name) == 1
+    assert ops.warm_dispatches(mx, host, "test_ops.TestOps.test_softmax") == 0
+
+
+class _Array(list):
+    def __add__(self, value):
+        return [item + value for item in self]
 
 
 def test_upstream_tests_replay_from_the_recorded_run_seed():

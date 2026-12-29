@@ -7,10 +7,12 @@ against ``gpu_merge_sort``. MLX sorts stably under ``LessThan`` (NaN after
 every ordered value, complex values by real then imaginary part), so every
 stage's result is a function of its inputs: a record that keeps its values
 must have uploaded exactly those words, and its outputs are recomputed and
-compared exactly. A record compacted past ``RETAINED_LIMIT`` values keeps the
-lengths and digests of its long lists; its extents, guard uploads and
-metadata are checked, and the unchanged upstream tests compare the sorted
-result itself.
+compared exactly, except that Direct3D may set the quiet bit of a signaling
+NaN: MLX converts ``nan`` to the signaling ``0x7d00`` in binary16, and WARP
+quiets it on the way through float registers. A record compacted past
+``RETAINED_LIMIT`` values keeps the lengths and digests of its long lists; its
+extents, guard uploads and metadata are checked, and the unchanged upstream
+tests compare the sorted result itself.
 """
 
 import functools
@@ -58,6 +60,28 @@ def decode(dtype, word):
     if dtype == "complex64":
         return (_float32(word), _float32(word >> 32))
     return word
+
+
+# The infinity and the quiet bit of each floating-point storage word.
+NAN_BITS = {
+    "float32": (0x7F800000, 0x00400000),
+    "float16": (0x7C00, 0x0200),
+    "bfloat16": (0x7F80, 0x0040),
+}
+
+
+def quieted(dtype, word):
+    """``word`` with the quiet bit set where it is a NaN of ``dtype``."""
+    if dtype == "complex64":
+        return quieted("float32", word & FLOAT32_MASK) | (
+            quieted("float32", word >> 32) << 32
+        )
+    if dtype not in NAN_BITS:
+        return word
+    infinity, quiet = NAN_BITS[dtype]
+    fraction = 2 * quiet - 1
+    is_nan = word & infinity == infinity and word & fraction
+    return word | quiet if is_nan else word
 
 
 def _is_nan(value):
@@ -214,7 +238,7 @@ def expected_outputs(entry, metadata, values, counts, logical_size):
     return _merge(entry, metadata, values, rows)
 
 
-def _order_mismatch(model, outputs):
+def _order_mismatch(model, outputs, directx_types):
     """Name the first output word that differs from the model, and how many do."""
     for name in sorted(model):
         expected, actual = model[name], outputs.get(name)
@@ -224,14 +248,22 @@ def _order_mismatch(model, outputs):
             return (
                 f"Sort outputs differ from the stable LessThan order in {name}'s extent"
             )
-        differing = [i for i, (e, a) in enumerate(zip(expected, actual)) if e != a]
+        # WARP may set the quiet bit of a signaling NaN, never clear it.
+        # Keep the original words for the diagnostic and compare exact matches first.
+        differing = [
+            i
+            for i, (e, a) in enumerate(zip(expected, actual))
+            if e != a and (not directx_types or quieted(directx_types[name], e) != a)
+        ]
+        if not differing:
+            continue
         first = differing[0]
         return (
             "Sort outputs differ from the stable LessThan order: "
             f"{name}[{first}] is {actual[first]:#x}, not {expected[first]:#x} "
             f"({len(differing)} of {len(expected)} words differ)"
         )
-    return "Sort outputs differ from the stable LessThan order"
+    return None
 
 
 def _extent(value):
@@ -302,7 +334,10 @@ def audit_event(event, cache):
         )
         model = expected_outputs(entry, metadata, values, output_counts, threads)
         if model != outputs:
-            raise ValueError(_order_mismatch(model, outputs))
+            types = sort_layout.operand_types(entry) if target == "directx" else None
+            mismatch = _order_mismatch(model, outputs, types)
+            if mismatch:
+                raise ValueError(mismatch)
     else:
         require(
             DIGEST.fullmatch(str(event["outputHash"])), "Sort output hash is missing"

@@ -6,12 +6,14 @@ variant) or ``sdpa_vector_2pass_2``, named by
 ``scaled_dot_product_attention.cpp``'s hash name, with the mask, transposed
 query, causal, sink and block function constants that name implies frozen,
 at that file's threadgroups (``sdpa_layout``). Every kernel combines each
-simdgroup with ``simd_sum`` or ``simd_max``, so Direct3D runs them in exact
-32-lane waves and OpenGL in 32-lane software subgroups. OpenGL translation
-receives the key and value offset ranges and the key count range the
-host's launch bounds prove. Run as a module, it translates entries into a
-host package directory's cache ahead of execution, several processes at a
-time.
+simdgroup with ``simd_sum`` or ``simd_max``, so Direct3D and OpenGL run them
+in 32-lane software subgroups. Direct3D does not use hardware waves here:
+WARP, which runs the Windows legs, returns wrong ``WaveActiveSum`` values
+where a boolean mask lets some waves of a group skip a key that others use.
+Both translations receive the key count range the host's launch bounds prove,
+and OpenGL's also the key and value offset ranges. Run as a module, it
+translates entries into a host package directory's cache ahead of execution,
+several processes at a time.
 """
 
 import hashlib
@@ -29,7 +31,13 @@ from demos.integrations.mlx.portable_host.matmul_packages import (
 
 # The directory under a host package root that HostRuntime caches entries in.
 CACHE_DIRECTORY = "sdpa"
-TARGET_OPTIONS = {"opengl": {"software_subgroup_width": layout.SIMD_SIZE}}
+TARGET_OPTIONS = {
+    "directx": {
+        "software_subgroup_width": layout.SIMD_SIZE,
+        "relative_wave_shuffle_out_of_range": "self",
+    },
+    "opengl": {"software_subgroup_width": layout.SIMD_SIZE},
+}
 
 
 def project_config(root, output_dir, target, entry):
@@ -50,9 +58,6 @@ def project_config(root, output_dir, target, entry):
         },
         specialization_constants=dict(info["constants"]),
         freeze_specialization_constants=bool(info["constants"]),
-        subgroup_width_rules=(
-            {layout.SOURCE: layout.SIMD_SIZE} if target == "directx" else {}
-        ),
         index_range_assertions=layout.opengl_index_assertions(entry) if opengl else (),
         metadata_preconditions=(
             [
@@ -65,7 +70,7 @@ def project_config(root, output_dir, target, entry):
                 }
                 for name, (minimum, maximum) in layout.parameter_ranges(entry).items()
             ]
-            if opengl
+            if target in TARGET_OPTIONS
             else []
         ),
         source_options={
