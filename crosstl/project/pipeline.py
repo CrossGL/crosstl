@@ -24440,6 +24440,30 @@ def _project_template_materialization_for_artifact(
     return result
 
 
+def _overloads_metal_templates(
+    source: str,
+    path: Path,
+    include_paths: Sequence[str],
+    defines: Mapping[str, str] | None,
+) -> bool:
+    if "template" not in source and "#include" not in source:
+        return False
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+    from crosstl.backend.Metal.template_overload_names import overloads_templates
+
+    try:
+        expanded = _metal_preprocess_without_template_materialization(
+            MetalPreprocessor(
+                include_paths=list(include_paths), defines=dict(defines or {})
+            ),
+            source,
+            file_path=str(path),
+        )
+    except Exception:  # noqa: BLE001
+        return False  # The reader reports it.
+    return overloads_templates(expanded)
+
+
 def materialize_metal_source_for_target(
     *,
     source: str,
@@ -24449,21 +24473,28 @@ def materialize_metal_source_for_target(
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
     entry_points: Sequence[str] = (),
+    every_template: bool = False,
 ) -> ProjectTemplateMaterializedSource | None:
     """Materialize reachable Metal specializations for a direct translation.
 
     ``entry_points`` leave out what only other kernels need, which a file of hundreds of instantiations is mostly.
+    Metal and CrossGL output keep templates, except where a unit overloads them or with ``every_template``.
     """
 
     normalized_target = normalize_backend_name(target) or target.strip().lower()
-    if normalized_target in {"cgl", "crossgl", "metal"}:
-        return None
-
     options = dict(source_options or {})
     if options.get("preprocess") is False:
         return None
 
     path = Path(file_path)
+    keeps_templates = normalized_target in {"cgl", "crossgl", "metal"}
+    if keeps_templates:
+        if not every_template and not _overloads_metal_templates(
+            source, path, include_paths, defines
+        ):
+            return None
+        # Any target whose array parameters keep their type.
+        normalized_target = "vulkan"
     relative_path = path.as_posix() if not path.is_absolute() else path.name
     encoded_source = source.encode("utf-8")
     unit = ProjectTranslationUnit(
@@ -24486,9 +24517,11 @@ def materialize_metal_source_for_target(
         source_options=options,
         source=source,
         entry_points=entry_points,
-        fail_closed=True,
+        fail_closed=not keeps_templates,
     )
     if materialized is not None and materialized.blocked:
+        if keeps_templates:
+            return None
         detail = materialized.error or "required specializations remain unresolved."
         raise MetalSourceMaterializationError(
             f"Metal template materialization failed: {detail}",
