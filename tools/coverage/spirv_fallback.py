@@ -145,7 +145,7 @@ def _identities(
     return digests, probe.entry
 
 
-def _eligible(feature: Feature) -> str:
+def eligible(feature: Feature) -> str:
     if feature.language == "spirv" and feature.stage == "compute":
         language = spirv_input.source_language(feature)
         if language in spirv_input.FALLBACKS:
@@ -172,7 +172,7 @@ def retain(results: list[Result]) -> dict[str, dict]:
         ):
             continue
         feature, assembly = result.feature, result.sources[0]
-        language = _eligible(feature)
+        language = eligible(feature)
         if not language or not _bounded(assembly):
             continue
         version = validators.version(validators.TOOLS[language])
@@ -188,8 +188,18 @@ def recover(
     feature: Feature, evidence: dict, versions: Mapping[str, str | None]
 ) -> probes.Probe | None:
     """Prefer the local compiler. Only a matching input that passes SPIRV-Tools may replace it."""
-    language = _eligible(feature)
+    language = eligible(feature)
     if not language or lowering.can_lower(language):
+        return None
+    return verify(feature, evidence, versions)
+
+
+def verify(
+    feature: Feature, evidence: dict, versions: Mapping[str, str | None]
+) -> probes.Probe | None:
+    """Check origin and assembly even for members of a batch we can rebuild locally."""
+    language = eligible(feature)
+    if not language:
         return None
     if not isinstance(evidence, dict) or not isinstance(versions, Mapping):
         return None

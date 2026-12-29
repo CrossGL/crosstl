@@ -263,6 +263,24 @@ jobs:
           key: coverage-verdicts-linux-${{ hashFiles('.github/workflows/coverage.yml', 'tools/coverage/validators.py', 'tools/coverage/rustgpu.py') }}-${{ github.sha }}-${{ github.run_id }}
           restore-keys: coverage-verdicts-linux-${{ hashFiles('.github/workflows/coverage.yml', 'tools/coverage/validators.py', 'tools/coverage/rustgpu.py') }}-
 
+      # Metal may start its matrix before this checkout's row reaches the coverage branch.
+      # Share only the original DXC and slangc inputs. The report consumes coverage-* artifacts.
+      - name: Stage SPIR-V inputs for Metal
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+        run: python -m tools.coverage.spirv_receipt "$RUNNER_TEMP/spirv-inputs.json"
+
+      - name: Share SPIR-V inputs with Metal
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        with:
+          name: metal-spirv-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/spirv-inputs.json
+          retention-days: 1
+
       - name: Measure coverage
         timeout-minutes: 35
         env:
@@ -755,11 +773,59 @@ jobs:
           CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: python -m tools.coverage run --strict --execute --jobs 3 --backend metal --output coverage-metal.json
 
-      # Compile GLSL probes here. For constructs only HLSL or Slang can spell, revalidate the published
+      # Compile GLSL probes here. For constructs only HLSL or Slang can spell, revalidate the original
       # Linux input with SPIRV-Tools before translating it and checking the result with the Metal compiler.
       - name: Install pinned glslang and SPIRV-Tools for the matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: ./.github/actions/install-shader-validators
+
+      # The Linux runner may still be starting. Retry once in a separate directory so a
+      # timed-out transfer cannot provide even a partial input. The published row stays available.
+      - name: Download this run's SPIR-V inputs
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        id: spirv_first
+        uses: actions/download-artifact@v8
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: metal-spirv-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/spirv-first
+
+      - name: Wait briefly for the Linux SPIR-V inputs
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        id: spirv_wait
+        env:
+          FIRST: ${{ steps.spirv_first.outcome }}
+        run: |
+          inputs="$RUNNER_TEMP/spirv-first/spirv-inputs.json"
+          if [ "$FIRST" = success ] && [ -s "$inputs" ]; then
+            echo "CROSSTL_COVERAGE_SPIRV_INPUTS=$inputs" >> "$GITHUB_ENV"
+          else
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+            sleep 60
+          fi
+
+      - name: Retry this run's SPIR-V inputs
+        if: steps.spirv_wait.outputs.retry == 'true'
+        id: spirv_retry
+        uses: actions/download-artifact@v8
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: metal-spirv-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/spirv-retry
+
+      - name: Check the second SPIR-V transfer
+        if: steps.spirv_wait.outputs.retry == 'true'
+        env:
+          RETRY: ${{ steps.spirv_retry.outcome }}
+        run: |
+          inputs="$RUNNER_TEMP/spirv-retry/spirv-inputs.json"
+          if [ "$RETRY" = success ] && [ -s "$inputs" ]; then
+            echo "CROSSTL_COVERAGE_SPIRV_INPUTS=$inputs" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Same-run SPIR-V inputs unavailable. Checking the published inputs."
+          fi
 
       # The nightly run also measures the translation matrix into this leg's languages (tools/coverage/pairs.py). The
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.

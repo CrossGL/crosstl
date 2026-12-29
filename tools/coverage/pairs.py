@@ -283,6 +283,7 @@ def plan(
     *,
     hosts: Mapping[tuple[str, str], str] | None = None,
     versions: Mapping[str, str | None] | None = None,
+    staged: Mapping[str, tuple[dict, dict]] | None = None,
 ) -> Plan:
     """How to measure every cell of the rows ``backends`` whose target is one of ``targets``.
 
@@ -294,7 +295,8 @@ def plan(
     nothing about CrossTL. So is one whose translation to the target would show nothing for another reason
     (:func:`unmeasurable`). When splitting a run by compiler, ``hosts`` moves entire cells
     to the named job so a merge still has exactly one measurement per cell. The input rows' validator
-    ``versions`` identify the DXC and slangc assemblies a Metal worker can revalidate.
+    ``versions`` identify the DXC and slangc assemblies a Metal worker can revalidate. Prefer
+    the same run's ``staged`` modules when the published row was built with another recipe.
     """
     wanted, only = set(targets), set(names)
     hosts = hosts or {}
@@ -341,13 +343,15 @@ def plan(
             ]
             if candidates:
                 job = (feature, DIRECTION, target, choose_partner(candidates, feature))
-                if (
-                    (source, target) == ("spirv", "metal")
-                    and row["outcome"] == "supported"
-                    and isinstance(row.get("native_spirv"), dict)
-                    and isinstance(versions, Mapping)
-                ):
-                    job += ((row["native_spirv"], versions),)
+                if (source, target) == ("spirv", "metal") and row[
+                    "outcome"
+                ] == "supported":
+                    if staged and feature.key in staged:
+                        job += (staged[feature.key],)
+                    elif isinstance(row.get("native_spirv"), dict) and isinstance(
+                        versions, Mapping
+                    ):
+                        job += ((row["native_spirv"], versions),)
                 measured.jobs.append(job)
     return measured
 
