@@ -69,6 +69,7 @@ from .import_tables import (
 )
 from .inline_spirv_builtins import builtin_conversions, place_builtins
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
+from .memory_barriers import write_memory_barriers
 from .min_precision_storage import store_min_precision
 from .multiplication import HLSLProductMixin
 from .namespaces import resolve_namespaces
@@ -762,6 +763,7 @@ class HLSLToCrossGLConverter(
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
         convert_narrow_operands(ast)
+        write_memory_barriers(ast, self.iter_ast_children)
         store_min_precision(ast)
         self.stage_structure_program = ast
         self.program_has_doubles = getattr(ast, "names_doubles", False)

@@ -141,11 +141,14 @@ function draw({ requests, positions }) {
     if (name === 'multiple-render-targets') attachments.push(gl.COLOR_ATTACHMENT1);
     gl.drawBuffers(attachments);
     const depth = name === 'fragment-depth';
-    const draws = depth ? 4 : name === 'front-facing' ? 2 : 1;
+    const discard = name === 'discard';
+    const draws = depth ? 4 : (discard || name === 'front-facing') ? 2 : 1;
     const values = [];
     for (let pass = 0; pass < draws; ++pass) {
       gl.frontFace(name === 'front-facing' && pass === 1 ? gl.CW : gl.CCW);
-      attachments.forEach((_, i) => gl.clearBufferfv(gl.COLOR, i, [-1, -2, -3, -4]));
+      // A fixed store of the first clear color cannot preserve both backgrounds.
+      const clear = discard && pass === 1 ? [-5, -6, -7, -8] : [-1, -2, -3, -4];
+      attachments.forEach((_, i) => gl.clearBufferfv(gl.COLOR, i, clear));
       if (depth) {
         // Only one column should match the exact depth stored for this pass.
         gl.enable(gl.DEPTH_TEST);

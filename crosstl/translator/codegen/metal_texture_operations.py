@@ -1164,6 +1164,10 @@ class MetalTextureOperationMixin:
                 layer,
                 dimensions,
             ) = self.texture_read_coordinate_components(texture_type, coord)
+            coordinate_type = self.map_type(self.expression_result_type(args[1]) or "")
+            if dimensions > 1 and str(coordinate_type).startswith("uint"):
+                # Metal adds no signed vector to an unsigned one.
+                offset = f"uint{dimensions}({offset})"
             if layer is not None:
                 offset_coord = self.unsigned_coordinate_expression(
                     f"({texel_coord} + {offset})", dimensions

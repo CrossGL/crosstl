@@ -61,6 +61,9 @@ from crosstl.backend.Metal.concrete_qualified_aliases import (
     resolve_concrete_qualified_type_aliases,
     resolve_instance_qualified_type_aliases,
 )
+from crosstl.backend.Metal.constant_class_parameters import (
+    read_constant_class_parameters,
+)
 from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
@@ -125,6 +128,7 @@ from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
 )
 from crosstl.backend.Metal.variable_templates import (
+    fold_boolean_variable_templates,
     materialize_value_variable_templates,
 )
 from crosstl.glsl_builtins import GLSL_BUILTIN_INT_LIMITS
@@ -169,6 +173,7 @@ from crosstl.project.helper_specializations import (
 )
 from crosstl.project.host_reflection import (
     empty_host_interface_record,
+    hlsl_graphics_source,
     host_interface_record,
     reflect_target_host_interface,
 )
@@ -196,6 +201,7 @@ from crosstl.project.metal_expression_types import (
 )
 from crosstl.project.metal_source_scans import (
     next_identifier_scan_stop,
+    qualified_type_uses,
     read_metal_string,
 )
 from crosstl.project.namespace_alias_scopes import (
@@ -20726,7 +20732,8 @@ def _metal_relocated_member_function_contexts(
         "_materialized_struct_specializations",
         {},
     )
-    if not materialized_structs:
+    lowered_namespaces = preprocessor.lowered_member_namespaces
+    if not materialized_structs and not lowered_namespaces:
         return {}
     concrete_structs = preprocessor._find_concrete_struct_definitions(source)
     concrete_name_counts = Counter(struct.name for struct in concrete_structs)
@@ -20736,7 +20743,7 @@ def _metal_relocated_member_function_contexts(
         if concrete_name_counts.get(struct.name) == 1
         and struct.name in materialized_structs
     }
-    if not concrete_by_name:
+    if not concrete_by_name and not lowered_namespaces:
         return {}
 
     owner_names = tuple(sorted(concrete_by_name, key=len, reverse=True))
@@ -20763,6 +20770,12 @@ def _metal_relocated_member_function_contexts(
             owner for owner in owner_names if function.name.startswith(f"{owner}__")
         ]
         if not matching_owners:
+            # A member of a structure that is no template: ``Frag::load(src, Int<1>{})``.
+            namespace = lowered_namespaces.get(function.name)
+            if namespace is not None:
+                contexts[function.span] = frozenset(
+                    preprocessor._metal_enclosing_namespaces(namespace)
+                )
             continue
         longest = len(matching_owners[0])
         exact_owners = {owner for owner in matching_owners if len(owner) == longest}
@@ -21172,31 +21185,35 @@ def _inline_metal_concrete_using_template_aliases(
         "_materialized_struct_specializations",
         {},
     )
-    masked_source = _masked_metal_non_code_text(source)
+    # Specializations can follow the functions that requested them. Only a
+    # unique, materialized owner is eligible before its declaration.
+    owners = {
+        struct.name: struct
+        for struct in concrete_definitions
+        if struct.name in materialized_structs
+        and concrete_name_counts[struct.name] == 1
+        and struct.type_aliases
+    }
+    uses = (
+        qualified_type_uses(_masked_metal_non_code_text(source), owners)
+        if owners
+        else {}
+    )
     qualified_alias_replacements: list[tuple[int, int, str]] = []
-    # Concrete specializations are appended after the functions that requested
-    # them. Resolve their qualified aliases from recorded provenance before the
-    # Metal parser applies ordinary declaration-order visibility.
-    for struct in concrete_definitions:
-        if (
-            struct.name not in materialized_structs
-            or concrete_name_counts[struct.name] != 1
-            or not struct.type_aliases
-        ):
-            continue
-        constants = preprocessor._resolved_static_data_member_initializers(struct)
+    for struct in owners.values():
+        constants = None
         for alias, alias_target in struct.type_aliases.items():
-            pattern = re.compile(
-                rf"(?<![A-Za-z0-9_:])(?:typename\s+)?"
-                rf"{re.escape(struct.name)}\s*::\s*{re.escape(alias)}\b"
-            )
             matches = [
-                match
-                for match in pattern.finditer(masked_source)
-                if not _source_offset_in_spans(match.start(), excluded_spans)
+                span
+                for span in uses.get((struct.name, alias), ())
+                if not _source_offset_in_spans(span[0], excluded_spans)
             ]
             if not matches:
                 continue
+            if constants is None:
+                constants = preprocessor._resolved_static_data_member_initializers(
+                    struct
+                )
             target = _metal_resolve_type_identifiers(
                 preprocessor,
                 alias_target,
@@ -21204,7 +21221,7 @@ def _inline_metal_concrete_using_template_aliases(
                 constants=constants,
             )
             qualified_alias_replacements.extend(
-                (match.start(), match.end(), target) for match in matches
+                (start, end, target) for start, end in matches
             )
     if qualified_alias_replacements:
         source = preprocessor._apply_text_replacements(
@@ -24079,6 +24096,7 @@ def _project_template_materialization_for_artifact(
     # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
     # Drop those members, as direct preprocessing does, before the residue scanners below.
     materialized = prune_unreferenced_specialization_members(preprocessor, materialized)
+    materialized = read_constant_class_parameters(preprocessor, materialized)
     with_unused_callers = materialized
     materialized = remove_unused_callers_of_dropped_templates(
         preprocessor, materialized, source_template_function_names
@@ -24196,6 +24214,10 @@ def _project_template_materialization_for_artifact(
     # alias templates can leave `decltype(float(0) + int(0))`, which names one built-in type (alias_template_types.py).
     materialized = fold_expression_decltypes(
         preprocessor, fold_concrete_enablers(preprocessor, materialized)
+    )
+    # A template instantiated here names constants of its concrete types, as numeric_limits<float>::digits.
+    materialized = fold_boolean_variable_templates(
+        preprocessor, fold_numeric_limits_constants(preprocessor, materialized)
     )
     materialized = spell_matrix_templates(preprocessor, materialized)
     materialized = prune_orphaned_explicit_specializations(preprocessor, materialized)
@@ -59767,13 +59789,17 @@ def _directx_dxc_profile_for_stage(stage: str) -> str | None:
 def _directx_dxc_entry_profiles_from_source(
     source: str,
 ) -> tuple[tuple[str, str], ...] | None:
-    struct_semantics = _directx_hlsl_struct_semantics(source)
+    declarations, graphics = hlsl_graphics_source(source)
+    struct_semantics = _directx_hlsl_struct_semantics(declarations)
     candidates = []
-    for match in DIRECTX_HLSL_FUNCTION_RE.finditer(source):
+    for match in DIRECTX_HLSL_FUNCTION_RE.finditer(declarations):
         name = match.group("name")
         stage, uses_generic_profile = _directx_hlsl_function_stage_candidate(
             match, struct_semantics
         )
+        if name in graphics:
+            # The numbered siblings do not supersede a marked VSMain or PSMain.
+            stage, uses_generic_profile = graphics[name], False
         if stage is None:
             continue
         profile = _directx_dxc_profile_for_stage(stage)

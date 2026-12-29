@@ -283,10 +283,7 @@ def _separate_reference_names(program) -> None:
             for parameter in function.parameters or []
             if {"inout", "out"} & {str(q).lower() for q in parameter.qualifiers or []}
         }
-        if references and any(
-            isinstance(node, A.VariableNode) and node.name in references
-            for node in function.body.walk()
-        ):
+        if references and references & declared_names(function.body):
             names = names or FreshNames(program)
             names.hide(function.body, *references)
 

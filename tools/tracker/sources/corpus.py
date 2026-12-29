@@ -187,6 +187,26 @@ def _route(record: dict) -> str:
     return f"slice:{record['slice']}|{record['target']}"
 
 
+def previous_items(body: str, items: frozenset[str]) -> frozenset[str]:
+    """An older invalid or degraded output report used bare translation markers."""
+    if not items or all(item.startswith("check/") for item in items):
+        return items
+    # A partial update can insert a list of pending programs before the introduction.
+    # Read only the generated introduction, never a quoted compiler diagnostic.
+    start = "Of the third-party programs CrossTL is measured on, "
+    intro = next((line for line in body.splitlines() if line.startswith(start)), "")
+    if not intro.startswith(
+        (
+            start + "the output of CrossTL is rejected by the target's checker for ",
+            start + "the output of CrossTL loses a construct for ",
+        )
+    ):
+        return items
+    return frozenset(
+        item if item.startswith("check/") else "check/" + item for item in items
+    )
+
+
 def _members(
     records: list[dict], prefix: str = "", *, cpu: frozenset[str] = frozenset()
 ) -> str:
@@ -263,7 +283,7 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         text.body(
             [
                 MARKER.format(key),
-                _members(records),
+                _members(records, "check/" if first["outcome"] in _VALIDATED else ""),
             ],
             [
                 intro,
@@ -658,7 +678,9 @@ def _evidence(
 
     observed = set()
     for r in records:
-        if r["outcome"] not in _UNCHECKED:
+        # A translation timeout measures the delay, not whether a previous
+        # refusal or crash has been fixed. Keep its time evidence below.
+        if r["outcome"] not in _UNCHECKED and r["outcome"] not in _SLOW:
             observed.add(r["cell"])
         if r["outcome"] in _VALIDATED:
             observed.add(_check(r))

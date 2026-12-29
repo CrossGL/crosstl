@@ -326,9 +326,10 @@ def generate_or_view_words(program, generate, reimport):
     """``generate(program)``, or ``generate(reimport())`` where the generator refuses reinterpreted pointers.
 
     ``reimport`` returns the program again with :func:`request_word_views` applied before its rules are lowered.
-    The generator's own refusal is raised if this form is refused too, unless the program compares two buffers or has an
-    array of buffers whose length the target must know. So it is where the program writes through a pointer to constant data or leaves an object, and for a refused index, since
-    this form doesn't check its range.
+    The generator's own refusal is raised if this form is refused too, also for a refused index, since this form doesn't
+    check its range. A refusal of this form is raised where it names what no form can mend: a comparison of two buffers,
+    an array of buffers whose length the target must know, or a fault of the program itself, such as a pointer that
+    leaves its array.
     """
     try:
         return generate(program)
@@ -342,8 +343,13 @@ def generate_or_view_words(program, generate, reimport):
         return generate(reimport())
     except ValueError as error:
         # These say what the program asks that the target cannot answer in any form.
-        if getattr(error, "reason", "") == "buffer-identity" or isinstance(
-            error, (ResourceArrayIndexUnboundedError, DirectXSharedArrayOverflow)
+        reason = str(getattr(error, "reason", ""))
+        if (
+            reason == "buffer-identity"
+            or reason.endswith("out-of-bounds")
+            or isinstance(
+                error, (ResourceArrayIndexUnboundedError, DirectXSharedArrayOverflow)
+            )
         ):
             raise
         raise refusal from None

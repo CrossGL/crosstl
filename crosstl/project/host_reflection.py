@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
@@ -1272,6 +1273,46 @@ def _is_hlsl_identifier_character(character: str) -> bool:
     return character.isalnum() or character == "_"
 
 
+_HLSL_GRAPHICS_ENTRY = re.compile(
+    r"^[ \t]*// (Vertex|Fragment) Shader[ \t]*\r?\n([^{};/#]+)\{", re.M
+)
+_HLSL_GRAPHICS_NAME = re.compile(r"([VP]SMain)(?:_(?:[2-9]|[1-9][0-9]+))?")
+
+
+def hlsl_graphics_source(source: str) -> tuple[str, dict[str, str]]:
+    """Return comment-free HLSL and the entries of stages with numbered graphics functions.
+
+    The DirectX generator writes a stage heading immediately before each definition.
+    It allocates names starting at VSMain or PSMain and adds _2, _3, ... for
+    additional entries or when an ordinary helper already owns the base name.
+    """
+    visible = re.sub(r"/\*.*?\*/", " ", source, flags=re.DOTALL)
+    text = re.sub(r"//.*", " ", visible)
+    if "VSMain_" not in text and "PSMain_" not in text:
+        return text, {}
+    entries = {}
+    for match in _HLSL_GRAPHICS_ENTRY.finditer(visible):
+        declaration = _parse_hlsl_function_declaration(match[2])
+        if declaration is None:
+            continue
+        name, attributes = declaration
+        if HLSL_SHADER_ATTR_RE.search(attributes) or HLSL_NUMTHREADS_RE.search(
+            attributes
+        ):
+            continue
+        stem = _HLSL_GRAPHICS_NAME.fullmatch(name)
+        stage = match[1].lower()
+        if stem and HLSL_ENTRY_STAGE_BY_NAME[stem[1]] == stage:
+            entries[name] = stage
+    if not entries:
+        return text, {}
+    # DXC selects by name. A heading on one overload cannot identify the entry.
+    counts = Counter(name for name, _ in _iter_hlsl_function_declarations(text))
+    unique = {name: stage for name, stage in entries.items() if counts[name] == 1}
+    numbered = {stage for name, stage in unique.items() if "_" in name}
+    return text, {name: stage for name, stage in unique.items() if stage in numbered}
+
+
 def _reflect_hlsl_source(
     artifact_path: Path, *, artifact_format: str, stage: str | None
 ) -> dict[str, Any]:
@@ -1292,11 +1333,11 @@ def _reflect_hlsl_source(
                 ),
             ),
         )
-    source = _strip_comments(raw_source)
+    source, graphics = hlsl_graphics_source(raw_source)
     struct_declarations = _scalar_struct_declarations(source)
     entry_points = []
     for name, attributes in _iter_hlsl_function_declarations(source):
-        reflected_stage = _hlsl_entry_stage(name, attributes, stage)
+        reflected_stage = _hlsl_entry_stage(name, attributes, stage, graphics)
         if reflected_stage is None:
             continue
         execution_config = {}
@@ -1456,14 +1497,19 @@ def _reflect_hlsl_source(
     )
 
 
-def _hlsl_entry_stage(name: str, attributes: str, stage: str | None) -> str | None:
+def _hlsl_entry_stage(
+    name: str, attributes: str, stage: str | None, graphics: Mapping[str, str]
+) -> str | None:
     shader_match = HLSL_SHADER_ATTR_RE.search(attributes)
     if shader_match:
         return HLSL_ENTRY_STAGE_BY_ATTR.get(shader_match.group(1).lower())
     if HLSL_NUMTHREADS_RE.search(attributes):
         return "compute"
+    if name in graphics:
+        return graphics[name]
     if name in HLSL_ENTRY_STAGE_BY_NAME:
-        return HLSL_ENTRY_STAGE_BY_NAME[name]
+        conventional = HLSL_ENTRY_STAGE_BY_NAME[name]
+        return None if conventional in graphics.values() else conventional
     if name == "main" and stage:
         return _stage_name(stage)
     return None

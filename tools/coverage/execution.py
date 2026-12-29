@@ -14,9 +14,10 @@ reference that naga 30 cannot lower to valid SPIR-V can also run there while its
 HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
-lower keeps its validation result. On Vulkan, the half square, Slang half unpack and HLSL half reinterpretations
-have independent host checks. Other probes whose
-SPIR-V declares a 16-bit float keep their validation result because lavapipe skips rounding through it.
+lower keeps its validation result. On Vulkan, compare binary16 operations only after the host verifies
+the native words. These checks include the half square, conversions, HLSL reinterpretations, Slang unpack
+and sign copying, and the distinct HLSL and Slang dot products. Other probes whose SPIR-V declares a
+16-bit float keep their validation result because lavapipe can skip rounding through it.
 rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
 comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
 DXC declares a counter buffer for each RWStructuredBuffer a function takes as a parameter; the source declares no such
@@ -118,6 +119,7 @@ from . import (
     opengl_counter_pairs,
     ray_addresses,
     rust_runtime_arrays,
+    slang_dst,
     tint,
     validators,
     vulkan_fragments,
@@ -203,8 +205,7 @@ _COUNTER_OPS = re.compile(
 # them with an ARB suffix.
 _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
-# rounds through a 16-bit float writes its unrounded input there. The half square checks conversion and product
-# rounding. Slang's unpack starts from packed binary16 words. HLSL's reinterpretations use exact grid inputs.
+# rounds through a 16-bit float can write its unrounded input. Require an independent check in _half_reference.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
 # VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
 _ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
@@ -571,6 +572,22 @@ def languages(result: Result) -> tuple[str, str]:
     too where that stands in for the source's (:func:`stands_in`)."""
     own = result.feature.language
     return result.reference or own, result.into or own
+
+
+def _compiler_languages(result: Result) -> tuple[str, ...]:
+    """Include the intermediate compiler in reported versions and kept verdicts."""
+    if slang_dst.accepts(result):
+        return "slang", "hlsl", result.into
+    return languages(result)
+
+
+def _can_keep(result: Result) -> bool:
+    # An absent tool and an unreadable version both give an empty string.
+    # Do not reuse the two-step reference in either case.
+    return not slang_dst.accepts(result) or all(
+        validators.version(validators.TOOLS[language])
+        for language in _compiler_languages(result)
+    )
 
 
 def runs_pair(source: str, target: str) -> bool:
@@ -1354,7 +1371,7 @@ def _half_dot(result: Result, assembly: str, data):
 
 def _half_reference(result: Result, assembly: str, data):
     """Exact words, diagnostic name, active length and rule for a checked binary16 probe."""
-    if half_words.accepts(result):
+    if rule := half_words.rule(result):
         import numpy as np
 
         if sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]:
@@ -1366,12 +1383,7 @@ def _half_reference(result: Result, assembly: str, data):
             return None
         words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
         words[: len(expected)] = expected
-        return (
-            words,
-            result.feature.name,
-            len(expected),
-            "binary16 conversion in the low 16 bits",
-        )
+        return words, result.feature.name, len(expected), rule
     if (words := _half_square(result, assembly, data)) is not None:
         return words, "half square", THREADS, "binary16 input and product"
     if (words := _half_unpack(result, assembly, data)) is not None:
@@ -1398,7 +1410,7 @@ def _case(
     bit_query=None,
     slots=None,
     omitted_input=False,
-    half_reference=None,
+    word_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
     update=None,
@@ -1423,8 +1435,8 @@ def _case(
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
-        if half_reference is not None:
-            expected, operation, active, rule = half_reference
+        if word_reference is not None:
+            expected, operation, active, rule = word_reference
             if (
                 capture[identity].shape != expected.shape
                 or capture[identity].dtype != expected.dtype
@@ -1597,6 +1609,7 @@ def _execute(
     environments = {}
     for index, result in chunk:
         omitted = ""
+        dst_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
         if (
             isinstance(receiver, SlangWordProbe)
@@ -1646,6 +1659,21 @@ def _execute(
             cell = _cell(result)
             roles = ("native", "translated")
             errors = {"native": [], "translated": []}
+            ends, sources = languages(result), result.sources
+            if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
+                dst_reference = slang_dst.reference(
+                    names, data, THREADS, WORDS, SPAN, _UNWRITTEN
+                )
+                if dst_reference is None:
+                    skipped[index] = "its native dst probe needs one float input buffer"
+                    continue
+                # Slang 2026.20's direct SPIR-V emitter fails with E29000 for dst.
+                # Compile the unchanged reference through the checked HLSL target.
+                hlsl, reason = validators.checked_slang_hlsl(result.sources[0])
+                if not hlsl:
+                    skipped[index] = f"native dst via {slang_dst.COMPILERS}: {reason}"
+                    continue
+                ends, sources = ("hlsl", result.into), (hlsl, result.sources[1])
             texts = [
                 as_spirv(
                     spoken,
@@ -1658,9 +1686,14 @@ def _execute(
                         else {}
                     ),
                 )
-                for role, spoken, text in zip(roles, languages(result), result.sources)
+                for role, spoken, text in zip(roles, ends, sources)
             ]
             if not all(texts):
+                if dst_reference is not None and not texts[0]:
+                    skipped[index] = (
+                        f"no native SPIR-V for dst via {slang_dst.COMPILERS}"
+                    )
+                    continue
                 if cell and texts[0] and errors["translated"]:
                     # Only compilation is known here. The reference has not run yet.
                     compiler = validators.TOOLS[result.into]
@@ -1724,16 +1757,17 @@ def _execute(
             continue
         half_reference = None
         # DXC can pack and unpack halves without declaring OpTypeFloat 16.
-        conversion = runtime == "vulkan-lavapipe" and half_words.accepts(result)
+        # A widened Slang computation must not bypass its native check either.
+        required = runtime == "vulkan-lavapipe" and half_words.rule(result)
         if runs_as == "spirv" and (
-            conversion or any(_FLOAT16.search(text) for text in texts)
+            required or any(_FLOAT16.search(text) for text in texts)
         ):
             if runtime == "vulkan-lavapipe":
                 half_reference = _half_reference(result, texts[0], data)
             if half_reference is None:
                 skipped[index] = (
                     "its native SPIR-V lacks a verified half conversion and buffer layout"
-                    if conversion
+                    if required
                     else "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
                 )
                 continue
@@ -1745,7 +1779,8 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        if half_reference is not None:
+        word_reference = dst_reference or half_reference
+        if word_reference is not None:
             within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
@@ -1838,7 +1873,7 @@ def _execute(
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
-                half_reference=half_reference if role == "native" else None,
+                word_reference=word_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
                 update=update,
@@ -1983,6 +2018,8 @@ def _judge(
             if spoken != "spirv"
         )
     )
+    if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
+        compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
@@ -2217,7 +2254,7 @@ _MIXED = _WEBGPU + "-to-"
 def comparison_tools(results: list[Result]) -> set[str]:
     """Extra compilers and SPIR-V tools required by comparisons that reached the device."""
     comparisons = {
-        (device, languages(result))
+        (device, _compiler_languages(result))
         for result in results
         if result.direction == PAIR or _gles_vulkan_row(result)
         for device in (result.runtime, *result.runtime_failures)
@@ -2612,8 +2649,8 @@ def run(
                 )
                 mixed.add(index)
         again = (
-            kept.lookup(result, languages(result))
-            if kept and index not in mixed
+            kept.lookup(result, _compiler_languages(result))
+            if kept and index not in mixed and _can_keep(result)
             else None
         )
         if again:
@@ -2720,8 +2757,8 @@ def run(
                 reason = "" if judged.runtime else skipped.get(index, judged.unrun)
                 if reason:
                     judged = replace(judged, unrun=f"on {where[index]}, {reason}")
-                if kept and index not in mixed:
-                    kept.store(results[index], languages(judged), judged)
+                if kept and index not in mixed and _can_keep(judged):
+                    kept.store(results[index], _compiler_languages(judged), judged)
                 results[index] = judged
     if kept:
         kept.forget_unused()

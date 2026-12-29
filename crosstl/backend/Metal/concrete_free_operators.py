@@ -148,6 +148,7 @@ def _helper_definition(
             suffix += 1
         helper_name = f"{helper_name}__{suffix}"
     emitted.add(helper_name)
+    preprocessor._free_operator_results[helper_name] = return_type
     internal = re.search(r"\bstatic\b", masked_prefix) is not None or any(
         span_start <= start < span_end for span_start, span_end in anonymous_spans
     )

@@ -205,7 +205,14 @@ def collect_metal_grid_quad_widths(codegen, ast, functions):
         entry_name = getattr(entry, "name", None)
         if not entry_name:
             continue
-        users = sorted(name for name in _reachable(entry_name, calls) if name in direct)
+        # Entry points of several stages may share a name, so the calls of this one are read from its own body.
+        reached = (
+            {entry_name} if _direct_grid_quad_operations(codegen, entry) else set()
+        )
+        for name in codegen.called_user_function_names(entry):
+            if name != entry_name:
+                reached |= _reachable(name, {**calls, entry_name: ()})
+        users = sorted(name for name in reached if name in direct)
         if not users:
             continue
         stage_name = normalize_stage_name(stage_type)

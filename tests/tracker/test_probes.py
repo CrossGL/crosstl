@@ -581,6 +581,56 @@ def _runtime_cell(target, *features, source="spirv"):
     }
 
 
+def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
+    host = "vulkan-lavapipe"
+    targets = ("gles", "glsl", "hlsl", "rust")
+    compiler = "slangc (HLSL) then dxc"
+    reason = (
+        f"on {host}, its native probe diverged from the expected output\n"
+        f"the native dst via {compiler} wrote 0x00000000 at word 255, expected 0x3f800000"
+    )
+    missing = _supported("dst", reference_compiler=compiler, unrun=[reason])
+
+    def scan(*features):
+        return _matrix(
+            *(
+                _runtime_cell(target, feature, source="slang")
+                for target, feature in zip(targets, features)
+            )
+        )
+
+    failed = scan(*([missing] * 4))
+    (finding,) = failed.findings
+    assert finding.key == f"pair-check/slang/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/slang/{target}/function/dst" for target in targets
+    }
+    assert compiler in finding.body and "native reference shader ran" in finding.body
+    issue = _issue(finding)
+    assert not _plan(failed, issue)
+    passed = _supported("dst", reference_compiler=compiler, runtime=host)
+    legacy = _supported("dst", unrun=[f"on {host}, slangc writes no SPIR-V for it"])
+    assert not _plan(scan(legacy, legacy, legacy, legacy), issue)
+    assert not _plan(scan(passed, passed, passed), issue)
+    assert not _plan(scan(passed, passed, passed, legacy), issue)
+    (closed,) = _plan(scan(*([passed] * 4)), issue)
+    assert closed.kind == "close"
+
+    # Older records and distinct target failures retain their original checker.
+    for feature in (
+        _supported("dst", unrun=[reason]),
+        missing | {"reference_compiler": "slangc"},
+        missing | {"name": "dot"},
+        missing | {
+            "unrun": [
+                f"on {host}, the translation did not run (invalid)\ninvalid layout"
+            ]
+        },
+    ):
+        (other,) = scan(feature).findings
+        assert other.key == f"pair-check/gles/runtime/{host}"
+
+
 @pytest.mark.parametrize(
     "category,name,reason",
     [

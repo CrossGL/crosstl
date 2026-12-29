@@ -71,8 +71,10 @@ from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
 from .elided_static_members import (
+    has_dependent_member,
     name_elided_static_members,
     record_elided_static_member,
+    static_member_owners,
 )
 from .enum_declarations import enumerator_types
 from .enumerator_values import enumerator_values
@@ -240,6 +242,7 @@ from .simd_group_template_overloads import (
 from .source_analysis_cache import SourceAnalysisCache
 from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
+from .static_assertion_sources import asserting_template_names
 from .static_member_constants import (
     materialized_struct_for_template_id,
     static_member_constant_substituter,
@@ -449,6 +452,8 @@ class MetalPreprocessor(
             str, List[_MetalConstexprFunction]
         ] = {}
         self._source_type_alias_bindings: Dict[str, List[_MetalTypeAliasBinding]] = {}
+        # What each helper of a free operator returns (free_operator_names.py).
+        self._free_operator_results: Dict[str, str] = {}
         # The source whose aggregates give `sizeof(S)` its value in integral
         # constant initializers evaluated without a position-aware resolver,
         # and the structs, file-scope aliases and templates parsed from it.
@@ -558,6 +563,7 @@ class MetalPreprocessor(
         self._explicit_template_function_names.clear()
         self._active_static_constexpr_functions.clear()
         self._source_type_alias_bindings.clear()
+        self._free_operator_results.clear()
         self.deduced_conversions.clear()
         self._active_sizeof_source = ""
         self._enumerator_values = {}
@@ -766,7 +772,8 @@ class MetalPreprocessor(
         # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
         # or a struct template with member functions at their own arguments (method_struct_carriers.py).
         # So are templates that deduce the pointer of an atomic operation (atomic_handle_parameters.py) or that
-        # define a local aggregate or a vector over their parameters (local_aggregate_carriers.py).
+        # define a local aggregate or a vector over their parameters (local_aggregate_carriers.py), or that assert
+        # something about them (static_assertion_sources.py).
         # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
         # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
         return (
@@ -782,6 +789,7 @@ class MetalPreprocessor(
             | local_aggregate_template_names(self, code, templates)
             | dependent_vector_template_names(self, code, templates)
             | per_type_template_names(self, code, templates)
+            | asserting_template_names(self, code, templates)
             | value_argument_caller_names(self, code, templates)
             | template_argument_user_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
@@ -1574,19 +1582,7 @@ class MetalPreprocessor(
                     continue
                 key = (qualified_name, member.name)
                 candidate_members[key] = (struct, member, initializer)
-                # A retained member initializer that still depends on this field
-                # makes removing the declaration unsafe.  Materialized structs
-                # normally substitute such dependencies before this phase.
-                for other in struct.data_members:
-                    if (
-                        other is member
-                        or other.default is None
-                        or member.name not in self._static_initializer_dependencies(
-                            other.default,
-                            [member.name],
-                        )
-                    ):
-                        continue
+                if has_dependent_member(self, struct, member):
                     blocked_members.add(key)
                     hard_blocked_members.add(key)
 
@@ -1611,10 +1607,13 @@ class MetalPreprocessor(
             r"(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*::\s*"
             r"(?P<member>[A-Za-z_][A-Za-z0-9_]*)\b"
         )
-        for match in qualified_pattern.finditer(code):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
-            owner_name = re.sub(r"\s*::\s*", "::", match.group("owner"))
+        for match, owner_name in static_member_owners(
+            self,
+            code,
+            qualified_pattern.finditer(code),
+            keys_by_member_name,
+            ignored_spans,
+        ):
             owner = structs_by_owner.get(owner_name)
             if owner is None:
                 continue
@@ -2776,6 +2775,11 @@ class MetalPreprocessor(
                 element = self._vector_local_component_type(
                     expr[:bracket].strip(), local_variable_types
                 )
+            if element is None and expr[:bracket].rstrip().endswith(")"):
+                # `tile.elems()[i]`: an element of what a function points to.
+                pointer = infer_operand(expr[:bracket].strip())
+                if pointer is not None and pointer.rstrip().endswith("*"):
+                    element = self._pointer_pointee_value_type(pointer)
             while element is not None:
                 close = self._find_matching_delimiter(expr, bracket, "[", "]")
                 if close is None or not expr[bracket + 1 : close].strip():

@@ -1,12 +1,13 @@
-"""Reference words for HLSL and Slang's two-lane f16tof32 and f32tof16 probes."""
+"""Reference words for HLSL and Slang two-lane binary16 probes."""
 
 from __future__ import annotations
 
-from .model import Param, Signature, Type
+from .model import DIRECTIONS, Param, Signature, Type
 
 _GROUPS = {"hlsl": "intrinsics", "slang": "hlsl"}
 _FLOAT = ("OpTypeFloat", ["32"])
 _UINT = ("OpTypeInt", ["32", "0"])
+_HALF = ("OpTypeFloat", ["16"])
 
 
 def accepts(result):
@@ -27,6 +28,103 @@ def vector2(defined, ident, scalar):
     """Whether this SPIR-V type is a pair of the requested scalar."""
     op, args = defined.get(ident, ("", []))
     return op == "OpTypeVector" and args[1:] == ["2"] and defined.get(args[0]) == scalar
+
+
+def rule(result):
+    """The conversion or direct Slang arithmetic rule for this probe, if any."""
+    if accepts(result):
+        return "binary16 conversion in the low 16 bits"
+    feature = result.feature
+    if (
+        result.direction not in DIRECTIONS
+        or result.reference
+        or result.into
+        or feature.language != "slang"
+        or feature.category != "function"
+        or feature.group != "hlsl"
+        or feature.stage != "compute"
+        or feature.spelling
+    ):
+        return ""
+    pair = Type("half", (2,))
+    params = (Param(pair), Param(pair))
+    if feature.name == "copysign_half" and feature.signature == Signature(pair, params):
+        return "binary16 magnitude and sign"
+    if feature.name == "dot2add" and feature.signature == Signature(
+        Type("float"), (*params, Param(Type("float")))
+    ):
+        return "binary16 dot and binary32 accumulator"
+    return ""
+
+
+def _arithmetic_path(defined, output, dot):
+    """Follow the two half2 arguments into Slang's half result and its widening."""
+    narrowed, pairs, results, widened = set(), set(), set(), set()
+    for ident, (op, args) in defined.items():
+        if op == "OpFConvert" and len(args) == 2:
+            _, source = defined.get(args[1], ("", []))
+            if (
+                defined.get(args[0]) == _HALF
+                and source
+                and defined.get(source[0]) == _FLOAT
+            ):
+                narrowed.add(ident)
+            elif args[0] == output and args[1] in results:
+                widened.add(ident)
+        elif (
+            op == "OpCompositeConstruct"
+            and len(args) == 3
+            and vector2(defined, args[0], _HALF)
+            and args[1] in narrowed
+            and args[2] in narrowed
+        ):
+            pairs.add(ident)
+        elif dot and op == "OpFAdd" and len(args) == 3 and args[0] == output:
+            if args[1] in widened or args[2] in widened:
+                return True
+        elif len(args) >= 3 and args[-2] in pairs and args[-1] in pairs:
+            if dot:
+                if op == "OpDot" and len(args) == 3 and defined.get(args[0]) == _HALF:
+                    results.add(ident)
+            elif (
+                op == "OpFunctionCall"
+                and len(args) == 4
+                and vector2(defined, args[0], _HALF)
+            ):
+                results.add(ident)
+    return not dot and bool(widened)
+
+
+def _arithmetic(feature, defined, buffers, data, threads, span):
+    import numpy as np
+
+    dot = feature.name == "dot2add"
+    if (
+        len(data) != 1
+        or data[0].shape != (threads + span,)
+        or data[0].dtype != np.float32
+        or len(buffers) != 2
+        or defined[buffers[0]] != _FLOAT
+        or (dot and defined[buffers[1]] != _FLOAT)
+        or (not dot and not vector2(defined, buffers[1], _FLOAT))
+        or not _arithmetic_path(defined, buffers[1], dot)
+    ):
+        return None
+    values = data[0][: threads + (4 if dot else 3)]
+    if not np.all(np.abs(values) <= 4):
+        return None
+    if dot:
+        # Unlike DXC, Slang emits a half OpDot. Only the last add is float.
+        half = values[:-1].astype(np.float16)
+        products = half[:-2] * half[2:]
+        sums = products[:-1] + products[1:]
+        return (sums.astype(np.float32) + values[4:]).view(np.uint32)
+
+    # Exercise both signs of zero as magnitudes and as sign sources.
+    values[:8] = (0.0, -0.0, -1.0, 1.0, 0.0, -0.0, 2.0, -2.0)
+    half = values.astype(np.float16)
+    expected = np.copysign(half[:-2], half[2:]).astype(np.float32)
+    return np.column_stack((expected[:-1], expected[1:])).ravel().view(np.uint32)
 
 
 def _dxc(defined, unpack):
@@ -74,6 +172,9 @@ def _slang(defined, output, unpack):
 def prepare(feature, defined, buffers, data, threads, span):
     """Seed both shaders only after validating the reference. Return the active words."""
     import numpy as np
+
+    if feature.name in ("copysign_half", "dot2add"):
+        return _arithmetic(feature, defined, buffers, data, threads, span)
 
     unpack = feature.name == "f16tof32"
     src, dst = ("uint", "float") if unpack else ("float", "uint")

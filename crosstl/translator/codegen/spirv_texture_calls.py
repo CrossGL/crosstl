@@ -982,7 +982,12 @@ class SpirvTextureCallMixin:
         return self.composite_construct(result_type, components)
 
     def requires_explicit_lod_sampling(self) -> bool:
-        return self.current_execution_model in {"GLCompute", "MeshEXT", "TaskEXT"}
+        """Whether the stage has no implicit derivatives: a thread group has them where it declares its quads."""
+        model = self.current_execution_model
+        return (
+            model in {"GLCompute", "MeshEXT", "TaskEXT"}
+            and model not in self.quad_execution_models
+        )
 
     def default_lod_operand(self) -> str:
         lod_id = self.register_constant(0.0, self.register_primitive_type("float"))

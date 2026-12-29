@@ -27,6 +27,7 @@ from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
 from ..opengl_nonuniform_elements import select_nonuniform_elements
 from ..program_words import TEXTURE_WORDS
+from ..raw_gathers import RAW_GATHERS, write_raw_gathers
 from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
@@ -60,6 +61,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(DEBUG_PRINTF_FUNCTIONS):
         refuse_debug_printf(program, report.target)
         refuse_debug_printf_values(program, report.source, report.target)
+    if report.may_use(RAW_GATHERS):
+        write_raw_gathers(program, report.target)
     textures = report.may_use_part(*TEXTURE_WORDS)
     if textures:
         write_texel_offset_forms(program, report.target)

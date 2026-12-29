@@ -262,6 +262,11 @@ class RuleReport:
         """Whether the program held one of ``names`` before the first pass; true when its words were not read."""
         return self.words is None or self.words.any_of(names)
 
+    def add_names(self, names) -> None:
+        """Let the later passes know that a pass has written ``names`` into the program."""
+        if self.words is not None:
+            self.words = ProgramWords(self.words.words | set(names))
+
     def may_use_part(self, *parts) -> bool:
         """Whether a word of the program contained one of the lower-case ``parts``, as :meth:`may_use`."""
         return self.words is None or self.words.any_containing(*parts)

@@ -223,10 +223,8 @@ class MetalStructMemberLoweringMixin:
             for body_span in struct.member_function_body_spans
         )
         self._constraint_variables = ConstraintVariables(code)
-        # Only structs that actually declare at least one member function (a
-        # concrete method OR a template method) need rewriting; everything else
-        # stays untouched so method-free structs and existing kernels are
-        # byte-identical. Function-local methods stay in the aggregate so the
+        # Only structs that declare a concrete or a template member function need
+        # rewriting; everything else stays untouched. Function-local methods stay in the aggregate so the
         # reverse frontend can reject unsupported hoisting with source context;
         # moving them to file scope would leave a dangling local owner type.
         structs_with_methods = [
@@ -239,6 +237,8 @@ class MetalStructMemberLoweringMixin:
         deferred_receivers = pending_receiver_struct_names(
             self, code, structs_with_methods, template_declaration_spans
         )
+        # A call of a kept structure's member can be rewritten before its definition moves.
+        called_structs = structs_with_methods
         if deferred_receivers:
             structs_with_methods = [
                 struct
@@ -316,7 +316,7 @@ class MetalStructMemberLoweringMixin:
                     operator_call_structs.add(struct.name)
             template_methods_by_struct[struct.name] = template_map
 
-        for struct in structs_with_methods:
+        for struct in called_structs:
             for method in struct.methods:
                 return_type = self._canonicalize_struct_scoped_type(
                     method.return_type, struct, field_structs_by_name

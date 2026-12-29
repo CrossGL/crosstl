@@ -241,6 +241,7 @@ def _bool_as_uint_type(mapped):
 
 
 def _lane_loop_helper(codegen, operation, operator, scope, mapped, component):
+    first, end, bounds = "0u", "WaveGetLaneCount()", ""
     kind = _component_kind(component)
     name = f"__crossgl_{operation}_{_type_suffix(mapped)}"
     if scope == "exclusive":
@@ -254,7 +255,12 @@ def _lane_loop_helper(codegen, operation, operator, scope, mapped, component):
         condition = "source < lane"
     else:
         initial = "value"
-        condition = "source != lane && source / clusterSize == lane / clusterSize"
+        condition = "source != lane"
+        first, end = "first", "end"
+        bounds = (
+            "    uint first = lane & ~(clusterSize - 1u);\n"
+            "    uint end = min(first + clusterSize, WaveGetLaneCount());\n"
+        )
     parameters = f"{mapped} value"
     if scope == "cluster":
         parameters += ", uint clusterSize"
@@ -264,8 +270,9 @@ def _lane_loop_helper(codegen, operation, operator, scope, mapped, component):
         f"{mapped} {name}({parameters}) {{\n"
         "    uint lane = WaveGetLaneIndex();\n"
         "    uint4 active = WaveActiveBallot(true);\n"
+        f"{bounds}"
         f"    {mapped} result = {initial};\n"
-        "    for (uint source = 0u; source < WaveGetLaneCount(); ++source) {\n"
+        f"    for (uint source = {first}; source < {end}; ++source) {{\n"
         f"        {mapped} other = WaveReadLaneAt(value, source);\n"
         "        bool member = ((active[source >> 5u] >> (source & 31u)) & 1u) != 0u;\n"
         f"        if (member && {condition}) {{\n"

@@ -193,8 +193,15 @@ this check.
 For HLSL's `dot2add`, DXC on Vulkan multiplies two pairs of gridded values in binary16. It widens
 the products before adding them and then adds an unrounded binary32 accumulator. Require that
 operation sequence in the native SPIR-V and verify all 64 results and the untouched words against
-the host calculation. Slang can round the sum to binary16 and needs its own check. DirectX keeps
-its native operation and runtime checks.
+the host calculation. DirectX keeps its native operation and runtime checks.
+
+For Slang's own rows on lavapipe, `dot2add` reads the original inputs. Slang emits a binary16
+`OpDot` before the binary32 add. The host rounds both products and their sum to binary16
+before adding the binary32 accumulator. Slang's `copysign_half` combines two
+binary16 vectors and widens the result. Exercise both signs of zero as magnitudes and sign
+sources. For either operation, require the two half vectors and the expected result type
+in native SPIR-V, then verify all returned words and untouched padding before comparing
+the translation bit for bit. These rules do not apply to cross-language comparisons.
 
 On lavapipe, the HLSL and Slang `f16tof32` and `f32tof16` probes check each component of a two-word
 conversion. Unpacking exercises nonzero upper bits that the shader must ignore. Packing includes the
@@ -283,7 +290,9 @@ vertex module reported by ANGLE through `WEBGL_debug_shaders`. Both modules must
 mark the same live position member with `Invariant` and `BuiltIn Position`. An
 unavailable module leaves the comparison unmeasured. Ten fragment probes use a four-by-four floating-point framebuffer.
 They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
-both color attachments and exact depth equality. The centroid check resolves a triangle
+both color attachments and exact depth equality. For discard the left half must
+preserve two distinct background colors while the right half must write identical
+pixels on both draws. The centroid check resolves a triangle
 edge with only one of four samples covered. A multiview draw checks each layer's
 view ID by reattaching its texture layer to a normal framebuffer. Unsupported
 attachments leave those probes unmeasured. The host verifies the native values before
@@ -616,6 +625,15 @@ If the reference compiles and the translation fails this step, the feature's `un
 identifies the target compiler and quotes up to six lines of the diagnostic. It identifies a
 target-language reference when one stands in for the source. These probes keep their original
 validation verdict and receive no execution credit.
+
+Slang 2026.20 fails to emit SPIR-V for the native `dst(float4, float4)` compute probe
+with E29000. The Slang rows retain this direct check. For translations to GLSL, GLSL ES,
+HLSL and Rust on lavapipe, the matrix sends the original Slang source through its HLSL
+target. DXC must validate that HLSL and lower it to SPIR-V using Direct3D buffer layout.
+The report names this path in `reference_compiler` and records both compiler versions.
+The translation still uses its own compiler. Before comparing it bit for bit, the host
+checks the native result `(1, a.y * b.y, a.z, b.w)` in all 64 invocations and every
+untouched output word. A failed reference leaves the comparison unmeasured.
 
 GLSL ES compute pairs run on Vulkan alongside GLSL, HLSL, Rust, Slang, SPIR-V and WGSL.
 glslang reads the original ES version and precision declarations when lowering either end.

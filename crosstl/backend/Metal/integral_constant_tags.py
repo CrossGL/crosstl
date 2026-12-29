@@ -219,7 +219,10 @@ def library_tag_value_type(preprocessor: Any, expression: str) -> str | None:
         return None
     type_text = match.group("type")
     name_match = _TAG_RE.match(type_text)
-    if name_match is None or name_match.group("qualifier") is None:
+    if name_match is None:
+        return None
+    # ``true_type{}`` has the type ``true_type``, whichever declaration of that name is visible.
+    if name_match.group("qualifier") is None and not type_text.endswith("_type"):
         return None
     arguments: list[str] = []
     end = name_match.end()

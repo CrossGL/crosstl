@@ -663,8 +663,22 @@ class _Views(ScopedWalker):
                 return scalar.kind, _expression(scalar.text)
         return None
 
+    def _sole_member(self, shape):
+        """``(name, shape)`` of the only member of a structure, such as the lanes of Metal's ``vec<float, 16>``."""
+        if shape.form != "struct":
+            return None
+        members = list(self.layouts.members(shape))
+        if len(members) != 1 or self.layouts.size(members[0][1]) != self.layouts.size(
+            shape
+        ):
+            return None
+        return members[0][:2]
+
     def _element_at(self, memory, wanted):
-        """The scalar of a vector, or of an array of scalars or vectors, that an index which is not constant selects."""
+        """The scalar of a vector, or of an array of scalars or vectors, that an index which is not constant selects.
+
+        A structure that only wraps such an array counts as the array.
+        """
         place, declared, start, chosen = (
             A.IdentifierNode(memory.name),
             memory.type,
@@ -673,8 +687,16 @@ class _Views(ScopedWalker):
         )
         if memory.array is not None:
             place, declared, start, chosen = memory.array
+        place = copy.deepcopy(place)
         whole = self.layouts.shape(declared)
+        while (sole := self._sole_member(whole)) is not None:
+            place, whole = A.MemberAccessNode(place, sole[0]), sole[1]
         element = whole.element if whole.form == "array" else whole
+        wrapped = self._sole_member(element)
+        if wrapped is not None and wrapped[1].form == "array":
+            element = wrapped[1].element
+            if lanes_of(element) != 1:
+                raise _ViewError("an index into arrays of vectors")
         if not lanes_of(element):
             raise _ViewError("an index into a value of several types")
         kind, bits = held = _scalar_of(element)
@@ -685,25 +707,29 @@ class _Views(ScopedWalker):
         if offset % size or any(factor % size for factor, _node in terms):
             raise _ViewError("an index of a part of a word")
         lanes = 1
-        if whole.form == "array" and lanes_of(element) > 1:
+        if whole.form == "array" and (wrapped or lanes_of(element) > 1):
             lanes = self.layouts._parts(whole)[1] // size
-        place = copy.deepcopy(place)
+
+        def lane_of(row, lane):
+            value = A.ArrayAccessNode(place, row)
+            if wrapped:
+                value = A.MemberAccessNode(value, wrapped[0])
+            return A.ArrayAccessNode(value, lane)
+
         outer = [(f, n) for f, n in terms if f // size % lanes == 0]
         inner = [(f, n) for f, n in terms if f // size % lanes]
-        if lanes == 1 or not inner:
-            place = A.ArrayAccessNode(place, _sum(outer, size * lanes, offset))
-            if lanes > 1:
-                lane = _int(offset // size % lanes)
-                place = A.ArrayAccessNode(place, lane)
-            return kind, place
+        if lanes == 1:
+            return kind, A.ArrayAccessNode(place, _sum(outer, size, offset))
+        if not inner:
+            lane = _int(offset // size % lanes)
+            return kind, lane_of(_sum(outer, size * lanes, offset), lane)
         if not all(is_pure(node) for _factor, node in inner):
             raise _ViewError("an index with an effect")
         count = _sum(inner, size, offset)
         row = A.BinaryOpNode(copy.deepcopy(count), "/", _int(lanes))
         if outer:
             row = A.BinaryOpNode(_sum(outer, size * lanes, 0), "+", row)
-        lane = A.BinaryOpNode(count, "%", _int(lanes))
-        return kind, A.ArrayAccessNode(A.ArrayAccessNode(place, row), lane)
+        return kind, lane_of(row, A.BinaryOpNode(count, "%", _int(lanes)))
 
     def _check(self, memory, shape):
         whole = self.layouts.shape(memory.type)

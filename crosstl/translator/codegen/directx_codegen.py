@@ -44,7 +44,9 @@ from ..ast import (
 from ..cooperative_matrix import get_cooperative_matrix_fragment_mapping
 from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics import quad_inputs
 from ..semantics.constant_buffers import constant_buffer_element
+from ..semantics.derivative_groups import has_formed_derivatives
 from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
@@ -520,6 +522,7 @@ class HLSLCodeGen(
         self.hlsl_interpolation_function_names = {}
         self.hlsl_synchronization_function_names = {}
         self.hlsl_derivative_function_names = {}
+        self.hlsl_quad_entry_ids = frozenset()
         self.unsupported_glsl_buffer_block_functions = {}
         self.unsupported_glsl_buffer_block_struct_names = set()
         self.required_hlsl_fragment_shading_rate_helper = False
@@ -1103,6 +1106,8 @@ class HLSLCodeGen(
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         ast = self._lower_shared_views(ast, owned)
+        if self.software_subgroup_width is None:
+            quad_inputs.lower_quad_lanes(ast, clustered=True)
         self.hlsl_type_aliases = {
             node.name: getattr(node, "var_type", None)
             for node in getattr(ast, "global_variables", []) or []
@@ -1777,6 +1782,12 @@ class HLSLCodeGen(
         )
         self.hlsl_derivative_function_names = (
             self.collect_hlsl_derivative_function_names(functions)
+        )
+        # Shader Model 6.6 has derivatives in the stages whose thread group forms quads.
+        self.hlsl_quad_entry_ids = frozenset(
+            id(stage.entry_point)
+            for stage in (getattr(ast, "stages", None) or {}).values()
+            if has_formed_derivatives(stage)
         )
         (
             self.resource_array_size_hints,

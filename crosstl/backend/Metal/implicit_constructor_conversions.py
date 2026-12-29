@@ -183,20 +183,28 @@ def convert_user_call_arguments(codegen, function_name, expression, rendered, is
 
 
 def _sole_candidate(codegen, candidates, expression):
-    """The only non-template overload of the callee when its arity matches the call.
+    """Find one ordinary signature after excluding impossible argument counts.
 
-    The importer's overload ranking has no user-defined conversion sequences, so a call that needs one ranks no
-    candidate; the call still names that single function, which is the one C++ selects when it is viable.
+    Overload ranking does not model user-defined conversions. A static method
+    and an instance method can share a lowered name but take different numbers
+    of arguments, including the receiver. Never choose between viable signatures.
     """
-    signatures = {codegen.metal_function_source_signature(item) for item in candidates}
-    if len(signatures) != 1:
-        return None
-    candidate = candidates[0]
-    if getattr(candidate, "template_parameters", None):
-        return None
-    if len(getattr(candidate, "params", None) or []) != len(expression.args):
-        return None
-    return candidate
+    arity = len(expression.args)
+    matching = []
+    for candidate in candidates:
+        params = getattr(candidate, "params", None) or []
+        if getattr(candidate, "template_parameters", None):
+            return None
+        if len(params) == arity:
+            matching.append(candidate)
+        elif len(params) > arity and all(
+            getattr(param, "default_value", None) is not None
+            for param in params[arity:]
+        ):
+            # An omitted default could leave a second viable overload.
+            return None
+    signatures = {codegen.metal_function_source_signature(item) for item in matching}
+    return matching[0] if len(signatures) == 1 else None
 
 
 def _class_parameter_candidate(codegen, parameter):

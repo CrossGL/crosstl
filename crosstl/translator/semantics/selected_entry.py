@@ -9,6 +9,7 @@ the first pass. It also saves the work on them.
 from __future__ import annotations
 
 from .. import ast as A
+from .constant_reference_layouts import mark_constant_block_conflicts
 from .declared_types import entry_dropped_function_ids
 
 __all__ = ["drop_unselected_kernels"]
@@ -26,8 +27,9 @@ def drop_unselected_kernels(program, entry_point) -> None:
         return
     functions = program.functions or []
     names = [entry_point] if isinstance(entry_point, str) else list(entry_point)
+    kernels = list(stages.values())
     entries = [node.name for node in functions]
-    entries += [getattr(stage.entry_point, "name", None) for stage in stages.values()]
+    entries += [getattr(stage.entry_point, "name", None) for stage in kernels]
     if not {name.strip() for name in names} <= set(entries):
         return
     dropped = entry_dropped_function_ids(program, entry_point)
@@ -39,5 +41,7 @@ def drop_unselected_kernels(program, entry_point) -> None:
             if id(node) not in dropped or "__operator_bool" in str(node.name)
         ]
         if stages:
-            kept = [s for s in stages.values() if id(s.entry_point) not in dropped]
+            kept = [s for s in kernels if id(s.entry_point) not in dropped]
+            if len(kept) < len(kernels):
+                mark_constant_block_conflicts(kernels, dropped)
             program.stages = A.StageMap({A.ShaderStage.COMPUTE: kept})
