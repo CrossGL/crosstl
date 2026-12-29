@@ -496,7 +496,7 @@ class _Context:
         else:
             return None
         owner = self.object_type(owner)
-        if not isinstance(owner, A.NamedType):
+        if is_generic_pointer_type(owner) or not isinstance(owner, A.NamedType):
             owner = _element(owner)
         name = getattr(owner, "name", None)
         return self.program.members.get(str(name), {}).get(str(member))
