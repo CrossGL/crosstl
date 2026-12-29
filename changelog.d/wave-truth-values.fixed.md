@@ -1,0 +1,1 @@
+- HLSL output of `if (simd_sum(x))`, `!quad_broadcast(x, 1)`, `bool any = WaveActiveMax(x)` and other uses of a wave operation's number as a condition compares it with zero. Such programs were refused.

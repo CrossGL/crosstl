@@ -6887,6 +6887,14 @@ class HLSLCodeGen(
             return str(expr)
 
     def generate_hlsl_wave_intrinsic_call(self, operation, args):
+        if self.hlsl_wave_number_as_bool(operation, args):
+            expected = self.current_expression_expected_type
+            self.current_expression_expected_type = None
+            try:
+                value = self.generate_hlsl_wave_intrinsic_call(operation, args)
+            finally:
+                self.current_expression_expected_type = expected
+            return f"(({value}) != 0)"
         extension = hlsl_wave_extension_call(self, operation, args)
         if extension is not None:
             return extension
@@ -6942,7 +6950,7 @@ class HLSLCodeGen(
             result = self.hlsl_software_subgroup_call(
                 operation, value_type, value, lane
             )
-            return self.hlsl_wave_shuffle_result_conversion(operation, args, result)
+            return result
         if (
             operation in SOFTWARE_QUAD_REDUCTIONS
             and self.software_subgroup_width is None
@@ -7002,7 +7010,7 @@ class HLSLCodeGen(
                     f"WaveReadLaneAt({value}, "
                     f"(WaveGetLaneIndex() {relative_operator} uint({delta})))"
                 )
-            return self.hlsl_wave_shuffle_result_conversion(operation, args, result)
+            return result
         inclusive = self.HLSL_WAVE_INCLUSIVE_PREFIX_OPERATORS.get(operation)
         if inclusive is not None:
             exclusive_op, combine = inclusive
@@ -7011,7 +7019,7 @@ class HLSLCodeGen(
             return f"({exclusive_op}({value}) {combine} ({value}))"
         args_str = self.generate_hlsl_wave_operands(operation, args)
         result = f"{operation}({args_str})"
-        return self.hlsl_wave_shuffle_result_conversion(operation, args, result)
+        return result
 
     def hlsl_byteaddress_interlocked_operations(self):
         return {
