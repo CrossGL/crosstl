@@ -1371,6 +1371,81 @@ def test_failed_reference_checks_share_a_row_issue_and_need_proof_of_recovery(me
     assert _plan(_matrix(restored), _issue(matrix_failure))[0].kind == "close"
 
 
+@pytest.mark.parametrize(
+    "source,name,targets",
+    [
+        ("glsl", "imageStore", ("gles", "spirv", "wgsl")),
+        ("gles", "imageStore", ("glsl", "spirv", "wgsl")),
+        ("wgsl", "textureStore", ("glsl", "gles", "spirv")),
+    ],
+)
+def test_one_native_image_store_failure_keeps_every_vulkan_comparison(
+    source, name, targets
+):
+    host = "vulkan-lavapipe"
+
+    def scan(*features):
+        return _matrix(
+            *(
+                _runtime_cell(target, feature, source=source)
+                for target, feature in zip(targets, features)
+            )
+        )
+
+    # Different first bad texels should not split one source issue by target.
+    reason = f"on {host}, its native probe diverged from the expected output"
+    failed = scan(
+        *(_supported(name, unrun=[f"{reason}\nincorrect pixel {i}"]) for i in range(3))
+    )
+    (finding,) = failed.findings
+    assert finding.key == f"pair-check/{source}/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/{source}/{target}/function/{name}" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(failed, issue)
+    passed = _supported(name, runtime=host)
+    assert not _plan(scan(passed, passed), issue)
+    assert not _plan(scan(passed, passed, _supported(name)), issue)
+    assert not _plan(
+        scan(passed, passed, _supported(name, runtime="opengl-llvmpipe")), issue
+    )
+    (closed,) = _plan(scan(passed, passed, passed), issue)
+    assert closed.kind == "close"
+
+
+def test_image_store_attribution_requires_a_direct_vulkan_output_check():
+    host = "vulkan-lavapipe"
+    reason = f"on {host}, its native probe diverged from the expected output"
+    failed = _supported("imageStore", unrun=[f"{reason}\nincorrect pixel"])
+
+    def scan(feature, source="glsl"):
+        return _matrix(_runtime_cell("wgsl", feature, source=source))
+
+    assert not scan(failed | {"unrun": [reason]}).findings
+    assert not scan(failed | {"runtime": host}).findings
+    for fault in (
+        scan(failed, "cuda"),
+        scan(failed | {"name": "textureStore"}),
+        scan(failed | {"category": "type"}),
+        scan(
+            failed | {
+                "unrun": [
+                    f"on {host}, its native probe changed an input or the output guard"
+                ]
+            }
+        ),
+        scan(failed | {"unrun": [TRANSLATED]}),
+    ):
+        (finding,) = fault.findings
+        assert finding.key == f"pair-check/wgsl/runtime/{host}"
+    other = "opengl-llvmpipe"
+    (finding,) = scan(
+        failed | {"unrun": [failed["unrun"][0].replace(host, other)]}
+    ).findings
+    assert finding.key == f"pair-check/wgsl/runtime/{other}"
+
+
 def test_reference_reports_distinguish_sources_and_require_consistent_evidence():
     fault = "on vulkan-lavapipe, its native probe changed an input or the output guard"
     feature = _supported("size", unrun=[fault])
