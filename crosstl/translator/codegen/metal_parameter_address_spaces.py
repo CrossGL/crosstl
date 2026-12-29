@@ -358,7 +358,11 @@ class MetalParameterAddressSpaceMixin:
                 "compute",
                 "ray_generation",
             }:
-                element_type = self.map_resource_type_with_format(
+                # A bound array uses the same element stride as a pointer
+                # passed to a helper, even when arithmetic promotes its lanes.
+                element_type = self.metal_native_narrow_bitcast_storage_type(
+                    raw_param_type.element_type
+                ) or self.map_resource_type_with_format(
                     raw_param_type.element_type, node
                 )
                 layout_storage = getattr(self, "metal_hlsl_pointer_parameters", {}).get(
