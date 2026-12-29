@@ -7,6 +7,8 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .conformance_evidence import check_result
+
 
 def _rows(path: Path):
     with path.open(encoding="utf-8") as stream:
@@ -75,6 +77,7 @@ def conformance(
         for row in _rows(folder / route / "results.jsonl"):
             if row["route"] != route:
                 raise ValueError(f"Unexpected route in {route}/results.jsonl")
+            check_result(row)
             measured.add((row["case"], row["target"], row["config"]))
             if board is not None:
                 _record(seen, scoreboard.key(row))
