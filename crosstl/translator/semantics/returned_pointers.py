@@ -96,11 +96,11 @@ def inline_resource_functions(program) -> int:
     names = [function.name for function in iter_functions(program)]
     for function in iter_functions(program):
         if _is_opaque(function.return_type) and names.count(function.name) == 1:
-            value = _returned(function)
+            value = _returned(function, chooses=True)
             if value is not None:
                 accessors[function.name] = (function, value)
     replaced = _inline_all(program, accessors) if accessors else 0
-    _drop_uncalled(program, accessors)
+    _drop_uncalled(program, [function for function, _value in accessors.values()])
     return replaced
 
 

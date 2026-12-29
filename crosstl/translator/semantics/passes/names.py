@@ -17,8 +17,8 @@ from ..block_parameters import specialize_block_parameters
 from ..buffer_array_arguments import pass_buffer_array_indices
 from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
-from ..constant_buffers import pass_constant_buffers_as_values
 from ..conditional_places import write_to_chosen_places
+from ..constant_buffers import pass_constant_buffers_as_values
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
