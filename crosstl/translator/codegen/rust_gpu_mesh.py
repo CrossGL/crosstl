@@ -48,8 +48,11 @@ from ..ast import (
     ArrayAccessNode,
     ArrayType,
     AssignmentNode,
+    BinaryOpNode,
+    BlockNode,
     FunctionCallNode,
     IdentifierNode,
+    IfNode,
     LiteralNode,
     MemberAccessNode,
     MeshOpNode,
@@ -546,6 +549,83 @@ def _call_name(expr):
         function = getattr(expr, "function", None)
         return getattr(function, "name", function)
     return None
+
+
+def task_payload_statements(generator, func, shader_type, stage_node, statements):
+    """Keep the launch after reconvergence for a two-lane task payload store.
+
+    rust-gpu places the launch inside the successful bounds check for a
+    dynamic subscript. Even if both invocations take it, some Vulkan drivers
+    emit no mesh workgroups. Use two literal indices in a safe Rust branch.
+    """
+    if shader_type not in _TASK_STAGES or len(statements) != 2:
+        return statements
+    store, launch = (getattr(stmt, "expression", stmt) for stmt in statements)
+    if (
+        not isinstance(store, AssignmentNode)
+        or store.operator != "="
+        or not isinstance(store.value, LiteralNode)
+        or not isinstance(store.target, ArrayAccessNode)
+        or not isinstance(launch, MeshOpNode)
+        or launch.operation != "DispatchMesh"
+    ):
+        return statements
+    field, index = store.target.array, store.target.index
+    if (
+        not isinstance(field, MemberAccessNode)
+        or not isinstance(field.object, IdentifierNode)
+        or not isinstance(index, IdentifierNode)
+    ):
+        return statements
+
+    # Only the actual entry inputs count. No aliases, intervening statements
+    # or changes to either binding can precede the first statement.
+    bindings = {
+        item["node"].name: item
+        for item in generator.rust_entry_resource_params_by_function_id.get(
+            id(func), ()
+        )
+    }
+    lane = bindings.get(index.name, {})
+    payload = bindings.get(field.object.name, {})
+    if (
+        lane.get("builtin") != "local_invocation_index"
+        or payload.get("attribute") != _PAYLOAD_ATTRIBUTE
+        or not generator.is_rust_workgroup_reference(field.object.name)
+    ):
+        return statements
+    # A literal default with a local_size_*_id is still specializable.
+    axes = {"local_size_x", "local_size_y", "local_size_z"}
+    config = generator.rust_entry_execution_config(func, stage_node) or {}
+    if set(config) - axes or any(
+        entry.name not in axes
+        for layout in getattr(stage_node, "layout_qualifiers", ()) or ()
+        for entry in layout.entries
+    ):
+        return statements
+    threads = generator.rust_entry_workgroup_size(func, stage_node, shader_type)
+    if not threads or sorted(threads) != ["1", "1", "2"]:
+        return statements
+    source = generator.rust_variable_source_type(payload["node"])
+    members = generator.rust_stage_io_members(source) or ()
+    types = [member.member_type for name, _, member in members if name == field.member]
+    if (
+        len(types) != 1
+        or not isinstance(types[0], ArrayType)
+        or not isinstance(types[0].element_type, PrimitiveType)
+        or _literal(types[0].size) != 2
+    ):
+        return statements
+
+    def literal(value):
+        return LiteralNode(value, PrimitiveType("uint"))
+
+    def write(slot):
+        target = ArrayAccessNode(clone(field), literal(slot))
+        return BlockNode([AssignmentNode(target, clone(store.value))])
+
+    condition = BinaryOpNode(clone(index), "==", literal(0))
+    return [IfNode(condition, write(0), write(1)), statements[1]]
 
 
 def generate_rust_mesh_call(generator, expr):
