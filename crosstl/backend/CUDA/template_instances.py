@@ -39,6 +39,7 @@ from ..common_ast import (
     CastNode,
     FunctionCallNode,
     FunctionNode,
+    IfNode,
     MemberAccessNode,
     PostfixOpNode,
     ReturnNode,
@@ -46,6 +47,7 @@ from ..common_ast import (
     TernaryOpNode,
     TypeAliasNode,
     UnaryOpNode,
+    VariableNode,
 )
 from .arithmetic_types import (
     arithmetic_type,
@@ -698,6 +700,8 @@ class _Instances:
             if self.asks_traits(template):
                 fold_traits(clone, self.canonical, self.constants)
                 keep_chosen_branches(clone, self.constants)
+            if _is_kernel(clone):
+                self.drop_inactive_guard(clone)
             self.records.rewrite(clone.params)
             if self.deduced:
                 DeducedTypes(self.types, self.parsed).rewrite(clone)
@@ -708,6 +712,103 @@ class _Instances:
         self.instances.setdefault(id(template), []).append(clone)
         self.pending.append(clone)
         return spelled
+
+    def drop_inactive_guard(self, kernel):
+        """Remove an initial early return only when this specialization cannot take it.
+
+        Device kernels often diagnose unsupported launch shapes with a string argument.
+        A dead call would impose an address space on the string even for valid shapes.
+        """
+        if not isinstance(kernel.body, list) or not kernel.body:
+            return
+        guard = kernel.body[0]
+        if (
+            not isinstance(guard, IfNode)
+            or getattr(guard, "is_constexpr", False)
+            or guard.if_chain
+            or guard.else_if_chain
+            or guard.else_body
+            or not isinstance(guard.if_body, list)
+            or not guard.if_body
+            or not isinstance(guard.if_body[-1], ReturnNode)
+            or guard.if_body[-1].value is not None
+        ):
+            return
+        parameters = {_parameter(item)[0] for item in kernel.params or []}
+        constants = IntegerConstants()
+
+        def known(node, names=None):
+            # Keep intermediate values non-negative and in range for int. The array
+            # extent evaluator alone does not model overflow or overload resolution.
+            if isinstance(node, str):
+                if names is not None and node in names:
+                    return True
+                return (
+                    bool(re.fullmatch(r"0|[1-9][0-9]{0,9}", node)) and int(node) < 2**31
+                )
+            if isinstance(node, BinaryOpNode):
+                return (
+                    (node.op in _TRUTH_OPERATORS or node.op == "%")
+                    and known(node.left, names)
+                    and known(node.right, names)
+                )
+            if isinstance(node, TernaryOpNode):
+                return all(
+                    known(part, names)
+                    for part in (node.condition, node.true_expr, node.false_expr)
+                )
+            if names is not None or not isinstance(node, FunctionCallNode):
+                return False
+            name = node.name
+            if (
+                not isinstance(name, str)
+                or not name.isidentifier()
+                or name in parameters
+            ):
+                return False
+            helpers = self.types.functions.get(name, ())
+            if len(helpers) != 1:
+                return False
+            helper = helpers[0]
+            if (
+                template_parameters(helper)
+                or not {"constexpr", "__device__"}.issubset(helper.qualifiers or [])
+                or str(helper.return_type) != "int"
+                or not isinstance(helper.body, list)
+                or len(helper.body) != 1
+                or not isinstance(helper.body[0], ReturnNode)
+            ):
+                return False
+            params = list(map(_parameter, helper.params or []))
+            if len(params) != len(node.args or []) or any(
+                kind not in ("int", "const int") for _, kind in params
+            ):
+                return False
+            for item in helper.params or []:
+                qualifiers = (
+                    item.get("qualifiers")
+                    if isinstance(item, dict)
+                    else getattr(item, "qualifiers", None)
+                )
+                if "volatile" in (qualifiers or []):
+                    return False
+            if not known(helper.body[0].value, {key for key, _ in params}):
+                return False
+            # Evaluate only the checked helpers, normalizing HIP's dictionary parameters.
+            if any(isinstance(item, dict) for item in helper.params or []):
+                helper = copy.copy(helper)
+                helper.params = [VariableNode(kind, key) for key, kind in params]
+            constants.functions[name] = helper
+            return all(known(arg) for arg in node.args or [])
+
+        try:
+            if not known(guard.condition):
+                return
+        except RecursionError:
+            return
+        result = fold_integer_constant(guard.condition, constants)
+        if result is not None and not result[0]:
+            del kernel.body[0]
 
     def is_viable(self, template, bound):
         """Whether the declaration of ``template`` has a type for every ``std::enable_if`` ([temp.deduct]p8)."""
