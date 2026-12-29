@@ -516,6 +516,14 @@ returned word. Both regions must match the independent host values. Before a lau
 PoCL must confirm that the size and alignment of `atomic_uint` match those of `uint`.
 These disjoint accesses measure values and do not establish ordering between lanes.
 
+The shared signed atomic compute probes have exactly one invocation per group.
+The source and translation each initialize a local integer from the same input.
+Every output must preserve the value returned by each operation and the final
+cell encoded in that invocation's float. Signed inputs exercise both sides of
+the min/max limits and both outcomes of compare-exchange. The host checks
+all inputs and eight trailing guards. These checks do not measure contention
+or ordering between invocations.
+
 The direct ES and OpenCL C workgroup comparisons require two launches in each
 direction. The original single-invocation group stays intact. A second native
 program changes only the group size and the address calculation before translation.

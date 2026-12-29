@@ -12,7 +12,7 @@ from . import (
 )
 from . import gles_opencl_ids as ids
 from . import opencl_atomics, opencl_compute, webgl
-from .model import PAIR
+from .model import PAIR, Feature
 
 DEVICES = (opencl_compute.RUNTIME, gles_compute.RUNTIME)
 RUNTIME = "-to-".join(DEVICES)
@@ -43,11 +43,37 @@ def _construct(feature):
     )
 
 
+COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS
+
+
+def _known(feature):
+    return feature.name in COMPUTE and feature == Feature(
+        feature.language, "compute", feature.name, None, group=COMPUTE[feature.name]
+    )
+
+
+def compute_matches(feature, partner):
+    return _known(feature) and partner == replace(feature, language=partner.language)
+
+
+def compute_accepts(row):
+    from . import probes
+    from .execution import THREADS
+
+    if THREADS != 64 or not _known(row.feature):
+        return False
+    try:
+        template = probes.build(row.feature, row.feature.language)
+    except probes.ProbeError:
+        return False
+    return row.sources[0] == template.source
+
+
 def matches(feature, partner):
     if not supports(feature.language, partner.language):
         return False
-    if feature.name in ids.NAMES:
-        return ids.matches(feature, partner)
+    if feature.name in COMPUTE:
+        return compute_matches(feature, partner)
     if feature.name in gles_opencl_atomics.OPERATIONS:
         return gles_opencl_atomics.matches(feature, partner)
     if feature.category == "function":
@@ -74,8 +100,8 @@ def accepts(row):
         and len(row.sources) == 2
     ):
         return False
-    if row.feature.name in ids.NAMES:
-        return ids.accepts(row)
+    if row.feature.name in COMPUTE:
+        return compute_accepts(row)
     native = row.sources[0]
     if row.feature.name in gles_opencl_atomics.OPERATIONS:
         return gles_opencl_atomics.accepts(row.feature, native, opencl_compute._KERNEL)
@@ -117,6 +143,8 @@ def _per_invocation(body):
 
 
 def _interface(source, name):
+    if name in gles_opencl_atomics.CELLS:
+        return ("iin",), "float"
     if name in ids.NAMES:
         return ("fin",), "float"
     if name in gles_opencl_atomics.OPERATIONS:
@@ -146,6 +174,8 @@ def _inputs(names, name):
         buffers = [operand]
     elif name in gles_opencl_functions.FUNCTIONS:
         buffers, _ = gles_opencl_functions.samples(name)
+    elif name in gles_opencl_atomics.CELLS:
+        buffers = [gles_opencl_atomics.cell_samples(name)[0]]
     elif name in ids.NAMES:
         buffers = [ids.samples(name, False)[0]]
     elif name == "short-circuit-logic":
@@ -162,6 +192,8 @@ def _expected(feature, values, *, wide=False):
 
     from . import execution
 
+    if feature.name in gles_opencl_atomics.CELLS:
+        return np.array_equal(gles_opencl_atomics.cell_samples(feature.name)[1], values)
     if feature.name in ids.NAMES:
         return np.array_equal(ids.samples(feature.name, wide)[1], values)
     if feature.name in gles_opencl_atomics.OPERATIONS:
@@ -230,8 +262,12 @@ def dispatch(driver, identity, job):
     resources = source
     if job["feature"] in gles_opencl_atomics.OPERATIONS:
         resources = gles_opencl_atomics.remaining(source)
+    elif job["feature"] in gles_opencl_atomics.CELLS and not job.get("native"):
+        resources = gles_opencl_atomics.cell_resources(source)
+        if resources is None:
+            return {"unrun": "unverified ES shared cell"}
     wide = job.get("wide", False)
-    if job["feature"] in ids.NAMES:
+    if job["feature"] in COMPUTE:
         sized = ids.es_size(source, wide)
     else:
         dimensions = gles_compute._SIZE.findall(source)

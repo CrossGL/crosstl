@@ -98,3 +98,60 @@ def samples(name):
 
     operand, old, updated = unsigned_samples(OPERATIONS[name])
     return operand.view(np.int32), old, np.concatenate((updated, old))
+
+
+# These compute probes operate on one signed local word. They do not share
+# the unsigned storage-buffer layout of the similarly named ES functions.
+CELLS = {
+    "atomic-add": "StorageClass.Workgroup OpAtomicIAdd",
+    "atomic-exchange": "StorageClass.Workgroup OpAtomicExchange",
+    "atomic-compare-exchange": "StorageClass.Workgroup OpAtomicCompareExchange",
+    "atomic-min-max": "StorageClass.Workgroup OpAtomicSMin OpAtomicSMax",
+}
+
+
+def cell_samples(name):
+    import numpy as np
+
+    # Exercise negative operands, both paths of compare-exchange and both
+    # sides of the min/max thresholds. The encoded results are exact floats.
+    values = (np.arange(64, dtype=np.int32) * 11) % 64 - 24
+    expected = gles_atomics.shared_expected(name, values)
+    return values, expected.astype(np.float32).view(np.uint32)
+
+
+def cell_resources(source):
+    """Check the generated symbol with the ES resource scanner. Run the original."""
+    if (
+        source.count("shared int probe_cell;") != 1
+        or re.search(r"\bcell\b", source)
+        or not re.search(
+            r"uint i = gl_GlobalInvocationID\.x;\n"
+            r"    probe_cell = (?:iin\[i\]|\(iin\[i\] (?:& 3|- 8)\)|-?\d+);\n",
+            source,
+        )
+    ):
+        return None
+    return re.sub(r"\bprobe_cell\b", "cell", source)
+
+
+def cell_body(body):
+    """Only the local word can be addressed. All buffer accesses stay in lane."""
+    initial = re.match(
+        r"    cell = (?:b0\[i\]|\(b0\[i\] & 3\)|as_int\(\(as_uint\(b0\[i\]\) - 8u\)\)|-?\d+);\n",
+        body,
+    )
+    if not initial:
+        return False
+    # Leave changes to the operation, returned values or final store visible
+    # to the device. Never allow a pointer to another cell or buffer word.
+    residue = re.sub(
+        r"\batomic_(?:add|xchg|cmpxchg|min|max)\(&cell, (?:\(-?\d+\)|\d+)(?:, \d+)?\)",
+        "",
+        body[initial.end() :],
+    )
+    residue = re.sub(r"\bb[01]\[i\]", "", residue)
+    return not re.search(
+        r"\b(?:__global|global|__local|local|__kernel|kernel|barrier|atomic_\w*|b[0-9]+|i)\b|&|#|\[|/\*|//|\\",
+        residue,
+    )

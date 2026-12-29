@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from . import gles_compute
 from . import gles_from_opencl as shared
+from . import gles_opencl_atomics
 from . import gles_opencl_ids as ids
 from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
 from .model import PAIR
@@ -30,8 +31,8 @@ def profile(name):
 def matches(feature, partner):
     if feature.language != "gles" or partner.language != "opencl":
         return False
-    if feature.name in ids.NAMES:
-        return ids.matches(feature, partner)
+    if feature.name in shared.COMPUTE:
+        return shared.compute_matches(feature, partner)
     if check := profile(feature.name):
         return check.matches(feature, partner)
     return (
@@ -58,8 +59,8 @@ def accepts(row):
     ):
         return False
     check = profile(row.feature.name)
-    if row.feature.name in ids.NAMES:
-        return ids.accepts(row)
+    if row.feature.name in shared.COMPUTE:
+        return shared.compute_accepts(row)
     eligible = check.accepts if check else shared._construct
     if not eligible(row.feature):
         return False
@@ -96,6 +97,15 @@ def _bounded(source, names, name="", *, wide=False):
     signature, index, body = kernel.partition(
         ids.CL_TRANSLATED_INDEX if wide else _INDEX
     )
+    if name in gles_opencl_atomics.CELLS:
+        if prefix or wide or names != ["iin"]:
+            return False
+        return bool(
+            entry
+            and index
+            and signature == f"({params}) {{\n    __local int cell;\n"
+            and gles_opencl_atomics.cell_body(body)
+        )
     if (
         not entry
         or not index
@@ -183,6 +193,8 @@ def _unverified(row, native, *, wide=False):
         return f"on {RUNTIME}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
+    if row.feature.name in gles_opencl_atomics.CELLS:
+        expected = gles_opencl_atomics.cell_samples(row.feature.name)[1]
     if row.feature.name in ids.NAMES:
         expected = ids.samples(row.feature.name, wide)[1]
     if (

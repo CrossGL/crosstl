@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .model import Feature
-
 _GROUPS = {
     "local-invocation-id": "LocalInvocationId",
     "local-invocation-index": "LocalInvocationIndex",
@@ -33,29 +31,6 @@ CL_PROFILE = (
     "reqd_work_group_size(1, 1, 1)",
     "reqd_work_group_size(4, 2, 1)",
 )
-
-
-def _known(feature):
-    return feature.name in NAMES and feature == Feature(
-        feature.language, "compute", feature.name, None, group=NAMES[feature.name]
-    )
-
-
-def matches(feature, partner):
-    return _known(feature) and partner == replace(feature, language=partner.language)
-
-
-def accepts(row):
-    from . import probes
-    from .execution import THREADS
-
-    if THREADS != 64 or not _known(row.feature):
-        return False
-    try:
-        template = probes.build(row.feature, row.feature.language)
-    except probes.ProbeError:
-        return False
-    return row.sources[0] == template.source
 
 
 def es_size(source, wide):
