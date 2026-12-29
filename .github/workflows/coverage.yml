@@ -223,6 +223,20 @@ jobs:
       - name: Install nvcc 13.0
         uses: ./.github/actions/install-nvcc
 
+      # OptiX 9.1.0 is used only to compile Slang closest-hit programs. Keep the headers out of artifacts.
+      - name: Check Slang traversal queries with OptiX 9.1.0
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/optix"
+          git init -q "$sdk"
+          git -C "$sdk" fetch -q --depth 1 https://github.com/NVIDIA/optix-dev.git \
+            f1f6dd803f3159992d248178f6e09421c6eb8b6d
+          git -C "$sdk" checkout -q --detach FETCH_HEAD
+          export CROSSTL_COVERAGE_OPTIX_INCLUDE="$sdk/include"
+          python -m tools.pytest_required -q -rs tests/coverage/test_slang_optix.py
+          echo "CROSSTL_COVERAGE_OPTIX_INCLUDE=$sdk/include" >> "$GITHUB_ENV"
+
       # tools/coverage/upstream.py stores each source under its pinned commit and checks its SHA-256 on every read,
       # so an older cache can seed a new key, and a changed pin downloads only the sources it changes.
       - name: Restore upstream feature sources

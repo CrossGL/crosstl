@@ -113,6 +113,11 @@ For the HLSL, Slang and WGSL routes through SPIR-V, Linux coverage
 checks buffer bindings and workgroup sizes, and runs shaders on
 lavapipe to verify that replacing sine with cosine changes the result.
 
+For the eight Slang traversal queries the same job fetches the pinned OptiX
+9.1.0 headers into the runner's temporary directory. It requires slangc and
+nvcc to compile all 16 input and output probes and checks their closest-hit
+PTX before measuring coverage. No ray tracing device is exercised.
+
 Scheduled and manual Linux coverage runs also validate complete WGSL
 round trips with Naga after uploading the coverage measurements. The
 storage block checks compile GLSL, HLSL and Slang outputs and validate

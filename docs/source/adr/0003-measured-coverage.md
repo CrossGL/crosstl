@@ -73,7 +73,9 @@ input. Older records and checkouts without PyYAML require an exact workflow matc
 The worker checks the compute entry point and runs
 `spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
 module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
-Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
+Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. The Linux
+coverage job checks both translation directions with the [pinned OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/f1f6dd803f3159992d248178f6e09421c6eb8b6d)
+in the runner's temporary directory. To check them locally with a licensed copy of the SDK,
 set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the SDK's `include` directory containing `optix.h` and `optix_device.h`.
 For example, with the [OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0/include) installed
 under `/opt/optix`, run
