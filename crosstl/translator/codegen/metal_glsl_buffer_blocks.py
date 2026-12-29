@@ -235,6 +235,7 @@ class MetalGLSLBufferBlockMixin:
             "maxtessfactor",
             "max_total_threads_per_threadgroup",
             "max_total_threadgroups_per_mesh_grid",
+            "required_threads_per_threadgroup",
             "max_vertices",
             "maxvertexcount",
             "outputcontrolpoints",

@@ -42,9 +42,15 @@ from ..sparse_color import import_sparse_color_assignment
 from ..threadgroup_initializers import without_threadgroup_zero
 from ..vote_masks import vote_mask_default_initializer
 
-# Attributes of a kernel, mesh or object function whose argument is an integral constant expression.
+# The size that the host has to dispatch a kernel with (MSL 4), which fixes it as ``numthreads`` does in HLSL.
+REQUIRED_THREADS = "required_threads_per_threadgroup"
+# Attributes of a kernel, mesh or object function whose arguments are integral constant expressions.
 THREAD_LIMIT_ATTRIBUTES = frozenset(
-    {"max_total_threads_per_threadgroup", "max_total_threadgroups_per_mesh_grid"}
+    {
+        "max_total_threads_per_threadgroup",
+        "max_total_threadgroups_per_mesh_grid",
+        REQUIRED_THREADS,
+    }
 )
 
 QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:\w+\s*::\s*)*([A-Za-z_]\w*)")
@@ -277,17 +283,22 @@ class MetalFunctionMixin:
     def folded_thread_limit_attribute(self, attr):
         """``attr`` with the value of a thread limit such as ``max_total_threads_per_threadgroup(ns::kThreads * 2)``.
 
-        CrossGL has no namespaces and may rename a constant, so the attribute holds the number its integral constant
-        expression folds to.
+        CrossGL has no namespaces and may rename a constant, so the attribute holds the numbers its integral constant
+        expressions fold to.
         """
         if (
             str(getattr(attr, "name", "")) not in THREAD_LIMIT_ATTRIBUTES
-            or len(attr.args or ()) != 1
+            or not attr.args
         ):
             return attr
-        text = with_enumerator_values(
-            str(attr.args[0]), self.scoped_enumerator_constants
+        values = [self.folded_thread_limit(str(argument)) for argument in attr.args]
+        return (
+            attr if None in values else AttributeNode(attr.name, list(map(str, values)))
         )
+
+    def folded_thread_limit(self, text):
+        """The number that the integral constant expression ``text`` of an attribute folds to, or ``None``."""
+        text = with_enumerator_values(text, self.scoped_enumerator_constants)
         unscoped = getattr(self, "metal_enum_index_values", {})
         text = QUALIFIED_NAME.sub(
             lambda name: str(unscoped.get(name.group(1), name.group(0))), text
@@ -305,9 +316,16 @@ class MetalFunctionMixin:
                 value = self.fold_constexpr_helper_calls_in_constant_text(text)
             finally:
                 self.template_value_bindings.pop()
-        if isinstance(value, bool) or not isinstance(value, int):
-            return attr
-        return AttributeNode(attr.name, [str(value)])
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def required_threadgroup_size(self, func):
+        """The threadgroup size that ``func`` requires, or ``None``. A dimension that it does not name is 1."""
+        for attr in getattr(func, "attributes", None) or []:
+            if getattr(attr, "name", None) == REQUIRED_THREADS and attr.args:
+                sizes = [self.folded_thread_limit(str(size)) for size in attr.args]
+                if len(sizes) <= 3 and all(size and size > 0 for size in sizes):
+                    return tuple([*sizes, 1, 1][:3])
+        return None
 
     def generate_fragment_execution_layouts(self, func):
         layouts = []
