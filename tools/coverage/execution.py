@@ -2098,7 +2098,7 @@ def comparison_tools(results: list[Result]) -> set[str]:
     comparisons = {
         (device, languages(result))
         for result in results
-        if result.direction == PAIR or gles_vulkan.accepts(result)
+        if result.direction == PAIR or _gles_vulkan_row(result)
         for device in (result.runtime, *result.runtime_failures)
         if device
     }
@@ -2438,7 +2438,7 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         if (
             not result.into
             and result.feature.language in _DIRECT
-            and not gles_vulkan.accepts(result)
+            and not _gles_vulkan_row(result)
         ):
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
@@ -2584,8 +2584,17 @@ def _kept(runtimes: str) -> executed.Kept | None:
     return executed.open_kept(runtimes, identities)
 
 
+def _gles_vulkan_row(result: Result) -> bool:
+    """Route an eligible ES row by its profile. Compute and graphics check eligibility separately."""
+    return (
+        result.feature.language == "gles"
+        and result.feature.target == "vulkan"
+        and not result.into
+    )
+
+
 def _label(result: Result) -> str:
-    if gles_vulkan.accepts(result):
+    if _gles_vulkan_row(result):
         return "gles (Vulkan)"
     own = result.feature.language
     return f"{own} to {result.into}" if result.into and result.into != own else own
@@ -2636,7 +2645,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
                 for r in results
                 if r.feature.language != "gles"
                 or r.into
-                or gles_vulkan.accepts(r) == vulkan
+                or _gles_vulkan_row(r) == vulkan
             ]
     # A WebGPU readback alone cannot establish that ordinary WGSL execution works for this row or cell.
     needs_naga = {
