@@ -541,6 +541,38 @@ def test_audit_accepts_a_nan_with_its_quiet_bit_set(
         audit(monkeypatch, event, "directx")
 
 
+@pytest.mark.parametrize(
+    ("target", "source", "changed"),
+    [
+        ("directx", 0x7F00, 0x7D00),
+        ("directx", 0xFF00, 0xFD00),
+        ("opengl", 0x7D00, 0x7F00),
+        ("metal", 0x7D00, 0x7F00),
+    ],
+)
+def test_sort_audit_keeps_the_original_nan_bits_except_for_directx_quieting(
+    monkeypatch, tmp_path, target, source, changed
+):
+    entry = sort_layout.entry_name("block", "float16", 4)
+    metadata = block_metadata(entry, (4,), (1,), 0)
+    _, event = run(
+        monkeypatch,
+        tmp_path,
+        target,
+        entry,
+        metadata,
+        {"inp": [0x4200, source, 0x4000, 0]},
+        4,
+    )
+    event["outputValues"]["out"][3] = source
+    event["outputHash"] = sort_dispatch.output_hash(entry, event["outputValues"])
+    assert audit(monkeypatch, event, target)
+    event["outputValues"]["out"][3] = changed
+    event["outputHash"] = sort_dispatch.output_hash(entry, event["outputValues"])
+    with pytest.raises(ValueError, match="stable LessThan order: out"):
+        audit(monkeypatch, event, target)
+
+
 def test_audit_compares_positions_exactly(monkeypatch, tmp_path):
     # As a binary16 value this position would be a signaling NaN.
     assert sort_evidence.quieted(sort_layout.INDEX_TYPE, 0x7D00) == 0x7D00

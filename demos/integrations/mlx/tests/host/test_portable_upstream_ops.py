@@ -69,6 +69,26 @@ def records(*, native):
     }
 
 
+@pytest.mark.parametrize("count", [-1, 1.0, True, 0, None])
+def test_a_warm_dispatch_count_must_be_a_positive_integer(count):
+    record = records(native=True)
+    test = next(item for item in record["tests"] if item["test"] in ops.WARMED_TESTS)
+    test["warmDispatchCount"] = count
+    with pytest.raises(ValueError, match="warmDispatchCount"):
+        ops.validate_upstream(record, native=True)
+
+
+@pytest.mark.parametrize("native, warmed", [(False, True), (True, False)])
+def test_only_the_designated_native_kernel_may_claim_warm_dispatches(native, warmed):
+    record = records(native=native)
+    test = next(
+        item for item in record["tests"] if (item["test"] in ops.WARMED_TESTS) == warmed
+    )
+    test["warmDispatchCount"] = 1
+    with pytest.raises(ValueError, match="warmDispatchCount"):
+        ops.validate_upstream(record, native=native)
+
+
 @pytest.mark.parametrize("native", [False, True])
 def test_gguf_tests_must_skip_only_on_windows(monkeypatch, native):
     assert ops.WINDOWS_SKIPPED_TESTS <= set(ops.UPSTREAM_TESTS)

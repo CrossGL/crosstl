@@ -1347,6 +1347,18 @@ def validate_upstream(record, *, native, inventory=UPSTREAM_TESTS):
         skips = int(item.get("test") in skipped)
         expected = {"testsRun": 1, "failures": 0, "errors": 0, "skips": skips}
         count = item.get("dispatchCount")
+        if "warmDispatchCount" in item:
+            warmed = item["warmDispatchCount"]
+            if (
+                not native
+                or skips
+                or item.get("test") not in WARMED_TESTS
+                or type(warmed) is not int
+                or warmed <= 0
+            ):
+                raise ValueError(
+                    f"Invalid warmDispatchCount for {item.get('test')}: {warmed!r}"
+                )
         dispatches = native and not skips and item.get("test") not in NO_DISPATCH_TESTS
         if (
             any(item.get(key) != value for key, value in expected.items())

@@ -7,7 +7,7 @@ against ``gpu_merge_sort``. MLX sorts stably under ``LessThan`` (NaN after
 every ordered value, complex values by real then imaginary part), so every
 stage's result is a function of its inputs: a record that keeps its values
 must have uploaded exactly those words, and its outputs are recomputed and
-compared exactly, except that a target may set the quiet bit of a signaling
+compared exactly, except that Direct3D may set the quiet bit of a signaling
 NaN: MLX converts ``nan`` to the signaling ``0x7d00`` in binary16, and WARP
 quiets it on the way through float registers. A record compacted past
 ``RETAINED_LIMIT`` values keeps the lengths and digests of its long lists; its
@@ -238,7 +238,7 @@ def expected_outputs(entry, metadata, values, counts, logical_size):
     return _merge(entry, metadata, values, rows)
 
 
-def _order_mismatch(model, outputs):
+def _order_mismatch(model, outputs, directx_types):
     """Name the first output word that differs from the model, and how many do."""
     for name in sorted(model):
         expected, actual = model[name], outputs.get(name)
@@ -248,14 +248,22 @@ def _order_mismatch(model, outputs):
             return (
                 f"Sort outputs differ from the stable LessThan order in {name}'s extent"
             )
-        differing = [i for i, (e, a) in enumerate(zip(expected, actual)) if e != a]
+        # WARP may set the quiet bit of a signaling NaN, never clear it.
+        # Keep the original words for the diagnostic and compare exact matches first.
+        differing = [
+            i
+            for i, (e, a) in enumerate(zip(expected, actual))
+            if e != a and (not directx_types or quieted(directx_types[name], e) != a)
+        ]
+        if not differing:
+            continue
         first = differing[0]
         return (
             "Sort outputs differ from the stable LessThan order: "
             f"{name}[{first}] is {actual[first]:#x}, not {expected[first]:#x} "
             f"({len(differing)} of {len(expected)} words differ)"
         )
-    return "Sort outputs differ from the stable LessThan order"
+    return None
 
 
 def _extent(value):
@@ -324,19 +332,12 @@ def audit_event(event, cache):
             output_hash(entry, outputs) == event["outputHash"],
             "Sort host output hash changed",
         )
-        types = sort_layout.operand_types(entry)
-        model, outputs = (
-            {
-                name: [quieted(types[name], word) for word in words]
-                for name, words in group.items()
-            }
-            for group in (
-                expected_outputs(entry, metadata, values, output_counts, threads),
-                outputs,
-            )
-        )
+        model = expected_outputs(entry, metadata, values, output_counts, threads)
         if model != outputs:
-            raise ValueError(_order_mismatch(model, outputs))
+            types = sort_layout.operand_types(entry) if target == "directx" else None
+            mismatch = _order_mismatch(model, outputs, types)
+            if mismatch:
+                raise ValueError(mismatch)
     else:
         require(
             DIGEST.fullmatch(str(event["outputHash"])), "Sort output hash is missing"
