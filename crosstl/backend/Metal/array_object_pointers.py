@@ -18,7 +18,13 @@ from __future__ import annotations
 
 import re
 
-from .MetalAst import FunctionCallNode, MemberAccessNode, UnaryOpNode, VariableNode
+from .MetalAst import (
+    AssignmentNode,
+    FunctionCallNode,
+    MemberAccessNode,
+    UnaryOpNode,
+    VariableNode,
+)
 from .program_contexts import is_unary, is_variable, nodes_of, replace_nodes
 
 __all__ = ["refer_to_array_objects"]
@@ -163,3 +169,19 @@ def refer_to_array_objects(ast):
     """Write the parameters of ``ast`` that only give access to an array object or a payload as references."""
     functions = [f for f in ast.functions or [] if f.body is not None]
     _Pointers(functions, _array_aliases(ast)).run()
+    for function in functions:
+        _mark_copied_arrays(function)
+
+
+def _mark_copied_arrays(function):
+    """Mark the reference parameters that ``function`` copies as a whole, as ``to = from`` does with arrays."""
+    references = {
+        p.name: p for p in function.params or [] if str(p.vtype).endswith("&")
+    }
+    if not references:
+        return
+    for node in nodes_of(function.body):
+        if isinstance(node, AssignmentNode):
+            for side in (node.left, node.right):
+                if is_variable(side) and side.name in references:
+                    references[side.name].is_copied_whole = True

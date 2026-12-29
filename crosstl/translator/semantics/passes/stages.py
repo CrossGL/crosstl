@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..addressed_locals import declare_addressed_locals
 from ..aliased_buffers import share_aliased_buffers
 from ..aliased_references import point_aliased_references
 from ..array_starts import pass_whole_arrays
@@ -169,6 +170,7 @@ def run(program, report, entry_point=None) -> None:
     split_pointer_members(program, report.target, report.source)
     pass_whole_arrays(program, report.target)
     lower_pointers_and_blocks(program, report.target, report.source)
+    declare_addressed_locals(program, report.target)
     declare_untyped_buffers(program, report.target)
     # Values read from words are unpacked with functions that some targets lack.
     define_builtin_functions(program, report.target, report.source)

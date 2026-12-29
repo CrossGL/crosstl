@@ -255,20 +255,33 @@ class MetalOverloadResolutionMixin:
                 a > b for a, b in zip(left, right)
             )
 
-        winners = [
-            entry
-            for entry in ranked
-            if not any(
-                other is not entry and dominates(other[0], entry[0]) for other in ranked
-            )
-        ]
+        def undominated(entries):
+            return [
+                entry
+                for entry in entries
+                if not any(
+                    other is not entry and dominates(other[0], entry[0])
+                    for other in entries
+                )
+            ]
+
+        winners = undominated(ranked)
+        if len(winners) > 1:
+            bound = [
+                (
+                    self.metal_reference_binding_ranks(arguments, declarations[0]),
+                    declarations,
+                )
+                for _ranks, declarations in winners
+            ]
+            winners = undominated([entry for entry in bound if None not in entry[0]])
         if len(winners) != 1:
             raise MetalSourceOverloadResolutionError(
                 function_name,
                 diagnostic_argument_types,
                 [
                     self.metal_source_overload_candidate_signature(declarations[0])
-                    for _ranks, declarations in winners
+                    for _ranks, declarations in winners or bound
                 ],
                 "multiple source-compatible overloads remain after type matching",
                 source_location,

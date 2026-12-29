@@ -22,7 +22,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .bfloat16 import bfloat16_type
 from .function_name_collisions import _declared_names
-from .hub_types import FLOAT32, HubType, call_name, type_from_node
+from .hub_types import FLOAT32, INT32, HubType, call_name, type_from_node
 from .match_statements import spelling
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
@@ -39,7 +39,7 @@ TARGETS = frozenset({"rust", "opencl"})
 _FLOAT64 = HubType("f", 64)
 _MATRIX = re.compile(r"(\w*)mat([234])(?:x([234]))?")
 _MATRIX_PREFIXES = {FLOAT32: "", _FLOAT64: "d"}
-_EXACT, _CONVERTED, _UNKNOWN = 2, 1, 0
+_EXACT, _PROMOTED, _CONVERTED, _UNKNOWN = 3, 2, 1, 0
 
 
 class OverloadedCallAmbiguousError(TranslationDiagnostic):
@@ -346,7 +346,11 @@ def _rank(argument, parameter):
     elif to_bfloat16 is not None:
         parameter = to_bfloat16
     if isinstance(argument, HubType) and isinstance(parameter, HubType):
-        return _CONVERTED if argument.lanes == parameter.lanes else None
+        if argument.lanes != parameter.lanes:
+            return None
+        # A bool or a small integer becomes an int before anything else (C++ [conv.prom]).
+        small = argument.kind in "biu" and argument.bits < 32
+        return _PROMOTED if small and parameter.scalar == INT32 else _CONVERTED
     return None
 
 
