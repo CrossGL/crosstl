@@ -94,22 +94,23 @@ def scalar_check(name, group):
     return None
 
 
-def _native_layout(native: str, feature: Feature | None):
+def _layout_and_entry(native: str, translated: str, feature: Feature | None):
+    """Recognize two-word outputs only for the matching private math ABI."""
     layout = _interface(native)
     if feature and opencl_results.checked(feature.name, feature.group):
-        if opencl_results.accepts(feature) and layout == (("fin",), "float2"):
-            return layout
-        return None
-    if layout and layout[1] == "float2":
-        return None
-    return layout
+        if not opencl_results.accepts(feature) or layout != (("fin",), "float2"):
+            return None, translated
+        translated = opencl_results.entry(feature.name, translated)
+    elif layout and layout[1] == "float2":
+        return None, translated
+    return layout, translated
 
 
 def output_difference(
     native: str, translated: str, feature: Feature | None = None
 ) -> str:
     """Prove a lost output argument or a widened store without dispatching an unsafe kernel."""
-    layout = _native_layout(native, feature)
+    layout, translated = _layout_and_entry(native, translated, feature)
     for check in _SCALAR_CHECKS:
         entry = check.entry(translated)
         if entry != translated:
@@ -171,7 +172,7 @@ def accepts(result: Result) -> bool:
     native, translated = result.sources
     if not re.search(r"\b[ifu]in\[", native):
         return False
-    layout = _native_layout(native, f)
+    layout, translated = _layout_and_entry(native, translated, f)
     if layout and layout[1] == "float2" and (result.into or result.reference):
         return False
     if check:

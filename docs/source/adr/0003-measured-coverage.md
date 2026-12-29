@@ -339,12 +339,14 @@ A failed native launch or an incomplete reference leaves the probe unmeasured at
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
 
-The scalar OpenCL C calls to `fract`, `lgamma_r`, `remquo` and `sincos` store both the return value
+The scalar OpenCL C calls to `fract`, `frexp`, `lgamma_r`, `modf`, `remquo` and `sincos` store both the return value
 and the value written through the private pointer in a `float2`. The host checks both lanes against
 the same binary32 inputs. These include both signs of the quotient and of the gamma function.
 Only the native sine, cosine and log gamma checks use an absolute tolerance. The comparison
-between kernels remains bitwise for these finite outputs. A helper outside the recognized
-layouts leaves the probe compile-only.
+between kernels remains bitwise for these finite outputs. Exact checks include the sign of zero.
+Four generated helpers use a private scalar out argument. The host checks its declaration, writes
+and call site before launching the original source. More complex helpers, including the
+`sincos` round trip, leave the probe compile-only.
 
 The OpenCL work-item query probes use a one-dimensional grid with zero offsets and one work-item per
 group. The host checks linear IDs and the default values of queries for the inactive dimension.
