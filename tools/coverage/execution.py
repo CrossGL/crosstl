@@ -428,6 +428,60 @@ def bound_inputs(texts: list[str]) -> str:
     )
 
 
+def _packed_float3(assembly: str, storage: str) -> bool:
+    """A set-zero float input and a float3 output packed to twelve bytes per element."""
+    bindings = _BINDING.findall(assembly)
+    if sorted(slot for _, slot in bindings) != ["0", "1"]:
+        return False
+    defined, elements = _spirv_buffers(assembly)
+    if len(elements) != 2:
+        return False
+    scalar, vector = elements
+    if defined[scalar] != ("OpTypeFloat", ["32"]) or defined[vector] != (
+        "OpTypeVector",
+        [scalar, "3"],
+    ):
+        return False
+    # DXC uses Uniform with BufferBlock. slangc uses StorageBuffer with Block.
+    layout = "BufferBlock" if storage == "Uniform" else "Block"
+    lines = {line.strip() for line in assembly.splitlines()}
+    for variable, slot in bindings:
+        _, (pointer, *address) = defined[variable]
+        _, operands = defined[pointer]
+        if address != [storage] or len(operands) != 2 or operands[0] != storage:
+            return False
+        block = operands[1]
+        array = defined[block][1][0]
+        stride = 12 if slot == "1" else 4
+        required = {
+            f"OpDecorate {variable} DescriptorSet 0",
+            f"OpDecorate {block} {layout}",
+            f"OpMemberDecorate {block} 0 Offset 0",
+            f"OpDecorate {array} ArrayStride {stride}",
+        }
+        if not required <= lines:
+            return False
+    return True
+
+
+def _slang_scalar_output(result: Result, texts: list[str]) -> bool:
+    """slangc emits the requested 12-byte stride but omits the scalar layout marker."""
+    return (
+        result.feature.language == "hlsl"
+        and result.into == "slang"
+        and result.feature.category == "function"
+        and result.feature.stage == "compute"
+        and not result.reference
+        and result.sources[1].startswith(
+            "[[vk::binding(0, 0)]] RWStructuredBuffer<float> fin : register(u0);\n"
+            "[[vk::binding(1, 0)]] RWStructuredBuffer<float3, ScalarDataLayout> outp : register(u1);\n"
+        )
+        and lowering.SCALAR_LAYOUT in texts[0].splitlines()
+        and _packed_float3(texts[0], "Uniform")
+        and _packed_float3(texts[1], "StorageBuffer")
+    )
+
+
 def _omitted_input(result: Result, texts: list[str]) -> str:
     """Which Rust module omits the unused input of a generated compute probe, if any.
 
@@ -1253,6 +1307,12 @@ def _execute(
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
                 continue
+            if (
+                cell
+                and _slang_scalar_output(result, texts)
+                and selection["spirv"][0][0].id == "vulkan-lavapipe"
+            ):
+                texts[1] = lowering.with_scalar_layout(texts[1])
             # A method probe can write a result before its receiver in binding order.
             # Validate the full explicit interface below instead of inferring the last buffer.
             mismatch = bound_inputs(texts) if cell and not receiver else ""

@@ -403,6 +403,12 @@ reference at its own slots. The host checks both interfaces and compares the sam
 bytes. An unexpected slot still prevents the comparison. Running the target pair provides
 no evidence of native execution on the source platform.
 
+The HLSL `cross` probe writes a `float3` every twelve bytes. The Slang translation requests
+`ScalarDataLayout`. On lavapipe, the harness carries that request into SPIR-V validation only
+after checking both compiled modules. They must bind a float input and a packed `float3` output
+at slots 0 and 1 of set zero, each starting at offset zero. The shader loads and stores remain
+unchanged and both programs must compute the same output.
+
 Some generated compute probes declare a float input at binding 0 solely for the host.
 Rust can omit that unused declaration. A matrix comparison can still run if the original
 probe has no input reads and the other module's SPIR-V uses the descriptor only in its
