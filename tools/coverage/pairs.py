@@ -467,26 +467,25 @@ def due(
 
 def _partner_rejection(
     feature: Feature, source: str, target: str, partner: Feature
-) -> tuple[Feature, str]:
-    """``partner`` as the target probes it, and why the target's compiler rejects its own probe of ``partner``: an
-    empty string when it accepts the probe or the check cannot run. As in the target's output row, a rejected probe
+) -> tuple[Feature, validators.Verdict | None]:
+    """``partner`` as the target probes it and any failed check. As in the target's output row, a rejected probe
     for the usual compiler target is retried for the fallback one (:func:`.runner._native_verdict`).
     """
     if target not in probes.DIALECTS or not validators.available(
         target, partner.target
     ):
-        return partner, ""
+        return partner, None
     try:
         native = probes.build(partner, target)
     except probes.ProbeError:
-        return partner, ""
+        return partner, None
     runner._keep(
         feature, f"to-{target}", source, "partner" + native.suffix, native.source
     )
     partner, verdict = runner._native_verdict(
         partner, target, native.source, native.entry
     )
-    return partner, "" if verdict.accepted else verdict.log
+    return partner, None if verdict.accepted else verdict
 
 
 def _fallback_target(feature: Feature, target: str, partner: Feature) -> str:
@@ -651,10 +650,16 @@ def run_pair(
     partner, rejected = _partner_rejection(feature, source, target, partner)
     stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
     if rejected:
+        if rejected.timed_out:
+            return runner.validation_timeout(
+                feature, DIRECTION, target, rejected, native=True, partner=partner
+            )
         if stage == partner.stage:
-            driver = gles_extensions.retry(partner, target, rejected)
+            driver = gles_extensions.retry(partner, target, rejected.log)
         if not driver:
-            return result("untested", f"the target's own probe is rejected: {rejected}")
+            return result(
+                "untested", f"the target's own probe is rejected: {rejected.log}"
+            )
     options = runner.probe_options(feature)
     try:
         translated = runner.translate(
@@ -684,6 +689,10 @@ def run_pair(
         if fallback:
             partner = replace(partner, target=fallback)
             verdict = runner._validated(target, translated, stage, "", fallback)
+    if verdict.timed_out:
+        return runner.validation_timeout(
+            feature, DIRECTION, target, verdict, partner=partner
+        )
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         failed = result("wrong", verdict.log)
         if len(probe.source.encode()) > MAX_REPLAY_BYTES:

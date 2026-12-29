@@ -33,7 +33,7 @@ from tools.coverage import (
     report,
     runner,
 )
-from tools.coverage.report import execution_verdicts
+from tools.coverage.report import execution_verdicts, timed_out
 
 from .. import text
 from ..model import LABEL, MARKER, Finding, Issue, Scan, items_marker, make_key
@@ -222,6 +222,7 @@ def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
         for row in entries
         for feature in row["features"]
         if feature["outcome"] in ("supported", "refused", "wrong")
+        and not timed_out(row, feature)
     )
     if right != "target":
         return observed
@@ -251,7 +252,7 @@ def rows(report: dict, repository: str) -> Scan:
             if feature["outcome"] == "refused":
                 kind = text.refusal_code(feature.get("detail", "")) or "no-spelling"
                 groups[(family(feature), kind)].append(feature)
-            elif feature["outcome"] == "untested":
+            elif feature["outcome"] == "untested" or timed_out(row, feature):
                 unmeasured.add(
                     f"{row['language']}/{row['direction']}/{feature['name']}"
                 )
@@ -289,7 +290,7 @@ def own_gaps(report: dict) -> list[tuple[dict, dict]]:
     targets: dict[str, dict] = defaultdict(dict)
     for row in report["backends"]:
         for feature in row.get("features") or []:
-            if feature["outcome"] not in _GAPS:
+            if feature["outcome"] not in _GAPS or timed_out(row, feature):
                 continue
             name = (feature["category"], feature["name"])
             language = row["language"]
@@ -302,7 +303,7 @@ def own_gaps(report: dict) -> list[tuple[dict, dict]]:
     found = []
     for cell in report.get("pairs", []):
         for feature in cell.get("features") or []:
-            if feature["outcome"] not in _GAPS:
+            if feature["outcome"] not in _GAPS or timed_out(cell, feature):
                 continue
             name = (feature["category"], feature["name"])
             source, target = cell["source"], cell["target"]
@@ -827,7 +828,7 @@ def matrix(report: dict, repository: str) -> Scan:
         f"{cell['source']}/{cell['target']}/{feature['name']}"
         for cell in cells
         for feature in cell["features"]
-        if feature["outcome"] == "untested"
+        if feature["outcome"] == "untested" or timed_out(cell, feature)
     )
     measured = tuple(matrix_key(target) for target in sorted(by_target))
     # A matrix measured without a runtime shows nothing about what its translations compute.
