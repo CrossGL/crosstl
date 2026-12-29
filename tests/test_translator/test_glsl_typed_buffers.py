@@ -184,11 +184,6 @@ REFUSED = {
         "outp[i] = (v[i] = 2.0);",
         "inside a larger expression",
     ),
-    "local_alias": (
-        "RWBuffer<float> v;",
-        "RWBuffer<float> w = v; w[i] = 1.0;",
-        "used other than through",
-    ),
     "builtin_argument": (
         "RWBuffer<float> v;",
         "outp[i] = length(v);",
@@ -200,6 +195,25 @@ REFUSED = {
         "as a structure member",
     ),
 }
+
+
+def test_a_local_name_for_a_typed_buffer_is_the_buffer(tmp_path):
+    source = """
+shader P {
+    RWBuffer<float> v;
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            RWBuffer<float> w = v;
+            w[i] = 1.0;
+        }
+    }
+}
+"""
+    assert "imageStore(v, int(i), vec4(1.0, 0.0, 0.0, 0.0));" in _translate(
+        tmp_path, source
+    )
 
 
 @pytest.mark.parametrize("case", sorted(REFUSED))
