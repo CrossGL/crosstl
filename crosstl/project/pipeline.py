@@ -62,6 +62,10 @@ from crosstl.backend.Metal.concrete_qualified_aliases import (
     resolve_instance_qualified_type_aliases,
 )
 from crosstl.backend.Metal.declarator_lists import declarator_statements
+from crosstl.backend.Metal.deduction_arguments import (
+    deduced_array_extents,
+    vector_argument_for_parameter,
+)
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
 )
@@ -16504,6 +16508,12 @@ def _collect_metal_template_type_bindings(
             template_structs_by_name=template_structs_by_name,
         )
     if expected_element is not None and actual_element is not None:
+        extents = deduced_array_extents(expected, actual, template_parameters)
+        if extents is None or not all(
+            _metal_merge_template_binding(bindings, parameter, extent)
+            for parameter, extent in extents
+        ):
+            return False
         return _collect_metal_template_type_bindings(
             preprocessor,
             expected_type=expected_element,
@@ -16520,6 +16530,7 @@ def _collect_metal_template_type_bindings(
     ):
         return False
 
+    actual = vector_argument_for_parameter(expected, actual)
     expected_base, expected_args = _metal_generic_type_parts(preprocessor, expected)
     # Concrete struct materialization replaces `Tile<T, M, N>` with a sanitized
     # identifier. Recover its recorded source arguments before structural

@@ -1,11 +1,14 @@
 """Metal kernel inputs that describe the dispatch, and tile memory, in output for other languages."""
 
+import re
+
 import pytest
 
 import crosstl
 from crosstl.translator.semantics.metal_dispatch_inputs import (
     MetalDispatchInputUnsupportedError,
 )
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 from .test_memory_views import _results
 
@@ -51,6 +54,36 @@ def test_the_dispatch_describes_itself(tmp_path, target):
     outp, *groups = _results(tmp_path, target, VALUES, ".metal", [[9, 9, 9], *counts])
     assert groups == counts
     assert outp == [2, 2, 1]
+
+
+QUADS = """
+shader Quads {
+  RWStructuredBuffer<uint> outp @buffer(0);
+  compute {
+    layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+    void main(uint lane @gl_QuadGroupInvocationID, uint quad @gl_QuadGroupID, uvec3 id @gl_GlobalInvocationID) {
+      outp[id.x] = lane + quad * 10u;
+    }
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_thread_knows_its_quad(tmp_path, target):
+    (values,) = kernel_values(
+        tmp_path, QUADS, target, [("I", [9] * 8)], 1, suffix=".cgl"
+    )
+    assert values == [0, 1, 2, 3, 10, 11, 12, 13]
+
+
+@pytest.mark.parametrize("target", ("cuda", "hip", "mojo", "opencl"))
+def test_a_quad_is_no_kernel_argument(tmp_path, target):
+    path = tmp_path / "quads.cgl"
+    path.write_text(QUADS)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert re.search(r"\blane\b.* = .*% 4", code)
+    assert re.search(r"\bquad\b.* = .*/+ 4", code)
 
 
 @pytest.mark.parametrize("target", ("cuda", "hip", "mojo"))

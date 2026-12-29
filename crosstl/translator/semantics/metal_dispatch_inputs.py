@@ -8,11 +8,12 @@ an entry point input of no stage in WGSL, and in SPIR-V, Slang, HLSL, CUDA, HIP 
 - ``dispatch_threads_per_threadgroup`` is ``gl_WorkGroupSize``, ``dispatch_simdgroups_per_threadgroup`` is
   ``gl_NumSubgroups`` and ``thread_execution_width`` is ``gl_SubgroupSize``;
 - ``threads_per_grid`` is ``gl_NumWorkGroups * gl_WorkGroupSize``, because the other targets dispatch whole groups;
-- ``quadgroups_per_threadgroup`` is the size of the group in quads of four threads.
+- ``quadgroups_per_threadgroup`` is the size of the group in quads of four threads, ``quadgroup_index_in_threadgroup``
+  is ``gl_LocalInvocationIndex / 4u`` and ``thread_index_in_quadgroup`` is ``gl_LocalInvocationIndex % 4u``, which the
+  HLSL and GLSL generators write themselves.
 
 ``grid_origin`` and ``grid_size`` describe the region of a stage-in dispatch, which no other target has, and the
-threadgroup memory of a fragment function is the memory of a tile. Both are refused, and so are a thread's quad and
-its number in it for CUDA and HIP, whose output made them kernel arguments.
+threadgroup memory of a fragment function is the memory of a tile. Both are refused.
 """
 
 from __future__ import annotations
@@ -33,23 +34,22 @@ _RENAMED = {
     "dispatch_simdgroups_per_threadgroup": "gl_NumSubgroups",
     "thread_execution_width": "gl_SubgroupSize",
 }
+# A thread's quad, and its number in it, by the operator that takes them from the number of the thread in its group.
+_QUAD_INDICES = {"gl_QuadGroupID": "/", "gl_QuadGroupInvocationID": "%"}
 _COMPUTED = frozenset(
     {
         "threads_per_grid",
         "quadgroups_per_threadgroup",
         "dispatch_quadgroups_per_threadgroup",
+        *_QUAD_INDICES,
     }
 )
 _REFUSED = {
     "grid_origin": "the origin of a stage-in region",
     "grid_size": "the size of a stage-in region",
 }
-# The generators of the other targets compute or refuse these.
-_REFUSED_AS_ARGUMENTS = {
-    "gl_QuadGroupID": "the number of a thread's quad",
-    "gl_QuadGroupInvocationID": "the number of a thread in its quad",
-}
-_KERNEL_ARGUMENT_TARGETS = frozenset({"cuda", "hip"})
+# Inputs that the HLSL and GLSL generators write.
+_GENERATED = frozenset({"threads_per_grid", *_QUAD_INDICES})
 
 
 class MetalDispatchInputUnsupportedError(TranslationDiagnostic):
@@ -96,6 +96,9 @@ def _computed(name, declared):
         return None
     if name == "threads_per_grid":
         result = _threads_per_grid(value.lanes)
+    elif name in _QUAD_INDICES:
+        thread = A.IdentifierNode("gl_LocalInvocationIndex")
+        result = A.BinaryOpNode(thread, _QUAD_INDICES[name], _uint(4))
     else:
         result = _quads_per_threadgroup()
     constructor = _constructor(value)
@@ -125,22 +128,19 @@ def _lower_kernel(entry, target):
     body = getattr(getattr(entry, "body", None), "statements", None)
     if not isinstance(body, list):
         return
-    refused = _REFUSED
-    if target in _KERNEL_ARGUMENT_TARGETS:
-        refused = {**_REFUSED, **_REFUSED_AS_ARGUMENTS}
     kept, prologue = [], []
     for parameter in entry.parameters or []:
         value = None
         for attribute, name in _names(parameter):
             if name in _RENAMED:
                 attribute.name = _RENAMED[name]
-            elif name in refused:
+            elif name in _REFUSED:
                 _refuse(
                     target,
-                    f"kernel '{entry.name}' takes {refused[name]} in '{parameter.name}'",
+                    f"kernel '{entry.name}' takes {_REFUSED[name]} in '{parameter.name}'",
                 )
             elif name in _COMPUTED and not (
-                name == "threads_per_grid" and target in _DIRECT | _HLSL
+                name in _GENERATED and target in _DIRECT | _HLSL
             ):
                 value = _computed(name, parameter.param_type)
         if value is None:

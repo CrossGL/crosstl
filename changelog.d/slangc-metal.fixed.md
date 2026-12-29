@@ -1,0 +1,2 @@
+- Metal files that slangc writes translate: a structure that carries the program's buffers, textures and workgroup variables, whose members the functions now get as arguments of their own, `matrix<float,int(2),int(2)>`, address spaces and `const` behind a type, pointers to `array` objects and mesh payloads, `(atomic_int threadgroup*)(&cell)`, and barriers that also name `mem_threadgroup_imageblock`. HLSL and OpenGL output looked up such a buffer at run time for each access.
+- OpenGL and HLSL output of an atomic function on `(atomic_int threadgroup*)(&cell)` compiles.

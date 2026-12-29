@@ -74,8 +74,11 @@ def is_unary(node, operator):
 def _is_resource(member):
     """Whether a structure's ``member`` is a pointer to memory that invocations share, a texture or a sampler."""
     declared = str(member.vtype or "").strip()
-    if getattr(member, "attributes", None):
-        return False
+    if any(
+        getattr(attribute, "name", None) != "raster_order_group"
+        for attribute in getattr(member, "attributes", None) or []
+    ):
+        return False  # The host fills the member of an argument buffer.
     if declared.endswith("*"):
         return not declared[:-1].rstrip().endswith("*") and bool(
             _SHARED_SPACES & {str(q) for q in member.qualifiers or []}

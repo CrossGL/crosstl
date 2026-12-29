@@ -40,6 +40,10 @@ from .support import (
     MetalStaticConstantResolutionError,
 )
 
+# ``thread float[4] v`` would be a pointer that the function may move, as C's array parameters are. A reference to an
+# array is the array itself, which ``v = w`` copies into.
+_THREAD_ARRAY_RE = re.compile(r"^thread (?=[\w<>, ]+\[)")
+
 
 class MetalDeclarationMixin:
     """Members of ``MetalToCrossGLConverter``: texture usage, global integral constants, array extents, variable, parameter and global declarations, and address-space qualifiers."""
@@ -1012,9 +1016,10 @@ class MetalDeclarationMixin:
             return declaration
         if is_reference and not is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
-            return f"inout {declaration}"
+            return f"inout {_THREAD_ARRAY_RE.sub('', declaration)}"
         if is_reference and is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
+            declaration = _THREAD_ARRAY_RE.sub("", declaration)
             if self.standard_array_of_pointers(var):
                 return declaration  # ``const`` elements would point to other types than the argument's.
             return f"in {declaration}"

@@ -1,0 +1,1 @@
+- `gl_QuadGroupID` and `gl_QuadGroupInvocationID` (Metal's `quadgroup_index_in_threadgroup` and `thread_index_in_quadgroup`) work in compute shaders for SPIR-V, WGSL, Slang, Rust, Mojo, OpenCL C, CUDA and HIP, as they did for HLSL and OpenGL.

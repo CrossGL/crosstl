@@ -23,10 +23,19 @@ from .program_contexts import is_unary, is_variable, nodes_of, replace_nodes
 
 __all__ = ["refer_to_array_objects"]
 
-_ARRAY_POINTER = re.compile(r"(?:(?:::)?metal::)?array<.*>\s*\*")
+_ARRAY = re.compile(r"(?:(?:::)?metal::)?array<.*>")
 
 
-def _points_to_an_object(parameter):
+def _array_aliases(ast):
+    """The names that ``typedef`` and ``using`` give to array types."""
+    aliases = set()
+    for alias in ast.typedefs or []:
+        if _ARRAY.fullmatch(str(alias.alias_type or "").strip()):
+            aliases.add(alias.name)
+    return aliases
+
+
+def _points_to_an_object(parameter, aliases):
     """Whether ``parameter`` is a pointer to an array object or to the payload of a mesh pipeline."""
     declared = str(parameter.vtype or "").strip()
     if getattr(parameter, "array_sizes", None):
@@ -36,11 +45,14 @@ def _points_to_an_object(parameter):
             getattr(attribute, "name", None) == "payload"
             for attribute in parameter.attributes
         )
-    return _ARRAY_POINTER.fullmatch(declared) is not None
+    if not declared.endswith("*"):
+        return False
+    pointee = declared[:-1].strip()
+    return pointee in aliases or _ARRAY.fullmatch(pointee) is not None
 
 
 class _Pointers:
-    def __init__(self, functions):
+    def __init__(self, functions, aliases):
         self.functions = functions
         self.by_name = {}
         for function in functions:
@@ -50,7 +62,7 @@ class _Pointers:
             (id(function), parameter.name): parameter
             for function in functions
             for parameter in function.params or []
-            if _points_to_an_object(parameter)
+            if _points_to_an_object(parameter, aliases)
         }
 
     def receiver(self, call, position):
@@ -149,4 +161,5 @@ class _Pointers:
 
 def refer_to_array_objects(ast):
     """Write the parameters of ``ast`` that only give access to an array object or a payload as references."""
-    _Pointers([f for f in ast.functions or [] if f.body is not None]).run()
+    functions = [f for f in ast.functions or [] if f.body is not None]
+    _Pointers(functions, _array_aliases(ast)).run()
