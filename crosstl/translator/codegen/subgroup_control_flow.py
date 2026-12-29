@@ -3395,7 +3395,9 @@ def _early_exit_plan(function, context):
     return index, simple
 
 
-def converge_subgroup_early_exits(ast, entries, walk_ast, map_operator):
+def converge_subgroup_early_exits(
+    ast, entries, walk_ast, map_operator, *, immutable_storage=frozenset()
+):
     """Predicate early returns that skip later collectives and barriers.
 
     MLX's GEMV leaves rows past the output before its SIMD-group reduction::
@@ -3429,6 +3431,7 @@ def converge_subgroup_early_exits(ast, entries, walk_ast, map_operator):
         walk_ast,
         map_operator,
         frozenset(name for name, kind in kinds.items() if kind == "pure"),
+        immutable_storage=immutable_storage,
     )
     reachable = set()
     pending = [entry for stage, entry, _config in entries if stage == "compute"]
