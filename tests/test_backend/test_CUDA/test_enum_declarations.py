@@ -1,8 +1,11 @@
 """Variables declared with their enumeration, and ``enum Mode`` as a type, in CUDA and HIP sources."""
 
+import re
+
 import pytest
 
 import crosstl
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 
 ENUM = "enum E { A, B = 5 };\n"
 KERNEL = "__global__ void k(int* o) { %s }"
@@ -125,3 +128,75 @@ def test_opencl_c_reads_the_same_declarations(tmp_path, declared, plain):
         path.write_text(source, encoding="utf-8")
         codes.append(crosstl.translate(str(path), backend="metal", format_output=False))
     assert codes[0] == codes[1]
+
+
+MODE = "enum Mode { Off, On = 5 };\n"
+# A variable, a parameter, a member or an enumerator called like the enumeration, and the value of ``o[0]``.
+HIDDEN = {
+    "field": (
+        MODE + "struct Data { int Mode; };\n" + KERNEL % "enum Mode m = On; o[0] = m;",
+        5,
+    ),
+    "parameter of another function": (
+        MODE
+        + "__device__ int f(int Mode) { return Mode + 1; }\n"
+        + KERNEL % "enum Mode m = On; o[0] = m + f(2);",
+        8,
+    ),
+    "local": (
+        MODE + KERNEL % "int Mode = 11; enum Mode m = On; o[0] = (int)m + Mode;",
+        16,
+    ),
+    "second local": (
+        MODE + KERNEL % "int a = 1, Mode = 2; enum Mode m = On; o[0] = a + Mode + m;",
+        8,
+    ),
+    "parameter": (
+        MODE
+        + "__device__ int f(int Mode, enum Mode m) { enum Mode n = m; return n + Mode; }\n"
+        + KERNEL % "Mode q = On; o[0] = f(2, On) + q;",
+        12,
+    ),
+    "local of a block": (
+        MODE + KERNEL % "{ int Mode = 3; o[0] = Mode; } enum Mode m = On; o[0] += m;",
+        8,
+    ),
+    "loop variable": (
+        MODE
+        + KERNEL
+        % "for (int Mode = 1; Mode < 3; Mode++) o[0] += Mode; enum Mode m = On; o[0] += m;",
+        8,
+    ),
+    "the variable itself": (
+        MODE + KERNEL % "enum Mode Mode = On; enum Mode n = Mode; o[0] = Mode + n;",
+        10,
+    ),
+    "member": (
+        MODE
+        + "struct D { int Mode; enum Mode e; __device__ int s() { enum Mode q = e; return Mode + q; } };\n"
+        + KERNEL % "D d; d.Mode = 2; d.e = On; o[0] = d.s() + d.Mode;",
+        9,
+    ),
+    "enumerator": (
+        "enum Q { Q = 3, R };\n" + KERNEL % "enum Q q = R; o[0] = q + Q;",
+        7,
+    ),
+    "opaque declaration after a directive": (
+        "#include <hip/hip_runtime.h>\nenum Mode : int;\nenum Mode : int { Off, On = 5 };\n"
+        + KERNEL % "o[0] = On;",
+        5,
+    ),
+}
+CALLER = "\nfloat* o; void compute_main() { int v[1] = {0}; k(v); o[0] = v[0]; }\n"
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize("source, expected", HIDDEN.values(), ids=list(HIDDEN))
+def test_a_name_that_a_variable_has_too(tmp_path, translate, target, source, expected):
+    code = translate(source, target) + CALLER
+    assert run_on_host(tmp_path, code, {"o": [0]})["o"] == [expected]
+
+
+@pytest.mark.parametrize("source, expected", HIDDEN.values(), ids=list(HIDDEN))
+def test_metal_reads_the_enumeration_too(translate, source, expected):
+    assert re.search(r"constant int \w+_(On|R) = \d;", translate(source, "metal"))

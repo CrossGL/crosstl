@@ -8,6 +8,7 @@ alone, which means the same in C++ ([dcl.type.elab]):
 
     static enum { Off, On } mode = On;     enum mode_type { Off, On };  static mode_type mode = On;
     enum Mode next(enum Mode mode);        Mode next(Mode mode);
+    int Mode = 1;  enum Mode next = On;    int Mode = 1;  Mode_type next = On;
 
 A declaration without the enumerators, ``enum Mode : int;``, goes away when the program has one with them.
 """
@@ -16,12 +17,14 @@ from __future__ import annotations
 
 import re
 
-from .member_definitions import Tokens
-from .record_declarations import _SPECIFIERS, _behind_attributes
+from .member_definitions import Tokens, split_list
+from .record_declarations import _SPECIFIERS, _behind_attributes, _on_new_line
 
 __all__ = ["split_enum_declarations"]
 
 _WORD = re.compile(r"[A-Za-z_]\w*")
+_BEFORE_BLOCKS = (")", ";", "{", "}", ":", "else", "do", "try")
+_RECORD_WORDS = ("enum", "class", "struct")
 _WORDS_BEFORE_TYPES = _SPECIFIERS | {
     *("enum", "class", "struct", "typedef", "typename", "using", "friend", "new"),
     *("return", "case", "else", "do", "__host__", "__forceinline__", "__inline__"),
@@ -50,22 +53,110 @@ class _Enum:
         self.stop = at
 
 
-def _declared_as_variables(text, names):
-    """The ``names`` that also seem to name a variable: after ``enum mode mode;``, ``mode`` alone is no type."""
-    return {
-        word
-        for index, word in enumerate(text)
-        if index
-        and word in names
-        and text[index + 1 : index + 2] not in (["::"], ["("])
-        and (
-            text[index - 1] in ("*", "&")
-            or (
-                _WORD.fullmatch(text[index - 1])
-                and text[index - 1] not in _WORDS_BEFORE_TYPES
-            )
+class _Variables:
+    """Where a variable, a parameter, a member or an enumerator hides an enumeration of the same name.
+
+    ``int Mode;`` hides ``enum Mode`` up to the end of its block ([basic.scope.hiding]/2). ``enum Mode`` still names the
+    enumeration there, and ``Mode`` alone the variable.
+    """
+
+    def __init__(self, source, enums, names):
+        self.source, self.names = source, names
+        text = source.text
+        # ``enum Mode { Off, On } Mode;`` declares a variable, and a typedef does not.
+        self.behind_bodies = {
+            item.closed
+            for item in enums
+            if item.closed is not None
+            and text[item.keyword - 1 : item.keyword] != ["typedef"]
+        }
+        self.declared = {
+            index
+            for index, word in enumerate(text)
+            if index and word in names and self._is_variable(index)
+        }
+        self.ranges = [
+            (text[index], index, self._scope_end(index)) for index in self.declared
+        ]
+        for item in enums:
+            if item.closed is None:
+                continue
+            for first, _last in split_list(text, item.opened + 1, item.closed - 1):
+                if text[first] in names:
+                    self.declared.add(first)
+                    if not item.scoped:
+                        end = self._scope_end(item.closed - 1)
+                        self.ranges.append((text[first], first, end))
+
+    def hides(self, index) -> bool:
+        """Whether a variable that is in scope at ``index`` has the name of the token there."""
+        name = self.source.text[index]
+        return any(
+            name == other and first < index < last for other, first, last in self.ranges
         )
-    }
+
+    def names_type(self, index) -> bool:
+        """Whether the name at ``index`` is the enumeration."""
+        text = self.source.text
+        before, after = text[index - 1] if index else ";", text[index + 1 : index + 2]
+        if index in self.declared or before in (".", "->"):
+            return False
+        return before in _RECORD_WORDS or after == ["::"] or not self.hides(index)
+
+    def _is_variable(self, index) -> bool:
+        text = self.source.text
+        before, after = text[index - 1], text[index + 1 : index + 2]
+        if index in self.behind_bodies:
+            return True
+        if after in (["::"], ["("]) and not (after == ["("] and before in self.names):
+            return False
+        if before in ("*", "&", "&&"):
+            return True
+        if before == ",":
+            return self._is_later_declarator(index)
+        return bool(_WORD.fullmatch(before)) and before not in _WORDS_BEFORE_TYPES
+
+    def _is_later_declarator(self, index) -> bool:
+        """Whether the comma before ``index`` separates the variables of a declaration: ``int first, Mode;``."""
+        text, depth = self.source.text, 0
+        if text[index + 1 : index + 2] not in ([";"], [","], ["="], ["["]):
+            return False
+        for at in range(index - 1, -1, -1):
+            if text[at] in (")", "]", "}"):
+                depth += 1
+            elif text[at] in ("(", "[", "{"):
+                if depth == 0:
+                    # A block and not the braces of an initial value.
+                    return text[at] == "{" and (
+                        at == 0 or text[at - 1] in _BEFORE_BLOCKS
+                    )
+                depth -= 1
+            elif text[at] == ";" and depth == 0:
+                return True
+        return True
+
+    def _scope_end(self, index):
+        """The index where the scope of the variable declared at ``index`` ends."""
+        text, depth = self.source.text, 0
+        for at in range(index + 1, len(text)):
+            if text[at] in ("(", "[", "{"):
+                depth += 1
+            elif text[at] in (")", "]", "}"):
+                if depth == 0:
+                    return at if text[at] == "}" else self._statement_end(at + 1)
+                depth -= 1
+        return len(text)
+
+    def _statement_end(self, index):
+        """The end of the function, loop or statement after the parentheses that declare a variable."""
+        text = self.source.text
+        while index < len(text) and text[index] != ";":
+            if text[index] == "{":
+                return self.source.closing(index) or len(text)
+            index = (
+                self.source.closing(index) if text[index] in ("(", "[") else index + 1
+            ) or len(text)
+        return index
 
 
 def _in_records(text):
@@ -88,6 +179,13 @@ def _in_records(text):
     return inside
 
 
+def _unused(name, names) -> str:
+    while name in names:
+        name += "_"
+    names.add(name)
+    return name
+
+
 def split_enum_declarations(tokens, value, lexed, *, members=True):
     """``tokens`` with each enumeration declared on its own and named without ``enum`` where it is used.
 
@@ -108,17 +206,33 @@ def split_enum_declarations(tokens, value, lexed, *, members=True):
         for item in found
         if item.closed is not None and item.name is not None
     }
-    hidden = _declared_as_variables(text, defined)
+    variables = _Variables(source, found, defined)
     kept = set() if members else _in_records(text)
     removed, inserted, names = set(), {}, set(text)
+    renamed = {}
+    for item in found:
+        if item.closed is None and item.name is not None and variables.hides(item.name):
+            name = text[item.name]
+            if name not in renamed:
+                renamed[name] = _unused(f"{name}_type", names)
+    replaced = {
+        at[index]: lexed(renamed[word])
+        for index, word in enumerate(text)
+        if word in renamed and variables.names_type(index)
+    }
     for item in found:
         name = None if item.name is None else text[item.name]
         if item.closed is None:
-            if name not in defined or name in hidden or item.scoped and not item.opaque:
+            if name not in defined or item.scoped and not item.opaque:
                 continue
             if not item.opaque:
                 removed.add(at[item.keyword])
-            elif text[item.keyword - 1 : item.keyword] in ([], [";"], ["}"], ["{"]):
+            elif (
+                item.keyword == 0
+                or text[item.keyword - 1] in (";", "}", "{")
+                or text[item.keyword - 1].startswith("#")
+                or _on_new_line(source, item.keyword, value)
+            ):
                 removed.update(at[item.keyword : item.stop + 1])
             continue
         closed = _behind_attributes(source, item.closed)
@@ -147,19 +261,19 @@ def split_enum_declarations(tokens, value, lexed, *, members=True):
                 for word in text[closed:]
                 if _WORD.fullmatch(word) and word not in _SPECIFIERS
             )
-            name = f"{declared}_type"
-            while name in names:
-                name += "_"
-            names.add(name)
+            name = _unused(f"{declared}_type", names)
             inserted[at[item.end]] = lexed(name)
         start -= typedef
         removed.update(at[start : item.keyword])
         specifiers = " ".join(text[start : item.keyword])
-        inserted[at[closed]] = lexed(f"; {specifiers} {name} ")
-    if not removed and not inserted:
+        inserted[at[closed]] = lexed(f"; {specifiers} {renamed.get(name, name)} ")
+    if not removed and not inserted and not replaced:
         return tokens
     return [
         item
         for index, token in enumerate(tokens)
-        for item in (*inserted.get(index, ()), *(() if index in removed else (token,)))
+        for item in (
+            *inserted.get(index, ()),
+            *(() if index in removed else replaced.get(index, (token,))),
+        )
     ]
