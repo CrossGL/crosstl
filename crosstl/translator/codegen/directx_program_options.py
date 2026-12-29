@@ -635,10 +635,6 @@ class DirectXProgramOptionMixin:
             )
         finally:
             self.written_foreign_type_names = None
-        if (getattr(ast, "annotations", None) or {}).get("cuda_shared_arrays"):
-            check_shared_array_outputs(
-                ast, self.hlsl_software_subgroup_stage_entries(ast, target_stage)
-            )
         return code
 
     def render_hlsl_program(self, ast, target_stage=None):
@@ -657,6 +653,12 @@ class DirectXProgramOptionMixin:
             ast,
         )
         try:
+            # Entry selection, shared storage lowering and metadata validation
+            # are complete. An oversized entry cannot fit in any access variant.
+            if (getattr(ast, "annotations", None) or {}).get("cuda_shared_arrays"):
+                check_shared_array_outputs(
+                    ast, self.hlsl_software_subgroup_stage_entries(ast, target_stage)
+                )
             code = self.generate_hlsl_program_with_resource_access_variants(
                 ast, target_stage
             )
