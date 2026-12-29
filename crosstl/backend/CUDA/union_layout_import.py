@@ -21,7 +21,8 @@ instead when the importer cannot describe that layout:
 * members of an anonymous struct, which follow each other inside the union's storage rather than overlap;
 * a union whose own alignment attribute is not a literal.
 
-A struct with anonymous union members is refused too, because the importer writes those members one after another.
+When :mod:`.array_unions` cannot name an anonymous overlay, refuse the record. Writing those members one after
+another would give each view separate storage.
 
 The HIP importer writes the same contract for a HIP union, with ``hip`` as its ABI: hipcc lays a union out by the
 same C++ rules, and HIP's vector types have CUDA's sizes and alignments. The OpenCL C importer writes it with
