@@ -31,3 +31,17 @@ def test_a_number_is_a_condition(tmp_path, target):
     options = {"source_options": {"threadgroup_size": (8, 1, 1)}}
     (out,) = kernel_values(tmp_path, SOURCE, target, buffers, 1, **options)
     assert out[:8] == [1 + 4 + 16 + 32 + 128 + 512] * 8
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_vote_on_a_comparison_of_vectors(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> bool same(T v) { return simd_all(all(v == simd_broadcast_first(v))); }
+[[kernel, required_threads_per_threadgroup(8)]]
+void k(device uint* o [[buffer(0)]], uint i [[thread_index_in_threadgroup]]) {
+  uint3 v = uint3(1, 2, i); o[i] = (same(v) ? 1 : 0) + (same(v.xy) ? 2 : 0) + (simd_any(any(v > 9)) ? 4 : 0);
+}
+"""
+    (out,) = kernel_values(tmp_path, source, target, [("I", [9] * 8)], 1)
+    assert out == [2] * 8
