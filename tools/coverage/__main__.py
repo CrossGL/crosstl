@@ -84,7 +84,10 @@ def _parser() -> argparse.ArgumentParser:
         help="write each probe and CrossTL's translations of it to DIR/<language>-<direction>/<feature>/",
     )
     run.add_argument(
-        "--jobs", type=int, default=0, help="worker processes; default: up to 8"
+        "--jobs",
+        type=int,
+        default=0,
+        help=f"limit workers (validation uses up to 8 by default, execution and linking use at most {execution.DEFAULT_WORKERS})",
     )
     run.add_argument(
         "--offline", action="store_true", help="use cached upstream sources only"
@@ -250,6 +253,12 @@ def _validation_warnings(results: list[Result]) -> None:
         )
 
 
+def _runtime_workers(jobs: int) -> int:
+    return (
+        min(jobs, execution.DEFAULT_WORKERS) if jobs > 0 else execution.DEFAULT_WORKERS
+    )
+
+
 def _run_pairs(args: argparse.Namespace) -> int:
     """``run --pairs``: measure the cells of the translation matrix into each requested backend."""
     if args.direction:
@@ -285,7 +294,9 @@ def _run_pairs(args: argparse.Namespace) -> int:
     results += measured.results
     _validation_warnings(results)
     if args.execute:
-        results, used = execution.run(results, args.runtimes)
+        results, used = execution.run(
+            results, args.runtimes, workers=_runtime_workers(args.jobs)
+        )
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} translations on {', '.join(used) or 'no runtime'}")
         unlowered = execution.unlowered(results)
@@ -373,7 +384,8 @@ def _run(args: argparse.Namespace) -> int:
     results = runner.run(jobs, args.jobs or None, keep=args.keep)
     _validation_warnings(results)
     if args.execute:
-        results, used = execution.run(results, args.runtimes)
+        workers = _runtime_workers(args.jobs)
+        results, used = execution.run(results, args.runtimes, workers=workers)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} probes on {', '.join(used) or 'no runtime'}")
         idle = execution.idle(results, runtimes=args.runtimes)
@@ -382,7 +394,7 @@ def _run(args: argparse.Namespace) -> int:
             return 2
         # An execution-only report is read only for its runtimes' verdicts, so it links nothing.
         if not args.execution_only:
-            results, contexts, unlinked = linking.run(results)
+            results, contexts, unlinked = linking.run(results, workers=workers)
             linked = sum(1 for r in results if r.linked)
             print(f"linked {linked} probes in {', '.join(contexts) or 'no context'}")
             if args.strict and unlinked:
