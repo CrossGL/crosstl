@@ -14,6 +14,9 @@ from .parser_tables import (
     MetalCallOperatorAssociationError,
 )
 
+# Calls that a namespace may hold although they declare nothing.
+_NAMESPACE_SCOPE_CALLS = frozenset({"_Pragma", "_Static_assert", "asm", "__asm__"})
+
 
 class MetalTopLevelParsingMixin:
     """Top level members of ``MetalParser``."""
@@ -212,6 +215,14 @@ class MetalTopLevelParsingMixin:
             )
 
     def skip_bare_macro_invocation(self):
+        """Pass over a call that declares nothing. Any other call at namespace scope is a macro that nothing
+        defines, and the program would lose what it declares."""
+        name = self.current_token[1]
+        if name not in _NAMESPACE_SCOPE_CALLS:
+            raise MetalSyntaxError(
+                f"'{name}(...)' at namespace scope is a macro that nothing defines, so what it declares is not "
+                "known: define it, or add the folder of its header to the include paths"
+            )
         self.eat("IDENTIFIER")
         self.eat("LPAREN")
         depth = 1
