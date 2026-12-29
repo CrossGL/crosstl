@@ -696,8 +696,8 @@ def test_struct_enum_and_colliding_names_work_with_angle_type_arguments(
 @pytest.mark.parametrize("backend", ["directx", "opengl", "metal"])
 def test_type_alias_works_as_explicit_type_argument(tmp_path, backend):
     code = translate(tmp_path, ALIAS_LEADING_EXPLICIT_TYPE, backend)
-    # Metal output declares the alias. The others name the type itself, which takes the call of each overload.
-    assert ("keep_ScalarAlias" if backend == "metal" else "keep_float") in code
+    # Metal output declares the alias. The calls name the type itself in every target.
+    assert "a2 = keep_float_overload0(2.0);" in code
     assert backend == "metal" or "ScalarAlias" not in code
 
 
