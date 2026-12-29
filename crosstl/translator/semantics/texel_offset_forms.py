@@ -69,8 +69,7 @@ class _Offsets(ScopedWalker):
         if shape is None:
             return
         dimension, multisample, layered = shape.groups()
-        sampler = len(arguments) > 1 and self.scope.node_type(arguments[1])
-        separate = str(getattr(sampler, "name", "") or "").lower().startswith("sampler")
+        separate = len(arguments) > 1 and self.scope.is_separate_sampler(arguments[1])
         for index in texture_offset_argument_indices(name, separate, len(arguments)):
             kind = self.scope.infer(arguments[index])
             if kind is not None and kind.lanes == 1 and kind.kind in ("i", "u"):

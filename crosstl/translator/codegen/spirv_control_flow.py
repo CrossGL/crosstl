@@ -328,10 +328,6 @@ class SpirvControlFlowMixin:
         start = self.register_constant(0, int_type)
         end_value = self.register_constant(sequence_size, int_type)
 
-        previous_variable = self.local_variables.get(pattern)
-        previous_local_type = self.local_variable_types.get(pattern)
-        previous_was_alias = pattern in self.resource_alias_variables
-
         loop_index = self.create_variable(int_type, "Function")
         pattern_variable = self.create_variable(element_type, "Function", pattern)
         self.local_variables[pattern] = pattern_variable
@@ -390,21 +386,6 @@ class SpirvControlFlowMixin:
         self.emit(f"%{merge_label.id} = OpLabel")
         self.current_label = merge_label.id
 
-        if previous_variable is None:
-            self.local_variables.pop(pattern, None)
-        else:
-            self.local_variables[pattern] = previous_variable
-
-        if previous_local_type is None:
-            self.local_variable_types.pop(pattern, None)
-        else:
-            self.local_variable_types[pattern] = previous_local_type
-
-        if previous_was_alias:
-            self.resource_alias_variables.add(pattern)
-        else:
-            self.resource_alias_variables.discard(pattern)
-
         return True
 
     def process_for_in(self, node: ForInNode):
@@ -433,7 +414,6 @@ class SpirvControlFlowMixin:
                 )
             start = self.register_constant(0, int_type)
 
-        previous_variable = self.local_variables.get(pattern)
         loop_variable = self.create_variable(int_type, "Function", pattern)
         self.local_variables[pattern] = loop_variable
         self.store_to_variable(loop_variable, start)
@@ -484,11 +464,6 @@ class SpirvControlFlowMixin:
 
         self.emit(f"%{merge_label.id} = OpLabel")
         self.current_label = merge_label.id
-
-        if previous_variable is None:
-            self.local_variables.pop(pattern, None)
-        else:
-            self.local_variables[pattern] = previous_variable
 
     def process_match(self, node: MatchNode):
         """Process CrossGL match statements as an ordered SPIR-V selection chain."""

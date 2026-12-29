@@ -155,12 +155,14 @@ class _Function:
         """The variable that keeps the ``ray`` or the ``flags`` of ``query``."""
         key = (query, what)
         if key not in self.names:
-            name = f"{query}_{what}"
-            while name in self.taken:
-                name += "_"
-            self.taken.add(name)
-            self.names[key] = name
+            self.names[key] = self.fresh(f"{query}_{what}")
         return A.IdentifierNode(self.names[key])
+
+    def fresh(self, name):
+        while name in self.taken:
+            name += "_"
+        self.taken.add(name)
+        return name
 
     def declarations(self, node):
         for field, key in child_slot_list(node):
@@ -191,7 +193,7 @@ class _Function:
         if isinstance(node, A.BlockNode):
             statements = []
             for statement in node.statements:
-                started = self.started(statement)
+                started = self.started(statement) or self.committed(statement)
                 statements += [statement] if started is None else started
             node.statements = statements
         for field, key in child_slot_list(node):
@@ -257,6 +259,26 @@ class _Function:
             _assign(kept_flags, flags),
             A.ExpressionStatementNode(
                 A.RayQueryOpNode("Start", A.IdentifierNode(query), operands)
+            ),
+        ]
+
+    def committed(self, statement):
+        """The statements that commit a hit in a bounding box, whose distance naga takes only from a ``let``."""
+        found = self.query_call(getattr(statement, "expression", statement))
+        if found is None or found[1] != "CommitProceduralPrimitiveHit":
+            return None
+        query, operation, arguments = found
+        if len(arguments) != 1 or isinstance(arguments[0], A.LiteralNode):
+            return None
+        name = self.fresh(f"{query}_hit")
+        return [
+            A.VariableNode(
+                name, A.PrimitiveType("float"), arguments[0], is_mutable=False
+            ),
+            A.ExpressionStatementNode(
+                A.RayQueryOpNode(
+                    operation, A.IdentifierNode(query), [A.IdentifierNode(name)]
+                )
             ),
         ]
 

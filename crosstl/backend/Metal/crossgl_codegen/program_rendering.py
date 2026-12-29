@@ -31,6 +31,7 @@ from ..portable_builtins import generate_portable_builtin_support_code
 from ..reference_arrays import point_reference_arrays
 from ..static_array_members import hoist_static_array_members
 from ..struct_packing import lower_struct_packing
+from ..texture_atomics import generate_texture_atomic_support_code
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
@@ -63,6 +64,7 @@ class MetalProgramRenderingMixin:
         self.metal_precise_math_helper_names = {}
         self.required_metal_vote_masks = set()
         self.required_metal_median_types = set()
+        self.required_texel_exchange_types = set()
         self.required_metal_precise_acos_widths = set()
         self.required_metal_precise_asin_widths = set()
         self.required_metal_precise_acosh_widths = set()
@@ -718,7 +720,8 @@ class MetalProgramRenderingMixin:
             + self.generate_metal_multiplication_support_code(indent=1)
             + self.generate_metal_precise_math_support_code(indent=1)
             + generate_vote_mask_support_code(self, indent=1)
-            + generate_portable_builtin_support_code(self, indent=1),
+            + generate_portable_builtin_support_code(self, indent=1)
+            + generate_texture_atomic_support_code(self, indent=1),
             1,
         )
         code = code.replace(

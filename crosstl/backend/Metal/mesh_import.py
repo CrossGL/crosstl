@@ -345,7 +345,10 @@ class MetalMeshImport:
             return ""
         return (
             "    // Mesh Shader\n"
-            "    mesh {\n" + self.kernel_workgroup_size_attribute() + text + "    }\n\n"
+            "    mesh {\n"
+            + self.kernel_workgroup_size_attribute(function)
+            + text
+            + "    }\n\n"
         )
 
     def metal_mesh_parameter_declaration(self, var):
@@ -554,7 +557,10 @@ class MetalMeshImport:
             return ""
         return (
             "    // Task Shader\n"
-            "    task {\n" + self.kernel_workgroup_size_attribute() + text + "    }\n\n"
+            "    task {\n"
+            + self.kernel_workgroup_size_attribute(function)
+            + text
+            + "    }\n\n"
         )
 
     def active_metal_object_function(self, func=None):

@@ -274,6 +274,8 @@ class MetalTextureAccessMixin:
             "usampler2DArray": "vec3",
             "sampler2DArrayShadow": "vec3",
             "samplerCubeArray": "vec4",
+            "isamplerCubeArray": "vec4",
+            "usamplerCubeArray": "vec4",
             "samplerCubeArrayShadow": "vec4",
         }.get(mapped_type)
 

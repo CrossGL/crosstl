@@ -43,7 +43,7 @@ from ..codegen.call_graph import CallGraph
 from ..codegen.texture_lod_clamp import TEXTURE_LOD_CLAMP_FORMS
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
-from .hub_types import call_name, element_type_node
+from .hub_types import call_name
 from .rewrite import child_slots, clone, get_child
 
 __all__ = [
@@ -133,15 +133,6 @@ _DERIVATIVE_FUNCTIONS = frozenset(
         "ddy_coarse",
         "fwidth_fine",
         "fwidth_coarse",
-    }
-)
-_SEPARATE_SAMPLER_TYPES = frozenset(
-    {
-        "sampler",
-        "samplerShadow",
-        "comparison_sampler",
-        "SamplerState",
-        "SamplerComparisonState",
     }
 )
 _FRAGMENT_ONLY_OPERATIONS = (
@@ -234,17 +225,6 @@ def _calls(node):
         stack.extend(
             get_child(current, field, key) for field, key in child_slots(current)
         )
-
-
-def _type_name(type_node):
-    while True:
-        element = element_type_node(type_node)
-        if element is None:
-            break
-        type_node = element
-    if isinstance(type_node, str):
-        return type_node
-    return getattr(type_node, "name", None)
 
 
 class _StageReach:
@@ -368,11 +348,6 @@ class _BaseLevelRewriter:
             source_location=getattr(node, "source_location", None),
         )
 
-    def _is_separate_sampler(self, expression):
-        if isinstance(expression, A.FunctionCallNode):
-            return call_name(expression) == "sampler"
-        return _type_name(self.scope.node_type(expression)) in _SEPARATE_SAMPLER_TYPES
-
     def _visit_call(self, node):
         operation = call_name(node)
         if operation in self.clone_names:
@@ -397,7 +372,9 @@ class _BaseLevelRewriter:
             # An undeclared resource is the generator's to diagnose, under the operation the source spelled.
             return
         coordinate = (
-            2 if len(arguments) > 2 and self._is_separate_sampler(arguments[1]) else 1
+            2
+            if len(arguments) > 2 and self.scope.is_separate_sampler(arguments[1])
+            else 1
         )
         extra = len(arguments) - coordinate - 1
         if form.accepts_bias and extra == form.before + form.after + 1:

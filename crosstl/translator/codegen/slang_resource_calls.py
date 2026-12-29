@@ -481,6 +481,7 @@ class SlangResourceCallsMixin:
             "textureCompareLod",
             "textureCompareLodOffset",
             "textureCompareGrad",
+            "textureCompareGradOffset",
             "textureCompareOffset",
         }:
             return self.generate_texture_compare(func_name, args)

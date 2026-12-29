@@ -75,7 +75,6 @@ from crosstl.translator.parser import Parser as CrossGLParser
 from crosstl.translator.semantics import apply_rule_carrying
 from tests.lowering_refusal_helpers import (
     metal_import_partial_output,
-    refused_metal_import,
 )
 from tests.metal_refusal_helpers import metal_partial_output
 
@@ -5862,10 +5861,10 @@ def test_codegen_sampled_texture_reads_roundtrip_to_texel_fetch():
     assert "textureLoad(" not in metal
 
 
-def test_codegen_sampled_cube_texture_read_from_msl_spec_is_diagnostic():
+def test_codegen_sampled_cube_texture_read_from_msl_spec_addresses_the_face():
     # Apple Metal Shading Language Specification, section 5.10.6:
-    # texturecube read overloads carry coord, face, and lod separately. CrossGL
-    # has no face-aware cube texel-fetch form, so do not lower face as LOD.
+    # texturecube read overloads carry coord, face, and lod separately. The
+    # face is a layer of the texture's array view, never the LOD.
     code = """
     #include <metal_stdlib>
     using namespace metal;
@@ -5882,13 +5881,13 @@ def test_codegen_sampled_cube_texture_read_from_msl_spec_is_diagnostic():
         return tex.read(coord, face, layer, lod);
     }
     """
-    message = refused_metal_import(convert, code)
+    result = convert(code)
 
-    assert message.startswith("CrossGL cannot represent 1 Metal construct: ")
     assert (
-        "Metal sampled cube texture read on tex: CrossGL has no face-addressed "
-        "texel fetch for cube textures"
-    ) in message
+        "vec4 readCube(texture2DArray tex, uvec2 coord, uint face, uint lod)" in result
+    )
+    assert "texelFetch(tex, uvec3(coord, face), lod)" in result
+    assert "texelFetch(tex, uvec3(coord, layer * 6u + face), lod)" in result
 
 
 def test_codegen_access_qualified_1d_storage_textures():

@@ -751,9 +751,3 @@ class DirectXTableMixin:
         "WaveShuffleUp": "-",
         "WaveShuffleXor": "^",
     }
-    HLSL_WAVE_SHUFFLE_VALUE_INTRINSICS = {
-        "WaveReadLaneAt",
-        "WaveReadLaneFirst",
-        *HLSL_WAVE_RELATIVE_SHUFFLE_OPERATORS,
-        *HLSL_WAVE_SHUFFLE_AND_FILL_INTRINSICS,
-    }

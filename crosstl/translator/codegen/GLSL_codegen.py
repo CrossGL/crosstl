@@ -581,6 +581,7 @@ class GLSLCodeGen(
         self.glsl_resource_specialized_source_names = set()
         self.glsl_generic_helper_refusals = {}
         self.glsl_generic_helper_code = {}
+        self.glsl_generic_helper_names = {}
         self.glsl_resource_function_call_plans = {}
         self.glsl_resource_function_semantic_call_plans = {}
         self.current_glsl_resource_function_call_semantic_locations = {}
@@ -3018,6 +3019,7 @@ class GLSLCodeGen(
         self.glsl_function_call_source_edges = {}
         self.glsl_generic_helper_refusals = {}
         self.glsl_generic_helper_code = {}
+        self.glsl_generic_helper_names = {}
         self.collect_preserved_nonuniform_sampler_resources(ast, functions)
         self.validate_glsl_tessellation_control_barriers(ast, target_stage, functions)
         self.glsl_resource_function_specializations = {}
@@ -4498,8 +4500,6 @@ class GLSLCodeGen(
                     func,
                     stage_context=helper_stage_context,
                 )
-                if getattr(func, "name", None) in self.glsl_generic_helper_refusals:
-                    self.glsl_generic_helper_code[func.name] = function_code
                 code += wrap_glsl_helper_stage_guard(
                     self, function_code, func, helper_stage_macros
                 )
@@ -9070,6 +9070,7 @@ class GLSLCodeGen(
         self.current_structured_buffer_access_parameters = (
             previous_structured_buffer_access_parameters
         )
+        function_key = self.current_glsl_function_key
         self.current_glsl_function_key = previous_glsl_function_key
         self.current_glsl_source_function_id = previous_glsl_source_function_id
         self.current_glsl_source_function_name = previous_glsl_source_function_name
@@ -9082,6 +9083,8 @@ class GLSLCodeGen(
             self, shader_type, entry_name, code, interlock_body_start
         )
         code += "}\n\n"
+        if function_key in self.glsl_generic_helper_refusals:
+            self.glsl_generic_helper_code[function_key] = code
         return code
 
     def generate_statement(self, stmt, indent=0):

@@ -831,6 +831,7 @@ class MetalStageEntryMixin:
         )
         if threadgroup_limit:
             attributes.append(f"max_total_threads_per_threadgroup({threadgroup_limit})")
+        attributes += self.metal_required_threads(func)
         grid_limit = self.metal_stage_attribute_arguments(
             func, "max_total_threadgroups_per_mesh_grid"
         )
@@ -876,13 +877,24 @@ class MetalStageEntryMixin:
         return "triangle" if raw_return_type == "bool" else "bounding_box"
 
     def metal_kernel_stage_attribute(self, func):
-        """The ``[[max_total_threads_per_threadgroup(N)]]`` that precedes a kernel which declares one, or ``""``.
+        """The ``[[max_total_threads_per_threadgroup(N)]]`` or ``[[required_threads_per_threadgroup(X, Y, Z)]]`` that
+        precedes a kernel which declares one, or ``""``.
 
         The limit bounds the threadgroup size the host may choose, and a pipeline built without it may support a
         smaller one than the kernel needs (MSL 3.2 section 5.1.3).
         """
         limit = self.metal_stage_threadgroup_limit(func, "compute")
-        return f"[[max_total_threads_per_threadgroup({limit})]] " if limit else ""
+        limits = [f"max_total_threads_per_threadgroup({limit})"] if limit else []
+        limits += self.metal_required_threads(func)
+        return f"[[{', '.join(limits)}]] " if limits else ""
+
+    def metal_required_threads(self, func):
+        """The attribute of the threadgroup size that a function of Metal 4 requires, in a list."""
+        sizes = self.metal_stage_attribute_arguments(
+            func, "required_threads_per_threadgroup"
+        )
+        sizes = ", ".join(map(self.metal_threadgroup_limit_text, sizes))
+        return [f"required_threads_per_threadgroup({sizes})"] if sizes else []
 
     def metal_stage_threadgroup_limit(self, func, shader_type, execution_config=None):
         if shader_type not in {"mesh", "object", "task", "amplification", "compute"}:
@@ -899,7 +911,7 @@ class MetalStageEntryMixin:
                 )
             return self.metal_threadgroup_limit_text(arguments[0])
 
-        if not execution_config:
+        if not execution_config or self.metal_required_threads(func):
             return None
         if execution_config.get(
             HOST_WORKGROUP_SIZE_KEY

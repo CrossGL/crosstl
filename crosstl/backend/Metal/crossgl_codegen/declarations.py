@@ -1088,8 +1088,11 @@ class MetalDeclarationMixin:
             declaration = re.sub(r"(?<=\S)&\s+(\w+)", r" \1", declaration, count=1)
         return declaration
 
-    def kernel_workgroup_size_attribute(self):
-        """The mark of a kernel whose host chooses its threadgroup size, with that size when it is configured."""
+    def kernel_workgroup_size_attribute(self, func):
+        """The size that ``func`` requires, or the mark of one whose host chooses it, with the configured size."""
+        required = self.required_threadgroup_size(func)
+        if required is not None:
+            return "        @ workgroup_size({}, {}, {})\n".format(*required)
         return (
             f"        @ {host_workgroup_size_attribute_text(self.threadgroup_size)}\n"
         )

@@ -1,0 +1,2 @@
+- Metal: atomic operations on textures (`atomic_fetch_add`, `atomic_exchange`, `atomic_compare_exchange_weak`, `atomic_load`, `atomic_store` and their kin, Metal 3.1) and `texture.fence()` translate to SPIR-V, HLSL, GLSL, Slang and Metal, also in functions and on arrays of textures.
+- Metal: `texturecube` and `depthcube` textures and arrays of them that a program reads or writes by face, and never samples, translate as two-dimensional array textures with six layers per cube.
