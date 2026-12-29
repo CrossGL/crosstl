@@ -21,6 +21,7 @@ from . import (
     opencl_atomics,
     opencl_conversions,
     opencl_groups,
+    opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,
@@ -58,6 +59,7 @@ _REINDEX = re.compile(
 _GUARD_WORDS = 8
 _SCALAR_CHECKS = (
     opencl_conversions,
+    opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,

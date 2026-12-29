@@ -410,6 +410,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native work-item or workgroup result differs from the host grid",
         ),
         (
+            "convert_float_rtp",
+            "explicit-conversions",
+            "convert_double_rtp",
+            "native signed integer conversion differs from the expected binary32 words",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",

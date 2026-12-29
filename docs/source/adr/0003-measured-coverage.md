@@ -352,6 +352,12 @@ also queries the width and count of both compiled kernels. Missing extensions, a
 lane layout or a different subgroup shape leave the check unmeasured. Non-uniform subgroup
 arithmetic and votes require additional extensions and stay compile-only on this host.
 
+The OpenCL C probes for `convert_float(int)` and its four rounding modes include both signed limits
+and positive and negative halfway values at every spacing above the exact integer range of binary32.
+The host uses integer arithmetic to choose the representable neighbor, including ties to even, and
+checks the native word before comparing the translation. The device runs the full round trip,
+including its scalar rounding helper.
+
 For scalar float conversions to signed and unsigned 8-, 16- and 32-bit integers, the host also checks
 the native result independently. It exercises both odd and even halfway values and stays in range
 for unsaturated conversions. Saturating conversions also see the destination limits, values outside
