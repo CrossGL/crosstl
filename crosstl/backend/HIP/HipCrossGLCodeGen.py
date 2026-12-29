@@ -50,7 +50,10 @@ from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
-from ..CUDA.unreferenced_functions import drop_unreferenced_functions
+from ..CUDA.unreferenced_functions import (
+    drop_unreferenced_functions,
+    drop_unused_static_variants,
+)
 from ..import_refusals import HipImportRefused, ImportRefusalMixin
 from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
@@ -708,6 +711,7 @@ class HipToCrossGLConverter(
             self.refuse_import,
             self.collect_generated_matrix_helper_types(ast_node),
         )
+        drop_unused_static_variants(ast_node)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import, "HIP")
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         construct_unions_of_statements(

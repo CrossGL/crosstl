@@ -43,7 +43,7 @@ from .record_reference_calls import exact_record_overload
 from .static_functions import is_static_function
 from .template_instances import TypeReader
 
-__all__ = ["drop_unreferenced_functions"]
+__all__ = ["drop_unreferenced_functions", "drop_unused_static_variants"]
 
 # A function whose definition C++ emits only where the unit uses it.
 _USE_EMITTED_QUALIFIERS = frozenset(
@@ -277,7 +277,65 @@ def drop_unreferenced_functions(program) -> None:
         return
     for members in member_lists.values():
         members[:] = [item for item in members if id(item) not in dropped]
+    _discard(program, dropped)
+
+
+def _discard(program, dropped):
     for attribute in _PROGRAM_LISTS:
         value = getattr(program, attribute, None)
         if isinstance(value, list):
             value[:] = [item for item in value if id(item) not in dropped]
+
+
+def drop_unused_static_variants(program) -> None:
+    """Drop unused variants of a static method once object calls name their exact receivers.
+
+    Pruning before method resolution keeps every definition of a used member name. For
+    example, reading one tile's coordinates also keeps the other tiles' coordinate
+    functions. Revisit just these definitions and the helpers they can keep alive.
+    """
+    spellings: dict[str, set[str]] = {}
+    metadata = {id(getattr(program, "struct_method_names", None))}
+    for record in _program_items(program):
+        aliases = getattr(record, "hoisted_static_functions", None)
+        if not aliases:
+            continue
+        metadata.add(id(aliases))
+        for name, spelling in aliases.items():
+            spellings.setdefault(name, set()).add(spelling)
+    originals = {
+        spelling: name
+        for name, variants in spellings.items()
+        if len(variants) > 1
+        for spelling in variants
+    }
+    if not originals:
+        return
+
+    functions = [
+        item for item in _program_items(program) if isinstance(item, FunctionNode)
+    ]
+    if not any(
+        _is_kernel(item) and item.body is not None and not template_parameters(item)
+        for item in functions
+    ):
+        return
+    candidates = [
+        (item.name, item)
+        for item in functions
+        if _is_use_emitted(item) and _is_plain_name(item.name)
+    ]
+    affected = _follow_uses(candidates, set(originals))
+    if not affected:
+        return
+    # Skip declaration tables. Every other use, even outside a kernel, keeps
+    # its dependencies. A remaining original spelling (such as a method
+    # address) can still refer to any of the variants.
+    live_names = _names_in(program, omit=affected | metadata)
+    variants = [(name, item) for name, item in candidates if id(item) in affected]
+    uses = variants + [
+        (originals[name], item) for name, item in variants if name in originals
+    ]
+    dropped = affected - _follow_uses(uses, live_names)
+    if dropped:
+        _discard(program, dropped)
