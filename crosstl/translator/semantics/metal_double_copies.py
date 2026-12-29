@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import copy
+from math import copysign
 
 from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
@@ -52,6 +53,22 @@ def _kind(declared):
     return None
 
 
+def _zero_bits(operand):
+    """Only floating-point negation can turn a literal zero into negative zero."""
+    negative = False
+    if isinstance(operand, A.UnaryOpNode) and operand.op in {"+", "-"}:
+        negative = operand.op == "-"
+        operand = operand.operand
+    if not isinstance(operand, A.LiteralNode) or operand.value != 0:
+        return None
+    if isinstance(operand.value, int) and not isinstance(operand.value, bool):
+        return 0
+    if isinstance(operand.value, float):
+        sign = copysign(1.0, operand.value) < 0
+        return 1 << 63 if negative != sign else 0
+    return None
+
+
 class _NotACopy(Exception):
     pass
 
@@ -63,6 +80,7 @@ class _Copies(ScopedWalker):
         super().__init__(program)
         self.source_backend = source_backend
         self.scaled_indices = {}
+        self.zero_stores = {}
         self.kinds = {}
         self.signatures = {}
         self.function_names = set()
@@ -212,7 +230,12 @@ class _Copies(ScopedWalker):
             if node.operator != "=" or not isinstance(node.target, A.ArrayAccessNode):
                 raise _NotACopy
             target, source = self.kind(node.target), self.kind(node.value)
-            if target != _VALUE or source != _VALUE:
+            if target == _VALUE and self.is_scalar_cast(node.value, {"double", "f64"}):
+                bits = _zero_bits(node.value.arguments[0])
+                if bits is None:
+                    raise _NotACopy
+                self.zero_stores[id(node)] = (node, bits)
+            elif target != _VALUE or source != _VALUE:
                 conversion = self.conversion(node, target, source)
                 if conversion is None:
                     raise _NotACopy
@@ -280,6 +303,8 @@ class _Copies(ScopedWalker):
             self.visit(node)
 
     def rewrite(self):
+        for store, bits in self.zero_stores.values():
+            store.value = A.LiteralNode(bits, A.PrimitiveType("uint64_t"))
         for node, field, declared in self.declarations:
             word = A.PrimitiveType("uint64_t")
             if _kind(declared) == _BUFFER:
