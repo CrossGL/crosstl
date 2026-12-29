@@ -37,6 +37,8 @@ _LISTS = ("structs", "typedefs", "global_variables", "statements")
 _SIZE_CALLS = {"sizeof": 0, "alignof": 1, "__alignof": 1, "__alignof__": 1}
 _OFFSET_CALLS = ("offsetof", "__builtin_offsetof")
 _POINTER = (8, 8)
+# The CUDA SDK's public typedefs have the same size and alignment in bytes.
+_CUDA_BFLOAT = {"nv_bfloat16": 2, "nv_bfloat162": 4}
 _SCALARS = {
     **dict.fromkeys(("bool", "char", "int8_t", "uint8_t", "std::byte"), 1),
     **dict.fromkeys(("short", "int16_t", "uint16_t", "half", "__half", "_Float16"), 2),
@@ -72,6 +74,13 @@ class Layouts:
 
     def __init__(self, program, language="CUDA"):
         self.is_opencl = language == "OpenCL"
+        self.bfloat_aliases = set()
+        if language == "CUDA" and any(
+            getattr(header, "content", None) == "<cuda_bf16.h>"
+            for header in getattr(program, "includes", None) or []
+        ):
+            self.bfloat_aliases.update(_CUDA_BFLOAT)
+        self.bfloat_scopes = {}
         self.records, self.aliases, self.enums = {}, {}, {}
         self.bit_places = {}
         self.constants = IntegerConstants(getattr(program, "functions", None))
@@ -81,6 +90,8 @@ class Layouts:
 
     def declare(self, item):
         name = str(getattr(item, "name", "") or "")
+        if self.bfloat_aliases:
+            self.bfloat_aliases.discard(name)
         if isinstance(item, EnumNode):
             declare_enumerators(self.constants, item)
             self.enums[name] = str(
@@ -115,6 +126,30 @@ class Layouts:
             if value is None or value[0] < 0:
                 return "int"
         return "unsigned int"
+
+    def bfloat_size(self, operand, function):
+        """Size of a CUDA bfloat type named directly by a layout query."""
+        if not isinstance(operand, str) or operand not in self.bfloat_aliases:
+            return None
+        # C++ also accepts a variable, array or local alias here. Leave a
+        # shadowed spelling to normal scope resolution, even across blocks.
+        if function not in self.bfloat_scopes:
+            names = self.bfloat_aliases.copy()
+            for node in walk(function):
+                name = getattr(node, "name", None)
+                if isinstance(name, str) and not isinstance(node, FunctionCallNode):
+                    names.discard(name)
+                if isinstance(node, EnumNode) and not getattr(node, "is_scoped", False):
+                    for member in node.members or ():
+                        names.discard(
+                            member[0]
+                            if isinstance(member, tuple)
+                            else getattr(member, "name", member)
+                        )
+            self.bfloat_scopes[function] = names
+        if operand in self.bfloat_scopes[function]:
+            return _CUDA_BFLOAT[operand]
+        return None
 
     def layout(self, text, resolving=()):
         """``(size, alignment)`` in bytes of the type with the spelling ``text``, or ``None``."""
@@ -363,6 +398,10 @@ def _folded(call, layouts, types, function, unions):
     index = _SIZE_CALLS.get(call.name)
     if index is None or len(arguments) != 1:
         return call
+    if layouts.bfloat_aliases:
+        size = layouts.bfloat_size(arguments[0], function)
+        if size is not None:
+            return str(size)
     text = operand_type(arguments[0], layouts, types, function)
     if text is None or (index == 0 and layouts.is_common(text)):
         return call
