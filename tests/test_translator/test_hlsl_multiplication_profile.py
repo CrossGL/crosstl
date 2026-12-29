@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from crosstl import translate
+from crosstl.backend.DirectX import hlsl_matrix_import
 from crosstl.backend.DirectX.DirectxCrossGLCodeGen import HLSLToCrossGLConverter
 from crosstl.backend.DirectX.DirectxLexer import HLSLLexer
 from crosstl.backend.DirectX.DirectxParser import HLSLParser
@@ -96,6 +97,47 @@ def test_unrelated_products_are_unchanged(tmp_path):
         V custom(V x, V y) {return x*y;}
     """
     assert _translate(tmp_path, source) == _translate(tmp_path, source, profile=None)
+
+
+def test_recycled_scope_ids_do_not_change_the_product_kind(tmp_path, monkeypatch):
+    # Model the allocator reusing a previous function's type dictionary address.
+    monkeypatch.setattr(
+        hlsl_matrix_import,
+        "id",
+        lambda obj: 1 if isinstance(obj, dict) else id(obj),
+        raising=False,
+    )
+    code = _translate(
+        tmp_path,
+        """
+        int a(int x, int y) { return x * y; }
+        float2x2 b(float2x2 x, float2x2 y) { return x * y; }
+        float c(float x, float y) { return x * y; }
+    """,
+    )
+    assert code.count("matrixCompMult(x, y)") == 1
+    assert "crosstl_hlsl_product_float(x, y)" in code
+
+
+@pytest.mark.parametrize("outer, inner", [("float", "float2x2"), ("float2x2", "float")])
+def test_local_declaration_shadows_the_previous_product_shape(tmp_path, outer, inner):
+    code = _translate(
+        tmp_path,
+        f"""
+        {outer} x;
+        {inner} f({inner} v) {{
+            {outer} original = x * x;
+            {inner} x = v;
+            return x * x;
+        }}
+    """,
+    )
+    products = {
+        "float": "crosstl_hlsl_product_float(x, x)",
+        "float2x2": "matrixCompMult(x, x)",
+    }
+    assert f"original = {products[outer]};" in code
+    assert f"return {products[inner]};" in code
 
 
 def test_product_helpers_reset_across_inputs():

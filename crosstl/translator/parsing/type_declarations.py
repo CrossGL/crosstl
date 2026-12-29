@@ -54,6 +54,7 @@ class ParserTypeDeclarationMixin:
         members = []
         methods = []
         first_assertion = len(self.static_assertions)
+        scope_token = self.pos
 
         previous_scope = self.enter_generic_parameter_scope(generic_params)
         try:
@@ -66,7 +67,7 @@ class ParserTypeDeclarationMixin:
                         method.qualifiers.append("static")
                     methods.append(method)
                     continue
-                member = self.parse_struct_member()
+                member = self.parse_struct_member(scope_token, members)
                 self.append_parsed_nodes(members, member)
         finally:
             self.restore_generic_parameter_scope(previous_scope)
@@ -88,20 +89,36 @@ class ParserTypeDeclarationMixin:
             for member in members
             if isinstance(member, StructMemberNode)
         }
-        return StructNode(
+        structure = StructNode(
             name=name,
             members=members,
             generic_params=generic_params,
             attributes=attributes,
             methods=methods,
         )
+        if len(self.static_assertions) > first_assertion:
+            # A block-local structure can be renamed when it is hoisted.
+            structure.add_annotation("assertion_scope_token", scope_token)
+        return structure
 
-    def parse_struct_member(self):
+    def parse_struct_member(self, owner=None, preceding=()):
         """Parse one struct member declaration."""
         if self.current_token[0] == "EOF":
             return None
 
         if self.parse_scope_static_assertion():
+            # Assertions live on the shader, outside the member list. Keep
+            # their lexical context without attaching a second copy of the
+            # declaration nodes to the tree.
+            if owner is not None and preceding:
+                names = tuple(
+                    member.name
+                    for member in preceding
+                    if isinstance(member, StructMemberNode) and member.name
+                )
+                self.static_assertions[-1].add_annotation(
+                    "member_scope", (owner, names)
+                )
             return None
 
         if self.current_token[0] == "PREPROCESSOR":

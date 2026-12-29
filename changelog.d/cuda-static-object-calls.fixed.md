@@ -1,0 +1,1 @@
+CUDA and HIP now resolve a static member called through an object by its declared type. Calls through array elements and returned objects preserve index updates and other receiver effects before evaluating the arguments.

@@ -45,10 +45,12 @@ def _translate(tmp_path, source, target):
 
 @pytest.mark.parametrize("target", ("vulkan", "wgsl", "slang", "directx", "opengl"))
 def test_the_dispatch_describes_itself(tmp_path, target):
-    (outp,) = _results(tmp_path, target, VALUES, ".metal", [[9, 9, 9]])
-    assert outp[1:] == [2, 1]
-    # Direct3D has no group count for a shader: the host fills a constant buffer, which this run does not.
-    assert target == "directx" or outp[0] == 2
+    # Direct3D gets the group count from the host in CrossGLDispatchInfo.
+    # Bind the padded uint3 as a uniform buffer at its reflected binding.
+    counts = [[1, 1, 1, 0]] if target == "directx" else []
+    outp, *groups = _results(tmp_path, target, VALUES, ".metal", [[9, 9, 9], *counts])
+    assert groups == counts
+    assert outp == [2, 2, 1]
 
 
 @pytest.mark.parametrize("target", ("cuda", "hip", "mojo"))

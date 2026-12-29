@@ -32,9 +32,9 @@ from ..artifact_contracts import BUFFER_TEXTURE_PREFIX, with_artifact_contract_h
 from ..codegen.glsl_unused_resources import GENERATED
 from .block_tails import block_of_tail
 from .byte_address_buffers import lower_byte_address_buffers
-from .memory_pointers import index_struct_pointers
+from .memory_pointers import indexed_struct_program
 from .narrow_storage import _ByteRewriter, _Planner, _storage_element, _Words
-from .rewrite import call, call_name, child_slots, get_child
+from .rewrite import call, call_name, child_values
 from .static_locals import _declared_names, _fresh_name
 from .structured_layouts import (
     _QUEUES,
@@ -117,10 +117,7 @@ def _changed_names(program):
             _WRITING_CALLS
         ):
             names.update(map(_root, node.arguments or []))
-        for slot, key in child_slots(node):
-            child = get_child(node, slot, key)
-            if isinstance(child, A.ASTNode):
-                stack.append(child)
+        stack.extend(child_values(node))
     return names
 
 
@@ -132,7 +129,7 @@ class _TexturePlanner(_Planner):
         self.changed = _changed_names(program)
         self.records = {}
 
-    def __call__(self, declaration, inline, passed):
+    def __call__(self, declaration, inline):
         found = _storage_element(declaration)
         if found is None:
             return None
@@ -284,8 +281,14 @@ def read_buffers_from_textures(program, source, target) -> None:
         return
     source = str(source or "").lower()
     for index_pointers in (False, True):
-        candidate = copy.deepcopy(program)
-        if index_pointers and not index_struct_pointers(candidate, target, source):
+        # Indexing already works on a private copy. Keep both attempts
+        # isolated until all accesses have been rewritten successfully.
+        candidate = (
+            indexed_struct_program(program, target, source)
+            if index_pointers
+            else copy.deepcopy(program)
+        )
+        if candidate is None:
             return
         try:
             changed = _rewrite(candidate, source, target)

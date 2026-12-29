@@ -17,6 +17,7 @@ from crosstl.project import (
     translate_project,
 )
 from crosstl.translator import parse
+from crosstl.translator.codegen.hlsl_refusals import DirectXLoweringRefused
 from tests.ci_helpers import assert_native_step_prerequisites, assert_paths_covered
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
@@ -55,6 +56,39 @@ def _canonical(shape, body):
             }}
         }}
     }}"""
+
+
+@pytest.mark.parametrize("shape", [(48, 1, 1), (32, 2, 1)])
+@pytest.mark.parametrize(
+    ("semantic", "value"),
+    [
+        ("gl_NumSubgroups", None),
+        ("gl_SubgroupSize", "32u"),
+        ("gl_SubgroupID", "(invocation / 32u)"),
+        ("gl_SubgroupInvocationID", "(invocation % 32u)"),
+    ],
+)
+def test_directx_subgroup_input_without_collective(tmp_path, shape, semantic, value):
+    source = _canonical(shape, "outputs[invocation] = groups;").replace(
+        "gl_NumSubgroups", semantic
+    )
+    generated = _codegen("directx").generate_stage(parse(source), "compute")
+    assert f"[numthreads({shape[0]}, {shape[1]}, {shape[2]})]" in generated
+    if semantic == "gl_NumSubgroups":
+        value = "((48u + 31u) / 32u)" if shape[0] == 48 else "(64u / 32u)"
+    assert f"uint groups = {value};" in generated
+    assert "groupshared " not in generated
+    _compile(generated, "directx", tmp_path)
+
+
+def test_directx_subgroup_input_rejects_arguments():
+    source = _canonical((48, 1, 1), "outputs[invocation] = groups;").replace(
+        "gl_NumSubgroups", "gl_SubgroupID(2)"
+    )
+    with pytest.raises(
+        DirectXLoweringRefused, match="@gl_SubgroupID.*takes no argument"
+    ):
+        _codegen("directx").generate_stage(parse(source), "compute")
 
 
 @pytest.mark.parametrize("target", ["opengl", "directx"])

@@ -586,3 +586,42 @@ def test_path_matching_follows_github_glob_semantics():
     assert matches("crosstl/backend/Metal/MetalParser.py", "crosstl/backend/**")
     assert not matches("crosstl/backends.py", "crosstl/backend/**")
     assert not matches("pyproject.toml.bak", "pyproject.toml")
+
+
+def test_partial_reruns_use_each_producers_exact_evidence():
+    # One producer can be retried while two successful profiles are reused.
+    # A partial archive from the first attempt can have the larger artifact ID.
+    jobs = load_workflow()["jobs"]
+    profiles = {
+        "original-directx": ("original-compute-directx-baseline", "profiles/directx"),
+        "translated-metal": ("translated-metal", "profiles/metal"),
+        "translated-opengl": ("translated-opengl", "profiles/opengl"),
+    }
+
+    def steps(job, action):
+        return [
+            step
+            for step in jobs[job]["steps"]
+            if step.get("uses", "").startswith(f"actions/{action}-artifact@")
+        ]
+
+    expected = {}
+    for producer, (name, destination) in profiles.items():
+        (upload,) = steps(producer, "upload")
+        assert upload["with"]["name"] == name + "-attempt-${{ github.run_attempt }}"
+        assert jobs[producer]["outputs"]["evidence"] == (
+            "${{ steps." + upload["id"] + ".outputs.artifact-id }}"
+        )
+        # Empty selectors download every artifact in a run. A missing producer
+        # output must instead request an ID that cannot match any artifact.
+        expected[destination] = "${{ needs." + producer + ".outputs.evidence || '0' }}"
+
+    for consumer, inputs in (
+        ("adapted-source-parity", {"original": expected["profiles/directx"]}),
+        ("qualification", expected),
+    ):
+        downloads = [step["with"] for step in steps(consumer, "download")]
+        assert len(downloads) == len(inputs)
+        for options in downloads:
+            assert "name" not in options and "pattern" not in options
+        assert {d["path"]: d["artifact-ids"] for d in downloads} == inputs

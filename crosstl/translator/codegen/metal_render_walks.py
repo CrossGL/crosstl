@@ -33,7 +33,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
-from ..ast import FunctionCallNode, RayTracingOpNode
+from ..ast import ASTNode, FunctionCallNode, RayTracingOpNode
 from .ast_value_walk import iter_ast_values
 
 __all__ = [
@@ -64,13 +64,15 @@ def names_resource_reference_class(node_class: type) -> bool:
 class _Window:
     """The walk records of one replay window."""
 
-    __slots__ = ("nodes", "selected")
+    __slots__ = ("nodes", "selected", "structural")
 
     def __init__(self) -> None:
         # id(root) -> (root, the items of a list or tuple root when recorded, the walked nodes)
         self.nodes: dict[int, tuple[Any, tuple | None, tuple]] = {}
         # (id(root), selector) -> the walked nodes the selector accepts, in walk order
         self.selected: dict[tuple[int, Any], tuple] = {}
+        # ASTNode.walk starts with the root and visits aliases once, unlike iter_ast_values.
+        self.structural: dict[int, tuple] = {}
 
 
 class MetalRenderWalks:
@@ -110,6 +112,18 @@ class MetalRenderWalks:
         if window is None:
             return iter_ast_values(root)
         return iter(self._recorded(window, root))
+
+    def structural_nodes(self, root: ASTNode) -> Iterator[ASTNode]:
+        """Replay a program's structural walk for the prelude and resource collectors."""
+        window = self._windows[-1] if self._windows else None
+        walk = root.walk
+        if window is None or getattr(walk, "__func__", None) is not ASTNode.walk:
+            return walk()
+        nodes = window.structural.get(id(root))
+        if nodes is None:
+            nodes = tuple(walk())
+            window.structural[id(root)] = nodes
+        return iter(nodes)
 
     def nodes_of_type(self, root: Any, types: type | tuple[type, ...]) -> tuple:
         """The walked values of ``root`` that are instances of ``types``, in walk order."""

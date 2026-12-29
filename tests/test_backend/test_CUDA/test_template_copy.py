@@ -59,3 +59,22 @@ def test_record_name_scan_skips_fixed_fields_and_nested_member_templates():
     assert records._words(nested) == {"Ignore", "inner", "Hidden", "v"}
     assert top.body is body and top.types is types
     assert repr(top) == repr(before)
+
+
+def test_substitution_keeps_bindings_local_and_skips_fixed_fields(monkeypatch):
+    calls = []
+    original = templates._replace_words
+
+    def replace(text, bound, pattern):
+        calls.append(text)
+        return original(text, bound, pattern)
+
+    monkeypatch.setattr(templates, "_replace_words", replace)
+    for kind in ("float", "int"):
+        field = MemberAccessNode("T", "T")
+        body = [field, "T", "TT", '"T"', {"element": ("T", "T")}]
+        templates._substitute(body, {"T": kind})
+        assert field.object == kind
+        assert field.member == "T"
+        assert body[1:] == [kind, "TT", '"T"', {"element": (kind, kind)}]
+    assert calls.count("T") == 2

@@ -5,10 +5,13 @@ it reach the caller. The CUDA and HIP parsers keep a parameter's declarator in i
 ``const Pair &``, ``float & [2]``, ``T &&`` or ``float * &``. :class:`ReferenceParameters` reads that text for every
 function of a program and decides how each parameter imports:
 
-* a reference the callee writes, directly, through a member or element, by ``++``/``--``, by taking its address,
+* a reference the callee writes, directly, through a member or element, by ``++``/``--``, by taking its address
+  (including an array converted to a writable pointer),
   by passing it to a written reference parameter or, for an lvalue reference, by calling a method on it, imports
   as ``inout``. CrossGL's
   ``inout`` copies the argument in at the call and back out at the return;
+* when a pointer and a reference name one private record, a helper accessing the reference solely through its
+  array members can take a second pointer to that record, making writes visible during the call;
 * a reference the callee only reads, and every ``const T&``, imports as a value parameter, which reads the same value;
 * a reference to a pointer that the callee moves (``T*&``) imports as an ``inout`` pointer; one whose pointee alone is
   written imports as a pointer;
@@ -39,11 +42,14 @@ from __future__ import annotations
 
 import re
 
+from crosstl.backend.CUDA.record_types import RecordTypes, type_words
+
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..common_ast import (
     ArrayAccessNode,
     AssignmentNode,
     ASTNode,
+    BinaryOpNode,
     CastNode,
     EnumNode,
     FunctionCallNode,
@@ -51,14 +57,17 @@ from ..common_ast import (
     MemberAccessNode,
     RangeForNode,
     StructNode,
+    TernaryOpNode,
     TypeAliasNode,
     UnaryOpNode,
     VariableNode,
 )
 from .reference_inlining import inline_reference_call
+from .static_local_memory import _declarations_of, _texts
 
 __all__ = ["ReferenceParameterError", "ReferenceParameters", "reference_kind"]
 
+_DECAY_NODES = (VariableNode, AssignmentNode, FunctionCallNode)
 _OPEN = {"<": ">", "(": ")", "[": "]"}
 _CLOSE = {">", ")", "]"}
 _ALIAS_WORDS = re.compile(r"(\s+|[&*<>(),\[\]])")
@@ -244,6 +253,52 @@ def _reaches_memory(type_text):
     return any(mark in str(type_text) for mark in ("*", "&", "["))
 
 
+def _is_array(text):
+    return (
+        bool(text) and text.rstrip().endswith("]") and "*" not in text.partition("[")[0]
+    )
+
+
+def _pointer_mode(text):
+    """True for a pointer to writable storage, False for a read-only one, None for a value."""
+    if "*" in text:
+        tokens = _top_level_tokens(text)
+        if "*" in tokens:
+            return "const" not in tokens[: tokens.index("*")]
+    return None
+
+
+def _array_sources(value, scope, fields, aliases):
+    """The objects whose arrays decay in a pointer expression, never the owner of a pointer field."""
+    if isinstance(value, CastNode) and "*" in value.target_type:
+        yield from _array_sources(value.expression, scope, fields, aliases)
+    elif isinstance(value, BinaryOpNode) and value.op in ("+", "-"):
+        yield from _array_sources(value.left, scope, fields, aliases)
+        if value.op == "+":
+            yield from _array_sources(value.right, scope, fields, aliases)
+    elif isinstance(value, TernaryOpNode):
+        yield from _array_sources(value.true_expr, scope, fields, aliases)
+        yield from _array_sources(value.false_expr, scope, fields, aliases)
+    elif isinstance(value, str):
+        if value in aliases or _is_array(scope.get(value, "")):
+            yield value
+    elif isinstance(value, (ArrayAccessNode, MemberAccessNode)):
+        path = _path(value)
+        if path is None:
+            return
+        root, steps = path
+        text = scope.get(root)
+        for kind, name in steps:
+            if kind == "member":
+                text = fields.get(type_words(text), {}).get(name)
+            elif _is_array(text):
+                text = RecordTypes.element(text)
+            else:
+                return
+        if _is_array(text):
+            yield root
+
+
 def _pointer_records(records):
     """The record names whose values hold a pointer or reference, directly or through a member of record type."""
     holding = {name for name, (direct, _) in records.items() if direct}
@@ -347,42 +402,111 @@ def _side_effect_free(expression):
     return True
 
 
+def _record_pointer_calls(program, caller, callee, index, record):
+    """All direct sites passing an already aliased private record, or None."""
+    # The local already has its address taken, so no other argument
+    # gains an escape. Reject overloads, indirect uses and other callers.
+    sites, aliases = [], set()
+    for node in _walk(caller.body):
+        if not isinstance(node, FunctionCallNode) or node.name != callee.name:
+            continue
+        if len(node.args) != 2:
+            return None
+        arg, address = node.args[index], node.args[1 - index]
+        if (
+            not isinstance(arg, str)
+            or not isinstance(address, UnaryOpNode)
+            or address.op != "&"
+        ):
+            return None
+        if address.operand == arg:
+            aliases.add(arg)
+        sites.append(node)
+    if not sites or not all(node.args[index] in aliases for node in sites):
+        return None
+    private = {
+        node.name
+        for node in _walk(caller.body)
+        if type(node) is VariableNode and node.vtype == record and not node.qualifiers
+    }
+    if any(_parameter_name(param) in aliases for param in _parameters(caller)):
+        return None
+    if not aliases <= private or any(
+        _declarations_of(caller, name) != 1 for name in aliases
+    ):
+        return None
+    if any(text == callee.name for _, _, text in _texts(program)):
+        return None
+    direct = {id(node) for node in sites}
+    if any(
+        isinstance(node, FunctionCallNode)
+        and _short_name(node.name) == callee.name
+        and id(node) not in direct
+        for node in _walk(program)
+    ):
+        return None
+
+    return sites
+
+
 class ReferenceParameters:
     """How the reference parameters of every function of a CUDA or HIP program import; see the module docstring."""
 
     def __init__(self, program, *, target="cgl"):
         self.target = target
-        self.aliases = {
-            str(node.name): str(node.alias_type)
-            for node in _walk(program)
-            if isinstance(node, TypeAliasNode)
-            and not getattr(node, "array_sizes", None)
-            and not getattr(node, "declarator_type_suffix", "")
-        }
+        self.aliases, self.record_fields = {}, {}
+        for node in _walk(program):
+            if (
+                isinstance(node, TypeAliasNode)
+                and not getattr(node, "array_sizes", None)
+                and not getattr(node, "declarator_type_suffix", "")
+            ):
+                self.aliases[str(node.name)] = str(node.alias_type)
+            elif isinstance(node, StructNode) and not isinstance(node, EnumNode):
+                self.record_fields[str(node.name)] = {
+                    str(member.name): str(member.vtype or "")
+                    for member in getattr(node, "members", None) or []
+                    if isinstance(member, VariableNode)
+                }
         self.functions, self.module_names, read_only, records = _program_parts(program)
         self.writable_module_names = self.module_names - read_only
         self.pointer_records = _pointer_records(records)
         self.by_name = {}
+        self.kinds, self.pointer_arguments = {}, {}
+        self.resolved_types = {}
+        declarators = {}
         for function in self.functions:
             name = _short_name(getattr(function, "name", ""))
             self.by_name.setdefault(name, []).append(function)
-        self.kinds = {
-            id(function): [
-                reference_kind(self.resolve(_parameter_type(parameter)))
-                for parameter in _parameters(function)
-            ]
-            for function in self.functions
-        }
+            parameters = _parameters(function)
+            kinds = []
+            for index, param in enumerate(parameters):
+                raw = self.resolve(_parameter_type(param))
+                if raw not in declarators:
+                    declarators[raw] = reference_kind(raw), _pointer_mode(raw)
+                kind, writable = declarators[raw]
+                kinds.append(kind)
+                if writable is not None:
+                    pointers = self.pointer_arguments.setdefault(
+                        (name, len(parameters)), {}
+                    )
+                    pointers[index] = pointers.get(index, False) or writable
+            self.kinds[id(function)] = kinds
         self.written = {id(function): set() for function in self.functions}
         self._find_writes()
         self._check_kinds()
         self.isolated = self._find_isolated()
         for function in self.functions:
-            self._check_calls(function)
+            self._check_calls(function, program)
 
     def resolve(self, type_text):
         """``type_text`` with the program's type aliases replaced by their declarators, as in ``Ref`` -> ``State &``."""
         text = str(type_text or "")
+        if not self.aliases:
+            return text
+        if text in self.resolved_types:
+            return self.resolved_types[text]
+        original = text
         for _ in range(8):
             parts = _ALIAS_WORDS.split(text)
             if not any(part in self.aliases for part in parts):
@@ -391,6 +515,7 @@ class ReferenceParameters:
             text = "".join(
                 self.aliases[part] if part in self.aliases else part for part in parts
             )
+        self.resolved_types[original] = text
         return text
 
     # Modes -------------------------------------------------------------------------------------------------------
@@ -435,6 +560,42 @@ class ReferenceParameters:
         return indices
 
     # Writes ------------------------------------------------------------------------------------------------------
+    def _decays(self, node, scope, *, writes, aliases=()):
+        """An implicit array address is subject to the same copy rules as ``&a[0]``."""
+        if isinstance(node, FunctionCallNode):
+            args = node.args or []
+            name = _short_name(node.name)
+            if name not in self.by_name:
+                # A builtin such as atomicAdd can write its pointer argument.
+                for argument in args:
+                    yield from _array_sources(
+                        argument, scope, self.record_fields, aliases
+                    )
+            else:
+                pointers = self.pointer_arguments.get((name, len(args)), {})
+                for index, writable in pointers.items():
+                    if writable or not writes:
+                        yield from _array_sources(
+                            args[index], scope, self.record_fields, aliases
+                        )
+            return
+        if isinstance(node, VariableNode):
+            raw = self.resolve(str(node.vtype or ""))
+            scope[str(node.name)] = raw
+            value = node.value
+        elif isinstance(node, AssignmentNode) and isinstance(node.left, str):
+            raw = scope.get(node.left, "")
+            value = node.right
+        else:
+            return
+        writable = _pointer_mode(raw)
+        if (writable is not None and (writable or not writes)) or (
+            isinstance(node, VariableNode)
+            and "&" in raw
+            and reference_kind(raw) == "lvalue"
+        ):
+            yield from _array_sources(value, scope, self.record_fields, aliases)
+
     def _direct_writes(self, function):
         """Parameter names written in ``function``'s body, and calls whose arguments may write a parameter."""
         names = {
@@ -449,6 +610,15 @@ class ReferenceParameters:
         def record(target, method=False):
             position = self._written_position(function, names, target)
             if position is None:
+                # A subscript or indirection through a pointer expression such as *(p + i).
+                if isinstance(target, UnaryOpNode) and target.op == "*":
+                    pointer = target.operand
+                elif isinstance(target, ArrayAccessNode):
+                    pointer = target.array
+                else:
+                    return
+                for root in _array_sources(pointer, scope, self.record_fields, aliases):
+                    record(root)
                 return
             # A method call may mutate its object, so it writes an lvalue reference. On a forwarding or rvalue
             # reference it is taken as a call, as for the callables generic code invokes through ``F&& f``.
@@ -456,7 +626,29 @@ class ReferenceParameters:
                 return
             written.add(position)
 
+        scope = {
+            _parameter_name(p): self.resolve(_parameter_type(p))
+            for p in _parameters(function)
+        }
+        aliases = set()
+        arrays = any(
+            _is_array(scope[name]) or type_words(scope[name]) in self.pointer_records
+            for name in names
+        )
         for node in _walk(getattr(function, "body", None)):
+            if arrays and isinstance(node, _DECAY_NODES):
+                for root in self._decays(node, scope, writes=True, aliases=aliases):
+                    # Follow a local view to the actual writes, including those
+                    # made by a callee. Reading through a view needs no copy back.
+                    if (
+                        isinstance(node, VariableNode)
+                        and root in names
+                        and node.name not in names
+                    ):
+                        names[node.name] = names[root]
+                        aliases.add(node.name)
+                    else:
+                        record(root)
             if isinstance(node, AssignmentNode):
                 record(node.left)
             elif hasattr(node, "operand") and any(
@@ -601,9 +793,11 @@ class ReferenceParameters:
     def _local_storage(self, function):
         """Names that denote storage only ``function`` itself reaches."""
         local, other = set(), set(self.module_names)
+        scope = {}
         for index, parameter in enumerate(_parameters(function)):
             name = _parameter_name(parameter)
             raw = self.resolve(_parameter_type(parameter))
+            scope[name] = raw
             if self.mode(function, index) == "inout" or (
                 _is_storage_type(raw) and "[" not in raw
             ):
@@ -611,9 +805,11 @@ class ReferenceParameters:
             else:
                 other.add(name)
         for node in _walk(getattr(function, "body", None)):
+            if isinstance(node, _DECAY_NODES):
+                other.update(self._decays(node, scope, writes=False))
             if isinstance(node, VariableNode):
                 qualifiers = {str(q) for q in getattr(node, "qualifiers", None) or []}
-                raw = self.resolve(str(getattr(node, "vtype", "") or ""))
+                raw = scope[str(node.name)]
                 if (
                     type(node) is VariableNode
                     and not (qualifiers & _STORAGE_QUALIFIERS)
@@ -663,8 +859,84 @@ class ReferenceParameters:
                     names.add(str(node.name))
         return names
 
-    def _check_calls(self, function):
-        """Refuse the calls in ``function`` whose reference arguments a copy cannot stand for and no inlining can."""
+    def _record_pointer(self, program, caller, callee):
+        """Pass a record by its address when a second pointer names the same local.
+
+        A helper such as read_after_fill(&s, s) must see the write to s.data
+        through both parameters before returning. Only rewrite a helper
+        whose reference is used solely to access its array members.
+        """
+        params = _parameters(callee)
+        kinds = self.kinds[id(callee)]
+        if (
+            callee is caller
+            or len(params) != 2
+            or kinds.count("lvalue") != 1
+            or getattr(callee, "template_parameters", None)
+            or getattr(callee, "generics", None)
+            or not isinstance(callee.name, str)
+            or not callee.name.isidentifier()
+            or len(self.by_name[callee.name]) != 1
+        ):
+            return False
+        index = kinds.index("lvalue")
+        param = params[index]
+        name = _parameter_name(param)
+        record = type_words(_parameter_type(param))
+        fields = self.record_fields.get(record)
+        if (
+            not fields
+            or not record.isidentifier()
+            or _top_level_tokens(_parameter_type(param)) != [record, "&"]
+            or _top_level_tokens(_parameter_type(params[1 - index])) != [record, "*"]
+            or any(
+                isinstance(node, (VariableNode, RangeForNode)) and node.name == name
+                for node in _walk(callee.body)
+            )
+        ):
+            return False
+        # A nested inout call may already have been checked under the
+        # old parameter modes. Do not change the storage it can reach.
+        if any(
+            isinstance(node, FunctionCallNode)
+            and self._inout_indices(node.name, len(node.args or []))
+            for node in _walk(callee.body)
+        ):
+            return False
+        members = []
+        for owner, key, text in _texts(callee.body):
+            if text != name:
+                continue
+            if (
+                not isinstance(owner, MemberAccessNode)
+                or key != "object"
+                or owner.is_pointer
+                or not _is_array(fields.get(owner.member))
+            ):
+                return False
+            members.append(owner)
+        if not members:
+            return False
+
+        sites = _record_pointer_calls(program, caller, callee, index, record)
+        if not sites:
+            return False
+
+        if isinstance(param, dict):
+            param["type"] = f"{record} *"
+        else:
+            param.vtype = f"{record} *"
+        for member in members:
+            member.is_pointer = True
+        for node in sites:
+            node.args[index] = UnaryOpNode("&", node.args[index])
+        kinds[index] = None
+        self.written[id(callee)].discard(index)
+        self.pointer_arguments[callee.name, 2][index] = True
+        return True
+
+    def _check_calls(self, function, program):
+        """Refuse the calls in ``function`` that copying, passing a pointer and inlining cannot express."""
         for _count in range(_MAX_INLINED_CALLS):
             refused = self._refused_call(function)
             if refused is None:
@@ -676,6 +948,10 @@ class ReferenceParameters:
                 for callee in self.by_name.get(_short_name(node.name), ())
                 if len(_parameters(callee)) == count
             ]
+            if len(callees) == 1 and self._record_pointer(
+                program, function, callees[0]
+            ):
+                continue
             if (
                 len(callees) != 1
                 or callees[0] is function

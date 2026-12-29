@@ -28,6 +28,8 @@ __all__ = ["answer_helpers", "unmoved"]
 def unmoved(function, names):
     """``names`` without the pointers that ``function`` moves, takes the address of or hides by a variable."""
     kept = set(names)
+    if not kept:
+        return kept
     for node in function.body.walk():
         if isinstance(node, A.VariableNode):
             kept.discard(node.name)
@@ -74,10 +76,6 @@ class _Helpers:
             if function.body is not None and id(function) not in kernels
         }
         self.calls = {}
-        for function in functions:
-            for node in function.body.walk() if function.body is not None else ():
-                if isinstance(node, A.FunctionCallNode):
-                    self.calls.setdefault(call_name(node), []).append((function, node))
         self.asked = {}
         waiting = [
             (function, position)
@@ -86,6 +84,12 @@ class _Helpers:
             if parameter.name in self.pointers.get(id(function), ())
             and asks(function, parameter.name)
         ]
+        if not waiting:
+            return
+        for function in functions:
+            for node in function.body.walk() if function.body is not None else ():
+                if isinstance(node, A.FunctionCallNode):
+                    self.calls.setdefault(call_name(node), []).append((function, node))
         while waiting:
             function, position = waiting.pop()
             if (id(function), position) in self.asked:

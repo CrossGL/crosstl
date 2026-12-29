@@ -380,9 +380,10 @@ def _matrix(report: dict, repository: str) -> list[str]:
         "the source's own tool accepts it. A feature that the source's input row leaves untested is untested in "
         "the source's cells, and so is a stage whose modes the source leaves to the pipeline while the target "
         "states them in the shader (Metal tessellation into GLSL). Where both languages lower to "
-        "SPIR-V (GLSL, HLSL, Rust, Slang, SPIR-V and WGSL), the native probe and its translation also run on the "
-        "same runtime and must compute the same results. For a translation from Metal, CUDA, HIP, OpenCL C or Mojo "
-        "to one of these SPIR-V targets, the target's own probe of a language construct stands in for the "
+        "SPIR-V (GLSL, GLSL ES, HLSL, Rust, Slang, SPIR-V and WGSL), the native compute probe and its translation "
+        "can run on Vulkan and must compute the same results. Some WGSL workgroup probes use a WebGPU reference. "
+        "For a translation from Metal, CUDA, HIP, OpenCL C or Mojo "
+        "to one of these targets except GLSL ES, the target's own probe of a language construct stands in for the "
         "source probe. Other features in those cells and cells into other targets are compile-only.",
         "",
         "Rows are source languages and columns are target languages. Each score links to the cell's gaps. A score "

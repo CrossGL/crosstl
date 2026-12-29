@@ -606,12 +606,17 @@ def test_half_conversion_executes_on_each_native_target(tmp_path):
     )
 
 
-def _workgroup_copy(root, target):
+def _workgroup_copy(root, target, *, source=None):
     from crosstl.project import build_native_loader_dispatch_request
     from tests.test_translator.test_directx_half_private_storage import TILE_COPY
 
     _, descriptor, package = _package(
-        root, target, "uint", (32, 1, 1), source=TILE_COPY, software_subgroups=False
+        root,
+        target,
+        "uint",
+        (32, 1, 1),
+        source=TILE_COPY if source is None else source,
+        software_subgroups=False,
     )
     # Every infinity and NaN, so signaling payloads travel through workgroup
     # memory, a private array and a selection.
@@ -646,6 +651,24 @@ def test_half_workgroup_copy_packages_two_byte_storage(tmp_path, target):
         buffers = _directx_buffers(request)
         assert {buffer.dtype for buffer in buffers} == {"float16"}
         assert {len(buffer.payload) for buffer in buffers} == {4096}
+
+
+def test_directx_branch_tiles_package_two_byte_storage(tmp_path):
+    from tests.test_translator.test_directx_half_private_storage import SCOPED_TILE_COPY
+
+    request, _ = _workgroup_copy(tmp_path, "directx", source=SCOPED_TILE_COPY)
+    buffers = _directx_buffers(request)
+    assert {buffer.dtype for buffer in buffers} == {"float16"}
+    assert {len(buffer.payload) for buffer in buffers} == {4096}
+
+
+def test_directx_branch_tiles_execute_bit_exact_payloads(tmp_path):
+    if os.environ.get(REQUIRE_ENV) != "1" or sys.platform != "win32":
+        pytest.skip(f"set {REQUIRE_ENV}=1 on Windows for native half copies")
+    from tests.test_translator.test_directx_half_private_storage import SCOPED_TILE_COPY
+
+    request, expected = _workgroup_copy(tmp_path, "directx", source=SCOPED_TILE_COPY)
+    _execute(request, expected, tmp_path, validate=_validate_half)
 
 
 def test_half_workgroup_copy_executes_bit_exact_payloads(tmp_path):

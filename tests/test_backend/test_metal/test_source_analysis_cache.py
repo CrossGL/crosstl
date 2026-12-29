@@ -96,3 +96,68 @@ def test_constrained_partial_structs_scan_each_source_once(monkeypatch):
     for scalar in SCALARS[1:]:
         assert f"struct Cell_{scalar} {{ uint value; }}" in output
     assert scans and max(scans.values()) == 1
+
+
+def test_parameter_lists_share_frozen_records_but_return_independent_lists(monkeypatch):
+    source = (
+        "typename... Ts, uint Width = 8, metal::enable_if_t<(Width > 1), bool> = true"
+    )
+    preprocessor = MetalPreprocessor()
+    split = preprocessor._split_template_parameter_list
+    scans = []
+
+    def counted(text):
+        scans.append(text)
+        return split(text)
+
+    monkeypatch.setattr(preprocessor, "_split_template_parameter_list", counted)
+    parameters = preprocessor._parse_template_parameter_list(source)
+    parameters.clear()
+    assert preprocessor._template_parameter_names(source) == ["Ts", "Width"]
+    assert preprocessor._variadic_template_parameter_names(source) == {"Ts"}
+    assert preprocessor._template_parameter_defaults(source) == {"Width": "8"}
+    assert preprocessor._template_parameter_constraints(source) == [
+        "metal::enable_if_t<(Width > 1), bool>"
+    ]
+    changed = source.replace("8", "16")
+    assert preprocessor._template_parameter_defaults(changed) == {"Width": "16"}
+    assert scans == [source, changed]
+
+
+def test_local_alias_scan_shares_text_but_rebuilds_visibility(monkeypatch):
+    source = """// using Comment = float;
+using Size = uint;
+typedef Size Width;
+void first() { using Elem = Width; }
+void second() { using Elem = float; }
+"""
+    pre = MetalPreprocessor()
+    scans = collections.Counter()
+    scan = pre._scan_local_type_aliases
+
+    def counted(code):
+        scans[code] += 1
+        return scan(code)
+
+    monkeypatch.setattr(pre, "_scan_local_type_aliases", counted)
+    whole = [(0, len(source))]
+    first = source.index("void first")
+    second = source.index("void second")
+
+    def targets(code, owners, skip=None):
+        aliases = pre._collect_local_type_alias_bindings(code, owners, skip_spans=skip)
+        return {
+            name: [item.target for item in items] for name, items in aliases.items()
+        }
+
+    complete = {"Size": ["uint"], "Width": ["uint"], "Elem": ["uint", "float"]}
+    assert targets(source, whole) == complete
+    assert targets(source, [(0, second)], [(0, source.index("typedef"))]) == {
+        "Width": ["Size"],
+        "Elem": ["Size"],
+    }
+    assert targets(source, [(first, len(source))]) == {"Elem": ["Width", "float"]}
+    assert targets(source, whole) == complete
+    changed = source.replace("uint", "half")
+    assert targets(changed, whole)["Elem"] == ["half", "float"]
+    assert scans == {source: 1, changed: 1}

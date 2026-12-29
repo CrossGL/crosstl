@@ -13,6 +13,8 @@ import yaml
 
 from demos.integrations.mlx.ci_conditions import job_condition
 from demos.integrations.mlx.portable_host import (
+    gather_layout,
+    gather_packages,
     trace_records,
     upstream_module_groups,
     upstream_subtest_shards,
@@ -86,6 +88,8 @@ def test_upstream_op_tests_without_dispatches_are_exact():
         "test_fft.TestFFT.test_fft_throws",
         "test_conv.TestConv.test_basic_grad_shapes",
         "test_fast_gated_delta.TestGatedDelta.test_gated_delta_dtypes",
+        "test_einsum.TestEinsum.test_simple_path",
+        "test_einsum.TestEinsum.test_longer_paths",
     }
     assert ops.NO_DISPATCH_TESTS <= set(ops.UPSTREAM_TESTS)
     for native in (True, False):
@@ -94,11 +98,26 @@ def test_upstream_op_tests_without_dispatches_are_exact():
         record = records(native=True)
         for item in record["tests"]:
             if item["test"] == name:
-                # A rejected argument check or an empty result must not reach
-                # a kernel.
+                # These checks must never reach a kernel.
                 item["dispatchCount"] = 1
         with pytest.raises(ValueError, match=name):
             ops.validate_upstream(record, native=True)
+
+
+def test_einsum_dispatches_are_required_only_for_evaluated_results():
+    prefix = "test_einsum.TestEinsum.test_"
+    searches = {prefix + "simple_path", prefix + "longer_paths"}
+    methods = {name for name in ops.GROUPS["modules"] if name.startswith(prefix)}
+    assert len(methods) == 12 and searches < methods
+    for name in sorted(methods):
+        dispatches = int(name not in searches)
+        passed = unittest.FunctionTestCase(lambda: None).run()
+        item = ops._test_record(name, passed, None, dispatches, 1)
+        record = {"tests": [item]}
+        ops.validate_upstream(record, native=True, inventory=(name,))
+        item["dispatchCount"] = 1 - dispatches
+        with pytest.raises(ValueError, match=name):
+            ops.validate_upstream(record, native=True, inventory=(name,))
 
 
 def test_upstream_op_inventory_is_unique_and_not_run_elsewhere():
@@ -481,6 +500,34 @@ def test_upstream_op_workers_receive_their_group(tmp_path, monkeypatch):
     assert commands[-1][commands[-1].index("--seed") + 1] == str((1 << 64) - 1)
 
 
+def test_a_failed_worker_reports_the_run_seed_for_replay(tmp_path, monkeypatch):
+    args = SimpleNamespace(
+        output_dir=tmp_path / "evidence",
+        group="compile",
+        seed=0,
+        packages=tmp_path,
+        mlx_root=tmp_path,
+    )
+    monkeypatch.setattr(ops, "verify_prepared", lambda _: {})
+    monkeypatch.setattr(ops, "package_target", lambda _: "opengl")
+    monkeypatch.setattr(ops, "upstream_test_sources", lambda *_: {})
+    monkeypatch.setattr(ops, "load_indexes", lambda _: ("opengl", {}, ()))
+    name = "test_compile.TestCompile.test_compile_many_inputs"
+    test_seed = upstream_test_seeds.test_seed(args.seed, name)
+
+    def worker(_, output, mode):
+        (output / f"{mode}.stderr").write_text(f"test seed {test_seed}")
+        return {"returncode": int(mode == "native")}
+
+    monkeypatch.setattr(ops, "run_worker", worker)
+    with pytest.raises(RuntimeError, match="--seed 0 ") as caught:
+        ops.verify(args)
+    evidence = json.loads((args.output_dir / "evidence.json").read_text())
+    assert evidence["seed"] == 0 and not evidence["passed"]
+    assert evidence["error"] == str(caught.value)
+    assert str(test_seed) not in evidence["error"]
+
+
 def test_upstream_tests_replay_from_the_recorded_run_seed():
     seeds = upstream_test_seeds
     names = ops.upstream_tests("metal", "attention-2")
@@ -706,6 +753,154 @@ def test_an_early_fft_failure_reaches_the_worker_tail(tmp_path, capsys, error):
     assert len(message) < 700
 
 
+def _failed_indexing(entry, target, relative):
+    route = {"sourceBackend": "metal", "target": target}
+    reason = "Cannot preserve aggregate resource references: pointer-contract-mismatch"
+    return {
+        "summary": {"failedCount": 1},
+        "artifacts": [
+            {
+                **route,
+                "source": relative,
+                "entryPoint": {"source": entry},
+                "status": "failed",
+                "error": reason,
+            }
+        ],
+        "diagnostics": [
+            {
+                **route,
+                "severity": "error",
+                "code": "project.translate.resource-aggregate-unsupported",
+                "message": reason,
+                "location": {"file": relative},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "metal"])
+@pytest.mark.parametrize(
+    "family,entry",
+    [
+        ("scatter", "scattercomplex64int32_sum_1_updc_true_nwork1_int"),
+        ("gather", "gatherfloat32int32_1_1_int"),
+        ("axis gather", "gather_axisfloat32int32_intcc"),
+        ("axis scatter", "scatter_axisuint32int64_sum_intncc"),
+    ],
+)
+def test_native_indexing_replay_preserves_the_specialization(
+    tmp_path, monkeypatch, target, family, entry
+):
+    def translate(config, **kwargs):
+        (relative,) = config.include_patterns
+        payload = _failed_indexing(entry, target, relative)
+        return SimpleNamespace(write_json=lambda path: None, to_json=lambda: payload)
+
+    monkeypatch.setattr(gather_packages, "source", lambda *args: "wrapper")
+    monkeypatch.setattr(gather_packages, "translate_project", translate)
+    cache = gather_packages.GatherPackageCache(tmp_path, tmp_path / "cache", target)
+
+    def dispatch():
+        try:
+            cache._build(
+                entry,
+                tmp_path,
+                {"maximumIndex": gather_layout.MAX_STORAGE_ELEMENTS - 1},
+            )
+        except ValueError as error:
+            raise RuntimeError(f"CrossTL native {family} failed: {error}") from None
+
+    name = "test_array.TestArray.test_array_at_complex_add_gpu"
+    result = unittest.FunctionTestCase(dispatch).run()
+    record = ops._test_record(name, result, None, 3, 7)
+    with pytest.raises(ValueError) as caught:
+        ops.validate_upstream({"tests": [record]}, native=True, inventory=(name,))
+    diagnostic = record["diagnostic"]
+    assert diagnostic in str(caught.value)
+    assert (
+        "Cannot preserve aggregate resource references: pointer-contract-mismatch"
+        in diagnostic
+    )
+    assert gather_packages.COMMIT in diagnostic and diagnostic.endswith("`.")
+    assert ".gather-translate-" not in diagnostic
+    command = diagnostic.split("`")[1].split()
+    assert command[:3] == ["python", "-m", gather_packages.__name__]
+    calls = []
+    monkeypatch.setattr(
+        gather_packages.GatherPackageCache,
+        "get",
+        lambda cache, name, bound: calls.append(
+            (cache.root, cache.target, name, bound)
+        ),
+    )
+    assert gather_packages.main(command[3:]) == 0
+    assert calls == [
+        (
+            Path("mlx-upstream").resolve(),
+            target,
+            entry,
+            gather_layout.MAX_STORAGE_ELEMENTS - 1,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "field,change",
+    [
+        ("artifacts", {"status": "success"}),
+        ("artifacts", {"source": "other.metal"}),
+        ("artifacts", {"entryPoint": {"source": "another"}}),
+        ("artifacts", {"sourceBackend": "glsl"}),
+        ("artifacts", {"target": None}),
+        ("diagnostics", {"target": None}),
+        ("diagnostics", {"target": "opengl"}),
+        ("diagnostics", {"location": {"file": "other.metal"}}),
+        (
+            "diagnostics",
+            {"code": "project.translate.opengl-private-pointer-unsupported"},
+        ),
+        ("diagnostics", {"code": "project.package.failed"}),
+        ("diagnostics", {"message": "Cannot preserve..."}),
+    ],
+)
+def test_indexing_replay_requires_one_matching_translation_error(field, change):
+    entry = "scattercomplex64int32_sum_1_updc_true_nwork1_int"
+    args = ("gather.metal", entry, "directx")
+    payload = _failed_indexing(entry, "directx", "gather.metal")
+    payload[field][0].update(change)
+    if "message" in change:
+        payload["artifacts"][0]["error"] = change["message"]
+    assert not gather_packages._translation_replay(payload, *args)
+
+
+def test_indexing_replay_keeps_the_command_intact_with_a_long_error():
+    entry = "scattercomplex64uint64_sum_10_updc_false_nwork32_int"
+    payload = _failed_indexing(entry, "directx", "gather.metal")
+    message = "/home/runner/path/" + "a" * 500
+    payload["artifacts"][0]["error"] = payload["diagnostics"][0]["message"] = message
+    args = (payload, "gather.metal", entry, "directx")
+    replay = gather_packages._translation_replay(*args)
+    assert "/home/runner" not in replay and replay.endswith(f"--entry {entry}`.\n")
+    payload["diagnostics"].append({"severity": "warning", "target": "metal"})
+    assert not gather_packages._translation_replay(*args)
+    payload["diagnostics"][1] = payload["diagnostics"][0]
+    assert not gather_packages._translation_replay(*args)
+
+
+def test_an_indexing_host_error_is_not_a_translation_diagnostic(monkeypatch):
+    def incompatible_source(cache):
+        raise ValueError("Wrong pinned MLX revision")
+
+    monkeypatch.setattr(
+        gather_packages.GatherPackageCache, "_require_source", incompatible_source
+    )
+    with pytest.raises(ValueError, match="^Wrong pinned MLX revision$"):
+        gather_packages.main(
+            ["--target", "directx", "--entry", "gatherfloat32int32_1_1_int"]
+        )
+
+
 def test_a_missing_dispatch_names_the_expected_count_without_a_traceback():
     name = "test_fft.TestFFT.test_fft_shared_mem"
     result = unittest.FunctionTestCase(lambda: None).run()
@@ -715,6 +910,93 @@ def test_a_missing_dispatch_names_the_expected_count_without_a_traceback():
     assert "failures=0, errors=0" in str(caught.value)
     assert "dispatchCount=0" in str(caught.value)
     assert "positive dispatches" in str(caught.value)
+
+
+_LINK = (
+    "RuntimeError: CrossTL native compiled kernel failed: "
+    "OpenGL compute shader compilation or linking failed: GLSL Linker failed"
+)
+
+
+def _worker_failure(name, trace, seed):
+    result = SimpleNamespace(
+        testsRun=1, failures=[], errors=[(name, trace)], skipped=[]
+    )
+    return ops._test_record(name, result, None, 24, seed)
+
+
+def test_both_storage_limits_reach_the_worker_log_without_shader_text():
+    names = [
+        f"test_compile.TestCompile.test_compile_many_{kind}"
+        for kind in ("inputs", "outputs")
+    ]
+    records = []
+    for name, count in zip(names, (23, 26)):
+        detail = f"error: Too many compute shader storage blocks ({count}/16)"
+        trace = f"{_LINK}\n\nProgram\n=======\n{detail}\n/private/shader\n"
+        item = _worker_failure(name, trace, count)
+        assert item["diagnostic"] == f"{_LINK}. {detail}"
+        records.append(item)
+    with pytest.raises(ValueError) as caught:
+        ops.validate_upstream({"tests": records}, native=True, inventory=names)
+    message = str(caught.value)
+    assert all(name in message for name in names)
+    assert "test seed 26" in message and "(23/16)" in message and "(26/16)" in message
+    assert "/private" not in message and "\n" not in message
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "error: Too many compute shader storage blocks (23/",
+        "error: Too many compute shader storage blocks (12/16)",
+        "error: Too many compute shader storage blocks (23/16) at /a/file",
+        "error: Too many compute shader storage blocks (23/16)\n"
+        "error: Too many compute shader storage blocks (26/16)",
+    ],
+)
+def test_an_ambiguous_linker_limit_leaves_the_original_error_intact(detail):
+    assert _worker_failure("test", f"{_LINK}\n{detail}", 1)["diagnostic"] == _LINK
+    assert (
+        _worker_failure("test", f"RuntimeError: CPU\n{detail}", 1)["diagnostic"]
+        == "RuntimeError: CPU"
+    )
+
+
+def test_an_assertion_names_only_a_matching_live_mlx_function():
+    class Function:
+        __name__ = "tanh"
+        __module__ = "mlx.core"
+
+        def __str__(self):
+            return f"<nanobind.nb_func object at 0x{id(self):016X}>"
+
+    fn = Function()
+    reason = "AssertionError: array(False, dtype=bool) is not true : "
+    trace = f"{reason}{fn}\n"
+    assert ops._diagnostic(trace, SimpleNamespace(tanh=fn)) == reason + "mlx.core.tanh"
+    for module in (None, SimpleNamespace(sin=fn), SimpleNamespace(tanh=Function())):
+        assert ops._diagnostic(trace, module) == reason + "<nanobind.nb_func>"
+    fn.__module__ = "another.module"
+    assert (
+        ops._diagnostic(trace, SimpleNamespace(tanh=fn))
+        == reason + "<nanobind.nb_func>"
+    )
+
+
+def test_secondary_failures_are_bounded_and_do_not_repeat_arbitrary_tracebacks():
+    names = tuple(f"test_{i}" for i in range(7))
+    tests = [
+        _worker_failure(name, f"RuntimeError: detail for {name}", 42) for name in names
+    ]
+    tests[1].update(errors=0, skips=1)
+    with pytest.raises(ValueError) as caught:
+        ops.validate_upstream({"tests": tests}, native=True, inventory=names)
+    message = str(caught.value)
+    assert "detail for test_0" in message
+    assert "Also failed test_2" in message and "Also failed test_3" in message
+    assert "detail for test_2" not in message and "test_1" not in message
+    assert "test_4" not in message and "3 more" in message
 
 
 def test_failed_workers_print_their_stderr_tail(tmp_path, capsys):

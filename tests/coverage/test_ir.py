@@ -362,3 +362,71 @@ def test_only_output_results_that_are_not_supported_look_for_the_route(monkeypat
         result = runner._job((RUST_ABS, "output", "rust"))
         assert result.expressed == ("spirv" if outcome in ("wrong", "refused") else "")
     assert asked == ["rust", "rust"]
+
+
+def _crossgl_probe(body):
+    return runner.probes.Probe(
+        "crossgl",
+        f"shader Test {{ compute {{ void main() {{ {body} }} }} }}",
+        "main",
+        ".cgl",
+    )
+
+
+def _only_output_probe(monkeypatch, probe):
+    monkeypatch.setattr(runner, "lower", lambda feature: ("GLSL.std.450:FAbs", ""))
+    monkeypatch.setattr(runner, "_row_probe", lambda *args: probe)
+    monkeypatch.setattr(
+        runner, "_native_rejection", lambda feature, language: (feature, "")
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a failed front-end check must stop before translation")
+
+    monkeypatch.setattr(runner, "translate", unexpected)
+
+
+@pytest.mark.parametrize(
+    "body,code",
+    [
+        ("float x = vec3(1.0);", "crossgl-invalid-conversion"),
+        ("noSuchFunction();", "undeclared-function"),
+    ],
+)
+def test_ir_refuses_an_invalid_crossgl_probe_before_codegen(monkeypatch, body, code):
+    _only_output_probe(monkeypatch, _crossgl_probe(body))
+    verdict = runner.run_output(RUST_ABS, "rust")
+    assert verdict.outcome == "refused"
+    assert verdict.detail.startswith(
+        f"project.translate.{code}: CrossGL probe check failed"
+    )
+
+
+def test_unexpected_crossgl_check_error_is_wrong(monkeypatch):
+    import crosstl
+
+    def broken(source, *, backend):
+        raise RuntimeError(f"unexpected failure on {backend}")
+
+    _only_output_probe(monkeypatch, _crossgl_probe(""))
+    monkeypatch.setattr(crosstl, "check", broken)
+    verdict = runner.run_output(RUST_ABS, "rust")
+    assert verdict.outcome == "wrong"
+    assert "RuntimeError: unexpected failure on rust" in verdict.detail
+
+
+@pytest.mark.parametrize("bad_baseline", [False, True])
+def test_spirv_route_needs_both_crossgl_checks(monkeypatch, bad_baseline):
+    def build(feature, language, baseline=False):
+        return _crossgl_probe(
+            "float x = vec3(1.0);" if baseline == bad_baseline else ""
+        )
+
+    translated = []
+    monkeypatch.setattr(runner.probes, "build", build)
+    monkeypatch.setattr(validators, "available", lambda language: True)
+    monkeypatch.setattr(
+        runner, "translate", lambda *args: translated.append(args[2]) or "ok"
+    )
+    assert runner.expressed(RUST_ABS, "rust", "GLSL.std.450:FAbs") == ""
+    assert translated == (["vulkan"] if bad_baseline else [])

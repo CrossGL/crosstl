@@ -94,7 +94,9 @@ def test_struct_specialization_state_is_part_of_the_key():
 def test_instance_overrides_and_subclasses_always_scan(monkeypatch):
     MetalPreprocessor()._find_project_template_instantiations(SOURCE)
     patched = MetalPreprocessor()
-    monkeypatch.setattr(patched, "_find_raw_mlx_kernel_instantiations", lambda code: [])
+    monkeypatch.setattr(
+        patched, "_find_declared_mlx_kernel_instantiations", lambda code: []
+    )
     assert len(patched._find_project_template_instantiations(SOURCE)) == 2
 
     class Narrow(MetalPreprocessor):
