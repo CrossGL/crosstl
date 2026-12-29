@@ -716,6 +716,18 @@ class RustValueTypeMixin:
         if builtin_return_type is not None:
             return builtin_return_type
 
+        # An external method cannot match a local impl. Formatting its untyped
+        # receiver here recursively generates every prefix of a builder chain.
+        # Keep the normal preparation of resource and other specialized calls.
+        if (
+            receiver_type is None
+            and isinstance(member_access.object, FunctionCallNode)
+            and isinstance(member_access.object.name, MemberAccessNode)
+            and not self.method_call_may_need_special_format(
+                method_name, expression.args
+            )
+        ):
+            return None
         obj = self.generate_expression(member_access.object)
         self.learn_receiver_type(obj, member_access.object)
         match = self.lookup_impl_method_receiver_match(obj, method_name)
