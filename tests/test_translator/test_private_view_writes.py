@@ -41,6 +41,11 @@ WRITES = {
         "if (in[2] != 0) { thread uchar* b = (thread uchar*)&s; b[1] = 0xBB; } b[1] = 0xCC;",
         {0: 0x4433CCAA, 1: 0xBB77},
     ),
+    "an array hiding a byte pointer": (
+        "thread uchar* b = (thread uchar*)&w; b[0] = 0xAA; "
+        "if (in[2] != 0) { uint b[1] = {0x33332222}; r = b[0]; } b[1] = 0xCC;",
+        {0: 0x4433CCAA, 4: 0x33332222},
+    ),
     "a signed byte": ("((thread char*)&w)[0] = -2;", {0: 0x443322FE}),
     "compound assignments": (
         "thread ushort* h = (thread ushort*)&w; h[0] += 0xF000; h[1] *= 2;",
