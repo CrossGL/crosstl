@@ -4,7 +4,9 @@ SPIR-V and WGSL output hold ``half`` values in ``float`` registers (:mod:`.half`
 become one function, and so would ``f(uint8)`` and ``f(int)``, whose values are ``int`` registers (:mod:`.narrow`).
 HLSL output holds 8-bit integers in 32 bits too, where ``x + x`` is a ``uint`` and not the ``int`` it is in C, and HLSL,
 GLSL and WGSL output hold ``bfloat16`` in ``float``.
-:func:`rename_small_overloads` names the overloads with such parameters apart for them.
+:func:`rename_small_overloads` names the overloads with such parameters apart for them. An enumeration is a number of
+its underlying type in the output for most targets, where ``f(Mode)`` and ``f(int)`` are one function, or ``f(Max)``
+calls the second one; :func:`rename_enum_overloads` tells those apart.
 
 CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
 call's arguments. Rust allows one function of a name in a scope, and C one in a program (C17 6.9 paragraph 5).
@@ -21,25 +23,41 @@ from dataclasses import replace
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .bfloat16 import bfloat16_type
+from .enum_values import enum_values, scalar_enums
 from .function_name_collisions import _declared_names
-from .hub_types import FLOAT32, INT32, HubType, call_name, type_from_node
+from .hub_types import (
+    FLOAT32,
+    INT32,
+    HubType,
+    arithmetic_result,
+    call_name,
+    promote,
+    type_from_node,
+)
 from .match_statements import spelling
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
+from .sized_enums import enum_number_type
 
 __all__ = [
     "OverloadedCallAmbiguousError",
+    "enumeration_of",
+    "enumeration_types",
     "fitting_overloads",
+    "rename_enum_overloads",
     "rename_overloaded_functions",
     "rename_small_overloads",
     "rename_wide_overloads",
-    "widens_overloads",
+    "separates_overloads",
 ]
 
 TARGETS = frozenset({"rust", "opencl"})
 _FLOAT64 = HubType("f", 64)
 _MATRIX = re.compile(r"(\w*)mat([234])(?:x([234]))?")
 _MATRIX_PREFIXES = {FLOAT32: "", _FLOAT64: "d"}
-_EXACT, _PROMOTED, _CONVERTED, _UNKNOWN = 3, 2, 1, 0
+_EXACT, _PROMOTED, _CONVERTED, _UNKNOWN = 2, 1.5, 1, 0
+# Their output has the enumerations of the source, which choose between overloads there too.
+_ENUM_TARGETS = frozenset({"", "cgl", "crossgl", "cuda"})
+_NUMBER_OPERATORS = frozenset("+ - * / % & | ^ << >>".split())
 
 
 class OverloadedCallAmbiguousError(TranslationDiagnostic):
@@ -76,6 +94,50 @@ def rename_small_overloads(program, target) -> int:
     return _rename_overloads(program, target, wanted=_WIDENED[target])
 
 
+def rename_enum_overloads(program, target) -> int:
+    """Give overloads their own names where only an enumeration tells them apart; returns how many were renamed."""
+    if target in _ENUM_TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    enumerations = enumeration_types(program)
+    return _rename_overloads(
+        program,
+        target,
+        lambda group: _become_one(group, enumerations[0]),
+        enumerations,
+    )
+
+
+def enumeration_types(program):
+    """The number type of each enumeration of ``program`` and the enumeration of each enumerator, by their names."""
+    enums = scalar_enums(program)
+    needs_values = any(
+        enum.underlying_type is None and any(v.value is not None for v in enum.variants)
+        for enum in enums
+    )
+    values = enum_values(program) if needs_values else {}
+    numbers = {
+        enum.name: type_from_node(
+            enum_number_type(enum, values) or A.PrimitiveType("int")
+        )
+        for enum in enums
+    }
+    enumerators = {
+        f"{enum.name}::{variant.name}": enum.name
+        for enum in enums
+        for variant in enum.variants
+    }
+    return numbers, enumerators
+
+
+def _become_one(group, numbers):
+    """Whether functions of ``group`` have the same parameters once an enumeration is a number."""
+    signatures = {_signature(function) for function in group}
+    written = {
+        tuple(numbers[t] if t in numbers else t for t in types) for types in signatures
+    }
+    return len(written) < len(signatures)
+
+
 def rename_wide_overloads(program, target) -> int:
     """Give overloads their own names where a 64-bit integer's sign tells them apart, which WGSL's pairs do not have."""
     if target != "wgsl" or not isinstance(program, A.ShaderNode):
@@ -99,10 +161,18 @@ def _differs_in_wide_sign(group):
     return len(unsigned) < len(signatures)
 
 
-def widens_overloads(functions, target) -> bool:
-    """Whether :func:`rename_small_overloads` tells some of ``functions`` apart."""
-    return target in _WIDENED and any(
-        _WIDENED[target](group) for group in _overloads(functions).values()
+def separates_overloads(functions, target, enumerations=None) -> bool:
+    """Whether :func:`rename_small_overloads` or :func:`rename_enum_overloads` tells some of ``functions`` apart.
+
+    ``enumerations`` is :func:`enumeration_types` of the program.
+    """
+    groups = _overloads(functions).values()
+    if target in _WIDENED and any(_WIDENED[target](group) for group in groups):
+        return True
+    return (
+        bool(enumerations and enumerations[0])
+        and target not in _ENUM_TARGETS
+        and any(_become_one(group, enumerations[0]) for group in groups)
     )
 
 
@@ -159,7 +229,7 @@ def _overloads(functions):
     }
 
 
-def _rename_overloads(program, target, wanted=None):
+def _rename_overloads(program, target, wanted=None, enumerations=({}, {})):
     renames = 0
     names = None
     for stage in [None, *program_stages(program)]:
@@ -174,6 +244,7 @@ def _rename_overloads(program, target, wanted=None):
             continue
         names = _declared_names(program) if names is None else names
         resolver = _OverloadResolver(program, target, groups, names)
+        resolver.scope.enumerations = enumerations
         resolver.run_program()
         renames += resolver.rename()
     return renames
@@ -221,6 +292,11 @@ class _OverloadResolver(ScopedWalker):
         super().__init__(program)
         self.target = target
         self.groups = groups
+        self.called = {
+            call_name(node)
+            for node in program.walk()
+            if isinstance(node, A.FunctionCallNode)
+        }
         self.new_names = {}
         for name, group in groups.items():
             by_signature = {}
@@ -245,6 +321,12 @@ class _OverloadResolver(ScopedWalker):
         taken.add(f"{name}_{number}")
         return f"{name}_{number}"
 
+    def run(self, function, stage):
+        # No generator writes a template that nothing calls.
+        parameters = function.generic_params if function.name in self.called else []
+        self.type_parameters = {parameter.name for parameter in parameters or []}
+        super().run(function, stage)
+
     def visit(self, node):
         if isinstance(node, A.FunctionCallNode) and call_name(node) in self.groups:
             overload = self._overload(node, call_name(node))
@@ -261,6 +343,9 @@ class _OverloadResolver(ScopedWalker):
     def _overload(self, call, name):
         """The overload ``call`` resolves to, or ``None`` when it takes none of them, as a built-in's name can."""
         fits = fitting_overloads(self.groups[name], call, self.scope)
+        if not fits and self.scope.enumerations[0] and self._is_dependent(call):
+            # Each instance of the template may call another overload.
+            fits = self.groups[name]
         if not fits:
             return None
         if len({self.new_names[id(function)] for function in fits}) != 1:
@@ -268,6 +353,11 @@ class _OverloadResolver(ScopedWalker):
                 self.target, name, fits, getattr(call, "source_location", None)
             )
         return fits[0]
+
+    def _is_dependent(self, call):
+        """Whether the type of an argument is a parameter of the generic function around ``call``."""
+        types = [_argument_type(argument, self.scope) for argument in call.arguments]
+        return not self.type_parameters.isdisjoint(map(str, types))
 
     def rename(self):
         renamed = 0
@@ -278,15 +368,84 @@ class _OverloadResolver(ScopedWalker):
         return renamed
 
 
+class _Enumeration(str):
+    """The name of an enumeration, whose values are also numbers of the type ``number``."""
+
+    number: HubType
+
+
 def _argument_type(node, scope):
     """A :class:`HubType`, the spelling of another type, or ``None`` when it is not known."""
+    numbers, enumerators = getattr(scope, "enumerations", ({}, {}))
+    if not numbers:
+        return _value_type(node, scope)
+    name = getattr(node, "name", None)
+    if isinstance(node, A.IdentifierNode) and name in enumerators:
+        known = enumerators[name]
+    elif isinstance(node, A.FunctionCallNode) and call_name(node) in numbers:
+        # ``Mode(1)``
+        known = call_name(node)
+    elif isinstance(node, A.UnaryOpNode) and node.op in {"+", "-", "~"}:
+        # Applying a numeric operator to an unscoped enumerator promotes it
+        # before overload resolution. The bare enumerator keeps its own type.
+        operand = _argument_type(node.operand, scope)
+        if isinstance(operand, _Enumeration):
+            return promote(operand.number) if operand.number is not None else None
+        if isinstance(operand, HubType):
+            return promote(operand)
+        return operand if node.op != "~" else None
+    elif isinstance(node, A.TernaryOpNode):
+        left, right = (
+            _argument_type(n, scope) for n in (node.true_expr, node.false_expr)
+        )
+        if left == right:
+            return left
+        if isinstance(left, _Enumeration) or isinstance(right, _Enumeration):
+            return _numeric_result(left, right)
+        known = _value_type(node, scope)
+    elif isinstance(node, A.BinaryOpNode) and node.op in _NUMBER_OPERATORS:
+        known = scope.infer(node)
+        if known is None:
+            left = _argument_type(node.left, scope)
+            right = _argument_type(node.right, scope)
+            if node.op in {"+", "-", "*", "/"}:
+                narrow = _bfloat16_result((left, right))
+                if narrow is not None:
+                    return narrow
+            return _numeric_result(left, right, shift=node.op in {"<<", ">>"})
+    else:
+        known = _value_type(node, scope)
+    if isinstance(known, str) and known in numbers:
+        known = _Enumeration(known)
+        known.number = numbers[known]
+    return known
+
+
+def enumeration_of(node, scope):
+    """The name of the enumeration whose value ``node`` is, or ``None``."""
+    known = _argument_type(node, scope)
+    return str(known) if isinstance(known, _Enumeration) else None
+
+
+def _numeric_result(left, right, *, shift=False):
+    """Arithmetic loses the enumeration type. Only the left operand determines a shift's type."""
+    left = getattr(left, "number", left)
+    right = getattr(right, "number", right)
+    if not all(isinstance(t, HubType) and t.lanes == 1 for t in (left, right)):
+        return None
+    return promote(left) if shift else arithmetic_result(left, right)
+
+
+def _value_type(node, scope):
     known = scope.infer(node)
     if known is not None:
         return known
     if isinstance(node, A.UnaryOpNode) and node.op in ("+", "-"):
         return _argument_type(node.operand, scope)
     if isinstance(node, A.BinaryOpNode) and node.op in ("+", "-", "*", "/"):
-        return _bfloat16_result(node, scope)
+        return _bfloat16_result(
+            (_argument_type(node.left, scope), _argument_type(node.right, scope))
+        )
     if isinstance(node, A.ConstructorNode):
         return _spelled(node.constructor_type)
     declared = scope.node_type(node)
@@ -302,9 +461,8 @@ def _argument_type(node, scope):
     return None if declared is None else _spelled(declared)
 
 
-def _bfloat16_result(node, scope):
+def _bfloat16_result(types):
     """The type of arithmetic with a ``bfloat16`` operand, which :class:`.TypeScope` has no type for."""
-    types = [_argument_type(operand, scope) for operand in (node.left, node.right)]
     narrow = [t for t in types if isinstance(t, str) and bfloat16_type(t) is not None]
     if not narrow or None in types:
         return None
@@ -339,6 +497,9 @@ def _rank(argument, parameter):
         return _UNKNOWN
     if argument == parameter:
         return _EXACT
+    if isinstance(argument, _Enumeration):
+        rank = _rank(argument.number, parameter)
+        return rank and min(rank, _PROMOTED)
     from_bfloat16, to_bfloat16 = _as_bfloat16(argument), _as_bfloat16(parameter)
     if from_bfloat16 is not None:
         is_float = isinstance(parameter, HubType) and parameter.kind == "f"

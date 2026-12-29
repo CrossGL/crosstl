@@ -205,3 +205,35 @@ def test_existing_initializer_diagnostic_is_shared_for_matrix_shape(tmp_path):
         == translated.value.project_diagnostic_code
         == "project.translate.initializer-shape-mismatch"
     )
+
+
+def test_check_uses_only_the_requested_targets_builtins(monkeypatch):
+    from crosstl import _crosstl
+
+    def unused(*args, **kwargs):
+        pytest.fail("target-aware checking must not generate a shader")
+
+    monkeypatch.setattr(_crosstl, "_generate_target_code", unused)
+    source = program("uint f = get_fence(&fin[i]);")
+    for backend in ("opencl", " CL "):
+        assert crosstl.check(source, backend=backend) is None
+    for options in ({}, {"backend": "crossgl"}, {"backend": "spirv"}):
+        with pytest.raises(TranslationDiagnostic) as caught:
+            crosstl.check(source, **options)
+        assert (
+            caught.value.project_diagnostic_code
+            == "project.translate.undeclared-function"
+        )
+    with pytest.raises(TranslationDiagnostic) as error:
+        crosstl.check(program("float x = outp[i];"), backend="cl")
+    assert (
+        error.value.project_diagnostic_code
+        == "project.translate.crossgl-invalid-conversion"
+    )
+
+
+def test_check_rejects_unrecognized_backend():
+    with pytest.raises(ValueError, match="Unsupported backend"):
+        crosstl.check(program(""), backend="opencl_typo")
+    with pytest.raises(TypeError, match="backend"):
+        crosstl.check(program(""), backend=3)

@@ -19,7 +19,7 @@ from .. import ast as A
 from .hub_types import call_name, iter_functions
 from .rewrite import call, child_slots, get_child, set_child
 
-__all__ = ["lower_render_target_samples"]
+__all__ = ["RENDER_TARGET_SAMPLE_CALLS", "lower_render_target_samples"]
 
 _UNCHANGED = frozenset({"", "cgl", "crossgl"})
 _DIRECTX = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
@@ -34,6 +34,7 @@ _POSITIONS = {
     "get_sample_position": (_METAL, 0.0),
 }
 _SAMPLE_INDICES = frozenset({"gl_sampleid", "sv_sampleindex"})
+RENDER_TARGET_SAMPLE_CALLS = frozenset({*_COUNTS, *_POSITIONS})
 
 
 def lower_render_target_samples(program, target) -> int:

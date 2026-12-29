@@ -346,7 +346,10 @@ class DirectXExpressionFormMixin:
         )
         if minimum_precision_integer is not None:
             return minimum_precision_integer
-        return f"({left} {mapped_op} {right})"
+        rendered = f"({left} {mapped_op} {right})"
+        if mapped_op == "*" and self.guard_hlsl_precise_products:
+            return self.hlsl_precise_product(expr, rendered)
+        return rendered
 
     def generate_hlsl_comparison_or_logical_operand(self, operand, operator):
         """One operand of a comparison, shift or logical operator, generated without the enclosing context.
@@ -443,7 +446,6 @@ class DirectXExpressionFormMixin:
             pointee = self.generate_hlsl_resource_pointer_access(expr.operand)
             if pointee is not None:
                 return pointee
-        operand = self.generate_expression(getattr(expr, "operand", ""))
         if mapped_op in {"++", "--"}:
             byte_update = self.hlsl_byte_update_expression(
                 expr, expr.operand, mapped_op
@@ -451,10 +453,11 @@ class DirectXExpressionFormMixin:
             if byte_update is not None:
                 return byte_update
             swizzle_increment = hlsl_swizzle_increment(
-                self, expr, expr.operand, operand, mapped_op
+                self, expr, expr.operand, mapped_op
             )
             if swizzle_increment is not None:
                 return swizzle_increment
+        operand = self.generate_expression(getattr(expr, "operand", ""))
         complex_unary = self.hlsl_complex64_unary_expression(
             expr,
             operand,

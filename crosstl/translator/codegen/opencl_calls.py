@@ -62,7 +62,10 @@ class OpenCLCallMixin:
                 if self.pointer_writes is None:
                     self.pointer_writes = written_pointer_parameters(self.functions)
                 reads = (name, index) not in self.pointer_writes
-                texts.append(self.pointer_as(argument, t, what, reads))
+                pointer = self.pointer_as(argument, t, what, reads)
+                if mode == "inout":
+                    pointer = self._pointer_reference(argument, pointer, t, before)
+                texts.append(pointer)
             elif mode in ("in", "copy"):
                 texts.append(self._value_argument(name, argument, t))
             else:
@@ -84,6 +87,18 @@ class OpenCLCallMixin:
         returned = self.temporary(node, "result", return_type)
         steps = [*before, f"{returned} = {text}", *after, returned]
         return f"({', '.join(steps)})"
+
+    def _pointer_reference(self, argument, text, t, before):
+        """The address of the pointer ``argument``, which the called function may move."""
+        place = isinstance(
+            argument, (A.IdentifierNode, A.MemberAccessNode, A.ArrayAccessNode)
+        )
+        if place and self.expression(argument)[1] == t:
+            return f"&{self.lvalue(argument)[0]}"
+        # An array or a computed address is no variable that the function could move.
+        copy = self.temporary(argument, "pointer", t)
+        before.append(f"{copy} = {text}")
+        return f"&{copy}"
 
     def _value_argument(self, name, argument, t):
         if t.kind != "array":

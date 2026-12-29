@@ -50,6 +50,7 @@ METAL_FUNCTION_STATE_ATTRIBUTES = (
 # Saved on entry and restored only after a body is emitted.
 METAL_FUNCTION_BODY_STATE_ATTRIBUTES = (
     "current_metal_stage_output_return_active",
+    "current_metal_half_conversions",
     "current_metal_native_width_local_array_declaration_ids",
     "current_metal_native_width_names",
 )

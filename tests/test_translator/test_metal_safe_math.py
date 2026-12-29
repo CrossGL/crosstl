@@ -104,6 +104,88 @@ def test_half_and_integer_operands_keep_the_plain_call(tmp_path):
     assert "metal::precise::sin(x) + float(max(n, 2))" in metal
 
 
+def test_metal_half_rounding_survives_widening_under_fast_math(tmp_path):
+    # m_half_mul loses both binary16 rounding points on Apple under -ffast-math.
+    source = METAL.replace(
+        "o[i] = sin(a[i]);",
+        "half h = half(a[i]); h = h * half(3.0h); o[i] = float(h);",
+    )
+    metal = _translate(tmp_path, "product.metal", source, "metal")
+
+    body = _body(metal).split("{", 1)[1]
+    assert body.lstrip().startswith(METAL_SAFE_MATH_PRAGMA)
+    assert metal.count(METAL_SAFE_MATH_PRAGMA) == 1
+    assert "half h = half(a[i]);" in body
+    assert "h = h * half(" in body
+    assert "o[i] = float(h);" in body
+
+
+def test_metal_half_rounding_scope_follows_the_converting_function(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+half narrow(float x) { return half(x); }
+float widen(half x) { return float(x); }
+float2 quantize(float2 x) { half2 y = half2(x); return float2(y * y); }
+float ordinary(float x) { return sin(x); }
+kernel void k(device const float* a [[buffer(0)]], device float* o [[buffer(1)]],
+              uint i [[thread_position_in_grid]]) {
+    o[i] = ordinary(quantize(float2(a[i])).x + widen(narrow(a[i])));
+}
+"""
+    metal = _translate(tmp_path, "scope.metal", source, "metal")
+
+    assert metal.count(METAL_SAFE_MATH_PRAGMA) == 1
+    assert f"float2 quantize(float2 x) {{\n    {METAL_SAFE_MATH_PRAGMA}" in metal
+    assert "float ordinary(float x) {\n    return sin(x);" in metal
+    assert METAL_SAFE_MATH_PRAGMA not in _body(metal)
+
+
+def test_metal_half_storage_keeps_float_computation_in_the_selected_mode(tmp_path):
+    # Candle affine widens its inputs first. Its half output is already a
+    # storage boundary, so no half intermediate is observable as a float.
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device const half* a [[buffer(0)]], device half* o [[buffer(1)]],
+              uint i [[thread_position_in_grid]]) {
+    float value = float(a[i]) * 1.25f;
+    o[i] = half(value);
+}
+"""
+    metal = _translate(tmp_path, "storage.metal", source, "metal")
+
+    assert "float(a[i])" in metal and "half(value)" in metal
+    assert METAL_SAFE_MATH_PRAGMA not in metal
+
+
+def test_metal_half_rounding_tracks_composite_vector_conversions(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device const float* a [[buffer(0)]], device float* o [[buffer(1)]],
+              device const half* b [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    half2 y = half2(b[i], a[i]);
+    half2 product = y * y;
+    float2 value = float2(a[i], product.y);
+    o[i] = value.x + value.y;
+}
+"""
+    metal = _translate(tmp_path, "composite.metal", source, "metal")
+
+    assert METAL_SAFE_MATH_PRAGMA in _body(metal)
+    assert "half2 y = half2(b[i], a[i]);" in metal
+    assert "float2 value = float2(a[i], product.y);" in metal
+
+
+def test_metal_half_rounding_reuses_program_safe_math(tmp_path):
+    source = CROSSGL.replace(
+        "return sin(x) + float(max(n, 2));", "return float(half(x));"
+    )
+    metal = _translate(tmp_path, "global.cgl", source, "metal")
+
+    assert metal.lstrip().startswith(METAL_SAFE_MATH_PRAGMA)
+    assert metal.count(METAL_SAFE_MATH_PRAGMA) == 1
+    assert "return float(half(x));" in metal
+
+
 def test_opencl_to_metal_selects_safe_math(tmp_path):
     metal = _translate(tmp_path, "k.cl", OPENCL, "metal")
 

@@ -438,7 +438,24 @@ def _clear_input_semantics(structures, struct):
         ]
 
 
-def lower_compute_input_parameters(program, target) -> int:
+def _uses_simd_rows(parameters):
+    # thread_position_in_threadgroup and thread_index_in_simdgroup may
+    # address the same row. Do not change a coordinate in isolation when
+    # a second input exposes the original linear or global position.
+    names = {
+        glsl_builtin_name(attr)
+        for parameter in parameters or []
+        for attr in parameter.attributes or []
+    }
+    return {
+        "gl_LocalInvocationID",
+        "gl_SubgroupInvocationID",
+    } <= names and names.isdisjoint(
+        {"gl_GlobalInvocationID", "gl_LocalInvocationIndex"}
+    )
+
+
+def lower_compute_input_parameters(program, target, source=None) -> int:
     """Replace the compute entry parameters ``target`` cannot place with locals set from the built-in variables."""
     if target not in _TARGETS or not isinstance(program, A.ShaderNode):
         return 0
@@ -458,6 +475,12 @@ def lower_compute_input_parameters(program, target) -> int:
                 continue
             prologue += replacement
             lowered.append(parameter)
+        if (
+            source == "metal"
+            and target in _HLSL_TARGETS
+            and _uses_simd_rows(function.parameters)
+        ):
+            function.annotations["metal_simd_rows"] = True
         function.parameters = kept
         statements[:0] = prologue
     for parameter in lowered:

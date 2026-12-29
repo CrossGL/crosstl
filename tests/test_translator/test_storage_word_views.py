@@ -443,3 +443,161 @@ def _functions(ast):
     from crosstl.translator.ast import FunctionNode
 
     return [node for node in _nodes(ast) if isinstance(node, FunctionNode)]
+
+
+# An aggregate can select and advance the backing allocation before a helper
+# sees the pointer. MLX adds complex updates to adjacent words this way.
+_RECORD_SOURCE = _PRELUDE + """
+struct Cursor { device Words* destination; };
+float bump(device Words* words, uint index, float value) {
+    device atomic<float>* lanes = reinterpret_cast<device atomic<float>*>(words);
+    return atomic_fetch_add_explicit(&lanes[index], value, memory_order_relaxed);
+}
+kernel void update_values(device Words* first [[buffer(0)]],
+                          device Words* second [[buffer(1)]],
+                          device uint* previous [[buffer(2)]],
+                          uint i [[thread_position_in_grid]]) {
+    Cursor cursor{first};
+    if ((i & 1u) != 0) { cursor.destination = second; }
+    cursor.destination += 1;
+    uint index = 2 * i;
+    float old = bump(cursor.destination, index++, 1.5f);
+    previous[2 * i] = as_type<uint>(old);
+    previous[2 * i + 1] = as_type<uint>(bump(cursor.destination, index, -2.25f));
+}
+"""
+
+
+def _record_request(root, target, *, atomic=True):
+    source = _RECORD_SOURCE
+    if not atomic:
+        source = (
+            source.replace("atomic<uint> val;", "uint val;")
+            .replace("atomic<float>*", "float*")
+            .replace(
+                "return atomic_fetch_add_explicit(&lanes[index], value, memory_order_relaxed);",
+                "float old = lanes[index]; lanes[index] = old + value; return old;",
+            )
+        )
+    source, descriptor, package = _package(
+        root,
+        target,
+        "uint",
+        (1, 1, 1),
+        source=source,
+        software_subgroups=False,
+        index_range_assertions=(
+            (
+                {
+                    "source": "products.metal",
+                    "expression": "reference.offset + index",
+                    "minimum": 0,
+                    "maximum": 8,
+                },
+            )
+            if target == "opengl"
+            else ()
+        ),
+    )
+    guard = 0xDEADBEEF
+    first = [guard, *(_bits(i / 2) for i in range(8)), guard]
+    second = [guard, *(_bits(-10 - i / 2) for i in range(8)), guard]
+    previous = [guard] * 10
+
+    def packet():
+        return _bound_values(
+            descriptor,
+            {
+                name: {
+                    "dtype": "uint32",
+                    "shape": [10, 1] if name != "previous" else [10],
+                    "values": list(values),
+                }
+                for name, values in (
+                    ("first", first),
+                    ("second", second),
+                    ("previous", previous),
+                )
+            },
+        )
+
+    inputs = packet()
+    for i in range(4):
+        dest = second if i % 2 else first
+        for lane, delta in enumerate((1.5, -2.25)):
+            j = 2 * i + lane
+            previous[j] = dest[j + 1]
+            value = -10 - j / 2 if i % 2 else j / 2
+            dest[j + 1] = _bits(value + delta)
+    expected = packet()
+    request = build_native_loader_dispatch_request(
+        descriptor,
+        package,
+        inputs,
+        expected,
+        {"workgroupCount": [4, 1, 1], "workgroupSize": [1, 1, 1]},
+        expected_target=target,
+    )
+    assert not request.execution_plan.diagnostics
+    return source, request, expected
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_aggregate_word_atomics_compile_on_the_backing_member(tmp_path, target):
+    _, request, _ = _record_request(tmp_path, target)
+    generated = request.artifact_path.read_text(encoding="utf-8")
+    if target == "directx":
+        assert "InterlockedCompareExchange(storage[index0].val" in generated
+        assert "InterlockedCompareExchangeFloatBitwise" not in generated
+    else:
+        for name in ("first", "second"):
+            assert f"atomicCompSwap({name}[" in generated
+    if shutil.which(TOOLS[target]):
+        _compile(generated, target, tmp_path)
+
+
+@pytest.mark.parametrize("atomic", [False, True])
+def test_aggregate_word_views_preserve_old_values_and_both_allocations(
+    tmp_path, atomic
+):
+    if os.environ.get(REQUIRE_ENV) != "1":
+        pytest.skip(f"set {REQUIRE_ENV}=1 for required word-view execution")
+    target = {"darwin": "metal", "win32": "directx", "linux": "opengl"}[sys.platform]
+    original, request, expected = _record_request(tmp_path, target, atomic=atomic)
+    _execute(
+        request,
+        expected,
+        tmp_path,
+        original_source=original,
+        original_entry="update_values",
+    )
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+@pytest.mark.parametrize("case", ["readonly", "extra_member", "signed"])
+def test_aggregate_word_atomics_reject_mismatched_storage(tmp_path, target, case):
+    if case == "readonly":
+        source = _RECORD_SOURCE.replace("device Words*", "const device Words*")
+    elif case == "extra_member":
+        source = _RECORD_SOURCE.replace(
+            "atomic<uint> val;", "uint before; atomic<uint> val;"
+        )
+    else:
+        source = _RECORD_SOURCE.replace("atomic<uint> val;", "atomic<int> val;")
+    with pytest.raises(ValueError, match="pointer-contract-mismatch"):
+        _translate(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("width", [16, 64])
+def test_aggregate_word_views_require_a_whole_float(width):
+    from crosstl.translator.ast import PointerReinterpretNode
+    from crosstl.translator.codegen.resource_aggregates import (
+        ResourceAggregateError,
+        lower_resource_aggregates,
+    )
+
+    ast = parse(crosstl.translate(_source_file(_RECORD_SOURCE), backend="cgl"))
+    (view,) = (n for n in ast.walk() if isinstance(n, PointerReinterpretNode))
+    view.target_type.pointee_type.size_bits = width
+    with pytest.raises(ResourceAggregateError, match="pointer-contract-mismatch"):
+        lower_resource_aggregates(ast, storage_word_views=True)

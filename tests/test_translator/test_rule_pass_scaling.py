@@ -119,6 +119,24 @@ def _helper_body_walks(program, run):
     return walks
 
 
+def test_builtin_name_scan_keeps_first_use_order_beyond_recursion_limit():
+    from crosstl.translator import ast as A
+
+    left = A.IdentifierNode("left")
+    last = A.IdentifierNode("last")
+    nested = A.BinaryOpNode(left, "+", A.IdentifierNode("middle"))
+    for _ in range(1200):
+        nested = A.BinaryOpNode(nested, "+", left)
+    root = A.BinaryOpNode(nested, "+", last)
+    names = [
+        node.name
+        for node in builtin_input_reads._walk(root)
+        if isinstance(node, A.IdentifierNode)
+    ]
+    assert names == ["left", "middle", "last"]
+    assert list(builtin_input_reads._walk(root, {id(nested)})) == [root, last]
+
+
 def test_builtin_input_pass_walks_shared_helpers_once():
     def run(program):
         builtin_input_reads.pass_builtin_inputs(program, "directx")

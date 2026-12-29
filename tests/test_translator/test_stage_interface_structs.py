@@ -308,9 +308,40 @@ def test_hlsl_spirv_pervertex_block_emits_no_precision_semantic(tmp_path):
 
     assert "gl_PerVertex" not in code
     assert "mediump" not in code
+    assert "PSIZE" not in code
     assert "float4 position: SV_POSITION;" in code
     assert "output.position = (input.ua_position + input.ua_color);" in code
     _validate_hlsl(tmp_path, code, "vs_6_0", "VSMain")
+
+
+@pytest.mark.parametrize("spelling", ["gl_PointSize", "builtin(point_size)"])
+def test_hlsl_keeps_a_point_size_passed_by_reference_to_a_helper(tmp_path, spelling):
+    source = (
+        VERTEX_CGL.replace("@gl_PointSize", f"@{spelling}")
+        .replace(
+            "    void place(",
+            "    void setSize(inout float value, float size) { value = size; }\n    void place(",
+        )
+        .replace(
+            "gl_Position = vec4(p, 1.0);",
+            "gl_Position = vec4(p, 1.0); setSize(gl_PointSize, p.x);",
+        )
+    )
+    code = _translate(tmp_path, source, "directx")
+
+    assert "float pointSize: PSIZE;" in code
+    assert "setSize(output.pointSize, p.x);" in code
+    _validate_hlsl(tmp_path, code, "vs_6_0", "VSMain")
+
+
+@pytest.mark.parametrize("semantic", ["PSIZE", "CUSTOM_SIZE"])
+def test_hlsl_keeps_explicit_varyings_even_when_not_written(tmp_path, semantic):
+    source = SPIRV_PERVERTEX_CGL.replace(
+        "float gl_PointSize @output @gl_PointSize @mediump;",
+        f"float size @output @{semantic};",
+    )
+    code = _translate(tmp_path, source, "directx")
+    assert f"float size: {semantic};" in code
 
 
 REPRO_FRAGMENT_OUT_VAR = """

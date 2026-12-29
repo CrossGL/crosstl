@@ -4,13 +4,20 @@ import pickle
 
 import pytest
 
-from crosstl import _crosstl, translate, translate_artifacts
+from crosstl import _crosstl, translate, translate_artifacts, translate_entries
 from crosstl.translator import parse
-from crosstl.translator.codegen import glsl_compute_entries as batch
+from crosstl.translator.codegen import compute_entries as batch
+from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
+from crosstl.translator.codegen.directx_values import DirectXEntryPointSelectionError
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.opengl_values import OpenGLEntryPointSelectionError
 
 from .test_translation_artifacts import _source
+
+
+@pytest.fixture(params=[GLSLCodeGen, HLSLCodeGen])
+def generator(request):
+    return request.param()
 
 
 def _module():
@@ -36,9 +43,8 @@ def _module():
     return program
 
 
-def test_compute_views_keep_indirect_references_and_declaration_order():
+def test_compute_views_keep_indirect_references_and_declaration_order(generator):
     program = _module()
-    generator = GLSLCodeGen()
     lookup = batch.compute_entries(generator, program)
     program, lookup = pickle.loads(pickle.dumps((program, lookup)))
     first, second = program.stages.values()
@@ -55,13 +61,18 @@ def test_compute_views_keep_indirect_references_and_declaration_order():
         assert view.functions[0].name == expected[0]
         assert stage.entry_point.body.statements
     assert lookup.view(program, "unknown", generator) is program
-    with pytest.raises(OpenGLEntryPointSelectionError) as caught:
+    missing = (
+        DirectXEntryPointSelectionError
+        if isinstance(generator, HLSLCodeGen)
+        else OpenGLEntryPointSelectionError
+    )
+    with pytest.raises(missing) as caught:
         generator.entry_scoped_ast(program, "unknown")
     assert caught.value.available_entry_points == ("first", "second")
 
 
 @pytest.mark.parametrize("exception", ["local", "qualified", "duplicate", "graphics"])
-def test_only_independent_compute_stages_share_an_index(exception):
+def test_only_independent_compute_stages_share_an_index(generator, exception):
     program = _module()
     first, second = program.stages.values()
     if exception == "local":
@@ -72,32 +83,37 @@ def test_only_independent_compute_stages_share_an_index(exception):
         second.entry_point.name = first.entry_point.name
     else:
         program.stages["fragment"] = second
-    assert batch.compute_entries(GLSLCodeGen(), program) is None
+    assert batch.compute_entries(generator, program) is None
 
 
-def test_custom_generator_controls_its_own_entry_selection():
-    class Custom(GLSLCodeGen):
+def test_custom_generator_controls_its_own_entry_selection(generator):
+    class Custom(type(generator)):
         pass
 
     assert batch.compute_entries(Custom(), _module()) is None
 
 
-def test_index_stays_with_its_original_program():
+@pytest.mark.parametrize(
+    "backend,codegen", [("opengl", GLSLCodeGen), ("directx", HLSLCodeGen)]
+)
+def test_index_stays_with_its_original_program(backend, codegen):
     original = _module()
-    target = _crosstl._TargetProgram("opengl", "opengl", program=original)
-    target.compute_entries = batch.compute_entries(GLSLCodeGen(), original)
+    target = _crosstl._TargetProgram(backend, backend, program=original)
+    target.compute_entries = batch.compute_entries(codegen(), original)
     replacement = parse("""shader Retry {
         compute { @stage_entry void first() {} }
     }""")
     expected = _crosstl._generate_for_target(
-        _crosstl._TargetProgram("opengl", "opengl", program=replacement), "first"
+        _crosstl._TargetProgram(backend, backend, program=replacement), "first"
     )
     assert _crosstl._generate_for_target(target, "first", replacement)[0] == expected[0]
 
 
-@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize(
+    "backend,workers", [("glsl", 1), ("glsl", 2), ("hlsl", 1), ("hlsl", 2)]
+)
 def test_multi_entry_output_matches_separate_translations(
-    tmp_path, monkeypatch, workers
+    tmp_path, monkeypatch, backend, workers
 ):
     path = _source(
         tmp_path,
@@ -111,7 +127,7 @@ def test_multi_entry_output_matches_separate_translations(
     """,
     )
     expected = {
-        name: translate(path, "glsl", entry_point=name, format_output=False)
+        name: translate(path, backend, entry_point=name, format_output=False)
         for name in ("plus", "scaled")
     }
     calls = []
@@ -122,12 +138,66 @@ def test_multi_entry_output_matches_separate_translations(
         return find(functions)
 
     monkeypatch.setattr(batch, "functions_by_called_name", count)
-    actual = translate_artifacts(path, "glsl", format_output=False, max_workers=workers)
-    assert {item.entry_point: item.code for item in actual} == expected
+    if backend == "glsl":
+        actual = translate_artifacts(
+            path, backend, format_output=False, max_workers=workers
+        )
+        assert {item.entry_point: item.code for item in actual} == expected
+    else:
+        # DirectX keeps a combined artifact unless the caller selects names.
+        combined = translate_artifacts(path, backend, format_output=False)
+        assert [item.entry_point for item in combined] == [None]
+        assert not calls
+        assert (
+            translate_entries(
+                path, backend, list(expected), format_output=False, max_workers=workers
+            )
+            == expected
+        )
     assert len(calls) == 1
 
 
-def test_compute_functions_share_their_helper_index_in_declaration_order():
+def test_reference_cycles_do_not_change_the_selected_functions(generator):
+    program = parse("""shader K {
+        int left(int i) { return right(i); }
+        int right(int i) { return left(i); }
+        int unused() { return unused(); }
+        @compute void first() { int n = left(0); first(); }
+        @compute void second() {}
+    }""")
+    index = batch.compute_entries(generator, program)
+    for name, names in [("first", ["left", "right", "first"]), ("second", ["second"])]:
+        view = index.view(program, name, generator)
+        for source in (view, program):
+            scoped = generator.entry_scoped_ast(source, name)
+            assert [f.name for f in scoped.functions] == names
+
+
+def test_directx_batch_preserves_undeclared_function_diagnostic(tmp_path, monkeypatch):
+    from crosstl.translator.semantics import UndeclaredFunctionError
+
+    path = _source(
+        tmp_path,
+        """
+        #include <metal_stdlib>
+        using namespace metal;
+        uint broken(uint x) { return missing(x); }
+        kernel void plus(device uint* data [[buffer(0)]]) { data[0] += 1u; }
+        kernel void scaled(device uint* data [[buffer(1)]]) { data[0] = broken(data[0]); }
+    """,
+    )
+
+    def refused():
+        with pytest.raises(UndeclaredFunctionError, match="missing") as caught:
+            translate_entries(path, "hlsl", ["plus", "scaled"], format_output=False)
+        return str(caught.value)
+
+    diagnostic = refused()
+    monkeypatch.setattr(batch, "compute_entries", lambda *args: None)
+    assert refused() == diagnostic
+
+
+def test_compute_functions_share_their_helper_index_in_declaration_order(generator):
     program = parse("""shader K {
         int seed() { return 7; }
         int n = seed();
@@ -140,7 +210,6 @@ def test_compute_functions_share_their_helper_index_in_declaration_order():
         void unused() {}
     }""")
     program.functions[5].add_annotation("explicit_specialization", ("primary", ["int"]))
-    generator = GLSLCodeGen()
     index = batch.compute_entries(generator, program)
     assert index is not None
     program, index = pickle.loads(pickle.dumps((program, index)))
@@ -169,22 +238,23 @@ def test_compute_functions_share_their_helper_index_in_declaration_order():
         "int first(int n) { return n; }",
     ],
 )
-def test_ambiguous_or_mixed_functions_keep_full_selection(extra):
+def test_ambiguous_or_mixed_functions_keep_full_selection(generator, extra):
     program = parse(
         "shader K { @compute void first() {} @compute void next() {} " + extra + " }"
     )
-    assert batch.compute_entries(GLSLCodeGen(), program) is None
+    assert batch.compute_entries(generator, program) is None
 
 
-def test_qualified_entry_is_not_a_specialization_in_a_shared_index():
+def test_qualified_entry_is_not_a_specialization_in_a_shared_index(generator):
     program = parse("shader K { @compute void first() {} @compute void next() {} }")
     program.functions[0].add_annotation("explicit_specialization", ("primary", ["int"]))
-    assert batch.compute_entries(GLSLCodeGen(), program) is None
+    assert batch.compute_entries(generator, program) is None
 
 
-def test_no_other_entry_is_walked_when_every_function_is_a_kernel(monkeypatch):
+def test_no_other_entry_is_walked_when_every_function_is_a_kernel(
+    generator, monkeypatch
+):
     program = parse("shader K { @compute void first() {} @compute void next() {} }")
-    generator = GLSLCodeGen()
     index = batch.compute_entries(generator, program)
 
     def unexpected_walk(*args, **kwargs):

@@ -120,6 +120,9 @@ class RustGlobalDeclarationMixin:
                 var_type,
                 static_context=True,
             )
+            init_expr = self.normalize_assignment_rhs(
+                var_type, initial_value, init_expr, "="
+            )
             lazy_lock = (
                 rust_const_initializer_reason(self, initial_value, init_expr)
                 is not None

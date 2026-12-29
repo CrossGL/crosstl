@@ -308,6 +308,7 @@ def test_directx_half_and_bfloat_entry_resources_do_not_share_source_type(tmp_pa
               copy_impl<T>(in, out);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("copy_half", copy_values, half)
             instantiate_kernel("copy_bfloat", copy_values, bfloat16_t)
             """).strip(),
@@ -381,6 +382,7 @@ def test_mlx_gemv_materialized_helper_preserves_bfloat_storage_boundary(tmp_path
               gemv_kernel::run(input, output);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("gemv_bfloat", gemv, bfloat16_t)
             """).strip(),
         encoding="utf-8",
@@ -441,6 +443,7 @@ def test_materialized_struct_helper_narrows_bfloat_resource_writes(tmp_path):
               Writer<T>::run(output);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("write_bfloat", write_value, bfloat16_t)
             """).strip(),
         encoding="utf-8",
@@ -734,6 +737,7 @@ def test_directx_bfloat_fixed_array_returns_keep_payload_bits(tmp_path):
               d[index] = out[1] + wide[2];
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("divmod_bfloat", divmod, bfloat16_t)
             instantiate_kernel("divmod_float", divmod, float)
             """).strip(),
