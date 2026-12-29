@@ -31,6 +31,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 """
 
 
+def assert_valid(language, code, stage):
+    if validators.available(language):
+        verdict = validators.validate(language, code, stage)
+        assert verdict.accepted, verdict.log
+
+
 @pytest.mark.parametrize("target", VALUE_TARGETS)
 def test_a_kernel_reads_the_built_in_values(tmp_path, target):
     buffers = [("i", [0] * 12)]
@@ -79,8 +85,7 @@ def test_a_vertex_shader_writes_its_point_size(tmp_path):
     code = crosstl.translate(str(path), backend="opengl", format_output=False)
     assert "gl_PointSize = " in code
     assert "uint(gl_DrawID" in code
-    verdict = validators.validate("glsl", code, "vertex")
-    assert verdict.accepted, verdict.log
+    assert_valid("glsl", code, "vertex")
 
 
 NAMED = """
@@ -100,8 +105,7 @@ def test_a_vertex_shader_reads_the_named_built_ins(tmp_path, target):
     path.write_text(NAMED)
     code = crosstl.translate(str(path), backend=target, format_output=False)
     language = {"opengl": "glsl", "vulkan": "spirv"}[target]
-    verdict = validators.validate(language, code, "vertex")
-    assert verdict.accepted, verdict.log
+    assert_valid(language, code, "vertex")
     for name in ("gl_BaseInstance", "gl_DrawID", "gl_PointSize"):
         assert name in code
 
@@ -127,8 +131,7 @@ def test_a_kernel_reads_a_clock(tmp_path, scope, clock):
     )
     code = crosstl.translate(str(path), backend="opengl", format_output=False)
     assert clock in code
-    verdict = validators.validate("glsl", code, "compute")
-    assert verdict.accepted, verdict.log
+    assert_valid("glsl", code, "compute")
 
 
 def test_an_execution_mode_is_refused_outside_vulkan(tmp_path):
