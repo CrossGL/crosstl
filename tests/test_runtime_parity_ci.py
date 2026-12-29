@@ -383,6 +383,8 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
         "tests/test_translator/test_private_view_writes.py",
+        "tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
+        "tests/test_translator/test_union_shared_byte_writes.py",
     ]
     assert samplers["run"].split() == [
         *required,

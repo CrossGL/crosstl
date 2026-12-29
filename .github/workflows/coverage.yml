@@ -361,7 +361,7 @@ jobs:
             coverage-pairs-linux.json
           retention-days: 14
 
-      # Check resource comparisons and private byte writes after preserving the measurements.
+      # Check resource comparisons and writes to packed words after preserving the measurements.
       - name: Check texture, image and counter readbacks on Mesa
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 5
@@ -378,6 +378,8 @@ jobs:
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
           tests/test_translator/test_private_view_writes.py
+          tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard
+          tests/test_translator/test_union_shared_byte_writes.py
 
       # Compare the original OpenCL C kernel directly with each translated shader.
       - name: Check OpenCL C samplers on PoCL and lavapipe
