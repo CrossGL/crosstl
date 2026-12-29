@@ -20,7 +20,7 @@
 //   another, each level by level (`-` for a sampler, and for a multisampled image, which is cleared to zero). Every
 //   sampler filters to the nearest texel of the nearest level and repeats its coordinates; one that <compares>
 //   passes when the reference is at most the texel.
-//   `readback:<file>` returns every texel of a single storage image or storage texel buffer after dispatch.
+//   `readback:<file>` returns all elements of one storage image binding or a single storage texel buffer after dispatch.
 //   This requires one descriptor, one sample and one level. Use a separate output file.
 //   Every feature the device supports is enabled but robust buffer and image access, so an out-of-bounds write
 //   still reaches the guard words the host checks.
@@ -307,25 +307,28 @@ static void upload_resource(VkCommandBuffer cb, const Res *r) {
   }
 }
 
-// After the timed dispatch, reuse the upload buffer for the single image's complete contents.
+// After the timed dispatch, reuse the upload buffer for all images in descriptor order.
 // A storage texel buffer already lives in host-visible memory.
 static void download_resource(VkCommandBuffer cb, const Res *r) {
   if (r->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
     VkImageMemoryBarrier image = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     image.srcQueueFamilyIndex = image.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    image.image = r->images[0];
     image.subresourceRange = whole_image(r);
     image.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
     image.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     // Include texels the shader never touched and wait for all reads of the upload buffer.
     image.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     image.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &image);
     VkBufferImageCopy region = {0};
     region.imageSubresource = (VkImageSubresourceLayers){image.subresourceRange.aspectMask, 0, 0, r->layers};
     region.imageExtent = level_extent(r, 0);
-    vkCmdCopyImageToBuffer(cb, image.image, image.newLayout, r->staging, 1, &region);
+    for (uint32_t e = 0; e < r->count; e++) {
+      image.image = r->images[e];
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &image);
+      region.bufferOffset = e * r->element;
+      vkCmdCopyImageToBuffer(cb, image.image, image.newLayout, r->staging, 1, &region);
+    }
   }
   VkMemoryBarrier host = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
   host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -610,9 +613,10 @@ int main(int argc, char **argv) {
     buf->size = s ? (VkDeviceSize)atoll(s) : 0;
   }
 
-  if (readback && (nr != 1 || res->count != 1 || res->levels != 1 || res->samples != 1 ||
-                   (res->type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && res->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER))) {
-    printf("error readback needs one single-sample, single-level storage image or texel buffer\n");
+  if (readback && (nr != 1 || res->levels != 1 || res->samples != 1 ||
+                   (res->type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
+                    !(res->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && res->count == 1)))) {
+    printf("error readback needs one single-sample, single-level storage image binding or one texel buffer\n");
     return 1;
   }
   // Binding numbers may have gaps and repeat in different sets, but each pair must be unique.
@@ -964,6 +968,6 @@ int main(int argc, char **argv) {
     if (!(bufs[i].mode & 2)) continue;
     write_memory(dev, bufs[i].mem, bufs[i].size, bufs[i].path);
   }
-  if (readback) write_memory(dev, res->readback_memory, res->element, readback);
+  if (readback) write_memory(dev, res->readback_memory, res->count * res->element, readback);
   return finish(pd, props, gpu_ns);
 }

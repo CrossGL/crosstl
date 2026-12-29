@@ -301,6 +301,26 @@ def test_nothing_runs_without_a_runtime(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "name, count", [("read-write-image", 1), ("array-of-images", 2)]
+)
+def test_image_updates_run_only_one_lane_and_guard_the_output(tmp_path, name, count):
+    from tools.coverage import storage_writes
+
+    feature = Feature("rust", "resource", name, None)
+    assert storage_writes.image_update(replace(feature, category="function")) is None
+    update = storage_writes.image_update(feature)
+    assert update == (count, 0.75)
+    path = tmp_path / "probe.spvasm"
+    path.touch()
+    data = (execution.inputs("fin"),)
+    case = execution._case("native", path, "spirv", data, None, {}, 1, update=update)
+    assert case.threads == case.group == case.out_count == 1
+    assert case.image_update == update
+    assert case.check(data, np.array([0], np.uint32))[0]
+    assert not case.check(data, np.array([1], np.uint32))[0]
+
+
+@pytest.mark.parametrize(
     "name, value, image_format, texel",
     [
         ("storage-image", -2.25, "rgba32f", struct.pack("<4f", *([-2.25] * 4))),

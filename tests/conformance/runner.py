@@ -195,16 +195,24 @@ def prepare(
         cell.outcome = "harness-error" if route == "reference" else "interface-changed"
         base["message"] = str(error)
         return cell
-    if case.storage_write is not None and target in ("spirv", "glsl"):
+    if (case.storage_write is not None or case.image_update is not None) and target in (
+        "spirv",
+        "glsl",
+    ):
         from . import vulkan_resources
 
         try:
             resources = abi.get("resources", [])
             if target == "glsl":
                 resources = vulkan_resources.storage_from_glsl(resources)
-            cell.expected_storage = vulkan_resources.after_store(
-                resources, *case.storage_write
-            )
+            if case.image_update is not None:
+                cell.expected_storage = vulkan_resources.after_image_update(
+                    resources, *case.image_update
+                )
+            else:
+                cell.expected_storage = vulkan_resources.after_store(
+                    resources, *case.storage_write
+                )
         except InterfaceChanged as error:
             cell.outcome = "interface-changed"
             base["message"] = str(error)

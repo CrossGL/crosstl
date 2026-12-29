@@ -16,7 +16,7 @@ texels when they declare the same resources in the same order, whatever bindings
 four-component 32-bit format of its sampled type, and a storage image the format its ``Format`` operand names, or that
 of its sampled type when the operand is ``Unknown``. Every sampler filters to the nearest texel of the nearest level and
 repeats its coordinates. For the single-store probes, :func:`after_store` gives the expected bytes of the entire
-image or texel buffer, including every untouched texel. Other probes compare their output buffers alone.
+image or texel buffer. :func:`after_image_update` checks a read and write across one or two storage images.
 
 An image a ``Dref`` instruction samples, and one whose ``Depth`` operand is 1, holds 32-bit float depths, and the
 sampler such an instruction reads through passes when the reference is at most the texel. Vulkan has no buffer copy to
@@ -466,6 +466,33 @@ def after_store(
         raise ValueError("The expected store does not fit the resource")
     offset = layer * stride
     return initial[:offset] + texel + initial[offset + len(texel) :]
+
+
+def after_image_update(records: list[dict], count: int, increment: float) -> bytes:
+    """Read image zero and update the last image, leaving all other texels as guards."""
+    if count not in (1, 2):
+        raise ValueError("Expected an in-place update or a pair of images")
+    if len(records) != 1:
+        raise InterfaceChanged(f"Expected one storage binding, found {len(records)}")
+    record = records[0]
+    # Slang leaves the view format to the host for RWTexture2D<float>.
+    # Bind the probe's scalar view only when the module declares no format.
+    implicit_float = record.get("implicit_format") and record.get("element") == "float"
+    if (
+        record["type"] != STORAGE_IMAGE
+        or record["count"] != count
+        or record["dimension"] != "2D"
+        or (record["format"] != "r32f" and not implicit_float)
+    ):
+        raise InterfaceChanged(
+            f"Expected one 2D r32f storage binding with descriptor count {count}"
+        )
+    if implicit_float:
+        record["format"] = "r32f"
+    images = [element_bytes(record, record["ordinal"] + i) for i in range(count)]
+    (first,) = struct.unpack_from("<f", images[0])
+    images[-1] = struct.pack("<f", first + increment) + images[-1][4:]
+    return b"".join(images)
 
 
 def seed_sampled_images(records: list[dict], seed: int) -> None:

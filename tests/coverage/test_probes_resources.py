@@ -546,6 +546,31 @@ def test_storage_probes_share_source_but_bind_different_images(language):
     assert "@rgba8" in code
 
 
+@pytest.mark.parametrize(
+    ("language", "name", "src", "dst"),
+    [
+        ("metal", "read-write-image", "img", "img"),
+        ("opencl", "read-write-image", "img", "img"),
+        ("metal", "array-of-images", "img[0]", "img[1]"),
+    ],
+)
+def test_read_write_probe_uses_the_scalar_view_for_both_operations(
+    language, name, src, dst
+):
+    from .construct_grammar import construct_feature
+
+    feature = construct_feature(language, name)
+    options = runner.probe_options(feature)
+    assert options == {"storage_image_formats": {"img": "r32f"}}
+    probe = probes.build(feature, language)
+    code = runner.translate(
+        probe.source, probe.suffix, "opengl", runner.INPUT_BACKENDS[language], **options
+    )
+    assert "layout(r32f," in code
+    assert f"imageLoad({src}," in code
+    assert f"imageStore({dst}," in code
+
+
 @pytest.mark.parametrize("language", ["hlsl", "metal", "opencl"])
 def test_integer_storage_probe_uses_the_single_channel_host_view(language):
     from .construct_grammar import construct_feature

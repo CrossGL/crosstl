@@ -91,6 +91,9 @@ class Case:
     # A single write to the first texel of a storage image layer or texel buffer.
     # The tuple gives the dimension, format, layer and packed little-endian texel.
     storage_write: tuple[str, str, int, bytes] | None = None
+    # Add the increment to image zero's first texel and write it to the last image.
+    # The pair gives the descriptor count and the increment.
+    image_update: tuple[int, float] | None = None
     # Source compilation policy required by the case's oracle, independent of target flags.
     source_options: dict = field(default_factory=dict)
     # Vary deterministic Vulkan sampled-image payloads without changing the descriptor layout.
