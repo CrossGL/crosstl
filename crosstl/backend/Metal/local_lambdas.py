@@ -294,24 +294,6 @@ def _is_changed(masked: str, name: str) -> bool:
     )
 
 
-def _chosen_objects(masked: str) -> str:
-    """The conditionals in parentheses that ``masked`` writes to, takes the address of or calls something with."""
-    found = []
-    opened = []
-    for position, character in enumerate(masked):
-        if character == "(":
-            opened.append(position)
-        elif character == ")" and opened:
-            start = opened.pop()
-            text = masked[start : position + 1]
-            if "?" in text and (
-                _WRITTEN_AFTER.match(masked, position + 1)
-                or _WRITTEN_BEFORE.search(masked[max(start - 80, 0) : start])
-            ):
-                found.append(text)
-    return " ".join(found)
-
-
 @dataclass
 class _Source:
     """Analysis shared only until the next edit to this translation unit."""
