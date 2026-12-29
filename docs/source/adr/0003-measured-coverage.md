@@ -69,7 +69,12 @@ and reductions over the logical lanes of padded vectors. These CPU checks give n
 execution credit. Run them with `CROSSTL_COVERAGE_MOJO=/path/to/mojo python -m tools.coverage.mojo_native`.
 
 The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
-it can reuse the original assembly from a supported Linux compute input. The published input row
+it can reuse the original assembly from a supported Linux compute input. For scheduled and manual
+matrix runs, Linux checks these few inputs before measuring its full row. The Metal worker can
+retrieve them independently of when the coverage branch is updated. It retries once after a minute
+if Linux starts later. Only a complete set from the same run, attempt and checkout can be used.
+If neither download provides a verified set, the published inputs must pass the same source,
+recipe and module checks. Neither transfer supplies a verdict. The published input row
 keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
 entry point, compiler version and lowering recipe. The recipe includes the compiler installers,
 lowering and validation code, and the workflow settings for both hosts. After resolving YAML aliases,

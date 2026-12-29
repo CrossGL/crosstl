@@ -39,6 +39,7 @@ from . import (
     report,
     runner,
     spirv_input,
+    spirv_receipt,
     tint,
     upstream,
     validators,
@@ -280,6 +281,7 @@ def _run_pairs(args: argparse.Namespace) -> int:
         args.feature or (),
         hosts=hosts,
         versions=rows.get("validators"),
+        staged=spirv_receipt.read(catalog) if "metal" in targets else {},
     )
     results = runner.run(measured.jobs, args.jobs or None, keep=args.keep)
     results += measured.results
