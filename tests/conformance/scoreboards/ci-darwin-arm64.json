@@ -853,7 +853,7 @@
     },
     "m_half_mul|metal|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "62ac4b4bf6d513ee02a3976a3183795bf7ab76c4053746ae3cf7a3290713faa3",
-      "outcome": "diverged",
+      "outcome": "preserved",
       "sourceSHA256": "da3da089ffaeddeb3833c710f0cbb69614821dfc054996830e42c91c9377fc39"
     },
     "m_half_mul|metal|metal|strict|reference|vulkan1.1|metal-apple": {
