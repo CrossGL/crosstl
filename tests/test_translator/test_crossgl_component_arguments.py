@@ -59,6 +59,40 @@ def test_mismatched_builtin_widths(expression, position, lanes):
     assert error.value.argument_position == position
 
 
+@pytest.mark.parametrize(
+    "backend, expression",
+    [
+        ("opengl", "fmod(v, u)"),
+        ("directx", "min(bvec2(true), bvec3(false))"),
+        ("opengl", "max(bvec2(true), bvec3(false))"),
+        ("cuda", "ldexp(u, ivec3(1))"),
+        ("hip", "ldexp(u, ivec3(1))"),
+    ],
+)
+def test_check_without_a_generator_still_diagnoses_target_specific_calls(
+    backend, expression
+):
+    with pytest.raises(TranslationDiagnostic, match="argument 2") as error:
+        crosstl.check(program(expression), backend=backend)
+    assert (
+        error.value.project_diagnostic_code
+        == "project.translate.crossgl-invalid-argument"
+    )
+
+
+@pytest.mark.parametrize("backend", ["opengl", "directx"])
+@pytest.mark.parametrize("expression", ["min(u, bvec3(false))", "max(bvec3(false), u)"])
+def test_mixed_types_do_not_use_the_boolean_overload(tmp_path, backend, expression):
+    path = tmp_path / "mixed.cgl"
+    path.write_text(program(expression), encoding="utf-8")
+    with pytest.raises(TranslationDiagnostic, match="argument 2") as error:
+        crosstl.translate(path, backend=backend, format_output=False)
+    assert (
+        error.value.project_diagnostic_code
+        == "project.translate.crossgl-invalid-argument"
+    )
+
+
 def test_never_emit_a_truncated_exponent(tmp_path, monkeypatch):
     from crosstl import _crosstl
 

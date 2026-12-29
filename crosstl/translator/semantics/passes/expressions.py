@@ -76,7 +76,7 @@ def run(program, report, entry_point=None) -> None:
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
-    check_values(program, report, entry_point)
+    check_values(program, report, entry_point, lowering=True)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
     convert_registered_structures(program, report.target)

@@ -94,20 +94,21 @@ def _type_name(value):
     )
 
 
-def check_values(program, report, entry_point=None):
+def check_values(program, report, entry_point=None, *, lowering=False):
     """Keep the original declaration rules for programs imported from another language."""
     if report.source != "cgl" or report.declared_families:
         refuse_initializer_shape_mismatches(program, report.source, report.target)
     elif isinstance(program, A.ShaderNode):
-        _CheckedValues(program, report.target, entry_point).run_program()
+        _CheckedValues(program, report.target, entry_point, lowering).run_program()
 
 
 class _CheckedValues(ShapeWalker):
     infers_locals = True
 
-    def __init__(self, program, target, entry_point):
+    def __init__(self, program, target, entry_point, lowering):
         super().__init__(program, target)
         self.function = None
+        self.lowering = lowering
         self.arithmetic = {}
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
@@ -194,21 +195,48 @@ class _CheckedValues(ShapeWalker):
         if result and result.kind != "b":
             self.arithmetic[node] = result
 
+    def _target_reports_width(self, name, first, second):
+        # These generators already reject mismatches with the original operand
+        # spellings, target profile or capability. The standalone checker has
+        # no generator, even if a backend was specified for name resolution.
+        if not self.lowering:
+            return False
+        if name == "ldexp":
+            return (
+                self.target in {"cuda", "hip"}
+                and first.kind == "f"
+                and second.kind in {"i", "u"}
+            )
+        if name == "fmod":
+            return (
+                self.target in {"opengl", "webgl"} and first.kind == second.kind == "f"
+            )
+        return (
+            name in {"min", "max"}
+            and first.kind == second.kind == "b"
+            and self.target in {"directx", "opengl", "webgl"}
+        )
+
     def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
-        width = None
+        previous = None
         for position, argument in enumerate(call.arguments, 1):
             value = self._vector(argument)
             if value is None:
                 continue
+            width = previous.lanes if previous is not None else None
             if name == "refract" and position == 3:
                 width = 1
             if width is not None and width != value.lanes:
+                if previous is not None and self._target_reports_width(
+                    name, previous, value
+                ):
+                    return
                 raise InvalidArgumentError(
                     call, name, value, position, self.target, expected_lanes=width
                 )
-            width = value.lanes
+            previous = value
 
     def _check_arguments(self, call):
         name = call_name(call)
