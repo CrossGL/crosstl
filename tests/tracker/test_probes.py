@@ -370,7 +370,13 @@ def test_missing_hosts_and_legacy_conditional_skips_leave_no_readback_issue(
 
 @pytest.mark.parametrize(
     "name,group",
-    [("atom_add", "atomic"), ("atomic_compare_exchange_strong", "c11-atomic")],
+    [
+        ("atom_add", "atomic"),
+        ("atom_cmpxchg", "atomic"),
+        ("atomic_cmpxchg", "atomic"),
+        ("atomic_load", "c11-atomic"),
+        ("atomic_compare_exchange_strong", "c11-atomic"),
+    ],
 )
 def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     device = "opencl-pocl"

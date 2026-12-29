@@ -378,7 +378,10 @@ uses the same ordering for the second store as the original operation.
 Loads, increments and decrements need no additional input buffer. The host verifies the device's
 atomic word size and alignment and checks native results against signed integer arithmetic before
 comparing the translation. These checks cover the resulting values. Contention and memory ordering
-require separate tests. Weak exchanges, loads without a visible result and operations on flags remain
+require separate tests. The legacy signed compare-and-swap probes cover matching and nonmatching
+operands. Their generated helper uses a strong device-scope comparison with a private expected
+word. The host checks the helper and its single call before running the entire translated source.
+Weak exchanges, loads without a visible result and operations on flags remain
 compile-only. The host checks all output words, eight guard words and every input word after the launch.
 Integer results must match bit for bit, including words that look like floating-point NaNs.
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful

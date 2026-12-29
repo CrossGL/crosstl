@@ -164,9 +164,7 @@ def accepts(result: Result) -> bool:
 
         return opencl_groups.accepts(f, result.sources, execution.THREADS)
     if f.group in opencl_atomics.OPERATIONS:
-        return opencl_atomics.accepts(
-            f, *(_KERNEL.fullmatch(s) for s in result.sources)
-        )
+        return opencl_atomics.accepts(f, result.sources, _KERNEL)
     check = scalar_check(f.name, f.group)
     if f.signature and f.group not in _GROUPS and not check:
         return False
