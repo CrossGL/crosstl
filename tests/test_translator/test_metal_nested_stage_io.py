@@ -206,13 +206,15 @@ def test_glsl_instance_block_with_matrix_and_array_translates_to_metal(
     path = tmp_path / f"{stem}.{'vert' if stem.endswith('vert') else 'frag'}"
     path.write_text(source, encoding="utf-8")
     code = crosstl.translate(str(path), backend="metal")
-    assert _struct_body(code, "Data") == [
-        "float2 uv;",
-        "float2 basis_0;",
-        "float2 basis_1;",
-        "uint idx [[flat]];",
-        "float weights_0;",
-        "float weights_1;",
+    # The block's locations join the stages, as they do in GLSL.
+    interface = "VertexOutput" if stem == "block_vert" else "FragmentInput"
+    assert _struct_body(code, f"{interface}Interface")[:6] == [
+        "float2 uv [[user(locn1)]];",
+        "float2 basis_0 [[user(locn2)]];",
+        "float2 basis_1 [[user(locn3)]];",
+        "uint idx [[user(locn4)]] [[flat]];",
+        "float weights_0 [[user(locn5)]];",
+        "float weights_1 [[user(locn6)]];",
     ]
     if shutil.which("xcrun") is not None:
         _compile(tmp_path, code, stem)

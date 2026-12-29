@@ -76,6 +76,7 @@ from ..post_depth_coverage import settle_post_depth_coverage
 from ..private_view_copies import copy_private_views
 from ..private_views import lower_private_views
 from ..program_words import WAVE_WORDS
+from ..pulled_inputs import interpolate_inputs
 from ..quad_inputs import lower_quad_inputs
 from ..ray_queries import adapt_ray_queries
 from ..resource_shadows import rename_workgroup_shadows
@@ -245,3 +246,4 @@ def run(program, report, entry_point=None) -> None:
     share_barriers_in_branches(program, report.target, align_exits=True)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
+    interpolate_inputs(program, report.target)
