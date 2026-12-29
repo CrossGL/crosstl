@@ -168,6 +168,43 @@ def test_directx_indexed_position_semantic_cannot_move_to_another_slot(
     assert module is None and reason["outcome"] == "interface-changed"
 
 
+@pytest.mark.parametrize("origin", ["glsl", "gles", "wgsl", "rust", "spirv"])
+def test_inclusive_slang_vertex_input_keeps_only_an_inactive_signed_base(origin):
+    plain = _PLAIN.replace('"draw" %2 %3', '"draw" %2 %3 %10') + """%8 = OpTypeInt 32 1
+%9 = OpTypePointer Input %8
+%10 = OpVariable %9 Input
+OpDecorate %10 BuiltIn VertexIndex
+%1 = OpFunction %12 None %13
+%14 = OpLoad %5 %2
+OpStore %3 %14
+OpFunctionEnd
+"""
+    retained = plain + """%11 = OpVariable %9 Input
+OpDecorate %11 BuiltIn BaseVertex
+"""
+    active = retained.replace('"draw" %2 %3 %10', '"draw" %2 %3 %10 %11')
+    entry = vulkan_vertices.entry
+    assert entry(retained, "vertex-index", "slang", origin) == ("draw", 0, True)
+    for wrong in (
+        plain,
+        active,
+        retained.replace("OpTypeInt 32 1", "OpTypeInt 32 0"),
+        retained.replace("BaseVertex", "BaseInstance"),
+        retained + "%15 = OpLoad %8 %11\n",
+        retained + "%16 = OpVariable %9 Input\nOpDecorate %16 BuiltIn BaseVertex\n",
+    ):
+        with pytest.raises(InterfaceChanged):
+            entry(wrong, "vertex-index", "slang", origin)
+    for active_origin in ("hlsl", "slang", "crossgl"):
+        assert entry(active, "vertex-index", "slang", active_origin) == (
+            "draw",
+            0,
+            True,
+        )
+        with pytest.raises(InterfaceChanged):
+            entry(retained, "vertex-index", "slang", active_origin)
+
+
 def test_vertex_strictly_rejects_undeclared_index_inputs_and_active_point_size():
     index = _PLAIN.replace('"draw" %2 %3', '"draw" %2 %3 %10') + """%8 = OpTypeInt 32 0
 %9 = OpTypePointer Input %8

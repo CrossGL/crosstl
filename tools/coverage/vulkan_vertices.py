@@ -133,12 +133,34 @@ def entry(
     block_members = 0
     attributes = []
     interface_types = set()
+    # -preserve-params keeps the signed BaseVertex declaration even when an
+    # inclusive index uses VertexIndex directly. It must remain outside the
+    # interface with no loads, and still requires DrawParameters. The CrossGL
+    # template copies a whole input structure at -O0, including the relative
+    # ID, before replacing its member. That base input remains active.
+    retained_base = (
+        name == "vertex-index"
+        and language == "slang"
+        and origin in ("glsl", "gles", "rust", "spirv", "wgsl")
+    )
     for key, (op, words) in definitions.items():
         if op != "OpVariable" or words[1] in ("Private", "Function"):
             continue
         pointer, storage = words[:2]
         opcode, args = definitions[pointer]
         tag = decorations.pop(key, [])
+        if (
+            retained_base
+            and key not in interface
+            and storage == "Input"
+            and tag == ["BuiltIn", "BaseVertex"]
+            and opcode == "OpTypePointer"
+            and args[0] == storage
+            and definitions[args[1]] == ("OpTypeInt", ["32", "1"])
+            and not any(key in operands for _, operands in definitions.values())
+        ):
+            attributes.append("inactive BaseVertex")
+            continue
         # SPIR-V round trips may keep an unused PointSize declaration
         # outside the entry interface. Never accept an active extra output.
         if (
@@ -200,7 +222,7 @@ def entry(
         index, base = _INDICES[name]
         expected_attributes.append(index)
         if _uses_base(name, language, origin or language):
-            expected_attributes.append(base)
+            expected_attributes.append("inactive BaseVertex" if retained_base else base)
             parameters = True
         # rust-gpu declares the indexed profile's capability on both modules.
         if language == "rust":
