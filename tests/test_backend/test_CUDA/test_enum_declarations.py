@@ -283,6 +283,53 @@ HIDDEN.update(
         ),
     }
 )
+# The enumeration has its name back behind each of these.
+HIDDEN.update(
+    {
+        "loop over branches without braces": (
+            MODE
+            + KERNEL
+            % "for (int Mode = 2; Mode < 3; ++Mode) if (Mode == 1) o[0] = Mode; else { enum Mode m = On; o[0] = m + Mode; } Mode n = On; o[0] = o[0] * 10 + n;",
+            75,
+        ),
+        "loops in loops": (
+            MODE
+            + KERNEL
+            % "for (int Mode = 2; Mode < 3; ++Mode) for (int i = 0; i < 2; i++) if (i) o[0] += Mode; else if (Mode == 1) o[0] = 0; else { enum Mode m = On; o[0] = m + Mode; } Mode n = On; o[0] = o[0] * 10 + n;",
+            95,
+        ),
+        "loop with a do loop": (
+            MODE
+            + KERNEL
+            % "for (int Mode = 2; Mode < 3; ++Mode) do { enum Mode m = On; o[0] = m + Mode; } while (o[0] < 1); Mode n = On; o[0] = o[0] * 10 + n;",
+            75,
+        ),
+        "pointer after a variable": (
+            MODE
+            + KERNEL
+            % "{ int a = 2, *Mode = &a; enum Mode m = On; o[0] = (int)m + *Mode; } Mode n = On; o[0] = o[0] * 10 + n;",
+            75,
+        ),
+        "variables after a block": (
+            MODE
+            + KERNEL
+            % "{ if (o[0] > 9) { o[0] = 1; } int a = 1, Mode = a + 1; enum Mode m = On; o[0] = m + Mode; } Mode n = On; o[0] = o[0] * 10 + n;",
+            75,
+        ),
+        "variables of a loop": (
+            MODE
+            + KERNEL
+            % "for (int i = 0, Mode = 2; i < 1; i++) { enum Mode m = On; o[0] = m + Mode; } Mode n = On; o[0] = o[0] * 10 + n;",
+            75,
+        ),
+        "array and reference": (
+            MODE
+            + KERNEL
+            % "{ int a[2] = {1, 2}, Mode[2] = {3, 4}; int& b = a[1]; enum Mode m = On; o[0] = m + Mode[1] - b; } Mode n = On; o[0] = o[0] * 10 + n;",
+            75,
+        ),
+    }
+)
 CALLER = "\nfloat* o; void compute_main() { int v[1] = {0}; k(v); o[0] = v[0]; }\n"
 
 
@@ -298,3 +345,16 @@ def test_metal_reads_the_enumeration_too(translate, source, expected):
     code = translate(source, "metal")
     # An enumeration of a structure is read as its value.
     assert re.search(r"(_(On|R)|int q) = \d;", code)
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_a_name_in_brackets_hides_the_enumeration(tmp_path, target):
+    # HIP's parser reads this declaration as a cast.
+    body = (
+        "{ int a = 2; int (*Mode) = &a; enum Mode m = On; o[0] = m + *Mode; } "
+        "Mode n = On; o[0] = o[0] * 10 + n;"
+    )
+    path = tmp_path / "program.cu"
+    path.write_text(MODE + KERNEL % body, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert run_on_host(tmp_path, code + CALLER, {"o": [0]})["o"] == [75]

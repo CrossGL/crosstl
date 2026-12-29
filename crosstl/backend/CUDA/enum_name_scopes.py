@@ -27,6 +27,11 @@ _NOT_TYPES = _SPECIFIERS | {
     *("__host__", "__forceinline__", "__inline__", "__global__", "kernel", "__kernel"),
     *("read_only", "write_only", "read_write"),
 }
+_TYPES = re.compile(
+    r"(unsigned|signed|u?(char|short|int|long|longlong)|bool|float|double|half|u?int(8|16|32|64)|size)([1-4]|_t)?"
+    r"|auto|wchar_t|ptrdiff_t|uintptr_t|intptr_t"
+)
+_CONTROL = ("for", "if", "while", "switch")
 # What comes before a declaration that starts a statement, and before one between brackets.
 _STATEMENT_STARTS = (";", "{", "}", ":")
 _LIST_STARTS = ("(", ",", "<")
@@ -38,6 +43,7 @@ class _Block:
     def __init__(self, text, start, opened):
         header = text[start:opened]
         self.opened, self.closed = opened, len(text)
+        self.typedef = "typedef" in header
         self.name, self.bases, self.record = None, (), False
         at = next(
             (at for at, word in enumerate(header) if word in _SCOPE_KEYWORDS), None
@@ -82,10 +88,12 @@ class EnumNameScopes:
             for item in enums
             if self.text[item.keyword - 1 : item.keyword] != ["typedef"]
         }
+        self.types = self._type_names()
         self.declared, self.ranges, self.members = set(), [], {}
         for index, word in enumerate(self.text):
-            if index and word in names and self._declares(index):
-                self._add(index)
+            declarator = self._declarator(index) if word in names else None
+            if declarator is not None:
+                self._add(index, *declarator)
         for item in enums:
             for first, _last in split_list(self.text, item.opened + 1, item.closed - 1):
                 if self.text[first] in names:
@@ -130,17 +138,33 @@ class EnumNameScopes:
             if word in ("{", "}", ";") or word.startswith("#"):
                 start = index + 1
 
-    def _add(self, index):
+    def _type_names(self):
+        """The names of the program's types, which start a declaration such as ``Data (*first) = &data;``."""
+        text = self.text
+        types = {block.name for block in self.blocks.values() if block.name} | set(
+            self.names
+        )
+        for index, word in enumerate(text[:-2]):
+            if word == "using" and text[index + 2] == "=" or word in _TYPE_KEYWORDS:
+                types.add(text[index + 1])
+            elif word == "typename":
+                types.add(text[index + 1])
+            elif word == "typedef":
+                types.add(text[text.index(";", index) - 1])
+        return types
+
+    def _add(self, index, start, end):
+        """Hide the enumeration behind the declarator of ``index``, the tokens from ``start`` to ``end``."""
         self.declared.add(index)
         block, first = self.block_at[index], index
-        if not self.in_brackets[index] and not self._is_template_parameter(index):
+        if not self.in_brackets[start] and not self._is_template_parameter(index):
             if block is None or block.name is not None:
                 name = "" if block is None else block.name
                 self.members.setdefault(name, set()).add(self.text[index])
             if block is not None and block.record:
                 # The functions before a member see it too.
                 first = block.opened
-        self.ranges.append((self.text[index], first, self._scope_end(index)))
+        self.ranges.append((self.text[index], first, self._scope_end(end)))
 
     def _add_enumerator(self, item, index):
         name, block = self.text[index], self.block_at[item.keyword]
@@ -171,7 +195,7 @@ class EnumNameScopes:
                 and self._scope(index + 1) in records
                 and (self.block_at[index] is None or self.block_at[index].name)
             ):
-                end = self._statement_end(index + 2)
+                end = self._function_end(index + 2)
                 self.ranges.extend(
                     (name, index + 2, end)
                     for name in self.members.get(self._scope(index + 1), ())
@@ -198,23 +222,52 @@ class EnumNameScopes:
                 break
         return index
 
-    def _declares(self, index) -> bool:
+    def _declarator(self, index):
+        """``(start, end)``, the first and the last token of the declarator of ``index``: ``(*Mode)`` for ``Mode`` in
+        ``int (*Mode) = &n;``. ``None`` where the name is used and not declared."""
         text = self.text
-        after = text[index + 1 : index + 2]
         if index in self.behind_bodies:
-            return True
-        if after == ["::"] or text[index - 1] in (".", "->", "::"):
-            return False
-        if text[index - 1] == ",":
-            return after in (
-                [[mark] for mark in ";,=[({"]
-            ) and self._is_later_declarator(index)
-        at = index - 1
-        while at >= 0 and text[at] in _QUALIFIERS:
-            at -= 1
+            return index, index
+        start = end = index
+        grouped = False
+        while True:
+            while start and text[start - 1] in _QUALIFIERS:
+                start -= 1
+            suffix = end
+            while text[suffix + 1 : suffix + 2] == ["["]:
+                suffix = (self.source.closing(suffix + 1) or len(text)) - 1
+            if not start or [text[start - 1], *text[suffix + 1 : suffix + 2]] != [
+                "(",
+                ")",
+            ]:
+                break
+            start, end, grouped = start - 1, suffix + 1, True
+        before, after = text[start - 1] if start else ";", text[end + 1 : end + 2]
+        if after == ["::"] or before in (".", "->", "::"):
+            return None
+        if before == ",":
+            declares = self._is_later_declarator(start)
+        elif before == "}":
+            # ``struct { int n; } *Mode;``
+            declares = any(
+                block.closed == start - 1
+                and block.name is not None
+                and not block.typedef
+                for block in self.blocks.values()
+            )
+        else:
+            declares = self._is_first_declarator(start, after == ["("], grouped)
+        return (start, end) if declares else None
+
+    def _is_first_declarator(self, start, called, grouped) -> bool:
+        """Whether a type and the start of a declaration come before the declarator at ``start``."""
+        text, at = self.text, start - 1
         if at >= 0 and text[at] == ">":
             at = self._before_angles(at)
         if at < 0 or not _WORD.fullmatch(text[at]) or text[at] in _NOT_TYPES:
+            return at >= 0 and text[at] in _SPECIFIERS and self._starts_with_type(at)
+        if grouped and not self._is_type(text[at]):
+            # ``change(Mode);`` and ``change(*Mode);``
             return False
         while at > 1 and text[at - 1] == "::" and _WORD.fullmatch(text[at - 2]):
             at -= 2
@@ -222,30 +275,95 @@ class EnumNameScopes:
             if text[at] in ("return", "case", "throw", "new", "goto", "using"):
                 return False
             at -= 1
-        start = text[at] if at >= 0 else ";"
-        if start in _STATEMENT_STARTS or start.startswith("#") or start in (">", "::"):
+        before = text[at] if at >= 0 else ";"
+        if before in _STATEMENT_STARTS or before.startswith("#"):
             return True
-        # ``alignas(16) int Mode;`` and ``if (n) int Mode(3);`` against ``(n) Mode``.
-        return start in (")", "]") or (start in _LIST_STARTS and after != ["("])
+        if before in (">", "::", ")", "]"):
+            # ``template <typename T> int Mode(T);``, ``alignas(16) int Mode;`` and ``if (n) int Mode(3);``
+            return True
+        if before not in _LIST_STARTS:
+            return False
+        # ``for (int Mode(3); ...)`` and not the argument ``scale * Mode(3)``.
+        return not called or text[at - 1 : at] in (["for"], ["if"], ["while"])
+
+    def _starts_with_type(self, at) -> bool:
+        """Whether a type comes before the specifiers that end at ``at``: ``int const Mode``."""
+        while at >= 0 and self.text[at] in _SPECIFIERS:
+            at -= 1
+        return at >= 0 and self._is_type(self.text[at])
+
+    def _is_type(self, word) -> bool:
+        return bool(_TYPES.fullmatch(word)) or word in self.types
 
     def _is_later_declarator(self, index) -> bool:
-        """Whether the comma before ``index`` separates the variables of a declaration: ``int first, Mode;``."""
-        text, depth = self.text, 0
-        for at in range(index - 1, -1, -1):
-            if text[at] in (")", "]", "}"):
+        """Whether the comma before ``index`` separates the variables of a declaration: ``int first, *Mode;``."""
+        text, at = self.text, index - 1
+        while at >= 0:
+            word = text[at]
+            if word in (")", "]", "}"):
+                opened = self._opening(at)
+                if word == "}" and self._is_block(opened):
+                    if self.blocks[opened].name is not None:
+                        # The type of ``enum { Off } first, Mode;``.
+                        return True
+                    break
+                at = opened
+            elif word == "(":
+                # The variables of ``for (int first = 0, Mode = 1; ...)``, and neither arguments nor parameters.
+                if text[at - 1] not in _CONTROL:
+                    return False
+                break
+            elif word in ("[", "<"):
+                return False
+            elif word == "{":
+                if not self._is_block(at):
+                    return False
+                break
+            elif word in (";", ":") or word.startswith("#"):
+                break
+            at -= 1
+        return self._is_declaration(at + 1)
+
+    def _is_declaration(self, at) -> bool:
+        """Whether the statement at ``at`` starts with a type and a name: ``int first`` and not ``first = 1``."""
+        text = self.text
+        while text[at] in _SPECIFIERS or text[at] in _SCOPE_KEYWORDS + ("typename",):
+            at += 1
+        if not _WORD.fullmatch(text[at]) or text[at] in _NOT_TYPES:
+            return False
+        known = self._is_type(text[at])
+        while _WORD.fullmatch(text[at]) and _WORD.fullmatch(text[at + 1]):
+            at += 1
+            known = True
+        while text[at + 1] == "::":
+            at += 2
+            known = known or self._is_type(text[at])
+        if text[at + 1] == "<":
+            at = (self.source.closing_angle(at + 1) or at + 2) - 2
+        return known or (
+            text[at + 1] in _QUALIFIERS and bool(_WORD.fullmatch(text[at + 2]))
+        )
+
+    def _opening(self, index) -> int:
+        """The index of the bracket that the one at ``index`` closes."""
+        depth = 0
+        for at in range(index, -1, -1):
+            if self.text[at] in (")", "]", "}"):
                 depth += 1
-            elif text[at] in ("(", "[", "{"):
-                if depth == 0:
-                    # A block and not the braces of an initial value.
-                    return text[at] == "{" and (
-                        at == 0
-                        or self.blocks[at].name is not None
-                        or text[at - 1] in (")", ";", "{", "}", ":", "else", "do")
-                    )
+            elif self.text[at] in ("(", "[", "{"):
                 depth -= 1
-            elif text[at] == ";" and depth == 0:
-                return True
-        return True
+                if depth == 0:
+                    return at
+        return 0
+
+    def _is_block(self, opened) -> bool:
+        """Whether the brace at ``opened`` starts a block or a type, and not an initial value."""
+        before = self.text[opened - 1] if opened else ";"
+        return (
+            self.blocks[opened].name is not None
+            or before in (")", ";", "{", "}", ":", "else", "do", "try", "const")
+            or before.startswith("#")
+        )
 
     def _is_template_parameter(self, index) -> bool:
         return self._template_start(index) is not None
@@ -260,32 +378,68 @@ class EnumNameScopes:
         return None
 
     def _scope_end(self, index) -> int:
-        """The index where the scope of what is declared at ``index`` ends."""
+        """The index where the scope of the declarator that ends at ``index`` ends."""
         template = self._template_start(index)
         if template is not None:
             closed = self.source.closing_angle(template)
-            return self._statement_end(closed or index + 1)
+            return self._function_end(closed or index + 1)
         text, depth = self.text, 0
         for at in range(index + 1, len(text)):
             if text[at] in ("(", "[", "{"):
                 depth += 1
             elif text[at] in (")", "]", "}"):
                 if depth == 0:
-                    return at if text[at] == "}" else self._statement_end(at + 1)
+                    return at if text[at] == "}" else self._list_end(at)
                 depth -= 1
         return len(text)
 
+    def _list_end(self, closed) -> int:
+        """The end of the statement or function whose parentheses close at ``closed``."""
+        keyword = self._opening(closed) - 1
+        if self.text[keyword] == "constexpr":
+            keyword -= 1
+        if keyword >= 0 and self.text[keyword] in _CONTROL:
+            return self._statement_end(keyword)
+        return self._function_end(closed + 1)
+
     def _statement_end(self, index) -> int:
-        """The end of the function, loop or statement after the parentheses that declare a variable."""
+        """The index behind the statement at ``index``, with the statements that it controls."""
+        text = self.text
+        word = text[index] if index < len(text) else ";"
+        if word == "{":
+            return self.source.closing(index) or len(text)
+        if word in _CONTROL:
+            while index < len(text) and text[index] != "(":
+                index += 1
+            if index == len(text):
+                return index
+            end = self._statement_end(self.source.closing(index) or len(text))
+            if word == "if" and text[end : end + 1] == ["else"]:
+                end = self._statement_end(end + 1)
+            return end
+        if word == "do":
+            # ``while (test);`` ends as a statement without a body does.
+            return self._statement_end(self._statement_end(index + 1))
+        if word in ("case", "default") or text[index + 1 : index + 2] == [":"]:
+            while index < len(text) and text[index] != ":":
+                index += 1
+            return self._statement_end(index + 1)
+        while index < len(text) and text[index] != ";":
+            if text[index] in ("(", "[", "{"):
+                index = self.source.closing(index) or len(text)
+            else:
+                index += 1
+        return index + 1
+
+    def _function_end(self, index) -> int:
+        """The end of the function or structure whose parameters end before ``index``."""
         text, initializers = self.text, False
         while index < len(text) and text[index] != ";":
             initializers = initializers or text[index] == ":"
             if text[index] == "{":
                 closed = self.source.closing(index) or len(text)
                 # ``Data(int Mode) : first{Mode} { ... }``
-                if not (initializers and _WORD.fullmatch(text[index - 1])) and text[
-                    closed : closed + 1
-                ] != ["else"]:
+                if not (initializers and _WORD.fullmatch(text[index - 1])):
                     return closed
                 index = closed
             elif text[index] in ("(", "["):
