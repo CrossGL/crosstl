@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import lowering, rustgpu, validators, vulkan_vertices
 from .model import DIRECTIONS, PAIR, Feature, Result
@@ -104,19 +105,30 @@ def accepts(result: Result) -> bool:
     )
 
 
+def _wgsl_mask(language: str, name: str) -> bool:
+    return language == "wgsl" and name in ("sample-mask-input", "sample-mask")
+
+
+def compilers(language: str, name: str) -> tuple[str, ...]:
+    """The compilers that produce one side of a Vulkan draw."""
+    if _wgsl_mask(language, name):
+        return ("naga", "dxc")
+    return (validators.TOOLS[language],)
+
+
 def tools(results: list[Result]) -> set[str]:
     """All stages of a draw can involve compilers outside the target row."""
-    compilers = set()
+    required = set()
     for row in results:
         if accepts(row) and any(
             device.startswith("vulkan-")
             for device in (row.runtime, *row.runtime_failures)
         ):
-            compilers.update(("glslangValidator", "spirv-as", "spirv-dis", "spirv-val"))
-            compilers.add(validators.TOOLS[row.feature.language])
+            required.update(("glslangValidator", "spirv-as", "spirv-dis", "spirv-val"))
+            required.update(compilers(row.feature.language, row.feature.name))
             if row.into:
-                compilers.add(validators.TOOLS[row.into])
-    return compilers
+                required.update(compilers(row.into, row.feature.name))
+    return required
 
 
 def _primitive(x: int, y: int) -> int:
@@ -430,6 +442,48 @@ def _fixture(source: Path, shader: str):
     return binary, ""
 
 
+def _lower_wgsl_mask(source: str, location: int):
+    """Naga 30 emits scalar SPIR-V SampleMask, forbidden by VUID-SampleMask-SampleMask-04359.
+
+    Its HLSL writer emits SV_Coverage. Feed that output unchanged to DXC, which
+    produces the required one-word array on both input and output.
+    """
+    from tests.conformance.interface import InterfaceChanged
+
+    naga = validators.command("naga")
+    if not naga or not lowering.can_lower("hlsl"):
+        return "", "WGSL sample masks require naga, dxc and spirv-dis"
+    with TemporaryDirectory(prefix="crosstl-mask-") as folder:
+        Path(folder, "probe.wgsl").write_text(source, encoding="utf-8")
+        compiled = validators.run(
+            [*naga, "--shader-model", "60", "probe.wgsl", "probe.hlsl"], folder
+        )
+        output = Path(folder, "probe.hlsl")
+        if not compiled.accepted or not output.is_file():
+            return (
+                "",
+                f"naga could not lower the WGSL sample mask to HLSL: {compiled.log}",
+            )
+        code = output.read_text(encoding="utf-8")
+
+    # DXC assigns location zero to a lone varying regardless of its semantic
+    # index. Check the actual entry input that naga wrote before that renumbering.
+    entries = re.findall(r"^\w+\s+(\w+)\(\s*(FragmentInput_\w+)\s+\w+\s*\)", code, re.M)
+    if len(entries) != 1:
+        return "", "expected one naga fragment entry with a stage input"
+    symbol, inputs = entries[0]
+    fields = re.search(rf"^struct {inputs}\s*\{{([^{{}}]*)\}};", code, re.M)
+    if not fields:
+        return "", "could not identify naga fragment input fields"
+    if re.findall(r"\bfloat2\s+\w+\s*:\s*(\w+)", fields[1]) != [f"LOC{location}"]:
+        raise InterfaceChanged(
+            f"Expected one WGSL vec2<f32> input at location {location}"
+        )
+    return lowering.lower(
+        "hlsl", code, symbol, stage="fragment", debug=False, keep_bindings=True
+    )
+
+
 def _lower(language: str, source: str, profile: str, stage="fragment"):
     if language == "spirv":
         return source, ""
@@ -569,7 +623,14 @@ def _module(
                 "outcome": "interface-changed",
                 "message": "Expected one TEXCOORD0 input",
             }
-    text, reason = _lower(language, source, profile, stage)
+    if _wgsl_mask(language, name):
+        try:
+            text, reason = _lower_wgsl_mask(source, uv_location)
+        except InterfaceChanged as error:
+            return None, {"outcome": "interface-changed", "message": str(error)}
+        uv_location = 0
+    else:
+        text, reason = _lower(language, source, profile, stage)
     if not text:
         return None, {"outcome": "unavailable", "message": reason}
     folder.mkdir()
@@ -783,7 +844,10 @@ def run(items, selection, root: Path):
             label = f"{i:05d}-{side}"
             location = 0 if capture else _uv_location(source, language)
             profile = row.rust_profile if language == "rust" else ""
-            helper, reason = fixture(location, _variant(name))
+            # Naga preserves the original WGSL location in the HLSL semantic.
+            # DXC binds that single input at zero after the check in _lower_wgsl_mask.
+            fixture_location = 0 if _wgsl_mask(language, name) else location
+            helper, reason = fixture(fixture_location, _variant(name))
             options = {}
             if helper and name in _SAMPLES:
                 options["sample_reader"], reason = fixture(0, "reader")

@@ -295,6 +295,14 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
+scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
+For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
+for Vulkan. It checks the original input location in naga's HLSL semantic before DXC numbers
+the single varying at zero, validates the one-word array in the final SPIR-V and compares all
+four samples independently. Both compilers appear in the run metadata. Missing compiler or
+device support leaves the draw unmeasured.
+
 The Linux job runs fifteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
 The browser compiles the native and translated stages unchanged, each with the same companion
 stage. Five vertex probes capture positions and point size by transform feedback across three

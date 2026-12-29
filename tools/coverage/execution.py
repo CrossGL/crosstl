@@ -2033,11 +2033,12 @@ def _judge(
         )
     compilers = " and ".join(
         dict.fromkeys(
-            validators.TOOLS[spoken]
+            compiler
             for spoken in (
                 languages(result) if webgpu_words is None else (result.into,)
             )
             if spoken != "spirv"
+            for compiler in vulkan_draws.compilers(spoken, result.feature.name)
         )
     )
     if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
