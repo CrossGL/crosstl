@@ -105,6 +105,32 @@ def test_child_nodes_yield_each_child_object_once_in_field_order():
     ]
 
 
+def test_child_nodes_release_transient_extension_field_names():
+    class FieldName(str):
+        pass
+
+    root = A.ASTNode()
+    field = FieldName("extension_payload")
+    field_ref = weakref.ref(field)
+    child = _leaf("x")
+    setattr(root, field, child)
+    assert list(root.child_nodes()) == [child]
+    del field, root
+    gc.collect()
+    assert field_ref() is None
+
+
+def test_child_nodes_skip_metadata_before_testing_field_values():
+    class Annotations(dict):
+        def __bool__(self):
+            raise AssertionError("metadata is outside the structural walk")
+
+    root = A.ASTNode()
+    root.annotations = Annotations(hidden=_leaf("metadata"))
+    root.item = _leaf("x")
+    assert list(root.child_nodes()) == [root.item]
+
+
 def test_walk_visits_the_nodes_child_nodes_yields():
     node = _node_with_every_field_kind()
     walked = list(node.walk())
