@@ -233,7 +233,7 @@ def test_half_square_reference_checks_the_active_lanes_and_unused_words(tmp_path
     path = tmp_path / "half.spvasm"
     path.write_text(_SQUARE)
     case = execution._case(
-        "00000-native", path, "spirv", data, None, {}, 1, half_reference=reference
+        "00000-native", path, "spirv", data, None, {}, 1, word_reference=reference
     )
     output = _square_words(data[0])
     assert case.check(data, output)[0]

@@ -115,7 +115,7 @@ def test_native_low_and_high_words_and_guards_are_checked(tmp_path, index):
         None,
         {},
         1,
-        half_reference=reference,
+        word_reference=reference,
     )
     assert case.check(data, expected.copy())[0]
     assert not case.check(data, expected[:-1])[0]

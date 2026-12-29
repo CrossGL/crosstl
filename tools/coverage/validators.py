@@ -793,6 +793,25 @@ def _slang(
     return _dxc(output, generated, stage, entry, scratch)
 
 
+def checked_slang_hlsl(source: str) -> tuple[str, str]:
+    """Retain the HLSL the Slang compute validator and DXC checked, or why it is unavailable."""
+    if tool := missing("slang", "hlsl"):
+        return "", f"{tool} is not installed"
+    with tempfile.TemporaryDirectory(prefix="crosstl-slang-") as scratch:
+        name = "probe.slang"
+        Path(scratch, name).write_text(source)
+        try:
+            verdict = _slang(name, source, "compute", "", "hlsl", scratch)
+            if not verdict.accepted:
+                return "", (
+                    "validation timed out" if verdict.timed_out else "validation failed"
+                )
+            generated = Path(scratch, "probe.hlsl").read_text()
+        except FileNotFoundError:
+            return "", "missing compiler or HLSL output"
+        return (generated, "") if generated.strip() else ("", "empty HLSL output")
+
+
 def spirv_environment(assemblies: list[str]) -> str:
     """The oldest Vulkan environment that accepts every one of ``assemblies``, by the SPIR-V version each declares."""
     minor = max(

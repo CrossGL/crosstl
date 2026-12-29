@@ -185,12 +185,11 @@ class Kept:
         self.context = "\0".join((runtimes, identities, code_digest()))
         self.started = time.time()
 
-    def _path(self, result: Result, languages: tuple[str, str]) -> Path:
+    def _path(self, result: Result, languages: tuple[str, ...]) -> Path:
         parts = (
             self.context,
             *languages,
-            _compilers(languages[0]),
-            _compilers(languages[1]),
+            *(_compilers(language) for language in languages),
             repr(result.feature),
             result.direction,
             result.into,
@@ -201,7 +200,7 @@ class Kept:
         )
         return self.folder / hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
-    def lookup(self, result: Result, languages: tuple[str, str]) -> Result | None:
+    def lookup(self, result: Result, languages: tuple[str, ...]) -> Result | None:
         """``result`` with the verdict a run kept for it, or ``None``."""
         path = self._path(result, languages)
         try:
@@ -212,7 +211,7 @@ class Kept:
         os.utime(path)
         return replace(result, **{name: kept[name] for name in FIELDS})
 
-    def store(self, result: Result, languages: tuple[str, str], judged: Result) -> None:
+    def store(self, result: Result, languages: tuple[str, ...], judged: Result) -> None:
         """Keep ``judged``, the verdict of ``result``'s run, when the runtime gave one."""
         if not judged.runtime:
             return
