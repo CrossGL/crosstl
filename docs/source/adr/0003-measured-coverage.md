@@ -445,6 +445,13 @@ array. The `shuffle` and `shuffle2` rows check both selectors, including masks w
 Small integer-valued operands keep all three components of `cross` exact and its fourth lane must
 be zero. The vector memory checks exclude the half-precision overloads.
 
+The direct OpenCL C rows use full-width buffers for seven binary64 bit casts and the
+five `convert_double` spellings. On a little-endian 64-bit PoCL device with `cl_khr_fp64`,
+the host checks both words of each native result before comparing the translation.
+The bit casts preserve the original bits, including the sign of zero. Widening a finite
+binary32 value is exact in every rounding mode, so these checks cannot distinguish
+equivalent rounding suffixes. The pair and IR probes keep their original layouts.
+
 The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
 with the signedness of its operand and applies saturation after adding the accumulator.
 Signed accumulators have their own buffer. Unsigned ones use the next packed word.

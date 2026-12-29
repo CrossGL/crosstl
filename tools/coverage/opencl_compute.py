@@ -22,6 +22,7 @@ from . import (
     opencl_bitcasts,
     opencl_conversions,
     opencl_float_vectors,
+    opencl_fp64,
     opencl_groups,
     opencl_int_to_float,
     opencl_integers,
@@ -121,6 +122,8 @@ def output_difference(
     native: str, translated: str, feature: Feature | None = None
 ) -> str:
     """Prove a lost output argument or an incompatible store without dispatching an unsafe kernel."""
+    if feature and opencl_fp64.supports(feature):
+        return opencl_fp64.output_difference(feature, native, translated, _KERNEL)
     layout, translated = _layout_and_entry(native, translated, feature)
     for check in _SCALAR_CHECKS:
         entry = check.entry(translated)
@@ -166,10 +169,18 @@ def output_difference(
     return ""
 
 
+def exact_words(name, group):
+    """A direct comparison that verifies more than one word per work item."""
+    for check in (opencl_float_vectors, opencl_fp64):
+        if check.checked(name, group):
+            return check
+    return None
+
+
 def accepts(result: Result) -> bool:
     f = result.feature
-    if opencl_float_vectors.checked(f.name, f.group):
-        return opencl_float_vectors.accepts(result, _KERNEL)
+    if check := exact_words(f.name, f.group):
+        return check.accepts(result, _KERNEL)
     if opencl_groups.checked(f.name, f.group):
         from . import execution
 
@@ -295,10 +306,12 @@ def _compare(queue, name, group, sources, started):
     grouped = opencl_groups.checked(name, group)
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
-    vector = opencl_float_vectors.checked(name, group)
-    if vector:
+    exact = exact_words(name, group)
+    if exact:
+        if exact is opencl_fp64 and not opencl_fp64.available(queue.device):
+            return {"unrun": opencl_fp64.UNAVAILABLE}
         kind = "uint"
-        inputs, expected = opencl_float_vectors.prepare(name)
+        inputs, expected = exact.prepare(name)
         initial = np.resize(initial, len(expected) + _GUARD_WORDS)
     elif group in opencl_atomics.OPERATIONS:
         try:
@@ -343,13 +356,13 @@ def _compare(queue, name, group, sources, started):
         return {"unrun": f"native probe failed: {str(error)[:350]}"}
     if reference is None:
         return {"unrun": "native probe changed an input or a guard"}
-    if vector:
+    if exact:
         differences = np.flatnonzero(reference != expected)
         if len(differences):
             i = int(differences[0])
             return {
                 "unrun": (
-                    f"{opencl_float_vectors.MISMATCH}\n"
+                    f"{exact.MISMATCH}\n"
                     f"Native word {i} is 0x{reference[i]:08x}, expected 0x{expected[i]:08x}."
                 )
             }

@@ -507,6 +507,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "dot",
             "native vector result differs from the expected words",
         ),
+        (
+            "as_double",
+            "as-type",
+            "as_half",
+            "native binary64 result differs from the expected words\n"
+            "Native word 1 is 0x00000001, expected 0x00000000.",
+        ),
+        (
+            "convert_double_rte",
+            "explicit-conversions",
+            "convert_float_rte",
+            "native binary64 result differs from the expected words",
+        ),
     ],
 )
 def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):

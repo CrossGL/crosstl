@@ -20,6 +20,7 @@ from . import (
     linking,
     metal_reflection,
     opencl_atomics,
+    opencl_fp64,
     opencl_wide,
     optix,
     placeholders,
@@ -355,6 +356,10 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
             dialect = probes.DIALECTS[language]
             source = gles_shared.source(feature.name, dialect)
             return probes.Probe(language, source, dialect.entry, dialect.suffix)
+    if language in ("opencl", "crossgl") and opencl_fp64.supports(feature):
+        dialect = probes.DIALECTS[language]
+        source, reads = opencl_fp64.kernel(feature, dialect)
+        return probes.Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
         from . import webgl
 
