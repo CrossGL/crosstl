@@ -381,6 +381,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_point_coordinates",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample",
         "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_routes_both_halves",
+        "tests/conformance/test_vulkan_draw.py::test_lavapipe_captures_vertex_positions",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",

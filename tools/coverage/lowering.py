@@ -96,7 +96,7 @@ _DEBUG_OR_ANNOTATION = re.compile(
 AUTO_LOCATIONS = {"glsl": ("--auto-map-locations",)}
 # GLSL for Vulkan has no gl_VertexID or gl_InstanceID: it names the vertex and instance index gl_VertexIndex and
 # gl_InstanceIndex (GL_KHR_vulkan_glsl), so OpenGL GLSL is lowered with those names. gl_InstanceIndex also counts the
-# draw's first instance, which a lowered probe, never drawn, does not observe.
+# draw's first instance, so the vertex capture worker always starts each draw at instance zero.
 VULKAN_NAMES = {"gl_VertexID": "gl_VertexIndex", "gl_InstanceID": "gl_InstanceIndex"}
 _OPENGL_NAME = re.compile(rf"\b(?:{'|'.join(VULKAN_NAMES)})\b")
 
@@ -122,6 +122,7 @@ def lower(
     raw_ids: bool = True,
     keep_bindings: bool = False,
     auto_locations: bool = False,
+    capture_position: bool = False,
     debug: bool = True,
     dx_layout: bool = False,
     shift_samplers: bool = False,
@@ -171,6 +172,10 @@ def lower(
             filled += validators.host_workgroup_overrides(source)
         if language == "slang":
             filled += validators.slang_conformance(source)
+        if capture_position and language == "wgsl" and stage == "vertex":
+            # Naga normally flips clip-space Y for the Vulkan viewport.
+            # The geometry reader captures Position before that conversion.
+            filled += ["--keep-coordinate-space"]
         if keep_bindings:
             filled += KEEP_BINDINGS.get(language, ())
         if auto_locations:
