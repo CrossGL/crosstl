@@ -51,7 +51,7 @@ def test_draws_require_a_matching_direct_row(language, name, width):
         "supported",
     )
     assert draws.accepts(row)
-    assert not draws.accepts(replace(row, direction=PAIR, into="spirv"))
+    assert not draws.accepts(replace(row, direction=PAIR, into=language))
     assert not draws.accepts(replace(row, reference="rust"))
     if language == "rust":
         assert row.rust_profile == rustgpu.FRAGMENT_DERIVATIVE
@@ -155,3 +155,101 @@ def test_vulkan_observes_gradient_direction_edges_mode_and_moved_pixels(tmp_path
     mode, both = checked[-2:]
     assert not mode.runtime and "derivative instruction" in mode.unrun
     assert not both.runtime and "pixel (0, 0)" in both.unrun
+
+
+def test_matrix_draws_require_two_exact_fragment_operations():
+    source = _feature()
+    partner = _feature("rust", "Derivative::dfdx_fine", 1)
+    assert derivatives.partners(source, partner)
+    assert derivatives.partners(partner, source)
+    assert derivatives.counterpart("glsl", "dFdxFine", "rust") == partner.name
+    assert not derivatives.counterpart("glsl", "fwidthFine", "hlsl")
+    for other in (
+        source,
+        replace(partner, stage="compute"),
+        replace(partner, signature=source.signature),
+        replace(partner, target=rustgpu.FRAGMENT_CORE),
+        _feature("hlsl", "ddy_fine", 2, "dFdyFine"),
+        _feature("slang", "ddx_coarse", 2, "dFdxCoarse"),
+    ):
+        assert not derivatives.partners(source, other)
+    row = Result(
+        source,
+        PAIR,
+        "supported",
+        into="rust",
+        partner_target=rustgpu.FRAGMENT_DERIVATIVE,
+    )
+    assert draws.accepts(row)
+    for invalid in (
+        replace(row, into="metal", partner_target=""),
+        replace(row, reference="rust"),
+        replace(row, direction="input"),
+        replace(row, partner_target=""),
+        replace(row, partner_target=rustgpu.FRAGMENT_CORE),
+    ):
+        assert not draws.accepts(invalid)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_pair_draws_keep_source_width_and_reject_wrong_lanes_and_mode(tmp_path):
+    device = runtimes.provision(runtimes.RUNTIMES["vulkan-lavapipe"])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not all(lowering.can_lower(lang) for lang in ("glsl", "hlsl")):
+        pytest.skip("needs the pinned GLSL and HLSL compilers")
+    if not validators.available("spirv"):
+        pytest.skip("needs the pinned SPIR-V tools")
+    glsl, hlsl = _feature(), _feature("hlsl", "ddx_fine", 2)
+    jobs = [(glsl, PAIR, "hlsl", hlsl), (hlsl, PAIR, "glsl", glsl)]
+    forward, back = runner.run(jobs, workers=1, keep=tmp_path)
+    for row in (forward, back):
+        assert row.outcome == "supported" and row.sources
+        assert draws.accepts(row) and not row.reference
+    folder = tmp_path / "glsl-to-hlsl" / glsl.name
+    assert (folder / "probe.frag").read_text() == probes.build(glsl, "glsl").source
+    assert (folder / "translated.hlsl").read_text() == runner.translate(
+        (folder / "probe.frag").read_text(),
+        ".frag",
+        runner.OUTPUT_BACKENDS["hlsl"],
+        runner.INPUT_BACKENDS["glsl"],
+        **runner.probe_options(glsl),
+    )
+    assert (folder / "draw-native.frag").read_text() == forward.sources[0]
+    assert (folder / "draw-translated.hlsl").read_text() == forward.sources[1]
+
+    def changed(row, old, new):
+        native, translated = row.sources
+        assert old in translated
+        return replace(row, sources=(native, translated.replace(old, new)))
+
+    checked, used = execution.run(
+        [
+            forward,
+            back,
+            changed(forward, "ddx_fine(", "ddy_fine("),
+            changed(back, "dFdxFine(", "dFdyFine("),
+            changed(forward, "ddx_fine(", "ddx_coarse("),
+            replace(
+                forward,
+                sources=(
+                    forward.sources[0].replace("dFdxFine(", "dFdyFine("),
+                    forward.sources[1],
+                ),
+            ),
+        ],
+        "vulkan-lavapipe",
+        workers=1,
+    )
+    assert used == ["vulkan-lavapipe"]
+    for result in checked[:2]:
+        assert result.runtime == used[0] and result.outcome == "supported"
+    for result, count in zip(checked[2:4], (48, 32)):
+        assert result.outcome == "wrong"
+        assert execution.failure(result.detail) == execution.DIVERGED
+        assert f"{count} output words differ" in result.detail
+    mode, reference = checked[4:]
+    assert not mode.runtime and "derivative instruction" in mode.unrun
+    assert not reference.runtime and "native probe" in reference.unrun

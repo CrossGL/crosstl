@@ -94,8 +94,22 @@ def supports(feature: Feature) -> bool:
 
 def accepts(result: Result) -> bool:
     if vulkan_derivatives.supports(result.feature, draw=True):
+        feature = result.feature
+        if result.reference:
+            return False
+        if result.direction == PAIR:
+            name = vulkan_derivatives.counterpart(
+                feature.language, feature.name, result.into
+            )
+            return bool(
+                name
+                and result.into != feature.language
+                and result.partner_target == vulkan_derivatives.profile(
+                    result.into, name
+                )
+            )
         return result.direction in DIRECTIONS and not (
-            result.into or result.reference or result.partner_target
+            result.into or result.partner_target
         )
     if not supports(result.feature) or result.reference:
         return False
@@ -886,10 +900,13 @@ def run(items, selection, root: Path):
                 origin = source
                 if side == "translated" and row.direction == "output":
                     origin = "crossgl"
+                # Validate the target spelling and compiler profile, even when
+                # the source language uses a different name for the operation.
+                operation = vulkan_derivatives.counterpart(source, name, language)
                 key = (
                     language,
                     text,
-                    name,
+                    operation or name,
                     location,
                     profile,
                     origin if capture else "",
@@ -937,7 +954,8 @@ def run(items, selection, root: Path):
                 route=route,
                 **options,
             )
-            jobs[job] = (label, name, language, module.mode_kept)
+            # Both halves must retain the source overload's component count.
+            jobs[job] = (label, name, source, module.mode_kept)
     if jobs:
         for path, result in zip(jobs, runtimes.execute(device, list(jobs), root)):
             label, name, language, mode_kept = jobs[path]

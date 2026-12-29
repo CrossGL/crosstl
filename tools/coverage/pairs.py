@@ -48,6 +48,7 @@ from . import (
     spirv_input,
     storage_writes,
     validators,
+    vulkan_derivatives,
 )
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 from .webgl_textures import NAMES as WEBGL_TEXTURES
@@ -868,6 +869,12 @@ def run_pair(
             return result("wrong", ignored)
     if stage != "compute":
         checked = result("supported")
+        if (
+            feature.language == source
+            and partner.language == target
+            and vulkan_derivatives.partners(feature, partner)
+        ):
+            return runner._derivative_draw(checked)
         if (
             execution.vulkan_draws.accepts(checked)
             and execution.vulkan_draws.supports(partner)

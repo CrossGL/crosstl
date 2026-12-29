@@ -446,9 +446,13 @@ def _derivative_draw(result: Result) -> Result:
     language = feature.language
     target = vulkan_derivatives.profile(language, feature.name)
     suffix = validators.suffix(language, "fragment")
+    into = result.into or language
+    partner = vulkan_derivatives.counterpart(language, feature.name, into)
+    profile = vulkan_derivatives.profile(into, partner)
 
     def keep(name, source):
-        _keep(feature, result.direction, language, "draw-" + name, source)
+        folder = f"to-{into}" if result.direction == PAIR else result.direction
+        _keep(feature, folder, language, "draw-" + name, source)
 
     native = vulkan_derivatives.source(feature)
     if language == "spirv":
@@ -468,29 +472,41 @@ def _derivative_draw(result: Result) -> Result:
     if not checked.accepted:
         return replace(result, unrun=f"invalid native derivative draw: {checked.log}")
     try:
-        if result.direction == "input":
-            crossgl = translate(
+        if result.direction == PAIR:
+            translated = translate(
                 native,
                 suffix,
-                "cgl",
+                OUTPUT_BACKENDS[into],
                 INPUT_BACKENDS[language],
                 **probe_options(feature),
             )
         else:
-            crossgl = vulkan_derivatives.source(feature, crossgl=True)
-        keep("probe.cgl", crossgl)
-        translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
+            if result.direction == "input":
+                crossgl = translate(
+                    native,
+                    suffix,
+                    "cgl",
+                    INPUT_BACKENDS[language],
+                    **probe_options(feature),
+                )
+            else:
+                crossgl = vulkan_derivatives.source(feature, crossgl=True)
+            keep("probe.cgl", crossgl)
+            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except (Refused, Broken) as error:
         outcome = "refused" if isinstance(error, Refused) else "wrong"
         return replace(result, outcome=outcome, detail=f"derivative draw: {error}")
-    keep("translated" + suffix, translated)
-    checked = _validated(language, translated, "fragment", "", target)
+    keep("translated" + validators.suffix(into, "fragment"), translated)
+    checked = _validated(into, translated, "fragment", "", profile)
     if not checked.accepted:
         return replace(
             result, outcome="wrong", detail=f"derivative draw: {checked.log}"
         )
     return replace(
-        result, feature=replace(feature, target=target), sources=(native, translated)
+        result,
+        feature=replace(feature, target=target),
+        partner_target=profile if result.direction == PAIR else "",
+        sources=(native, translated),
     )
 
 
