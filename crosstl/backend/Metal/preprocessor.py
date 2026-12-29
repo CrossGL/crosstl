@@ -72,8 +72,8 @@ from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
 from .elided_static_members import (
     name_elided_static_members,
-    named_structure,
     record_elided_static_member,
+    static_member_owners,
 )
 from .enum_declarations import enumerator_types
 from .enumerator_values import enumerator_values
@@ -1616,10 +1616,14 @@ class MetalPreprocessor(
             r"(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*::\s*"
             r"(?P<member>[A-Za-z_][A-Za-z0-9_]*)\b"
         )
-        for match in qualified_pattern.finditer(code):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
-            owner = named_structure(self, structs_by_owner, match)
+        for match, owner_name in static_member_owners(
+            self,
+            code,
+            qualified_pattern.finditer(code),
+            keys_by_member_name,
+            ignored_spans,
+        ):
+            owner = structs_by_owner.get(owner_name)
             if owner is None:
                 continue
             key = (owner.qualified_name or owner.name, match.group("member"))

@@ -14,12 +14,13 @@ each removed member is recorded, and ``name_elided_static_members`` writes it fo
 from __future__ import annotations
 
 import re
+from collections.abc import Container, Iterable, Iterator
 from typing import Any
 
 __all__ = [
     "name_elided_static_members",
-    "named_structure",
     "record_elided_static_member",
+    "static_member_owners",
 ]
 
 _USE_RE = re.compile(
@@ -35,17 +36,36 @@ def record_elided_static_member(
     preprocessor._elided_static_members[(owner, member.name)] = (member, value, named)
 
 
-def named_structure(
-    preprocessor: Any, structures: dict[str, Any], use: re.Match[str]
-) -> Any:
-    """The structure whose member ``use`` names, also ``Row::kSize`` with ``typedef Tile_float_2 Row;``."""
+def static_member_owners(
+    preprocessor: Any,
+    code: str,
+    uses: Iterable[re.Match[str]],
+    members: Container[str],
+    ignored_spans: list[tuple[int, int]],
+) -> Iterator[tuple[re.Match[str], str]]:
+    """Resolve qualified uses against the same source that supplied their offsets."""
 
-    owner = re.sub(r"\s*::\s*", "::", use.group("owner"))
-    return structures.get(owner) or structures.get(
-        preprocessor._resolve_struct_type_alias_at(
-            preprocessor._source_type_alias_bindings, owner, use.start()
+    aliases = None
+    for use in uses:
+        if (
+            use.group("member") not in members
+            or preprocessor._containing_span(use.start(), ignored_spans) is not None
+        ):
+            continue
+        # Moving methods out of structures shifts later alias declarations and
+        # scopes. An offset in the rewritten code can land in a different kernel
+        # in the original source, where the same alias names another type.
+        if aliases is None:
+            aliases = preprocessor._collect_local_type_alias_bindings(
+                code,
+                [(0, len(code))],
+                skip_spans=preprocessor._find_template_declaration_spans(code),
+            )
+        owner = re.sub(r"\s+", "", use.group("owner"))
+        resolved = preprocessor._resolve_struct_type_alias_at(
+            aliases, owner, use.start()
         )
-    )
+        yield use, resolved or owner
 
 
 def name_elided_static_members(preprocessor: Any, code: str) -> str:
@@ -56,28 +76,13 @@ def name_elided_static_members(preprocessor: Any, code: str) -> str:
         return code
     masked = preprocessor._mask_comments_and_literals(code)
     template_spans = preprocessor._find_template_declaration_spans(code)
-    aliases = None
     members = {member for _owner, member in elided}
     replacements = []
-    for match in _USE_RE.finditer(masked):
-        if match.group("member") not in members:
-            continue
-        owner = re.sub(r"\s+", "", match.group("owner"))
+    for match, owner in static_member_owners(
+        preprocessor, code, _USE_RE.finditer(masked), members, template_spans
+    ):
         found = elided.get((owner, match.group("member")))
         if found is None:
-            # ``typedef Tile_float_2 Row;`` makes ``Row::kSize`` a member of the tile.
-            if aliases is None:
-                aliases = preprocessor._collect_local_type_alias_bindings(
-                    code, [(0, len(code))], skip_spans=template_spans
-                )
-            owner = preprocessor._resolve_struct_type_alias_at(
-                aliases, owner, match.start()
-            )
-            found = elided.get((owner, match.group("member")))
-        if (
-            found is None
-            or preprocessor._containing_span(match.start(), template_spans) is not None
-        ):
             continue
         member, value, named = found
         replacements.append(
