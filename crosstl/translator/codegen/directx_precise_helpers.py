@@ -11,6 +11,7 @@ from ..math_namespaces import (
     METAL_FREE_ARITHMETIC_OPERATOR_PREFIXES,
     METAL_MATH_NAMESPACE_ANNOTATION,
 )
+from ..precise_trig import binary32_trig_support
 from ..refusals import DirectXRefusal
 from ..semantics.hlsl_geometry_streams import EMPTY_STREAM_VERTEX_ATTRIBUTE
 from ..semantics.hlsl_optix_reports import EMPTY_HIT_ATTRIBUTES
@@ -100,14 +101,12 @@ class DirectXPreciseHelperMixin:
     # saturation.  DXIL Hsin and Htan are not on every driver: WARP returns +0
     # for sinh(-0) and tanh(-0), NaN for tanh of operands whose exp(2|x|)
     # overflows, and 1 - 2^-24 for tanh(20).
-    HLSL_PRECISE_HYPERBOLIC_NAMES = frozenset({"sinh", "tanh"})
-    HLSL_PRECISE_HYPERBOLIC_TYPE = re.compile(
-        r"(float16_t|float|half|min16float)([234]?)"
-    )
+    HLSL_PRECISE_UNARY_NAMES = frozenset({"sinh", "tanh", "tan"})
+    HLSL_PRECISE_UNARY_TYPE = re.compile(r"(float16_t|float|half|min16float)([234]?)")
 
     def reset_hlsl_precise_helpers(self):
-        self.required_hlsl_precise_hyperbolic_helpers = set()
-        self.hlsl_precise_hyperbolic_helper_names = {}
+        self.required_hlsl_precise_unary_helpers = set()
+        self.hlsl_precise_unary_helper_names = {}
         self.required_hlsl_precise_difference_helpers = set()
         self.hlsl_precise_difference_helper_names = {}
         self.hlsl_precise_product_helper_names = {}
@@ -116,28 +115,31 @@ class DirectXPreciseHelperMixin:
         used_names = set(getattr(self, "function_return_types", {}))
         used_names.update(getattr(self, "global_variable_types", {}))
         used_names.update(getattr(self, "local_variable_types", {}))
+        # Names are allocated once per shader, sometimes while emitting the
+        # wrappers after the last function has left scope.
+        used_names.update(self.hlsl_wide_integer_reserved_names)
         used_names.update(getattr(self, "structs_by_name", {}))
         used_names.update(self.hlsl_trailing_zero_helper_names.values())
         used_names.update(self.hlsl_inverse_hyperbolic_helper_names.values())
-        used_names.update(self.hlsl_precise_hyperbolic_helper_names.values())
+        used_names.update(self.hlsl_precise_unary_helper_names.values())
         used_names.update(self.hlsl_precise_difference_helper_names.values())
         used_names.update(self.hlsl_precise_product_helper_names.values())
         return used_names
 
-    def hlsl_precise_hyperbolic_helper_name(self, operation, value_type):
+    def hlsl_precise_unary_helper_name(self, operation, value_type):
         key = (operation, value_type)
-        helper_name = self.hlsl_precise_hyperbolic_helper_names.get(key)
+        helper_name = self.hlsl_precise_unary_helper_names.get(key)
         if helper_name is None:
             used_names = self.hlsl_precise_helper_reserved_names()
             helper_name = f"__crossgl_precise_{operation}_{value_type}"
             while helper_name in used_names:
                 helper_name += "_"
-            self.hlsl_precise_hyperbolic_helper_names[key] = helper_name
+            self.hlsl_precise_unary_helper_names[key] = helper_name
         return helper_name
 
-    def generate_hlsl_precise_hyperbolic_call(self, func_name, args, *, call_node=None):
-        """Lower Metal ``precise::sinh``/``tanh`` to sign- and NaN-exact helpers."""
-        if func_name not in self.HLSL_PRECISE_HYPERBOLIC_NAMES or len(args) != 1:
+    def generate_hlsl_precise_unary_call(self, func_name, args, *, call_node=None):
+        """Lower explicitly precise Metal tangent and hyperbolic calls."""
+        if func_name not in self.HLSL_PRECISE_UNARY_NAMES or len(args) != 1:
             return None
         get_annotation = getattr(call_node, "get_annotation", None)
         if not callable(get_annotation) or (
@@ -158,22 +160,35 @@ class DirectXPreciseHelperMixin:
         if source_type is None:
             return None
         if self.is_hlsl_bfloat16_type(source_type):
-            self.required_hlsl_precise_hyperbolic_helpers.add((func_name, "float"))
-            helper_name = self.hlsl_precise_hyperbolic_helper_name(func_name, "float")
+            self.required_hlsl_precise_unary_helpers.add((func_name, "float"))
+            helper_name = self.hlsl_precise_unary_helper_name(func_name, "float")
             decoded = self.hlsl_bfloat16_to_float_expression(
                 self.generate_expression(args[0])
             )
             return self.hlsl_float_to_bfloat16_expression(f"{helper_name}({decoded})")
         mapped_type = self.map_type(source_type)
-        if self.HLSL_PRECISE_HYPERBOLIC_TYPE.fullmatch(mapped_type or "") is None:
+        if self.HLSL_PRECISE_UNARY_TYPE.fullmatch(mapped_type or "") is None:
             return None
-        self.required_hlsl_precise_hyperbolic_helpers.add((func_name, mapped_type))
-        helper_name = self.hlsl_precise_hyperbolic_helper_name(func_name, mapped_type)
+        self.required_hlsl_precise_unary_helpers.add((func_name, mapped_type))
+        helper_name = self.hlsl_precise_unary_helper_name(func_name, mapped_type)
         argument = self.generate_expression_with_expected(args[0], mapped_type)
         return f"{helper_name}({argument})"
 
-    def hlsl_precise_hyperbolic_scalar_helper(self, operation):
-        helper_name = self.hlsl_precise_hyperbolic_helper_name(operation, "float")
+    def hlsl_precise_unary_scalar_helper(self, operation):
+        helper_name = self.hlsl_precise_unary_helper_name(operation, "float")
+        if operation == "tan":
+            # WARP's native tan loses the low bits near pi/2. At 1.5654311f
+            # the resulting error also changes the gradient of complex tanh.
+            return binary32_trig_support(
+                {
+                    "evaluate": helper_name,
+                    "word": self.hlsl_precise_unary_helper_name("tan", "word"),
+                    "multiply_high": self.hlsl_precise_unary_helper_name(
+                        "tan", "multiply_high"
+                    ),
+                },
+                hlsl_tangent=True,
+            )
         if operation == "sinh":
             magnitude = "asuint(sinh(asfloat(magnitudeBits))) & 0x7fffffffu"
             comment = ""
@@ -202,19 +217,19 @@ class DirectXPreciseHelperMixin:
             "}\n"
         )
 
-    def hlsl_precise_hyperbolic_wrapper_helper(self, operation, value_type):
-        helper_name = self.hlsl_precise_hyperbolic_helper_name(operation, value_type)
-        scalar_helper = self.hlsl_precise_hyperbolic_helper_name(operation, "float")
-        scalar_type, lane_text = self.HLSL_PRECISE_HYPERBOLIC_TYPE.fullmatch(
+    def hlsl_precise_unary_wrapper_helper(self, operation, value_type):
+        helper_name = self.hlsl_precise_unary_helper_name(operation, value_type)
+        scalar_helper = self.hlsl_precise_unary_helper_name(operation, "float")
+        scalar_type, lane_text = self.HLSL_PRECISE_UNARY_TYPE.fullmatch(
             value_type
         ).groups()
 
         def narrowed(operand):
             result = f"{scalar_helper}((float){operand})"
-            # Metal rounds a binary32 sinh beyond 65520 to infinity, but a
+            # Metal rounds a binary32 result beyond 65520 to infinity, but a
             # native float16_t conversion clamps it to 65504 on WARP.  tanh's
             # magnitude never exceeds one, so its native narrowing is exact.
-            if operation == "sinh" and scalar_type == "float16_t":
+            if operation in {"sinh", "tan"} and scalar_type == "float16_t":
                 return self.hlsl_half_conversion_expression(result, 1, ("float",))
             return f"({scalar_type}){result}"
 
@@ -234,19 +249,16 @@ class DirectXPreciseHelperMixin:
             "}\n"
         )
 
-    def generate_hlsl_precise_hyperbolic_helpers(self):
-        required_helpers = getattr(
-            self, "required_hlsl_precise_hyperbolic_helpers", set()
-        )
+    def generate_hlsl_precise_unary_helpers(self):
+        required_helpers = getattr(self, "required_hlsl_precise_unary_helpers", set())
         if not required_helpers:
             return ""
         operations = sorted({operation for operation, _value_type in required_helpers})
         helpers = [
-            self.hlsl_precise_hyperbolic_scalar_helper(operation)
-            for operation in operations
+            self.hlsl_precise_unary_scalar_helper(operation) for operation in operations
         ]
         helpers.extend(
-            self.hlsl_precise_hyperbolic_wrapper_helper(operation, value_type)
+            self.hlsl_precise_unary_wrapper_helper(operation, value_type)
             for operation, value_type in sorted(required_helpers)
             if value_type != "float"
         )

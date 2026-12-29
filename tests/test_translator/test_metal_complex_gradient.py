@@ -2,6 +2,8 @@
 
 import cmath
 import itertools
+import json
+import math
 
 import pytest
 
@@ -15,8 +17,9 @@ from tests.test_translator.test_metal_precise_trig import (
     _bits,
     _execute,
     _float,
-    _translate,
 )
+from tests.test_translator.test_metal_precise_trig import _inputs as trig_inputs
+from tests.test_translator.test_metal_precise_trig import _translate
 
 SOURCE = """#include <metal_stdlib>
 using namespace metal;
@@ -119,6 +122,9 @@ def test_complex_tanh_gradient_executes(tmp_path):
     source = _translate(tmp_path, SOURCE, target)
 
     def check_outputs(actual, expected):
+        (tmp_path / "readback.json").write_text(
+            json.dumps({"inputs": inputs, "results": actual}), encoding="utf-8"
+        )
         _check_gradient(inputs, _words(actual, expected))
 
     _execute(
@@ -149,3 +155,51 @@ def test_each_component_affects_the_gradient_check(lane):
     words[lane] ^= 1 << 31
     with pytest.raises(AssertionError):
         _check_gradient(inputs, words)
+
+
+TANGENT = """#include <metal_stdlib>
+using namespace metal;
+kernel void angles(device const uint* values [[buffer(0)]],
+                   device uint* results [[buffer(1)]],
+                   uint i [[thread_position_in_grid]]) {
+    float x = as_type<float>(values[i]);
+    float2 pair = metal::precise::tan(float2(x, -x));
+    results[3 * i] = as_type<uint>(metal::precise::tan(x));
+    results[3 * i + 1] = as_type<uint>(pair.x);
+    results[3 * i + 2] = as_type<uint>(pair.y);
+}
+"""
+
+
+def test_directx_precise_tangent_at_poles_and_across_exponents(tmp_path):
+    target = _skip_without_native({"directx"})
+    inputs = trig_inputs() + [_bits(SAMPLES[5][1]), 0x5CC2BEF0]
+
+    def check_outputs(actual, expected):
+        words = _words(actual, expected)
+        for i, bits in enumerate(inputs):
+            value = _float(bits)
+            for lane, x in enumerate((value, value, -value)):
+                result = words[3 * i + lane]
+                if not math.isfinite(x):
+                    assert math.isnan(_float(result))
+                elif x == 0:
+                    assert result == _bits(x)
+                else:
+                    reference = _bits(math.tan(x))
+                    assert result >> 31 == reference >> 31
+                    assert abs(result - reference) <= 4, (
+                        hex(bits),
+                        lane,
+                        result,
+                        reference,
+                    )
+
+    _execute(
+        tmp_path / target,
+        target,
+        _translate(tmp_path, TANGENT, target),
+        inputs,
+        [0] * (3 * len(inputs)) + GUARD,
+        check_outputs=check_outputs,
+    )

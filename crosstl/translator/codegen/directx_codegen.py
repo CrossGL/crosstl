@@ -2711,7 +2711,7 @@ class HLSLCodeGen(
         code += self.generate_hlsl_trailing_zero_helpers()
         code += self.generate_hlsl_wide_integer_compound_helpers()
         code += self.generate_hlsl_inverse_hyperbolic_helpers()
-        code += self.generate_hlsl_precise_hyperbolic_helpers()
+        code += self.generate_hlsl_precise_unary_helpers()
         code += self.generate_hlsl_precise_difference_helpers()
         code += self.generate_hlsl_precise_product_helpers()
         code += self.generate_hlsl_atan2_helpers()
