@@ -34,6 +34,7 @@ from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
 from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
+from ..matrix_element_types import share_matrix_element_types
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import METAL_MATH_SPELLINGS, lower_metal_math_spellings
 from ..narrow_operands import convert_narrow_operands
@@ -129,6 +130,7 @@ def run(program, report, entry_point=None) -> None:
     fold_wrapped_constants(program, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
         convert_matrix_scalar_operands(program, report.target)
+        share_matrix_element_types(program, report.target, report.source)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
     if report.may_use_part(*ATOMIC_WORDS):
