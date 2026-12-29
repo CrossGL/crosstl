@@ -334,6 +334,7 @@ class _OffsetWalker(ScopedWalker):
         self.varying = None
         self.written = _written_names(function.body, writers)
         self.module = {}
+        self.module_elements = {}
         self.frames = [{}]
         self.loops = []
         self._module_constants(
@@ -363,6 +364,11 @@ class _OffsetWalker(ScopedWalker):
             self.module[name] = (
                 value if _constant(value, self.module.__contains__) else None
             )
+            self.module_elements[name] = []
+            if isinstance(getattr(declaration, type_field, None), A.ArrayType):
+                elements = _array_elements(value)
+                if all(map(self._is_module_element, elements)):
+                    self.module_elements[name] = elements
 
     # Scopes ---------------------------------------------------------------------------------------------------
     def run(self, function, stage):
@@ -414,6 +420,12 @@ class _OffsetWalker(ScopedWalker):
             if name in frame:
                 return frame[name]
         return None
+
+    def _is_module_element(self, value):
+        elements = _array_elements(value)
+        if elements:
+            return all(map(self._is_module_element, elements))
+        return _constant(value, self.module.__contains__)
 
     def _is_module_constant(self, name):
         return self._local(name) is None and self.module.get(name) is not None
@@ -688,18 +700,28 @@ class _OffsetWalker(ScopedWalker):
         return changed
 
     def _element(self, expr):
-        """The constant that ``expr`` reads from a local array of constants, or ``None``."""
-        if not isinstance(expr, A.ArrayAccessNode) or not isinstance(
-            expr.array_expr, A.IdentifierNode
-        ):
+        """The constant that ``expr`` reads from an array of constants, or ``None``."""
+        element = self._entry(expr)
+        return None if _array_elements(element) else element
+
+    def _entry(self, expr):
+        """The constant, or the array of constants, that ``expr`` reads from an array of them, or ``None``."""
+        if not isinstance(expr, A.ArrayAccessNode):
             return None
-        local = self._local(expr.array_expr.name)
-        if local is None or not local.elements:
+        if isinstance(expr.array_expr, A.IdentifierNode):
+            name = expr.array_expr.name
+            local = self._local(name)
+            elements = (
+                self.module_elements.get(name, []) if local is None else local.elements
+            )
+        else:
+            elements = _array_elements(self._entry(expr.array_expr))
+        if not elements:
             return None
         index = self._int_value(expr.index_expr)
-        if index is None or not 0 <= index < len(local.elements):
+        if index is None or not 0 <= index < len(elements):
             return None
-        return local.elements[index]
+        return elements[index]
 
     def _fold(self, expr, value_type):
         """``expr`` as one ``ivecN``/``uvecN`` constructor of literals (or a literal), or ``None``.

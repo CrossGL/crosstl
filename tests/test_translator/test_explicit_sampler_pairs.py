@@ -20,7 +20,6 @@ from crosstl.translator.artifact_contracts import (
 )
 from crosstl.translator.codegen import sampler_pairs
 from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
 TWO_SAMPLERS_HLSL = """
 Texture2D albedo : register(t0);
@@ -573,7 +572,8 @@ def test_metal_vulkan_separate_shadow_texture_is_a_depth_texture(tmp_path):
     _validate_metal(tmp_path, metal)
 
 
-def test_metal_refuses_a_helper_shared_by_depth_and_colour_textures(tmp_path):
+def test_metal_copies_a_helper_shared_by_depth_and_colour_textures(tmp_path):
+    """No parameter type of Metal takes both: the depth texture goes to a function of its own."""
     source = """
     Texture2D shadowMap : register(t0);
     Texture2D colorMap : register(t1);
@@ -586,10 +586,10 @@ def test_metal_refuses_a_helper_shared_by_depth_and_colour_textures(tmp_path):
             + plain(colorMap, pointSampler, uv);
     }
     """
-    with pytest.raises(
-        MetalLoweringRefused,
-        match=re.escape(
-            "texture parameter 't' of 'plain' receives both depth and colour textures"
-        ),
-    ):
-        _translate(tmp_path, source, ".hlsl", "metal")
+    metal = _translate(tmp_path, source, ".hlsl", "metal")
+
+    assert "float4 plain(texture2d<float> t, sampler s, float2 uv)" in metal
+    assert "float4 plain_depth(depth2d<float> t, sampler s, float2 uv)" in metal
+    assert "plain_depth(shadowMap, pointSampler, " in metal
+    assert "plain(colorMap, pointSampler, " in metal
+    _validate_metal(tmp_path, metal)

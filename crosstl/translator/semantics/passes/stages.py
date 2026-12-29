@@ -62,6 +62,7 @@ from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
+from ..packed_components import pack_shared_locations
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
 from ..private_view_copies import copy_private_views
@@ -115,6 +116,7 @@ def run(program, report, entry_point=None) -> None:
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)
+    pack_shared_locations(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)

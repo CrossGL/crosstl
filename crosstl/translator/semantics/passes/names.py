@@ -19,6 +19,7 @@ from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
 from ..conditional_places import write_to_chosen_places
 from ..cooperative_vectors import lower_cooperative_vectors
+from ..cube_images import lower_cube_images
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
@@ -186,6 +187,7 @@ def run(program, report, entry_point=None) -> None:
     lower_atomic_counters(program, report.target)
     lower_wrapping_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
+    lower_cube_images(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
     rename_function_shadows(program, report.target)

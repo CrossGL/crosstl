@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..aggregate_calls import store_aggregate_calls
 from ..aggregate_equality import lower_aggregate_equality
 from ..assignment_order import mark_assignment_order
 from ..atomic_fences import lower_atomic_fences
@@ -118,6 +119,7 @@ def run(program, report, entry_point=None) -> None:
     expand_scalar_swizzles(program)
     repeat_scalar_stores(program, report.target)
     ask_host_about_buffers(program, report.target)
+    store_aggregate_calls(program, report.target)
     lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
     lower_vector_selections(program, report.target, report.source)

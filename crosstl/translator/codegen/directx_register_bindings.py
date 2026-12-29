@@ -92,7 +92,7 @@ class DirectXRegisterBindingMixin:
             if (
                 mapped_type.startswith("Texture")
                 or self.is_hlsl_feedback_texture_type(mapped_type)
-                or self.is_multisample_storage_image_resource_type(mapped_type)
+                or self.is_hlsl_read_multisample_image_type(mapped_type)
                 or self.is_hlsl_acceleration_structure_type(mapped_type)
             ):
                 if self.is_hlsl_feedback_texture_type(mapped_type):

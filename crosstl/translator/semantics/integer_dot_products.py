@@ -11,9 +11,10 @@ GLSL's functions with operands of that signedness.
   which HLSL, Slang and WGSL have as instructions;
 - the other products are sums of 32-bit unsigned products. Their low 32 bits are the result, for signed operands too;
 - a saturating sum adds the upper and lower halves of the products apart, so it never overflows before the clamp. That
-  takes products of 32 bits, so saturating products of 32-bit components keep their call, which is refused.
+  takes products of 32 bits. With 32-bit components, only the last addition saturates: SPIR-V leaves the result undefined
+  if the products or their sum overflow.
 
-A 64-bit product keeps its call as well.
+A 64-bit product keeps its call, which is refused.
 """
 
 from __future__ import annotations
@@ -93,8 +94,6 @@ class _Lowering(ScopedWalker):
         lanes = 4 if packed else types[0].lanes
         if bits > 32 or (packed and (bits != 32 or types[0].lanes != 1)) or lanes < 2:
             return None
-        if saturates and not packed and bits > 16:
-            return None
         result = INT32 if "i" in signs else UINT32
         a, b, *accumulated = operands
         if packed:
@@ -109,12 +108,15 @@ class _Lowering(ScopedWalker):
             ]
         else:
             sides = [_widened(a, signs[0], lanes), _widened(b, signs[1], lanes)]
-        if saturates:
+        if saturates and (packed or bits <= 16):
             sides = [_vector(side, result, lanes) for side in sides]
             total = call(self.saturating(result, lanes), [*sides, accumulated[0]])
             return _typed(total, result)
         sides = [_vector(side, UINT32, lanes) for side in sides]
         total = _typed(call(self.wrapping(lanes), sides), UINT32)
+        if saturates:
+            added = call(self.accumulating(result), [total, accumulated[0]])
+            return _typed(added, result)
         return total if result == UINT32 else _typed(call("int", [total]), result)
 
     def bytes(self, sign):
@@ -136,6 +138,26 @@ class _Lowering(ScopedWalker):
             name,
             f"uint {name}(uvec{lanes} a, uvec{lanes} b) {{ return {total}; }}",
         )
+        return name
+
+    def accumulating(self, result):
+        """The helper that adds ``c`` to a sum of products and clamps."""
+        name = f"{PREFIX}dot_add_{result.kind}"
+        text = (
+            f"""int {name}(uint sum, int c) {{
+                int a = int(sum);
+                int total = int(sum + uint(c));
+                if (a >= 0 && c > 0 && total < 0) {{ return 2147483647; }}
+                if (a < 0 && c < 0 && total >= 0) {{ return -2147483647 - 1; }}
+                return total;
+            }}"""
+            if result == INT32
+            else f"""uint {name}(uint sum, uint c) {{
+                uint total = sum + c;
+                return total < sum ? 4294967295u : total;
+            }}"""
+        )
+        self.helpers.setdefault(name, text)
         return name
 
     def saturating(self, result, lanes):

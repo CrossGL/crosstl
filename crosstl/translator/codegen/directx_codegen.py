@@ -231,6 +231,7 @@ from .hlsl_byte_address_atomics import (
     emit_hlsl_byte_address_atomic_helpers,
     hlsl_byte_address_atomic_statement,
 )
+from .hlsl_byte_members import HlslByteMembers
 from .hlsl_byteaddress_typed_access import hlsl_byteaddress_component_refusal
 from .hlsl_call_argument_order import hlsl_ordered_call_expression
 from .hlsl_call_cycles import validate_hlsl_call_cycles
@@ -485,7 +486,9 @@ class HLSLCodeGen(
         self.global_implicit_texture_query_lod_samplers = {}
         self.implicit_member_texture_samplers = {}
         self.required_texture_query_helpers = set()
+        self.hlsl_writes_multisample_images = False
         self.hlsl_buffer_length = HlslBufferLength()
+        self.hlsl_byte_members = HlslByteMembers()
         self.hlsl_array_value_arguments = HlslArrayValueArguments(self)
         self.hlsl_storage_array_elements = HlslStorageArrayElements(self)
         self.hlsl_texel_buffers = HLSLTexelBuffers(self)
@@ -1167,7 +1170,14 @@ class HLSLCodeGen(
         self.global_implicit_texture_regular_samplers = {}
         self.global_implicit_texture_query_lod_samplers = {}
         self.required_texture_query_helpers = set()
+        # Only a store to a multisample image has a fourth argument, the sample.
+        self.hlsl_writes_multisample_images = any(
+            self.function_call_name(node) == "imageStore" and len(node.args) == 4
+            for node in self.walk_ast(ast)
+            if isinstance(node, FunctionCallNode)
+        )
         self.hlsl_buffer_length = HlslBufferLength()
+        self.hlsl_byte_members = HlslByteMembers()
         self.hlsl_array_value_arguments = HlslArrayValueArguments(self)
         self.hlsl_storage_array_elements = HlslStorageArrayElements(self)
         self.hlsl_texel_buffers = HLSLTexelBuffers(self)
@@ -2103,7 +2113,7 @@ class HLSLCodeGen(
             register = ""
             if (
                 mapped_type.startswith("Texture")
-                or self.is_multisample_storage_image_resource_type(mapped_type)
+                or self.is_hlsl_read_multisample_image_type(mapped_type)
                 or self.is_hlsl_acceleration_structure_type(mapped_type)
             ):
                 if self.is_hlsl_acceleration_structure_type(mapped_type):
@@ -2670,6 +2680,7 @@ class HLSLCodeGen(
         code += self.generate_texture_query_helpers()
         code += self.hlsl_texel_buffers.code()
         code += self.hlsl_buffer_length.code()
+        code += self.hlsl_byte_members.code()
         code += self.generate_image_atomic_helpers()
         code += self.generate_byteaddress_atomic_helpers()
         code += emit_hlsl_byte_address_atomic_helpers(self)
@@ -6317,7 +6328,7 @@ class HLSLCodeGen(
                 or is_texel_fetch_basic_operation(func_name)
                 or is_texel_fetch_offset_operation(func_name)
             ):
-                return "vec4"
+                return self.sampled_texel_type(args)
             if func_name in {
                 "float",
                 "half",
@@ -8652,13 +8663,13 @@ class HLSLCodeGen(
                 texture_type
             ):
                 value_arg = args[3]
+                sample = self.generate_expression(args[2])
+                store_target = f"{image_name}.sample[{sample}][{coord}]"
             else:
                 value_arg = args[2]
                 store_target = f"{image_name}[{coord}]"
             image_format = self.image_resource_format(args[0])
             self.validate_image_store_value_type(texture_type, image_format, value_arg)
-            if self.is_multisample_storage_image_resource_type(texture_type):
-                return self.unsupported_multisample_image_store_call(texture_type)
             value = self.generate_expression_with_expected(
                 value_arg,
                 self.image_store_expected_value_type(

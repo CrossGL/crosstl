@@ -148,11 +148,14 @@ def test_metal_addresses_8_bit_members_by_the_byte(tmp_path):
     assert "(*reinterpret_cast<device uint*>(bytes + 8)) = " in metal
 
 
-def test_hlsl_refuses_8_bit_members(tmp_path):
-    with pytest.raises(
-        Exception, match=r"8-bit uint8_t components have no ByteAddressBuffer"
-    ):
-        _translate(tmp_path, BYTES, "directx")
+def test_hlsl_moves_8_bit_members_through_their_words(tmp_path):
+    """HLSL has no 8-bit loads and stores; a write must keep the other bytes of the word."""
+    hlsl = _translate(tmp_path, BYTES, "directx")
+
+    assert "crossgl_bytes_load_uint(bytes, 0)" in hlsl
+    assert "crossgl_bytes_load_int(bytes, 2)" in hlsl
+    assert re.search(r"crossgl_bytes_store_\w+\(bytes, 3, ", hlsl)
+    assert "InterlockedAnd(" in hlsl and "InterlockedOr(" in hlsl
 
 
 def test_slang_moves_8_bit_members_by_the_byte(tmp_path):

@@ -302,7 +302,11 @@ class ValueTypeMixin:
             )
         ):
             return None
-        return self.first_template_argument(type_name)
+        element = self.first_template_argument(type_name)
+        if element is None and "Texture" in base:
+            return "float4"
+        # ``unorm float4`` says how the texels are stored; a read gives a ``float4``.
+        return self.normalize_resource_component_type(element)
 
     def first_template_argument(self, type_name):
         if not type_name:
@@ -388,6 +392,12 @@ class ValueTypeMixin:
             member_type = self.member_access_raw_type(object_type, expr.member)
             return member_type if member_type is not None else object_type
         if isinstance(expr, ArrayAccessNode):
+            self.settle_sample_access(expr)
+            selected = self.texel_selector_access(expr)
+            if selected is not None:
+                return self.resource_element_raw_type(
+                    self.expression_raw_type(selected[0])
+                )
             overloaded = self.struct_operator_method("[]", expr.array, [expr.index])
             if overloaded is not None:
                 return overloaded.definition.return_type
