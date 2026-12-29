@@ -2098,6 +2098,47 @@ def test_plan_runtime_test_manifest_rejects_invalid_artifact_contract_mode(tmp_p
     assert diagnostic["supportedArtifactContractModes"] == ["merge", "replace"]
 
 
+@pytest.mark.parametrize("status", ["unavailable", "not-applicable"])
+def test_empty_manifest_dispatch_does_not_invent_workgroups(tmp_path, status):
+    dispatch = {
+        "status": status,
+        "workgroupCount": 0,
+        "workgroups": [],
+        "diagnostics": [],
+    }
+    artifact = _translated_artifact(dispatch=dispatch)
+    plan = plan_runtime_test_manifest(
+        _artifact_report(tmp_path, [artifact]), _native_runtime_manifest()
+    )
+    case = plan["testCases"][0]
+    assert case["status"] == "planned"
+    assert "dispatch" not in case["runtimeExecution"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"workgroupCount": 2},
+        {"workgroupCount": False},
+        {"workgroups": [None]},
+        {"status": "available"},
+        {"workgroupSize": [2, 1, 1]},
+    ],
+)
+def test_scalar_dispatch_count_is_not_geometry(tmp_path, overrides):
+    dispatch = {
+        "status": "unavailable",
+        "workgroups": [],
+        "workgroupCount": 0,
+        **overrides,
+    }
+    with pytest.raises(RuntimeVerificationError, match="dispatch.workgroupCount"):
+        plan_runtime_test_manifest(
+            _artifact_report(tmp_path, [_translated_artifact(dispatch=dispatch)]),
+            _native_runtime_manifest(),
+        )
+
+
 def test_mlx_arange_directx_generated_manifest_plans_curated_interface(tmp_path):
     fixture_dir = ROOT / "demos/integrations/mlx/fixtures/runtime_verification"
     artifact_path = tmp_path / "out" / "directx" / "arange" / "arangeuint32.hlsl"
