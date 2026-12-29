@@ -24,6 +24,7 @@ from ..conditional_types import (
     select_nested_conditional_types,
 )
 from ..constructor_bodies import constructor_body_start
+from ..declarator_lists import positioned_declarators
 from ..integral_binding_visibility import (
     IntegralBindingTable,
     indexed_visible_bindings,
@@ -440,19 +441,20 @@ class MetalLocalDeclarationMixin:
             memo = self._local_data_member_memo
             parsed = memo.get(stripped, _UNPARSED)
             if parsed is _UNPARSED:
-                name = self._declared_local_name(stripped)
-                member = (
-                    None
-                    if name is None
-                    else self._parse_ordered_data_member(name, stripped)
-                )
-                parsed = None if member is None else (name, member)
+                members = []
+                for offset, text in positioned_declarators(stripped):
+                    name = self._declared_local_name(text)
+                    if name is None:
+                        continue
+                    member = self._parse_ordered_data_member(name, text)
+                    if member is not None:
+                        members.append((offset, name, member))
+                parsed = tuple(members)
                 if len(memo) >= LOCAL_DATA_MEMBER_MEMO_LIMIT:
                     memo.clear()
                 memo[stripped] = parsed
-            if parsed is None:
-                continue
-            yield declaration_position, parsed[0], parsed[1]
+            for offset, name, member in parsed:
+                yield declaration_position + offset, name, member
 
     def _substitute_local_integral_constant_array_extents(self, code: str) -> str:
         template_spans = self._find_template_declaration_spans(code)

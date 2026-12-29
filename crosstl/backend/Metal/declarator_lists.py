@@ -130,17 +130,31 @@ def declarator_statements(statement: str) -> List[str]:
 
     A statement that is not a plain declarator list is returned unchanged as the only element.
     """
+    return [text for _, text in positioned_declarators(statement)]
+
+
+def positioned_declarators(statement: str) -> List[Tuple[int, str]]:
+    """Pair each single declaration with its start offset in the source statement."""
     if "," not in statement:
-        return [statement]
+        return [(0, statement)]
     head = _LIST_HEAD.match(statement)
     if head is None:
-        return [statement]
+        return [(0, statement)]
     declarators = _top_level_declarators(statement[head.end() :].rstrip("; \t\r\n"))
     if len(declarators) < 2 or not all(
         _DECLARATOR.fullmatch(piece) for piece in declarators
     ):
-        return [statement]
-    return [f"{head.group().strip()} {piece.strip()}" for piece in declarators]
+        return [(0, statement)]
+    result = []
+    offset = head.end()
+    specifiers = head.group().strip()
+    for piece in declarators:
+        # Keep the first declaration at its type, then start each later
+        # declaration at its own declarator, past the comma and whitespace.
+        start = offset + len(piece) - len(piece.lstrip()) if result else 0
+        result.append((start, f"{specifiers} {piece.strip()}"))
+        offset += len(piece) + 1
+    return result
 
 
 def _overlaps(start: int, end: int, spans: Sequence[Tuple[int, int]]) -> bool:
