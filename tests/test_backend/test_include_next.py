@@ -1,5 +1,7 @@
 """``#include_next`` reads the next header of that name on the include path, as GCC and Clang do (#6348)."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -38,6 +40,87 @@ def test_next_header_is_read(tmp_path, folders, name, operand):
     output = program(tmp_path, folders, name, operand)
     assert "SCALE" not in output and "BASE" not in output
     assert "_next" not in output
+
+
+def write(folder, files):
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def scale(value):
+    return f"#define SCALE {value}f\n"
+
+
+NEXT = "#include_next <values.h>\n"
+# Each expected value is what GCC gives.
+SEARCHES = {
+    "found_in_the_nested_entry": (
+        ["inc", "inc/wrap", "tail"],
+        "#include <config.h>",
+        {
+            "inc/wrap/config.h": NEXT,
+            "inc/wrap/values.h": scale("1.0"),
+            "tail/values.h": scale("7.0"),
+        },
+        "7.0",
+    ),
+    "found_through_the_outer_entry": (
+        ["inc", "inc/wrap", "tail"],
+        "#include <wrap/config.h>",
+        {
+            "inc/wrap/config.h": NEXT,
+            "inc/wrap/values.h": scale("1.0"),
+            "tail/values.h": scale("7.0"),
+        },
+        "1.0",
+    ),
+    "position_restored_on_return": (
+        ["a", "b", "c"],
+        "#include <config.h>",
+        {
+            "a/config.h": "#include <deep.h>\n" + NEXT,
+            "c/deep.h": "\n",
+            "b/values.h": scale("2.0"),
+            "c/values.h": scale("3.0"),
+        },
+        "2.0",
+    ),
+    "found_next_to_its_includer": (
+        ["a", "b"],
+        "#include <sub/config.h>",
+        {
+            "a/sub/config.h": '#include "near.h"\n',
+            "a/sub/near.h": NEXT,
+            "a/values.h": scale("1.0"),
+            "b/values.h": scale("2.0"),
+        },
+        "1.0",
+    ),
+    "in_the_main_file": (
+        ["a"],
+        '#include_next "values.h"',
+        {"values.h": scale("5.0"), "a/values.h": scale("1.0")},
+        "5.0",
+    ),
+    "directory_listed_twice": (
+        ["a", "a/../a", "b"],
+        "#include <values.h>",
+        {"a/values.h": NEXT, "b/values.h": scale("2.0")},
+        "2.0",
+    ),
+}
+
+
+@pytest.mark.parametrize("search", SEARCHES)
+@pytest.mark.parametrize("name", C_FAMILY)
+def test_search_goes_on_after_the_entry_that_found_the_header(tmp_path, name, search):
+    paths, directive, files, expected = SEARCHES[search]
+    write(tmp_path, files)
+    include_paths = [str(tmp_path / path) for path in paths]
+    output = translate(tmp_path, name, directive, "SCALE", include_paths=include_paths)
+    assert re.findall(r"\b[1-9]\.0f", output) == [f"{expected}f"]
 
 
 def test_next_header_follows_a_macro_and_pragma_once(tmp_path, folders):
