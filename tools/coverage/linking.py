@@ -453,6 +453,13 @@ def _serve(request: Path, answers: Path) -> int:
         out.write(json.dumps({"context": identity}) + "\n")
         out.flush()
         for job in data["jobs"]:
+            if "counter" in job:
+                from . import opengl_counter_pairs
+
+                reply = opengl_counter_pairs.capture(context, job, api)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             extension = job.get("extension")
             if extension:
                 available = context.glGetString(_GL_EXTENSIONS) or b""
