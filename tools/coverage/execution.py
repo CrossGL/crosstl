@@ -14,9 +14,10 @@ reference that naga 30 cannot lower to valid SPIR-V can also run there while its
 HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
-lower keeps its validation result. On Vulkan, the half square, Slang half unpack and HLSL half reinterpretations
-have independent host checks. Other probes whose
-SPIR-V declares a 16-bit float keep their validation result because lavapipe skips rounding through it.
+lower keeps its validation result. On Vulkan, compare binary16 operations only after the host verifies
+the native words. These checks include the half square, conversions, HLSL reinterpretations, Slang unpack
+and sign copying, and the distinct HLSL and Slang dot products. Other probes whose SPIR-V declares a
+16-bit float keep their validation result because lavapipe can skip rounding through it.
 rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
 comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
 DXC declares a counter buffer for each RWStructuredBuffer a function takes as a parameter; the source declares no such
@@ -204,8 +205,7 @@ _COUNTER_OPS = re.compile(
 # them with an ARB suffix.
 _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
-# rounds through a 16-bit float writes its unrounded input there. The half square checks conversion and product
-# rounding. Slang's unpack starts from packed binary16 words. HLSL's reinterpretations use exact grid inputs.
+# rounds through a 16-bit float can write its unrounded input. Require an independent check in _half_reference.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
 # VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
 _ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
@@ -1371,7 +1371,7 @@ def _half_dot(result: Result, assembly: str, data):
 
 def _half_reference(result: Result, assembly: str, data):
     """Exact words, diagnostic name, active length and rule for a checked binary16 probe."""
-    if half_words.accepts(result):
+    if rule := half_words.rule(result):
         import numpy as np
 
         if sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]:
@@ -1383,12 +1383,7 @@ def _half_reference(result: Result, assembly: str, data):
             return None
         words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
         words[: len(expected)] = expected
-        return (
-            words,
-            result.feature.name,
-            len(expected),
-            "binary16 conversion in the low 16 bits",
-        )
+        return words, result.feature.name, len(expected), rule
     if (words := _half_square(result, assembly, data)) is not None:
         return words, "half square", THREADS, "binary16 input and product"
     if (words := _half_unpack(result, assembly, data)) is not None:
@@ -1762,16 +1757,17 @@ def _execute(
             continue
         half_reference = None
         # DXC can pack and unpack halves without declaring OpTypeFloat 16.
-        conversion = runtime == "vulkan-lavapipe" and half_words.accepts(result)
+        # A widened Slang computation must not bypass its native check either.
+        required = runtime == "vulkan-lavapipe" and half_words.rule(result)
         if runs_as == "spirv" and (
-            conversion or any(_FLOAT16.search(text) for text in texts)
+            required or any(_FLOAT16.search(text) for text in texts)
         ):
             if runtime == "vulkan-lavapipe":
                 half_reference = _half_reference(result, texts[0], data)
             if half_reference is None:
                 skipped[index] = (
                     "its native SPIR-V lacks a verified half conversion and buffer layout"
-                    if conversion
+                    if required
                     else "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
                 )
                 continue

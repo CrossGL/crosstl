@@ -193,8 +193,15 @@ this check.
 For HLSL's `dot2add`, DXC on Vulkan multiplies two pairs of gridded values in binary16. It widens
 the products before adding them and then adds an unrounded binary32 accumulator. Require that
 operation sequence in the native SPIR-V and verify all 64 results and the untouched words against
-the host calculation. Slang can round the sum to binary16 and needs its own check. DirectX keeps
-its native operation and runtime checks.
+the host calculation. DirectX keeps its native operation and runtime checks.
+
+For Slang's own rows on lavapipe, `dot2add` reads the original inputs. Slang emits a binary16
+`OpDot` before the binary32 add. The host rounds both products and their sum to binary16
+before adding the binary32 accumulator. Slang's `copysign_half` combines two
+binary16 vectors and widens the result. Exercise both signs of zero as magnitudes and sign
+sources. For either operation, require the two half vectors and the expected result type
+in native SPIR-V, then verify all returned words and untouched padding before comparing
+the translation bit for bit. These rules do not apply to cross-language comparisons.
 
 On lavapipe, the HLSL and Slang `f16tof32` and `f32tof16` probes check each component of a two-word
 conversion. Unpacking exercises nonzero upper bits that the shader must ignore. Packing includes the
