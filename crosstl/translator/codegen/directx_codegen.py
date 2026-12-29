@@ -336,6 +336,7 @@ from .stage_utils import (
     collect_stage_local_structs,
     collect_stage_local_variables,
     deduplicate_named_declarations,
+    exports_stencil_reference,
     function_entry_execution_config,
     function_stage_name,
     normalize_stage_name,
@@ -5083,20 +5084,7 @@ class HLSLCodeGen(
             self.validate_hlsl_stage_parameter_requirements(func, effective_shader_type)
             if effective_shader_type == "compute":
                 code += self.generate_compute_numthreads(execution_config)
-            if (
-                stage_output_lowering is not None
-                and stage_output_lowering.get("input_struct_name") is not None
-            ):
-                input_name = stage_output_lowering["input_local_name"]
-                input_declaration = (
-                    f"{stage_output_lowering['input_struct_name']} {input_name}"
-                )
-                params_str = self.append_hlsl_parameter_declaration(
-                    params_str, input_declaration
-                )
-                self.local_variable_types[input_name] = stage_output_lowering[
-                    "input_struct_name"
-                ]
+            params_str = self.append_hlsl_stage_input(params_str, stage_output_lowering)
             code += wave_size_attribute
             code += waveops_helper_lanes_attribute
             if effective_shader_type == "fragment" and requests_early_fragment_tests(
@@ -5105,6 +5093,16 @@ class HLSLCodeGen(
                 code += "[earlydepthstencil]\n"
             function_name = entry_name or shader_map[effective_shader_type]
             code += f"{declaration_return_type} {function_name}({params_str}){return_semantic_attr} {{\n"
+            if effective_shader_type == "fragment" and exports_stencil_reference(
+                self,
+                raw_return_type,
+                return_semantic,
+                param_list,
+                self.hlsl_semantic_key,
+            ):
+                # DXC emits FragStencilRefEXT but omits SPV_EXT_shader_stencil_export's
+                # required StencilRefReplacingEXT mode (5027). Keep DXIL unchanged.
+                code += "#ifdef __spirv__\n    vk::ext_execution_mode(5027);\n#endif\n"
         else:
             shader_attr = shader_attr_map.get(effective_shader_type)
             self.validate_hlsl_stage_requirements(
