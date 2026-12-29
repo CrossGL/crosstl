@@ -2583,7 +2583,8 @@ class TestHipParser:
         """
         ast = self.parse_code(code)
 
-        body = ast.statements[0].body
+        block, after = ast.statements[0].body
+        body = block.statements
         assert isinstance(body[0], VariableNode)
         assert body[0].vtype == "auto"
         assert body[0].name == "err"
@@ -2594,7 +2595,7 @@ class TestHipParser:
         assert body[1].condition.op == "!="
         assert body[1].condition.right == "hipSuccess"
         assert isinstance(body[1].if_body, ReturnNode)
-        assert body[2].value == "0"
+        assert after.value == "0"
 
     def test_public_rocm_address_retrieval_multiline_if_initializer_parse(self):
         code = """
@@ -2617,16 +2618,16 @@ class TestHipParser:
         """
         ast = self.parse_code(code)
 
-        body = ast.statements[0].body
-        assert isinstance(body[4], VariableNode)
-        assert body[4].vtype == "auto"
-        assert body[4].name == "err"
-        assert isinstance(body[4].value, FunctionCallNode)
-        assert body[4].value.name == "hipGetProcAddress"
-        assert isinstance(body[5], IfNode)
-        assert body[5].condition.left == "err"
-        assert body[5].condition.op == "!="
-        assert body[5].condition.right == "hipSuccess"
+        body = ast.statements[0].body[4].statements
+        assert isinstance(body[0], VariableNode)
+        assert body[0].vtype == "auto"
+        assert body[0].name == "err"
+        assert isinstance(body[0].value, FunctionCallNode)
+        assert body[0].value.name == "hipGetProcAddress"
+        assert isinstance(body[1], IfNode)
+        assert body[1].condition.left == "err"
+        assert body[1].condition.op == "!="
+        assert body[1].condition.right == "hipSuccess"
 
     def test_std_chrono_benchmark_expressions_parsing(self):
         code = """

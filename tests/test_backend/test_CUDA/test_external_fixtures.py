@@ -3389,7 +3389,7 @@ def test_public_cuda_kernel_if_init_statement_codegen_reparse():
     """
 
     ast = parse_cuda(source)
-    loop_body = ast.kernels[0].body[2].body
+    loop_body = ast.kernels[0].body[2].body[0].statements
     crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert isinstance(loop_body[0], VariableNode)

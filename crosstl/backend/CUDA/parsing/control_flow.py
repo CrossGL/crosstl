@@ -15,6 +15,12 @@ from ..CudaAst import (
     SyncNode,
     WhileNode,
 )
+from ..declared_conditions import (
+    has_outside_brackets,
+    in_block,
+    loop_test,
+    loop_with_test,
+)
 from ..matrix_instructions import matrix_instruction_call
 
 
@@ -61,29 +67,7 @@ class CudaControlFlowMixin:
         if self.current_token[0] == "CONSTEXPR":
             is_constexpr = True
             self.eat("CONSTEXPR")
-        self.eat("LPAREN")
-
-        condition_or_init = None
-        if self.current_token[0] != "SEMICOLON":
-            if self.is_variable_declaration():
-                init_declarations = self.parse_variable_declaration_list()
-                condition_or_init = (
-                    init_declarations
-                    if len(init_declarations) > 1
-                    else init_declarations[0]
-                )
-            else:
-                condition_or_init = self.parse_expression()
-
-        init = None
-        if self.current_token[0] == "SEMICOLON":
-            self.eat("SEMICOLON")
-            init = condition_or_init
-            condition = self.parse_expression()
-        else:
-            condition = condition_or_init
-
-        self.eat("RPAREN")
+        leading, condition = self.parse_selection_header()
 
         if_body = self.parse_statement()
 
@@ -94,9 +78,37 @@ class CudaControlFlowMixin:
 
         node = IfNode(condition, if_body, else_body)
         node.is_constexpr = is_constexpr
-        if init is not None:
-            return [*init, node] if isinstance(init, list) else [init, node]
-        return node
+        return in_block(leading, node)
+
+    def parse_selection_header(self):
+        """Parse ``(init-statement? condition)`` and return ``(leading statements, condition)``."""
+        self.eat("LPAREN")
+        leading = []
+        if self.header_has("SEMICOLON"):
+            if not self.current_token[0] == "SEMICOLON":
+                leading = (
+                    self.parse_variable_declaration_list()
+                    if self.is_variable_declaration()
+                    else [self.parse_expression()]
+                )
+            self.eat("SEMICOLON")
+        declarations, condition = self.parse_condition()
+        self.eat("RPAREN")
+        return [*leading, *declarations], condition
+
+    def parse_condition(self):
+        """``(declarations, condition)`` of ``int x = f()`` or of an expression."""
+        if self.header_has("ASSIGN", "LBRACE") and self.is_variable_declaration():
+            declarations = self.parse_variable_declaration_list()
+            return declarations, declarations[-1].name
+        return [], self.parse_expression()
+
+    def header_has(self, *wanted):
+        """Whether the rest of the statement's header has one of these tokens outside nested brackets."""
+        return has_outside_brackets(
+            (self.tokens[i][0] for i in range(self.current_index, len(self.tokens))),
+            wanted,
+        )
 
     def parse_for_statement(self):
         self.eat("FOR")
@@ -118,9 +130,9 @@ class CudaControlFlowMixin:
                 init = self.parse_for_update_expression()
         self.eat("SEMICOLON")
 
-        condition = None
+        leading, condition = [], None
         if self.current_token[0] != "SEMICOLON":
-            condition = self.parse_expression()
+            leading, condition = loop_test(*self.parse_condition())
         self.eat("SEMICOLON")
 
         update = None
@@ -128,7 +140,7 @@ class CudaControlFlowMixin:
             update = self.parse_for_update_expression()
         self.eat("RPAREN")
 
-        body = self.parse_statement()
+        body = loop_with_test(leading, self.parse_statement())
 
         return ForNode(init, condition, update, body)
 
@@ -199,9 +211,9 @@ class CudaControlFlowMixin:
     def parse_while_statement(self):
         self.eat("WHILE")
         self.eat("LPAREN")
-        condition = self.parse_expression()
+        leading, condition = loop_test(*self.parse_condition())
         self.eat("RPAREN")
-        body = self.parse_statement()
+        body = loop_with_test(leading, self.parse_statement())
 
         return WhileNode(condition, body)
 
@@ -218,9 +230,7 @@ class CudaControlFlowMixin:
 
     def parse_switch_statement(self):
         self.eat("SWITCH")
-        self.eat("LPAREN")
-        expression = self.parse_expression()
-        self.eat("RPAREN")
+        leading, expression = self.parse_selection_header()
         self.eat("LBRACE")
 
         cases = []
@@ -255,7 +265,7 @@ class CudaControlFlowMixin:
         self.eat("RBRACE")
         switch = SwitchNode(expression, cases, default_case)
         switch.ordered_cases = ordered_cases
-        return switch
+        return in_block(leading, switch)
 
     def parse_return_statement(self):
         self.eat("RETURN")
