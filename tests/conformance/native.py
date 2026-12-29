@@ -297,7 +297,7 @@ def execute_vulkan(job):
 
 
 def execute_vulkan_draw(job):
-    """Draw the descriptor-free fragment fixture with a fresh readback."""
+    """Draw a descriptor-free vertex or fragment fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
     depth = job.get("depth", False)
@@ -315,14 +315,43 @@ def execute_vulkan_draw(job):
             "A point draw requires a single color attachment without depth"
         )
     route = job.get("route", "")
-    if route not in ("", "layer", "viewport-index") or (
+    capture = job.get("capture")
+    captures = {
+        "vertex": "--capture-vertices",
+        "instance": "--capture-instances",
+        "base-vertex": "--capture-base-vertex",
+        "base-instance": "--capture-base-instance",
+        "draw-index": "--capture-draw-index",
+        "point-size": "--capture-point-size",
+        "clip-distance": "--capture-clip-distance",
+        "cull-distance": "--capture-cull-distance",
+    }
+    parameters = job.get("draw_parameters", False)
+    if type(parameters) is not bool or (parameters and capture is None):
+        raise ValueError("Draw parameters require a vertex capture")
+    if capture is not None and (
+        not isinstance(capture, str)
+        or not capture
+        or not isinstance(route, str)
+        or route not in captures
+        or (not parameters and route in ("base-vertex", "base-instance", "draw-index"))
+        or (parameters and route in ("point-size", "clip-distance", "cull-distance"))
+        or job.get("geometry_shader")
+    ):
+        raise ValueError(
+            "Vertex capture requires a geometry reader and a vertex or instance rate"
+        )
+    routes = captures if capture is not None else ("", "layer", "viewport-index")
+    if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A layer or viewport draw requires one single-sample color attachment"
+            "A vertex, layer or viewport draw requires one single-sample color attachment"
         )
     mode = "--draw" if colors == 1 else "--draw-mrt"
-    if route:
+    if capture is not None:
+        mode = captures[route]
+    elif route:
         mode = "--draw-layers" if route == "layer" else "--draw-viewports"
     elif reader is not None:
         if not isinstance(reader, str) or not reader or point or depth or colors != 1:
@@ -346,10 +375,14 @@ def execute_vulkan_draw(job):
     ]
     if reader is not None:
         args.append(reader)
+    if capture is not None:
+        args.append(capture)
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("geometry_shader"):
         args.append("--geometry-shader")
+    if parameters:
+        args.append("--draw-parameters")
     identity = _run_vulkan(job, args)
     # The optional D32_SFLOAT plane follows the tightly packed RGBA32F image.
     layers = 2 if route == "layer" else 1
@@ -534,8 +567,29 @@ def d3d12_request(job, shader):
         allocations.append(padded)
     encoded = [struct.pack("<4I2Q", *view) for view in views]
     # Textures, samplers and the other resources go last, in the worker's extended views.
+    extras, queue = job.get("extras", []), None
+    if "d3d12_queue" in job:
+        # The queue and its attached counter are read back in allocation
+        # order, after the ordinary input and output, with no counter register.
+        names = buffer_files(3)[1:3]
+        queue = tuple((directory / filename).read_bytes() for filename in names)
+        if (
+            extras
+            or block
+            or len(files) != 2
+            or job["threads"] != 1
+            or tuple(job["group"]) != (1, 1, 1)
+            or len(queue[0]) != 12
+            or len(queue[1]) != 8
+            or struct.unpack_from("<I", queue[1])[0] not in (1, 2)
+        ):
+            raise RuntimeError(
+                "Expected a three-element queue and an interior guarded counter"
+            )
+        extras = [job["d3d12_queue"]]
+        files.extend(names)
     extra_allocations, extra_views = directx_resources.views(
-        job.get("extras", []), len(allocations)
+        extras, len(allocations), queue=queue
     )
     allocations += extra_allocations
     encoded += extra_views

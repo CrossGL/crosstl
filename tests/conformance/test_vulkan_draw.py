@@ -560,3 +560,195 @@ void main() {
         expected[19 + 4 * y] = (0.96875, (y + 0.375) / 4, 0.875, (y + 0.5) / 4)
         expected[32 + 4 * y] = (0.03125, (y + 0.625) / 4, 0.125, (y + 0.5) / 4)
     assert list(struct.iter_unpack("<4f", data)) == expected
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"route": ""},
+        {"route": "layer"},
+        {"capture": ""},
+        {"capture": None},
+        {"capture": True},
+        {"geometry_shader": True},
+        {"sample_reader": "extract.spv"},
+        {"point": True},
+        {"depth": True},
+        {"colors": 2},
+        {"draw_parameters": 1},
+        {"route": "base-vertex"},
+        {"route": "base-instance"},
+        {"route": "draw-index"},
+        {"route": ["vertex"]},
+        {"route": "clip-distance", "draw_parameters": True},
+        {"route": "point-size", "depth": True},
+        {"route": "cull-distance", "capture": None},
+        {"capture": None, "draw_parameters": True},
+    ],
+)
+def test_capture_rejects_other_draw_modes(changes):
+    job = dict(colors=1, route="vertex", capture="reader.spv")
+    with pytest.raises(ValueError, match="vertex|Vertex"):
+        native.execute_vulkan_draw(job | changes)
+
+
+@pytest.mark.parametrize(
+    "route, mode",
+    [
+        ("vertex", "--capture-vertices"),
+        ("instance", "--capture-instances"),
+        ("base-vertex", "--capture-base-vertex"),
+        ("base-instance", "--capture-base-instance"),
+        ("draw-index", "--capture-draw-index"),
+    ],
+)
+def test_vertex_capture_requires_the_requested_features(
+    tmp_path, monkeypatch, route, mode
+):
+    required = (
+        "four indirect draws" if route == "draw-index" else "shader draw parameters"
+    )
+
+    def unsupported(command, **kwargs):
+        assert command[1:5] == [mode, "v.spv", "f.spv", "custom_vertex"]
+        assert command[6:] == ["g.spv", "--vulkan-memory-model", "--draw-parameters"]
+        return process.CommandResult(
+            tuple(command),
+            "rejected",
+            3,
+            f"unavailable the device lacks {required}",
+        )
+
+    monkeypatch.setattr(native, "run", unsupported)
+    with pytest.raises(native.RuntimeUnavailable, match=required):
+        native.execute_vulkan_draw(
+            dict(
+                directory=tmp_path,
+                vertex="v.spv",
+                binary="f.spv",
+                entry="custom_vertex",
+                colors=1,
+                route=route,
+                capture="g.spv",
+                vulkan_memory_model=True,
+                draw_parameters=True,
+            )
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize(
+    "route",
+    [
+        "vertex",
+        "instance",
+        "base-vertex",
+        "base-instance",
+        "draw-index",
+        "point-size",
+        "clip-distance",
+        "cull-distance",
+    ],
+)
+def test_lavapipe_captures_vertex_positions(tmp_path, route):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    # Read all the corresponding inputs. Only the requested one may vary.
+    parameters = route in ("base-vertex", "base-instance", "draw-index")
+    extra = {
+        "point-size": "gl_PointSize = position.z + 1.0;",
+        "clip-distance": "gl_ClipDistance[0] = position.x;",
+        "cull-distance": "gl_CullDistance[0] = position.x;",
+    }.get(route, "")
+    indices = (
+        "float(gl_BaseVertex), float(gl_BaseInstance), float(gl_DrawID), 0.0"
+        if parameters
+        else "float(gl_VertexIndex), float(gl_InstanceIndex), 0.0, 0.0"
+    )
+    vertex = _module(
+        tmp_path,
+        "position.vert",
+        f"""#version 460
+layout(location = 0) in vec4 position;
+void main() {{
+    gl_Position = position * 2.0 + vec4({"0.0" if extra else indices});
+    {extra}
+}}
+""",
+    )
+    geometry = _module(
+        tmp_path,
+        "read.geom",
+        vulkan_draw.capture_geometry(block_members=4, extra=route if extra else ""),
+    )
+    fragment = _module(
+        tmp_path,
+        "read.frag",
+        vulkan_draw.CAPTURE_EXTRA_FRAGMENT if extra else vulkan_draw.CAPTURE_FRAGMENT,
+    )
+    job = vulkan_draw.stage(
+        tmp_path / "draw",
+        runtime,
+        vertex,
+        fragment,
+        "main",
+        1,
+        route=route,
+        capture=geometry,
+        draw_parameters=parameters,
+    )
+    [record] = runtimes.execute(device, [job], tmp_path)
+    assert record["status"] == "executed", record
+    assert record["runtime"] == runtime.id and runtime.expect in record["device"]
+    data = (job.parent / "pixels.bin").read_bytes()
+    expected = [(-11, -12, -13, -14)] * 16
+    if extra:
+        values = (
+            [1.5, 1.75, 1.25, 2]
+            if route == "point-size"
+            else [-0.75, 0.125, 0.5, -0.25]
+        )
+        expected[8:12] = [(v, -3, -5, -7) for v in values]
+    expected[4:8] = {
+        "position": [
+            (-1.5, 0.5, 1, 2),
+            (0.25, -0.75, 1.5, 3),
+            (1, 1.75, 0.5, 4),
+            (-0.5, -1.25, 2, 1.5),
+        ],
+        "vertex": [
+            (-1.5, 0.5, 1, 2),
+            (1.25, -0.75, 1.5, 3),
+            (3, 1.75, 0.5, 4),
+            (2.5, -1.25, 2, 1.5),
+        ],
+        "instance": [
+            (-1.5, 0.5, 1, 2),
+            (0.25, 0.25, 1.5, 3),
+            (1, 3.75, 0.5, 4),
+            (-0.5, 1.75, 2, 1.5),
+        ],
+        "base-vertex": [
+            (-1.5, 0.5, 1, 2),
+            (1.25, -0.75, 1.5, 3),
+            (2, 1.75, 0.5, 4),
+            (2.5, -1.25, 2, 1.5),
+        ],
+        "base-instance": [
+            (-1.5, 0.5, 1, 2),
+            (0.25, 0.25, 1.5, 3),
+            (1, 2.75, 0.5, 4),
+            (-0.5, 1.75, 2, 1.5),
+        ],
+        "draw-index": [
+            (-0.5, -1.25, 2, 1.5),
+            (1, 1.75, 1.5, 4),
+            (0.25, -0.75, 3.5, 3),
+            (-1.5, 0.5, 4, 2),
+        ],
+    }["position" if extra else route]
+    assert list(struct.iter_unpack("<4f", data)) == expected

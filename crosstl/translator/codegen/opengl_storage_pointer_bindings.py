@@ -385,28 +385,36 @@ class OpenGLStoragePointerBindingMixin:
 
     def generate_glsl_mutable_storage_pointer_root_declarations(self, function, indent):
         body = getattr(function, "body", [])
-        lexical_call_source_types = self.glsl_scalar_array_view_lexical_bindings(
-            function
-        )["call_source_types"]
-        mutated_names = set()
-        for node in self.walk_glsl_reachable_ast(body):
+
+        def assigned_pointer(node):
             if isinstance(node, AssignmentNode):
                 target = getattr(node, "target", getattr(node, "left", None))
-                if isinstance(target, (str, IdentifierNode, VariableNode)):
-                    name = getattr(target, "name", None) or self.expression_name(target)
-                    if name in self.current_glsl_storage_pointer_aliases:
-                        mutated_names.add(name)
             elif isinstance(node, UnaryOpNode) and self.map_operator(node.op) in {
                 "++",
                 "--",
             }:
-                operand = node.operand
-                if isinstance(operand, (str, IdentifierNode, VariableNode)):
-                    name = getattr(operand, "name", None) or self.expression_name(
-                        operand
-                    )
-                    if name in self.current_glsl_storage_pointer_aliases:
-                        mutated_names.add(name)
+                target = node.operand
+            else:
+                return None
+            if isinstance(target, (str, IdentifierNode, VariableNode)):
+                name = getattr(target, "name", None) or self.expression_name(target)
+                if name in self.current_glsl_storage_pointer_aliases:
+                    return name
+            return None
+
+        # The full body includes even dead branches. Its cached walk can
+        # rule out writes, but only the reachable scan may establish one.
+        if not self.glsl_resource_specialized_source_names and not any(
+            assigned_pointer(node) is not None for node in self.walk_ast(body)
+        ):
+            return ""
+
+        lexical_call_source_types = None
+        mutated_names = set()
+        for node in self.walk_glsl_reachable_ast(body):
+            name = assigned_pointer(node)
+            if name is not None:
+                mutated_names.add(name)
             elif isinstance(node, FunctionCallNode):
                 arguments = list(
                     getattr(node, "arguments", getattr(node, "args", [])) or []
@@ -424,6 +432,12 @@ class OpenGLStoragePointerBindingMixin:
                     function_name = specialized_name
                 if function_name not in self.glsl_resource_specialized_source_names:
                     continue
+                if lexical_call_source_types is None:
+                    lexical_call_source_types = (
+                        self.glsl_scalar_array_view_lexical_bindings(function)[
+                            "call_source_types"
+                        ]
+                    )
                 specialization = (
                     self.glsl_resource_function_call_specialization_in_scope(
                         function,

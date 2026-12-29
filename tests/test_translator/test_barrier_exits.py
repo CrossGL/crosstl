@@ -9,7 +9,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
-from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values, run_code
 from tools.coverage import execution, lowering, tint
 
 TARGETS = ("directx", "opengl", "vulkan", "wgsl", "slang", "rust", "opencl")
@@ -395,3 +395,77 @@ def test_pointers_formed_after_an_early_return_follow_their_index(
     buffers = [("f", [1.0, 2.0, 3.0, 4.0]), ("f", [-1.0] * 4), ("I", [3])]
     values = kernel_values(tmp_path, source, target, buffers, 4)
     assert values[1] == [108.0, 209.0, 310.0, -1.0]
+
+
+COLUMNS = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void columns(device const float* data [[buffer(0)]],
+                    device float* sums [[buffer(1)]],
+                    constant uint2& shape [[buffer(2)]],
+                    uint3 group [[threadgroup_position_in_grid]],
+                    uint3 lid [[thread_position_in_threadgroup]],
+                    uint3 size [[threads_per_threadgroup]]) {
+    threadgroup float scratch[256];
+    uint column = 4 * (group.x * size.x + lid.x);
+    if (column >= shape.x) return;
+    float total = 0;
+    for (uint row = lid.y; row < shape.y; row += size.y)
+        total += data[row * shape.x + column];
+    if (size.y > 1) {
+        scratch[lid.y * size.x + lid.x] = total;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (lid.y == 0) {
+            for (uint y = 1; y < size.y; ++y)
+                total += scratch[y * size.x + lid.x];
+        }
+    }
+    if (lid.y == 0) sums[column] = total;
+}
+"""
+
+
+@pytest.mark.parametrize("rows,columns,width,height", [(2, 33, 9, 2), (31, 129, 32, 8)])
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_partial_columns_keep_the_entire_group_at_the_barrier(
+    tmp_path, target, rows, columns, width, height
+):
+    """Check one sum per four-column tile of the small reduction in #2021."""
+    # Every lane stays for 33 columns. In the second group for 129 columns only
+    # the eight lanes with lid.x == 0 contribute, but all 256 must synchronize.
+    path = tmp_path / "columns.metal"
+    path.write_text(COLUMNS)
+    code = crosstl.translate(
+        str(path),
+        backend=target,
+        format_output=False,
+        source_options={"threadgroup_size": [width, height, 1]},
+    )
+    # A driver can produce the right answer even when lanes return before
+    # the barrier. Check the original two targets before dispatch as well.
+    if target in ("directx", "opengl"):
+        barrier = (
+            "GroupMemoryBarrierWithGroupSync();"
+            if target == "directx"
+            else "barrier();"
+        )
+        before, sync, _ = code.partition(barrier)
+        assert sync and not re.search(r"\breturn\b", before), code
+
+    groups = (columns + width * 4 - 1) // (width * 4)
+    extent = groups * width * 4
+    guard = -99.0
+    data = [float(1 + (i * 7) % 127) for i in range(rows * columns)]
+    expected = [guard] * extent
+    for column in range(0, columns, 4):
+        expected[column] = sum(data[column::columns])
+    # Even an incorrectly active lane has storage. Its write would replace a guard.
+    data.extend([guard] * (extent - columns))
+    shape = [columns, rows, 0, 0]
+    buffers = [("f", data), ("f", [guard] * extent), ("I", shape)]
+    source, sums, params = run_code(
+        tmp_path, VALUE_TARGETS[target], code, buffers, groups
+    )
+    assert source == data
+    assert params == shape
+    assert sums == expected

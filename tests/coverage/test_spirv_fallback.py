@@ -217,12 +217,15 @@ def test_legacy_workflow_fingerprints_require_the_original_bytes(
     assert len(apple) == 1
 
 
-def test_only_known_mesa_write_checks_leave_the_recipe_unchanged():
+def test_only_known_mesa_translator_checks_leave_the_recipe_unchanged():
     raw = (ROOT / WORKFLOW).read_bytes()
     writes = (
         b"tests/test_translator/test_private_view_writes.py",
         b"tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
         b"tests/test_translator/test_union_shared_byte_writes.py",
+        b"tests/test_translator/test_barrier_exits.py::test_the_invocations_that_stay_compute_what_they_did",
+        b"tests/test_translator/test_barrier_exits.py::test_pointers_formed_after_an_early_return_follow_their_index",
+        b"tests/test_translator/test_barrier_exits.py::test_partial_columns_keep_the_entire_group_at_the_barrier",
     )
     before = raw
     for selector in writes:
@@ -237,6 +240,9 @@ def test_only_known_mesa_write_checks_leave_the_recipe_unchanged():
         writes[1].split(b"::")[0],
         writes[2] + b" && postprocess",
         writes[2] + b" --collect-only",
+        writes[3].split(b"::")[0],
+        writes[4] + b"[rust]",
+        writes[5].replace(b"test_partial_columns", b"test_other_columns"),
     ):
         assert fingerprint(raw.replace(writes[2], unsupported)) != fingerprint(before)
 

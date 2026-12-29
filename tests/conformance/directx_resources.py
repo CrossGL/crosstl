@@ -236,6 +236,40 @@ def _arguments(text: str, start: int) -> list[str]:
     return found
 
 
+def queue_record(buffers: dict, extras: list[dict], owner: str, slot: int) -> dict:
+    """Check the precise three UAVs of a one-invocation counter probe."""
+    if (
+        owner not in (
+            "AppendStructuredBuffer",
+            "ConsumeStructuredBuffer",
+            "RWStructuredBuffer",
+        )
+        or slot not in (2, 8)
+        or len(extras) != 1
+    ):
+        raise InterfaceChanged("Expected one HLSL queue UAV at u2 or u8")
+    output = "float" if owner == "ConsumeStructuredBuffer" else "uint"
+    queue = extras[0]
+    for record, kind, element, index in (
+        (buffers[0], "RWStructuredBuffer", "float", 0),
+        (buffers[1], "RWStructuredBuffer", output, 1),
+        (queue, owner, "float", slot),
+    ):
+        if (
+            record["type"],
+            record["element"],
+            record["register"],
+            record["slot"],
+            record["count"],
+        ) != (kind, element, "u", index, None):
+            raise InterfaceChanged(
+                f"Expected {kind}<{element}> at u{index} for the HLSL queue probe"
+            )
+    return dict(
+        _describe(queue, False), register=f"u{slot}", name=queue["name"], element=0
+    )
+
+
 def records(extras: list[dict], text: str) -> list[dict]:
     """The job records of the declarations ``extras`` of the kernel ``text``, one per register.
 
@@ -406,12 +440,17 @@ def contents(record: dict) -> bytes:
 _SRV, _UAV, _SAMPLER, _RAW, _EXTENDED, _CONTINUES = 1, 2, 3, 4, 8, 16
 
 
-def views(extras: list[dict], first_allocation: int) -> tuple[list[bytes], list[bytes]]:
+def views(
+    extras: list[dict],
+    first_allocation: int,
+    *,
+    queue: tuple[bytes, bytes] | None = None,
+) -> tuple[list[bytes], list[bytes]]:
     """The allocations and encoded views of the request for the job records ``extras``.
 
     The allocations follow the ``first_allocation`` ones the request already holds: each resource's contents, and
     after a structured buffer with a counter the 4-byte counter, which starts at the buffer's element count for a
-    consume buffer and at 0 otherwise.
+    consume buffer and at 0 otherwise. A one-lane queue probe supplies both initial allocations.
     """
     allocations, encoded = [], []
     previous = None
@@ -425,7 +464,7 @@ def views(extras: list[dict], first_allocation: int) -> tuple[list[bytes], list[
                 (record["comparison"], 0, 0, 0, 0, 0, 0),
             )
         else:
-            data = contents(record)
+            data = queue[0] if queue else contents(record)
             allocation = first_allocation + len(allocations)
             allocations.append(data)
             kind = (_SRV if register[0] == "t" else _UAV) | _EXTENDED
@@ -441,7 +480,7 @@ def views(extras: list[dict], first_allocation: int) -> tuple[list[bytes], list[
             counter = 0
             if record["kind"] == "structured" and record["counter"] is not None:
                 start = _ELEMENTS if record["counter"] == "consume" else 0
-                allocations.append(struct.pack("<I", start))
+                allocations.append(queue[1] if queue else struct.pack("<I", start))
                 counter = first_allocation + len(allocations)
             stride = record.get("stride", 0)
             fields = (allocation, stride, 0, len(data))

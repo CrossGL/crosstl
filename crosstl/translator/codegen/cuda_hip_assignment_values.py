@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from ..ast import AssignmentNode, BinaryOpNode, IdentifierNode, MemberAccessNode
 from ..semantics.assignment_order import VALUE_WRITES_TARGET, WHOLE_SWIZZLE
+from ..semantics.compound_values import identifier_names
 from ..semantics.lower import COMPOUND_TARGET_READ
 from ..semantics.rewrite import (
     child_slot_list,
@@ -141,12 +142,14 @@ def _assignment_steps(codegen, node):
         if reads_first:
             old = _local(codegen, "cgl_old", target, reads)
         if path is not None:
-            value = _with_operands_in_locals(codegen, value, old, values)
+            # Indices that are evaluated after the value may change what its operands read.
+            changing = None if order.target_first or not indices else node.target
+            value = _with_operands_in_locals(codegen, value, old, values, changing)
         else:
             value = _local(codegen, "cgl_assigned", value, values)
             if reads_first:
                 value, operator = BinaryOpNode(old, operator[:-1], value), "="
-    if indices and not order.target_first and not values:
+    elif indices and not order.target_first:
         value = _local(codegen, "cgl_assigned", value, values)
     statements = (
         [*indices, *reads, *values] if order.target_first else [*values, *indices]
@@ -181,13 +184,21 @@ def _old_value_path(value):
     return None
 
 
-def _with_operands_in_locals(codegen, value, old, statements):
-    """``value`` with ``old`` for the old value of the target, and the operands with side effects in locals."""
+def _with_operands_in_locals(codegen, value, old, statements, changing=None):
+    """``value`` with ``old`` for the old value of the target, and in locals the operands with side effects and
+    those that the target ``changing`` can change."""
+    effects = codegen.value_effects
     value = current = clone(value)
     for slot in _old_value_path(value):
         for other in child_slot_list(current):
             operand = get_child(current, *other)
-            if other != slot and not codegen.value_effects.repeatable(operand):
+            if other != slot and (
+                not effects.repeatable(operand)
+                or (
+                    changing is not None
+                    and effects.can_change(changing, identifier_names(operand))
+                )
+            ):
                 set_child(
                     current,
                     *other,

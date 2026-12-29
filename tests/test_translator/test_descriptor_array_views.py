@@ -56,7 +56,8 @@ def test_reads_packed_indices_without_touching_other_words(tmp_path, kind, fmt):
 @pytest.mark.parametrize(
     "flag,expected", [(0, (0x032F807B, 0x59585756)), (1, (0xFFFF, 0x807B))]
 )
-def test_descriptor_array_reads_past_the_first_word(tmp_path, flag, expected):
+@pytest.mark.parametrize("shared", [False, True])
+def test_descriptor_array_reads_past_the_first_word(tmp_path, flag, expected, shared):
     # The array of BufferBlock structures takes a storage descriptor. With a uniform
     # descriptor lavapipe could still read the first word through the narrow view.
     body = """
@@ -68,6 +69,8 @@ def test_descriptor_array_reads_past_the_first_word(tmp_path, flag, expected):
         result[0] = wide[1]; result[1] = wide[2];
     }
     """
+    if shared:
+        body = body.replace("small", "indices").replace("wide", "indices")
     code = _translate(tmp_path, KERNEL.replace("BODY", body), "vulkan")
     assert "OpCapability RuntimeDescriptorArray" in code
     _validate_spirv(tmp_path, code)
@@ -141,3 +144,49 @@ def test_writable_buffers_cannot_use_the_read_only_view_fallback(tmp_path):
     with pytest.raises(PointerReinterpretationError) as caught:
         _translate(tmp_path, source.replace("BODY", body), "vulkan")
     assert caught.value.reason == "untraced-view"
+
+
+def test_shadowed_view_leaves_the_outer_selection_intact(tmp_path):
+    body = """
+    constant uchar *p = (constant uchar*)subs[0].indices;
+    result[0] = uint(p[1]);
+    if (subs[0].flags != 0) {
+        constant short *p = (constant short*)subs[0].indices;
+        result[1] = uint(p[2]);
+    }
+    result[2] = uint(p[2]);
+    """
+    code = _translate(tmp_path, KERNEL.replace("BODY", body), "vulkan")
+    assert "OpShiftRightArithmetic" in code
+    _validate_spirv(tmp_path, code)
+    env = _vulkan_runtime()
+    if not env or not shutil.which("spirv-as"):
+        pytest.skip("needs a Vulkan runtime with vkrun and spirv-as")
+    guard = bytes.fromhex("deadbeef") * 4
+    words = bytes.fromhex("0180ffff7b802f03") + guard
+    flags = struct.pack("<I", 1) + guard
+    got = _run(tmp_path, env, code, [bytes(12) + guard, flags, words])
+    assert got == [struct.pack("<3I", 0x80, 0xFFFF807B, 0xFF) + guard, flags, words]
+
+
+@pytest.mark.parametrize(
+    "branches",
+    [
+        "FIRST SECOND",
+        "if (i == 0) { FIRST } else { SECOND p++; }",
+        "if (i == 0) { FIRST } else { SECOND constant uint *q = p; result[1] = q[1]; }",
+        "if (i == 0) { FIRST } else { SECOND } result[2] = uint(p[0]);",
+    ],
+)
+def test_branch_views_cannot_move_escape_or_redeclare_in_one_block(tmp_path, branches):
+    body = branches.replace(
+        "FIRST",
+        "constant ushort *p = (constant ushort *)subs[0].indices; result[0] = uint(p[1]);",
+    ).replace(
+        "SECOND",
+        "constant uint *p = (constant uint *)subs[0].indices; result[1] = p[2];",
+    )
+    with pytest.raises(
+        PointerReinterpretationError, match="cannot follow this pointer"
+    ):
+        _translate(tmp_path, KERNEL.replace("BODY", body), "vulkan")

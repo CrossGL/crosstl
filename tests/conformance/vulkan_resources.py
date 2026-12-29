@@ -447,9 +447,15 @@ class StorageFormatChanged(InterfaceChanged):
 
 
 def after_store(
-    records: list[dict], dimension: str, image_format: str, layer: int, texel: bytes
+    records: list[dict],
+    dimension: str,
+    image_format: str,
+    layer: int,
+    texel: bytes,
+    *,
+    positions: tuple[tuple[int, int], ...] = (),
 ) -> bytes:
-    """The complete resource after a single store, preserving all other texels as guards."""
+    """The complete resource after the expected stores, preserving every other texel."""
     expected = STORAGE_TEXEL if dimension == "Buffer" else STORAGE_IMAGE
     if len(records) != 1:
         raise InterfaceChanged(f"Expected one storage resource, found {len(records)}")
@@ -474,6 +480,20 @@ def after_store(
         )
     _, _, (width, height, depth), layers = _SHAPES[dimension]
     initial = element_bytes(record, record["ordinal"])
+    if positions:
+        if (
+            (dimension, image_format, layer) != ("2D", "rgba32f", 0)
+            or len(initial) != width * height * 16
+            or len(texel) != len(positions) * 16
+            or len(set(positions)) != len(positions)
+            or any(not (0 <= x < width and 0 <= y < height) for x, y in positions)
+        ):
+            raise ValueError("Expected one RGBA32F texel per distinct in-bounds pixel")
+        image = bytearray(initial)
+        for lane, (x, y) in enumerate(positions):
+            start = 16 * (y * width + x)
+            image[start : start + 16] = texel[16 * lane : 16 * (lane + 1)]
+        return bytes(image)
     stride = width * height * depth * len(texel)
     if not 0 <= layer < layers or stride * layers != len(initial):
         raise ValueError("The expected store does not fit the resource")

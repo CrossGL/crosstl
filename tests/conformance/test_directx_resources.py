@@ -5,7 +5,6 @@ portable request parser (``--validate``) accepts every request the harness write
 """
 
 import os
-import shutil
 import struct
 
 import numpy as np
@@ -14,7 +13,7 @@ import pytest
 from . import directx_resources, native
 from .interface import InterfaceChanged, interface
 from .process import run
-from .runtimes import REPOSITORY, RUNTIMES, provision
+from .runtimes import RUNTIMES, provision
 
 SHADER = b"DXBC" + bytes(60)
 _BUFFERS = (
@@ -246,25 +245,6 @@ _ALL = (
 )
 
 
-def _worker(tmp_path):
-    compiler = shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
-    if compiler is None:
-        pytest.skip("no C++ compiler builds the worker's request parser")
-    worker = tmp_path / "worker"
-    built = run(
-        [
-            compiler,
-            "-std=c++17",
-            REPOSITORY / "crosstl/project/directx_runtime_worker.cpp",
-            "-o",
-            worker,
-        ],
-        timeout=180,
-    )
-    assert built.status == "accepted", built.log
-    return worker
-
-
 def _job(tmp_path, found):
     (tmp_path / "input.bin").write_bytes(bytes(256))
     (tmp_path / "output.bin").write_bytes(bytes(1024))
@@ -277,8 +257,9 @@ def _job(tmp_path, found):
     }
 
 
-def test_the_worker_accepts_every_resource_the_harness_binds(tmp_path):
-    worker = _worker(tmp_path)
+def test_the_worker_accepts_every_resource_the_harness_binds(
+    tmp_path, d3d12_request_parser
+):
     found = _interface(tmp_path, _kernel(_ALL))
     payload, files, sizes = native.d3d12_request(_job(tmp_path, found), SHADER)
     assert files == ["input.bin", "output.bin"]
@@ -287,7 +268,7 @@ def test_the_worker_accepts_every_resource_the_harness_binds(tmp_path):
     assert len(sizes) == 2 + 18 + 3
     request = tmp_path / "request.bin"
     request.write_bytes(payload)
-    checked = run([worker, request, "--validate"])
+    checked = run([d3d12_request_parser, request, "--validate"])
     assert checked.status == "accepted", checked.log
     assert checked.log.strip() == f"{len(sizes)} allocations, 1 dispatches"
 
@@ -344,11 +325,12 @@ def _view(kind, slot, allocation, stride, length, *trailer):
         ),
     ],
 )
-def test_the_worker_refuses_malformed_resource_views(tmp_path, views, message):
-    worker = _worker(tmp_path)
+def test_the_worker_refuses_malformed_resource_views(
+    tmp_path, views, message, d3d12_request_parser
+):
     request = tmp_path / "request.bin"
     request.write_bytes(_request([bytes(4096), bytes(16)], views))
-    checked = run([worker, request, "--validate"])
+    checked = run([d3d12_request_parser, request, "--validate"])
     assert checked.status != "accepted"
     assert message in checked.log
 

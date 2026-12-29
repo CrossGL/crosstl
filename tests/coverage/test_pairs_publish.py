@@ -381,7 +381,12 @@ def test_every_leg_measures_the_matrix_only_in_the_nightly_and_manual_runs(leg):
     assert 'run --pairs "$published/coverage.json" --strict' in measure["run"]
     assert "git fetch --quiet --depth=1 origin coverage" in measure["run"]
     name = LEGS[leg] if leg != "compute" else "${{ matrix.backend }}"
-    (upload,) = (s for s in steps if "upload-artifact" in str(s.get("uses", "")))
+    (upload,) = (
+        s
+        for s in steps
+        if "upload-artifact" in s.get("uses", "")
+        and s["with"]["name"] == f"coverage-{name}"
+    )
     assert f"coverage-pairs-{name}.json" in upload["with"]["path"].splitlines()
     rows = next(s for s in steps if s.get("name") == "Measure coverage")
     assert 0 < rows["timeout-minutes"] < _workflow()["jobs"][leg]["timeout-minutes"]
