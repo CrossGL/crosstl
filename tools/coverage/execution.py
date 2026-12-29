@@ -626,12 +626,33 @@ def as_spirv(
         **({"rust_profile": rust_profile} if rust_profile else {}),
     )
     if diagnostics is not None and not assembly and log.strip():
-        diagnostics.append(_excerpt(log))
+        diagnostics.append(log)
     if language == "hlsl":
         return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
         return lowering.without_unused_capabilities(assembly)
     return assembly
+
+
+_EMISSION_ERROR = re.compile(
+    r"^error\[(E[0-9]{4,5})\]:[^\n]*"
+    r"(?:\n[ \t]*--> probe(\.rs|\.slang):([1-9][0-9]{0,6}):([1-9][0-9]{0,5})$)?",
+    re.MULTILINE,
+)
+
+
+def _missing_module(role: str, language: str, diagnostics: list[str]) -> str:
+    """Identify an unmeasured shader without publishing paths, source lines or free-form compiler output."""
+    match = _EMISSION_ERROR.search(diagnostics[0]) if diagnostics else None
+    if not match:
+        return role
+    code, suffix, line, column = match.groups()
+    location = (
+        f", line {line}, column {column}"
+        if suffix == validators.SUFFIX[language]
+        else ""
+    )
+    return f"{role} ({code}{location})"
 
 
 def inputs(buffer: str, atomic: bool = False):
@@ -1551,29 +1572,28 @@ def _execute(
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
             # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
-            translation_errors = [] if cell else None
+            roles = ("native", "translated")
+            errors = {"native": [], "translated": []}
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
-                    diagnostics=translation_errors if role == "translated" else None,
+                    diagnostics=errors[role],
                     **(
                         {"rust_profile": result.rust_profile}
                         if spoken == "rust" and result.rust_profile
                         else {}
                     ),
                 )
-                for role, spoken, text in zip(
-                    ("native", "translated"), languages(result), result.sources
-                )
+                for role, spoken, text in zip(roles, languages(result), result.sources)
             ]
             if not all(texts):
-                if texts[0] and translation_errors:
+                if cell and texts[0] and errors["translated"]:
                     # Only compilation is known here. The reference has not run yet.
                     compiler = validators.TOOLS[result.into]
                     skipped[index] = (
-                        f"{compiler} writes no SPIR-V for the translation\n{translation_errors[0]}"
+                        f"{compiler} writes no SPIR-V for the translation\n{_excerpt(errors['translated'][0])}"
                         + (f"\n{STAND_IN}." if result.reference else "")
                     )
                     continue
@@ -1586,6 +1606,15 @@ def _execute(
                 )
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
+                if result.direction != PAIR:
+                    # The same compiler builds both shaders of a row. Name each missing
+                    # module without inferring that a shader compiled on its own has run.
+                    missing = [
+                        _missing_module(role, result.feature.language, errors[role])
+                        for role, text in zip(roles, texts)
+                        if not text
+                    ]
+                    skipped[index] += "\nMissing SPIR-V: " + " and ".join(missing)
                 continue
             if (
                 cell
