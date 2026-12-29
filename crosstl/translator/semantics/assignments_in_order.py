@@ -27,9 +27,8 @@ import re
 
 from .. import ast as A
 from .assignment_order import assignment_order
-from .hub_types import iter_functions
+from .expression_effects import ExpressionEffects
 from .match_values import type_node
-from .reference_call_order import FunctionWrites
 from .rewrite import child_slot_list, clone, get_child, iter_subtree_nodes, set_child
 from .scoped_walk import ScopedWalker
 from .statement_split import StatementSplitter, is_body
@@ -40,6 +39,9 @@ __all__ = ["settle_assignment_order"]
 _TARGET_FIRST = frozenset({"opengl", "glsl", "gles", "opengles", "webgl", "essl"})
 # The targets whose generator runs some of the effects in front of the statement, which gives neither order.
 _MIXED = frozenset({"slang", "spirv", "vulkan", "wgsl"})
+# The targets whose compilers may take either order. C leaves it open, and g++ evaluates the subscript of
+# ``a[i] = next(i)`` first where C++17 wants the value first ([expr.ass]/1).
+_ANY_SIDE_FIRST = _MIXED | {"cuda", "hip", "opencl"}
 # Targets whose compound assignments read the old value of the target before they evaluate the value.
 _READS_TARGET_FIRST = frozenset({"slang", "spirv", "vulkan", "wgsl"})
 
@@ -57,66 +59,6 @@ _NOT_ENTERED = (A.BlockNode, A.LambdaNode, A.MatchNode)
 
 # Slang copies only swizzles of several components into a temporary.
 _SWIZZLE = re.compile(r"[xyzw]{2,4}|[rgba]{2,4}")
-
-
-def _identifiers(root):
-    return {
-        node.name
-        for node in iter_subtree_nodes(root)
-        if isinstance(node, A.IdentifierNode)
-    }
-
-
-class _Effects:
-    """The names an expression reads and writes, with those that the functions it calls read and write."""
-
-    def __init__(self, program):
-        self.functions = FunctionWrites(program)
-        self.groups = {}
-        for function in iter_functions(program):
-            if getattr(function, "body", None) is not None:
-                self.groups.setdefault(function.name, []).append(function)
-        self.known = {}
-
-    def of(self, expression):
-        reads = _identifiers(expression)
-        writes = {write.name for write in self.functions.writes(expression)}
-        for name in self._callees([expression]):
-            called = self._of_function(name)
-            reads |= called[0]
-            writes |= called[1]
-        return reads, writes - {None}
-
-    def _callees(self, roots):
-        return {
-            self.functions.key(node)[0]
-            for root in roots
-            for node in iter_subtree_nodes(root)
-            if isinstance(node, A.FunctionCallNode)
-        } & set(self.groups)
-
-    def _of_function(self, name):
-        """The names of module scope that the functions called ``name`` read and write."""
-        if name not in self.known:
-            # A function that calls itself adds nothing here that its own body does not have.
-            self.known[name] = set(), set()
-            reads, writes = set(), set()
-            for function in self.groups[name]:
-                body = function.body
-                roots = body if isinstance(body, list) else [body]
-                own = {item.name for item in function.parameters or []}
-                for root in roots:
-                    own.update(
-                        node.name
-                        for node in iter_subtree_nodes(root)
-                        if isinstance(node, A.VariableNode)
-                    )
-                for root in roots:
-                    found = self.of(root)
-                    reads |= found[0] - own
-                    writes |= found[1] - own
-            self.known[name] = reads, writes
-        return self.known[name]
 
 
 def _indices(target):
@@ -326,7 +268,7 @@ class _Settler(StatementSplitter):
         ):
             return False
         if self.effects is None:
-            self.effects = _Effects(self.program)
+            self.effects = ExpressionEffects(self.program)
         value = self.effects.of(assignment.value)
         places = [self.effects.of(index) for index in indices]
         # An assignment that is written out would evaluate its subscripts twice.
@@ -373,7 +315,7 @@ def settle_assignment_order(program, source, target) -> int:
     order = assignment_order(program)
     target = str(target or "").lower()
     sides_differ = (
-        target in _MIXED
+        target in _ANY_SIDE_FIRST
         or order.target_first != (target in _TARGET_FIRST)
         or order.swizzle_read_first
         or source == "wgsl"
