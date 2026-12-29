@@ -350,6 +350,7 @@ from .subgroup_control_flow import (
 )
 from .subgroup_loop_carried import loop_carried_names
 from .subgroup_reassignments import ReassignmentFlow
+from .type_query_memo import scoped_type_query
 from .uniform_returns import UniformReturnAnalysis, storage_load_call
 from .workgroup_size_extents import glsl_workgroup_size_declaration_layout
 
@@ -10171,6 +10172,7 @@ class GLSLCodeGen(
             rendered_columns.append(f"{column_type}({', '.join(rendered_values)})")
         return f"{mapped_type}({', '.join(rendered_columns)})"
 
+    @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
             return None
@@ -10763,9 +10765,7 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
-        rendered = [self.generate_expression(arg) for arg in args]
-        if func_name in {"fmin", "fmax"}:
-            infos, rendered = self.glsl_common_floating_operands(infos, rendered)
+        infos, rendered = self.glsl_metal_math_operands(func_name, args, infos)
         value = infos[0]
         values = infos[:2] if func_name != "fabs" else infos
         # abs, isnan and the conditional operator exist in GLSL 3.30, GLSL ES 3.00 and WebGL 2; only a 64-bit

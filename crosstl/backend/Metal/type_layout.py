@@ -52,6 +52,15 @@ _SCALAR_SIZES = {
     "ptrdiff_t": 8,
 }
 
+# An atomic object has the size and alignment of its value (MSL section 6.15.2).
+_ATOMIC_VALUES = {
+    "atomic_bool": "bool",
+    "atomic_int": "int",
+    "atomic_uint": "uint",
+    "atomic_float": "float",
+    "atomic_ulong": "ulong",
+}
+
 _VECTOR_SCALARS = set(_SCALAR_SIZES) - {"double", "float64_t"}
 _PACKED_VECTOR_SCALARS = _VECTOR_SCALARS - {"bool"}
 _MATRIX_SCALARS = {"half", "float"}
@@ -201,6 +210,9 @@ class _TypeParser:
         scalar_size = _SCALAR_SIZES.get(base_name)
         if scalar_size is not None:
             return _Layout(scalar_size, scalar_size, base_name)
+        if base_name in _ATOMIC_VALUES:
+            value = self._scalar_layout(_ATOMIC_VALUES[base_name])
+            return _Layout(value.size, value.alignment)
 
         vector_match = _VECTOR_PATTERN.fullmatch(base_name)
         if vector_match is not None:
@@ -258,6 +270,13 @@ class _TypeParser:
                     raise _ParseError("invalid packed vector scalar")
                 return self._packed_vector_layout(scalar, width)
             return self._vector_layout(scalar, width)
+
+        if base_name == "atomic":
+            value = self._parse_type("none", allow_arrays=False)
+            if value.scalar_name is None:
+                raise _ParseError("atomic value is not scalar")
+            self._expect(">")
+            return _Layout(value.size, value.alignment)
 
         if base_name == "matrix":
             scalar = self._parse_type("none", allow_arrays=False)

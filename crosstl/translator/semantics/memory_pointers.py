@@ -76,6 +76,7 @@ from .memory_places import (
     View,
     _NeedsGlobal,
     _OneOfSeveral,
+    changes_atomically,
     is_null_pointer,
     is_zero_literal,
     literal_int,
@@ -134,10 +135,11 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 # when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _ON_REQUEST = frozenset({"directx"}) | _GLSL_TARGETS
+_SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 # Their generators keep a pointer into a local array as an index beside the name of the array.
-_ONE_OBJECT_NAMES = frozenset({"directx", "vulkan", "spirv"})
+_ONE_OBJECT_NAMES = _SPIRV_TARGETS | {"directx"}
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _OWN_REFUSALS | _ON_REQUEST
+_VIEWS_ONLY = _SPIRV_TARGETS | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
@@ -1307,12 +1309,13 @@ def _mentions_pointers(program, structured_parameters):
     return False
 
 
-def _copies_shared_references(program, target):
-    """Whether ``target`` would copy the buffer or workgroup memory that a helper takes by reference.
+def _copies_shared_references(program, target, atomically=False):
+    """Whether ``target`` would copy the buffer or workgroup memory that a helper takes by reference and changes.
 
     HLSL and GLSL copy an ``inout`` argument in and out, which also writes back the parts of the object that the
-    helper leaves alone, over what other invocations wrote to them in the meantime. The GLSL generator names the memory
-    where the helper only reads it. HLSL's copies it back all the same, and a barrier in the helper does not reach it.
+    helper leaves alone, over what other invocations wrote to them in the meantime, and an atomic function takes no
+    copy. The GLSL generator names the memory where the helper only reads it. HLSL's copies it back all the same, and
+    a barrier in the helper does not reach it. With ``atomically``, only what an atomic function changes counts.
     """
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1322,12 +1325,21 @@ def _copies_shared_references(program, target):
             for parameter in function.parameters or []
             if memory_parameter_kind(parameter, False) == "reference"
         }
-        if references and writes_to(function, references):
+        if references and (
+            changes_atomically(function, references)
+            or not atomically
+            and writes_to(function, references)
+        ):
             return True
-        if target == "directx" and any(
-            parameter.name in references
-            and {str(q).lower() for q in parameter.qualifiers or []} & _WORKGROUP_SPACES
-            for parameter in function.parameters
+        if (
+            not atomically
+            and target == "directx"
+            and any(
+                parameter.name in references
+                and {str(q).lower() for q in parameter.qualifiers or []}
+                & _WORKGROUP_SPACES
+                for parameter in function.parameters
+            )
         ):
             return True
     return False
@@ -2198,6 +2210,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                     for node in program.walk()
                 )
                 or _passes_null_pointers(program)
+                or target in _SPIRV_TARGETS
+                and _copies_shared_references(program, target, atomically=True)
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
             )

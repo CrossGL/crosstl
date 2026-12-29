@@ -215,6 +215,7 @@ from .slang_workgroup_atomics import SlangWorkgroupAtomics, workgroup_variable_n
 from .slang_workgroup_size import SlangWorkgroupSizeConstants
 from .spirv_union_storage import lower_union_storage
 from .storage_parameter_texels import StorageParameterTexels
+from .type_query_memo import scoped_type_query
 
 _BOOLEAN_RESULT_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">=", "&&", "||"})
 
@@ -1473,6 +1474,7 @@ class SlangCodeGen(
         )
         add_specialized_function_enums(self, specialized_functions)
 
+    @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
             return None
