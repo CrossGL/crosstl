@@ -131,10 +131,10 @@ def test_generic_enumeration_takes_its_types_from_where_the_value_goes(tmp_path)
         "match safe(1.0, 2.0) { Result::Ok(v) => { results[0] = v; }, Result::Err(e) => { results[0] = float(e); } } "
         "let w = wrap<vec2>(vec2(1.0)); match w { Result::Ok(v) => { results[1] = v.y; }, _ => {} }",
     )
-    assert "return Result_f32_i32(Result_Err, f32(), 3);" in code
+    assert "return Result_f32_i32(Result_Err, f32(0), 3);" in code
     # Only the specialized function names this structure.
     assert (
-        "struct Result_vec2_f32_u32 { variant: i32, Ok_0: vec2<f32>, Err_0: u32, };"
+        "struct Result_vec2_float_uint { variant: i32, Ok_0: vec2<f32>, Err_0: u32, };"
         in code
     )
 
@@ -181,7 +181,7 @@ def test_numeric_trait_methods_are_operators(tmp_path):
         "generic<T: Numeric> fn swap(p: Pair<T>) -> Pair<T> { Pair { a: p.b.mul(T::one()), b: p.a } }",
         "let p = swap(Pair { a: 1.0, b: 2.0 }); results[0] = p.a;",
     )
-    assert "return Pair_f32((p.b * f32(1)), p.a);" in code
+    assert "return Pair_float((p.b * f32(1)), p.a);" in code
 
 
 def test_trait_declares_nothing(tmp_path):
@@ -272,7 +272,7 @@ def test_program_in_slang(tmp_path):
 
 def test_program_in_wgsl(tmp_path):
     code = _compiled(tmp_path, "wgsl", "wgsl", [["naga", "IN"]])
-    assert "struct Result_vec2_f32_i32 {" in code
+    assert "struct Result_vec2_float_int {" in code
 
 
 # The value of each item for ``k`` from 0 to 5.

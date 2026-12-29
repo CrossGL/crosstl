@@ -40,11 +40,22 @@ from .hub_types import (
 from .rewrite import call, child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, parameter_type
 
-__all__ = ["IntegerMatrixError", "lower_integer_matrices"]
+__all__ = [
+    "IntegerMatrixError",
+    "MatrixWalker",
+    "PREFIX",
+    "WHOLE",
+    "declare_matrix_helpers",
+    "lower_integer_matrices",
+    "native_matrix_shape",
+    "whole_columns",
+]
 
 PREFIX = "cgl_rule_matrix_"
 _MARK = "integer_matrices"
 _SHAPE = "cgl_matrix"
+# Marks a comparison of two matrices that yields one ``bool``; :mod:`.matrix_relations` finds them.
+WHOLE = "cgl_whole_matrices"
 _BFLOAT_VALUE = "cgl_bfloat_value"
 _TARGETS = frozenset(
     {"vulkan", "spirv", "wgsl", "webgpu", "slang", "cuda", "hip", "rust", "mojo"}
@@ -150,6 +161,9 @@ class _Shape:
     def with_kind(self, kind):
         return _Shape(kind, self.rows, self.columns)
 
+    def scalar(self):
+        return _Shape(self.kind)
+
     def same_size(self, other):
         return (self.rows, self.columns) == (other.rows, other.columns)
 
@@ -193,7 +207,7 @@ def _named_shape(name, integers=True):
     return _Shape(_KINDS[match[1]], int(match[2]), int(match[3]))
 
 
-def _native_shape(name):
+def native_matrix_shape(name):
     match = _NATIVE.fullmatch(str(name or ""))
     if match is None:
         return None
@@ -213,7 +227,7 @@ def _type_shape(node):
             return None
         return _Shape("d" if element.bits == 64 else "f", node.rows, node.cols)
     if isinstance(node, A.TypeNode):
-        return node.annotations.get(_SHAPE) or _native_shape(
+        return node.annotations.get(_SHAPE) or native_matrix_shape(
             getattr(node, "name", None)
         )
     return None
@@ -283,7 +297,9 @@ class _Retype:
         return node
 
 
-class _Matrices(ScopedWalker):
+class MatrixWalker(ScopedWalker):
+    """Walks functions with the shapes of their matrices and writes helper functions for operations on them."""
+
     infers_locals = True
 
     def __init__(self, program, target):
@@ -377,7 +393,7 @@ class _Matrices(ScopedWalker):
             name = call_name(node)
             if name in self.scope.functions:
                 return _type_shape(self.scope.functions[name])
-            shape = _native_shape(name)
+            shape = native_matrix_shape(name)
             if shape is not None:
                 return shape
             operands = [self.matrix(argument) for argument in node.arguments or []]
@@ -535,9 +551,7 @@ class _Matrices(ScopedWalker):
             if not self.integer(left, right):
                 return node
             return self.logic("and" if op == "&&" else "or", left, right)
-        ordering = op in ("<", "<=", ">", ">=") and (
-            self.matrix(left) or self.matrix(right)
-        )
+        ordering = self.relates_matrices(node, op, left, right)
         if not ordering and not self.integer(left, right):
             return node
         if op not in _ARITHMETIC and op not in _COMPARISONS:
@@ -561,6 +575,14 @@ class _Matrices(ScopedWalker):
             if op == "*" and first.rows > 1 and second.rows > 1:
                 return self.product(left, right, first, second, kind)
         return self.elementwise(op, left, right, first, second)
+
+    def relates_matrices(self, node, op, left, right):
+        """Whether ``op`` compares the elements of matrices the target has, and so yields a matrix it lacks."""
+        if op in ("==", "!=") and (
+            not self.integers or (node is not None and WHOLE in node.annotations)
+        ):
+            return False
+        return op in _COMPARISONS and bool(self.matrix(left) or self.matrix(right))
 
     def elementwise(self, op, left, right, first, second):
         """``op`` between the elements in one place, or an element and a scalar."""
@@ -736,7 +758,7 @@ class _Matrices(ScopedWalker):
         ordered = name in _NATIVE_COMPARISONS and any(map(self.matrix, arguments))
         if not ordered and not self.integer(*arguments):
             return node
-        native = _native_shape(name)
+        native = native_matrix_shape(name)
         if native is not None and len(arguments) == 1:
             return self.converted(arguments[0], native)
         shapes = [self.shape(argument, name) for argument in arguments]
@@ -824,21 +846,25 @@ class _Matrices(ScopedWalker):
             self.refuse(
                 f"a {shape.tag} matrix has {shape.rows * shape.columns} elements"
             )
-        columns = _whole_columns(shape, arguments, shapes)
+        columns = whole_columns(shape, arguments, shapes)
         if columns is None:
-            parts = [
-                f"{_SCALARS[shape.kind]}({held.element('abcdefghijklmnop'[index], 0, row)})"
-                for index, held in enumerate(shapes)
-                for row in range(held.rows)
-            ]
-            texts = [
-                f"{shape.column}({', '.join(parts[start : start + shape.rows])})"
-                for start in range(0, len(parts), shape.rows)
-            ]
-            return self.helper(f"make_{shape.tag}", shape, shapes, texts, arguments)
+            return self.from_elements(shape, arguments, shapes)
         literal = A.ArrayLiteralNode(columns)
         literal.annotations[_SHAPE] = shape
         return literal
+
+    def from_elements(self, shape, arguments, shapes):
+        """A matrix of ``shape`` from scalars and vectors one of which spans two columns."""
+        parts = [
+            f"{_SCALARS[shape.kind]}({held.element('abcdefghijklmnop'[index], 0, row)})"
+            for index, held in enumerate(shapes)
+            for row in range(held.rows)
+        ]
+        texts = [
+            f"{shape.column}({', '.join(parts[start : start + shape.rows])})"
+            for start in range(0, len(parts), shape.rows)
+        ]
+        return self.helper(f"make_{shape.tag}", shape, shapes, texts, arguments)
 
 
 # The functions some readers write a comparison with.
@@ -849,7 +875,7 @@ _NATIVE_COMPARISONS = {
 _READS_AND_WRITES = frozenset({"buffer_load", "buffer_store", "sizeof"})
 
 
-def _whole_columns(shape, arguments, shapes):
+def whole_columns(shape, arguments, shapes):
     """The column constructors where no operand spans two columns, or ``None``."""
     columns, current, filled = [], [], 0
     for argument, held in zip(arguments, shapes):
@@ -892,12 +918,17 @@ def lower_integer_matrices(program, target) -> int:
     retype.visit(program)
     if not retype.count and not _uses(program, integers):
         return 0
-    walker = _Matrices(program, target)
+    walker = MatrixWalker(program, target)
     for constant in getattr(program, "constants", None) or []:
         walker.constant(constant, "const_type", "value")
     for variable in getattr(program, "global_variables", None) or []:
         walker.constant(variable, "var_type", "initial_value")
     walker.run_program()
+    return declare_matrix_helpers(program, walker)
+
+
+def declare_matrix_helpers(program, walker) -> int:
+    """Put the helper functions that ``walker`` wrote in front of the functions of ``program``; returns their number."""
     if walker.definitions:
         from .helpers import _parse
 

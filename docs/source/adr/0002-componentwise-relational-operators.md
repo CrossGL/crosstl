@@ -69,6 +69,12 @@ and the emitters are adapted as follows.
    vector operand is first compared with zero, and a scalar operand reduces to itself converted to `bool`. `bool`
    to floating-point conversion is added (`OpSelect` of `1.0` and `0.0`, GLSL 4.60 §5.4.1).
 
+6. **Matrices** (`matrix_relations.py`). CrossGL's `m == n` and `m != n` on floating-point matrices are one `bool`, as
+   for structures and arrays. Inside `all`, `any` and as the condition of `select`, and where a matrix of `bool` is
+   declared, every relational operator works on each element, so `all(m == n)` and `m == n` agree and HLSL's
+   expressions keep their meaning. HLSL's `bool b = m == n;` reads the first element. Targets without the operator
+   get helper functions.
+
 ## Consequences
 
 - Hub text read by HLSL, MSL, WGSL, Slang and SPIR-V means what it says on those targets; the GLSL importer's

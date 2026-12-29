@@ -2,14 +2,14 @@
 
 The scope of a GLSL local starts after its initializer (GLSL 4.60 section 4.2.2, "Scoping": it "begins immediately
 after the initializer if present"). In ``float scale = scale * 3.0;`` inside a nested block, the initializer
-therefore reads the outer ``scale``. CrossGL keeps that rule. In C++, and so in HLSL, MSL, CUDA, HIP and Slang, the
-scope starts at the declarator (C++17 [basic.scope.pdecl]). The same text then reads the new, uninitialized
+therefore reads the outer ``scale``. CrossGL keeps that rule, and WGSL, Rust and Mojo have it too. In C++, and so in
+HLSL, MSL, CUDA, HIP, OpenCL C and Slang, the scope starts at the declarator (C++17 [basic.scope.pdecl]). The same text then reads the new, uninitialized
 variable. DXC rejects it in the best case ("Instructions should not read uninitialized value"), and the Metal compiler
 accepts it silently.
 
 For those targets, :func:`separate_initializer_scopes` renames each local whose initializer names the variable it
 declares to a fresh name, together with every later use of the declaration in its scope. Programs imported from C++
-sources never take this path in practice; the pass applies only to GLSL and CrossGL sources.
+sources never take this path in practice; the pass applies only to the other sources.
 
 HLSL has no pointers: output keeps the offset of a pointer ``k`` in a variable ``k_offset``, and writes ``++k`` as
 ``k_offset += 1``. :func:`separate_local_names` renames a local that hides a pointer of that name, such as the counter
@@ -44,12 +44,18 @@ CXX_SCOPED_TARGETS = frozenset(
         "metal",
         "cuda",
         "hip",
+        "opencl",
         "slang",
     }
 )
+# SPIR-V has no scopes, but its generator declares the variable before it computes the value.
+_RENAMED_TARGETS = CXX_SCOPED_TARGETS | {"spirv", "vulkan"}
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
-_GLSL_SCOPED_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", ""})
+# The sources whose locals start after their initializer, as in GLSL.
+_GLSL_SCOPED_SOURCES = frozenset(
+    {"opengl", "glsl", "cgl", "crossgl", "mojo", "rust", "wgsl", ""}
+)
 _SKIPPED = frozenset({"parent", "annotations", "source_location", "expression_type"})
 _CALLEE_FIELDS = frozenset({"function", "name"})
 _CHILD_VALUES = (A.ASTNode, list, A.StageMap)
@@ -309,7 +315,7 @@ class FreshNames:
 
 def separate_initializer_scopes(program, source, target) -> int:
     """Rename locals whose initializer reads an outer variable of the same name; returns how many."""
-    if str(target or "").lower() not in CXX_SCOPED_TARGETS:
+    if str(target or "").lower() not in _RENAMED_TARGETS:
         return 0
     if str(source or "").lower() not in _GLSL_SCOPED_SOURCES:
         return 0

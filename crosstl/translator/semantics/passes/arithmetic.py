@@ -24,6 +24,7 @@ from ..glsl_es_stage_arrays import flatten_stage_arrays
 from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
+from ..literal_arguments import type_literal_arguments
 from ..lower import Lowerer
 from ..metal_double_copies import copy_double_words
 from ..mixed_operands import widen_mixed_operands
@@ -97,6 +98,7 @@ def run(program, report, entry_point=None) -> None:
         program, source_families(report.source) | report.declared_families, report
     )
     rename_wide_overloads(program, report.target)
+    type_literal_arguments(program, report.source, report.target)
     lower_wide_switches(program, report.target)
     legalize_wide_integers(program, report.target)
     lower_webgl_bit_functions(program, report.target)

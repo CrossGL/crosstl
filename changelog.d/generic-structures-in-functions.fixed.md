@@ -1,0 +1,1 @@
+Generic structures passed to or returned from generic functions translate to HLSL, Metal, OpenGL, SPIR-V, WGSL and Slang. HLSL and Metal output declared one instance under two names, and Slang output never declared its type parameters. Methods of numeric traits, such as `a.mul(b)` and `T::one()`, are operators in these functions too.

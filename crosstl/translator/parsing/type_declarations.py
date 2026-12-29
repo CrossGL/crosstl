@@ -15,6 +15,13 @@ from ..refusals import CrossGLSyntaxError
 from ..static_assertion_syntax import mark_template_assertions
 
 _INTEGER_TOKENS = frozenset({"NUMBER", "HEX_NUMBER", "BIN_NUMBER", "OCT_NUMBER"})
+# The tokens that start a value and never a type.
+_VALUE_TOKENS = _INTEGER_TOKENS | {
+    "CHAR_LITERAL",
+    "FLOAT_NUMBER",
+    "MINUS",
+    "STRING_LITERAL",
+}
 
 
 class ParserTypeDeclarationMixin:
@@ -300,14 +307,11 @@ class ParserTypeDeclarationMixin:
             # Parse variant data/parameters
             variant_params = []
             while self.current_token[0] != "RPAREN":
-                if self.current_token[0] == "IDENTIFIER":
-                    # Type parameter
-                    param_type = self.parse_type()
-                    variant_params.append(param_type)
+                if self.current_token[0] in _VALUE_TOKENS:
+                    variant_params.append(self.parse_expression())
                 else:
-                    # Parse as expression
-                    param_expr = self.parse_expression()
-                    variant_params.append(param_expr)
+                    # ``int[2]`` is a type here, although ``int`` is a word that also starts ``int(x)``.
+                    variant_params.append(self.parse_type())
 
                 if self.current_token[0] == "COMMA":
                     self.eat("COMMA")

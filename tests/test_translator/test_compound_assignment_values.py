@@ -89,7 +89,9 @@ def test_metal_copies_the_component_back_before_the_target_is_read(outputs):
 
 def test_spirv_evaluates_the_value_into_a_local(outputs):
     # Runtime order is covered by the conformance case g_reference_copy_order.
-    names = re.findall(r'OpName %\d+ "(cgl_compound_value_\d+)"', outputs["vulkan"])
+    names = re.findall(
+        r'OpName %\d+ "((?:cgl_compound_value|assigned)_\d+)"', outputs["vulkan"]
+    )
     assert len(names) == 3
 
 

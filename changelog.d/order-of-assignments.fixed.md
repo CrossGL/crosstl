@@ -1,0 +1,1 @@
+An assignment whose index and value depend on each other, such as `a[i++] = i`, keeps the order of the source language in every target: the index first in GLSL, Slang and WGSL, and the value first in the others.

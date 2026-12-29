@@ -151,9 +151,9 @@ def test_value_parameters_size_instance_members(tmp_path, backend, member):
 def test_wgsl_deduces_type_parameters_from_generic_instances(tmp_path):
     output = translate(tmp_path, "wgsl")
 
-    assert "fn Box_twice_f32(self_: Box_f32) -> f32" in output
-    assert "fn Box_twice_i32(self_: Box_i32) -> i32" in output
-    assert "fn make_f32(v: f32) -> Box_f32" in output
+    assert "fn Box_twice_float(self_: Box_float) -> f32" in output
+    assert "fn Box_twice_int(self_: Box_int) -> i32" in output
+    assert "fn make_float(v: f32) -> Box_float" in output
 
 
 CONSTRUCTORS = textwrap.dedent("""
