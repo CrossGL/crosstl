@@ -329,7 +329,8 @@ class _Settler(StatementSplitter):
             self.effects = _Effects(self.program)
         value = self.effects.of(assignment.value)
         places = [self.effects.of(index) for index in indices]
-        if self.subscripts_differ and any(
+        # An assignment that is written out would evaluate its subscripts twice.
+        if (self.subscripts_differ or assignment.operator in _WRITTEN_OUT) and any(
             _conflict(first, second)
             for position, first in enumerate(places)
             for second in places[position + 1 :]
