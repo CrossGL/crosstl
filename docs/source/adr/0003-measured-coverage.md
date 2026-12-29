@@ -333,6 +333,14 @@ variants. For a matrix pair, translate the varying shader directly from the sour
 the target. Check the target spelling and compiler profile but keep the source overload's width
 for both pixel comparisons. A language without that derivative mode supplies no reference.
 
+GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
+samples separately. Check two explicit sample indices or two signed offsets per fragment,
+including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range
+positions before dispatch. For centroid calls only one sample is covered on each edge.
+An alternative legal centroid leaves the comparison unmeasured. The pinned DXC Vulkan
+profile passes a temporary where an interpolation instruction requires an input variable,
+so HLSL retains its compiler checks without this draw.
+
 The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
 scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
 For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
