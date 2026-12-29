@@ -52,6 +52,7 @@ from ..rectangle_textures import lower_rectangle_textures
 from ..reference_call_order import evaluate_writes_before_references
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
+from ..resource_variables import name_resource_variables
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
     write_atomic_types_as_scalars,
@@ -134,6 +135,7 @@ def run(program, report, entry_point=None) -> None:
     bind_stage_functions(program)
     lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
     evaluate_writes_before_references(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)

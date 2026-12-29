@@ -16,15 +16,23 @@ branch runs, so the operands that it repeats are still evaluated once.
 HLSL has no conditional between structures or arrays (DXC accepts numeric operands only), and neither does WGSL
 ``select``. A member or an element that is read from one is read in both branches there, ``left ? low.x : high.x``. In
 HLSL a call inside a larger expression that is given one is a call in both, ``1 + (left ? size(low) : size(high))``.
+
+A texture, sampler or image that a conditional chooses is no value in any of these languages. The call that uses it is
+made in both branches, ``first ? texelFetch(a, p, 0) : texelFetch(b, p, 0)``. In a fragment shader both are evaluated,
+``select(texture(b, uv), texture(a, uv), first)``, because the derivatives of ``uv`` need the four neighbouring pixels
+to make the same call.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from .chosen_samples import ChosenSamples
 from .constant_buffers import constant_buffer_element
 from .hub_types import call_name, iter_functions
+from .opaque_structs import _is_opaque
 from .reference_call_order import argument_reference
 from .rewrite import (
+    call,
     child_slot_list,
     clone,
     get_child,
@@ -146,17 +154,25 @@ class _Places(ScopedWalker):
         self.splits_calls = target in _HLSL
         self.functions = functions
         self.chosen = {}  # The conditionals that this pass writes, by their id.
+        self.program = program
+        self.target = target
+        self.function = None
+        self.samples = None
         self.references = {}
         for function in iter_functions(program):
             key = (function.name, len(function.parameters or []))
             positions = self.references.setdefault(key, {})
             for position, parameter in enumerate(function.parameters or []):
                 reference = argument_reference(parameter)
-                if reference is not None:
+                # :mod:`.chosen_locals` gathers what a chosen pointer can point at.
+                if reference is not None and not isinstance(
+                    parameter.param_type, A.PointerType
+                ):
                     positions[position] = reference.writes or positions.get(position)
 
     def run(self, function, stage):
         if id(function) in self.functions:
+            self.function = function
             super().run(function, stage)
 
     def visit(self, node):
@@ -185,6 +201,7 @@ class _Places(ScopedWalker):
             return [node.operand]
         if isinstance(node, A.FunctionCallNode):
             arguments = self._reference_arguments(node)
+            arguments += filter(self._chooses_resource, node.arguments or [])
             if self.splits_calls and nested:
                 arguments += filter(self._chooses_aggregate, node.arguments or [])
             return arguments
@@ -224,6 +241,20 @@ class _Places(ScopedWalker):
                 return True
         return False
 
+    def _chooses_resource(self, node):
+        """Whether ``node`` is, or is an element of, a conditional between resources or arrays of them."""
+        conditional, _parent = _chosen_object(node)
+        while isinstance(conditional, A.TernaryOpNode):
+            conditional = conditional.true_expr
+        declared = None if conditional is None else self.scope.node_type(conditional)
+        while isinstance(declared, (A.ReferenceType, A.ArrayType)):
+            declared = (
+                declared.element_type
+                if isinstance(declared, A.ArrayType)
+                else declared.referenced_type
+            )
+        return declared is not None and _is_opaque(declared)
+
     def _branches(self, node, conditional, parent, nested):
         """``node`` with ``conditional``, a child of ``parent``, replaced by the branch that its condition chooses."""
         slot = _slot(parent, conditional)
@@ -231,12 +262,16 @@ class _Places(ScopedWalker):
         for arm in (conditional.true_expr, conditional.false_expr):
             set_child(parent, *slot, _as_object(arm))
             arms.append(self._written(clone(node), nested))
-        chosen = A.TernaryOpNode(
-            conditional.condition,
-            *arms,
-            source_location=getattr(node, "source_location", None),
-        )
+        chosen = A.TernaryOpNode(conditional.condition, *arms)
         self.chosen[id(chosen)] = chosen
+        if isinstance(node, A.FunctionCallNode) and self._chooses_resource(conditional):
+            if self.samples is None:
+                self.samples = ChosenSamples(self.program, self.target)
+            if self.samples.needs_both(
+                self.function, call_name(node), conditional.condition, arms
+            ):
+                chosen = call("select", [*reversed(arms), conditional.condition])
+        chosen.source_location = getattr(node, "source_location", None)
         return chosen
 
 
