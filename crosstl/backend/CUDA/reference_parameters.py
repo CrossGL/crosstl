@@ -62,7 +62,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
-from .reference_inlining import inline_reference_call
+from .reference_inlining import inline_reference_call, inline_reference_store
 from .static_local_memory import _declarations_of, _texts
 
 __all__ = ["ReferenceParameterError", "ReferenceParameters", "reference_kind"]
@@ -471,6 +471,7 @@ class ReferenceParameters:
         self.functions, self.module_names, read_only, records = _program_parts(program)
         self.writable_module_names = self.module_names - read_only
         self.pointer_records = _pointer_records(records)
+        self.shadowed_types = self.aliases.keys() | records.keys()
         self.by_name = {}
         self.kinds, self.pointer_arguments = {}, {}
         self.resolved_types = {}
@@ -941,26 +942,23 @@ class ReferenceParameters:
             refused = self._refused_call(function)
             if refused is None:
                 return
-            node, reason = refused
+            node, reason, local, pointers = refused
             count = len(node.args)
-            callees = [
-                callee
-                for callee in self.by_name.get(_short_name(node.name), ())
-                if len(_parameters(callee)) == count
-            ]
-            if len(callees) == 1 and self._record_pointer(
-                program, function, callees[0]
-            ):
-                continue
-            if (
-                len(callees) != 1
-                or callees[0] is function
-                or not inline_reference_call(
-                    function,
-                    node,
-                    callees[0],
-                    self._inout_indices(node.name, count),
-                    self._local_storage(function),
+            overloads = self.by_name.get(_short_name(node.name), ())
+            matches = [f for f in overloads if len(_parameters(f)) == count]
+            references = self._inout_indices(node.name, count)
+            if len(matches) == 1:
+                if self._record_pointer(program, function, matches[0]):
+                    continue
+                if not inline_reference_call(
+                    function, node, matches[0], references, local
+                ):
+                    break
+            elif (
+                len(matches) < 2
+                or references != {0}
+                or not inline_reference_store(
+                    function, node, overloads, local, pointers, self.shadowed_types
                 )
             ):
                 break
@@ -1001,17 +999,27 @@ class ReferenceParameters:
                         )
                     )
                 ):
-                    return node, (
-                        f"argument {index + 1} of '{name}' binds a reference parameter to storage that other "
-                        "threads or other arguments can reach; CrossGL passes it in and out by copy"
+                    return (
+                        node,
+                        (
+                            f"argument {index + 1} of '{name}' binds a reference parameter to storage that other "
+                            "threads or other arguments can reach; CrossGL passes it in and out by copy"
+                        ),
+                        local,
+                        pointers,
                     )
                 if path is None:
                     continue
                 for other in reached:
                     if other[0] == path[0] and _overlap(other[1], path[1]):
-                        return node, (
-                            f"arguments of '{name}' pass overlapping parts of '{path[0]}' by reference; CrossGL "
-                            "passes each in and out by copy"
+                        return (
+                            node,
+                            (
+                                f"arguments of '{name}' pass overlapping parts of '{path[0]}' by reference; CrossGL "
+                                "passes each in and out by copy"
+                            ),
+                            local,
+                            pointers,
                         )
                 reached.append(path)
         return None

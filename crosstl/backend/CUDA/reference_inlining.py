@@ -11,7 +11,8 @@ with that name, so :func:`inline_reference_call` replaces the call statement by 
 The body keeps its meaning only when the argument names one object throughout: its indices are the caller's own
 variables, which no reference argument of the call is, and it is not itself named by a reference. Other arguments become variables of their declared type, and
 the callee's variables get names the caller does not use. A type parameter is the element type of the argument that
-deduces it. A callee that returns a value, returns early, declares other storage or has overloads stays a call.
+deduces it. A callee that returns a value, returns early or declares other storage stays a call. Overloads stay
+calls unless a scalar store through an array element has exactly one match without any argument conversions.
 """
 
 from __future__ import annotations
@@ -21,17 +22,20 @@ import re
 
 from ..common_ast import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
+    CastNode,
     FunctionCallNode,
     MemberAccessNode,
     ReturnNode,
     VariableNode,
 )
+from .arithmetic_types import literal_type, promoted_type
 from .function_templates import template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .static_local_memory import _nodes, _texts
 
-__all__ = ["inline_reference_call"]
+__all__ = ["inline_reference_call", "inline_reference_store"]
 
 _WORD = re.compile(r"\b[A-Za-z_]\w*")
 _ARRAY_SUFFIX = re.compile(r"\[[^\[\]]*\]\s*$")
@@ -56,11 +60,25 @@ class _Unsuitable(Exception):
 
 
 def inline_reference_call(function, call, callee, references, local):
-    """Replace the statement ``call`` in ``function`` by the body of ``callee``; returns whether it could.
+    """Replace an unambiguous reference call when the same objects stay bound."""
+    try:
+        _check_places(function, call.args, references, local)
+    except _Unsuitable:
+        return False
+    return _replace_call(function, call, callee, references, local)
 
-    ``references`` holds the indices of the parameters of ``callee`` that it writes through, and ``local`` the names
-    of ``function`` that only it can write.
-    """
+
+def inline_reference_store(function, call, overloads, local, pointers, shadowed):
+    """Inline a scalar setter after checking its single destination and its overload set."""
+    callee = _exact_store(function, call, overloads, local, pointers, shadowed)
+    if callee is None:
+        return False
+    return _replace_call(function, call, callee, {0}, local)
+
+
+def _replace_call(function, call, callee, references, local):
+    if callee is function:
+        return False
     try:
         body = _inlined_body(function, call, callee, references, local)
     except _Unsuitable:
@@ -74,6 +92,126 @@ def _name_and_type(parameter):
     return str(parameter.name or ""), str(parameter.vtype or "")
 
 
+def _scalar_type(text, shadowed):
+    """Require a plain scalar name, retaining its width and signedness for overload selection."""
+    if not _WORD.fullmatch(text) or text in shadowed:
+        return None
+    if text in ("__half", "__nv_bfloat16"):
+        return text[2:]
+    if text in ("half", "nv_bfloat16") or promoted_type(text):
+        return text
+    return None
+
+
+def _store_index(index, local, declarations, shadowed):
+    """Only arithmetic on integer literals and non-escaping local integers is safe to repeat."""
+
+    def integer(text):
+        scalar = _scalar_type(text.removeprefix("const "), shadowed)
+        return promoted_type(scalar) in (
+            "int",
+            "unsigned int",
+            "long long",
+            "unsigned long long",
+        )
+
+    if isinstance(index, str):
+        types = declarations.get(index)
+        if types:
+            return index in local and all(integer(text) for text in types)
+        return integer(literal_type(index) or "")
+    if isinstance(index, CastNode):
+        return integer(index.target_type) and _store_index(
+            index.expression, local, declarations, shadowed
+        )
+    return (
+        isinstance(index, BinaryOpNode)
+        and index.op in {"+", "-", "*", "/", "%", ">>", "<<", "&", "|", "^"}
+        and _store_index(index.left, local, declarations, shadowed)
+        and _store_index(index.right, local, declarations, shadowed)
+    )
+
+
+def _exact_store(function, call, overloads, local, pointers, shadowed):
+    """Select a unique device setter by the exact element and value types.
+
+    The destination must be one element of an array or of a pointer only the caller can move. A
+    synchronizing conversion can then write it directly without reading it or copying it back.
+    """
+    if len(call.args or []) != 2:
+        return None
+    output, value = call.args
+    if (
+        not isinstance(call.name, str)
+        or not isinstance(value, str)
+        or value not in local
+        or not isinstance(output, ArrayAccessNode)
+        or not isinstance(output.array, str)
+    ):
+        return None
+    declarations = {}
+    for arg in function.params or []:
+        name, vtype = _name_and_type(arg)
+        declarations.setdefault(name, []).append(vtype)
+    parameter = output.array in declarations
+    for node in _nodes(function.body):
+        if hasattr(node, "vtype") and hasattr(node, "name"):
+            if "&" in str(node.vtype) and getattr(node, "value", None) == output.array:
+                return None
+            declarations.setdefault(str(node.name), []).append(str(node.vtype or ""))
+    slots = declarations.get(output.array, [])
+    values = declarations.get(value, [])
+    if len(slots) != 1 or len(values) != 1:
+        return None
+    slot = re.sub(r"\b__restrict(?:__)?\b", "", slots[0]).strip()
+    if slot.endswith("*") and output.array in pointers:
+        slot = slot[:-1]
+    elif not parameter and _ARRAY_SUFFIX.search(slot):
+        slot = _ARRAY_SUFFIX.sub("", slot)
+    else:
+        return None
+    target = _scalar_type(slot.strip(), shadowed)
+    source = _scalar_type(values[0].removeprefix("const "), shadowed)
+    if (
+        not target
+        or not source
+        or not _store_index(output.index, local, declarations, shadowed)
+    ):
+        return None
+
+    found = None
+    for callee in overloads:
+        if (
+            callee.name != call.name
+            or "__device__" not in (callee.qualifiers or [])
+            or template_parameters(callee)
+            or len(callee.params or []) != 2
+        ):
+            return None
+        (dst, declared), (src, vtype) = map(_name_and_type, callee.params)
+        ref = re.fullmatch(r"([A-Za-z_]\w*)\s*&", declared.strip())
+        element = _scalar_type(ref[1], shadowed) if ref else None
+        if not element or _scalar_type(vtype, shadowed) != source:
+            return None
+        if element != target:
+            continue
+        if found or len(callee.body or []) != 1:
+            return None
+        write = callee.body[0]
+        if (
+            not isinstance(write, AssignmentNode)
+            or write.operator != "="
+            or write.left != dst
+        ):
+            return None
+        # Substitution must not capture a local with the same name as a helper or global.
+        names = source_identifier_names(write.right) - {src}
+        if dst in names or names.intersection(declarations):
+            return None
+        found = callee
+    return found
+
+
 def _inlined_body(function, call, callee, references, local):
     returned = str(getattr(callee, "return_type", "") or "").split()
     body = copy.deepcopy(getattr(callee, "body", None))
@@ -83,7 +221,6 @@ def _inlined_body(function, call, callee, references, local):
         body.pop()
     arguments = list(call.args or [])
     parameters = [_name_and_type(item) for item in callee.params or []]
-    _check_places(function, arguments, references, local)
     types = _type_arguments(function, callee, call, parameters, arguments)
     taken = set(source_identifier_names(function)) | set(source_identifier_names(body))
     names, declared = {}, []
