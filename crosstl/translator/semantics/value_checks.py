@@ -19,13 +19,30 @@ from .scoped_walk import parameter_type
 
 # Only the vector operands share a width. The last argument to refract
 # is a scalar ratio even for a vector incident ray and normal.
-_GEOMETRY_ARITIES = {
+_MATCHED_VECTOR_ARITIES = {
     "dot": 2,
     "distance": 2,
     "cross": 2,
     "reflect": 2,
     "refract": 3,
     "faceforward": 3,
+    "min": 2,
+    "max": 2,
+    "clamp": 3,
+    "mix": 3,
+    "lerp": 3,
+    "step": 2,
+    "smoothstep": 3,
+    "pow": 2,
+    "atan": 2,
+    "atan2": 2,
+    "mod": 2,
+    "fmod": 2,
+    "ldexp": 2,
+    "copysign": 2,
+    "nextafter": 2,
+    "fma": 3,
+    "mad": 3,
 }
 
 
@@ -107,8 +124,10 @@ class _CheckedValues(ShapeWalker):
         if not source or source.lanes == 1:
             return None
         # Comparisons can yield a scalar or a mask depending on the target.
+        # Explicit boolean constructors can also be parsed as calls. For a
+        # call, value_shape requires a known constructor or declared result.
         if source.kind == "b" and not isinstance(
-            value, (A.ConstructorNode, A.IdentifierNode)
+            value, (A.ConstructorNode, A.IdentifierNode, A.FunctionCallNode)
         ):
             return None
         # Library results can take their width from context. For example,
@@ -144,7 +163,7 @@ class _CheckedValues(ShapeWalker):
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
 
-    def _geometry_arguments(self, call, name):
+    def _check_vector_widths(self, call, name):
         # Only constrain known vector widths. Scalar broadcasts and results
         # whose width is selected by the surrounding expression stay implicit.
         width = None
@@ -162,15 +181,15 @@ class _CheckedValues(ShapeWalker):
 
     def _check_arguments(self, call):
         name = call_name(call)
-        if name in _GEOMETRY_ARITIES:
+        if name in _MATCHED_VECTOR_ARITIES:
             if (
-                len(call.arguments or ()) == _GEOMETRY_ARITIES[name]
+                len(call.arguments or ()) == _MATCHED_VECTOR_ARITIES[name]
                 and name not in self.scope.functions
                 and name not in self.scope.structs
                 and not self.scope.is_declared(name)
                 and not call.generic_args
             ):
-                self._geometry_arguments(call, name)
+                self._check_vector_widths(call, name)
             return
         overloads = self.signatures.get(name)
         if (
