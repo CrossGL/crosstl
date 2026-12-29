@@ -10,8 +10,9 @@ lowers:
   ``transpose(m)[i]``; a dynamic column write calls a helper (:mod:`.hlsl_matrix_column_writes`); ``m[i][j]``
   becomes ``m[j][i]``.
 * ``floatRxC(a, b, ...)`` fills rows, while CrossGL constructors fill columns (GLSL 4.60 section 5.4.2), so a
-  constructor with several arguments becomes ``transpose(floatCxR(a, b, ...))``. ``floatRxC(s)`` splats ``s``
-  while ``matCxR(s)`` is ``s`` on the diagonal and zero elsewhere.
+  list of scalar literals is emitted in row order. Other multi-argument constructors become
+  ``transpose(floatCxR(a, b, ...))`` to keep the evaluation order. ``floatRxC(s)`` splats ``s`` while
+  ``matCxR(s)`` is ``s`` on the diagonal and zero elsewhere.
 * ``m.length()`` does not exist in HLSL; it is the column count.
 """
 
@@ -22,6 +23,7 @@ import re
 from ..ast import ArrayAccessNode, MemberAccessNode
 from ..matrix_shape import crossgl_matrix_shape
 from .hlsl_matrix_column_writes import hlsl_column_write
+from .hlsl_matrix_initializers import hlsl_matrix_components
 
 __all__ = ["HLSLMatrixOrientation", "is_integer_matrix_name"]
 
@@ -290,8 +292,9 @@ class HLSLMatrixOrientation:
                 return self.diagonal(scalar, rows, columns, args[0], render(args[0]))
             if count != rows * columns:
                 return None
-        rendered = ", ".join(render(arg) for arg in args)
-        return f"transpose({scalar}{columns}x{rows}({rendered}))"
+        return hlsl_matrix_components(
+            scalar, rows, columns, args, [render(arg) for arg in args]
+        )
 
     def diagonal(self, scalar, rows, columns, arg, rendered):
         if not self.generator.hlsl_expression_is_repeatable(arg):
