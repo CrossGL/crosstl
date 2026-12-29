@@ -175,6 +175,22 @@ class CudaTypeMixin:
             type_name += f" {self.current_token[1]}"
             self.eat(self.current_token[0])
 
+        # A using directive applies from here on in this namespace and its descendants.
+        # Other templates named fragment retain their program's own type.
+        if (
+            type_name == "fragment"
+            and self.current_token[0] == "LESS_THAN"
+            and self.wmma_namespaces
+            and type_name not in self.struct_names
+            and type_name not in self.type_aliases
+        ):
+            path = self.namespace_scopes.path_at(self.current_index)
+            if any(
+                not prefix or path == prefix or path.startswith(prefix + "::")
+                for prefix in self.wmma_namespaces
+            ):
+                type_name = "nvcuda::wmma::fragment"
+
         while True:
             if self.current_token[0] == "LESS_THAN":
                 type_name += self.parse_template_suffix()

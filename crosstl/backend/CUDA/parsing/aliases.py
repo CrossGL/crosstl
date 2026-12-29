@@ -388,6 +388,11 @@ class CudaAliasMixin:
     def parse_using_alias(self):
         self.eat("IDENTIFIER")
         if self.current_token[0] == "NAMESPACE":
+            start = self.current_index + 1
+            if not self.block_depth and [
+                token[1] for token in self.tokens[start : start + 4]
+            ] == ["nvcuda", "::", "wmma", ";"]:
+                self.wmma_namespaces.add(self.namespace_scopes.path_at(start))
             self.skip_until_semicolon()
             return None
 
