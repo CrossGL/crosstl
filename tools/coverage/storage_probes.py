@@ -56,6 +56,46 @@ class _BufferLayout:
 
 
 @dataclass(frozen=True)
+class SlangWordProbe(_BufferLayout):
+    """One invocation. The addressed memory, ordinary input and padding hold distinct words."""
+
+    operation: str
+    threads = out_count = 1
+    description = "the result, the pointed-to word and its guard"
+    writable_inputs = (0,)
+    initial = 0x8123EA7B
+    value = 0xDA4567AB
+    guard = tuple(range(100, 108))
+
+    def slots(self, translated: bool) -> None:
+        # The address argument uses a separate set. word_interface binds both sets.
+        return None
+
+    def inputs(self):
+        import numpy as np
+
+        return tuple(
+            np.array((word, *self.guard), np.uint32)
+            for word in (self.initial, self.value)
+        )
+
+    def check_native(self, words):
+        load = self.operation == "load"
+        expected = (
+            self.initial if load else 0,
+            self.initial if load else self.value,
+            *self.guard,
+        )
+        if tuple(words) != expected:
+            return False, {
+                "reason": (
+                    f"unexpected native aligned {self.operation} readback for {self.description}"
+                )
+            }
+        return True, {}
+
+
+@dataclass(frozen=True)
 class CounterProbe(_BufferLayout):
     operation: str
     queue: int
@@ -363,7 +403,7 @@ class VulkanESProbe(_BufferLayout):
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | VulkanESProbe
+BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | VulkanESProbe | SlangWordProbe
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
@@ -373,6 +413,17 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     if via_spirv and rust_runtime_arrays.accepts(result):
         return ReadProbe.indexed(8, result.direction, unsigned=True)
     feature = result.feature
+    if via_spirv and feature.language == "slang":
+        from .features.slang import aligned_word
+
+        if (
+            result.direction in DIRECTIONS
+            and not result.into
+            and not result.reference
+            and not result.storage_offset
+            and aligned_word(feature)
+        ):
+            return SlangWordProbe(feature.name.removesuffix("Aligned"))
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None
     name = feature.name

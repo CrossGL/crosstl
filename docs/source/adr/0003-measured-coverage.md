@@ -489,6 +489,14 @@ Slang probes that need only those two buffers pin the slots explicitly when the 
 is unread. The check recognizes Slang's nonsemantic debug record for a global variable.
 An actual buffer access still prevents omission.
 
+Slang's `loadAligned<4>` and `storeAligned<4>` probes dispatch one invocation on lavapipe.
+The host supplies the device address of a separate guarded allocation through uniform
+binding 0. It verifies that the shader accesses a single signed 32-bit word through that
+entry, directly or by casting its unsigned 64-bit value. The ordinary input and result
+use bindings 1 and 2. The native result, pointed-to word and guards must match the host
+expectations before comparison. A store also writes zero to the result buffer, so comparing
+that buffer alone would miss an incorrect store. Other pointer layouts remain unmeasured.
+
 The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
 a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
 the same word as `uint`. Before dispatch the host checks both SPIR-V modules for unsigned

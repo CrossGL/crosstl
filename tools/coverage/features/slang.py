@@ -479,6 +479,21 @@ _ALIGNED_ACCESS = {
 }
 
 
+def aligned_word(feature: Feature) -> bool:
+    """The core operations taking a four-byte aligned pointer to an int."""
+    return (
+        feature.language == "slang"
+        and feature.category == "function"
+        and feature.group == "core"
+        and feature.stage == "compute"
+        and not feature.target
+        and not feature.extension
+        and feature.spelling == f"{feature.name}<4>"
+        and _ALIGNED_ACCESS.get((feature.spelling, feature.signature))
+        == (feature.crossgl, feature.counterpart)
+    )
+
+
 def parse(
     core: str, hlsl: str, glsl_names: set[str] | frozenset[str] = frozenset()
 ) -> list[Feature]:

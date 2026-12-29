@@ -119,7 +119,7 @@ from . import (
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .storage_probes import BufferProbe, VulkanESProbe, buffer_probe
+from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source probes
@@ -1210,6 +1210,7 @@ def _case(
         group=group,
         out_count=out_count,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
         check=check,
         constants=constants,
@@ -1326,6 +1327,12 @@ def _execute(
     for index, result in chunk:
         omitted = ""
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        if (
+            isinstance(receiver, SlangWordProbe)
+            and selection["spirv"][0][0].id != "vulkan-lavapipe"
+        ):
+            skipped[index] = "the address probe requires lavapipe with device addresses"
+            continue
         names = input_buffers(result.sources[0])
         data = (
             receiver.inputs()
@@ -1549,8 +1556,10 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
-        if checked_layout:
-            continue  # Both interfaces were checked before dispatch.
+        if checked_layout or isinstance(receiver, SlangWordProbe):
+            # The Slang address table and pointer origin are checked in
+            # each harness job before dispatch. Other layouts were checked above.
+            continue
         rebound[index] = rebinding(
             runs_as,
             *paths,
