@@ -765,7 +765,10 @@ def probe_inputs(feature: Feature, buffer: str):
     if buffer == "fin" and feature.language == "rust":
         from . import rust_rotations
 
-        if feature.name in rust_rotations.EXPRESSIONS:
+        if (
+            feature.name in rust_rotations.EXPRESSIONS
+            or rust_rotations.needs_unit_input(feature)
+        ):
             return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
     if (
