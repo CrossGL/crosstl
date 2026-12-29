@@ -16,6 +16,7 @@ from ..buffer_identity import ask_host_about_buffers
 from ..comma_statements import split_comma_statements
 from ..complex_conversions import convert_registered_structures
 from ..composed_functions import lower_composed_functions
+from ..conditional_places import write_to_chosen_places
 from ..constant_table_arguments import copy_constant_arrays
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
@@ -52,6 +53,7 @@ from ..union_byte_updates import write_out_union_byte_updates
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_union_word_views
 from ..unused_templates import drop_unused_templates
+from ..unused_unions import drop_unused_unions
 from ..value_checks import check_values
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
@@ -73,17 +75,18 @@ def run(program, report, entry_point=None) -> None:
     lower_match_statements(program, report.target)
     join_match_arms(program, report.source)
     drop_unused_templates(program, report.target, source=report.source)
+    drop_unused_unions(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
-    check_values(program, report, entry_point)
+    check_values(program, report, entry_point, lowering=True)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
     convert_registered_structures(program, report.target)
     lower_bfloat16_values(program, report.target)
     compute_bfloat16_math(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.
-    lower_hlsl_intrinsics(program, report.target)
+    lower_hlsl_intrinsics(program, report.target, source=report.source)
     write_vector_conversions(program, report.source, report.target)
     convert_narrow_operands(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
@@ -99,7 +102,8 @@ def run(program, report, entry_point=None) -> None:
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
-    lower_local_references(program, report.target)
+    if lower_local_references(program, report.target):
+        write_to_chosen_places(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)

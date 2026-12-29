@@ -2,6 +2,8 @@
 
 from itertools import count
 
+from ..base_structures import refuse_inherited_members
+from ..bit_field_members import has_dependent_bit_fields, with_bit_fields
 from ..color_attachments import (
     enumerator_index_values,
     framebuffer_fetch_struct_names,
@@ -256,6 +258,7 @@ class MetalProgramRenderingMixin:
             if isinstance(struct_node, StructNode)
             and getattr(struct_node, "name", None)
         }
+        refuse_inherited_members(self, ast)
         lower_struct_packing(self, ast, structs)
         self.anonymous_member_paths = {
             name: paths
@@ -370,6 +373,8 @@ class MetalProgramRenderingMixin:
                     # generics never select one, so its generic declaration would only carry dependent
                     # initializers no target can check.  Each use is materialized from it as a concrete struct.
                     continue
+                if has_dependent_bit_fields(self, struct_node):
+                    continue
                 previous_type_resolution_context = self.current_type_resolution_context
                 self.current_type_resolution_context = struct_node
                 is_union = getattr(struct_node, "aggregate_kind", None) == "union"
@@ -451,7 +456,7 @@ class MetalProgramRenderingMixin:
                             "@union_member_layout(0, "
                             f"{member_size}, {member_alignment}) {decl}"
                         )
-                    code += f"        {decl};\n"
+                    code += f"        {with_bit_fields(self, member, decl)};\n"
                 code += "    }\n\n"
                 self.current_type_resolution_context = previous_type_resolution_context
         return code

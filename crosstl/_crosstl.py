@@ -42,6 +42,7 @@ from .translator.semantics.narrow_storage import (
 )
 from .translator.semantics.pointer_members import refused_pointer_members
 from .translator.semantics.rule_pragmas import rule_pragma
+from .translator.semantics.selected_entry import drop_unselected_kernels
 from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.vulkan_hlsl import request_vulkan_hlsl
 from .translator.semantics.word_view_fallback import (
@@ -412,7 +413,7 @@ def _target_program(
             include_paths=include_paths or (),
             defines=defines,
             source_options=source_options,
-            entry_point=None if len(entry_points or ()) > 1 else entry_point,
+            entry_points=entry_points or ([entry_point] if entry_point else []),
         )
         if materialized_source is not None:
             shader_code = materialized_source.text
@@ -482,6 +483,7 @@ def _target_program(
         if not cgl_spec:
             raise ValueError("CrossGL parser not available for intermediate step")
         cgl_ast = cgl_spec.parse(intermediate_code)
+        drop_unselected_kernels(cgl_ast, entry_points or entry_point)
         if source_spec.name == "hip":
             copy_written_uniform_arguments(cgl_ast)
         cgl_ast = _normalize_import(cgl_ast, source_spec.name, normalized_backend)

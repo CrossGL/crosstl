@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from copy import deepcopy
+from copy import copy, deepcopy
 
 from ..ast import ASTNode, FunctionCallNode, IdentifierNode, NamedType, StageMap
 from ..explicit_specializations import functions_by_called_name
@@ -16,6 +16,7 @@ from .stage_utils import function_stage_name
 __all__ = [
     "EntryPointSelectionError",
     "MentionedStructures",
+    "copy_with_entry",
     "entry_function_names",
     "entry_type_references",
     "prepare_entry_scoped_target",
@@ -161,6 +162,51 @@ def entry_function_names(
     return names
 
 
+def copy_with_entry(ast, entry, stage_types, reachable_names):
+    """A copy of ``ast`` with ``entry`` as its only stage entry and the functions it can run, and the copied entry.
+
+    ``reachable_names(program, entry)`` names those functions. They are chosen before the copy is made: a file that is
+    translated one kernel at a time would otherwise copy the functions of all its kernels for each of them.
+    """
+    scoped = copy(ast)
+    scoped.stages = StageMap()
+    for stage_type, stage in (getattr(ast, "stages", None) or {}).items():
+        if getattr(stage, "entry_point", None) is entry:
+            scoped.stages.append(stage_type, stage)
+            break
+    in_stage = bool(scoped.stages)
+    functions = [
+        function
+        for function in getattr(ast, "functions", None) or []
+        if (not in_stage and function is entry)
+        or function_stage_name(function) not in stage_types
+    ]
+    scoped.functions = functions
+    names = reachable_names(scoped, entry)
+    scoped.functions = [
+        function
+        for function in functions
+        if function is entry or getattr(function, "name", None) in names
+    ]
+    stages, scoped.stages = scoped.stages, StageMap()
+    position = next(
+        (i for i, function in enumerate(scoped.functions) if function is entry), None
+    )
+    scoped = deepcopy(scoped)
+    if not in_stage:
+        return scoped, None if position is None else scoped.functions[position]
+    ((stage_type, stage),) = stages.items()
+    stage = copy(stage)
+    stage.local_functions = [
+        function
+        for function in getattr(stage, "local_functions", None) or []
+        if getattr(function, "name", None) in names
+    ]
+    stage = deepcopy(stage)
+    scoped.stages.append(stage_type, stage)
+    return scoped, stage.entry_point
+
+
 def _is_stage_function(function):
     return function_stage_name(function) in STAGE_QUALIFIER_NAMES
 
@@ -214,29 +260,31 @@ def scope_to_entry(ast, entry_point, error=EntryPointSelectionError, target="Tar
             reason="ambiguous" if matches else "not-found",
         )
     kind, selected_position, _name = matches[0]
-    scoped = deepcopy(ast)
+    # What the entry does not need is dropped before the copy is made (copy_with_entry).
+    scoped = copy(ast)
     stages = StageMap()
     for position, (stage_type, stage) in enumerate(
-        (getattr(scoped, "stages", None) or {}).items()
+        (getattr(ast, "stages", None) or {}).items()
     ):
         if kind == "stage" and position == selected_position:
-            stages.append(stage_type, stage)
+            stages.append(stage_type, copy(stage))
     scoped.stages = stages
     scoped.functions = [
         function
-        for position, function in enumerate(getattr(scoped, "functions", None) or [])
+        for position, function in enumerate(getattr(ast, "functions", None) or [])
         if not _is_stage_function(function)
         or (kind == "function" and position == selected_position)
     ]
     entry_names = set(available)
     for field in ("global_variables", "cbuffers"):
-        container = getattr(scoped, field, None)
+        container = getattr(ast, field, None)
         if isinstance(container, list):
-            container[:] = [
+            kept = [
                 node
                 for node in container
                 if not _other_kernel_declaration(node, entry_point, entry_names)
             ]
+            setattr(scoped, field, kept)
     unused = _dead_functions(scoped, function_entries=True)
     scoped.functions = [f for f in scoped.functions if id(f) not in unused]
     for stage in stages.values():
@@ -245,7 +293,7 @@ def scope_to_entry(ast, entry_point, error=EntryPointSelectionError, target="Tar
             for f in getattr(stage, "local_functions", None) or []
             if id(f) not in unused
         ]
-    return scoped
+    return deepcopy(scoped)
 
 
 def prepare_entry_scoped_target(codegen, ast, entry_point):

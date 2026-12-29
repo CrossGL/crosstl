@@ -13,6 +13,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import DirectXRefusal
+from ..semantics.constant_buffers import constant_buffer_element
 from .array_utils import (
     evaluate_literal_int_expression,
     format_c_style_array_declaration,
@@ -859,6 +860,10 @@ class DirectXAggregateInitializerMixin:
             return self.hlsl_value_initialized_expression(aggregate_expr, mapped_type)
         if is_aggregate:
             source_type = self.expression_result_type(element)
+            contents = constant_buffer_element(source_type)
+            if contents is not None and self.map_type(contents) == mapped_type:
+                # A brace list takes the buffer's scalars one by one, and the cast makes them one structure.
+                return f"({mapped_type}){self.generate_expression(element)}"
             if source_type is None or self.map_type(source_type) != mapped_type:
                 self.hlsl_aggregate_error(
                     aggregate_expr,

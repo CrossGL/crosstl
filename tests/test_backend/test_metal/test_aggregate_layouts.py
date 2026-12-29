@@ -45,6 +45,21 @@ def _check(declarations, size):
         ),
         ("typedef struct { /* one; */ float3 v; // two\n float w; } B;", 32),
         ("typedef struct { packed_float3 v; const float w; } B;", 16),
+        ("typedef struct { uint a : 4; uint b : 28; } B;", 4),
+        ("typedef struct { uint a : 20, b : 20; uint : 0; uchar c : 3; } B;", 12),
+        ("struct B { ushort a : 9, : 3, b : 4; ushort c : 1; };", 4),
+        (
+            "constant constexpr uint N = 5; struct B { half q[N]; uint a : N; uint : 32 - N; float w; };",
+            20,
+        ),
+        (
+            "struct B { B(uint x) : a(x), b(1) {} uint a : 4; uint get() const { return a; } uint b : 28; };",
+            4,
+        ),
+        (
+            "enum Kind : uchar { K }; enum class Mode { M }; struct B { Kind k; Mode m; Kind t[3]; };",
+            12,
+        ),
     ],
 )
 def test_the_size_follows_metal_layout(declarations, size):
@@ -58,7 +73,8 @@ def test_the_size_follows_metal_layout(declarations, size):
     "declarations",
     [
         "typedef struct { alignas(16) float a; } B;",
-        "typedef struct { uint a : 4; uint b : 28; } B;",
+        "typedef struct { uint a : 4; uchar b; } B;",
+        "typedef struct { uint a : 4; ushort b : 3; } B;",
         "typedef struct { device float *a; } B;",
         "typedef struct { Unknown a; } B;",
     ],
@@ -66,6 +82,17 @@ def test_the_size_follows_metal_layout(declarations, size):
 def test_an_unsupported_member_leaves_the_size_unresolved(declarations):
     with pytest.raises(MetalStaticAssertionError, match="could not be evaluated"):
         _check(declarations, 4)
+
+
+@pytest.mark.parametrize("target", ["metal", "directx"])
+def test_alignof_of_a_structure_is_checked(tmp_path, target):
+    path = tmp_path / "k.metal"
+    path.write_text(
+        _source("struct B { float3 a; half b; };", 32).replace(
+            "sizeof(B) == 32", "alignof(B) == sizeof(B) / 2"
+        )
+    )
+    crosstl.translate(str(path), target)
 
 
 def test_a_checked_block_is_translated(tmp_path):

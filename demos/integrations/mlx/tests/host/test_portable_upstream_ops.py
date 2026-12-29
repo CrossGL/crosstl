@@ -500,6 +500,34 @@ def test_upstream_op_workers_receive_their_group(tmp_path, monkeypatch):
     assert commands[-1][commands[-1].index("--seed") + 1] == str((1 << 64) - 1)
 
 
+def test_a_failed_worker_reports_the_run_seed_for_replay(tmp_path, monkeypatch):
+    args = SimpleNamespace(
+        output_dir=tmp_path / "evidence",
+        group="compile",
+        seed=0,
+        packages=tmp_path,
+        mlx_root=tmp_path,
+    )
+    monkeypatch.setattr(ops, "verify_prepared", lambda _: {})
+    monkeypatch.setattr(ops, "package_target", lambda _: "opengl")
+    monkeypatch.setattr(ops, "upstream_test_sources", lambda *_: {})
+    monkeypatch.setattr(ops, "load_indexes", lambda _: ("opengl", {}, ()))
+    name = "test_compile.TestCompile.test_compile_many_inputs"
+    test_seed = upstream_test_seeds.test_seed(args.seed, name)
+
+    def worker(_, output, mode):
+        (output / f"{mode}.stderr").write_text(f"test seed {test_seed}")
+        return {"returncode": int(mode == "native")}
+
+    monkeypatch.setattr(ops, "run_worker", worker)
+    with pytest.raises(RuntimeError, match="--seed 0 ") as caught:
+        ops.verify(args)
+    evidence = json.loads((args.output_dir / "evidence.json").read_text())
+    assert evidence["seed"] == 0 and not evidence["passed"]
+    assert evidence["error"] == str(caught.value)
+    assert str(test_seed) not in evidence["error"]
+
+
 def test_upstream_tests_replay_from_the_recorded_run_seed():
     seeds = upstream_test_seeds
     names = ops.upstream_tests("metal", "attention-2")

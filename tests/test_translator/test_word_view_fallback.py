@@ -154,3 +154,17 @@ def test_pointers_in_structures_of_several_kernels_take_words_at_once(
     output = _translate(tmp_path, source, ".metal")
     assert [tree.annotations.get(WORD_VIEWS) for tree in translations] == words
     assert "void first(" in output or "CSMain" in output
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_generated_union_lane_views_take_words_at_once(translations, tmp_path, target):
+    path = tmp_path / "write.cu"
+    path.write_text("""
+        union Bits { unsigned word; unsigned short halves[2]; };
+        __global__ void write_lanes(Bits *out) {
+            unsigned i = threadIdx.x;
+            out[i / 2].halves[i & 1] = (unsigned short)i;
+        }
+    """)
+    crosstl.translate(str(path), backend=target, format_output=False)
+    assert [tree.annotations.get(WORD_VIEWS) for tree in translations] == [True]

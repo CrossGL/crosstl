@@ -16,8 +16,11 @@ The binding happens once, at the declaration. An index that may change afterward
 stored in a local there, and so is a pointer that the function moves. A reference bound to a value (``const float& r =
 a * b;``) extends the lifetime of a temporary object ([class.temporary]) and becomes a constant.
 
-What a call returns or a conditional selects has no such expression. A reference to it is refused with
-:class:`LocalReferenceUnsupportedError` where the generator would copy the object instead.
+A reference to the variable that a conditional chooses keeps the choice, ``bool r_chosen = left;``, and names
+``(r_chosen ? low : high)``. :mod:`.conditional_places` then writes to the one that was chosen.
+
+What a call returns has no such expression. A reference to it is refused with :class:`LocalReferenceUnsupportedError`
+where the generator would copy the object instead.
 """
 
 from __future__ import annotations
@@ -55,7 +58,7 @@ class LocalReferenceUnsupportedError(TranslationDiagnostic):
         self.source_location = source_location
         super().__init__(
             f"the local reference '{name}' is bound to an object that cannot be named again, such as the result of a "
-            "call or a conditional",
+            "call",
             target=target,
             code=f"{CODE_PREFIX}{target}-local-reference-unsupported",
         )
@@ -63,6 +66,13 @@ class LocalReferenceUnsupportedError(TranslationDiagnostic):
 
 class _Unnamed(Exception):
     """The initializer of a reference has no form that can be repeated."""
+
+
+def _none_of(value_type):
+    """The value of an index or a choice that is not used."""
+    if value_type.name == "bool":
+        return A.LiteralNode(False, A.PrimitiveType("bool"))
+    return call(value_type.name, [A.LiteralNode(0, A.PrimitiveType("int"))])
 
 
 def _is_reference(node):
@@ -133,6 +143,7 @@ class _Binder:
         self.renamer, self.target = renamer, target
         self.is_replaced = is_replaced
         self.objects = {}  # Reference -> the expression that names its object.
+        self.chosen = 0  # How many of them are conditionals.
         self.fixed = {
             parameter.name
             for parameter in function.parameters or []
@@ -217,8 +228,9 @@ class _Binder:
             if value.operator in ("*", "++", "--"):
                 return False
         elif isinstance(value, A.TernaryOpNode):
-            if not self.is_fixed(value):
-                raise _Unnamed
+            constant = node.name not in self.changed and self.is_fixed(value)
+            if self._is_object(value) and not constant:
+                return False
         elif not isinstance(
             value, (A.BinaryOpNode, A.CastNode, A.ConstructorNode, A.LiteralNode)
         ):
@@ -255,7 +267,57 @@ class _Binder:
             )
         if isinstance(node, A.UnaryOpNode) and node.operator == "*":
             return A.UnaryOpNode("*", self.pointer(reference, node.operand))
+        if isinstance(node, A.TernaryOpNode) and self._is_object(node):
+            return self._chosen_place(reference, node)
         raise _Unnamed
+
+    def _is_object(self, node):
+        """Whether ``node`` designates a variable or a part of one, and is not a value."""
+        if isinstance(node, A.TernaryOpNode):
+            arms = (node.true_expr, node.false_expr)
+            # Arms of two types are converted, which makes the conditional a value.
+            return (
+                all(map(self._is_object, arms))
+                and len({repr(self.scope.infer(arm)) for arm in arms}) == 1
+            )
+        if isinstance(node, A.FunctionCallNode):
+            return call_name(node) == "buffer_load"
+        if isinstance(node, A.UnaryOpNode):
+            return node.operator == "*"
+        return isinstance(
+            node,
+            (
+                A.IdentifierNode,
+                A.ArrayAccessNode,
+                A.MemberAccessNode,
+                A.SwizzleNode,
+                A.PointerAccessNode,
+            ),
+        )
+
+    def _chosen_place(self, reference, node):
+        """The variable that a conditional chooses now, named by a conditional on the choice it made."""
+        condition = node.condition
+        if not self.is_fixed(condition):
+            condition = self._pin(
+                reference, "chosen", A.PrimitiveType("bool"), condition
+            )
+        arms = []
+        for arm, unused in ((node.true_expr, False), (node.false_expr, True)):
+            first = len(self.pins)
+            arms.append(self.place(reference, arm))
+            for pin in self.pins[first:]:
+                # Only the chosen branch is evaluated.
+                if isinstance(pin.var_type, A.PointerType):
+                    if not is_pure(pin.initial_value):
+                        raise _Unnamed
+                    continue
+                values = [pin.initial_value, _none_of(pin.var_type)]
+                if unused:
+                    values.reverse()
+                pin.initial_value = A.TernaryOpNode(clone(condition), *values)
+        self.chosen += 1
+        return A.TernaryOpNode(condition, *arms)
 
     def pointer(self, reference, node):
         """A pointer expression that keeps the value ``node`` has now."""
@@ -326,16 +388,19 @@ class _Binder:
         return True
 
 
-def lower_local_references(program, target) -> None:
-    """Replace the local references of ``program`` with the objects they name, for targets without references."""
+def lower_local_references(program, target) -> int:
+    """Replace the local references of ``program`` with the objects they name, for targets without references.
+
+    Returns how many of the objects a conditional chooses.
+    """
     target = str(target or "").lower()
     if target in _KEEPING or not isinstance(program, A.ShaderNode):
-        return
+        return 0
 
     def is_replaced(node):
         return target != "metal" or not node.var_type.address_space
 
-    _replace(program, target, iter_functions(program), is_replaced)
+    return _replace(program, target, iter_functions(program), is_replaced)
 
 
 def replace_references(program, target, function, nodes) -> None:
@@ -352,6 +417,7 @@ def _replace(program, target, chosen, is_replaced):
     ]
     chosen = {id(function) for function in chosen}
     renamer = writable = scope = None
+    conditionals = 0
     for function in functions:
         if id(function) not in chosen:
             continue
@@ -381,7 +447,9 @@ def _replace(program, target, chosen, is_replaced):
         changed = _changed_names(function.body, writable)
         binder = _Binder(function, scope, changed, renamer, target, is_replaced)
         function.body.statements = binder.statements(function.body.statements)
+        conditionals += binder.chosen
         scope.pop()
+    return conditionals
 
 
 def _module_variables(program):

@@ -2,6 +2,11 @@
 
 import re
 
+from ..bit_field_members import (
+    collect_bit_fields,
+    storage_members,
+    with_bit_fields,
+)
 from ..generic_local_aliases import bind_generic_local_alias
 from ..local_aggregate_declarators import (
     union_layout,
@@ -370,9 +375,20 @@ class MetalLocalAggregateMixin:
                 member_name = f"{member_name_base}_{suffix_index}"
                 suffix_index += 1
             used_member_names.add(member_name)
-            rendered_members.append(f"{mapped_type}{suffix} {member_name};")
+            declaration = f"{mapped_type}{suffix} {member_name}"
+            rendered_members.append(f"{with_bit_fields(self, member, declaration)};")
             member_types[member.name] = f"{source_type}{suffix}"
             member_names[member.name] = member_name
+
+        bit_fields = collect_bit_fields(struct_node)
+        if bit_fields:
+            if getattr(struct_node, "aggregate_kind", None) == "union":
+                raise self.local_aggregate_error(struct_node, "a union has bit-fields")
+            self.bit_fields[canonical_name] = bit_fields
+            member_layouts = [
+                (member, member.vtype, self.metal_struct_member_layout(member, set()))
+                for member in storage_members(self, struct_node)
+            ]
 
         native_storage_alignment = None
         if requires_native_storage_provenance:

@@ -1016,6 +1016,13 @@ class DirectXNumericConversionMixin:
             return None
         kind, _bits, width = shape
         suffix = str(width) if width > 1 else ""
+        literal = re.fullmatch(r"(?:uint\(|int\(|)\(?(-?\d+)u?\)*", rendered)
+        if literal is not None and width == 1:
+            value = int(literal[1]) & 255
+            if kind is not ArithmeticScalarKind.SIGNED_INTEGER:
+                return f"{value}u"
+            # The call keeps the overload that an ``int`` chooses.
+            return f"int({value - 256 if value > 127 else value})"
         # Shift as unsigned, then extend the retained sign bit in signed storage.
         # Each expression is evaluated once, including calls and indexed reads.
         if kind is ArithmeticScalarKind.SIGNED_INTEGER:
@@ -1292,9 +1299,19 @@ class DirectXNumericConversionMixin:
         return info
 
     def hlsl_mixed_floating_type(self, left_type, right_type):
-        """The floating type of an operation on a floating and an integer operand, or ``None`` for other operands."""
+        """The type of an operation on a floating and an integer operand, or on a ``double`` and a narrower one.
+
+        ``None`` for other operands.
+        """
         floating = self.hlsl_floating_arithmetic_type_info(left_type)
         if floating is not None:
+            other = self.hlsl_floating_arithmetic_type_info(right_type)
+            if other is not None and "double" in {
+                floating["base_type"],
+                other["base_type"],
+            }:
+                width = max(floating["width"], other["width"])
+                return f"double{width}" if width > 1 else "double"
             integer = self.hlsl_integer_arithmetic_type_info(right_type)
         else:
             floating = self.hlsl_floating_arithmetic_type_info(right_type)

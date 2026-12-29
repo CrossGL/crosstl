@@ -131,6 +131,19 @@ SPIRV_SCALAR_ALIASES = {
 _BFLOAT16_ALIASES = frozenset({"bfloat", "bfloat16_t"})
 
 
+# These complete scalar names cannot denote a vector, matrix or resource.
+# Recognize the spelling without replacing an alias with its component type.
+SPIRV_SCALAR_SPELLINGS = frozenset(
+    {
+        *SPIRV_SCALAR_ALIASES,
+        *SPIRV_SCALAR_ALIASES.values(),
+        *_BFLOAT16_ALIASES,
+        "bfloat16",
+        "bool",
+    }
+)
+
+
 def spirv_scalar_key(type_name, bfloat16_type_name):
     """The scalar spelling ``type_name`` is classified by: its SPIR-V scalar if it is an alias of one, else itself.
 

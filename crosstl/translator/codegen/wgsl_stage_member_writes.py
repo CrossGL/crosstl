@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 
 from ..ast import ArrayAccessNode, AssignmentNode, IdentifierNode
+from .wgsl_whole_stage_members import whole_stage_array, whole_stage_array_assignment
 
 __all__ = [
     "constant_stage_matrix_column",
@@ -39,15 +40,20 @@ def constant_stage_matrix_column(generator, expr):
 
 
 def writes_stage_member_element(generator, target):
-    """Whether ``target`` is, or is part of, what a run-time index selects from a split member."""
+    """Whether ``target`` is a split array member, or is or is part of what a run-time index selects from one."""
     if isinstance(target, ArrayAccessNode):
         if generator.stage_interface_array_access(target) is not None:
             return generator.resolve_integer_expression(target.index_expr) is None
+    if whole_stage_array(generator, target) is not None:
+        return True
     return _run_time_element(generator, target)[0] is not None
 
 
 def wgsl_stage_member_write(generator, node, indent):
-    """The statements of an assignment through a run-time index into a split member, else ``None``."""
+    """The statements of an assignment to a split array, or through a run-time index into one, else ``None``."""
+    whole = whole_stage_array_assignment(generator, node, indent)
+    if whole is not None:
+        return whole
     link, fields = _run_time_element(generator, node.target)
     if link is None:
         return None

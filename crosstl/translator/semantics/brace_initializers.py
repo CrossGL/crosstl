@@ -340,7 +340,11 @@ class _BraceWalker(ScopedWalker):
             return self.scope.functions.get(name)
         if isinstance(expression, A.TernaryOpNode):
             return self._declared_type(expression.true_expr)
-        return self.scope.node_type(expression)
+        declared = self.scope.node_type(expression)
+        while isinstance(declared, A.ReferenceType):
+            # ``F t[2] = {f, f}`` copies the structures that the references name.
+            declared = declared.referenced_type
+        return declared
 
     # Brace by brace -------------------------------------------------------------------------------------------
     def _from_list(self, declared, value):

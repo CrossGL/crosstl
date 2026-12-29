@@ -25,6 +25,7 @@ def _write_fixture(repo):
                 output[index] = lane + uint(WIDTH + Y);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("wave32", wave, 32, 1)
             instantiate_kernel("wave64", wave, 64, 2)
             """).strip() + "\n",

@@ -984,6 +984,9 @@ class OpenCLCodeGen(
                 if mode != "in":
                     self.reference_spaces[name, parameter.name] = spaces[0]
             elif spaces:
+                if t.kind == "array" and mode == "inout":
+                    # Metal's ``threadgroup float mem[8]``, which C reads as a pointer to the first element.
+                    t, mode = CLType("pointer", element=t.element), "in"
                 t = self._pointer_parameter(
                     node, parameter, t, spaces, mode, qualifiers
                 )

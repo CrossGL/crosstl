@@ -266,7 +266,11 @@ class WGSLConditionalTemporariesMixin:
             )
         operand_type = self.expression_type(operand)
         if written or (
-            operand_type is not None and self.is_opaque_resource_type(operand_type)
+            operand_type is not None
+            and (
+                self.is_opaque_resource_type(operand_type)
+                or self.structured_buffer_element_type(operand_type) is not None
+            )
         ):
             # A place or a resource, which is not read here.
             if self.expression_has_side_effect(operand):

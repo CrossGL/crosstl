@@ -304,6 +304,7 @@ class MetalConverterSetupMixin:
         self.struct_member_name_maps = {}
         self.anonymous_member_paths = {}
         self.resolved_struct_member_types = NodeTable()
+        self.bit_fields = {}
         self.resolved_struct_member_qualifiers = NodeTable()
         self.struct_declarations = {}
         self.struct_name_map = {}

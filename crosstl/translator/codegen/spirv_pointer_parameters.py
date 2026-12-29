@@ -377,6 +377,14 @@ class SpirvPointerParameterMixin:
         ast_functions = self.collect_ast_functions(ast)
         functions = {id(func): func for func in ast_functions}
 
+        def by_spelling(scope):
+            # Call edges use the declared name, not a specialization's source
+            # name. Preserve declaration order within each overload set.
+            result = {}
+            for function in scope:
+                result.setdefault(getattr(function, "name", None), []).append(function)
+            return result
+
         stage_scopes = {}
         stage_function_ids = set()
         stage_entries = []
@@ -387,10 +395,11 @@ class SpirvPointerParameterMixin:
                 scope.append(entry_function)
                 stage_entries.append((stage_type, entry_function))
             scope = list({id(func): func for func in scope}.values())
+            local_by_name = by_spelling(scope)
             for func in scope:
                 functions[id(func)] = func
                 stage_function_ids.add(id(func))
-                stage_scopes.setdefault(id(func), []).append(scope)
+                stage_scopes.setdefault(id(func), []).append(local_by_name)
 
         global_functions = list(getattr(ast, "functions", []) or [])
         global_function_ids = {id(func) for func in global_functions}
@@ -402,12 +411,7 @@ class SpirvPointerParameterMixin:
         )
         global_functions = list({id(func): func for func in global_functions}.values())
 
-        def functions_named(candidates, name):
-            return [
-                candidate
-                for candidate in candidates
-                if getattr(candidate, "name", None) == name
-            ]
+        global_by_name = by_spelling(global_functions)
 
         def accepts_arity(candidate, argument_count):
             parameters = self.function_parameters(candidate)
@@ -496,11 +500,12 @@ class SpirvPointerParameterMixin:
             candidate_groups = []
             if scopes:
                 candidate_groups.extend(scopes)
-            candidate_groups.append(global_functions)
-            for candidates in candidate_groups:
-                matches = matching_overloads(
-                    functions_named(candidates, call_name), call, value_types
-                )
+            candidate_groups.append(global_by_name)
+            for scope in candidate_groups:
+                candidates = scope.get(call_name)
+                if not candidates:
+                    continue
+                matches = matching_overloads(candidates, call, value_types)
                 if matches:
                     return matches
             return []

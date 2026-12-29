@@ -185,7 +185,6 @@ from .preprocessing.support import (
     METAL_ENTRY_FUNCTION_RE,
     METAL_PREDEFINED_MACROS,
     METAL_STRING_EXPRESSION_PATTERN,
-    MLX_INSTANTIATE_KERNEL_RE,
     PRESERVED_INCLUDE_SENTINEL,
     SCAN_STOP_RE,
     SOURCE_ANALYSIS_CACHE_LIMIT,
@@ -254,6 +253,7 @@ from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
 )
+from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
@@ -502,6 +502,7 @@ class MetalPreprocessor(
         code = normalize_typedef_declarators(code)
         code = flatten_template_template_parameters(self, code)
         code = lift_member_types(distinct_struct_homonyms(code))
+        code = declare_inherited_values(code)
         return unqualified_enumerations(code)
 
     def name_function_specializations(self, code: str) -> str:
@@ -4102,31 +4103,6 @@ def _unresolved_metal_host_name_diagnostics(
                 details={"expression": expression.strip()},
             )
         )
-
-    for match in MLX_INSTANTIATE_KERNEL_RE.finditer(source):
-        if preprocessor._containing_span(match.start(), excluded_spans) is not None:
-            continue
-        open_paren = source.find("(", match.start(), match.end())
-        arguments, consumed = preprocessor._parse_macro_args(source, open_paren)
-        if not consumed or not arguments:
-            continue
-        if _static_metal_host_name(preprocessor, arguments[0]):
-            continue
-        diagnostics.append(
-            SourceEntryDiscoveryDiagnostic(
-                severity="warning",
-                code="source.entry-discovery.unresolved-host-name",
-                message=(
-                    "Metal instantiate_kernel name cannot be resolved to a static "
-                    "entry-point name."
-                ),
-                location=_source_entry_location(
-                    source, match.start(), open_paren + consumed
-                ),
-                missing_capabilities=("source.entry-point-name-resolution",),
-                details={"expression": arguments[0].strip()},
-            )
-        )
     return diagnostics
 
 
@@ -4191,20 +4167,6 @@ def _discover_preprocessed_metal_entries(source: str):
             declaration
         ) and not preprocessor._host_name_from_attributes(declaration):
             continue
-        instantiate_match = MLX_INSTANTIATE_KERNEL_RE.search(declaration)
-        if instantiate_match is not None:
-            open_paren = declaration.find(
-                "(", instantiate_match.start(), instantiate_match.end()
-            )
-            arguments, consumed = preprocessor._parse_macro_args(
-                declaration, open_paren
-            )
-            if (
-                not consumed
-                or not arguments
-                or not _static_metal_host_name(preprocessor, arguments[0])
-            ):
-                continue
         stage = _metal_entry_stage(preprocessor, declaration) or template_entries.get(
             instantiation.function_name
         )

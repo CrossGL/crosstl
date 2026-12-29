@@ -44,6 +44,7 @@ from . import (
     runner,
     spirv_fallback,
     spirv_input,
+    storage_writes,
     validators,
 )
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
@@ -728,6 +729,7 @@ def run_pair(
             sources=(native, translated),
             reference=target,
             storage_offset=_storage_offset(source, probe.source),
-            storage_format=options.get("storage_image_formats", {}).get("img", ""),
+            storage_format=options.get("storage_image_formats", {}).get("img")
+            or storage_writes.surface_format(feature),
         )
     return result("supported")

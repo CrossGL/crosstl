@@ -26,7 +26,11 @@ from tools.coverage import (
     validators,
 )
 from tools.coverage.model import Feature
-from tools.coverage.report import execution_verdicts, link_verdicts
+from tools.coverage.report import (
+    execution_verdicts,
+    link_verdicts,
+    successful_executions,
+)
 
 from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
@@ -51,6 +55,13 @@ _EXECUTION = re.compile(
 _TRANSLATED = re.compile(r"the translation did not run \((?:invalid|harness-error)\)")
 _INVALID_REFERENCE = re.compile(
     r"on vulkan-lavapipe, its native probe did not run \(invalid\)\nerror: line [1-9][0-9]*: \S"
+)
+# The Metal host distinguishes offline validation, driver source compilation and
+# pipeline creation. Do not infer a checker failure from driver rejection alone.
+_METAL_PIPELINE = (
+    "on metal-apple, its native probe did not run (driver-rejected)\n"
+    'Metal pipeline: Error Domain=CompilerError Code=2 "Compilation failed" '
+    "UserInfo={NSLocalizedDescription=Compilation failed}"
 )
 # A compiler can decline SPIR-V emission for an unsupported feature. Require an explicit
 # internal failure or invalid artifact before opening a checker issue from compilation alone.
@@ -238,6 +249,7 @@ def _report(
     marker, batched = inventory_marker(items, observed)
     first = probes[0]
     matrix = bool(first.source)
+    pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
     if first.check == "uniform":
         title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
     elif matrix and first.runtime:
@@ -249,6 +261,8 @@ def _report(
         title = f"Provide {tool} for translation matrix checks"
     elif first.check == "linked":
         title = f"Check {text.name(first.language)} probe linking on {first.runtime}"
+    elif len(pipelines) == len(probes):
+        title = "Check native Metal compute pipeline failures on metal-apple"
     elif first.runtime:
         title = (
             f"Restore {text.name(first.language)} probe comparisons on {first.runtime}"
@@ -273,6 +287,12 @@ def _report(
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
     construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
+    if pipelines:
+        intro.append(
+            "Metal compiled the native reference source but failed to create its compute pipeline. "
+            "Another check ran on the same Apple runtime. Reproduce on the worker and check GPU feature "
+            "support before comparing the translation."
+        )
     if first.check == "uniform":
         intro.append(
             "This target has no storage buffers. The matrix needs a separate source probe that reads "
@@ -541,12 +561,15 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
-        from tools.coverage import opencl_conversions
+        from tools.coverage import opencl_compute, opencl_groups
 
-        if message == opencl_conversions.MISMATCH:
-            return probe.category == "function" and opencl_conversions.checked(
-                probe.name, probe.group
-            )
+        if opencl_groups.checked(
+            probe.name, probe.group
+        ) and message == opencl_groups.mismatch(probe.group):
+            return probe.category == "function"
+        scalar = opencl_compute.scalar_check(probe.name, probe.group)
+        if scalar and message == scalar.MISMATCH:
+            return probe.category == "function"
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
 
@@ -573,7 +596,11 @@ def _readback_failure(
 
 
 def _missing_checks(
-    feature: dict, probe: _Probe, *, observed: set[str] | None = None
+    feature: dict,
+    probe: _Probe,
+    *,
+    observed: set[str] | None = None,
+    metal_running: bool = False,
 ) -> Iterator[_Probe]:
     """A missing verdict on one runtime can coexist with a measured result on another."""
     reasons = feature.get("unrun", [])
@@ -601,6 +628,7 @@ def _missing_checks(
         if observed is not None and (
             _reference_check(reason)
             or _readback_failure(probe, device, message, detail, observed)
+            or (metal_running and reasons == [_METAL_PIPELINE])
         ):
             field = "runtime"
             actionable = True
@@ -671,6 +699,12 @@ def rows(
         if not row.get("offered"):
             continue
         executing = _executing(row)
+        metal_running = (
+            language == "metal"
+            and direction in {"input", "output"}
+            and row.get("validator") == "metal"
+            and any(device == "metal-apple" for _, device in successful_executions(row))
+        )
         # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
         for field, verdicts in (
             ("runtime", execution_verdicts),
@@ -712,7 +746,10 @@ def rows(
                 observed.add(probe.item)
                 if feature["outcome"] == "supported" and feature.get("unrun"):
                     for missing in _missing_checks(
-                        feature, probe, observed=observed if executing else None
+                        feature,
+                        probe,
+                        observed=observed if executing else None,
+                        metal_running=metal_running,
                     ):
                         key = make_key(
                             "probe", language, missing.check, missing.runtime
