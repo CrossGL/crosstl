@@ -545,6 +545,8 @@ def lower_rust_mesh_stages(generator, ast) -> None:
                 _literal,
             )
         generator.rust_stage_values.update(plan.records)
+        if "output_lines_ext" in plan.modes and func.body is not None:
+            _pair_line_endpoints(generator, func.body)
         modes = [f"threads({', '.join(threads)})", *plan.modes]
         generator.rust_mesh_modes[id(func)] = f"{attribute}({', '.join(modes)})"
 
@@ -559,6 +561,62 @@ def is_mesh_line_store(generator, target, operator):
         return False
     record = generator.rust_stage_values.get(target.array.name)
     return bool(record and record.get("attribute") == "primitive_line_indices_ext")
+
+
+def _endpoint(generator, statement):
+    """A literal component store into one statically selected line."""
+    assignment = getattr(statement, "expression", statement)
+    if (
+        not isinstance(assignment, AssignmentNode)
+        or not isinstance(assignment.value, LiteralNode)
+        or _literal(assignment.value) is None
+        or getattr(statement, "is_tail_expression", False)
+    ):
+        return None
+    target = assignment.target
+    if isinstance(target, MemberAccessNode):
+        slot = target.object
+        lane = {"x": 0, "y": 1, "r": 0, "g": 1}.get(target.member)
+    elif isinstance(target, ArrayAccessNode):
+        slot = target.array
+        lane = _literal(target.index)
+    else:
+        return None
+    if lane not in (0, 1) or not is_mesh_line_store(
+        generator, slot, assignment.operator
+    ):
+        return None
+    index = _literal(slot.index)
+    if index is None:
+        return None
+    return (slot.array.name, index), lane, slot, assignment.value
+
+
+def _pair_line_endpoints(generator, body):
+    """Adjacent complementary literal writes can use the same vector store.
+
+    Run after the read proof. A partial write must not turn an unproven read
+    into a known value. Never move a store across another instruction.
+    """
+    for block in body.walk():
+        if not isinstance(block, BlockNode):
+            continue
+        previous = None
+        result = []
+        for statement in block.statements:
+            current = _endpoint(generator, statement)
+            if current and previous:
+                first, prior_lane, _, prior_value = previous
+                second, lane, slot, value = current
+                if first == second and prior_lane != lane:
+                    args = [prior_value, value] if lane == 1 else [value, prior_value]
+                    pair = FunctionCallNode(IdentifierNode("uvec2"), args)
+                    result[-1] = AssignmentNode(slot, pair)
+                    previous = None
+                    continue
+            result.append(statement)
+            previous = current
+        block.statements[:] = result
 
 
 def mesh_line_store(generator, lhs, rhs):

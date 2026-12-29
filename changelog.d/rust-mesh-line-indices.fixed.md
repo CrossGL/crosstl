@@ -1,1 +1,1 @@
-Rust mesh shaders now write each line index pair as a single vector, preserving lines on Vulkan drivers that lose separate component writes.
+Rust mesh shaders now write each line index pair as a single vector, including adjacent literal assignments to both components of the same line. This preserves lines on Vulkan drivers that lose separate component writes.

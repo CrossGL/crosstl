@@ -184,6 +184,45 @@ def test_line_assignment_value_and_following_read_use_the_local_once(tmp_path):
     _assert_mesh_crate_compiles(code, tmp_path)
 
 
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("idx[0].x = 0u", "idx[0].y = 1u"),
+        ("idx[0].y = 1u", "idx[0].x = 0u"),
+        ("idx[0][0] = 0u", "idx[0][1] = 1u"),
+        ("idx[0].g = 1u", "idx[0].r = 0u"),
+    ],
+)
+def test_adjacent_literal_endpoints_use_one_store(first, second):
+    code = _line_output(f"{first}; {second};")
+    assert "UVec2::new(0, 1)" in code
+    assert code.count("idx[0]") == code.count("OpStore {dst} %pair") == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "idx[0].x = 0u; idx[1].y = 1u;",
+        "idx[0].x = 0u; idx[0].x = 1u;",
+        "idx[li].x = 0u; idx[li].y = 1u;",
+        "idx[0].x = li; idx[0].y = 1u;",
+        "idx[0].x = uint(li); idx[0].y = 1u;",
+        "if (li == 0u) { uvec2 idx[2]; idx[0].x = 0u; idx[0].y = 1u; }",
+        "uint n = li; idx[0].x = n++; idx[0].y = 1u;",
+        "idx[0].x = 0u; uint n = li; idx[0].y = 1u;",
+        "if (li == 0u) { idx[0].x = 0u; } idx[0].y = 1u;",
+        "uvec2 other[1]; other[0].x = 0u; other[0].y = 1u;",
+    ],
+)
+def test_line_pairs_must_be_proven_in_the_same_block(body):
+    assert "OpStore {dst} %pair" not in _line_output(body)
+
+
+def test_adjacent_components_do_not_supply_a_whole_element_for_readback():
+    with pytest.raises(RustLoweringRefused, match="write-only in Vulkan"):
+        _line_output("idx[0].x = 0u; idx[0].y = 1u; idx[1] = idx[0];")
+
+
 def test_line_unknown_element_is_still_write_only():
     with pytest.raises(RustLoweringRefused, match="write-only in Vulkan"):
         _line_output("idx[0] = uvec2(0, 1); idx[1] = idx[li];")
