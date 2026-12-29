@@ -157,3 +157,134 @@ def test_ordered_wave_execution_is_required_in_existing_ci_job():
     assert f'{REQUIRE_ENV}: "1"' in step
     assert "tests/test_translator/test_directx_ordered_wave_ids.py" in step
     assert "continue-on-error" not in step
+
+
+# As in MLX's first vector attention pass, each row works on one head.
+# A physical WaveSize alone cannot guarantee that the wave stays in a row.
+ROWS = """#include <metal_stdlib>
+using namespace metal;
+
+template <typename T>
+[[kernel]] void reduce_rows(device T* result [[buffer(0)]],
+                            uint3 row [[thread_position_in_threadgroup]],
+                            uint3 group [[threadgroup_position_in_grid]],
+                            uint lane [[thread_index_in_simdgroup]]) {
+    uint head = group.x * 8u + row.z * 4u + row.y;
+    uint sum = simd_sum(32u * head + lane);
+    result[32u * head + lane] = sum + row.x;
+}
+template [[host_name("rows")]] [[kernel]]
+void reduce_rows<uint>(device uint*, uint3, uint3, uint);
+"""
+
+
+def _rows(tmp_path, workgroup=(32, 4, 2), width=32, source=ROWS):
+    root = tmp_path / "rows"
+    root.mkdir()
+    (root / "rows.metal").write_text(source)
+    return translate_project(
+        ProjectConfig(
+            root=root,
+            include_patterns=("rows.metal",),
+            targets=("directx",),
+            output_dir="out",
+            entry_points={"rows.metal": ("rows",)},
+            entry_workgroup_size_rules={"rows.metal": {"rows": list(workgroup)}},
+            subgroup_width_rules={"rows.metal": width} if width else {},
+        ),
+        format_output=False,
+    )
+
+
+@pytest.mark.parametrize("width", [8, 32, 64])
+def test_exact_wave_reduces_one_metal_row(tmp_path, width):
+    source = ROWS.replace("32u", f"{width}u")
+    code = _artifact(_rows(tmp_path, (width, 4, 2), width, source))
+    assert "SV_GroupThreadID" not in code
+    assert code.count(" : SV_GroupIndex") == 1
+    assert f"[WaveSize({width})]" in code
+    assert (
+        "uint3 row = uint3(WaveGetLaneIndex(), crossglPhysicalSubgroupID % 4u, "
+        "crossglPhysicalSubgroupID / 4u);" in code
+    )
+    assert "WaveActiveSum(" in code
+    _compile(code, "directx", tmp_path)
+
+
+def test_two_dimensional_heads_share_one_wave_rank(tmp_path):
+    source = (
+        ROWS.replace(
+            "uint lane [[", "uint sg [[simdgroup_index_in_threadgroup]], uint lane [["
+        )
+        .replace("uint3, uint);", "uint3, uint, uint);")
+        .replace("sum + row.x", "sum + row.x + sg")
+    )
+    code = _artifact(_rows(tmp_path, (32, 4, 1), source=source))
+    assert (
+        "uint3 row = uint3(WaveGetLaneIndex(), crossglPhysicalSubgroupID, 0u);" in code
+    )
+    assert "uint sg = crossglPhysicalSubgroupID;" in code
+    assert code.count("= __crossgl_physical_subgroup_id(") == 1
+    _compile(code, "directx", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "workgroup,width",
+    [((32, 4, 2), None), ((64, 4, 2), 32), ((32, 1, 1), 32)],
+)
+def test_no_row_remapping_without_an_exact_multirow_layout(tmp_path, workgroup, width):
+    code = _artifact(_rows(tmp_path, workgroup, width))
+    assert "SV_GroupThreadID" in code
+    assert "__crossgl_physical_subgroup_id" not in code
+
+
+@pytest.mark.parametrize(
+    "semantic", ["thread_index_in_threadgroup", "thread_position_in_grid"]
+)
+def test_keep_coordinates_consistent_with_another_linear_or_global_input(
+    tmp_path, semantic
+):
+    source = (
+        ROWS.replace("uint lane [[", f"uint other [[{semantic}]], uint lane [[")
+        .replace("uint3, uint);", "uint3, uint, uint);")
+        .replace("sum + row.x", "sum + row.x + other")
+    )
+    code = _artifact(_rows(tmp_path, source=source))
+    assert "SV_GroupThreadID" in code
+    assert "__crossgl_physical_subgroup_id" not in code
+
+
+def test_metal_row_reductions_execute_on_directx(tmp_path):
+    report = _rows(tmp_path)
+    code = _artifact(report)
+    _compile(code, "directx", tmp_path)
+    descriptor, package = _prepare_native_package(report, tmp_path)
+    (binding,) = descriptor["bindings"]
+
+    def words(values):
+        return {
+            binding["name"]: {
+                "dtype": "uint32",
+                "shape": [len(values)],
+                "values": values,
+            }
+        }
+
+    values = [
+        sum(range(32 * head, 32 * (head + 1))) + lane
+        for head in range(8 * GROUPS)
+        for lane in range(32)
+    ]
+    outputs = words(values)
+    request = build_native_loader_dispatch_request(
+        descriptor,
+        package,
+        words([SENTINEL] * len(values)),
+        outputs,
+        {"workgroupCount": [GROUPS, 1, 1], "workgroupSize": [32, 4, 2]},
+        expected_target="directx",
+    )
+    assert not request.execution_plan.diagnostics
+    if os.environ.get(REQUIRE_ENV) != "1" or sys.platform != "win32":
+        pytest.skip("native wave execution requires the Windows DirectX job")
+    _execute(request, outputs, tmp_path)

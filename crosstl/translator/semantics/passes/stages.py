@@ -126,7 +126,7 @@ def run(program, report, entry_point=None) -> None:
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_metal_dispatch_inputs(program, report.source, report.target)
-    lower_compute_input_parameters(program, report.target)
+    lower_compute_input_parameters(program, report.target, report.source)
     if report.may_use_part(*WAVE_WORDS):
         lower_metal_lane_functions(program, report.target)
         lower_missing_wave_operations(program, report.target)

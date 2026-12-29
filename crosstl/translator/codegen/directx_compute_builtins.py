@@ -371,6 +371,34 @@ class DirectXComputeBuiltinMixin:
         operator = "/" if canonical == "gl_SubgroupID" else "%"
         return f"({group_index_name} {operator} " f"{self.software_subgroup_width}u)"
 
+    def hlsl_metal_simd_row(self, func, execution_config, param_list):
+        """Reconstruct a row from a physical wave and its lane when each row holds exactly one SIMD group."""
+        if self.software_subgroup_width is not None or not (
+            getattr(func, "annotations", None) or {}
+        ).get("metal_simd_rows"):
+            return None
+        widths = [
+            attr
+            for attr in func.attributes or []
+            if self.hlsl_wave_size_attribute(attr)
+        ]
+        if len(widths) != 1 or len(widths[0].arguments or []) != 1:
+            return None
+        try:
+            x, y, z = (int(str(dim)) for dim in hlsl_entry_local_size(execution_config))
+        except (TypeError, ValueError):
+            return None
+        if x != self.hlsl_compute_minimum_wave_size(func) or y * z <= 1:
+            return None
+
+        # A 2D DirectX wave may span rows. Indexing one input by the
+        # hardware row and another by the lane can mix independent sums.
+        # A dense wave rank gives each wave one complete logical row.
+        wave = self.hlsl_compute_physical_subgroup_id_dependency_name(param_list)
+        row = wave if z == 1 else f"{wave} % {y}u"
+        plane = "0u" if z == 1 else f"{wave} / {y}u"
+        return f"uint3(WaveGetLaneIndex(), {row}, {plane})"
+
     def hlsl_compute_wave_builtin_parameter_prologue(
         self,
         parameter,
@@ -397,7 +425,9 @@ class DirectXComputeBuiltinMixin:
         """
         canonical_semantic = semantic.strip() if isinstance(semantic, str) else semantic
         intrinsic = None
-        if canonical_semantic in QUAD_BUILTIN_OPERATORS:
+        if canonical_semantic == "SV_GroupThreadID" and param_type == "uint3":
+            intrinsic = self.hlsl_metal_simd_row(func, execution_config, param_list)
+        elif canonical_semantic in QUAD_BUILTIN_OPERATORS:
             # Quads are four consecutive linear invocations of the group.
             intrinsic = quad_builtin_expression(
                 canonical_semantic,
