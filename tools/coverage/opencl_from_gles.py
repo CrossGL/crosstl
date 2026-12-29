@@ -8,6 +8,7 @@ from dataclasses import replace
 from . import gles_compute
 from . import gles_from_opencl as shared
 from . import gles_opencl_atomics
+from . import gles_opencl_buffers as records
 from . import gles_opencl_ids as ids
 from . import gles_opencl_shared as exchanges
 from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
@@ -80,6 +81,12 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     """Only the expected positional arguments, accessed by the unchanged global ID."""
     if not source.startswith(_HEADER):
         return False
+    if name in records.GROUPS:
+        return (
+            not wide
+            and tuple(names) == records.LAYOUTS[name].inputs
+            and records.kernel(source, name, native=False)
+        )
     if name in exchanges.GROUPS:
         return names == [exchanges.input_name(name, wide)] and exchanges.safe(
             source, name, "opencl", wide, template
@@ -195,6 +202,8 @@ def _unverified(row, native, *, wide=False):
         return f"on {RUNTIME}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
+    if row.feature.name in records.GROUPS:
+        expected = records.samples(row.feature.name)[1]
     if row.feature.name in gles_opencl_atomics.CELLS:
         expected = gles_opencl_atomics.cell_samples(row.feature.name)[1]
     if row.feature.name in exchanges.GROUPS:
@@ -232,6 +241,13 @@ def run(items, root):
     yield from ids.run(items, root, _launch)
 
 
+def _output(name):
+    if name in records.GROUPS:
+        return records.LAYOUTS[name].output
+    check = profile(name)
+    return check.layout(name)[1] if check else "float"
+
+
 def _launch(items, root, *, wide=False):
     from . import linking
 
@@ -248,11 +264,7 @@ def _launch(items, root, *, wide=False):
                 **exchanges.proof(row, wide, native=True),
                 "opencl_pair": row.sources[0],
                 "inputs": _inputs(row.sources[0]),
-                "output": (
-                    check.layout(row.feature.name)[1]
-                    if (check := profile(row.feature.name))
-                    else "float"
-                ),
+                "output": _output(row.feature.name),
                 "first_binding": 0,
             }
             for i, row in batch

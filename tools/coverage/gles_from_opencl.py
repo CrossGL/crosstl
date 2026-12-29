@@ -8,8 +8,9 @@ from dataclasses import replace
 from . import (
     gles_compute,
     gles_opencl_atomics,
-    gles_opencl_functions,
 )
+from . import gles_opencl_buffers as records
+from . import gles_opencl_functions
 from . import gles_opencl_ids as ids
 from . import gles_opencl_shared as exchanges
 from . import opencl_atomics, opencl_compute, webgl
@@ -44,12 +45,13 @@ def _construct(feature):
     )
 
 
-COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.GROUPS
+COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.GROUPS | records.GROUPS
 
 
 def _known(feature):
+    category = "resource" if feature.name in records.GROUPS else "compute"
     return feature.name in COMPUTE and feature == Feature(
-        feature.language, "compute", feature.name, None, group=COMPUTE[feature.name]
+        feature.language, category, feature.name, None, group=COMPUTE[feature.name]
     )
 
 
@@ -142,6 +144,9 @@ def _per_invocation(body):
 
 
 def _interface(source, name, *, wide=False):
+    if name in records.GROUPS:
+        layout = records.LAYOUTS[name]
+        return layout.inputs, layout.output
     if name in exchanges.GROUPS:
         return (exchanges.input_name(name, wide),), "float"
     if name in gles_opencl_atomics.CELLS:
@@ -156,6 +161,8 @@ def _interface(source, name, *, wide=False):
 def _count(name):
     from .execution import THREADS
 
+    if name in records.GROUPS:
+        return THREADS * records.LAYOUTS[name].words
     return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
 
 
@@ -173,6 +180,8 @@ def _inputs(names, name, *, wide=False):
         operand, old, _ = gles_opencl_atomics.samples(name)
         initial[: execution.THREADS] = old
         buffers = [operand]
+    elif name in records.GROUPS:
+        buffers, _ = records.samples(name)
     elif name in gles_opencl_functions.FUNCTIONS:
         buffers, _ = gles_opencl_functions.samples(name)
     elif name in gles_opencl_atomics.CELLS:
@@ -195,6 +204,8 @@ def _expected(feature, values, *, wide=False):
 
     from . import execution
 
+    if feature.name in records.GROUPS:
+        return np.array_equal(records.samples(feature.name)[1], values)
     if feature.name in gles_opencl_atomics.CELLS:
         return np.array_equal(gles_opencl_atomics.cell_samples(feature.name)[1], values)
     if feature.name in exchanges.GROUPS:
@@ -231,6 +242,10 @@ def reference(queue, source, name, *, wide=False, template=None):
     try:
         if name in gles_opencl_atomics.OPERATIONS:
             opencl_atomics.check_layout(queue.context)
+        if name in records.GROUPS and (
+            wide or not records.kernel(source, name, native=True)
+        ):
+            return {"unrun": "unverified native OpenCL storage layout or indexing"}
         if name in exchanges.GROUPS and not exchanges.safe(
             source, name, "opencl", wide, template, native=True
         ):
@@ -259,6 +274,20 @@ def dispatch(driver, identity, job):
         return {"version": version, "wrong": execution.REJECTED, "log": linked["log"]}
     output = job["output"]
     name, wide = job["feature"], job.get("wide", False)
+    if name in records.GROUPS:
+        layout = records.LAYOUTS[name]
+        valid = records.es(source, name, native=job.get("native", False))
+        if (
+            wide
+            or job["first_binding"] != 0
+            or output != layout.output
+            or tuple(names) != layout.inputs
+            or valid is None
+        ):
+            return {"unrun": "unverified ES storage layout or indexing"}
+        if not valid:
+            return {"version": version, "wrong": execution.REBOUND}
+        return _read_es(job, version)
     if name in exchanges.GROUPS:
         if (
             job["first_binding"] != 0
@@ -461,9 +490,10 @@ def _launch(items, root, *, wide=False):
                 reason = record.get("unrun") or "no native OpenCL readback"
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
             elif not _expected(row.feature, record["words"], wide=wide):
+                kind = "storage" if row.feature.name in records.GROUPS else "scalar"
                 yield i, replace(
                     row,
-                    unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the scalar probe.",
+                    unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the {kind} probe.",
                 )
             else:
                 names, output = _interface(row.sources[0], row.feature.name, wide=wide)

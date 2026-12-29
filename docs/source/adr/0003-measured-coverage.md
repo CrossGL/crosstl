@@ -633,6 +633,14 @@ unchanged inputs and intact output guards. They contribute one result per pair.
 These cases establish the observed exchange on the selected devices. They
 do not measure visibility across workgroups.
 
+The OpenCL C and ES storage-buffer pairs use the same 64 input records in
+both programs. A separate host calculation checks the native result before
+comparison. Both layouts must agree on every field, including the four vector
+lanes and the integer after a three-element array. The selected records have
+no padding. The host checks every word, all input buffers and eight trailing
+guards. Signed arithmetic stays in range and unsigned arithmetic wraps before
+the logical shift. Unknown strides, indices or element types stay unmeasured.
+
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
