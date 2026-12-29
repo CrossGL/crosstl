@@ -114,3 +114,18 @@ def test_product_helper_avoids_local_in_a_function_emitted_later(tmp_path):
     assert f"precise float {PRODUCT}_(float product)" in code
     assert code.count(f"{PRODUCT}_(") == 3
     assert f"float {PRODUCT} = a;" in code
+
+
+def test_a_product_of_a_double_and_a_float_stays_a_double(tmp_path):
+    source = """shader Mixed {
+      RWStructuredBuffer<double> values @register(u0);
+      precise double half_less(double x, double y) { return 0.5 * y - x; }
+      precise double2 both(double2 x, float y) { return x * y - x; }
+      compute { layout(local_size_x = 1) in; void main() {
+        values[0] = half_less(values[1], values[2]) + both(double2(values[1], values[2]), 0.5).y;
+      } }
+    }"""
+    path = tmp_path / "mixed.cgl"
+    path.write_text(source)
+    code = translate(str(path), backend="directx", format_output=False)
+    assert PRODUCT not in code

@@ -1292,8 +1292,18 @@ class DirectXNumericConversionMixin:
         return info
 
     def hlsl_mixed_floating_type(self, left_type, right_type):
-        """The floating type of an operation on a floating and an integer operand, or ``None`` for other operands."""
+        """The type of an operation on a floating and an integer operand, or on a double and a narrower one.
+
+        ``None`` for other operands.
+        """
         floating = self.hlsl_floating_arithmetic_type_info(left_type)
+        other = self.hlsl_floating_arithmetic_type_info(right_type)
+        if floating is not None and other is not None:
+            bases = {floating["base_type"], other["base_type"]}
+            if "double" not in bases or len(bases) == 1:
+                return None
+            width = max(floating["width"], other["width"])
+            return "double" + (str(width) if width > 1 else "")
         if floating is not None:
             integer = self.hlsl_integer_arithmetic_type_info(right_type)
         else:

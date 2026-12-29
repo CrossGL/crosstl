@@ -1,0 +1,1 @@
+HLSL output keeps the full precision of a `double` multiplied by a `float`, such as `0.5 * y`, in precise functions. The products were cut to `float`, so `sin`, `cos` and `exp` of doubles were wrong from about the ninth digit.
