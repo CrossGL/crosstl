@@ -155,6 +155,9 @@ def lower(
     }
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-") as scratch:
         if language == "glsl":
+            source, error = validators.gles_patch_source(source, stage, scratch)
+            if error:
+                return "", error.log
             source = vulkan_glsl(source)
         elif language == "wgsl":
             source = validators.naga_source(source)
