@@ -122,6 +122,7 @@ from . import (
     opencl_from_gles,
     opengl_counter_pairs,
     ray_addresses,
+    rust_matrices,
     rust_runtime_arrays,
     slang_dst,
     tint,
@@ -1658,6 +1659,7 @@ def _execute(
     for index, result in chunk:
         omitted = ""
         dst_reference = None
+        matrix_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
         if (
             isinstance(receiver, SlangWordProbe)
@@ -1717,6 +1719,17 @@ def _execute(
             roles = ("native", "translated")
             errors = {"native": [], "translated": []}
             ends, sources = languages(result), result.sources
+            if runtime == "vulkan-lavapipe" and (
+                method := rust_matrices.operation(result)
+            ):
+                matrix_reference = rust_matrices.reference(
+                    method, names, data, THREADS, WORDS, _UNWRITTEN
+                )
+                if matrix_reference is None:
+                    skipped[index] = (
+                        "its native Mat4 probe needs one float input buffer"
+                    )
+                    continue
             if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
                 dst_reference = slang_dst.reference(
                     names, data, THREADS, WORDS, SPAN, _UNWRITTEN
@@ -1836,7 +1849,7 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        word_reference = dst_reference or half_reference
+        word_reference = dst_reference or half_reference or matrix_reference
         dxil_barrier = None
         if lanes.checked_group_barrier(result.feature):
             warp = (

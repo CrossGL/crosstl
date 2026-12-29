@@ -968,6 +968,13 @@ The four `Mat4` constructors that require a unit axis or quaternion read
 overlapping inputs. The host cycles component magnitudes and preserves the
 seeded signs so that every lane receives a normalized vector.
 
+For the fourteen `Mat4` methods that only select, rearrange or change the signs
+of words, the Vulkan host also constructs each result directly from the input
+buffer. It checks the native output bit for bit before judging the translation.
+This includes the fourth column of `from_translation` even when both shaders
+agree. Slice constructors use the start of the buffer for every invocation.
+Other constructors and methods use each invocation's own starting offset.
+
 The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
 a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
 the same word as `uint`. Before dispatch the host checks both SPIR-V modules for unsigned

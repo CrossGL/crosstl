@@ -344,12 +344,22 @@ impl Mat4 {
         )
         for source in (crossgl, wrong)
     ]
+    # If both shaders flip the Z component, comparison alone would pass.
+    flipped = native.replace("fin[i + 2]", "(-fin[i + 2])")
+    assert flipped != native
+    cases.append(
+        Result(feature, "output", "supported", sources=(flipped, cases[1].sources[1]))
+    )
     monkeypatch.setattr(execution, "_kept", lambda _: None)
-    (good, bad), _ = execution.run(cases, host, workers=1)
+    (good, bad, matched_error), _ = execution.run(cases, host, workers=1)
     assert good.runtime == bad.runtime == host
     assert good.outcome == "supported" and bad.outcome == "wrong"
     assert execution.failure(bad.detail) == execution.DIVERGED
     assert "word 14," in bad.detail
+    assert matched_error.outcome == "supported" and not matched_error.runtime
+    assert "native probe diverged from the expected output" in matched_error.unrun
+    assert "the native Mat4::from_translation wrote" in matched_error.unrun
+    assert "word 14," in matched_error.unrun
 
 
 def test_glam_arrays_and_slices_are_read_as_glam_reads_them():
