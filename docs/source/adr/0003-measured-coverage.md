@@ -942,7 +942,11 @@ reach 100 %. The "CrossGL IR" row measures that goal. Its universe is the union 
 normalized to semantic features: a feature's id is the set of SPIR-V instructions its native probe lowers to when the
 reference compiler builds it (DXC `-spirv`, glslang, naga, slangc, rust-gpu), minus a baseline probe that reads the
 same arguments without the call. rust-gpu removes unused values, so a Rust baseline branches on each boolean argument
-to keep the comparison that makes it. HLSL `mad`, GLSL `fma` and SPIR-V `Fma` therefore count once. Metal, CUDA, HIP and
+to keep the comparison that makes it. When a glam probe stores its matrix result column by column, the baseline
+addresses the same output slots. This subtracts the stores' index arithmetic and bounds checks while retaining
+operations in later columns and checks performed by the method itself.
+
+Equivalent operations such as HLSL `mad`, GLSL `fma` and SPIR-V `Fma` count once. Metal, CUDA, HIP and
 Mojo have no SPIR-V compiler here, and glam writes its vector methods in plain Rust arithmetic, so those features take
 the id of the GLSL function CrossGL spells the same way. CrossGL spells Metal's SIMD-group and quad-group functions as
 Metal does, so each of those takes the id of the GLSL function that SPIRV-Cross writes it for: Metal `simd_sum` and
