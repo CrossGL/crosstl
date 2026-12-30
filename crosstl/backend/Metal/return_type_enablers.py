@@ -32,6 +32,7 @@ _ENABLER_START_RE = re.compile(
 _TYPE_MEMBER_RE = re.compile(r"\s*::\s*type\b")
 # Declarations of a source-defined ``enable_if`` or ``enable_if_t``; its meaning is then the source's own.
 _USER_ENABLER_RE = re.compile(r"\b(?:struct|class|using)\s+enable_if(?:_t)?\b(?!\s*::)")
+_ENTRY_POINT_RE = re.compile(r"\b(?:kernel|vertex|fragment)\b")
 _CONDITION_TOKEN_RE = re.compile(
     r"\s*(?:(?P<bool>true|false)\b|(?P<int>\d+)[uUlL]*\b|(?P<op>&&|\|\||==|!=|<=|>=|<|>|!|\(|\)))"
 )
@@ -69,12 +70,13 @@ def return_type_enabler_condition(
 def spell_enablers_as_aliases(preprocessor: Any, code: str) -> str:
     """``code`` with ``typename enable_if<B, T>::type`` written as ``enable_if_t<B, T>``, which it defines.
 
-    Enablers nest in each other's conditions, so the inner ones are rewritten first.
+    Enablers nest in each other's conditions, so the inner ones are rewritten first. A library without an entry point
+    keeps its spelling: nothing there chooses among the templates, and one with a condition would count as unused.
     """
     if "enable_if" not in code:
         return code
     masked = preprocessor._mask_comments_and_literals(code)
-    if _USER_ENABLER_RE.search(masked):
+    if _USER_ENABLER_RE.search(masked) or not _ENTRY_POINT_RE.search(masked):
         return code
     for match in reversed(list(_ENABLER_START_RE.finditer(masked))):
         if match.group("alias") is not None:
