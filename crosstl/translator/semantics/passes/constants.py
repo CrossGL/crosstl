@@ -13,6 +13,7 @@ from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..constant_memory import keep_host_bindings
 from ..constant_operations import lower_constant_operations
+from ..constructor_field_order import keep_written_field_order
 from ..device_private_globals import lower_device_private_globals
 from ..fixed_width_math import lower_fixed_width_math
 from ..function_name_collisions import rename_colliding_functions
@@ -64,6 +65,7 @@ def run(program, report, entry_point=None) -> None:
     rename_colliding_functions(program)
     # The definitions of library functions depend on the types of their operands.
     resolve_type_aliases(program, report.target)
+    keep_written_field_order(program, report.target)
     if report.may_use(SQUARED_LENGTHS):
         write_squared_lengths(program, report.target)
     lower_integer_dot_products(program, report.target)
