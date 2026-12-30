@@ -13,6 +13,7 @@ from crosstl.backend.HIP.HipAst import (
     VariableNode,
 )
 from crosstl.backend.HIP.HipParser import HipParser
+from crosstl.backend.HIP.parsing.value_names import with_own_scope
 from crosstl.translator.refusals import OpenCLSyntaxError
 
 from .OpenCLAst import (
@@ -361,7 +362,7 @@ class OpenCLParser(HipParser):
             else:
                 break
 
-        return params
+        return self.value_names.note_parameters(params)
 
     def parse_expression_statement(self):
         expressions = [self.parse_expression()]
@@ -1335,6 +1336,7 @@ class OpenCLParser(HipParser):
             for arg in args
         ]
 
+    @with_own_scope
     def parse_for_statement(self):
         self.consume("FOR")
         self.skip_newlines()

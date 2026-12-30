@@ -16,6 +16,7 @@ once per arm in an ``if`` chain instead.
 from __future__ import annotations
 
 from ..ast import BreakNode, LiteralNode, UnaryOpNode
+from .rust_statements import declares_locals
 from .wgsl_switch_clauses import wgsl_switch_clauses
 
 _INTEGERS = frozenset(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))
@@ -80,8 +81,12 @@ class RustSwitchLoweringMixin:
         value = _integer_selector(selector)
         if value is None or subject_type not in ("i32", "u32", "i64", "u64"):
             label = self.generate_expression(selector)
-            enum = str(self.expression_result_type(selector))
-            if subject_type in _INTEGERS and enum in self.enum_nodes_by_name:
+            source = self.expression_result_type(selector)
+            scalar = self.normalize_scalar_type(source)
+            if subject_type in _INTEGERS and (
+                str(source) in self.enum_nodes_by_name
+                or (scalar in _INTEGERS and scalar != subject_type)
+            ):
                 return f"({label} as {subject_type})"
             return label
         bits = int(subject_type[1:])
@@ -158,6 +163,7 @@ class RustSwitchLoweringMixin:
         finally:
             self.switch_contexts.pop()
 
+    @declares_locals
     def generate_switch_clause_body(self, statements, indent):
         """The statements of one arm; a trailing top-level ``break`` is the end of the arm."""
         statements = list(statements)

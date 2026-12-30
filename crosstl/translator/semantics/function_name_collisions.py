@@ -20,6 +20,7 @@ from .. import ast as A
 from .builtin_overload_shapes import calls_only_builtins_accept
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .hub_types import call_name
+from .stage_varyings import attribute_text
 
 __all__ = [
     "names_called_with_other_arity",
@@ -227,6 +228,17 @@ def rename_functions(program, names, *, by_arity=False, keep_calls=frozenset()) 
     for function, entry in functions:
         if not entry and function.name in renamed:
             function.name = renamed[function.name]
+        for attribute in getattr(function, "attributes", None) or []:
+            # A hull shader names its patch-constant function.
+            if str(attribute.name).lower() == "patchconstantfunc":
+                attribute.arguments = [
+                    (
+                        A.LiteralNode(renamed[name], A.PrimitiveType("string"))
+                        if (name := attribute_text(argument)) in renamed
+                        else argument
+                    )
+                    for argument in attribute.arguments or []
+                ]
     seen = set()
     for root in _call_roots(program, functions):
         for node in _walk(root, seen):

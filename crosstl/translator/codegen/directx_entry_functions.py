@@ -35,6 +35,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .directx_values import DirectXMappedOverloadError
+from .entry_captures import visible_in_helpers
 from .enum_utils import sanitize_type_name
 from .generic_call_results import (
     generic_call_result_type_name,
@@ -936,6 +937,7 @@ class DirectXEntryFunctionMixin:
             stage_parameters.update(
                 self.collect_hlsl_stage_entry_local_dependencies(entry_point)
             )
+            stage_parameters = visible_in_helpers(ast, stage, stage_parameters)
             parameter_nodes.update(stage_parameters)
 
             stage_functions = list(getattr(stage, "local_functions", []) or [])

@@ -222,12 +222,11 @@ def _declared_values(generator, ast, stage, count):
                     f"{count} vertices"
                 )
                 continue
-            element = generator.convert_type_node_to_string(var_type.element_type)
             values.append(
                 (
                     node,
                     direction,
-                    f"{element}[{count}]",
+                    generator.rust_per_vertex_type(var_type.element_type, count),
                     location_span(var_type.element_type),
                 )
             )
