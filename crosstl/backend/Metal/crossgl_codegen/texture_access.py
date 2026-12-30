@@ -608,12 +608,13 @@ class MetalTextureAccessMixin:
         return f"{info['function']}({', '.join(args)})"
 
     def resource_size_method_expression(self, expr, is_main=False):
+        """One size as MSL returns it, a ``uint``, where CrossGL's queries return signed integers."""
         info = self.resource_size_query_info(expr, is_main)
         if info is None:
             return None
         size_call = self.resource_size_query_call(info)
         component = info["component"]
-        return f"{size_call}.{component}" if component else size_call
+        return f"uint({size_call}.{component})" if component else f"uint({size_call})"
 
     def texture_size_constructor_expression(self, expr, is_main=False):
         """Render a vector made of one texture's size queries as one query.

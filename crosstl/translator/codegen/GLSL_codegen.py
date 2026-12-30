@@ -10555,6 +10555,8 @@ class GLSLCodeGen(
                 return "bool"
             if func_name == "imageLoad" and args:
                 return self.image_load_result_type(args[0])
+            if is_image_atomic_operation(func_name) and args:
+                return self.vector_component_type(self.image_load_result_type(args[0]))
             if func_name in self.GLSL_SAMPLED_RESULT_FUNCTIONS and args:
                 return self.texture_sampling_result_type(args[0], func_name)
             if str(func_name).startswith("textureCompare"):

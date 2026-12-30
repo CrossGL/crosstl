@@ -150,6 +150,7 @@ from .metal_texel_buffers import (
     TEXEL_BUFFER_TYPES,
     MetalTexelBuffers,
 )
+from .metal_texture_operands import unsigned_query_text
 from .metal_texture_operations import MetalTextureOperationMixin
 from .metal_texture_validation import MetalTextureValidationMixin
 from .metal_threadgroup_forwarding import (
@@ -3054,7 +3055,9 @@ class MetalCodeGen(
         elif isinstance(expr, ConstructorNode):
             return self.generate_metal_constructor_expression(expr)
         elif isinstance(expr, FunctionCallNode):
-            return self.generate_metal_function_call_expression(expr)
+            return unsigned_query_text(
+                expr, self.generate_metal_function_call_expression(expr)
+            )
         elif isinstance(expr, MemberAccessNode):
             return self.generate_metal_member_access_expression(expr)
         elif isinstance(expr, PointerAccessNode):
