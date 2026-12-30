@@ -24,6 +24,7 @@ from tools.coverage import (
     gles_images,
     gles_samplers,
     gles_shared,
+    glsl_fences,
     ir,
     linking,
     pairs,
@@ -930,6 +931,13 @@ def rows(
                     )
                     or _MISSING.match(detail)
                     or _PARAMETER.fullmatch(detail)
+                    or (
+                        language in ("glsl", "gles")
+                        and feature["category"] == "function"
+                        and feature.get("group") == glsl_fences.GROUP
+                        and name in glsl_fences.NAMES
+                        and detail.startswith(glsl_fences.UNKNOWN + " ")
+                    )
                 ):
                     groups[make_key("probe", language, "validator")].append(probe)
                 continue
