@@ -125,6 +125,7 @@ class HipIntrinsicMixin:
             func_name,
             self.function_templates,
             self.convert_hip_type_to_crossgl,
+            self.format_function_declaration_name,
         )
         if generic_call is not None:
             return f"{generic_call}({args_str})"

@@ -209,3 +209,12 @@ def spells_built_in_type(name, crossgl_type):
     """Whether ``typedef unsigned int uint;`` declares what the CrossGL type ``name`` is anyway."""
     named = type_from_name(name)
     return named is not None and named == type_from_name(crossgl_type)
+
+
+def user_function_name(name, functions, used_names):
+    """Keep a user function named f64 distinct from casts that the importer writes as f64(...)."""
+    if isinstance(name, str):
+        plain = name[2:] if name.startswith("::") else name
+        if plain in functions and type_from_name(plain) is not None:
+            return unused_identifier_name(plain, used_names)
+    return name

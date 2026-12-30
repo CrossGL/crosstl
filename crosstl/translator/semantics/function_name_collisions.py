@@ -59,7 +59,12 @@ def _value_names(program):
 def _functions(program):
     """``(function, is_entry_point)`` for every function of ``program``."""
     for function in getattr(program, "functions", None) or []:
-        yield function, False
+        # HIP and other multi-entry sources keep their kernels at module scope.
+        attributes = getattr(function, "attributes", None)
+        yield function, bool(attributes) and any(
+            getattr(attribute, "name", None) == "stage_entry"
+            for attribute in attributes
+        )
     for stage in _stages(program):
         for function in getattr(stage, "local_functions", None) or []:
             yield function, False

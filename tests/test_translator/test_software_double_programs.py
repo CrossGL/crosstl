@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+from fractions import Fraction
 
 import pytest
 
@@ -168,21 +169,44 @@ def test_the_sign_of_a_literal(tmp_path):
     _cuda(tmp_path, "", body, 7)
 
 
-def test_functions_named_like_the_ones_that_the_helpers_call(tmp_path):
-    declarations = """
+@pytest.mark.parametrize("target", ["opengl", "metal", "wgsl", "gles"])
+def test_functions_named_like_the_ones_that_the_helpers_call(tmp_path, target):
+    if not validators.available("wgsl" if target == "wgsl" else "glsl"):
+        pytest.skip("needs the target validator")
+    source = """
 __device__ int max(int a, int b) { return 7; }
 __device__ int findMSB(unsigned x) { return 3; }
 __device__ unsigned clz(unsigned x) { return 4; }
 __device__ int f64(int x) { return x + 1; }
 __device__ double cgl_double_add(double a, double b) { return a - b; }
-"""
-    body = """
+__global__ void k(double* o, const double* a) {
+    int i = blockIdx.x;
     o[0] = a[0] + a[1] * a[2];
     o[1] = max(1, 2) + findMSB(1u) + clz(1u) + f64(5);
     o[2] = cgl_double_add(a[0], a[1]);
     o[3] = a[3] + (double)(float)a[0];
+}
 """
-    _cuda(tmp_path, declarations, body, 4)
+    # Explicitly split arithmetic must round twice on every target.
+    split = source.replace(
+        "a[0] + a[1] * a[2]", "__dadd_rn(a[0], __dmul_rn(a[1], a[2]))"
+    )
+    buffers = [("d", [9.0] * 4), ("d", ITEMS)]
+    x, y, z = ITEMS[:3]
+    expected = [x + y * z, 20.0, x - y, ITEMS[3] + x]
+    assert values(tmp_path, split, target, buffers, 1, ".cu") == [expected, ITEMS]
+    if target == "opengl":
+        # Ordinary OpenGL arithmetic may contract. A user function name
+        # must not change the result with either rounding choice.
+        renamed = source.replace("f64(", "my_integer(")
+        reference = values(tmp_path, renamed, target, buffers, 1, ".cu")
+        assert values(tmp_path, source, target, buffers, 1, ".cu") == reference
+    else:
+        # CUDA rounds the exact sum once, independently of the OpenGL driver.
+        fused = float(Fraction(x) + Fraction(y) * Fraction(z))
+        assert fused != expected[0]
+        expected[0] = fused
+        assert values(tmp_path, source, target, buffers, 1, ".cu") == [expected, ITEMS]
 
 
 def test_overloads_by_the_type_of_64_bits(tmp_path):
