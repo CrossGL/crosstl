@@ -73,6 +73,11 @@ BUILTIN_EXTENSIONS = {
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+# GetAttributeAtVertex can produce just the input qualifier, with no gl_BaryCoordEXT reference.
+# Match the emitted declaration, since pervertexEXT can also be an ordinary identifier.
+_PER_VERTEX_INPUT = re.compile(
+    r"\bpervertexEXT\s+(?:(?:flat|smooth|noperspective|centroid|sample)\s+)*in\b"
+)
 _IDENTIFIER = re.compile(r"\bgl_\w+\b")
 _EXTENSION_DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*extension[ \t]+(\w+)", re.M)
 _VERSION = re.compile(r"^[ \t]*#[ \t]*version[^\n]*\n", re.M)
@@ -89,6 +94,8 @@ def require_builtin_extensions(code, stage_extensions=()):
     text = _STRING.sub('""', _COMMENT.sub(" ", code))
     declared = set(_EXTENSION_DIRECTIVE.findall(text))
     required = []
+    if "pervertexEXT" in text and _PER_VERTEX_INPUT.search(text):
+        stage_extensions = (*stage_extensions, _BARYCENTRIC_EXT)
     for extension in stage_extensions:
         if extension not in declared:
             declared.add(extension)
