@@ -254,12 +254,11 @@ shader UserBits {
 def test_untyped_hlsl_bit_function_argument_is_refused(tmp_path):
     source = """
 shader Untyped {
-    RWStructuredBuffer<uint> counter;
     RWStructuredBuffer<uint> output;
     compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
         void main() {
-            output[0] = firstbithigh(atomicAdd(counter[0], 1u));
+            output[0] = firstbithigh(subgroupBallotBitCount(uvec4(1u)));
         }
     }
 }

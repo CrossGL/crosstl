@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .text_scanners import trailing_name_start
+
 __all__ = ["declared_return_type", "returns_first_argument_type"]
 
 _ENABLER = re.compile(r"(?:typename\s+)?(?:(?:::\s*)?metal\s*::\s*)?enable_if_t\s*<")
@@ -28,10 +30,10 @@ def declared_return_type(preprocessor: Any, template: Any) -> str | None:
     start = preprocessor._function_parameter_start(header)
     if start is None:
         return None
-    name = re.search(rf"\b{re.escape(template.name)}\s*$", header[:start])
-    if name is None:
+    name_start = trailing_name_start(header[:start], template.name)
+    if name_start is None:
         return None
-    result = _SPECIFIERS.sub(" ", header[: name.start()]).strip()
+    result = _SPECIFIERS.sub(" ", header[:name_start]).strip()
     enabler = _ENABLER.match(result)
     if enabler is None:
         return result
