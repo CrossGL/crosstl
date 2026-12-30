@@ -31,6 +31,7 @@ from .builtin_input_reads import stage_entries
 from .double_literals import type_double_literals
 from .double_matrices import hold_double_matrices
 from .function_name_collisions import rename_functions, user_function_names
+from .helpers import is_helper
 from .hub_types import (
     BOOL,
     FLOAT32,
@@ -45,7 +46,7 @@ from .hub_types import (
 )
 from .memory_places import root_name
 from .resource_shadows import rename_shadows
-from .rewrite import call, clone, iter_subtree_nodes, set_child
+from .rewrite import call, clone, is_pure, iter_subtree_nodes, set_child
 from .scoped_walk import parameter_type
 from .small_float_conversions import write_small_float_conversions
 from .type_aliases import resolve_type_aliases
@@ -229,6 +230,7 @@ class _SoftwareDoubles(TypeLegalizer):
     def __init__(self, program, target, source):
         super().__init__(program, target)
         self.source = source
+        self.contract = False
         self.renamed = {}
         # The constants and variables of the program whose values only a function computes.
         self.computed = []
@@ -279,6 +281,21 @@ class _SoftwareDoubles(TypeLegalizer):
         self.program.functions[0:0] = [
             H.helper_function(key) for key in H.closure(self.required)
         ]
+
+    def function(self, function):
+        # CUDA and HIP contract a product and sum in the same expression
+        # by default. An explicit rounding mode or a bundled math helper
+        # fixes its own rounding points.
+        self.contract = (
+            self.source in {"cuda", "hip"}
+            and isinstance(function, A.FunctionNode)
+            and not is_helper(function)
+            and not any(a.name == "precise" for a in function.attributes or [])
+        )
+        try:
+            super().function(function)
+        finally:
+            self.contract = False
 
     def name_overloads(self):
         """``f(double)`` and ``f(ulong)`` have one signature once both take 64 bits."""
@@ -427,6 +444,10 @@ class _SoftwareDoubles(TypeLegalizer):
             self.refuse(f"'{op}' on a double and a value of unknown type", node)
         if op not in _COMPARISONS and op not in _ARITHMETIC:
             self.refuse(f"'{op}' on doubles", node)
+        if self.contract and op in {"+", "-"} and common.lanes == 1:
+            fused = self.fused(node, common)
+            if fused is not None:
+                return fused
         a, b = self.take(node.left, common), self.take(node.right, common)
         if op in _COMPARISONS:
             return self.comparison(op, a, b, common.lanes)
@@ -434,6 +455,28 @@ class _SoftwareDoubles(TypeLegalizer):
         if op in _FOLDS and None not in known:
             return _constant(_FOLDS[op](*known))
         return self.helper(_ARITHMETIC[op], a, b, lanes=common.lanes)
+
+    def fused(self, node, common):
+        """Contract only a direct, side-effect-free product computed in double."""
+        # For a*b + c*d, both compilers round c*d before fusing a*b.
+        # A product computed in float must keep its narrower rounding.
+        for product, other in ((node.left, node.right), (node.right, node.left)):
+            if not (
+                isinstance(product, A.BinaryOpNode)
+                and product.op == "*"
+                and self.scope.infer(product) == common
+                and is_pure(node)
+            ):
+                continue
+            a, b = self.take(product.left, common), self.take(product.right, common)
+            c = self.take(other, common)
+            if node.op == "-":
+                if product is node.left:
+                    c = self.helper("neg", c)
+                else:
+                    a = self.helper("neg", a)
+            return self.helper("fma", a, b, c)
+        return None
 
     def comparison(self, op, a, b, lanes):
         name, swapped = _COMPARISONS[op]
