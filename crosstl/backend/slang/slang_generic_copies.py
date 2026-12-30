@@ -72,9 +72,24 @@ def split_member(text):
     return head, member
 
 
+def _sized_by_parameters(function):
+    """Whether a value parameter is the length of a vector or matrix, as ``N`` in ``vector<T, N>``."""
+    values = "|".join(
+        item.name for item in generic_parameters_of(function) if item.is_value
+    )
+    if not values:
+        return False
+    sized = re.compile(rf"\b(?:vector|matrix)<[^;]*,\s*(?:{values})\b")
+    written = [function.return_type, function.params, function.body]
+    return any(sized.search(text) for text in texts(written, set()))
+
+
 def needs_values(ast, function):
-    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values and no
-    built-in interfaces in a ``where`` clause or after ``is``."""
+    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values, no vectors of
+    a generic length and no built-in interfaces in a ``where`` clause or after ``is``.
+    """
+    if _sized_by_parameters(function):
+        return True
     enums = {item.name for item in getattr(ast, "enums", None) or []}
     if generic_parameters_of(function) and any(
         getattr(node, "op", None) == "is" for node in nodes_below(function.body)

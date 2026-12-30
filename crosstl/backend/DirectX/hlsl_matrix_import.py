@@ -322,6 +322,15 @@ class HLSLMatrixImportMixin:
             return None
         return self.hlsl_matrix_shape(raw_type)
 
+    def computed_row_raw_type(self, expr):
+        """``float3`` for a row of ``expr``, a computed ``float2x3`` such as ``mul(a, b)``; ``None`` for other values."""
+        if not isinstance(
+            expr, (BinaryOpNode, UnaryOpNode, TernaryOpNode, FunctionCallNode)
+        ):
+            return None
+        shape = self.matrix_expression_shape(expr)
+        return None if shape is None else f"{shape[0]}{shape[2]}"
+
     def _matrix_call_shape(self, expr):
         name = self.normalize_hlsl_intrinsic_name(expr.name)
         args = list(expr.args or [])
@@ -956,14 +965,14 @@ class HLSLMatrixImportMixin:
         if self.matrix_expression_shape(expr) is not None:
             return None
         try:
-            raw_type = self.resolve_integer_alias(self.expression_value_raw_type(expr))
+            raw_type = self.expression_value_raw_type(expr)
         except ValueError:
             return None
-        if (
-            raw_type
-            and self.vector_element_raw_type(raw_type)
-            and raw_type[-1].isdigit()
-        ):
+        if raw_type is None:
+            width = self.hlsl_component_width(expr)
+            return width if width is not None and width > 1 else None
+        raw_type = self.resolve_integer_alias(raw_type)
+        if self.vector_element_raw_type(raw_type) and raw_type[-1].isdigit():
             return int(raw_type[-1])
         return None
 
