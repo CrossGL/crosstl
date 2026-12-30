@@ -54,6 +54,7 @@ from ..semantics.matrix_functions import MATRIX_FUNCTIONS
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
+from ..wide_image_types import WIDE_FORMAT_SCALARS
 from . import hlsl_private_pointer_call_intervals
 from .array_utils import (
     _UnsignedLiteralInt,
@@ -258,6 +259,7 @@ from .hlsl_groupshared_word_views import lower_groupshared_word_views
 from .hlsl_half_private_storage import lower_half_private_storage
 from .hlsl_half_storage import HLSLHalfStorage
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
+from .hlsl_image_formats import HLSL_WIDE_IMAGE_TYPES
 from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
     hlsl_static_global_initializer,
@@ -969,6 +971,7 @@ class HLSLCodeGen(
             "uimage2DArray": "RWTexture2DArray<uint>",
             "uimage2DMS": "RWTexture2DMS<uint>",
             "uimage2DMSArray": "RWTexture2DMSArray<uint>",
+            **HLSL_WIDE_IMAGE_TYPES,
             "image1D": "RWTexture1D<float4>",
             "image1DArray": "RWTexture1DArray<float4>",
             "image2D": "RWTexture2D<float4>",
@@ -8704,7 +8707,7 @@ class HLSLCodeGen(
                     else TEXEL_COMPONENTS
                 )
             return reshaped_texel_expression(
-                component_kind,
+                WIDE_FORMAT_SCALARS.get(image_format, component_kind),
                 component_kind,
                 load_expr,
                 element_count,
@@ -8748,7 +8751,7 @@ class HLSLCodeGen(
                 if value_count > element_count:
                     value = f"({value})"
                 value = reshaped_texel_expression(
-                    component_kind,
+                    WIDE_FORMAT_SCALARS.get(image_format, component_kind),
                     component_kind,
                     value,
                     value_count,

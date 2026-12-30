@@ -1,0 +1,1 @@
+- WGSL output has atomic operations on images whose result the program does not use, with the `atomic` access of naga (wgpu feature `TEXTURE_ATOMIC`).

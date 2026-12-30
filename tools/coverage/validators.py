@@ -847,9 +847,11 @@ def naga_source(source: str) -> str:
 
 
 # The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
-# report nothing but the unknown name. naga's view index and early depth test need no directive.
+# report nothing but the unknown name. naga's view index, its early depth test and its access ``atomic`` of storage
+# textures need no directive.
 _NAGA_EXTENSION = re.compile(
-    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\(",
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\("
+    r"|\br64uint\b|\btexture_storage_\w+<\w+, atomic>",
     re.M,
 )
 

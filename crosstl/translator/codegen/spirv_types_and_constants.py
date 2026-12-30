@@ -20,6 +20,7 @@ from ..ast import (
 )
 from ..refusals import VulkanRefusal
 from ..semantics.switched_off_constants import switched_off_reason
+from ..wide_image_types import WIDE_IMAGE_FORMATS, wide_image_kind
 from .array_utils import evaluate_literal_int_expression
 from .spirv_constant_folding import spirv_evaluated_scalar_initializer
 from .spirv_image_texels import SHADER_IMAGE_FORMATS
@@ -494,7 +495,10 @@ class SpirvTypeConstantMixin:
             self.require_capability("InputAttachment")
         if dim == "Buffer":
             self.require_capability("ImageBuffer" if sampled == 2 else "SampledBuffer")
-        if image_format not in SHADER_IMAGE_FORMATS:
+        if image_format in ("R64i", "R64ui"):
+            self.require_capability("Int64ImageEXT")
+            self.require_extension("SPV_EXT_shader_image_int64")
+        elif image_format not in SHADER_IMAGE_FORMATS:
             # SPIR-V 3.11: every other Image Format operand needs this capability.
             self.require_capability("StorageImageExtendedFormats")
 
@@ -521,6 +525,14 @@ class SpirvTypeConstantMixin:
 
         info = dict(info)
         source_format = None
+        wide_format = WIDE_IMAGE_FORMATS.get(wide_image_kind(type_name))
+        if wide_format is not None:
+            if str(image_format or wide_format).lower() != wide_format:
+                raise VulkanRefusal(
+                    f"an image of type {type_name} has the format {wide_format}, "
+                    f"not {image_format}"
+                )
+            image_format = wide_format
         if info["kind"] == "storage_image" and image_format:
             spirv_format = self.spirv_image_format_name(image_format)
             if spirv_format:

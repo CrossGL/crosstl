@@ -310,6 +310,8 @@ class FunctionStatementMixin:
         if declares_condition(stmt):
             stmt = declared_condition_statement(stmt)
         code = ""
+        if self.steps_a_texel(stmt):
+            stmt = AssignmentNode(stmt.operand, "1", f"{str(stmt.op)[0]}=")
         if isinstance(stmt, FunctionCallNode):
             return self.generate_function_call_statement(stmt, indent, is_main)
         if isinstance(stmt, VariableNode):
