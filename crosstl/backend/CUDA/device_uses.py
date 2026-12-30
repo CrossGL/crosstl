@@ -23,6 +23,7 @@ from ..common_ast import (
     FunctionCallNode,
     FunctionNode,
     IfNode,
+    MemberAccessNode,
     RangeForNode,
     StructNode,
     SwitchNode,
@@ -30,6 +31,7 @@ from ..common_ast import (
     VariableNode,
     WhileNode,
 )
+from .deduced_types import DeducedTypes
 from .function_templates import template_parameters
 from .overload_ranks import OverloadRanks, argument_kind
 from .type_spellings import type_spelling
@@ -173,6 +175,44 @@ class _Type:
         self.members = members or {}
 
 
+class _ScopedTypes(DeducedTypes):
+    """The types that expressions give to variables, where names mean what they do at the place of the walk of ``uses``."""
+
+    def __init__(self, uses):
+        super().__init__(uses.types, None)
+        self.uses = uses
+
+    def declared(self, node, function):
+        return self.types.type_of(node, function)
+
+    def spelled(self, vtype, function):
+        return self.uses.spelled(vtype, self.uses.current)
+
+    def value(self, node, function):
+        if isinstance(node, str) and self.uses.is_enumerator(node.strip()):
+            return self.spelled(self.declared(node, function), function), "prvalue"
+        kind = getattr(node, "requalified_type", None)
+        if kind is not None:
+            return self.result(self.spelled(kind, function))
+        return super().value(node, function)
+
+    def object_type(self, item, function):
+        """The type, without a reference, of what the variable ``item`` with a type from its initializer names."""
+        given = type_spelling(item.vtype)
+        whole = str(item.vtype) == "decltype(auto)"
+        if not whole and (given is None or given.pointers or not given.reference):
+            return self.initialized(item, function)
+        # A reference to an array names the array.
+        vtype, _category = self.value(item.value, function)
+        if whole and isinstance(item.value, MemberAccessNode):
+            # ``v.x`` has the type of the member and ``(v.x)`` the qualifiers of ``v`` too. The tree is the same.
+            member = self.spelled(self.types.type_of(item.value, function), function)
+            return vtype if member and vtype == member.plain() else None
+        if vtype is None or whole:
+            return vtype
+        return vtype.with_outer(vtype.outer | given.outer)
+
+
 class _Uses:
     def __init__(self, program, types):
         self.types = types
@@ -194,6 +234,7 @@ class _Uses:
         self.overloaded = any(len(found) > 1 for found in self.functions.values())
         self.wanted, self.chosen, self.able = {}, {}, {}
         self.current, self.followed, self.resolving = [], set(), 0
+        self.deduced = _ScopedTypes(self)
         for attribute in ("typedefs", *_LISTS):
             for node in getattr(program, attribute, None) or []:
                 if isinstance(node, EnumNode):
@@ -341,7 +382,7 @@ class _Uses:
         if not self.overloaded:
             return
         text = str(vtype)
-        if "auto" in text.split():
+        if text == "decltype(auto)" or "auto" in text.split():
             if getattr(node, "value", None) is None:
                 return
             self.current = scopes
@@ -352,7 +393,7 @@ class _Uses:
                 declared = str(node.vtype).replace("decltype(auto)", "auto")
                 text = re.sub(r"\bauto\b", "std::nullptr_t", declared)
             else:
-                text = self.types.initializer_type(node, self.function)
+                text = self.deduced.object_type(node, self.function)
         scopes[-1][name] = _Value(_constant(node, self.spelled(text, scopes)))
 
     def alias(self, node, scopes):
@@ -593,13 +634,19 @@ class _Uses:
                 by_form.setdefault(key, []).append((node, wanted))
         return able, by_form
 
+    def argument_type(self, node, scopes):
+        found, _category = self.deduced.value(node, self.function)
+        if found is None:
+            found = self.spelled(self.types.type_of(node, self.function), scopes)
+            if found is not None and (found.pointers or found.extents):
+                # The qualifiers of what it points to are not known.
+                return None
+        return found
+
     def meant(self, name, by_form, arguments, scopes):
         """Those of the functions in ``by_form`` that a call with ``arguments`` can mean."""
         self.current = scopes
-        given = [
-            self.spelled(self.types.type_of(item, self.function), scopes)
-            for item in arguments
-        ]
+        given = [self.argument_type(item, scopes) for item in arguments]
         nodes = [
             argument_kind(item, self.is_variable, self.is_enumerator)
             for item in arguments

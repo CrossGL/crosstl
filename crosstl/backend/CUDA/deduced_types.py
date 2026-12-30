@@ -33,9 +33,8 @@ from .function_templates import template_parameters
 from .record_types import parameter_name, parameter_type, walk
 from .type_spellings import composite_pointer, type_spelling
 from .type_traits import fold_traits
-from .unknown_types import names_unknown_type
 
-__all__ = ["DeducedTypes", "names_deduced_types"]
+__all__ = ["DeducedTypes"]
 
 _DECLTYPE = re.compile(r"\bdecltype\s*\(")
 _TYPEOF = re.compile(r"__typeof__\s*\((.*)\)", re.S)
@@ -61,16 +60,6 @@ def _closing(text, opened):
             if depth == 0:
                 return match.start()
     return None
-
-
-def names_deduced_types(function):
-    """Whether the types in ``function`` depend on an expression, so that a copy for each argument has to tell them."""
-    returned = str(function.return_type)
-    return (
-        "auto" in returned.split()
-        or "decltype" in returned
-        or names_unknown_type(function)
-    )
 
 
 def _is_null(node):
@@ -152,11 +141,11 @@ class DeducedTypes:
                 if (
                     value is not None
                     and not isinstance(value, (str, MemberAccessNode))
-                    and self.is_lvalue(value, function)
-                    and (vtype := self.types.type_of(value, function)) is not None
-                    and "[" not in vtype
+                    and (made := self.value(value, function))[0] is not None
+                    and made[1] == "lvalue"
+                    and not made[0].extents
                 ):
-                    node.vtype = f"{vtype.rstrip('& ')} &"
+                    node.vtype = str(made[0].referred("&"))
                 continue
             for field, value in vars(node).items():
                 if isinstance(value, (str, FunctionCallNode)):
@@ -453,7 +442,9 @@ class DeducedTypes:
         if isinstance(value, CastNode) and str(value.target_type).rstrip().endswith(
             "*"
         ):
-            node.vtype = str(value.target_type)
+            # ``volatile auto p = (int*)x;`` declares an ``int* volatile``.
+            made = self.initialized(node, function) if len(words) > 1 else None
+            node.vtype = str(made or value.target_type)
         if words.count("*") > 1 or set(words) - {"auto", "const", "*"}:
             return
         # auto* initialized by a pointer parameter already carries the

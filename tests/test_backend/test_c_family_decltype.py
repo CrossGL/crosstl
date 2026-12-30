@@ -1201,3 +1201,110 @@ def test_the_choice_of_overloads_grows_with_the_program(tmp_path, suffix, monkey
         crosstl.translate(str(path), backend="cgl", format_output=False)
         counts.append(len(compared))
     assert counts == [20, 40]
+
+
+# How ``a`` is declared, the overloads, and the one that ``pick(a)`` means by GCC and Clang.
+DEDUCED = [
+    ("volatile auto a = 1;", "long|const int&", 0),
+    ("int seed = 1; volatile auto a = seed;", "long|const int&", 0),
+    ("volatile int seed = 1; auto& a = seed;", "long|const int&", 0),
+    (
+        "const volatile int seed = 1; auto& a = seed;",
+        "long|const int&|volatile int&",
+        0,
+    ),
+    ("const auto a = 1;", "long|int&", 0),
+    ("static const auto a = 1;", "long|int&", 0),
+    ("constexpr auto a = 1;", "long|int&", 0),
+    ("auto const a = 1;", "long|int&", 0),
+    ("int seed = 1; const auto& a = seed;", "long|int&", 0),
+    ("const int seed = 1; auto& a = seed;", "long|int&", 0),
+    ("const int seed = 1; auto&& a = seed;", "long|int&", 0),
+    ("const int seed = 1; decltype(auto) a = seed;", "long|int&", 0),
+    ("volatile int seed = 1; decltype(auto) a = (seed);", "long|const int&", 0),
+    (
+        "bool c = o[0] > 0; int i = 1; const int j = 2; decltype(auto) a = c ? i : j;",
+        "long|int&",
+        0,
+    ),
+    (
+        "bool c = o[0] > 0; int i = 1; const int j = 2; auto& a = c ? i : j;",
+        "long|int&",
+        0,
+    ),
+    ("V v; v.v = 1; volatile auto& a = v.v;", "long|const int&", 0),
+    ("const V v = {1}; auto& a = v.v;", "long|int&", 0),
+    ("const int seeds[2] = {1, 2}; auto& a = seeds[1];", "long|int&", 0),
+    ("int i = 1; auto& a = same(i);", "long|int&", 0),
+    ("int i = 1; auto& a = alike(i);", "long|int&", 0),
+    ("Box b; b.v = 1; auto& a = b.get();", "long|int&", 0),
+    ("int i = 1; const int* p = &i; auto& a = *p;", "long|int&", 0),
+    ("int i = 1; const int* p = &i; auto a = p;", "bool|int*", 0),
+    ("int i = 1; const auto* a = &i;", "bool|int*", 0),
+    ("int i = 1; const auto* a = (int*)&i;", "bool|int*", 0),
+    ("int i = 1; volatile auto* a = (int*)&i;", "bool|int*", 0),
+    ("int i = 1; const auto a = &i;", "const void*|int*&", 0),
+    ("int i = 1; const auto a = (int*)&i;", "const void*|int*&", 0),
+    ("int i = 1; volatile auto a = (int*)&i;", "const void*|int* const&", 0),
+    ("const int seeds[2] = {1, 2}; auto a = seeds;", "bool|int*", 0),
+    ("const int seeds[2] = {1, 2}; auto& a = seeds;", "bool|int*", 0),
+    # Copies have no qualifiers of what they copy.
+    ("volatile int seed = 1; auto a = seed;", "long|const int&", 1),
+    ("const int seed = 1; auto a = seed;", "long|int&", 1),
+    ("const V v = {1}; auto a = v.v;", "long|int&", 1),
+    ("int i = 1; auto a = same(i);", "long|int&", 1),
+    ("int i = 1; int* const p = &i; auto a = p;", "const void*|int*&", 1),
+    ("int seed = 1; auto& a = seed;", "long|int&", 1),
+    ("int seed = 1; auto&& a = seed;", "long|int&", 1),
+    ("volatile auto a = 1;", "long|const volatile int&", 1),
+    ("volatile int seed = 1; auto& a = seed;", "long|volatile int&", 1),
+    ("const auto a = 1;", "long|const int&", 1),
+    ("int i = 1; const auto* a = &i;", "bool|const int*", 1),
+]
+# The same for other arguments, whose type may be known in part only.
+PASSED = [
+    ("const V v = {1};", "&v.v", "bool|int*", 0),
+    ("V v; v.v = 1; const V* p = &v;", "&p->v", "bool|int*", 0),
+    ("int i = 1;", "same(i)", "long|int&", 0),
+    ("int i = 1;", "&same(i)", "bool|int*", 0),
+    ("V v; v.v = 1;", "&v.v", "bool|int*", 1),
+    ("int i = 1;", "same(i)", "long|const int&", 1),
+    ("const V v = {1}; decltype(auto) b = (v.v);", "b", "long|int&", 0),
+]
+
+
+def deduced_program(declaration, argument, parameters, unknown):
+    """Overloads of ``pick``, of which only number ``unknown`` has a type that cannot be told."""
+    bodies = [f"{{ return {number}; }}" for number, _ in enumerate(parameters)]
+    bodies[unknown] = UNKNOWN_BODY.replace("return x +", "return")
+    functions = " ".join(
+        f"constexpr int pick({given}) {body}" for given, body in zip(parameters, bodies)
+    )
+    return (
+        "struct V { int v; }; struct Box { int v; __device__ const int& get() const { return v; } };\n"
+        "__device__ const int& same(const int& x) { return x; } __device__ const auto& alike(int& x) { return x; }\n"
+        f'{functions}\nextern "C" __global__ void k(int* o) {{ {declaration} o[0] = pick({argument}); }}'
+    )
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize(
+    "declaration, argument, parameters, taken",
+    [(declaration, "a", *rest) for declaration, *rest in DEDUCED] + PASSED,
+)
+def test_deduced_variables_choose_overloads_with_their_qualifiers(
+    tmp_path, declaration, argument, parameters, taken, suffix
+):
+    """The type that cannot be told is refused in the overload that the call means, and only there."""
+    path = tmp_path / f"program{suffix}"
+    parameters = parameters.split("|")
+    for number, _ in enumerate(parameters):
+        source = deduced_program(declaration, argument, parameters, number)
+        path.write_text(source, encoding="utf-8")
+        if number == taken:
+            with pytest.raises(ImportRefused, match="cannot be told"):
+                crosstl.translate(str(path), backend="cgl", format_output=False)
+        elif (
+            argument == "a"
+        ):  # The overloads that other arguments do not surely rule out stay.
+            crosstl.translate(str(path), backend="cgl", format_output=False)

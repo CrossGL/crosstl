@@ -63,7 +63,7 @@ from .array_extents import (
     fold_integer_constant,
     integral_constant_declaration_value,
 )
-from .deduced_types import DeducedTypes, names_deduced_types
+from .deduced_types import DeducedTypes
 from .function_constants import member_scope, resolve_function_constants
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
@@ -86,6 +86,7 @@ from .type_traits import (
     names_traits,
     stopping_functions,
 )
+from .unknown_types import names_deduced_types
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
@@ -1582,7 +1583,11 @@ class TypeReader:
                 for item in walk(function.body)
                 if isinstance(item, ReturnNode) and item.value is not None
             ]
-            return self.type_of(values[0], function) if values else "void"
+            found = self.type_of(values[0], function) if values else "void"
+            kind = type_spelling(found) if declared == "const auto &" else None
+            return (
+                found if kind is None else f"{kind.with_outer(kind.outer | {'const'})}"
+            )
         finally:
             self._deducing.discard(id(function))
 

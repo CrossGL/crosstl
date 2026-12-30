@@ -27,7 +27,7 @@ from .device_uses import (
     without_device_qualifiers,
 )
 
-__all__ = ["names_unknown_type", "refuse_unknown_types"]
+__all__ = ["names_deduced_types", "refuse_unknown_types"]
 
 # A type that is not known, and the ``auto`` that a pass has written for one in a list of template arguments.
 _UNKNOWN = re.compile(r"\bdecltype\s*\((?!\s*auto\s*\))|<[^()]*\bauto\b")
@@ -107,6 +107,16 @@ def _named_alias(node, field, text, function, types, unknown):
         if stands_for == "auto" or "decltype" in stands_for:
             return name
     return None
+
+
+def names_deduced_types(function):
+    """Whether the types in ``function`` depend on an expression, so that a copy for each argument has to tell them."""
+    returned = str(function.return_type)
+    return (
+        "auto" in returned.split()
+        or "decltype" in returned
+        or names_unknown_type(function)
+    )
 
 
 def refuse_unknown_types(program, types, refuse):
