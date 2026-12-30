@@ -72,12 +72,9 @@ class OpenGLStageFunctionMixin:
 
                 member_type = member_info["type"]
                 count = info["count"]
-                array_type = (
-                    f"{member_type}[{count}]"
-                    if count is not None
-                    else f"{member_type}[]"
-                )
-                declaration = format_c_style_array_declaration(array_type, output_name)
+                # The vertices or primitives come first, then the member's own elements.
+                elements = f"{output_name}[{'' if count is None else count}]"
+                declaration = format_c_style_array_declaration(member_type, elements)
                 prefix = self.mesh_output_declaration_prefix(
                     member, role, layouts.get((role, output_name))
                 )

@@ -169,6 +169,7 @@ def test_masks_do_not_change_other_devices_shapes_or_stand_ins():
     "language,name,width",
     [
         ("glsl", "isnan", 3),
+        ("gles", "isnan", 3),
         ("hlsl", "isinf", 2),
         ("slang", "isfinite", 2),
         ("rust", "Vec3::is_nan_mask", 3),
@@ -189,6 +190,8 @@ def test_compute_probes_keep_one_block_for_each_flag(language, name, width):
     elif language == "rust":
         feature = replace(feature, spelling=".is_nan_mask", crossgl="isnan")
         native = feature
+    elif language == "gles":
+        native = feature = replace(feature, group="common-functions")
     else:
         native = feature
     for source, dialect in ((native, native.language), (feature, "crossgl")):
@@ -199,7 +202,8 @@ def test_compute_probes_keep_one_block_for_each_flag(language, name, width):
         assert len(stores) == width
         assert len(neutral) == width
         for component, line in enumerate(stores):
-            offset = f" + {execution.THREADS * component}" if component else ""
+            suffix = "u" if dialect == "gles" else ""
+            offset = f" + {execution.THREADS * component}{suffix}" if component else ""
             assert f"outp[i{offset}]" in line and f"r.{'xyz'[component]}" in line
             assert neutral[component] == f"outp[i{offset}] = 0;"
 

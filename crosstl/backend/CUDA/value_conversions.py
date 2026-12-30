@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-__all__ = ["format_conversion_call", "format_half_conversion_call"]
+__all__ = ["PAIR_CONVERSIONS", "format_conversion_call", "format_half_conversion_call"]
 
 _REINTERPRETATIONS = {
     "__double_as_longlong": "doubleBitsToLong",
@@ -79,6 +79,18 @@ _HALF_LANES = {
     "__high2half": ("y", "{}"),
     "__low2float": ("x", "f32({})"),
     "__high2float": ("y", "f32({})"),
+}
+
+# The one-argument conversions that read their operand in both result lanes.
+# library_functions uses this signature to evaluate a call or increment once.
+PAIR_CONVERSIONS = {
+    "__float2half2_rn": ("float", "__half2"),
+    "__half2half2": ("__half", "__half2"),
+    "__half22float2": ("__half2", "float2"),
+    "__float22half2_rn": ("float2", "__half2"),
+    "__low2half2": ("__half2", "__half2"),
+    "__high2half2": ("__half2", "__half2"),
+    "__lowhigh2highlow": ("__half2", "__half2"),
 }
 
 

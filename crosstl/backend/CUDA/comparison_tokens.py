@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from .hidden_names import NamespaceValue
+
 __all__ = ["mark_comparisons"]
 
 _WORD = re.compile(r"[A-Za-z_]\w*")
@@ -97,7 +99,7 @@ def mark_comparisons(tokens, value, compared):
     for at, text in enumerate(values):
         if text != "<" or at == 0:
             continue
-        if _follows_a_value(values, at):
+        if _follows_a_value(values, at) or isinstance(values[at - 1], NamespaceValue):
             marked[significant[at]] = compared(tokens[significant[at]])
             continue
         if values[at - 1] not in variables and not (
@@ -106,7 +108,10 @@ def mark_comparisons(tokens, value, compared):
         ):
             continue
         if at > 1 and values[at - 2] == "::":
-            continue
+            # ``S::f<int>(x)`` calls a template of ``S``, and ``::M < x`` compares the variable of the program.
+            before = values[at - 3] if at > 2 else ""
+            if before == ">" or (_WORD.fullmatch(before) and before not in _NOT_TYPES):
+                continue
         # ``max<int>(a, b)`` calls the template although ``max`` is also a variable; ``i < int(x)`` compares.
         after = values[at + 1 : at + 3]
         if after and after[0] in _TYPE_WORDS and after[1:] != ["("]:

@@ -32,6 +32,8 @@ def lower_default_arguments(ast):
         if target_function is None:
             continue
         parameters = _function_parameters(target_function)
+        # The names in these are those of the place where the function is declared.
+        node.defaulted = len(parameters) - len(arguments)
         for parameter in parameters[len(arguments) :]:
             arguments.append(_clone_default_value(_parameter_default_value(parameter)))
         if hasattr(node, "arguments"):

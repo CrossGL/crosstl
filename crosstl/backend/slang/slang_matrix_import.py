@@ -50,6 +50,8 @@ from .slang_value_casts import (
 )
 
 _MATRIX_SCALARS = ("float", "half", "float16_t", "double", "int", "uint", "bool")
+# The element types for which a product with one is the number itself.
+_FLOATING_MATRIX_SCALARS = frozenset({"float", "half", "float16_t", "double"})
 _MATRIX_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])x([1-4])")
 _MATRIX_BUFFER = re.compile(
     r"(\w*(?:Buffer|ParameterBlock)<)((?:float16_t|float|half|double|int|uint|bool)([1-4])x([1-4]))((?:\[\d+\])*>)"
@@ -298,6 +300,8 @@ class SlangMatrixImportMixin:
             vtype = self.lookup_variable_type(expr.name)
             if vtype:
                 return vtype, self._variable_rank(expr.name)
+            if expr.name in _BOOL_LITERALS:
+                return "bool", 0
             return self.matrix_cbuffer_member_types.get(expr.name)
         if isinstance(expr, MemberAccessNode):
             return self._member_value_type(expr)
@@ -384,7 +388,7 @@ class SlangMatrixImportMixin:
             return (next(iter(returns)), 0) if len(returns) == 1 else None
         if self.slang_matrix_shape(name) is not None:
             return name, 0
-        if name in self.struct_member_types:
+        if name in self.struct_member_types or name in _MATRIX_SCALARS:
             return name, 0
         args = list(expr.args or [])
         if name in UNSIGNED_BIT_QUERIES and len(args) == 1:
@@ -477,6 +481,9 @@ class SlangMatrixImportMixin:
         """Whether ``expr`` can be evaluated twice: names, members, literals and side-effect-free indexing."""
         if isinstance(expr, (str, VariableNode)):
             return True
+        if isinstance(expr, FunctionCallNode) and expr.name in _MATRIX_SCALARS:
+            # ``half(x)`` converts a number.
+            return all(self.matrix_operand_is_pure(each) for each in expr.args or [])
         if isinstance(expr, MemberAccessNode):
             return self.matrix_operand_is_pure(expr.object)
         if isinstance(expr, ArrayAccessNode):
@@ -642,6 +649,12 @@ class SlangMatrixImportMixin:
                 "type the importer cannot determine"
             )
         if not self.matrix_operand_is_pure(value):
+            if shape[0] in _FLOATING_MATRIX_SCALARS:
+                # ``ones * transpose(row)``: each column is ``ones`` times the scalar, which is evaluated once.
+                ones, row = (
+                    self._crossgl_vector_type(shape[0], lanes) for lanes in shape[1:]
+                )
+                return f"outerProduct({ones}(1.0), {row}({rendered}))"
             _refuse(
                 f"Slang scalar-to-{shape[0]}{shape[1]}x{shape[2]} conversion of an "
                 "expression with side effects"

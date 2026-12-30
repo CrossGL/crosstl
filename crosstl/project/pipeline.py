@@ -20602,15 +20602,18 @@ def _metal_template_alias_reference_matches(
     }
     if not unambiguous:
         return []
+    by_short_name: dict[str, list[_MetalTemplateAliasDeclaration]] = {}
     relocated_declarations_by_name: dict[str, list[_MetalTemplateAliasDeclaration]] = {}
     for declaration in declarations:
+        by_short_name.setdefault(declaration.name, []).append(declaration)
         if declaration.owner_name is None:
             relocated_declarations_by_name.setdefault(declaration.name, []).append(
                 declaration
             )
 
     masked = _masked_metal_non_code_text(source)
-    declaration_spans = [declaration.span for declaration in declarations]
+    declaration_spans = _SpanLookup([declaration.span for declaration in declarations])
+    relocated = _SpanLookup(relocated_reference_spans)
     namespace_spans = preprocessor._find_namespace_spans(source)
     block_spans = _metal_block_spans(preprocessor, source)
     using_namespace_directives = _metal_using_namespace_directives(
@@ -20627,7 +20630,7 @@ def _metal_template_alias_reference_matches(
     shadow_spans = _metal_template_alias_shadow_spans(
         preprocessor,
         source,
-        {declaration.name for declaration in declarations},
+        set(by_short_name),
     )
     reference_pattern = re.compile(
         r"(?<![A-Za-z0-9_])(?P<global>::\s*)?"
@@ -20639,9 +20642,14 @@ def _metal_template_alias_reference_matches(
     for match in reference_pattern.finditer(masked):
         if match.start() < covered_until:
             continue
-        if _source_offset_in_spans(match.start(), declaration_spans):
+        # Qualification can change where an alias is found, never its final
+        # identifier. Most names preceding '<' are unrelated to the aliases.
+        spelling = match.group("name")
+        short_name = spelling.rpartition("::")[2].lstrip()
+        named = by_short_name.get(short_name)
+        if not named or declaration_spans.containing(match.start()) is not None:
             continue
-        raw_name = re.sub(r"\s*::\s*", "::", match.group("name"))
+        raw_name = re.sub(r"\s*::\s*", "::", spelling)
         globally_qualified = match.group("global") is not None
         namespace = preprocessor._namespace_at(namespace_spans, match.start())
         candidates = preprocessor._namespace_lookup_names(
@@ -20652,9 +20660,8 @@ def _metal_template_alias_reference_matches(
         if "::" not in raw_name and not globally_qualified:
             candidates[:0] = [
                 declaration.qualified_name
-                for declaration in declarations
-                if declaration.name == raw_name
-                and declaration.owner_span is not None
+                for declaration in named
+                if declaration.owner_span is not None
                 and declaration.owner_span[0]
                 <= match.start()
                 < declaration.owner_span[1]
@@ -20680,10 +20687,7 @@ def _metal_template_alias_reference_matches(
             declaration is None
             and "::" not in raw_name
             and not globally_qualified
-            and _source_offset_in_spans(
-                match.start(),
-                relocated_reference_spans,
-            )
+            and relocated.containing(match.start()) is not None
         ):
             relocated_candidates = relocated_declarations_by_name.get(raw_name, [])
             if len(relocated_candidates) == 1:

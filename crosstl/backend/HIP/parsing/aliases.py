@@ -2,11 +2,13 @@
 
 from ...CUDA.function_templates import parse_template_parameters
 from ..HipAst import EnumNode, FunctionNode, StructNode, TypeAliasNode, VariableNode
+from .value_names import with_own_scope
 
 
 class HipAliasMixin:
     """Alias members of ``HipParser``."""
 
+    @with_own_scope
     def parse_template_prefixed_declaration(self):
         self.consume("TEMPLATE")
         self.skip_newlines()
@@ -14,6 +16,13 @@ class HipAliasMixin:
             return self.parse_explicit_template_instantiation()
 
         parameters = parse_template_parameters(self.parse_template_suffix())
+        self.value_names.declare(
+            *(
+                entry.name
+                for entry in parameters
+                if entry.kind not in {"typename", "template"}
+            )
+        )
         declaration = self.parse_template_prefixed_declaration_body()
         if (
             isinstance(declaration, (FunctionNode, TypeAliasNode, VariableNode))
@@ -277,7 +286,9 @@ class HipAliasMixin:
             return alias
 
         self.consume("LBRACE")
-        members = self.parse_enum_members()
+        members = (
+            self.parse_scoped_enum_members() if is_scoped else self.parse_enum_members()
+        )
         self.consume("RBRACE")
 
         alias_name = tag_name
@@ -441,6 +452,10 @@ class HipAliasMixin:
                 self.advance()
             return None
 
+        with self.value_names.namespace(name_parts):
+            return self.parse_namespace_body()
+
+    def parse_namespace_body(self):
         self.consume("LBRACE")
         self.namespace_depth += 1
         statements = []
