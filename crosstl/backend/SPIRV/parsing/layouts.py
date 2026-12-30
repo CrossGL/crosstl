@@ -347,15 +347,29 @@ class VulkanLayoutMixin:
             declaration_qualifiers = self.spirv_declaration_qualifiers(
                 member_layout_decorations
             )
-            if not self.spirv_has_interface_qualifier(
-                qualifiers, declaration_qualifiers
-            ):
-                if location_cursor is None:
+            placed = {name for name, _value in qualifiers}
+            if "builtin" not in placed:
+                if "location" in placed:
+                    # The members after one that states its own location follow it.
+                    location_cursor = self.spirv_interface_base_location(qualifiers)
+                elif location_cursor is not None:
+                    # A location of the variable numbers its members in order (SPIR-V, Location), whatever else
+                    # decorates a member: Flat, NoPerspective, Centroid, Sample or Patch.
+                    qualifiers = [
+                        *qualifiers,
+                        *self.spirv_interface_member_location_qualifiers(
+                            variable_qualifiers, location_cursor, placed
+                        ),
+                    ]
+                    declaration_qualifiers += [
+                        qualifier
+                        for qualifier in variable_declaration_qualifiers
+                        if qualifier not in declaration_qualifiers
+                    ]
+                elif not self.spirv_has_interface_qualifier(
+                    qualifiers, declaration_qualifiers
+                ):
                     continue
-                qualifiers = self.spirv_interface_member_location_qualifiers(
-                    variable_qualifiers, location_cursor
-                )
-                declaration_qualifiers = list(variable_declaration_qualifiers)
 
             data_type, array_suffix = self.spirv_type_name_and_suffix(
                 member_type_id, types, constants
@@ -384,7 +398,7 @@ class VulkanLayoutMixin:
                     spirv_storage_class=storage_class,
                 )
             )
-            if location_cursor is not None:
+            if location_cursor is not None and "builtin" not in placed:
                 location_cursor += self.spirv_interface_location_count(
                     member_type_id, types, constants
                 )
@@ -401,16 +415,27 @@ class VulkanLayoutMixin:
                 return None
         return None
 
-    def spirv_interface_member_location_qualifiers(self, variable_qualifiers, location):
+    def spirv_interface_member_location_qualifiers(
+        self, variable_qualifiers, location, stated
+    ):
+        """What the variable's decorations say about a member that itself has those in ``stated``."""
         qualifiers = [
-            (name, value) for name, value in variable_qualifiers if name != "location"
+            (name, value)
+            for name, value in variable_qualifiers
+            if name != "location" and name not in stated
         ]
         qualifiers.append(("location", str(location)))
         return qualifiers
 
     def spirv_interface_location_count(self, type_id, types, constants):
+        """The locations that a value of the type takes (Vulkan, "Location Assignment")."""
         type_info = types.get(type_id, {})
         kind = type_info.get("kind")
+
+        if kind == "vector":
+            component = types.get(type_info.get("component_type"), {})
+            wide = component.get("name") in {"double", "i64", "u64"}
+            return 2 if wide and type_info.get("component_count") in {"3", "4"} else 1
 
         if kind == "array":
             length = self.spirv_integer_constant_operand(
@@ -428,9 +453,12 @@ class VulkanLayoutMixin:
 
         if kind == "matrix":
             try:
-                return max(1, int(str(type_info.get("column_count")), 0))
+                columns = max(1, int(str(type_info.get("column_count")), 0))
             except (TypeError, ValueError):
-                return 1
+                columns = 1
+            return columns * self.spirv_interface_location_count(
+                type_info.get("column_type"), types, constants
+            )
 
         if kind == "struct":
             count = sum(

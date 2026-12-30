@@ -6,10 +6,10 @@ WGSL generator converted the operands to ``f32``, which rounds products above 2^
 
 :func:`lower_integer_dots` makes such a call one of a CrossGL helper that adds the products, computed as unsigned
 integers so that no target's rule for signed overflow applies. Operands of two integer types take their common type,
-as in ``a * b``, also for the targets whose generators have an integer form (MSL, GLSL, CUDA and HIP). The product of
-two vectors of one 8- or 16-bit type is converted back to that type, except for OpenCL byte4 dot. A call whose operand
-types cannot be inferred, or are not integer vectors of one length, is left to the generator, and so is a function the
-program defines itself.
+as in ``a * b``, also for the targets whose generators have an integer form (MSL, GLSL, CUDA and HIP). In HLSL, GLSL and
+Slang the product of two vectors of one 8- or 16-bit type has that type, so it is the 32-bit product converted back. In
+OpenCL C, and so in CrossGL, it has 32 bits. A call whose operand types cannot be inferred, or are not integer vectors
+of one length, is left to the generator, and so is a function the program defines itself.
 """
 
 from __future__ import annotations
@@ -26,8 +26,9 @@ __all__ = ["PREFIX", "lower_integer_dots"]
 
 PREFIX = "cgl_rule_dot_"
 _HELPER_TARGETS = frozenset({"wgsl", "rust", "mojo", "opencl", "vulkan", "spirv"})
-# These take the call as it is written.
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "directx", "hlsl", "slang"})
+# These take the call as it is written, except one whose vectors have to be widened.
+_DOT_TARGETS = frozenset({"directx", "hlsl", "slang"})
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl"})
 _MARK = "integer_dot"
 _TYPES = {
     ("i", 32): ("int", "ivec"),
@@ -51,7 +52,9 @@ def lower_integer_dots(program, target) -> int:
     if target in _KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     walker = _IntegerDots(program, target)
-    if "dot" in walker.scope.functions:
+    if "dot" in walker.scope.functions or (
+        target in _DOT_TARGETS and walker.scope.keeps_narrow
+    ):
         return 0
     walker.run_program()
     defined = {getattr(function, "name", None) for function in iter_functions(program)}
@@ -89,8 +92,7 @@ def _definition(value):
 class _IntegerDots(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
-        self.uses_helpers = target in _HELPER_TARGETS
-        self.opencl = target == "opencl"
+        self.target, self.uses_helpers = target, target in _HELPER_TARGETS
         self.needed: set[HubType] = set()
         self.rewritten = 0
 
@@ -103,12 +105,15 @@ class _IntegerDots(ScopedWalker):
             return
         narrow = _NARROW.get((types[0].kind, types[0].bits))
         if narrow is not None and types[0] == types[1]:
-            # OpenCL's four-byte dot returns a full int or uint. Keep its
-            # operands intact for both the device overload and its fallback.
-            if self.opencl and types[0].bits == 8 and types[0].lanes == 4:
-                return
-            if types[0].lanes > 1:
+            # OpenCL C has the 32-bit product of four bytes itself.
+            native = self.target == "opencl" and (types[0].bits, types[0].lanes) == (
+                8,
+                4,
+            )
+            if types[0].lanes > 1 and (self.scope.keeps_narrow or not native):
                 self.widen(node, arguments, narrow)
+            return
+        if self.target in _DOT_TARGETS:
             return
         common = arithmetic_result(*types)
         integers = all((value.kind, value.bits) in _TYPES for value in types)
@@ -126,10 +131,15 @@ class _IntegerDots(ScopedWalker):
         self.rewritten += 1
 
     def widen(self, node, arguments, narrow):
-        """Make ``node``, a product of two vectors of 8- or 16-bit integers, a conversion of the 32-bit one."""
+        """Make ``node``, a product of two vectors of 8- or 16-bit integers, the 32-bit one or a conversion of it."""
         value = self.scope.infer(arguments[0])
         vector = f"{_TYPES[value.kind, 32][1]}{value.lanes}"
-        product = call("dot", [call(vector, [argument]) for argument in arguments])
+        arguments = [call(vector, [argument]) for argument in arguments]
+        if not self.scope.keeps_narrow:
+            node.arguments[:] = arguments
+            self.visit(node)
+            return
+        product = call("dot", arguments)
         node.function = node.name = A.IdentifierNode(narrow)
         # ``arguments`` and its ``args`` alias share one list.
         node.arguments[:] = [product]

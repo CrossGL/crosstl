@@ -147,6 +147,28 @@ def test_written_entry_point_parameter_is_copied():
     ]
 
 
+SWAP = "void swap2(inout int p, inout int q) { int t = p; p = q; q = t; }"
+
+
+def test_repeated_inout_variable_uses_two_independent_copies(monkeypatch):
+    body = "int a = 1;\nswap2(a, a);\ndata[0] = a;"
+    lines = function_lines(compute(body, SWAP), "compute_main")
+    start = lines.index("var a: i32 = 1;")
+    assert lines[start + 1 : start + 7] == [
+        "var _crosstl_ref_0: i32 = a;",
+        "var _crosstl_ref_1: i32 = a;",
+        "swap2(&_crosstl_ref_0, &_crosstl_ref_1);",
+        "a = _crosstl_ref_0;",
+        "a = _crosstl_ref_1;",
+        "data[0] = a;",
+    ]
+
+    # If the copies are unavailable, WGSL still forbids swap2(&a, &a).
+    monkeypatch.setattr(WGSLCodeGen, "copied_reference_call", lambda self, node: None)
+    with pytest.raises(ValueError, match="cannot pass 'a' to both p and q of swap2"):
+        compute(body, SWAP)
+
+
 @pytest.mark.parametrize(
     "body, helpers, message",
     [
@@ -154,11 +176,6 @@ def test_written_entry_point_parameter_is_copied():
             "int arr[2];\ntouch(arr[0] + 1, 1);",
             TOUCH,
             "cannot pass an expression to inout parameter x of touch",
-        ),
-        (
-            "int a = 1;\nswap2(a, a);",
-            "void swap2(inout int p, inout int q) { int t = p; p = q; q = t; }",
-            "cannot pass 'a' to both p and q of swap2",
         ),
         (
             "int a = 1;\nshadow(a);",
@@ -223,7 +240,7 @@ def test_lowered_program_validates_with_naga(tmp_path):
     naga = shutil.which("naga")
     if naga is None:
         pytest.skip("naga is not installed")
-    helpers = TOUCH + textwrap.dedent("""
+    helpers = TOUCH + "\n" + SWAP + textwrap.dedent("""
         int bump(int c, int d) { c += 1; d++; return c * 10 + d; }
         void addTo(inout Acc acc, int v) { acc.sum += v; acc.count++; }
         void twice(inout int z) { touch(z, 1); touch(z, 2); }
@@ -232,6 +249,7 @@ def test_lowered_program_validates_with_naga(tmp_path):
     body = textwrap.dedent("""
         int a = 3;
         touch(a, 4);
+        swap2(a, a);
         Acc acc;
         acc.sum = 0; acc.count = 0;
         addTo(acc, 5);

@@ -107,8 +107,9 @@ def test_signature_keeps_the_varyings_the_vertex_stage_writes(tmp_path):
     assert _struct(hlsl, "VertexOutput") == (
         "float4 position : SV_POSITION; float2 uv : TEXCOORD0; float3 normal : TEXCOORD1;"
     )
+    # The position is unread, but Direct3D gives the others the registers behind it.
     assert _struct(hlsl, "FragmentInputSignature") == (
-        "float2 uv : TEXCOORD0; float3 normal : TEXCOORD1;"
+        "float4 position : SV_POSITION; float2 uv : TEXCOORD0; float3 normal : TEXCOORD1;"
     )
     # The program's structure is a value type the helper still takes whole.
     assert _struct(hlsl, "FragmentInput") == (

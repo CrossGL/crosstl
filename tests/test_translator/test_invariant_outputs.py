@@ -10,6 +10,7 @@ import crosstl
 from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.metal_codegen import UnsupportedMetalFeatureError
 from crosstl.translator.codegen.wgsl_entry_outputs import EntryOutputLoweringError
+from tools.coverage import validators
 
 MEMBER = """shader Probe {
     struct VertexInput {
@@ -131,13 +132,58 @@ def test_spirv_decorates_the_position_builtin_invariant(tmp_path, form, order):
     assert _spirv_position_is_invariant(code)
 
 
-@pytest.mark.parametrize("form, order", _cases())
-def test_hlsl_keeps_the_position_semantic_whatever_the_qualifier_order(
-    tmp_path, form, order
+@pytest.mark.parametrize("order", ORDERS)
+def test_metal_keeps_the_invariance_of_an_output_parameter(tmp_path, order):
+    code = _translate(tmp_path, POSITION_PARAMETER.replace("ATTRS", order), "metal")
+    assert "float4 result [[position]] [[invariant]];" in code
+
+
+@pytest.mark.parametrize("form", [*FORMS, "parameter"])
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("backend", ["directx", "slang"])
+def test_hlsl_and_slang_compute_an_invariant_position_precisely(
+    tmp_path, form, order, backend
 ):
-    code = _translate(tmp_path, FORMS[form].replace("ATTRS", order), "directx")
-    assert "SV_POSITION" in code
+    source = {**FORMS, "parameter": POSITION_PARAMETER}[form]
+    code = _translate(tmp_path, source.replace("ATTRS", order), backend)
+    declaration = {
+        "return": r"precise float4 \w+\([^{]*: SV_POSITION",
+        "parameter": r"out precise float4 result : SV_POSITION",
+    }.get(form, r"precise float4 \w+ ?: SV_POSITION")
+    assert re.search(declaration, code, re.IGNORECASE)
     assert "invariant" not in code.lower()
+    language = {"directx": "hlsl"}.get(backend, backend)
+    if validators.available(language):
+        verdict = validators.validate(language, code, "vertex")
+        assert verdict.accepted, verdict.log
+
+
+INVARIANT_GLSL = """#version 450
+layout(location = 0) in vec4 p;
+layout(location = 0) out vec4 c;
+layout(std140, binding = 0) uniform Block { mat4 m; vec4 k; };
+invariant gl_Position;
+vec4 moved(vec4 a) { return a * k + k; }
+void main() {
+    gl_Position = moved(p);
+    c = p * k + p;
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("dxc") is None, reason="needs DXC")
+def test_dxc_keeps_the_arithmetic_of_an_invariant_position(tmp_path):
+    code = _translate(tmp_path, INVARIANT_GLSL, "directx", "shader.vert")
+    (tmp_path / "shader.hlsl").write_text(code)
+    module = subprocess.run(
+        ["dxc", "-T", "vs_6_0", "-E", "VSMain", str(tmp_path / "shader.hlsl")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    # The position's four products and four sums are exact, the colour's arithmetic may be rearranged.
+    assert len(re.findall(r"= f(?:mul|add) float", module)) == 8
+    assert re.search(r"= f(?:mul|add) fast float", module)
 
 
 def test_glsl_keeps_invariant_user_outputs_and_fragment_depth(tmp_path):

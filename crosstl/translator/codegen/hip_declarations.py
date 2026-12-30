@@ -65,6 +65,7 @@ class HipDeclarationMixin:
             declaration = self.apply_resource_memory_qualifiers_to_declaration(
                 declaration, member.name, member
             )
+            declaration = self.native_unions.member_declaration(member, declaration)
             self.add_line(f"{declaration};{semantic_comment}")
 
         self.struct_member_types[node.name] = member_types

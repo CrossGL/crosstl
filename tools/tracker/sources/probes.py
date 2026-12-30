@@ -27,12 +27,14 @@ from tools.coverage import (
     ir,
     linking,
     pairs,
+    rust_matrices,
     storage_writes,
     validators,
 )
 from tools.coverage.model import Feature
 from tools.coverage.report import (
     execution_verdicts,
+    independently_unrun,
     link_verdicts,
     successful_executions,
     timed_out,
@@ -113,6 +115,7 @@ class _Probe:
     source: str = ""
     check: str = ""
     group: str = ""
+    shared_mask: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
 
@@ -160,13 +163,22 @@ class _Probe:
 
     @property
     def checker(self) -> str:
-        # The Vulkan image-store oracle checks the source image independently
-        # of the target. Each target must still supply its own comparison to recover.
+        if self.shared_mask:
+            return self.source
+        # These Vulkan checks verify the native output independently of the
+        # target. Each target still needs its own comparison to recover.
         if (
             self.runtime == "vulkan-lavapipe"
             and execution.runs_pair(self.source, self.language)
-            and storage_writes.image_store(
-                Feature(self.source, self.category, self.name, None)
+            and (
+                storage_writes.image_store(
+                    Feature(self.source, self.category, self.name, None)
+                )
+                or (
+                    self.source == "rust"
+                    and self.category == "function"
+                    and self.name in rust_matrices.CHECKED
+                )
             )
             and _reference_check(self.reason, output_only=True)
         ):
@@ -839,6 +851,7 @@ def rows(
             and row.get("validator") == "metal"
             and any(device == "metal-apple" for _, device in successful_executions(row))
         )
+        other_device = independently_unrun(row)
         # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
         for field, verdicts in (
             ("runtime", execution_verdicts),
@@ -893,7 +906,10 @@ def rows(
                 continue
             if feature["outcome"] in _MEASURED:
                 probe.observe(row, feature, observed)
-                if feature["outcome"] == "supported" and feature.get("unrun"):
+                if (
+                    feature["outcome"] == "supported"
+                    or (feature["category"], name) in other_device
+                ) and feature.get("unrun"):
                     for missing in _missing_checks(
                         feature,
                         probe,
@@ -919,11 +935,51 @@ def rows(
     )
 
 
+def _comparison_reference(probe: _Probe) -> bool:
+    """The first bad native word and a receipt for the shader and its full oracle."""
+    if (
+        probe.runtime != "vulkan-lavapipe"
+        or probe.category != "operator"
+        or probe.name not in {
+            "float-comparison",
+            "signed-comparison",
+            "unsigned-comparison",
+        }
+        or not execution.runs_pair(probe.source, probe.language)
+        or not _reference_check(probe.reason, output_only=True)
+    ):
+        return False
+    match = re.fullmatch(
+        rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word ([0-9]{{1,3}}), "
+        r"expected (0x[0-9a-f]{8}) \(comparison mask, reference [0-9a-f]{64}\)",
+        probe.reason.partition("\n")[2],
+    )
+    return bool(match and match[1] != match[3] and int(match[2]) < execution.THREADS)
+
+
+def _matrix_references(failures: list[_Probe]):
+    """Keep a target marker for each blocked pair, even as other targets recover."""
+    candidates = defaultdict(list)
+    for probe in failures:
+        if _comparison_reference(probe):
+            candidates[probe.source, probe.name].append(probe)
+        else:
+            yield probe
+
+    for matched in candidates.values():
+        # A different shader, lowering, input, oracle or actual mismatch
+        # leaves the conflicting diagnoses with their individual targets.
+        same = all(probe.reason == matched[0].reason for probe in matched)
+        for probe in matched:
+            yield replace(probe, shared_mask=True) if same else probe
+
+
 def matrix(
     report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
 ) -> Scan:
     """Group missing toolchains by checker and matrix validation gaps by shader language and runtime."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
+    blocked = []
     observed = set()
     for cell in report.get("pairs", ()):
         source, target = cell["source"], cell["target"]
@@ -967,10 +1023,7 @@ def matrix(
                         if diagnosed and failure.diagnostic in diagnosed:
                             # Do not open another report or infer a matrix recovery from a row.
                             continue
-                        key = make_key(
-                            "pair-check", failure.checker, "runtime", failure.runtime
-                        )
-                        groups[key].append(failure)
+                        blocked.append(failure)
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
             ):
@@ -979,6 +1032,9 @@ def matrix(
                 groups[make_key("pair-check", source, "uniform")].append(
                     replace(probe, check="uniform")
                 )
+    for failure in _matrix_references(blocked):
+        key = make_key("pair-check", failure.checker, "runtime", failure.runtime)
+        groups[key].append(failure)
     return Scan(
         "matrix probe checks",
         [

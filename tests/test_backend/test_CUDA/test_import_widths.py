@@ -181,7 +181,31 @@ def test_hip_sizeof_folds_size_t_and_ptrdiff_t_to_eight(tmp_path):
         "cgl",
         ".hip",
     )
-    assert "s[0] = (8 + 8);" in crossgl
+    # Each query folds to eight, with size_t width before the addition.
+    assert "s[0] = (u64(8) + u64(8));" in crossgl
+    assert "sizeof(" not in crossgl
+
+
+@pytest.mark.parametrize("target", ["directx", "vulkan", "rust"])
+def test_hip_sizeof_sum_keeps_its_high_bits(tmp_path, target):
+    from tests.kernel_value_helpers import kernel_values
+
+    source = """
+    __global__ void k(int* s) {
+        s[0] = int(sizeof(size_t) + sizeof(ptrdiff_t));
+        s[1] = int((sizeof(size_t) + sizeof(ptrdiff_t) - 17) >> 32);
+    }
+    """
+    (values,) = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("i", [0, 0, 123])],
+        1,
+        suffix=".hip",
+        source_options={"threadgroup_size": [1, 1, 1]},
+    )
+    assert list(values) == [16, -1, 123]
 
 
 def test_generic_bfloat16_vectors_have_a_size():

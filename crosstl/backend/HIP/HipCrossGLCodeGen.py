@@ -16,6 +16,7 @@ from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
 from ..CUDA.callee_resource_hints import CalleeResourceHintMixin
 from ..CUDA.deduced_types import DeducedTypes
+from ..CUDA.device_traps import check_kernel_traps
 from ..CUDA.directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -33,6 +34,7 @@ from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
 from ..CUDA.local_memory_spaces import drop_block_scope_externs
+from ..CUDA.local_records import refuse_local_records
 from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.numeric_limits import resolve_numeric_limits
@@ -690,6 +692,7 @@ class HipToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
+        check_kernel_traps(ast_node, getattr(self, "whole_program_target", None))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
@@ -708,6 +711,10 @@ class HipToCrossGLConverter(
         share_switch_declarations(ast_node)
         hoist_static_members_of_statements(ast_node)
         hoist_static_functions_of_statements(ast_node)
+        refuse_local_records(
+            [item for item in ast_node.statements if getattr(item, "body", None)],
+            self.refuse_import,
+        )
         lower_hip_struct_methods(
             ast_node,
             self.refuse_import,

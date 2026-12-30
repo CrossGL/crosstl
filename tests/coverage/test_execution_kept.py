@@ -232,10 +232,15 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
     for name in (
         "tools/coverage/execution.py",
         "tools/coverage/executed.py",
+        "tools/coverage/opengl_pairs.py",
+        "tools/coverage/opengl_sampler_pairs.py",
         "tools/coverage/gles_shared.py",
+        "tools/coverage/gles_opencl_calls.py",
         "tools/coverage/gles_opencl_ids.py",
+        "tools/coverage/gles_opencl_shared.py",
         "tools/coverage/opencl_from_gles.py",
         "tools/coverage/gles_from_opencl.py",
+        "tools/coverage/glsl_to_opencl.py",
         "tools/coverage/slang_aligned.py",
         "tests/conformance/runner.py",
         "tests/conformance/runtimes.py",
@@ -257,6 +262,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
     for name in (
         "tools/coverage/publish.py",
         "tools/coverage/pairs.py",
+        "tools/coverage/gles_opencl_exchange.py",
         "tools/coverage/probes.py",
         "tools/coverage/runner.py",
         "tools/coverage/templates/__init__.py",

@@ -21,7 +21,14 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions
-from .rewrite import SKIPPED_FIELDS, child_slots, get_child, is_pure, set_child
+from .rewrite import (
+    SKIPPED_FIELDS,
+    child_slot_list,
+    child_values,
+    get_child,
+    is_pure,
+    set_child,
+)
 
 __all__ = ["VoidCastError", "lower_void_casts"]
 
@@ -257,7 +264,7 @@ class _Lowering:
                     self.statement_list(value)
             if isinstance(node, A.ForNode):
                 self.for_header(node)
-            for field, key in list(child_slots(node)):
+            for field, key in child_slot_list(node):
                 child = get_child(node, field, key)
                 if isinstance(child, A.CommaExpressionNode) and child.expressions:
                     replacement = self.comma_operands(child)
@@ -265,6 +272,29 @@ class _Lowering:
                         set_child(node, field, key, replacement)
                         child = replacement
                 stack.append(child)
+
+
+def _needs_lowering(root, void_callees):
+    """Look for a void operand before collecting statement slots and checking for leftovers.
+
+    Two calls returning void can make a discarded conditional void without any cast.
+    """
+    stack = [root]
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, A.ASTNode) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if void_cast_operand(node) is not None or (
+            void_callees and isinstance(node, A.TernaryOpNode)
+        ):
+            return True
+        stack.extend(child_values(node))
+    return False
 
 
 def _refuse_leftovers(root, target):
@@ -280,7 +310,7 @@ def _refuse_leftovers(root, target):
             raise VoidCastError(
                 target, source_location=getattr(node, "source_location", None)
             )
-        stack.extend(get_child(node, field, key) for field, key in child_slots(node))
+        stack.extend(child_values(node))
 
 
 def lower_void_casts(program, target) -> None:
@@ -289,12 +319,14 @@ def lower_void_casts(program, target) -> None:
     if target in _KEEPING or not isinstance(program, A.ASTNode):
         return
     lowering = _Lowering(target, _void_callees(program))
-    functions = list(iter_functions(program))
+    functions = [
+        function
+        for function in iter_functions(program)
+        if _needs_lowering(getattr(function, "body", None), lowering.void_callees)
+    ]
     for function in functions:
-        if getattr(function, "body", None) is not None:
-            lowering.visit(function.body)
+        lowering.visit(function.body)
     if target in _CARRYING:
         return
     for function in functions:
-        if getattr(function, "body", None) is not None:
-            _refuse_leftovers(function.body, target)
+        _refuse_leftovers(function.body, target)

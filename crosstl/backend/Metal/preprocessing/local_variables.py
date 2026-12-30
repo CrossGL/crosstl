@@ -348,12 +348,12 @@ class MetalLocalVariableMixin:
             local_integral_constants=local_integral_constants,
         )
 
-        identifiers = identifier_index(code)
+        identifiers = identifier_index(code).outside_ranges(scan_skip_spans)
 
         def scan(start: int, limit: int) -> List[Tuple[int, int, str]]:
             replacements: List[Tuple[int, int, str]] = []
             rewritten_to = start
-            for i, ident in identifiers.outside(scan_skip_spans, start, limit):
+            for i, ident in identifiers(start, limit):
                 ident_end = i + len(ident)
                 if i < rewritten_to or not CALL_CONTINUATION_RE.match(code, ident_end):
                     continue

@@ -48,7 +48,6 @@ from ..ast import (
     BreakNode,
     CaseNode,
     CastNode,
-    ContinueNode,
     DoWhileNode,
     ExpressionStatementNode,
     ForNode,
@@ -72,6 +71,7 @@ from ..ast import (
 )
 from ..refusals import TranslationRefusal
 from ..semantics.hub_types import call_name, is_pure_callee
+from .ast_walk import continues_loop
 
 ATOMIC_MODIFY_NAMES = frozenset(
     {
@@ -285,23 +285,6 @@ def _body_statements(body):
     if isinstance(body, list):
         return body
     return [body]
-
-
-def _continues(node):
-    """Whether the body ``node`` of a loop has a ``continue`` of that loop."""
-    if isinstance(node, ContinueNode):
-        return True
-    if isinstance(node, (list, tuple)):
-        return any(_continues(item) for item in node)
-    if not isinstance(node, ASTNode) or isinstance(
-        node, (ForNode, WhileNode, DoWhileNode, LoopNode)
-    ):
-        return False
-    return any(
-        _continues(value)
-        for name, value in vars(node).items()
-        if name not in ("annotations", "parent", "source_location")
-    )
 
 
 def _walk(node):
@@ -671,7 +654,7 @@ class _Rewriter:
         if isinstance(stmt, DoWhileNode):
             body = self.body(stmt.body)
             # A ``continue`` goes to the condition, past statements at the end of the body.
-            guard = None if _continues(body) else []
+            guard = None if continues_loop(body) else []
             condition = self.expr(stmt.condition, guard)
             if guard:
                 end = self.loop_guard(guard, condition)

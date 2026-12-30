@@ -402,8 +402,13 @@ class SlangMatrixImportMixin:
             if left is not None and right is not None:
                 return f"{left[0]}{left[1]}x{right[2]}", 0
             if left is not None:
+                if self.matrix_component_count(args[1]) == 1:
+                    return f"{left[0]}{left[1]}x{left[2]}", 0
                 return self._slang_vector_type(left[0], left[1]), 0
             if right is not None:
+                if self.matrix_component_count(args[0]) == 1:
+                    # A product with a scalar keeps the shape of the matrix.
+                    return f"{right[0]}{right[1]}x{right[2]}", 0
                 return self._slang_vector_type(right[0], right[2]), 0
             return None
         if name == "transpose" and len(args) == 1:
