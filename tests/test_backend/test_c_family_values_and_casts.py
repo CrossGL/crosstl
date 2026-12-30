@@ -331,7 +331,10 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
         ("using T = Q ; { int T ; ( T ) - 1 ; } ( T ) - 1 ;", [True, False]),
         ("template < typename T > int f ( ) { ( T ) - 1 ; ( T :: N ) - 1 ; }", [0, 1]),
         ("auto [ a , b ] = p ; ( a ) - 1 ; ( b ) - 1 ;", [True, True]),
-        ("S < ( 1 > 2 ) > x ; int N ; ( S < ( 1 > 2 ) > :: N ) - 1 ;", [True]),
+        (
+            "template < bool B > struct S { int N ; } ; ( S < ( 1 > 2 ) > :: N ) - 1 ;",
+            [1],
+        ),
         ("( M ) - 1 ; ( std :: size_t ) - 1 ;", [None, None]),
         ("template < class T > struct S { } ; ( T ) - 1 ;", [None]),
         (
@@ -340,6 +343,12 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
         ),
         ("typedef short T ; vector < int > & T ( b ) ; ( T ) - 1 ;", [True]),
         ("struct X { using T = short ; } ; ( T ) - 1 ;", [None]),
+        ("struct X { int T ; } ; ( T ) - 1 ;", [None]),
+        ("namespace n { int T ; } ( T ) - 1 ;", [True]),
+        (
+            "namespace n { int T ; } namespace m { typedef short T ; } ( T ) - 1 ;",
+            [None],
+        ),
         ("typedef short T ; [ & T = v ] { ( T ) - 1 ; } ; ( T ) - 1 ;", [True, False]),
         ("typedef short T ; f ( [ T { v } ] { ( T ) - 1 ; } , ( T ) - 1 ) ;", [1, 0]),
         ("typedef short T ; if ( int T = 1 ) ; else ( T ) - 1 ; ( T ) - 1 ;", [1, 0]),
@@ -510,6 +519,185 @@ def test_an_alias_of_another_scope_makes_no_cast(
     path = tmp_path / f"program{suffix}"
     places = (ALIAS, body, "") if alias_first else ("", body, ALIAS)
     path.write_text(STATEMENT_KERNEL % places, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    found = host.run_on_host(tmp_path, code + KERNEL_CALLER, {"result": [0.0, 0.0]})
+    assert found["result"] == expected
+
+
+# Declarations, the body of a kernel and what it stores. The fields and the alias of the other structures do not matter.
+DECLARATIONS = {
+    "a type of the library": (
+        "",
+        "int a = 2; o[0] = (int32_t)-a; o[1] = (int32_t)+a;",
+        [-2, 2],
+    ),
+    "a small type of the library": (
+        "",
+        "int a = 2; o[0] = (uint8_t)-a; o[1] = (int)(size_t)+a;",
+        [254, 2],
+    ),
+    "a cast of a dereference": (
+        "",
+        "int a = 300; int* p = &a; o[0] = (uint8_t)*p; o[1] = (int32_t)*p;",
+        [44, 300],
+    ),
+    "alias": (
+        "using I = short; typedef unsigned char T;",
+        "int a = 70000; o[0] = (I)-a; o[1] = (T)+a;",
+        [-4464, 112],
+    ),
+    "local alias": (
+        "",
+        "using I = short; int a = 70000; o[0] = (I)-a; o[1] = 1;",
+        [-4464, 1],
+    ),
+    "local value": (
+        "typedef short T;",
+        "int a = 2, T = 5; o[0] = (T)-a; o[1] = (T)+a;",
+        [3, 7],
+    ),
+    "using namespace": (
+        "namespace n { constexpr int N = 5; } using namespace n;",
+        "int a = 2; o[0] = (N) - a; o[1] = (n::N) - a;",
+        [3, 3],
+    ),
+    "using namespace in block": (
+        "typedef short T; namespace n { constexpr int N = 5; }",
+        "int a = 2; { using namespace n; o[0] = (N) - a; } o[1] = (T)-a;",
+        [3, -2],
+    ),
+    "using nested": (
+        "namespace n { namespace m { constexpr int N = 5; } } using namespace n::m;",
+        "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "using then nested": (
+        "namespace n { namespace m { constexpr int N = 5; } } using namespace n;",
+        "int a = 2; o[0] = (m::N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "using name": (
+        "namespace n { constexpr int N = 5; } using n::N;",
+        "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "using type": (
+        "namespace n { typedef short N; } using n::N;",
+        "int a = 70000; o[0] = (N)-a; o[1] = 0;",
+        [-4464, 0],
+    ),
+    "using name in block": (
+        "namespace n { constexpr int N = 5; }",
+        "int a = 2; using n::N; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "unnamed namespace": (
+        "namespace { constexpr int N = 5; }",
+        "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "unnamed in named": (
+        "namespace n { namespace { constexpr int N = 5; } }",
+        "int a = 2; o[0] = (n::N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "extern C": (
+        'extern "C" { constexpr int N = 5; }',
+        "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "extern C type": (
+        'extern "C" { typedef short T; }',
+        "int a = 70000; o[0] = (T)-a; o[1] = 0;",
+        [-4464, 0],
+    ),
+    "two parts": (
+        "namespace n { constexpr int N = 5; } namespace n { __device__ int f(int a) { return (N) - a; } }",
+        "o[0] = n::f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "two parts type": (
+        "namespace n { typedef short T; } namespace n { __device__ int f(int a) { return (T)-a; } }",
+        "o[0] = n::f(70000); o[1] = 0;",
+        [-4464, 0],
+    ),
+    "a::b": (
+        "namespace n { constexpr int N = 5; } namespace n::m { __device__ int f(int a) { return (N) - a; } } constexpr int K = 9;",
+        "int a = 2; o[0] = n::m::f(2); o[1] = (K) - a;",
+        [3, 7],
+    ),
+    "method outside": (
+        "struct S { static constexpr int N = 5; int q; __device__ int f(int a); }; __device__ int S::f(int a) { return (N) - a; }",
+        "S s{1}; o[0] = s.f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "field outside": (
+        "struct S { int N; __device__ int f(int a) const; }; __device__ int S::f(int a) const { return (N) - a; }",
+        "S s{5}; o[0] = s.f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "type outside": (
+        "struct S { typedef short T; int q; __device__ int f(int a); }; __device__ int S::f(int a) { return (T)-a; }",
+        "S s{1}; o[0] = s.f(70000); o[1] = 0;",
+        [-4464, 0],
+    ),
+    "no params outside": (
+        "struct S { int N, a; __device__ int f(); }; __device__ int S::f() { return (N) - a; }",
+        "S s{5, 2}; o[0] = s.f(); o[1] = 0;",
+        [3, 0],
+    ),
+    "operator outside": (
+        "struct S { int N; __device__ int operator()(int a) const; }; __device__ int S::operator()(int a) const { return (N) - a; }",
+        "S s{5}; o[0] = s(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "template outside": (
+        "template <typename V> struct S { V N; __device__ V f(V a); }; template <typename V> __device__ V S<V>::f(V a) { return (N) - a; }",
+        "S<int> s{5}; o[0] = s.f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "base outside": (
+        "struct B { int N; }; struct S : B { __device__ int f(int a); }; __device__ int S::f(int a) { return (N) - a; }",
+        "S s; s.N = 5; o[0] = s.f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "function in namespace outside": (
+        "namespace n { constexpr int N = 5; __device__ int f(int a); } __device__ int n::f(int a) { return (N) - a; }",
+        "o[0] = n::f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "template base": (
+        "template <typename V> struct B { V N; }; struct S : B<int> { __device__ int f(int a) { return (N) - a; } };",
+        "S s; s.N = 5; o[0] = s.f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "enumerator in namespace": (
+        "namespace n { enum Mode { N = 5 }; } using namespace n;",
+        "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+}
+OTHERS = (
+    "struct Other { using N = short; int q; }; "
+    "struct More { int T, int32_t, uint8_t, I; };"
+)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("others_first", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize(
+    "declarations, body, expected", DECLARATIONS.values(), ids=DECLARATIONS
+)
+def test_a_member_of_another_structure_changes_nothing(
+    tmp_path, suffix, others_first, declarations, body, expected
+):
+    path = tmp_path / f"program{suffix}"
+    kernel = f"{declarations} {KERNEL % ('', body)}"
+    path.write_text(
+        "#include <stdint.h>\n"
+        + (f"{OTHERS} {kernel}" if others_first else f"{kernel} {OTHERS}"),
+        encoding="utf-8",
+    )
     code = crosstl.translate(str(path), backend="cuda", format_output=False)
     found = host.run_on_host(tmp_path, code + KERNEL_CALLER, {"result": [0.0, 0.0]})
     assert found["result"] == expected

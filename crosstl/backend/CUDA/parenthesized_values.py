@@ -54,10 +54,6 @@ _ENDS = frozenset(
 )
 
 
-# The scopes whose names cannot be meant outside of them.
-_LOCAL = frozenset({"template", "block", "open", "closed", "list"})
-
-
 def ends_expression(text):
     """Whether the token ``text`` cannot start the operand of a cast."""
     return text in _ENDS
@@ -72,6 +68,8 @@ class _Scope:
         self.names = {}
         self.inner = {}
         self.bases = []
+        # The path in front of the name of a function that is defined here, ``["S"]`` for ``int S::f(int x) {``.
+        self.owner = []
         # Whether the statement here has declared a name, so that a comma may start another declarator.
         self.declaring = False
         # The word before the parentheses of a loop or condition, which can declare variables, or ``do``.
@@ -114,7 +112,7 @@ class Declarations:
         self.root = self.scope = _Scope("namespace", None)
         # The scope of each parenthesis that may hold only a name.
         self.scopes = {}
-        self.values, self.types, self.aliases = set(), set(), {}
+        self.namespaces, self.aliases = [self.root], {}
         self.read()
 
     def is_value(self, index):
@@ -122,15 +120,7 @@ class Declarations:
         path = self.path(index)
         if path is None:
             return None
-        scope = self.scopes.get(index, self.root)
-        found = self.lookup(path, scope, index)
-        if found is None:
-            # Declared in a place that is not read here, such as the base of a template. A type of another scope says
-            # nothing about a value here.
-            name = path[-1]
-            if name in self.values and name not in self.types:
-                found = True
-        return found
+        return self.lookup(path, self.scopes.get(index, self.root), index)
 
     def path(self, index):
         """``["S", "N"]`` for ``(S::N)`` or ``(S<2>::N)`` before a token that can come after a value and before the operand
@@ -167,10 +157,14 @@ class Declarations:
         if len(path) == 1:
             while scope is not None:
                 found = self.member(scope, name, place)
+                if found is None and scope.owner:
+                    found = self.lookup([*scope.owner, name], scope.parent, place)
                 if found is not None:
                     return found
                 scope = scope.parent
-            return None
+            # The parsers have dropped the ``n::`` of a namespace, whose names are all different.
+            found = {item.find(name, place) for item in self.namespaces} - {None}
+            return found.pop() if len(found) == 1 else None
         owner = path[0]
         if owner == "":
             scopes = [self.root]
@@ -211,6 +205,9 @@ class Declarations:
             if name in scope.inner:
                 return scope.inner[name]
             scope = scope.parent
+        for item in self.namespaces:
+            if name in item.inner:
+                return item.inner[name]
         target = self.aliases.get(name)
         if target is None or depth > 8:
             return []
@@ -219,10 +216,7 @@ class Declarations:
     # Reading the tokens
 
     def declare(self, name, place, is_value, scope=None):
-        scope = scope or self.scope.holder
-        scope.declare(name, place, is_value)
-        if scope.kind not in _LOCAL:
-            (self.values if is_value else self.types).add(name)
+        (scope or self.scope.holder).declare(name, place, is_value)
 
     def read(self):
         words, count = self.words, len(self.words)
@@ -244,6 +238,8 @@ class Declarations:
                     before -= 1
                 if index and words[before] in _STATEMENTS:
                     self.scope.statement = words[before]
+                else:
+                    self.scope.owner = self.function_owner(index)
             elif word == ")":
                 self.close_parenthesis(index)
             elif word == "{":
@@ -283,6 +279,22 @@ class Declarations:
             elif _NAME.fullmatch(word) and index not in self.done:
                 self.read_name(index)
             index += 1
+
+    def function_owner(self, index):
+        """``["R", "S"]`` for the parentheses at ``index`` in ``int R::S<T>::f(int x)``."""
+        words, at = self.words, index - 1
+        for back in range(1, 4):
+            if index >= back and words[index - back] == "operator":
+                at = index - back
+        path = []
+        while at > 1 and words[at - 1] == "::":
+            at -= 2
+            if words[at] in (">", ">>"):
+                at = _opening_angle(words, at)
+            if at < 0 or not _NAME.fullmatch(words[at]):
+                break
+            path.insert(0, words[at])
+        return path
 
     def goes_on(self, index):
         """Whether the ``else`` or ``while`` at ``index`` belongs to a statement that has not ended.
@@ -434,7 +446,9 @@ class Declarations:
             return
         after = self.words[index + 1 : index + 2]
         if self.scope.of_statement or (
-            self.scope.names and after and after[0] in _AFTER_PARAMETERS
+            (self.scope.names or self.scope.owner)
+            and after
+            and after[0] in _AFTER_PARAMETERS
         ):
             # The body of a function or loop sees them too.
             self.scope.kind = "closed"
@@ -451,6 +465,9 @@ class Declarations:
         before = words[index - 1] if index else ";"
         if self.keyword is not None and before not in _NOT_NAMED:
             self.open_named(index)
+        elif before == '"C"':
+            self.scope = _Scope("namespace", self.scope)
+            self.namespaces.append(self.scope)
         elif before in _BEFORE_BODY or self.arrow or index - 1 in self.lambdas:
             self.scope = _Scope("block", self.scope)
         else:
@@ -492,6 +509,8 @@ class Declarations:
                 if not is_value or place < self.keyword
             ]
         scope = _Scope(kind, self.scope, parts[-1] if parts else "")
+        if kind == "namespace":
+            self.namespaces.append(scope)
         for part in parts[:-1]:
             between = _Scope("namespace", outer, part)
             outer.inner.setdefault(part, []).append(between)
