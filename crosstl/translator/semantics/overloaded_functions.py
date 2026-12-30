@@ -2,6 +2,7 @@
 
 SPIR-V and WGSL output hold ``half`` values in ``float`` registers (:mod:`.half`), so ``f(half)`` and ``f(float)`` would
 become one function, and so would ``f(uint8)`` and ``f(int)``, whose values are ``int`` registers (:mod:`.narrow`).
+SPIR-V's generator passes an array by its address and a number by its value, for all functions of one name alike.
 HLSL output holds 8-bit integers in 32 bits too, where ``x + x`` is a ``uint`` and not the ``int`` it is in C, and HLSL,
 GLSL and WGSL output hold ``bfloat16`` in ``float``.
 :func:`rename_small_overloads` names the overloads with such parameters apart for them. An enumeration is a number of
@@ -227,6 +228,20 @@ def _takes_bfloat16(group):
     )
 
 
+def _differs_in_memory(group):
+    """Whether one overload takes the address of an argument, for an array or an output, and another its value."""
+    taken = {}
+    for function in group:
+        parameters = function.parameters or []
+        for index, parameter in enumerate(parameters):
+            qualifiers = {str(q).lower() for q in parameter.qualifiers or []}
+            address = isinstance(parameter_type(parameter), A.ArrayType) or bool(
+                qualifiers & {"out", "inout"}
+            )
+            taken.setdefault((len(parameters), index), set()).add(address)
+    return any(len(ways) > 1 for ways in taken.values())
+
+
 def _becomes_one_in_metal(group):
     """Whether two overloads have one signature once Metal output writes ``unsigned char`` as ``uint``."""
     signatures = {_signature(function) for function in group}
@@ -253,7 +268,7 @@ _CPP_SOURCES = frozenset({"cuda", "hip"})
 _PLAIN_NARROW_TARGETS = frozenset({"directx", "metal", "slang"})
 _WIDENED = {
     "metal": _becomes_one_in_metal,
-    "vulkan": _takes_small_values,
+    "vulkan": lambda group: _takes_small_values(group) or _differs_in_memory(group),
     "wgsl": lambda group: _takes_small_values(group) or _takes_bfloat16(group),
     "directx": lambda group: _takes_bytes(group) or _takes_bfloat16(group),
     # The GLSL generator names the overloads of ``unsigned char`` itself, but not those of ``uchar2``.
