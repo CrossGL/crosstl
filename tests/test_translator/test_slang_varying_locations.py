@@ -264,3 +264,55 @@ def test_only_target_zero_can_be_returned_implicitly(tmp_path, attribute, expect
     """
     code = _slang(tmp_path, source.replace("ATTACHMENT", attribute), ".cgl")
     assert expected in _flat(code)
+
+
+TWO_STRUCTURES = """
+struct A { [[vk::location(3)]] float4 a : TEXCOORD3; };
+struct B { [[vk::location(1)]] float4 b : TEXCOORD1; };
+"""
+SECOND_PARAMETER = (
+    TWO_STRUCTURES
+    + "float4 main(A x, B y, [[vk::location(6)]] float2 z : TEXCOORD6) : SV_Target { return x.a + y.b + z.xyxy; }"
+)
+SECOND_MEMBER = (
+    TWO_STRUCTURES
+    + "struct Both { A x; B y; };\nfloat4 main(Both o) : SV_Target { return o.x.a + o.y.b; }"
+)
+MESH = """#version 460
+#extension GL_EXT_mesh_shader : require
+layout(local_size_x = 3) in;
+layout(triangles, max_vertices = 3, max_primitives = 1) out;
+layout(location = 1) out vec3 n[];
+layout(location = 4) out vec2 t[];
+layout(location = 2) perprimitiveEXT out vec4 c[];
+layout(location = 0) perprimitiveEXT out float s[];
+void main() {
+    SetMeshOutputsEXT(3, 1);
+    uint i = gl_LocalInvocationIndex;
+    n[i] = vec3(i);
+    t[i] = vec2(i);
+    gl_MeshVerticesEXT[i].gl_Position = vec4(i, 0, 0, 1);
+    c[0] = vec4(1);
+    s[0] = 2;
+    gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0, 1, 2);
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("source", "suffix", "stage", "locations"),
+    [
+        (SECOND_PARAMETER, ".hlsl", "fragment", {"a": 3, "b": 1, "z": 6}),
+        (SECOND_MEMBER, ".hlsl", "fragment", {"a": 3, "b": 1}),
+        (MESH, ".mesh", "mesh", {"n": 1, "t": 4, "c": 2, "s": 0}),
+    ],
+    ids=["parameters", "members", "mesh-outputs"],
+)
+def test_the_second_structure_keeps_its_locations(
+    tmp_path, source, suffix, stage, locations
+):
+    # slangc adds a member's location to the one where its structure starts, which is after the first structure.
+    code = _slang(tmp_path, source, suffix)
+    assert _flat(code).count("[[vk::location(0)]] ") >= 2, code
+    found = _spirv_locations(_slangc(tmp_path, code, stage, "spirv-asm"))
+    assert {name: found.get(name) for name in locations} == locations

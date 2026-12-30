@@ -1,4 +1,4 @@
-"""Rename source identifiers that the Metal compiler parses as keywords.
+"""Rename source identifiers that the Metal compiler parses as keywords or replaces as macros.
 
 GLSL and HLSL let a program name a parameter or variable ``kernel``,
 ``device``, ``thread``, ``and`` or ``new``. MSL is a C++14 dialect: its
@@ -9,6 +9,11 @@ function qualifiers (``kernel``, ``vertex``, ``fragment``), address spaces
 Language Specification 1.4, 4.1, 5.1 and 2.1). A parameter keeps its meaning
 under any name, so each one spelled like a keyword is renamed together with
 every reference in its function.
+
+``<metal_stdlib>`` defines its numeric limits and mathematical constants as
+macros (Metal Shading Language Specification 6.1 and 6.6). GLSL and HLSL have
+none of them, so shaders often declare ``FLT_MAX``, ``INFINITY`` or ``INT_MAX``
+themselves, and the preprocessor would replace the name in the declaration.
 """
 
 from copy import deepcopy
@@ -110,6 +115,35 @@ METAL_KEYWORD_IDENTIFIERS = frozenset(
     }
 )
 
+_LIMIT_NAMES = (
+    "DIG MANT_DIG MAX_10_EXP MAX_EXP MIN_10_EXP MIN_EXP RADIX MAX MIN EPSILON"
+)
+_MATH_NAMES = (
+    "M_E M_LOG2E M_LOG10E M_LN2 M_LN10 M_PI M_PI_2 M_PI_4 M_1_PI M_2_PI M_2_SQRTPI M_SQRT2 "
+    "M_SQRT1_2"
+)
+# The object-like macros of <metal_limits> and <metal_math>.
+METAL_MACRO_NAMES = frozenset(
+    [
+        *"INFINITY NAN MAXFLOAT MAXHALF MAXBFLOAT HUGE_VALF HUGE_VALH HUGE_VALBF".split(),
+        *"FP_ILOGB0 FP_ILOGBNAN CHAR_BIT CHAR_MAX CHAR_MIN SCHAR_MAX SCHAR_MIN".split(),
+        *"SHRT_MAX SHRT_MIN INT_MAX INT_MIN LONG_MAX LONG_MIN".split(),
+        *"UCHAR_MAX USHRT_MAX UINT_MAX ULONG_MAX".split(),
+        *(
+            f"{kind}_{name}"
+            for kind in ("FLT", "HALF", "BFLT")
+            for name in _LIMIT_NAMES.split()
+        ),
+        *(
+            f"{name}_{kind}"
+            for kind in ("F", "H", "BF")
+            for name in _MATH_NAMES.split()
+        ),
+    ]
+)
+# What a program cannot declare in Metal under its own name.
+METAL_UNDECLARABLE_NAMES = METAL_KEYWORD_IDENTIFIERS | METAL_MACRO_NAMES
+
 
 def _iter_nodes(root):
     """Yield every AST node reachable from ``root`` once, iteratively."""
@@ -138,7 +172,7 @@ def _keyword_parameter_names(function):
     return {
         getattr(parameter, "name", None)
         for parameter in getattr(function, "parameters", None) or []
-    } & METAL_KEYWORD_IDENTIFIERS
+    } & METAL_UNDECLARABLE_NAMES
 
 
 def _program_names(ast):
@@ -177,7 +211,7 @@ def rename_metal_keyword_members(ast):
     The input AST is not modified.
     """
     if not any(
-        getattr(member, "name", None) in METAL_KEYWORD_IDENTIFIERS
+        getattr(member, "name", None) in METAL_UNDECLARABLE_NAMES
         for container in _member_containers(ast)
         for member in getattr(container, "members", None) or []
     ):
@@ -195,7 +229,7 @@ def rename_metal_keyword_members(ast):
     for container in _member_containers(ast):
         for member in getattr(container, "members", None) or []:
             name = getattr(member, "name", None)
-            if name not in METAL_KEYWORD_IDENTIFIERS:
+            if name not in METAL_UNDECLARABLE_NAMES:
                 continue
             if name not in renames:
                 renames[name] = _unused_name(name, used)

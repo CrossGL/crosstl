@@ -26,6 +26,28 @@ HOLDS = [
     "constexpr unsigned char N = -1; static_assert(N == 255, 'n');",
     "constexpr int N = (bool)7; static_assert(N == 1, 'n');",
     "constexpr char N = 100; static_assert(N == 100, 'n');",
+    # The usual arithmetic conversions.
+    "constexpr unsigned N = 5; constexpr unsigned M = N % -2; static_assert(M * sizeof(int) == 20, 'n');",
+    "constexpr unsigned char N = 5; constexpr unsigned M = N % -2; static_assert(M * sizeof(int) == 4, 'n');",
+    "constexpr unsigned N = 1; static_assert(!(N > -1), 'n');",
+    "constexpr unsigned short N = 1; static_assert(N > -1, 'n');",
+    "constexpr unsigned N = 0xFFFFFFFFu; constexpr unsigned M = N + 2; static_assert(M == 1, 'n');",
+    "constexpr size_t N = 0xFFFFFFFFu; static_assert(N + 2 == 4294967297, 'n');",
+    "constexpr int N = 3; static_assert((N > 2 ? -1 : 1u) > 0, 'n');",
+    "constexpr long N = -1; static_assert(N < 1u, 'n');",
+    "constexpr int N = -1; static_assert(!(N < 1u), 'n');",
+    "constexpr short N = 3; static_assert(sizeof(N) * N == 6, 'n');",
+    "constexpr int N = 0; static_assert(N == 0 || 4 / N == 1, 'n');",
+    "constexpr int N = 0; static_assert((N > 0 ? 4 / N : 4) == 4, 'n');",
+    "constexpr int N = -1; static_assert((N ? N : 4 / 0u) > 0, 'n');",
+    "static_assert(factorial(5) == 120, 'n');",
+    "static_assert(size_of<unsigned char, 1>() == 1, 'n');",
+    # A function that crashed the HIP importer.
+    "constexpr int N = negated(-2); static_assert(N == 2, 'n');",
+    # A value parameter of a template has its declared type.
+    "static_assert(is_above<unsigned, 1>() == 0, 'n');",
+    "static_assert(is_above<unsigned char, 1>() == 1, 'n');",
+    "static_assert(is_above<long, 1>() == 1, 'n');",
 ]
 FAILS = [
     ("constexpr int N = 3; static_assert(N == 4, 'four');", r"four \(condition"),
@@ -42,11 +64,21 @@ FAILS = [
         "constexpr int N = (unsigned char)257; static_assert(N * sizeof(int) == 1028, 'cast');",
         r"cast \(condition",
     ),
-    # These depend on a width or a sign that is not known here.
-    ("constexpr char N = 200; static_assert(N == 200, 'n');", "N is not an integer"),
     (
-        "constexpr unsigned N = 0xFFFFFFFFu; constexpr unsigned M = N + 2; static_assert(M == 1, 'n');",
-        "M is not an integer",
+        "constexpr unsigned N = 5; constexpr unsigned M = N % -2; static_assert(M * sizeof(int) == 4, 'rem');",
+        r"rem \(condition",
+    ),
+    (
+        "constexpr unsigned N = 1; static_assert(N > -1, 'signcmp');",
+        r"signcmp \(condition",
+    ),
+    ("static_assert(is_above<unsigned, 1>(), 'above');", r"above \(condition"),
+    # The sign of a plain char is not known here.
+    ("constexpr char N = 200; static_assert(N == 200, 'n');", "N is not an integer"),
+    # An overflow is no constant expression.
+    (
+        "constexpr int N = 2147483647; static_assert(N + 1 < 0, 'n');",
+        "N is not an integer",
     ),
     # Reading a volatile object is no constant expression.
     (
@@ -73,6 +105,10 @@ template <int N> __device__ constexpr int twice() {{
     static_assert(M > N, "positive");
     return M;
 }}
+template <class T, T N> __device__ constexpr int is_above() {{ return N > -1; }}
+template <class T, T N> __device__ constexpr int size_of() {{ return sizeof(N); }}
+__device__ constexpr int negated(int n) {{ return -n; }}
+__device__ constexpr int factorial(int n) {{ return n <= 1 ? 1 : n * factorial(n - 1); }}
 __global__ void k(int* o) {{ {body} o[0] = twice<3>(); }}
 """)
         return crosstl.translate(str(path), backend=target, format_output=False)

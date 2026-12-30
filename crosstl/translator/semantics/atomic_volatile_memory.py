@@ -16,15 +16,21 @@ from __future__ import annotations
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes
 from ..codegen.memory_qualifier_names import memory_qualifier_name
-from .hub_types import call_name, iter_functions, iter_structs
+from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .rewrite import child_slots, get_child
 
-__all__ = ["drop_atomic_volatile", "drop_value_volatile", "is_only_indexed"]
+__all__ = [
+    "drop_atomic_volatile",
+    "drop_value_volatile",
+    "is_only_indexed",
+    "is_volatile_number",
+]
 
 # CUDA and HIP output takes the qualifier away in each atomic call. The atomic functions of Metal and OpenCL C take it.
 _KEEPS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "metal", "opencl"})
 _VOLATILE = "volatile"
 _CROSSGL = frozenset({"", "cgl", "crossgl"})
+_METAL = frozenset({"crossgl", "metal"})
 # Parameters by reference, and memory that other threads reach.
 _SHARED = frozenset(
     {"out", "inout", "threadgroup", "groupshared", "shared", "workgroup"}
@@ -170,8 +176,24 @@ def drop_atomic_volatile(program, target) -> None:
                 values[:] = [value for value in values if not _is_volatile(value)]
 
 
-def drop_value_volatile(program, target) -> None:
-    """Remove ``volatile`` from the values that the functions of ``program`` hold themselves."""
+def is_volatile_number(declaration, kind) -> bool:
+    """Whether ``declaration`` of the type ``kind`` is a volatile scalar."""
+    number = type_from_node(kind)
+    return (
+        number is not None
+        and number.lanes == 1
+        and any(_is_volatile(name) for held in _holders(declaration) for name in held)
+    )
+
+
+def drop_value_volatile(program, target, source="") -> None:
+    """Remove ``volatile`` from the values that the functions of ``program`` hold themselves.
+
+    Metal output of a Metal program keeps it on scalars, where it keeps Apple's compiler from optimizing.
+    """
+    keeps = _METAL.issuperset(
+        {str(target or "").lower(), str(source or "crossgl").lower()}
+    )
     if str(target or "").lower() in _CROSSGL or not isinstance(program, A.ShaderNode):
         return
     structures = {structure.name for structure in iter_structs(program)}
@@ -193,6 +215,11 @@ def drop_value_volatile(program, target) -> None:
             )
             if not _is_value_type(kind, structures | generic) or _SHARED.intersection(
                 value.qualifiers or []
+            ):
+                continue
+            if keeps and (
+                getattr(kind, "name", None) in generic
+                or is_volatile_number(value, kind)
             ):
                 continue
             for held in list(_holders(value)):

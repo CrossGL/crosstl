@@ -12,12 +12,22 @@ from tools.coverage import (
     gles_compute,
     gles_feedback,
     gles_geometry,
+    probes,
+    runner,
 )
-from tools.coverage.model import Feature
+from tools.coverage.model import VOID, Feature, Signature
 
 
 def _row(name, direction="input"):
-    feature = Feature("gles", gles_geometry.PROBES[name], name, None, stage="geometry")
+    function = name in ("EndPrimitive", "EmitVertex")
+    feature = Feature(
+        "gles",
+        gles_geometry.PROBES[name],
+        name,
+        Signature(VOID, ()) if function else None,
+        crossgl=name if function else "",
+        stage="geometry",
+    )
     return _feedback_row(feature, direction)
 
 
@@ -27,10 +37,9 @@ def test_geometry_requires_a_single_known_array_and_stage(name):
     assert execution.executable(row)
     assert not execution.executable(replace(row, into="glsl"))
     for changes in (
-        dict(name="EmitVertex"),
-        dict(name="EndPrimitive"),
+        dict(name="EndPrimitive" if name == "EmitVertex" else "EmitVertex"),
         dict(language="glsl"),
-        dict(category="function"),
+        dict(category="graphics" if row.feature.category == "function" else "function"),
         dict(stage="vertex"),
         dict(target="vulkan"),
         dict(extension="unknown"),
@@ -130,3 +139,52 @@ def test_incompatible_linked_layout_stays_unmeasured_and_preserves_the_context()
             and "geometry layout differs" in result.unrun
         ), result
     assert vertex.runtime == geometry.runtime == gles_compute.RUNTIME
+
+
+@pytest.mark.parametrize("name", ["EmitVertex", "EndPrimitive"])
+def test_only_native_void_emissions_can_replace_the_direct_buffer_probe(name):
+    row = _row(name)
+    native, target = row.sources
+    for language in ("gles", "crossgl"):
+        original = probes.build(row.feature, language)
+        direct = runner._row_probe(row.feature, language)
+        assert "outp[i] = 0u;" in original.source and "outp" not in direct.source
+        assert original.suffix == direct.suffix and original.entry == direct.entry
+    for change in (dict(signature=None), dict(crossgl="other"), dict(spelling="other")):
+        feature = replace(row.feature, **change)
+        assert not execution.executable(replace(row, feature=feature))
+        assert not gles_geometry.emission(feature)
+
+    for after in (
+        "EmitVertex(); EmitVertex();",
+        "EmitVertex(); gl_Position = position[0]; EmitVertex();",
+        "EmitVertex(); gl_Position = gl_Position;",
+    ):
+        bad = native.replace("EmitVertex();", after, 1)
+        assert bad != native and not execution.executable(
+            replace(row, sources=(bad, target))
+        )
+        assert "unrun" in gles_feedback.compare((native, bad), name, object())
+
+
+def test_emitted_point_and_line_break_both_change_transform_feedback():
+    rows = []
+    for name in ("EmitVertex", "EndPrimitive"):
+        for direction in ("input", "output"):
+            row = _row(name, direction)
+            native, target = row.sources
+            call = f"{name}();"
+            assert call in target and call in native
+            rows.extend(
+                (
+                    replace(row, sources=(native, target.replace(call, "", 1))),
+                    replace(row, sources=(native.replace(call, "", 1), target)),
+                )
+            )
+    results = _run(rows)
+    assert len(results) == len(rows)
+    for wrong, failed in zip(results[::2], results[1::2]):
+        assert wrong.runtime == gles_compute.RUNTIME and wrong.outcome == "wrong", wrong
+        assert (
+            not failed.runtime and gles_geometry.NATIVE_MISMATCH in failed.unrun
+        ), failed

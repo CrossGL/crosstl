@@ -1,0 +1,1 @@
+CUDA and HIP input read the functions that round a `double` to nearest (`__dadd_rn`, `__ddiv_rn`, `__fma_rn`), the conversions to nearest (`__int2double_rn`, `__double2float_rn`, `__uint2float_rn`), and `__double2hiint`, `__double2loint` and `__hiloint2double`, which take the words of a `double` apart and join them. Before, output in every language was refused.

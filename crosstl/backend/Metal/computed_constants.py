@@ -14,11 +14,13 @@ constant evaluator (:mod:`crosstl.translator.semantics.constant_calls`) follows 
 is not certain.
 
 :func:`fold_computed_calls` writes the value in place of such a call whose arguments are numbers, so that the recursion,
-which no GPU language allows, is gone where Metal has none either.
+which no GPU language allows, is gone where Metal has none either. It does the same for the functions that count the
+elements of an array (:mod:`.array_length_calls`).
 """
 
 import re
 
+from .array_length_calls import array_length_functions, with_array_lengths
 from .identifier_scan import named_identifiers
 
 __all__ = [
@@ -67,6 +69,8 @@ def computed_value(preprocessor, function, bindings, functions, return_type):
     evaluator = evaluators[text]
     parameters = preprocessor._static_constexpr_function_parameters(function)
     if evaluator is None or parameters is None:
+        return None
+    if any(kind is None for _name, kind, _default in parameters):
         return None
     value = evaluator(function.name, [(bindings[p[0]], p[1]) for p in parameters])
     if value is None or isinstance(value, float):
@@ -161,18 +165,23 @@ def fold_computed_calls(preprocessor, code):
         for name, candidates in functions.items()
         if any(map(computes_its_value, candidates))
     }
+    lengths = array_length_functions(preprocessor, functions)
     # Comments can sit inside a function header or a case label.
     # Keep the original offsets for replacements and scope lookup.
     masked = preprocessor._mask_comments_and_literals(code)
     constants = _constant_contexts(preprocessor, masked)
     replacements = []
     for call in preprocessor._find_static_constexpr_calls(code, set(functions)):
-        if call.name not in computing and not any(
-            start <= call.span[0] < end for start, end in constants
+        if (
+            call.name not in computing
+            and call.name not in lengths
+            and not any(start <= call.span[0] < end for start, end in constants)
         ):
             continue
         if _is_declaration(masked, *call.span):
             continue
+        if call.name in lengths:
+            call = with_array_lengths(preprocessor, code, call, functions)
         value = preprocessor._evaluate_static_constexpr_call(
             call, functions, call.span[0]
         )

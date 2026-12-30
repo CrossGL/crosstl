@@ -12,6 +12,10 @@ outputs in declaration order, so ``SV_Target2`` declared after ``SV_Target0`` la
 of explicit and implicit locations among an entry point's inputs or among its outputs (E39023), so a stage
 structure with any placed member gives every user varying member a location, and it accepts the attribute on
 structure members and entry parameters only, not on an entry point's return value (E31002).
+
+slangc adds the location of a member to the one where its structure starts, and an entry point's second structure
+starts after the locations of the first: with ``A x, B y`` a member of ``B`` at Location 1 lands behind the last
+member of ``A``. So a member that holds such a structure starts at Location 0, and so does each of several parameters.
 """
 
 from __future__ import annotations
@@ -27,11 +31,13 @@ __all__ = [
     "location_attribute_index",
     "semantic_location_index",
     "struct_member_location_prefix",
+    "user_semantic",
     "varying_location",
     "varying_location_semantic",
     "vk_location_prefix",
 ]
 
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _NUMBERED_VARYING = re.compile(r"(?:TEXCOORD|SV_TARGET)(\d*)", re.IGNORECASE)
 
 
@@ -58,6 +64,20 @@ def varying_location(node):
         if str(getattr(attribute, "name", "")).lower() == "location":
             return location_attribute_index(attribute)
     return None
+
+
+def user_semantic(codegen, attribute):
+    """The Slang semantic that Metal's ``@user(KEY)`` names, or None for another attribute."""
+    if str(getattr(attribute, "name", "")).lower() != "user":
+        return None
+    arguments = getattr(attribute, "arguments", None) or []
+    argument = arguments[0] if len(arguments) == 1 else None
+    key = str(getattr(argument, "name", None) or getattr(argument, "value", ""))
+    if not _IDENTIFIER.fullmatch(key) or key.lower().startswith("sv_"):
+        codegen.refuse_lowering(
+            f"'@user({key})' names no Slang user semantic: it takes one identifier without the SV_ prefix"
+        )
+    return key
 
 
 def varying_location_semantic(index, fragment_output):
@@ -181,20 +201,74 @@ def struct_member_location_prefix(codegen, struct_node, member, default_semantic
     """
     locations = _struct_member_locations(codegen, struct_node, default_semantics)
     location = locations.get(getattr(member, "name", None))
-    return "" if location is None else vk_location_prefix(location, member)
+    if location is None:
+        return _structure_location_prefix(codegen, member)
+    return vk_location_prefix(location, member)
 
 
-def entry_parameter_location_prefix(codegen, parameter, semantic, shader_type):
-    """``[[vk::location(N)]] `` for an entry parameter with ``@location(N)`` or a fragment ``SV_Target<N>`` output."""
+def _structure_location_prefix(codegen, node):
+    """``[[vk::location(0)]] `` when ``node`` holds a structure whose members state their locations."""
+    if _reaches_locations(codegen, _value_type(node)):
+        return vk_location_prefix(0)
+    return ""
+
+
+def _states_locations(codegen, name, within):
+    struct = codegen.user_structs_by_name.get(name)
+    if struct is None or name in within:
+        return False
+    for member in getattr(struct, "members", None) or []:
+        if varying_location(member) is not None:
+            return True
+        if _reaches_locations(codegen, _value_type(member), within | {name}):
+            return True
+    return False
+
+
+def _reaches_locations(codegen, value_type, within=frozenset()):
+    if value_type is None:
+        return False
+    if not isinstance(value_type, str):
+        value_type = codegen.convert_type_node_to_string(value_type)
+    return any(
+        _states_locations(codegen, name, within)
+        for name in _IDENTIFIER.findall(value_type)
+    )
+
+
+def _value_type(node):
+    for name in ("param_type", "member_type", "vtype"):
+        value_type = getattr(node, name, None)
+        if value_type is not None:
+            return value_type
+    return None
+
+
+def entry_parameter_location_prefix(
+    codegen, parameter, semantic, shader_type, parameters=()
+):
+    """``[[vk::location(N)]] `` for an entry parameter with ``@location(N)`` or a fragment ``SV_Target<N>`` output.
+
+    A structure among several of the ``parameters`` that take locations starts at Location 0.
+    """
     if shader_type is None:
         return ""
     location = varying_location(parameter)
     if location is not None:
         return vk_location_prefix(location, parameter)
-    if (
-        semantic is None
-        or id(parameter) not in codegen.slang_fragment_output_location_ids
-    ):
+    if semantic is None:
+        if not any(
+            other is not parameter
+            and _is_output_parameter(other) == _is_output_parameter(parameter)
+            and (
+                varying_location(other) is not None
+                or _reaches_locations(codegen, _value_type(other))
+            )
+            for other in parameters
+        ):
+            return ""
+        return _structure_location_prefix(codegen, parameter)
+    if id(parameter) not in codegen.slang_fragment_output_location_ids:
         return ""
     mapped = str(codegen.map_semantic(semantic, shader_type) or "")
     if not mapped.upper().startswith("SV_TARGET"):

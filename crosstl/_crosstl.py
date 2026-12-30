@@ -488,6 +488,7 @@ def _target_program(
                     defines=source.defines,
                     source_options=source.source_options,
                     target=normalized_backend,
+                    whole_program=whole and entry_point is None,
                 )
             if code is None:
                 raise ValueError(

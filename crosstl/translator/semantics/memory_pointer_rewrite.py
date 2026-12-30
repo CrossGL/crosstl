@@ -110,7 +110,11 @@ class InstanceWriter(AddressWriter, ViewWriter):
         info, instance = self.info, self.instance
         changes = instance.places or instance.calls or instance.dropped or self.renames
         changes = changes or any(
-            isinstance(node, A.UnaryOpNode) and node.operator == "*"
+            (isinstance(node, A.UnaryOpNode) and node.operator == "*")
+            or (
+                isinstance(node, A.ArrayAccessNode)
+                and isinstance(node.array_expr, A.TernaryOpNode)
+            )
             for node in info.nodes
         )
         changes = changes or self.lowering.viewed or info.reinterprets

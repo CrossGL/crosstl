@@ -79,13 +79,16 @@ FAMILY = {
     ),
 }
 
+# HLSL and the WebGL output reference select the same whole values with branches.
+BRANCHED_PAIR = Template(
+    "Pair p;\np.a = fin[i];\np.b = 1.0;\nPair q;\nq.a = 2.0;\nq.b = float(iin[i]);\nPair r = q;\n"
+    "if (iin[i] > 7) {\n    r = p;\n}\nPair s = p;\nif ((iin[i] & 1) == 0) {\n    s = q;\n}\n"
+    f"s.b = s.b + 4.0;\noutp[i] = {_PICK_SUM};",
+    PAIR,
+)
+
 HLSL = {
-    "struct-conditional": Template(
-        "Pair p;\np.a = fin[i];\np.b = 1.0;\nPair q;\nq.a = 2.0;\nq.b = float(iin[i]);\nPair r = q;\n"
-        "if (iin[i] > 7) {\n    r = p;\n}\nPair s = p;\nif ((iin[i] & 1) == 0) {\n    s = q;\n}\n"
-        f"s.b = s.b + 4.0;\noutp[i] = {_PICK_SUM};",
-        PAIR,
-    ),
+    "struct-conditional": BRANCHED_PAIR,
     "global-array": Template(FAMILY["global-array"].body, "static " + STASH),
 }
 

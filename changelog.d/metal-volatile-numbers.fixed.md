@@ -1,0 +1,1 @@
+- Metal output of a Metal program keeps `volatile` on numbers that a function takes by value and on local ones, as in `safe_mod(volatile T x, U y)` of PyTorch. It was left out, although programs use it against wrong optimizations of Apple's compiler.

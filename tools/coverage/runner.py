@@ -18,6 +18,7 @@ from . import (
     execution,
     gles_extensions,
     linking,
+    lowering,
     metal_reflection,
     opencl_atomics,
     opencl_fp64,
@@ -30,6 +31,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    vulkan_projections,
     wgsl_queries,
 )
 from .features.spirv import is_core
@@ -357,11 +359,35 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
     if language in ("opencl", "crossgl") and opencl_wide.supports(feature):
         return probes.build(feature, language, keep_high_word=True)
     if feature.language == "gles" and language in ("gles", "crossgl"):
-        from . import gles_fragment_textures, gles_fragments, gles_shared
+        from . import (
+            gles_control,
+            gles_fragment_textures,
+            gles_fragments,
+            gles_geometry,
+            gles_shared,
+        )
+
+        if gles_geometry.emission(feature):
+            from .templates.primitives import gles_emission
+
+            return replace(
+                probes.build(feature, language),
+                source=gles_emission(feature.name, language),
+            )
+
+        if gles_control.accepts(feature):
+            from .templates.tessellation import gles_control as control_source
+
+            return replace(
+                probes.build(feature, language),
+                source=control_source(feature.name, language),
+            )
 
         dialect = probes.DIALECTS[language]
         if gles_fragments.derivative(feature):
             source = gles_fragments.derivative_source(feature.name, dialect)
+        elif gles_fragments.interpolant(feature):
+            source = gles_fragments.interpolation_source(feature.name, dialect)
         elif gles_fragment_textures.accepts(feature):
             source = gles_fragment_textures.source(feature.name, dialect)
         else:
@@ -391,6 +417,22 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
 def _output_reference(feature: Feature, language: str) -> probes.Probe:
     if language == "wgsl" and (query := wgsl_queries.reference(feature)):
         return query
+    if language == "webgl" and feature == Feature(
+        "webgl", "control-flow", "struct-conditional", None, group=feature.group
+    ):
+        # WebGL rejects ?: with structure operands. The CrossGL source keeps
+        # both selections. Only its native output reference uses branches.
+        from . import webgl
+        from .templates.values import BRANCHED_PAIR
+
+        dialect = probes.DIALECTS[language]
+        source = dialect.kernel(
+            [("float", "fin"), ("int", "iin"), ("float", "outp")],
+            BRANCHED_PAIR.body.splitlines(),
+            declarations=BRANCHED_PAIR.declarations.splitlines(),
+            fragment_color=webgl.projection(feature),
+        )
+        return probes.Probe(language, source, dialect.entry, dialect.suffix)
     return _row_probe(feature, language)
 
 
@@ -436,6 +478,78 @@ def _with_sources(result: Result, native: str, translated: str) -> Result:
             result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
         )
     return replace(result, sources=(native, translated))
+
+
+def _varying_draw(result: Result) -> Result:
+    """Check an additional, race-free projection after the ordinary row has passed."""
+    feature = result.feature
+    language = feature.language
+    family = vulkan_projections.family(feature)
+    operation = family.LABEL
+    target = vulkan_projections.profile(language, feature.name)
+    suffix = validators.suffix(language, "fragment")
+    into = result.into or language
+    partner = vulkan_projections.counterpart(language, feature.name, into)
+    profile = vulkan_projections.profile(into, partner)
+
+    def keep(name, source):
+        folder = f"to-{into}" if result.direction == PAIR else result.direction
+        _keep(feature, folder, language, "draw-" + name, source)
+
+    native = family.source(feature)
+    if language == "spirv":
+        keep("basis.frag", native)
+        if not lowering.can_lower("glsl"):
+            return replace(
+                result,
+                unrun=f"a SPIR-V {operation} draw requires glslangValidator and spirv-dis",
+            )
+        native, reason = lowering.lower(
+            "glsl", native, "main", stage="fragment", debug=False, keep_bindings=True
+        )
+        if not native:
+            return replace(result, unrun=f"no native {operation} draw: {reason}")
+    keep("native" + suffix, native)
+    checked = _validated(language, native, "fragment", "main", target)
+    if not checked.accepted:
+        return replace(result, unrun=f"invalid native {operation} draw: {checked.log}")
+    try:
+        if result.direction == PAIR:
+            translated = translate(
+                native,
+                suffix,
+                OUTPUT_BACKENDS[into],
+                INPUT_BACKENDS[language],
+                **probe_options(feature),
+            )
+        else:
+            if result.direction == "input":
+                crossgl = translate(
+                    native,
+                    suffix,
+                    "cgl",
+                    INPUT_BACKENDS[language],
+                    **probe_options(feature),
+                )
+            else:
+                crossgl = family.source(feature, crossgl=True)
+            keep("probe.cgl", crossgl)
+            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
+    except (Refused, Broken) as error:
+        outcome = "refused" if isinstance(error, Refused) else "wrong"
+        return replace(result, outcome=outcome, detail=f"{operation} draw: {error}")
+    keep("translated" + validators.suffix(into, "fragment"), translated)
+    checked = _validated(into, translated, "fragment", "", profile)
+    if not checked.accepted:
+        return replace(
+            result, outcome="wrong", detail=f"{operation} draw: {checked.log}"
+        )
+    return replace(
+        result,
+        feature=replace(feature, target=target),
+        partner_target=profile if result.direction == PAIR else "",
+        sources=(native, translated),
+    )
 
 
 def run_output(feature: Feature, language: str) -> Result:
@@ -517,6 +631,12 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", moved)
+    if (
+        not driver
+        and language == feature.language
+        and vulkan_projections.supports(feature)
+    ):
+        return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
         try:
             native = (
@@ -669,6 +789,12 @@ def run_input(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", f"after the round trip: {moved}")
+    if (
+        not driver
+        and language == feature.language
+        and vulkan_projections.supports(feature)
+    ):
+        return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
         return _with_sources(result("supported"), probe.source, translated)
     return result("supported")

@@ -4,7 +4,7 @@ import copy
 import re
 
 from ...bfloat16_conversions import format_bfloat16_conversion
-from ...CUDA.array_extents import holds_at_import
+from ...CUDA.array_extents import assertion_at_import
 from ...CUDA.bit_intrinsics import format_bit_intrinsic
 from ...CUDA.directed_rounding import directed_rounding_call, refuse_directed_rounding
 from ...CUDA.float_classification import format_float_classification_intrinsic
@@ -12,7 +12,7 @@ from ...CUDA.function_templates import generic_call_name
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.half_intrinsics import format_half_intrinsic
 from ...CUDA.pointer_math_import import format_pointer_output_call
-from ...CUDA.static_assertions import with_constant_values
+from ...CUDA.sizeof_operands import surface_arguments
 from ...CUDA.value_conversions import (
     format_conversion_call,
     format_half_conversion_call,
@@ -25,7 +25,6 @@ class HipIntrinsicMixin:
     """Intrinsic members of ``HipToCrossGLConverter``."""
 
     def visit_FunctionCallNode(self, node):
-        node = with_constant_values(node, self.integer_constants)
         self.validate_record_call_operator(node)
         self.reject_unsupported_record_method_call(node)
         self.validate_record_representation_query(node)
@@ -83,9 +82,13 @@ class HipIntrinsicMixin:
             if pointer_output_call is not None:
                 return pointer_output_call
 
-        args = [self.visit(arg) for arg in raw_args]
-        if holds_at_import(func_name, raw_args, self.integer_constants):
-            args[0] = "true"
+        if isinstance(func_name, str) and func_name.startswith("surf"):
+            args = surface_arguments(self, node, raw_args)
+        else:
+            args = [self.visit(arg) for arg in raw_args]
+        known = assertion_at_import(func_name, raw_args, self.integer_constants)
+        if known is not None:
+            args[0] = known
         args_str = ", ".join(args)
         # Names with a double underscore are reserved to the implementation (C++ [lex.name]), so these are the
         # intrinsics even where a program function shares the name.
@@ -297,7 +300,9 @@ class HipIntrinsicMixin:
         if complex_intrinsic is not None:
             return complex_intrinsic
 
-        type_cast_intrinsic = format_conversion_call(function_name, args)
+        type_cast_intrinsic = format_conversion_call(
+            function_name, args, self.lookup_variable_type
+        )
         if type_cast_intrinsic is not None:
             return type_cast_intrinsic
 

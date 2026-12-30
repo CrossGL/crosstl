@@ -10,6 +10,7 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
+    float_predicates,
     float_results,
     gles_atomics,
     gles_counters,
@@ -139,6 +140,16 @@ def accepts(result: Result) -> bool:
         or inputs != ("uin",)
     ):
         return False
+    if feature.name in float_predicates.GLES and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not float_predicates.vector_mask(feature)
+        or inputs != ("fin",)
+        or not re.search(r"\bfloat\s+fin\s*\[\s*\]\s*;", source)
+        or not re.search(r"\bint\s+outp\s*\[\s*\]\s*;", source)
+    ):
+        return False
     if feature.name in float_results.GLES and (
         feature.language != "gles"
         or result.into
@@ -194,7 +205,15 @@ def _interface(source: str, count: int) -> bool:
 
 
 def _dispatch(
-    context, shader, inputs, initial, constants, *, groups=None, first_binding=0
+    context,
+    shader,
+    inputs,
+    initial,
+    constants,
+    *,
+    groups=None,
+    first_binding=0,
+    uniform_binding=3,
 ):
     """Keep fresh storage for every dispatch, including the reference."""
     from . import execution
@@ -208,7 +227,7 @@ def _dispatch(
             buffer.bind_to_storage_buffer(slot)
         if constants is not None:
             uniform = context.buffer(constants)
-            uniform.bind_to_uniform_block(3)
+            uniform.bind_to_uniform_block(uniform_binding)
         shader.run(group_x=execution.THREADS if groups is None else groups)
         context.memory_barrier()
         context.finish()
@@ -244,6 +263,7 @@ def _readbacks(
     output=False,
     first_binding=0,
     groups=None,
+    uniform_binding=3,
 ):
     import moderngl
 
@@ -279,8 +299,10 @@ def _readbacks(
                 for key in shader
                 if isinstance(shader[key], moderngl.UniformBlock)
             ]
-            if len(blocks) != 1 or blocks[0].binding != 3:
-                raise _UniformMismatch("expected one uniform block at binding 3")
+            if len(blocks) != 1 or blocks[0].binding != uniform_binding:
+                raise _UniformMismatch(
+                    f"expected one uniform block at binding {uniform_binding}"
+                )
             size = blocks[0].size
             if not 0 < size <= len(constants[0]) or (
                 expected_size is not None and size != expected_size
@@ -295,6 +317,7 @@ def _readbacks(
                 values,
                 first_binding=first_binding,
                 groups=groups,
+                uniform_binding=uniform_binding,
             )
             for values in constants
         ], size
@@ -349,6 +372,7 @@ def compare(
         atomic = feature in gles_atomics.OPERATIONS
         sampled = feature if feature in gles_samplers.PROBES else None
         bit_reference = None
+        masks = None
         paired = None
         if feature in bit_queries.GLES:
             values = execution.inputs(names[0])
@@ -357,6 +381,14 @@ def compare(
             )
             if bit_reference is None:
                 return {"unrun": "unexpected ES bit query input size"}
+            inputs = [values.tobytes()]
+        elif feature in float_predicates.GLES:
+            if tuple(names) != ("fin",):
+                return {"unrun": "expected one floating-point input for a mask"}
+            values = execution.inputs("fin")
+            masks = float_predicates.es_words(feature, values, execution.THREADS)
+            if masks is None:
+                return {"unrun": "unexpected ES mask input size"}
             inputs = [values.tobytes()]
         elif feature in float_results.GLES:
             if tuple(names) != ("fin",):
@@ -386,6 +418,8 @@ def compare(
             count = 2 * execution.THREADS
         elif bit_reference is not None:
             count = bit_reference.size
+        elif masks is not None:
+            count = masks.size
         elif paired is not None:
             count = execution.THREADS * 8
         else:
@@ -405,8 +439,12 @@ def compare(
             if touched or reference[end:] != data[end:]:
                 return {"unrun": "its native probe did not produce a valid readback"}
             words = np.frombuffer(reference, dtype=np.uint32, count=count)
-            if paired is not None or bit_reference is not None:
-                if paired is not None:
+            if paired is not None or bit_reference is not None or masks is not None:
+                if masks is not None:
+                    ok, detail = float_predicates.check_native(
+                        masks, words, execution._UNWRITTEN, execution.THREADS, 3
+                    )
+                elif paired is not None:
                     ok, detail = float_results.check_native(
                         paired, words, count, execution._UNWRITTEN
                     )

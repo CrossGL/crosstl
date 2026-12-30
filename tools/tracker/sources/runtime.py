@@ -7,7 +7,7 @@ import shlex
 from collections import defaultdict
 
 from tools.coverage import execution
-from tools.coverage.report import successful_executions
+from tools.coverage.report import independently_unrun, successful_executions
 
 from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
@@ -103,8 +103,12 @@ def _scans(row: dict, repository: str, commit: str):
         return
     for feature, runtime in successful_executions(row):
         observed[runtime].add(f"{feature['category']}/{feature['name']}")
+    other_device = independently_unrun(row)
     for feature in row.get("features", []):
-        if feature.get("outcome") != "supported" or not feature.get("runtime_failures"):
+        if not feature.get("runtime_failures") or (
+            feature.get("outcome") != "supported"
+            and (feature["category"], feature["name"]) not in other_device
+        ):
             continue
         item = f"{feature['category']}/{feature['name']}"
         names = feature.get("runtime", "")

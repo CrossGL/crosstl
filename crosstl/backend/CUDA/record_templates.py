@@ -444,6 +444,7 @@ class RecordTemplates:
         clone = copy.deepcopy(source)
         clone.name, clone.template_parameters = name, None
         clone.is_record_template = False
+        self.owner.keep_value_types(clone, source, bound)
         injected = re.compile(rf"(?<![\w.]){re.escape(name)}\b(?!\s*<)")
         # The class template's own name stands for the structure inside it ([temp.local]).
         rewrite_text(

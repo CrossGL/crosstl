@@ -453,10 +453,10 @@ def _serve(request: Path, answers: Path) -> int:
         out.write(json.dumps({"context": identity}) + "\n")
         out.flush()
         for job in data["jobs"]:
-            if "counter" in job:
-                from . import opengl_counter_pairs
+            if "gl_pair" in job:
+                from . import opengl_pairs
 
-                reply = opengl_counter_pairs.capture(context, job, api)
+                reply = opengl_pairs.capture(context, job, api)
                 out.write(json.dumps({"id": job["id"], **reply}) + "\n")
                 out.flush()
                 continue
@@ -472,6 +472,13 @@ def _serve(request: Path, answers: Path) -> int:
                 from . import webgl_pair_draw
 
                 reply = webgl_pair_draw.draw(context, api, identity, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
+            if "glsl_pocl" in job:
+                from . import glsl_opencl_desktop
+
+                reply = glsl_opencl_desktop.capture(context, identity, job)
                 out.write(json.dumps({"id": job["id"], **reply}) + "\n")
                 out.flush()
                 continue
@@ -495,7 +502,12 @@ def _serve(request: Path, answers: Path) -> int:
                     verdict["readback"] = gles_fragments.compare(
                         job["sources"], job["feature"], context, output=job["output"]
                     )
-                elif job["stage"] in ("vertex", "geometry", "tessellation-evaluation"):
+                elif job["stage"] in (
+                    "vertex",
+                    "geometry",
+                    "tessellation-control",
+                    "tessellation-evaluation",
+                ):
                     from . import gles_feedback
 
                     verdict["readback"] = gles_feedback.compare(

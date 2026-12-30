@@ -372,3 +372,27 @@ def test_metal_array_parameters_in_an_address_space_compare_as_pointers(tmp_path
     metal = crosstl.translate(str(path), backend="metal", format_output=False)
     assert "return left != right;" in metal
     assert "left[0] != right[0]" not in metal
+
+
+def test_only_build_copy_state_for_functions_with_a_candidate(monkeypatch):
+    from crosstl.translator.semantics import aggregate_calls
+
+    visits = []
+    original = aggregate_calls._variable_types
+
+    def variables(shader, function):
+        visits.append(function.name)
+        return original(shader, function)
+
+    monkeypatch.setattr(aggregate_calls, "_variable_types", variables)
+    helpers = "float next_value(float x) { return x + 1.0; }"
+    plain = program(PAIR, "outp[i] = next_value(outp[i]);", helpers)
+    assert aggregate_calls.store_aggregate_calls(parse(plain), "directx") == 0
+    assert not visits
+    comparison = program(
+        PAIR,
+        "Pair p; p.a = 1.0; p.b = 2.0; outp[i] = p != Pair(1.0, outp[i]++) ? 1.0 : 0.0;",
+        helpers,
+    )
+    assert aggregate_calls.store_aggregate_calls(parse(comparison), "directx") == 1
+    assert visits == ["main"]

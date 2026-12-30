@@ -93,6 +93,9 @@ class ScopedWalker:
         self._entry_declarations = _shared_argument_names(program)
 
     def _declare_variable(self, variable):
+        if getattr(variable, "is_type_alias", False):
+            # ``typedef float Real;`` declares a type, and no value has its name.
+            return
         self.scope.declare(variable.name, self.declared_type(variable))
         self.scope.declare_block_members(variable)
 

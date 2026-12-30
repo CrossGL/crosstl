@@ -120,6 +120,7 @@ class MetalProgramSectionMixin:
             code += "using namespace metal::raytracing;\n"
         code += "\n"
         self.metal_prelude_insertion_index = len(code)
+        code += self.metal_ray_pipeline_declarations(ast)
         if self.requires_metal_system_thread_scope:
             code += self.generate_metal_system_thread_scope_support()
         code += generate_enum_constants(

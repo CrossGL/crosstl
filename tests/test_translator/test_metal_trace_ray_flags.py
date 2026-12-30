@@ -1,7 +1,9 @@
 """Ray flags of a ``TraceRay`` call become Metal intersector settings.
 
 The Metal generator lowered ``TraceRay`` to ``intersector<>::intersect`` and dropped its ray flags, so culling,
-forced opacity and first-hit termination were lost. See :mod:`crosstl.translator.codegen.metal_ray_flags`.
+forced opacity and first-hit termination were lost. See :mod:`crosstl.translator.codegen.metal_ray_flags`. The programs
+here declare a Metal function table, so they intersect the scene themselves; ``test_metal_ray_pipeline.py`` has the
+flags of a pipeline with hit and miss shaders.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ def program(flags, helper=False):
         return f"""
 shader rt {{
     accelerationStructureEXT topLevelAS @binding(0);
+    intersection_function_table<triangle_data, instancing> functions @binding(1);
     ray_generation {{
         void trace(uint flags) {{{trace}
         }}
@@ -39,6 +42,7 @@ shader rt {{
     return f"""
 shader rt {{
     accelerationStructureEXT topLevelAS @binding(0);
+    intersection_function_table<triangle_data, instancing> functions @binding(1);
     ray_generation {{
         void main() {{{trace}
         }}

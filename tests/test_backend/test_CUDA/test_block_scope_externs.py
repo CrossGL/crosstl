@@ -138,7 +138,6 @@ def test_extern_declaration_under_a_local_of_the_same_name_is_refused(
         "if (int table = out[1]) { EXTERN }",
         "if (int table = out[1]) { out[1] = 0; } else { EXTERN }",
         "if (int table = out[1]) { out[1] = 0; } else if (tag) { EXTERN }",
-        "if (int table = 1; table) { out[1] = 0; } EXTERN",
     ],
     ids=[
         "declaration-group-in-a-case",
@@ -147,7 +146,6 @@ def test_extern_declaration_under_a_local_of_the_same_name_is_refused(
         "if-condition",
         "if-condition-else",
         "if-condition-else-if",
-        "after-an-if-init",
     ],
 )
 def test_extern_declaration_in_the_scope_of_a_local_is_refused(convert, body):
@@ -176,6 +174,7 @@ def test_extern_declaration_after_the_scope_of_a_local_reads_the_module_variable
             case 1: extern __device__ int table; out[0] = table; break;
         }
         if (int table = out[1]) { out[1] = table; }
+        if (int table = 1; table) { out[1] = table; }
         { extern __device__ int table; out[2] = table; }
     }
     """

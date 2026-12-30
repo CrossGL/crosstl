@@ -5,7 +5,7 @@ import re
 from ...assignment_operands import grouped_operand
 from ...bfloat16_conversions import format_bfloat16_conversion
 from ...thread_hierarchy import global_invocation_axis
-from ..array_extents import holds_at_import
+from ..array_extents import assertion_at_import
 from ..bit_intrinsics import format_bit_intrinsic
 from ..CudaAst import UnaryOpNode
 from ..directed_rounding import directed_rounding_call, refuse_directed_rounding
@@ -13,8 +13,7 @@ from ..float_classification import format_float_classification_intrinsic
 from ..function_templates import generic_call_name
 from ..half_intrinsics import format_half_intrinsic
 from ..pointer_math_import import format_pointer_output_call
-from ..sizeof_operands import sizeof_type_operand
-from ..static_assertions import with_constant_values
+from ..sizeof_operands import sizeof_type_operand, surface_arguments
 from ..value_conversions import format_conversion_call, format_half_conversion_call
 
 
@@ -71,7 +70,6 @@ class CudaImportIntrinsicMixin:
             return f"({node.op}{operand})"
 
     def visit_FunctionCallNode(self, node):
-        node = with_constant_values(node, self.integer_constants)
         if self.is_get_method_call(node):
             return self.visit(node.name.object)
 
@@ -103,9 +101,13 @@ class CudaImportIntrinsicMixin:
             if pointer_output_call is not None:
                 return pointer_output_call
 
-        args = [self.visit(arg) for arg in node.args]
-        if holds_at_import(raw_name, node.args, self.integer_constants):
-            args[0] = "true"
+        if isinstance(raw_name, str) and raw_name.startswith("surf"):
+            args = surface_arguments(self, node, node.args)
+        else:
+            args = [self.visit(arg) for arg in node.args]
+        known = assertion_at_import(raw_name, node.args, self.integer_constants)
+        if known is not None:
+            args[0] = known
         # Names with a double underscore are reserved to the implementation (C++ [lex.name]), so these are the
         # intrinsics even where a program function shares the name.
         bit_intrinsic = format_bit_intrinsic(self, raw_name, node.args, args, "CUDA")
@@ -196,7 +198,9 @@ class CudaImportIntrinsicMixin:
         if fp16_intrinsic is not None:
             return fp16_intrinsic
 
-        type_cast_intrinsic = format_conversion_call(raw_name, args)
+        type_cast_intrinsic = format_conversion_call(
+            raw_name, args, self.lookup_variable_type
+        )
         if type_cast_intrinsic is not None:
             return type_cast_intrinsic
 

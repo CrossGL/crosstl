@@ -531,6 +531,7 @@ def d3d12_pipeline_models(dxc, directory, models):
 # The request, readback and runtime-identity formats of crosstl/project/directx_runtime_worker.cpp.
 D3D12_REQUEST, D3D12_READBACKS, D3D12_IDENTITY = 0x31565844, 0x31525844, 0x314C5844
 D3D12_CBV, D3D12_SRV, D3D12_UAV, D3D12_RAW = 0, 1, 2, 4
+D3D12_CBV_SPACE = 32
 D3D12_LIBRARIES = ("d3d12.dll", "D3D12Core.dll", "d3d10warp.dll")
 # Below the 60 s limit of the job process, so a dispatch that never finishes is reported as a timeout.
 D3D12_TIMEOUT = 45
@@ -568,12 +569,22 @@ def d3d12_request(job, shader):
         )
         allocations.append(data)
         files.append(filename)
+    encoded = [struct.pack("<4I2Q", *view) for view in views]
     block, data = _constants(job, "uniform")
     if block is not None:
         padded = data.ljust(max(256, -(-len(data) // 256) * 256), b"\0")
-        views.append((D3D12_CBV, block["slot"], len(allocations), 0, 0, len(padded)))
+        space = block.get("space", 0)
+        if type(space) is not int or not 0 <= space < 0xFFFFFFF0:
+            raise RuntimeError("Invalid D3D12 constant-buffer register space")
+        kind = D3D12_CBV_SPACE if space else D3D12_CBV
+        encoded.append(
+            struct.pack(
+                "<4I2Q", kind, block["slot"], len(allocations), 0, 0, len(padded)
+            )
+        )
+        if space:
+            encoded[-1] += struct.pack("<I", space)
         allocations.append(padded)
-    encoded = [struct.pack("<4I2Q", *view) for view in views]
     # Textures, samplers and the other resources go last, in the worker's extended views.
     extras, queue = job.get("extras", []), None
     if "d3d12_queue" in job:

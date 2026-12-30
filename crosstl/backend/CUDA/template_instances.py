@@ -65,6 +65,7 @@ from .array_extents import (
 from .deduced_types import DeducedTypes, names_deduced_types
 from .function_constants import member_scope, resolve_function_constants
 from .function_templates import _split_top_level, template_parameters
+from .integer_types import integer_type
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .matrix_library import is_unused_library_template
 from .member_templates import MemberTemplates, member_templates
@@ -516,6 +517,9 @@ class _Instances:
         self.pending.append(function)
 
     substitute = staticmethod(lambda node, bound: _substitute(node, bound))
+    keep_value_types = staticmethod(
+        lambda node, template, bound: _keep_value_types(node, template, bound)
+    )
     replace_words = staticmethod(lambda text, bound: _replace_words(text, bound))
 
     def unused_templates(self):
@@ -821,7 +825,9 @@ class _Instances:
             # Like its template, an instance is emitted only where the unit uses it.
             clone.qualifiers = [*(clone.qualifiers or []), "inline"]
         names = [item.name for item in template_parameters(template)]
-        _substitute(clone, dict(zip(names, bound)))
+        values = dict(zip(names, bound))
+        _keep_value_types(clone, template, values)
+        _substitute(clone, values)
         write_type_calls(clone)
         # Arguments have been substituted. The unqualified names left in
         # the signature are looked up where the function was declared.
@@ -1468,6 +1474,35 @@ def _replace_words(text, bound, pattern=None):
 
 def _has_pack(function):
     return any(item.pack for item in template_parameters(function))
+
+
+def _keep_value_types(node, template, bound):
+    """Note the type of each value parameter of ``template`` that is an operand in ``node``, before a literal replaces it."""
+    kinds = {}
+    for item in template_parameters(template) or ():
+        if not item.is_type and item.kind != "template":
+            words = _replace_words(item.kind, bound).split()
+            kinds[item.name] = integer_type(
+                " ".join(word for word in words if word != "const")
+            )
+    kinds = {name: kind for name, kind in kinds.items() if kind is not None}
+    if not kinds:
+        return
+    for item in walk(node):
+        if isinstance(item, (BinaryOpNode, UnaryOpNode, TernaryOpNode)):
+            found = {
+                field: kinds[value]
+                for field, value in vars(item).items()
+                if isinstance(value, str) and field != "op" and value in kinds
+            }
+        elif isinstance(item, FunctionCallNode) and item.name == "sizeof":
+            text = item.args[0] if len(item.args or ()) == 1 else None
+            known = isinstance(text, str) and text in kinds
+            found = {"args": kinds[text]} if known else {}
+        else:
+            continue
+        if found:
+            item.operand_types = {**getattr(item, "operand_types", {}), **found}
 
 
 def _substitute(node, bound):
