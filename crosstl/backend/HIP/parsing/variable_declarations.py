@@ -1,6 +1,7 @@
 """Variable declarations in the HIP parser: qualifiers, declarators, bit-fields, structured bindings, memory spaces, initializers and array suffixes."""
 
 from ...CUDA.local_memory_spaces import refuse_local_memory_space
+from ...CUDA.reference_initializers import bound_object
 from ..HipAst import (
     FunctionCallNode,
     VariableNode,
@@ -16,6 +17,7 @@ class HipVariableDeclarationMixin:
         var_type = self.parse_variable_declaration_type(qualifiers, attributes)
         self.skip_newlines()
         var_type, name = self.parse_named_declarator(var_type)
+        self.value_names.declare(name)
         attributes.extend(self.skip_declarator_attribute_suffixes())
         self.skip_newlines()
 
@@ -24,12 +26,13 @@ class HipVariableDeclarationMixin:
             self.advance()
             value = self.parse_expression()
         elif self.match("LPAREN"):
-            value = FunctionCallNode(
+            made = FunctionCallNode(
                 self.constructor_initializer_name(var_type),
                 self.parse_parenthesized_argument_list(),
             )
+            value = bound_object(var_type, made)
         elif self.match("LBRACE"):
-            value = self.parse_initializer_list()
+            value = bound_object(var_type, self.parse_initializer_list())
 
         if consume_semicolon:
             self.skip_newlines()
@@ -156,6 +159,7 @@ class HipVariableDeclarationMixin:
             )
 
         var_type, name = self.parse_named_declarator(var_type)
+        self.value_names.declare(name)
         attributes.extend(self.skip_declarator_attribute_suffixes())
         self.skip_newlines()
         bitfield_width = self.parse_bitfield_width()
@@ -271,12 +275,13 @@ class HipVariableDeclarationMixin:
             self.skip_newlines()
             return self.parse_expression()
         if self.match("LPAREN"):
-            return FunctionCallNode(
+            made = FunctionCallNode(
                 self.constructor_initializer_name(var_type),
                 self.parse_parenthesized_argument_list(),
             )
+            return bound_object(var_type, made)
         if self.match("LBRACE"):
-            return self.parse_initializer_list()
+            return bound_object(var_type, self.parse_initializer_list())
         return None
 
     def skip_declarator_attribute_suffixes(self):

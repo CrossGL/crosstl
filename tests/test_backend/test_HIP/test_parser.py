@@ -45,6 +45,38 @@ class TestHipParser:
         parser = HipParser(tokens)
         return parser.parse()
 
+    @pytest.mark.parametrize(
+        "preceding",
+        [
+            "struct Header { int count, int32_t; };",
+            "union Header { int int32_t; };",
+            "class Header { enum { int32_t = 3 }; };",
+            "enum class Kind { int32_t };",
+            "enum struct Kind { int32_t };",
+            "typedef enum class Kind { int32_t } Tag;",
+            "namespace detail { constexpr int int32_t = 5; }",
+        ],
+    )
+    def test_closed_scope_preserves_a_header_cast(self, preceding):
+        code = (
+            preceding + " __global__ void k(int* o) { int x = 7; o[0] = (int32_t)-x; }"
+        )
+        assigned = self.parse_code(code).statements[-1].body[-1].right
+        assert isinstance(assigned, CastNode)
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "enum { N = 3 }; void f() { int i = (N)-1; }",
+            "namespace { int N = 3; } void f() { int i = (N)-1; }",
+            "namespace d { int N = 3; } namespace d { void f() { int i = (N)-1; } }",
+            "namespace d { int N = 3; namespace e { void f() { int i = (N)-1; } } }",
+        ],
+    )
+    def test_visible_enumerator_or_namespace_variable_is_not_a_cast(self, code):
+        value = self.parse_code(code).statements[-1].body[-1].value
+        assert isinstance(value, BinaryOpNode)
+
     def test_template_prefix_without_declaration_raises_syntax_error_at_eof(self):
         with pytest.raises(SyntaxError):
             self.parse_code("template <typename T>")
@@ -2583,7 +2615,8 @@ class TestHipParser:
         """
         ast = self.parse_code(code)
 
-        body = ast.statements[0].body
+        block, after = ast.statements[0].body
+        body = block.statements
         assert isinstance(body[0], VariableNode)
         assert body[0].vtype == "auto"
         assert body[0].name == "err"
@@ -2594,7 +2627,7 @@ class TestHipParser:
         assert body[1].condition.op == "!="
         assert body[1].condition.right == "hipSuccess"
         assert isinstance(body[1].if_body, ReturnNode)
-        assert body[2].value == "0"
+        assert after.value == "0"
 
     def test_public_rocm_address_retrieval_multiline_if_initializer_parse(self):
         code = """
@@ -2617,16 +2650,16 @@ class TestHipParser:
         """
         ast = self.parse_code(code)
 
-        body = ast.statements[0].body
-        assert isinstance(body[4], VariableNode)
-        assert body[4].vtype == "auto"
-        assert body[4].name == "err"
-        assert isinstance(body[4].value, FunctionCallNode)
-        assert body[4].value.name == "hipGetProcAddress"
-        assert isinstance(body[5], IfNode)
-        assert body[5].condition.left == "err"
-        assert body[5].condition.op == "!="
-        assert body[5].condition.right == "hipSuccess"
+        body = ast.statements[0].body[4].statements
+        assert isinstance(body[0], VariableNode)
+        assert body[0].vtype == "auto"
+        assert body[0].name == "err"
+        assert isinstance(body[0].value, FunctionCallNode)
+        assert body[0].value.name == "hipGetProcAddress"
+        assert isinstance(body[1], IfNode)
+        assert body[1].condition.left == "err"
+        assert body[1].condition.op == "!="
+        assert body[1].condition.right == "hipSuccess"
 
     def test_std_chrono_benchmark_expressions_parsing(self):
         code = """

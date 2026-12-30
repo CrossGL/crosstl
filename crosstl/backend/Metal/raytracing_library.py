@@ -6,6 +6,7 @@ Specification, "Ray Tracing Functions"). CrossGL traces inline with ``RayQuery``
 (:mod:`crosstl.translator.ray_query_vocabulary`). :func:`lower_raytracing_library` rewrites the preprocessed source:
 
 * ``intersection_query<...>`` becomes ``RayQuery<0>`` and each getter the operation that reports the same value.
+* A pointer to a query, its parameters or an intersector becomes a reference.
 * ``ray``, ``intersection_params``, ``intersector<...>`` and its ``result_type`` become ordinary structures, declared
   before their first use. The settings are kept as DXR ray flags, and ``intersect`` steps a query to its end.
 
@@ -130,6 +131,7 @@ def lower_raytracing_library(code):
     if first is None:
         return code
     code = _RESULT_TYPE.sub(f"{_PREFIX}intersection_result", code)
+    code = "".join(map(_name_library_objects, _top_level_parts(code)))
     code = _rewrite_query_operations(code)
     _check_intersections(code)
     start = _declaration_start(mask_comments_and_literals(code), first)
@@ -275,6 +277,57 @@ def _replacement(masked, name, end):
     return f"{_PREFIX}{name}", close
 
 
+# Pointers -----------------------------------------------------------------------------------------------------------
+
+_OBJECT = "|".join(
+    (re.escape(_QUERY), f"{_PREFIX}intersection_params", f"{_PREFIX}intersector")
+)
+_POINTER = re.compile(
+    rf"(?P<type>{_OBJECT})\s*(?:\bthread\s*)?\*\s*(?:\bconst\s+)?(?P<name>[A-Za-z_]\w*)"
+)
+_OBJECT_VARIABLE = re.compile(
+    rf"(?:{_OBJECT})\s*(?:\bthread\s*)?&?\s*(?P<name>[A-Za-z_]\w*)"
+)
+
+
+def _top_level_parts(code):
+    """``code`` in parts that each hold at most one function or structure."""
+    masked = mask_comments_and_literals(code)
+    depth = start = 0
+    for index, character in enumerate(masked):
+        depth += (character in "{(") - (character in "})")
+        if character == "}" and depth == 0:
+            yield code[start : index + 1]
+            start = index + 1
+    yield code[start:]
+
+
+def _name_library_objects(code):
+    """Pass the queries, parameters and intersectors of one function by reference, and name them directly.
+
+    ``(&query)->next()`` becomes ``query.next()``, and a parameter ``intersection_query<...> thread* query`` a
+    reference. An inline ray query has no address in other languages.
+    """
+    pointers = {match.group("name") for match in _POINTER.finditer(code)}
+    objects = pointers | {
+        match.group("name") for match in _OBJECT_VARIABLE.finditer(code)
+    }
+    if not objects:
+        return code
+    code = _POINTER.sub(r"thread \g<type>& \g<name>", code)
+    code = re.sub(r"\bthread\s+thread\b", "thread", code)
+    names = "|".join(sorted(objects))
+    code = re.sub(rf"(?<=[(,=])(\s*)&\s*({names})\b(?!\s*[.\[(])", r"\1\2", code)
+    if pointers:
+        chosen = "|".join(sorted(pointers))
+        code = re.sub(rf"\(\s*\*\s*({chosen})\s*\)", r"\1", code)
+    return re.sub(
+        rf"(?<![\w.])(?:\(\s*({names})\s*\)|({names})\b)\s*(?:->|\.)(?=\s*[A-Za-z_])",
+        r"\1\2.",
+        code,
+    )
+
+
 # Queries ------------------------------------------------------------------------------------------------------------
 
 
@@ -333,6 +386,8 @@ def _rewrite_query_operations(code):
             text = f"{_PREFIX}intersection_type({receiver}.CommittedStatus())"
         elif method == "get_candidate_intersection_type":
             text = f"{_PREFIX}intersection_type({receiver}.CandidateType() + 1u)"
+        elif method == "get_intersection_params":
+            text = f"{_PREFIX}params_of({receiver}.RayFlags())"
         elif method in _QUERY_GETTERS:
             operation = _QUERY_GETTERS[method]
             result = _RESULT_TYPES.get(METAL_RAY_QUERY_RETURN_TYPES[operation])
@@ -359,7 +414,8 @@ def _with_lines(text, replaced):
 def _reset_statement(receiver, arguments, params):
     flags, mask = "0u", "0xFFFFFFFFu"
     rest = arguments[2:]
-    if rest and re.sub(r"\W", "", rest[-1]) in params:
+    named = re.search(r"\w+", rest[-1]) if rest else None
+    if named and (len(rest) == 2 or named.group() in params):
         flags = f"{rest.pop()}.flags"
     if rest:
         mask = rest.pop(0)
@@ -475,6 +531,16 @@ _SETTINGS = {
     "assume_identity_transforms": ("bool", ""),
 }
 
+_GETTERS = {
+    "get_forced_opacity": ("forced_opacity", "flags & 0x3u"),
+    "get_triangle_cull_mode": (
+        "triangle_cull_mode",
+        "(flags & 0x10u) != 0u ? 2u : (flags >> 5u) & 0x1u",
+    ),
+    "get_opacity_cull_mode": ("opacity_cull_mode", "(flags >> 6u) & 0x3u"),
+    "get_geometry_cull_mode": ("geometry_cull_mode", "(flags >> 8u) & 0x3u"),
+}
+
 _ZERO3 = "float3(0.0f)"
 _NO_HIT = {
     "float": "0.0f",
@@ -506,6 +572,8 @@ _RESULT_MEMBERS = {
 def _library_source(code, tags):
     """The declarations of the library structures that ``code`` uses."""
     needed = {name for name in _NAMES if re.search(rf"\b{_PREFIX}{name}\b", code)}
+    if re.search(rf"\b{_PREFIX}params_of\b", code):
+        needed.add("intersection_params")
     if "intersector" in needed:
         needed.update(("intersection_result", "ray"))
     settings = "uint flags;"
@@ -515,6 +583,12 @@ def _library_source(code, tags):
                 needed.add(parameter)
                 parameter = f"{_PREFIX}{parameter}"
             settings += f" void {method}({parameter} value) {{ {statement} }}"
+    getters = ""
+    for method, (result, value) in _GETTERS.items():
+        if re.search(rf"\b{method}\s*\(", code):
+            needed.update((result, "intersection_params"))
+            result = f"{_PREFIX}{result}"
+            getters += f" {result} {method}() const {{ return {result}({value}); }}"
     if "intersection_result" in needed:
         needed.add("intersection_type")
     parts = [_enumeration(name) for name in _ENUMERATIONS if name in needed]
@@ -533,8 +607,13 @@ def _library_source(code, tags):
         )
     if "intersection_params" in needed:
         parts.append(
-            f"struct {_PREFIX}intersection_params {{ {settings}\n"
+            f"struct {_PREFIX}intersection_params {{ {settings}{getters}\n"
             f"{_PREFIX}intersection_params() : flags(0u) {{}} }};"
+        )
+    if re.search(rf"\b{_PREFIX}params_of\b", code):
+        params = f"{_PREFIX}intersection_params"
+        parts.append(
+            f"{params} {_PREFIX}params_of(uint flags) {{ {params} read; read.flags = flags; return read; }}"
         )
     if "intersector" in needed:
         reads = " ".join(

@@ -259,6 +259,7 @@ from .struct_instance_parameters import struct_instance_parameter_template_names
 from .struct_packing import mark_pragma_packed_structs
 from .structure_callees import functions_called_by_structures, structures_that_call
 from .swizzle_types import infer_swizzle_type
+from .template_argument_text import literal_template_arguments
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
 from .template_template_parameters import (
@@ -267,6 +268,7 @@ from .template_template_parameters import (
 )
 from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
+from .unnamed_array_parameters import name_array_parameters
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
     per_type_template_names,
@@ -510,12 +512,13 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = literal_template_arguments(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = declare_application_types(read_c_linkage(code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
-        code = normalize_typedef_declarators(code)
+        code = name_array_parameters(normalize_typedef_declarators(code))
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)

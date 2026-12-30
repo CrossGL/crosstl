@@ -72,12 +72,9 @@ class OpenGLStageFunctionMixin:
 
                 member_type = member_info["type"]
                 count = info["count"]
-                array_type = (
-                    f"{member_type}[{count}]"
-                    if count is not None
-                    else f"{member_type}[]"
-                )
-                declaration = format_c_style_array_declaration(array_type, output_name)
+                # The vertices or primitives come first, then the member's own elements.
+                elements = f"{output_name}[{'' if count is None else count}]"
+                declaration = format_c_style_array_declaration(member_type, elements)
                 prefix = self.mesh_output_declaration_prefix(
                     member, role, layouts.get((role, output_name))
                 )
@@ -918,14 +915,15 @@ class OpenGLStageFunctionMixin:
                 seen_entries.add(id(func))
                 if entry_declares_parameter_struct(func):
                     return True
-                # Only vertex and fragment entry points flatten the locals of the structure they return into stage
+                # Only vertex and fragment entry points flatten locals of the structure they return into stage
                 # variables; any other local of that type is an ordinary structure value.
-                flattened = stage_name in {"vertex", "fragment"} and struct_name == (
+                if stage_name in {"vertex", "fragment"} and struct_name == (
                     self.type_node_name(getattr(func, "return_type", None))
-                )
-                if not flattened and self.function_body_declares_type(
-                    func, struct_name
                 ):
+                    declares = self.declares_stage_output_values(func)
+                else:
+                    declares = self.function_body_declares_type(func, struct_name)
+                if declares:
                     return True
 
         for func in getattr(ast, "functions", []) or []:

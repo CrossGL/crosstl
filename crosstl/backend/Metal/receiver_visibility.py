@@ -90,14 +90,20 @@ def parameter_scope_end(
     start = declaration.end()
     body = scopes[next_scope] if next_scope < len(scopes) else (len(masked), None)
     end = masked.find(";", start, body[0])
-    rest = masked[start : body[0] if end < 0 else end]
-    depth = 0
-    for character in rest:
-        depth += (character == "(") - (character == ")")
-        if depth < 0:
-            break
-    else:
+    stop = body[0] if end < 0 else end
+    # Most declarations have no closing parenthesis before the next brace
+    # or semicolon. Only nested expressions need a balance check.
+    close = masked.find(")", start, stop)
+    if close < 0:
         return None
+    if masked.find("(", start, close) >= 0:
+        depth = 0
+        for character in masked[start:stop]:
+            depth += (character == "(") - (character == ")")
+            if depth < 0:
+                break
+        else:
+            return None
     head = declaration.start()
     if _IF_HEAD_RE.search(masked, max(0, head - 32), head):
         # Also visible in the ``else`` branch.

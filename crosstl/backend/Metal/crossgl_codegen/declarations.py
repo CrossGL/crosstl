@@ -7,6 +7,7 @@ from ....translator.codegen.array_utils import (
     split_array_type_suffix,
 )
 from ....translator.host_workgroup_size import host_workgroup_size_attribute_text
+from ..array_braces import without_array_braces
 from ..array_designators import (
     has_array_designators,
     positional_array_initializer,
@@ -39,6 +40,10 @@ from .support import (
     MetalScalarAliasResolutionError,
     MetalStaticConstantResolutionError,
 )
+
+# ``thread float[4] v`` would be a pointer that the function may move, as C's array parameters are. A reference to an
+# array is the array itself, which ``v = w`` copies into.
+_THREAD_ARRAY_RE = re.compile(r"^thread (?=[\w<>, ]+\[)")
 
 
 class MetalDeclarationMixin:
@@ -91,6 +96,7 @@ class MetalDeclarationMixin:
         self.current_variable_type_qualifiers = {}
         self.metal_source_overload_groups = {}
         self.metal_source_overload_output_names = {}
+        self.metal_source_overload_declarations = {}
         self.global_storage_texture_names = set()
         self.current_storage_texture_names = set()
         self.global_structured_buffer_names = set()
@@ -346,14 +352,19 @@ class MetalDeclarationMixin:
         )
 
     def array_initializer_without_designators(self, declaration, initializer):
-        """``initializer`` of ``declaration`` with its C array designators resolved to positions.
+        """``initializer`` of ``declaration`` with its C array designators resolved to positions, one brace per array.
 
         See :mod:`array_designators`; any other initializer is returned unchanged.
         """
         if not isinstance(declaration, VariableNode) or not has_array_designators(
             initializer
         ):
-            return initializer
+            return without_array_braces(
+                self,
+                initializer,
+                getattr(declaration, "vtype", None),
+                len(getattr(declaration, "array_sizes", None) or []),
+            )
         element_type = getattr(declaration, "vtype", None)
         extents = list(getattr(declaration, "array_sizes", None) or [])
         if not extents:
@@ -986,6 +997,13 @@ class MetalDeclarationMixin:
         finally:
             var.name = original_name
 
+    @staticmethod
+    def copied_array_declaration(var, declaration):
+        """``declaration`` without the word that makes an array parameter a pointer, where ``var`` is copied as a whole."""
+        if getattr(var, "is_copied_whole", False):
+            return _THREAD_ARRAY_RE.sub("", declaration)
+        return declaration
+
     def with_parameter_direction_qualifier(
         self, var, declaration, semantic_context=None
     ):
@@ -1013,9 +1031,10 @@ class MetalDeclarationMixin:
             return declaration
         if is_reference and not is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
-            return f"inout {declaration}"
+            return f"inout {self.copied_array_declaration(var, declaration)}"
         if is_reference and is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
+            declaration = self.copied_array_declaration(var, declaration)
             if self.standard_array_of_pointers(var):
                 return declaration  # ``const`` elements would point to other types than the argument's.
             return f"in {declaration}"

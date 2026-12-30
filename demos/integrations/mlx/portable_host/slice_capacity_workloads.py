@@ -6,6 +6,14 @@ from demos.integrations.mlx.portable_host import slice_update_workloads as small
 from demos.integrations.mlx.portable_host.copy_layout import destination_indices
 from demos.integrations.mlx.portable_host.runtime import BOOLEAN_GUARD, COPY_GUARD
 
+# The copy kernel handles two elements per X group and one per Y or Z
+# group. Leave a single element or row after the first 65,535 groups.
+COPY_TAILS = {
+    "copy-x": (1, 131071),
+    "copy-y": (65536, 2),
+    "copy-z": (65536, 1, 2),
+}
+
 
 def cases():
     for dtype in small.copies.STORAGE_DTYPES:
@@ -27,11 +35,14 @@ def cases():
             "layout": "boundary",
             "count": count,
         }
+    for layout in COPY_TAILS:
+        yield {"dtype": "float32", "operation": "replace", "layout": layout}
 
 
 def arrays(np, case):
     layout, dtype = case["layout"], case["dtype"]
     shape = {
+        **COPY_TAILS,
         "column": (2048, 32),
         "strided": (2048, 64),
         "rank3": (4, 257, 256),
@@ -39,7 +50,12 @@ def arrays(np, case):
     }.get(layout, (1026, 128))
     # Retain guard rows around the view and use nonuniform values within it.
     root_shape = (shape[0] + 2, *shape[1:])
-    data = (np.arange(math.prod(root_shape)) % 17).reshape(root_shape)
+    data = np.arange(math.prod(root_shape)).reshape(root_shape)
+    if layout not in COPY_TAILS:
+        # Retain the existing pattern except on the split copies. Their
+        # tails begin at 131070, a multiple of 17, so a repeated pattern
+        # would hide a read from the start of the input.
+        data %= 17
     if dtype == "bool_":
         data = data % 3 == 0
     elif dtype == "float32":
@@ -49,7 +65,9 @@ def arrays(np, case):
     root = data.astype(dtype)
     base = root[1:-1]
     region = (slice(1, -1),) + tuple(slice(None) for _ in shape[1:])
-    if layout == "column":
+    if layout in COPY_TAILS:
+        region = (slice(None),) * (base.ndim - 1) + (slice(0, 1),)
+    elif layout == "column":
         region = (slice(None), slice(0, 1))
     elif layout == "strided":
         region = (slice(None), slice(None, None, 2))
@@ -59,7 +77,9 @@ def arrays(np, case):
         region = (slice(None), slice(-1, None))
     selected = base[region]
     update = ((np.arange(selected.size) % 3) + 1).reshape(selected.shape).astype(dtype)
-    if layout in {"column", "broadcast"}:
+    if layout in COPY_TAILS:
+        update = np.broadcast_to(np.asarray(-7, dtype=dtype), selected.shape)
+    elif layout in {"column", "broadcast"}:
         update = np.broadcast_to(np.asarray(6, dtype=dtype), selected.shape)
     elif layout == "alias":
         update = base[1:-1, ::-1]
@@ -94,7 +114,13 @@ def storage_values(np, value, target):
 
 
 def compare_event(actual, expected):
-    if any(actual.get(key) != value for key, value in expected.items()):
+    for key, value in expected.items():
+        observed = actual.get(key)
+        if isinstance(value, list):
+            if same_values(observed, value):
+                continue
+        elif observed == value:
+            continue
         raise ValueError("Slice capacity copy evidence differs")
 
 
@@ -104,6 +130,51 @@ def same_values(actual, expected):
         and len(actual) == len(expected)
         and all(type(a) is type(b) and a == b for a, b in zip(actual, expected))
     )
+
+
+def _copy_tails(np, events, target, base, update, region, strides):
+    """Check both the initial full copy and the first-column replacement."""
+    axis, limit = (-1, 131070) if base.shape[0] == 1 else (0, 65535)
+    current = np.zeros_like(base)
+    cursor = 0
+    for source, destination in ((base, current), (update, current[region])):
+        source_strides = small.copies.metadata(source, strides, 0, False, base)[
+            "sourceStrides"
+        ]
+        for first in range(0, source.shape[axis], limit):
+            if cursor == len(events):
+                raise ValueError("Slice capacity copy dispatch is missing")
+            event = events[cursor]
+            index = [slice(None)] * source.ndim
+            index[axis] = slice(first, first + limit)
+            block = source[tuple(index)]
+            previous = small.copies.words(np, current) + COPY_GUARD
+            destination[tuple(index)] = block
+            expected = small.copy_event(
+                np, target, block, current, strides, first * strides[axis], cursor > 0
+            )
+            # A one-row tail retains the parent's strides. Deriving its
+            # layout in isolation would zero the singleton dimension.
+            metadata = expected["copyMetadata"]
+            metadata["sourceStrides"] = source_strides
+            compare_event(event, expected)
+            # The base is contiguous. The broadcast update uploads only
+            # its one physical source word, including for the last row.
+            words = small.copies.words(np, block.reshape(-1)[: metadata["sourceCount"]])
+            inputs = event.get("inputs", {})
+            for name, values in (("src", words), ("dst", previous)):
+                binding = inputs.get(
+                    name + "Buffer" if target == "opengl" else name, {}
+                )
+                if (
+                    binding.get("dtype") != "uint32"
+                    or binding.get("shape") != [len(values)]
+                    or not same_values(binding.get("values"), values)
+                ):
+                    raise ValueError("Slice capacity copy upload differs")
+            cursor += 1
+    if cursor != len(events):
+        raise ValueError("Slice capacity copy contains extra launches")
 
 
 def validate_case(case, events, target):
@@ -119,6 +190,9 @@ def validate_case(case, events, target):
         or any(event.get("target") != target for event in events)
     ):
         raise ValueError("Slice capacity native trace is incomplete")
+    if case["layout"] in COPY_TAILS:
+        _copy_tails(np, events, target, base, update, region, strides)
+        return
     compare_event(events[0], small.copy_event(np, target, base, base, strides))
     normalized = [part.indices(size) for part, size in zip(region, base.shape)]
     offset = sum(start * stride for (start, _, _), stride in zip(normalized, strides))

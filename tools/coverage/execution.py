@@ -114,30 +114,38 @@ from . import (
     gles_compute,
     gles_from_opencl,
     gles_vulkan,
+    glsl_opencl_desktop,
     half_words,
     hlsl_barrier,
     lanes,
     lowering,
+    nearest_even,
     opencl_compute,
     opencl_from_gles,
-    opengl_counter_pairs,
+    opengl_pairs,
+    opengl_sampler_pairs,
     ray_addresses,
+    rust_matrices,
     rust_runtime_arrays,
+    scalar_operators,
     slang_dst,
     tint,
     validators,
     vulkan_draws,
+    vulkan_to_opencl,
     webgl,
     webgl_pairs,
+    wgsl_samples,
     workgroup_barrier,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
+from .slang_heaps import SlangHeapProbe
 from .storage_probes import (
     BufferProbe,
     CounterProbe,
+    RepeatedProbe,
     SlangWordProbe,
-    VulkanESProbe,
     buffer_probe,
 )
 from .storage_writes import expected as expected_storage_write
@@ -151,6 +159,7 @@ _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 DIRECT_PAIRS = {
     ("opencl", "gles"): gles_from_opencl,
     ("gles", "opencl"): opencl_from_gles,
+    **{(origin, "opencl"): vulkan_to_opencl for origin in vulkan_to_opencl.LANGUAGES},
 }
 
 # Runtime comparisons and driver links can both launch native compiler processes.
@@ -278,6 +287,7 @@ _RUST_GPU_CHECKED = {
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
 LOST_INVARIANCE = "drops the native position invariance guarantee"
+LOST_CONSERVATIVE_DEPTH = "drops the native depth_greater guarantee"
 LOST_BARRIER = "drops workgroup synchronization before the shared read"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
@@ -311,7 +321,14 @@ def failure(detail: str) -> str:
         return (
             REJECTED if reason.startswith("invalid WebGPU translation:") else DIVERGED
         )
-    said = (DIVERGED, REBOUND, LOST_INVARIANCE, LOST_BARRIER, *_BROKEN.values())
+    said = (
+        DIVERGED,
+        REBOUND,
+        LOST_INVARIANCE,
+        LOST_CONSERVATIVE_DEPTH,
+        LOST_BARRIER,
+        *_BROKEN.values(),
+    )
     return next((text for text in said if f"the translation {text}" in first), "")
 
 
@@ -413,8 +430,12 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
-    if vulkan_draws.accepts(result):
+    if vulkan_draws.accepts(result) or wgsl_samples.accepts(result):
         return True
+    if opengl_sampler_pairs.direct(result):
+        return opengl_sampler_pairs.accepts(result)
+    if opengl_pairs.applies(result):
+        return opengl_pairs.accepts(result)
     if result.feature.language == "webgl":
         if result.into in webgl_pairs.DEVICES:
             return webgl_pairs.accepts(result)
@@ -422,6 +443,7 @@ def executable(result: Result) -> bool:
     if result.feature.language == "gles" and result.feature.stage in (
         "vertex",
         "geometry",
+        "tessellation-control",
         "tessellation-evaluation",
         "fragment",
     ):
@@ -433,8 +455,6 @@ def executable(result: Result) -> bool:
         result.feature
     ):
         return False
-    if opengl_counter_pairs.applies(result):
-        return opengl_counter_pairs.accepts(result)
     if gles_vulkan.accepts(result):
         return input_buffers(result.sources[0]) == ("fin",)
     if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
@@ -736,7 +756,7 @@ def inputs(buffer: str, atomic: bool = False):
 
 
 def direct_inputs(name: str, buffer: str):
-    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    """Inputs for direct readbacks, including comparison ties and conditional writes."""
     import numpy as np
 
     if name == "short-circuit-logic":
@@ -745,7 +765,10 @@ def direct_inputs(name: str, buffer: str):
             return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
         if buffer == "iin":
             return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
-    return inputs(buffer)
+    values = inputs(buffer)
+    if buffer == "iin" and name in scalar_operators.NAMES:
+        scalar_operators.seed(name, values, THREADS)
+    return values
 
 
 def short_circuit_writes(kind: str, words) -> bool:
@@ -767,9 +790,14 @@ def probe_inputs(feature: Feature, buffer: str):
     if buffer == "fin" and feature.language == "rust":
         from . import rust_rotations
 
-        if feature.name in rust_rotations.EXPRESSIONS:
+        if (
+            feature.name in rust_rotations.EXPRESSIONS
+            or rust_rotations.needs_unit_input(feature)
+        ):
             return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
+    if buffer == "iin" and scalar_operators.accepts(feature):
+        scalar_operators.seed(feature.name, data, THREADS)
     if (
         buffer == "fin"
         and feature.language == "rust"
@@ -1437,6 +1465,7 @@ def _case(
     slots=None,
     omitted_input=False,
     word_reference=None,
+    allow_zero_sign=False,
     receiver: BufferProbe | None = None,
     storage_write=None,
     storage_positions=(),
@@ -1450,6 +1479,11 @@ def _case(
     reads_storage = storage_write is not None or update is not None
     if receiver and identity.endswith("-translated"):
         receiver, data = receiver.translated(data)
+    cbv = None
+    if isinstance(receiver, RepeatedProbe):
+        translated = identity.endswith("-translated")
+        cbv = receiver.binding(translated)
+        constants = receiver.upload(constants, translated)
 
     def check(_, output):
         capture[identity] = np.array(output)
@@ -1471,7 +1505,12 @@ def _case(
                 return False, {
                     "reason": f"the native {operation} has an incomplete readback"
                 }
-            wrong = np.flatnonzero(output != expected)
+            different = output != expected
+            if allow_zero_sign:
+                # A module without SignedZeroInfNanPreserve may change the
+                # sign of zero. Keep the actual words for the row comparison.
+                different &= ((output | expected) & 0x7FFFFFFF) != 0
+            wrong = np.flatnonzero(different)
             if len(wrong):
                 i = wrong[0]
                 if i >= active:
@@ -1531,7 +1570,13 @@ def _case(
             if language == "hlsl" and isinstance(receiver, CounterProbe)
             else None
         ),
+        d3d12_cbv=cbv,
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
+        slang_heap=(
+            (receiver.operation, receiver.output and identity.endswith("-translated"))
+            if isinstance(receiver, SlangHeapProbe)
+            else None
+        ),
         storage_write=storage_write,
         storage_positions=storage_positions,
         image_update=update,
@@ -1567,6 +1612,7 @@ def rebinding(
     translated_input_count: int | None = None,
     omitted: str = "",
     queue: CounterProbe | None = None,
+    repeated: RepeatedProbe | None = None,
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
@@ -1599,6 +1645,7 @@ def rebinding(
                 slots=slots,
                 omitted_input=role == omitted,
                 d3d12_queue=queue.uav(role == "translated") if queue else None,
+                d3d12_cbv=repeated.binding(role == "translated") if repeated else None,
             )
             objections.append("")
         except WorkgroupSizeUnread:
@@ -1647,12 +1694,18 @@ def _execute(
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
     rebound, comparisons, skipped = {}, {}, {}
     repeats = {}
+    halfway = {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
         omitted = ""
         dst_reference = None
+        matrix_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        heap = isinstance(receiver, SlangHeapProbe)
+        if heap and runtime != "vulkan-lavapipe":
+            skipped[index] = "the descriptor probe requires lavapipe with storage-buffer array indexing"
+            continue
         if (
             isinstance(receiver, SlangWordProbe)
             and selection["spirv"][0][0].id != "vulkan-lavapipe"
@@ -1711,6 +1764,17 @@ def _execute(
             roles = ("native", "translated")
             errors = {"native": [], "translated": []}
             ends, sources = languages(result), result.sources
+            if runtime == "vulkan-lavapipe" and (
+                method := rust_matrices.operation(result)
+            ):
+                matrix_reference = rust_matrices.reference(
+                    method, names, data, THREADS, WORDS, _UNWRITTEN
+                )
+                if matrix_reference is None:
+                    skipped[index] = (
+                        "its native Mat4 probe needs one float input buffer"
+                    )
+                    continue
             if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
                 dst_reference = slang_dst.reference(
                     names, data, THREADS, WORDS, SPAN, _UNWRITTEN
@@ -1830,7 +1894,7 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        word_reference = dst_reference or half_reference
+        word_reference = dst_reference or half_reference or matrix_reference
         dxil_barrier = None
         if lanes.checked_group_barrier(result.feature):
             warp = (
@@ -1882,6 +1946,23 @@ def _execute(
                     rebound[index] = LOST_BARRIER
         if word_reference is not None:
             within, floating = None, False
+        elif scalar_operators.accepts(result.feature):
+            if names != ("iin",):
+                skipped[index] = "the scalar operator needs a single integer input"
+                continue
+            word_reference = scalar_operators.reference(
+                result.feature.name,
+                data[0],
+                THREADS,
+                WORDS,
+                _UNWRITTEN,
+                native=(
+                    (result.sources[0], texts[0])
+                    if runtime == "vulkan-lavapipe" and not result.reference
+                    else None
+                ),
+            )
+            within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
             # an exact word transfer, even when its output type is float.
@@ -1894,6 +1975,18 @@ def _execute(
         else:
             within = None
             floating = _writes_floats(texts[0], runs_as)
+        ties = None
+        if nearest_even.accepts(result, runtime):
+            ties = nearest_even.alternate(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if ties is None:
+                skipped[index] = (
+                    "cannot verify the halfway rounding probe's input layout"
+                )
+                continue
+            if all(nearest_even.PRESERVES_ZERO.search(text) for text in texts):
+                within = None
         comparisons[index] = (
             exact_words(result.feature, runs_as, texts[0]),
             within,
@@ -1905,7 +1998,8 @@ def _execute(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             paths.append(path)
-        profiled = isinstance(receiver, VulkanESProbe)
+        repeated = isinstance(receiver, RepeatedProbe)
+        profiled = via_spirv and repeated
         checked_layout = profiled or (via_spirv and rust_runtime_arrays.accepts(result))
         if checked_layout:
             native_error, changed = (
@@ -1931,12 +2025,16 @@ def _execute(
                 # Reflected bindings could silently follow a misplaced block.
                 # Establish a native verdict before reporting the static disagreement.
                 rebound[index] = f"Translation not dispatched: {changed}"
-        block = (
-            receiver.operation in gles_vulkan.OFFSETS
-            if profiled
-            else declares_constants(runs_as, paths[0], input_count=len(data))
-        )
-        constants = CONSTANTS if block else None
+        if heap:
+            constants = receiver.constants()
+            block = constants is not None
+        else:
+            block = (
+                receiver.operation in gles_vulkan.OFFSETS
+                if repeated
+                else declares_constants(runs_as, paths[0], input_count=len(data))
+            )
+            constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
         native_slots = receiver.slots(False) if receiver else None
@@ -1994,15 +2092,15 @@ def _execute(
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
             )
-            if profiled:
-                # A second payload catches hard-coded values or exchanged image bindings.
+            if repeated or heap:
+                # A second payload catches hard-coded values or exchanged bindings.
                 second = repeats[identity] = f"alternate-{identity}"
                 probe, payload = receiver.alternate(constants)
                 alternate = _case(
                     second,
                     path,
                     runs_as,
-                    data,
+                    probe.inputs() if heap else data,
                     payload,
                     outputs,
                     group,
@@ -2020,8 +2118,33 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
-        if index in rebound or checked_layout or isinstance(receiver, SlangWordProbe):
-            # The Slang address table and pointer origin are checked in
+            elif ties is not None:
+                # Reuse the exact modules and bindings, retaining the entire
+                # first dispatch. Only the native shader supplies a reference.
+                second = halfway[identity] = f"halfway-{identity}"
+                payload, reference = ties
+                cases.append(
+                    _case(
+                        second,
+                        path,
+                        runs_as,
+                        payload,
+                        constants,
+                        outputs,
+                        group,
+                        slots=case.slots,
+                        word_reference=reference if role == "native" else None,
+                        allow_zero_sign=not nearest_even.PRESERVES_ZERO.search(text),
+                    )
+                )
+                environments[second] = environments[identity]
+        if (
+            index in rebound
+            or checked_layout
+            or heap
+            or isinstance(receiver, SlangWordProbe)
+        ):
+            # The Slang pointer and descriptor accesses are checked in
             # each harness job before dispatch. Other layouts were checked above.
             continue
         rebound[index] = rebinding(
@@ -2038,6 +2161,7 @@ def _execute(
                 else None
             ),
             omitted=omitted,
+            repeated=receiver if repeated else None,
         )
     if not cases:
         return {}, skipped
@@ -2060,6 +2184,8 @@ def _execute(
             environment=environment,
         )
     ]
+    if halfway:
+        records = nearest_even.combine(records, outputs, halfway, THREADS * WORDS)
     if repeats:
         records = gles_vulkan.combine(records, outputs, repeats)
     found = {}
@@ -2271,6 +2397,10 @@ def _judge(
         first, _, rest = found.partition("\n")
         if receiver:
             rest += f"\nReadback words are {receiver.description}."
+        elif nearest_even.accepts(result, runtime):
+            rest += (
+                f"\nWords {THREADS * WORDS} onward are the halfway rounding dispatch."
+            )
         detail = f"{where}, the translation {first}\n{rest}{stand_in}"
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     return replace(result, runtime=runtime)
@@ -2368,6 +2498,8 @@ _WGSL_WORKGROUP_ARRAYS = _WGSL_SHARED_ARRAYS | {"specialization-array-size"}
 def _webgpu(result: Result) -> bool:
     """Compare two WGSL shaders directly on WebGPU."""
     feature = result.feature
+    if feature.stage == "fragment":
+        return wgsl_samples.accepts(result)
     if result.into:
         if not (
             result.into == result.reference == "wgsl"
@@ -2389,14 +2521,10 @@ _WEBGPU = "webgpu-vulkan"
 
 def _run_webgpu(result: Result) -> Result:
     runtime = _WEBGPU
-    words = None
-    if result.feature.name != "subgroupElect":
-        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
-        # negative float or changing a signed word in the JSON transport.
-        (name,) = input_buffers(result.sources[0])
-        values = probe_inputs(result.feature, name)
-        words = values[:THREADS].view("uint32").tolist()
-    matches, detail = tint.compare(result.sources, words)
+    if wgsl_samples.accepts(result):
+        matches, detail = wgsl_samples.compare(result)
+    else:
+        matches, detail = _workgroup_comparison(result)
     if matches is None:
         return replace(result, unrun=f"on {runtime}, {detail}")
     if matches:
@@ -2413,6 +2541,17 @@ def _run_webgpu(result: Result) -> Result:
         outcome="wrong",
         detail=f"on {runtime}, the translation {reason}\n{detail}",
     )
+
+
+def _workgroup_comparison(result: Result) -> tuple[bool | None, str]:
+    words = None
+    if result.feature.name != "subgroupElect":
+        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
+        # negative float or changing a signed word in the JSON transport.
+        (name,) = input_buffers(result.sources[0])
+        values = probe_inputs(result.feature, name)
+        words = values[:THREADS].view("uint32").tolist()
+    return tint.compare(result.sources, words)
 
 
 # A mixed check reports one replayable runtime for the pair of devices.
@@ -2735,10 +2874,10 @@ def run(
     WGSL pair also accepts the recorded pair of runtime names. A result the selected runtime did not run,
     or ran without a verdict, says why in ``unrun``.
     """
-    runtimes = opengl_counter_pairs.expand(runtimes)
-    counter_devices = runtimes == "available" or set(
-        opengl_counter_pairs.DEVICES.values()
-    ).issubset(runtimes.split(","))
+    runtimes = opengl_pairs.expand(runtimes)
+    gl_devices = runtimes == "available" or set(opengl_pairs.DEVICES.values()).issubset(
+        runtimes.split(",")
+    )
     # A recorded mixed runtime selects both the source and target devices on replay.
     runtimes = runtimes.replace(_MIXED, _WEBGPU + ",")
     runtimes = runtimes.replace("-to-" + _WEBGPU, "," + _WEBGPU)
@@ -2754,12 +2893,14 @@ def run(
     separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
     separate.update(webgl_pairs.device(t) for t in webgl_pairs.DEVICES)
     separate.update(host.RUNTIME for host in DIRECT_PAIRS.values())
+    separate.add(glsl_opencl_desktop.RUNTIME)
     compute_pairs = {}
     browser_pairs = []
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
-    counters = []
+    gl_pairs = []
+    samplers = []
     draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
@@ -2773,6 +2914,12 @@ def run(
                 )
             continue
         if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
+            if (
+                host is vulkan_to_opencl
+                and result.feature.language == "glsl"
+                and glsl_opencl_desktop.selected(selected)
+            ):
+                host = glsl_opencl_desktop
             result = replace(
                 result, runtime="", linked="", unrun="", runtime_failures={}
             )
@@ -2803,16 +2950,29 @@ def run(
         if vulkan_draws.accepts(result):
             draws.append((index, result))
             continue
-        if opengl_counter_pairs.applies(result):
+        if opengl_sampler_pairs.direct(result):
             result = replace(result, runtime="", linked="", unrun="")
-            if counter_devices:
-                counters.append((index, result))
+            results[index] = result
+            if "available" in selected or opengl_sampler_pairs.RUNTIME in selected:
+                samplers.append((index, result))
             else:
                 results[index] = replace(
-                    result, unrun=opengl_counter_pairs.NOT_SELECTED
+                    result, unrun=opengl_sampler_pairs.NOT_SELECTED
                 )
             continue
+        if opengl_pairs.applies(result):
+            result = replace(result, runtime="", linked="", unrun="")
+            if gl_devices:
+                gl_pairs.append((index, result))
+            else:
+                results[index] = replace(result, unrun=opengl_pairs.NOT_SELECTED)
+            continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
+        if wgsl_samples.accepts(result):
+            result = replace(result, runtime="", runtime_failures={}, unrun="")
+            if not webgpu:
+                results[index] = replace(result, unrun=wgsl_samples.NOT_SELECTED)
+                continue
         if webgpu and _webgpu(result):
             results[index] = _run_webgpu(result)
             used.add(results[index].runtime)
@@ -2869,13 +3029,19 @@ def run(
                 if not checked.runtime and checked.unrun:
                     checked = replace(checked, unrun=f"on {device}, {checked.unrun}")
                 results[index] = checked
-        if counters:
-            for index, checked in opengl_counter_pairs.run(
-                counters, Path(scratch, "counters")
+        if samplers:
+            from . import linking
+
+            for index, checked in linking.readbacks(
+                samplers, Path(scratch, "gl-samplers"), workers, api="opengl"
             ):
                 results[index] = checked
+                used.add(checked.runtime)
+        if gl_pairs:
+            for index, checked in opengl_pairs.run(gl_pairs, Path(scratch, "gl-pairs")):
+                results[index] = checked
                 if checked.runtime:
-                    used.update(opengl_counter_pairs.DEVICES.values())
+                    used.update(opengl_pairs.DEVICES.values())
         for language, items in direct.items():
             if not items:
                 continue
@@ -2981,9 +3147,11 @@ def _gles_vulkan_row(result: Result) -> bool:
 def _label(result: Result) -> str:
     if _gles_vulkan_row(result):
         return "gles (Vulkan)"
+    if opengl_sampler_pairs.direct(result):
+        return "glsl (OpenGL fragment samplers)"
     own = result.feature.language
-    if opengl_counter_pairs.applies(result):
-        return f"{own} to {result.into} (atomic counters)"
+    if opengl_pairs.applies(result):
+        return f"{own} to {result.into} ({opengl_pairs.label(result)})"
     return f"{own} to {result.into}" if result.into and result.into != own else own
 
 
@@ -3010,7 +3178,7 @@ def unlowered(results: list[Result]) -> list[str]:
             and (r.feature.language, r.into) not in DIRECT_PAIRS
             and executable(r)
             and _attempted(r)
-            and not opengl_counter_pairs.applies(r)
+            and not opengl_pairs.applies(r)
             and not _can_lower(set(languages(r)))
         }
     )
@@ -3051,21 +3219,28 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
     # A vertex capture, a fragment draw and a compute dispatch use different
     # pipelines. A result from one cannot prove that the others ran.
     def path(r):
+        if wgsl_samples.accepts(r):
+            return _label(r), "WebGPU fragment"
         return _label(r), r.feature.stage if vulkan_draws.accepts(r) else ""
 
-    ran = {
-        path(r)
-        for r in results
-        if r.runtime and not (_label(r) in needs_naga and r.runtime.startswith(_WEBGPU))
-    }
+    def ran_here(r):
+        if wgsl_samples.accepts(r):
+            return r.runtime == _WEBGPU
+        return r.runtime and not (
+            _label(r) in needs_naga and r.runtime.startswith(_WEBGPU)
+        )
+
+    ran = {path(r) for r in results if ran_here(r)}
     skipped = set(unlowered(results))
     tried = {
         path(r)
         for r in results
         if not r.reference
-        and r.unrun != opengl_counter_pairs.NOT_SELECTED
+        and r.unrun != opengl_pairs.NOT_SELECTED
+        and r.unrun != opengl_sampler_pairs.NOT_SELECTED
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
+        and r.unrun != wgsl_samples.NOT_SELECTED
         and all(r.unrun != host.NOT_SELECTED for host in DIRECT_PAIRS.values())
         and _attempted(r)
         and r.unrun != vulkan_draws.NOT_SELECTED

@@ -7,9 +7,9 @@ values: ``a[i++] = v``, ``int b = ++i``, ``x = y = 0``, ``while (n-- > 0)``.
 ``lower_value_side_effects`` rewrites one statement into a list of statements.
 The side effects run first, in left-to-right order, and the rest of the
 statement then reads the updated l-values, or a ``let`` copy of the prior value
-for a postfix operator. Reads that the source leaves unsequenced against those
-side effects (``i + i++``) are undefined in C, GLSL and HLSL, so any order is
-faithful. Conditional evaluation is not: ``wgsl_conditional_temporaries`` first
+for a postfix operator. An operand or argument that reads a variable which a later
+one changes (``i + i++``, ``--k * 10 + k--``) is kept in a ``let`` first, because
+compilers of the source languages evaluate from left to right. Conditional evaluation is not hoisted: ``wgsl_conditional_temporaries`` first
 moves a side effect in the right operand of ``&&`` or ``||`` or in a ternary
 branch into an ``if``, so that it does not run unconditionally. A ``for`` update with such side effects runs in the
 ``continuing`` block of a ``loop`` (``wgsl_loop_continuing``). So does a side effect whose
@@ -111,6 +111,35 @@ def contains_comma(value):
     return any(isinstance(node, CommaExpressionNode) for node in value.walk())
 
 
+def written_variable(node):
+    """The name of the variable that the increment or assignment ``node`` changes, or ``None``."""
+    target = node.operand if is_increment(node) else node.target
+    while True:
+        if isinstance(target, IdentifierNode):
+            return target.name
+        if isinstance(target, MemberAccessNode):
+            target = target.object_expr
+        elif isinstance(target, ArrayAccessNode):
+            target = target.array_expr
+        elif isinstance(target, SwizzleNode):
+            target = target.vector_expr
+        else:
+            return None
+
+
+def changes_value(later, earlier):
+    """Whether evaluating ``later`` can change what ``earlier``, which the source evaluates first, reads."""
+    if contains_comma(later):
+        return True
+    written = {
+        written_variable(node) for node in later.walk() if is_value_side_effect(node)
+    }
+    if not written:
+        return False
+    read = {node.name for node in earlier.walk() if isinstance(node, IdentifierNode)}
+    return bool(read) if None in written else not read.isdisjoint(written)
+
+
 def statement_operand_side_effects(expr):
     """True when a statement-level expression has side effects in a value position."""
     if isinstance(expr, ExpressionStatementNode):
@@ -155,6 +184,27 @@ def replaced(node, **fields):
 
 class WGSLValueSideEffectsMixin:
     """Statement lowering for side effects used as values; see the module docstring."""
+
+    # The names that the expressions of the program read and write, with those of the functions they call.
+    expression_effects = None
+
+    def runs_too_early(self, later, earlier):
+        """Whether ``earlier``, which the source evaluates first, has to be kept before the changes in ``later`` run."""
+        if changes_value(later, earlier):
+            return True
+        if self.expression_effects is None or not any(
+            isinstance(node, FunctionCallNode)
+            for operand in (later, earlier)
+            for node in operand.walk()
+        ):
+            return False
+        reads, writes = self.expression_effects.of(earlier)
+        for change in later.walk():
+            if is_value_side_effect(change):
+                read, written = self.expression_effects.of(change)
+                if written & (reads | writes) or read & writes:
+                    return True
+        return False
 
     def lower_value_side_effects(self, stmt):
         """The statements that replace ``stmt``, or None when it needs no lowering."""
@@ -314,7 +364,7 @@ class WGSLValueSideEffectsMixin:
         if isinstance(expr, BinaryOpNode):
             left = hoist(expr.left, prelude, conditional)
             right_conditional = conditional or expr.operator in SHORT_CIRCUIT_OPERATORS
-            if not right_conditional and contains_comma(expr.right):
+            if not right_conditional and self.runs_too_early(expr.right, expr.left):
                 left = self._saved_operand(expr, 0, left, prelude)
             right = hoist(expr.right, prelude, right_conditional)
             return replaced(expr, left=left, right=right)
@@ -332,18 +382,10 @@ class WGSLValueSideEffectsMixin:
                 getattr(expr, "function", None)
             ) or contains_value_side_effect(getattr(expr, "named_arguments", None)):
                 self.reject_unordered_side_effect(expr)
-            arguments, saved = [], 0
-            for argument in expr.arguments:
-                if not conditional and contains_comma(argument):
-                    for index in range(saved, len(arguments)):
-                        arguments[index] = self._saved_operand(
-                            expr, index, arguments[index], prelude
-                        )
-                    saved = len(arguments)
-                arguments.append(hoist(argument, prelude, conditional))
+            arguments = self.hoist_in_order(expr, expr.arguments, prelude, conditional)
             return replaced(expr, arguments=arguments)
         if isinstance(expr, ArrayLiteralNode):
-            elements = [hoist(item, prelude, conditional) for item in expr.elements]
+            elements = self.hoist_in_order(expr, expr.elements, prelude, conditional)
             return replaced(expr, elements=elements)
         if isinstance(expr, MemberAccessNode):
             return replaced(
@@ -355,6 +397,8 @@ class WGSLValueSideEffectsMixin:
             )
         if isinstance(expr, ArrayAccessNode):
             array_expr = hoist(expr.array_expr, prelude, conditional)
+            if not conditional:
+                array_expr = self.kept_indices(array_expr, expr.index_expr, prelude)
             index_expr = hoist(expr.index_expr, prelude, conditional)
             return replaced(expr, array_expr=array_expr, index_expr=index_expr)
         if isinstance(expr, CastNode):
@@ -362,6 +406,34 @@ class WGSLValueSideEffectsMixin:
                 expr, expression=hoist(expr.expression, prelude, conditional)
             )
         self.reject_unordered_side_effect(expr)
+
+    def hoist_in_order(self, expr, operands, prelude, conditional):
+        """The ``operands`` of ``expr`` with their side effects in ``prelude``, and the values that these change kept."""
+        lowered, saved = [], set()
+        for operand in operands:
+            for index, earlier in enumerate(operands[: len(lowered)]):
+                if index in saved or conditional:
+                    continue
+                if self.runs_too_early(operand, earlier):
+                    lowered[index] = self._saved_operand(
+                        expr, index, lowered[index], prelude
+                    )
+                    saved.add(index)
+            lowered.append(self.hoist_value_side_effects(operand, prelude, conditional))
+        return lowered
+
+    def kept_indices(self, place, later, prelude):
+        """``place`` with the values of its indices from before the side effects in ``later``: ``grid[i][i++]``."""
+        if isinstance(place, ArrayAccessNode):
+            inner = self.kept_indices(place.array_expr, later, prelude)
+            index = place.index_expr
+            if self.runs_too_early(later, index):
+                index = self._saved_operand(place, 1, index, prelude)
+            return replaced(place, array_expr=inner, index_expr=index)
+        if isinstance(place, MemberAccessNode):
+            inner = self.kept_indices(place.object_expr, later, prelude)
+            return replaced(place, object_expr=inner)
+        return place
 
     def hoist_comma_expression(self, expr, prelude, conditional):
         """Run the discarded operands of ``(a, b)`` as statements and return the hoisted ``b``."""

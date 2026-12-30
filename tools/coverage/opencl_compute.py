@@ -24,13 +24,16 @@ from . import (
     opencl_float_vectors,
     opencl_fp64,
     opencl_groups,
+    opencl_image_queries,
     opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,
     opencl_results,
+    opencl_rounding,
     opencl_subgroups,
     opencl_wide,
+    scalar_operators,
 )
 from .model import Feature, Result
 
@@ -69,6 +72,7 @@ _SCALAR_CHECKS = (
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,
+    opencl_rounding,
     opencl_wide,
 )
 
@@ -171,7 +175,7 @@ def output_difference(
 
 def exact_words(name, group):
     """A direct comparison that verifies more than one word per work item."""
-    for check in (opencl_float_vectors, opencl_fp64):
+    for check in (opencl_float_vectors, opencl_fp64, opencl_image_queries):
         if check.checked(name, group):
             return check
     return None
@@ -188,6 +192,10 @@ def accepts(result: Result) -> bool:
     if f.group in opencl_atomics.OPERATIONS:
         return opencl_atomics.accepts(f, result.sources, _KERNEL)
     check = scalar_check(f.name, f.group)
+    if check is opencl_rounding and (
+        result.into or result.reference or result.direction not in ("input", "output")
+    ):
+        return False
     if f.signature and f.group not in _GROUPS and not check:
         return False
     if not f.signature and f.name.startswith(
@@ -198,6 +206,14 @@ def accepts(result: Result) -> bool:
     if not re.search(r"\b[ifu]in\[", native):
         return False
     layout, translated = _layout_and_entry(native, translated, f)
+    if f.name in scalar_operators.NAMES and (
+        f.language != "opencl"
+        or result.into
+        or result.reference
+        or not scalar_operators.accepts(f)
+        or layout != (("iin",), "float")
+    ):
+        return False
     if (
         layout
         and layout[1] in {"float2", "uint2"}
@@ -266,18 +282,40 @@ def _kernel(queue, source):
     return kernel
 
 
-def _dispatch(queue, source, inputs, initial, local_size=1, *, grid=None):
-    import numpy as np
-    import pyopencl as cl
-
+def _dispatch(
+    queue, source, inputs, initial, local_size=1, *, grid=None, by_value=None
+):
     from . import execution
+
+    output, buffers = _prepare_buffers(queue, inputs, initial)
+    kernel = _kernel(queue, source)
+    global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
+    arguments = buffers if by_value is None else [*buffers, by_value]
+    kernel(queue, global_shape, local_shape, *arguments)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _run_buffers(queue, kernel, inputs, initial, grid, *, prefix=(), suffix=()):
+    """Launch with the image arguments on the declared side of the buffers."""
+    output, buffers = _prepare_buffers(queue, inputs, initial)
+    kernel(queue, *grid, *prefix, *buffers, *suffix)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _prepare_buffers(queue, inputs, initial):
+    import pyopencl as cl
 
     output = initial.copy()
     flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
     buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
-    kernel = _kernel(queue, source)
-    global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
-    kernel(queue, global_shape, local_shape, *buffers)
+    return output, buffers
+
+
+def _read_buffers(queue, inputs, initial, output, buffers):
+    """Read the full output and check every input and trailing guard."""
+    import numpy as np
+    import pyopencl as cl
+
     cl.enqueue_copy(queue, output, buffers[-1]).wait()
     for data, buf in zip(inputs, buffers[:-1]):
         after = np.empty_like(data)
@@ -304,11 +342,22 @@ def _compare(queue, name, group, sources, started):
     count = execution.THREADS * (2 if paired or prior or scalar is opencl_wide else 1)
     initial = np.full(count + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
     expected = None
+    repeat = None
     grouped = opencl_groups.checked(name, group)
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
     exact = exact_words(name, group)
-    if exact:
+    if exact is opencl_image_queries:
+        try:
+            pair = exact.prepare(queue, name, execution.THREADS)
+        except cl.Error as error:
+            return {"unrun": f"{exact.UNAVAILABLE}: {str(error)[:350]}"}
+        if pair is None:
+            return {"unrun": exact.UNAVAILABLE}
+        images, expected = pair
+        kind, count = "uint", len(expected) // 2
+        initial = np.resize(initial, count + _GUARD_WORDS)
+    elif exact:
         if exact is opencl_fp64 and not opencl_fp64.available(queue.device):
             return {"unrun": opencl_fp64.UNAVAILABLE}
         kind = "uint"
@@ -339,6 +388,13 @@ def _compare(queue, name, group, sources, started):
         kind = "float"
         inputs = [_input(name, group, "fin")]
         expected = opencl_results.prepare(name, inputs[0], execution.THREADS)
+    elif scalar is opencl_rounding:
+        kind = "float"
+        inputs = [_input(name, group, "fin")]
+        prepared = scalar.prepare(name, inputs[0], count)
+        if prepared is None:
+            return {"unrun": "cannot verify the OpenCL rounding input"}
+        repeat, expected = prepared
     elif scalar and scalar is not opencl_wide:
         kind = _interface(native)[1]
         inputs, expected = scalar.prepare(name, execution.THREADS + execution.SPAN)
@@ -347,14 +403,39 @@ def _compare(queue, name, group, sources, started):
         inputs = [_input(name, group, buffer) for buffer in names]
         if scalar is opencl_wide:
             expected = opencl_wide.prepare(name, inputs)
+
+    incomplete = object()
+
+    def read(source):
+        if exact is opencl_image_queries:
+            first, second = (
+                _dispatch(queue, source, [], initial, by_value=image)
+                for image in images
+            )
+        else:
+            first = _dispatch(queue, source, inputs, initial, local_size)
+            if repeat is None or first is None:
+                return first
+            second = _dispatch(queue, source, [repeat], initial, local_size)
+        if first is None or second is None:
+            return None
+        if any(
+            words.shape != (count,) or words.dtype != np.uint32
+            for words in (first, second)
+        ):
+            return incomplete
+        return np.concatenate((first, second))
+
     try:
         if subgroup and not opencl_subgroups.compatible(
             queue, _kernel(queue, native), local_size
         ):
             return {"unrun": opencl_subgroups.UNAVAILABLE}
-        reference = _dispatch(queue, native, inputs, initial, local_size)
+        reference = read(native)
     except cl.Error as error:
         return {"unrun": f"native probe failed: {str(error)[:350]}"}
+    if reference is incomplete:
+        return {"unrun": "native probe did not produce a complete bounded output"}
     if reference is None:
         return {"unrun": "native probe changed an input or a guard"}
     if exact:
@@ -382,7 +463,7 @@ def _compare(queue, name, group, sources, started):
         if reason:
             return {"unrun": reason}
     elif scalar:
-        words = expected[:count]
+        words = expected if repeat is not None else expected[:count]
         if not np.array_equal(reference, words):
             reason = scalar.MISMATCH
             if reference.shape == words.shape:
@@ -405,6 +486,12 @@ def _compare(queue, name, group, sources, started):
                     f"{int(reference[i]):#010x}, expected {int(expected[i]):#010x}."
                 )
             return {"unrun": reason}
+    elif name in scalar_operators.NAMES:
+        reason = scalar_operators.mismatch(
+            name, inputs[0], reference, execution.THREADS
+        )
+        if reason:
+            return {"unrun": reason}
     elif name == "short-circuit-logic":
         if not execution.short_circuit_writes(kind, reference):
             return {
@@ -418,7 +505,7 @@ def _compare(queue, name, group, sources, started):
             queue, _kernel(queue, translated), local_size
         ):
             return {"unrun": opencl_subgroups.UNAVAILABLE}
-        actual = _dispatch(queue, translated, inputs, initial, local_size)
+        actual = read(translated)
     except cl.Error as error:
         if error.code not in (
             cl.status_code.BUILD_PROGRAM_FAILURE,
@@ -426,11 +513,13 @@ def _compare(queue, name, group, sources, started):
         ):
             return {"failure": "runtime-error", "unrun": str(error)[:350]}
         return {"wrong": f"{execution.REJECTED}\n{str(error)[:350]}"}
+    if actual is incomplete:
+        return {"unrun": "incomplete OpenCL translation readback"}
     if actual is None:
         return {"wrong": execution._BROKEN["memory-corruption"]}
     if grouped:
         actual = opencl_groups.words(name, actual, execution._UNWRITTEN)
-    if kind == "float" and not scalar:
+    if kind == "float" and not scalar and name not in scalar_operators.NAMES:
         detail = execution.difference(reference, actual)
     else:
         # Integers can have the bit patterns of NaNs. Scalar selectors and
@@ -443,6 +532,8 @@ def _compare(queue, name, group, sources, started):
                 f"{execution.DIVERGED}\n{len(words)} output words differ. The first, word {i}, is "
                 f"{int(actual[i]):#010x}; the native probe writes {int(reference[i]):#010x}."
             )
+            if (repeat is not None or exact is opencl_image_queries) and i >= count:
+                detail += f" The second dispatch starts at word {count}."
     return {"wrong": detail} if detail else {"matched": True}
 
 
@@ -475,7 +566,11 @@ def _serve(request: Path, answers: Path):
                 from . import gles_from_opencl
 
                 verdict = gles_from_opencl.reference(
-                    queue, sources["reference"], name, wide=sources.get("wide", False)
+                    queue,
+                    sources["reference"],
+                    name,
+                    wide=sources.get("wide", False),
+                    template=sources.get("template"),
                 )
             elif isinstance(sources, dict) and "translation" in sources:
                 from . import opencl_from_gles

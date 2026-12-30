@@ -362,7 +362,7 @@ float4 main(nointerpolation uint n : A) : SV_Target {
 }
 """
     code = _translate(tmp_path, source, "l.hlsl", "slang", "fragment")
-    assert "case 8:" in code
+    assert "case 8u:" in code
 
 
 def test_a_block_array_with_a_specialized_size_is_refused_in_slang(tmp_path):

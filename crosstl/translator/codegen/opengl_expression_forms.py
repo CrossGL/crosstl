@@ -336,6 +336,9 @@ class OpenGLExpressionFormMixin:
             pointer_step = self.generate_glsl_storage_pointer_step(expr, op)
             if pointer_step is not None:
                 return pointer_step
+            vector_step = self.generate_glsl_hlsl_structured_step(expr, op)
+            if vector_step is not None:
+                return vector_step
             self.validate_glsl_private_pointer_byte_view_mutation(expr.operand)
             self.validate_glsl_storage_pointer_mutation_target(expr.operand)
             self.validate_glsl_buffer_block_member_access(expr.operand, "read_write")
@@ -480,6 +483,11 @@ class OpenGLExpressionFormMixin:
         flattened_member = self.flattened_stage_member_name(expr)
         if flattened_member is not None:
             return flattened_member
+        if self.current_mesh_output_parameters:
+            # ``v[i].uv.x = 1``: the member is an output array of its own.
+            mesh_member = self.mesh_output_assignment_target(expr)
+            if mesh_member is not None:
+                return mesh_member
         object_type = self.type_name_string(self.expression_result_type(expr.object))
         if object_type and object_type.rstrip().endswith("*"):
             pointer_member = self.glsl_private_pointer_member_expression(

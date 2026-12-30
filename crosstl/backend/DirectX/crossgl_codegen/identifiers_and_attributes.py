@@ -279,8 +279,12 @@ class IdentifierAttributeMixin:
 
         With row-major packing CrossGL holds the transpose of every HLSL matrix
         (:meth:`hlsl_matrix_rows_are_columns`), so the stored HLSL rows of a
-        ``row_major`` matrix are CrossGL columns, and the reverse.
+        ``row_major`` matrix are CrossGL columns, and the reverse. A matrix with one
+        row or one column is a vector or an array there (:mod:`.thin_matrix_import`)
+        and has none.
         """
+        if self.thin_matrix_type_shape(getattr(node, "vtype", None)) is not None:
+            return []
         qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", []) or []}
         found = [
             qualifier

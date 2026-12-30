@@ -158,7 +158,21 @@ def prepare(
         return cell
     base["artifactSHA256"] = digest(artifact.read_bytes())
     try:
-        if case.address_word:
+        if case.vulkan_local_size is not None and (
+            route != "reference"
+            or case.lang != "spirv"
+            or target != "spirv"
+            or case.address_word
+            or case.slang_heap is not None
+        ):
+            raise InterfaceChanged("A 2D group requires a direct SPIR-V reference")
+        if case.slang_heap is not None:
+            from .vulkan_heaps import heap_interface
+
+            if target != "spirv" or route != "reference":
+                raise InterfaceChanged("Expected the compiler's Slang SPIR-V module")
+            abi = heap_interface(artifact, case)
+        elif case.address_word:
             from .vulkan_addresses import word_interface
 
             if (
@@ -177,6 +191,10 @@ def prepare(
                 )
             abi = word_interface(artifact, case.address_word)
         else:
+            if isinstance(case.d3d12_cbv, str) and route != "reference":
+                raise InterfaceChanged(
+                    "Implicit DXIL bindings require a native HLSL reference"
+                )
             if case.d3d12_queue is not None and (
                 case.threads != 1 or case.writable_inputs != (1, 2)
             ):
@@ -194,7 +212,19 @@ def prepare(
                 spec_id_zero=case.spec_id_zero,
                 specialize_group_x=case.specialize_group_x,
                 d3d12_queue=case.d3d12_queue,
+                d3d12_cbv=case.d3d12_cbv,
+                vulkan_local_size=case.vulkan_local_size,
             )
+            if case.vulkan_local_size is not None:
+                if (
+                    type(case.threads) is not int
+                    or case.threads <= 0
+                    or case.threads % case.group
+                ):
+                    raise InterfaceChanged("A 2D dispatch needs whole workgroups")
+                abi["dispatch_groups"] = (case.threads // case.group, 1, 1)
+                base["localSize"] = list(abi["group"])
+                base["dispatchGroups"] = list(abi["dispatch_groups"])
             if case.specialize_group_x and (
                 case.threads <= 0 or case.threads % abi["group"][0]
             ):
@@ -283,6 +313,15 @@ def prepare(
     if target == "hlsl":
         try:
             abi["resources"] = _resources(abi, reflection)
+            if case.d3d12_cbv is not None:
+                slot, space = (
+                    (0, 0) if isinstance(case.d3d12_cbv, str) else case.d3d12_cbv
+                )
+                register = f"cb{slot}" + (f",space{space}" if space else "")
+                if reflection.get("cbvs") != [(register, "1")]:
+                    raise InterfaceChanged(
+                        f"Expected DXIL to bind b{slot}, space{space}"
+                    )
             if queue := abi.get("d3d12_queue"):
                 if (
                     any(item["stride"] != 4 for item in abi["resources"])

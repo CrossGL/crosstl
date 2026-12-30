@@ -124,6 +124,9 @@ class MetalHlslValueMixin:
             self.is_vector_value_type(expected) or self.is_scalar_value_type(expected)
         ):
             return rendered
+        unsigned_count = self.metal_unsigned_bit_count(expr, expected)
+        if unsigned_count is not None:
+            return unsigned_count
         actual_type = self.expression_result_type(expr)
         if actual_type is None:
             return rendered

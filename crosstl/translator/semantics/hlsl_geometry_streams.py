@@ -1,4 +1,4 @@
-"""GLSL-style geometry stages rewritten into HLSL's stream form for HLSL targets.
+"""GLSL-style geometry stages rewritten into HLSL's stream form for HLSL targets and Metal.
 
 The GLSL importer, and CrossGL written the GLSL way, declares a geometry stage's primitives as stage layouts and its
 interface as per-vertex input arrays and stage outputs, and emits a vertex by writing the outputs and calling
@@ -30,8 +30,8 @@ rewrites a GLSL-style geometry stage into it:
   it to the stream and ``EndPrimitive()`` restarts the strip. GLSL leaves the outputs undefined after
   ``EmitVertex()``, so keeping their values is a valid refinement. HLSL declares the three integer built-ins
   ``uint``, so a write converts its ``int`` value and a read converts back;
-* ``gl_PrimitiveIDIn`` and ``gl_InvocationID`` read ``uint`` entry parameters carrying ``SV_PrimitiveID`` and
-  ``SV_GSInstanceID``, converted to GLSL's ``int``;
+* ``gl_PrimitiveIDIn``, ``gl_InvocationID`` and ``gl_ViewIndex`` read ``uint`` entry parameters carrying
+  ``SV_PrimitiveID``, ``SV_GSInstanceID`` and ``SV_ViewID``, converted to GLSL's ``int``;
 * helpers that use the interface, directly or through the helpers they call, take the input array, the output
   structure and the stream as extra parameters;
 * a stage that writes several vertex streams (outputs declared ``@stream(N)``, ``EmitStreamVertex(N)`` and
@@ -60,6 +60,7 @@ from .rewrite import get_child, set_child
 from .stage_builtin_varyings import name_stage_builtins
 from .stage_varyings import (
     FreshNames,
+    explicit_location,
     int_literal,
     literal_int,
     rewrite_array_reads,
@@ -71,6 +72,7 @@ from .stage_varyings import stages as _stages
 __all__ = [
     "EMPTY_STREAM_VERTEX_ATTRIBUTE",
     "HlslGeometryStreamUnsupportedError",
+    "raise_geometry_streams_for_metal",
     "raise_glsl_geometry_streams",
 ]
 
@@ -82,6 +84,8 @@ EMPTY_STREAM_VERTEX_ATTRIBUTE = "crossgl_empty_stream_vertex"
 _HLSL_TARGETS = frozenset(
     {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang"}
 )
+# Metal output writes the stream form as a mesh function (:mod:`..codegen.metal_geometry_stages`).
+_METAL = "metal"
 _RAISED_STAGES = frozenset(
     {"geometry", "tessellation_control", "tessellation_evaluation"}
 )
@@ -109,6 +113,7 @@ _OUTPUT_BUILTINS = {
 _PARAMETER_BUILTINS = {
     "gl_PrimitiveIDIn": ("gl_PrimitiveID", "primitiveID"),
     "gl_InvocationID": ("gl_InvocationID", "invocationID"),
+    "gl_ViewIndex": ("gl_ViewIndex", "viewIndex"),
 }
 _GL_IN_MEMBERS = {"gl_Position": "position"}
 _REFUSED_BUILTINS = {
@@ -138,11 +143,17 @@ class HlslGeometryStreamUnsupportedError(TranslationDiagnostic):
     def __init__(self, target, detail, *, reason):
         self.reason_code = reason
         self.missing_capabilities = (f"{target}.geometry-stream.{reason}",)
+        metal = target == _METAL
+        form = (
+            "Metal output runs a geometry shader as a mesh function"
+            if metal
+            else "HLSL geometry shaders take their primitive as an entry parameter and append vertices to a stream "
+            "object"
+        )
         super().__init__(
-            f"{detail}; HLSL geometry shaders take their primitive as an entry parameter and append vertices "
-            "to a stream object",
+            f"{detail}; {form}",
             target=target,
-            code=f"{CODE_PREFIX}hlsl-geometry-stream-unsupported",
+            code=f"{CODE_PREFIX}{'metal' if metal else 'hlsl'}-geometry-stream-unsupported",
         )
 
 
@@ -151,11 +162,23 @@ def raise_glsl_geometry_streams(program, target) -> int:
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in _HLSL_TARGETS:
         return 0
+    return _raise_stages(program, target, _RAISED_STAGES)
+
+
+def raise_geometry_streams_for_metal(program) -> int:
+    """Rewrite GLSL-style geometry stages of ``program`` for Metal output, which has its own form of GLSL's tessellation
+    stages; returns how many changed."""
+    return _raise_stages(program, _METAL, frozenset({"geometry"}))
+
+
+def _raise_stages(program, target, raised):
     stages = _stages(program)
     if len(stages) == 1 and _takes_no_parameters(stages[0]):
         split_interface_blocks(program, stages[0])
-    name_stage_builtins(program, target)
-    changed = raise_glsl_tessellation_stages(program, target)
+    name_stage_builtins(program, target, raised)
+    changed = 0
+    if "tessellation_control" in raised:
+        changed = raise_glsl_tessellation_stages(program, target)
     for stage in _stages(program):
         if _stage_name(stage) != "geometry":
             continue
@@ -586,6 +609,8 @@ class _GeometryRaising:
                     attributes=[A.AttributeNode("gl_Position")],
                 )
             )
+        if self.target == _METAL:
+            nodes.sort(key=_buffer_order)
         # A program that reads no input still takes the input primitive; its vertex has no members, and a
         # placeholder member would need a semantic the previous stage does not write.
         return members, A.StructNode(
@@ -810,6 +835,16 @@ class _GeometryRaising:
             for struct in self.program.structs
             if not _is_per_vertex_block(struct)
         ]
+
+
+def _buffer_order(member):
+    """The order of a vertex's members in the buffer that Metal output reads them from, the one of its tessellation
+    kernels: by location, then the point size and the position."""
+    location = explicit_location(member)
+    if location is not None:
+        return 0, location
+    names = {str(attribute.name) for attribute in member.attributes or []}
+    return 1, "gl_PointSize" not in names, "gl_Position" not in names
 
 
 def _is_void(type_node):

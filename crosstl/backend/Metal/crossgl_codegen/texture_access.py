@@ -5,6 +5,7 @@ from ....translator.semantics.sampler_states import (
     SAMPLER_STATE_CALL_ARGUMENTS,
     canonical_sampler_argument,
 )
+from ..gather_components import gather_component
 from ..MetalAst import (
     FunctionCallNode,
     MethodCallNode,
@@ -525,13 +526,7 @@ class MetalTextureAccessMixin:
         return self.generate_expression(arg, is_main)
 
     def texture_gather_component_index(self, arg):
-        if not isinstance(arg, VariableNode):
-            return None
-        name = str(getattr(arg, "name", ""))
-        parts = name.split("::")
-        if len(parts) < 2 or parts[-2] != "component":
-            return None
-        return self.texture_gather_components.get(parts[-1])
+        return self.texture_gather_components.get(gather_component(arg))
 
     def is_multisample_resource_type(self, mapped_type):
         return bool(mapped_type and "MS" in str(mapped_type))

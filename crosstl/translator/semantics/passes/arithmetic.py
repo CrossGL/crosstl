@@ -26,17 +26,21 @@ from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..literal_arguments import type_literal_arguments
 from ..lower import Lowerer
+from ..metal_double_calls import drop_unused_double_overloads
 from ..metal_double_copies import copy_double_words
 from ..metal_integer_reciprocals import preserve_integer_reciprocals
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
+from ..overload_arguments import convert_overload_arguments
+from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import rename_small_overloads, rename_wide_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..resource_shadows import rename_resource_shadows
 from ..rule_table import source_families
+from ..sign_results import write_sign_results
 from ..slang_wide_comparisons import compare_wide_constants
 from ..small_float_conversions import write_small_float_conversions
 from ..spirv_instructions import refuse_spirv_instructions
@@ -78,7 +82,17 @@ def run(program, report, entry_point=None) -> None:
     narrow_double_arithmetic(program, report.target)
     if report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
-    rename_small_overloads(program, report.target)
+    convert_overloaded_arguments(program, report.target, report.source)
+    convert_overload_arguments(program, report.target)
+    copies_doubles = (
+        report.target == "metal"
+        and report.source in {"cuda", "hip"}
+        and report.may_use_part("double", "f64")
+    )
+    if copies_doubles:
+        # An overload that nothing calls does not keep the others from being told apart.
+        drop_unused_double_overloads(program)
+    rename_small_overloads(program, report.target, report.source)
     legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
@@ -94,16 +108,19 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("_rte"):
         # A conversion that rounds to even calls a function that some targets lack.
         define_builtin_functions(program, report.target, report.source)
+    families = source_families(report.source) | report.declared_families
     if lowerer.needs_binary64_math:
-        rewritten = lower_binary64_math(program, report.target, report.source)
+        rewritten = lower_binary64_math(
+            program, report.target, report.source, families=families
+        )
         if rewritten and report.target == "opencl":
             # The new range-reduction helpers use packDouble2x32 and unpackDouble2x32.
             define_builtin_functions(program, report.target, report.source)
-    discharge_program_families(
-        program, source_families(report.source) | report.declared_families, report
-    )
+    discharge_program_families(program, families, report)
     rename_wide_overloads(program, report.target)
     type_literal_arguments(program, report.source, report.target)
+    if report.may_use(("sign",)):
+        write_sign_results(program, report.target)
     lower_wide_switches(program, report.target)
     legalize_wide_integers(program, report.target)
     lower_webgl_bit_functions(program, report.target)
@@ -116,7 +133,7 @@ def run(program, report, entry_point=None) -> None:
     wrap_nested_arrays(program, report.target)
     if report.may_use_part("volatile"):
         drop_atomic_volatile(program, report.target)
-        drop_value_volatile(program, report.target)
+        drop_value_volatile(program, report.target, report.source)
     if report.may_use_part("atomic"):
         run_atomics_ahead(program, report.target)
     if report.may_use(("unroll",)):
@@ -125,9 +142,5 @@ def run(program, report, entry_point=None) -> None:
     rename_resource_shadows(program, report.target)
     pass_unwritten_references_by_value(program, report.target)
     preserve_integer_reciprocals(program, report)
-    if (
-        report.target == "metal"
-        and report.source in {"cuda", "hip"}
-        and report.may_use_part("double", "f64")
-    ):
+    if copies_doubles:
         copy_double_words(program, report.source)

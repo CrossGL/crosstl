@@ -22,6 +22,10 @@ from .spirv_exact_lookups import (
     spirv_mesh_output_refusal,
 )
 from .spirv_geometry_streams import STREAM_FUNCTIONS
+from .spirv_interface_locations import (
+    mesh_output_component,
+    plan_mesh_output_locations,
+)
 from .spirv_shading_rate import require_shading_rate_capability
 from .spirv_values import SpirvId
 from .stage_io_semantic_locations import semantic_location
@@ -727,9 +731,7 @@ class SpirvMeshOutputMixin:
         if refusal is not None:
             self.refuse_lowering(f"{refusal} (member '{member_name}')")
         location = (
-            None
-            if builtin
-            else self.mesh_output_member_location(semantic, role, member_name)
+            None if builtin else self.mesh_output_member_location(info, member_name)
         )
         key = (
             role,
@@ -757,6 +759,11 @@ class SpirvMeshOutputMixin:
             require_shading_rate_capability(self, builtin)
         else:
             self.decorations.append(f"OpDecorate %{variable.id} Location {location}")
+            component = mesh_output_component(self, info, member_name)
+            if component is not None:
+                self.decorations.append(
+                    f"OpDecorate %{variable.id} Component {component}"
+                )
         if role == "primitives":
             self.decorations.append(f"OpDecorate %{variable.id} PerPrimitiveEXT")
         self.outputs.append(variable)
@@ -770,21 +777,16 @@ class SpirvMeshOutputMixin:
         """Return a SPIR-V BuiltIn decoration for mesh output member semantics."""
         return spirv_mesh_output_builtin(role, semantic)
 
-    def mesh_output_member_location(
-        self, semantic: Optional[str], role: str, member_name: str
-    ) -> int:
-        """Return or allocate a Location decoration for user mesh outputs."""
-        key = (role, member_name, str(semantic or ""))
-        if key in self.mesh_output_member_locations:
-            return self.mesh_output_member_locations[key]
-
-        location = self.mesh_output_semantic_location(semantic)
-        if location is None:
-            location = self.next_output_location
-            self.next_output_location += 1
-
-        self.mesh_output_member_locations[key] = location
-        return location
+    def mesh_output_member_location(self, info: dict, member_name: str) -> int:
+        """The Location of a user varying in a mesh entry point's outputs."""
+        role = info["role"]
+        outputs = self.current_mesh_output_parameters
+        key = (tuple(outputs), self.current_function_name, role, member_name)
+        if key not in self.mesh_output_member_locations:
+            planned = plan_mesh_output_locations(self, outputs.values())
+            for place, location in planned.items():
+                self.mesh_output_member_locations[(*key[:2], *place)] = location
+        return self.mesh_output_member_locations[key]
 
     def mesh_output_semantic_location(self, semantic: Optional[str]) -> Optional[int]:
         return semantic_location(semantic)

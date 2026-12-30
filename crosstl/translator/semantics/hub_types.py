@@ -743,6 +743,12 @@ class TypeScope:
         direct = type_from_name(name)
         if direct is not None:
             return direct
+        if (
+            not arguments
+            and name in ("DispatchRaysIndex", "DispatchRaysDimensions")
+            and name not in self.functions
+        ):
+            return UINT32.with_lanes(3)
         if name in WORKGROUP_COLLECTIVES and name not in self.functions:
             # A workgroup vote is a bool; every other collective has its first operand's type.
             if name in WORKGROUP_VOTES:
@@ -774,6 +780,9 @@ class TypeScope:
         if name in _FLOAT_RESULT_CALLS:
             return first.scalar if first is not None else None
         if name == "dot":
+            narrow = first is not None and first.kind in "iu" and first.bits < 32
+            if narrow and not self.keeps_narrow:
+                return HubType(first.kind, 32)
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
             return first

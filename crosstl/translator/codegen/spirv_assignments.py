@@ -26,7 +26,7 @@ from .spirv_bfloat16_constants import bfloat16_constant_bits
 from .spirv_constant_folding import spirv_folded_constant
 from .spirv_constant_matrices import constant_matrix_constructor
 from .spirv_pointer_rebinding import rebind_storage_pointer_alias
-from .spirv_single_evaluation import evaluate_subscript_index
+from .spirv_single_evaluation import evaluate_subscript_index, evaluates_in_order
 from .spirv_specialization_conversions import specialization_constituent
 from .spirv_values import (
     SpirvId,
@@ -456,6 +456,7 @@ class SpirvAssignmentMixin:
             return wrapped_pointer
         return var_id
 
+    @evaluates_in_order
     def assignable_pointer_from_expression(self, expr) -> Optional[SpirvId]:
         if (
             isinstance(expr, UnaryOpNode)
@@ -841,7 +842,9 @@ class SpirvAssignmentMixin:
             self.process_compound_assignment(node, target, operator, target_is_precise)
             return
 
-        if self.process_mesh_output_assignment(target, node.value):
+        if self.process_mesh_output_assignment(
+            target, node.value
+        ) or self.process_mesh_output_part_assignment(target, node.value):
             return
 
         if rebind_storage_pointer_alias(self, target, node.value):
@@ -982,6 +985,8 @@ class SpirvAssignmentMixin:
             return
 
         if self.process_mesh_output_compound_assignment(
+            target, node.value, spv_operator, target_is_precise
+        ) or self.process_mesh_output_part_assignment(
             target, node.value, spv_operator, target_is_precise
         ):
             return

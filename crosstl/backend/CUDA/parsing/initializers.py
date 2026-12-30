@@ -11,6 +11,10 @@ from ..CudaAst import (
     TernaryOpNode,
     UnaryOpNode,
 )
+from ..parenthesized_values import (
+    Declarations,
+    ends_expression,
+)
 
 
 class CudaInitializerMixin:
@@ -84,9 +88,26 @@ class CudaInitializerMixin:
         value = self.parse_expression()
         return DesignatedInitializerNode(designators, value)
 
+    def names_value_in_parentheses(self):
+        """Whether the ``N`` of ``(N) - 1`` is one of a value, or ``None`` when the declarations do not tell."""
+        index = self.current_index
+        if index + 1 >= len(self.tokens) or self.tokens[index + 1][0] not in {
+            "IDENTIFIER",
+            "SCOPE",
+        }:
+            return None
+        if self.names is None:
+            self.names = Declarations(
+                [token[1] for token in self.tokens], self.namespace_references
+            )
+        return self.names.is_value(index)
+
     def is_cast_expression(self):
         if self.current_token[0] != "LPAREN":
             return False
+        is_value = self.names_value_in_parentheses()
+        if is_value is not None:
+            return not is_value
 
         saved_index = self.current_index
         try:
@@ -138,7 +159,9 @@ class CudaInitializerMixin:
                     self.eat(self.current_token[0])
                 self.eat("RBRACKET")
 
-            return self.current_token[0] == "RPAREN"
+            return self.current_token[0] == "RPAREN" and not ends_expression(
+                self.tokens[self.current_index + 1][1]
+            )
         finally:
             self.current_index = saved_index
             self.current_token = self.tokens[self.current_index]
@@ -194,6 +217,7 @@ class CudaInitializerMixin:
         # ``(b) * r``, ``(b) & r``, ``(b) + r`` and ``(b) - r`` are binary operations unless ``b`` names a type.
         if (
             not self.is_identifier_type_name(identifier_name)
+            and not self.template_types.names_type(identifier_name, self.current_index)
             and not saw_declarator_marker
             and operand_index < len(self.tokens)
             and self.tokens[operand_index][0]

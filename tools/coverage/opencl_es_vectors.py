@@ -12,7 +12,23 @@ _CASTS = {
     "floatBitsToInt": "as_int",
     "floatBitsToUint": "as_uint",
 }
-FUNCTIONS = _CASTS.keys() | {"ceil", "floor", "roundEven", "trunc", "step", "distance"}
+FUNCTIONS = (
+    _CASTS.keys()
+    | scalar.POWERS
+    | {
+        "ceil",
+        "floor",
+        "fract",
+        "roundEven",
+        "trunc",
+        "step",
+        "smoothstep",
+        "distance",
+        "cross",
+        "sqrt",
+        "inversesqrt",
+    }
+)
 
 
 def accepts(feature):
@@ -62,14 +78,41 @@ _CL_READ = re.compile(
 )
 
 
+def _step_read(kernel):
+    # The third operand of smoothstep is the next three adjacent reads.
+    if kernel:
+        params = ", ".join(f"b0[(i + {i}u)]" for i in (6, 7, 8))
+        return f"    float3 a2 = ((float3)({params}));"
+    params = ", ".join(f"fin[i + {i}u]" for i in (6, 7, 8))
+    return f"    vec3 a2 = vec3({params});"
+
+
+def smoothstep_bounded(body):
+    return bounded(body.replace(_step_read(False), ""))
+
+
 def bounded(body):
     rest = re.sub(r"\boutp\[i\]\s*=(?!=)", "", _ES_READ.sub("", body))
     return not re.search(r"\b(?:fin|iin|uin|outp|i)\b|#", rest)
 
 
+def safe_prefix(name, prefix):
+    # ES fract returns x - floor(x), unlike OpenCL fract with a pointer
+    # argument. Only the private, expression-only float3 helper is eligible.
+    return name == "fract" and bool(
+        re.fullmatch(
+            r"float3 cgl_fract_float3\(float3 x\) \{\n"
+            r"    return (?:x|floor|ceil|trunc|fabs|[ 0-9.()+-])+;\n\}\n\n",
+            prefix,
+        )
+    )
+
+
 def kernel_bounded(body, name):
     if name not in FUNCTIONS:
         return False
+    if name == "smoothstep":
+        body = body.replace(_step_read(True), "")
     rest = re.sub(r"\bb1\[i\]\s*=(?!=)", "", _CL_READ.sub("", body))
     return not re.search(
         r"\b(?:b[0-9]+|i|get_\w+|atomic_\w+|barrier)\b|#|/\*|//|\\", rest
@@ -83,8 +126,35 @@ def samples(name):
 
     n = execution.THREADS
     operation = _CASTS.get(name, "rint" if name == "roundEven" else name)
-    (values,), _ = scalar.samples(operation)
     lanes = np.arange(n)[:, None] + np.arange(3)
+    if name == "cross":
+        values, result = scalar.cross_samples(3)
+    elif name == "smoothstep":
+        (values,), result = scalar.smoothstep_samples(3)
+    elif name in scalar.POWERS:
+        values, answers = scalar.power_samples(name, 3)
+        result = answers[lanes]
+    elif name == "fract":
+        values, fraction, _ = scalar.fractional_parts()
+        result = fraction[lanes]
+    elif name in {"sqrt", "inversesqrt"}:
+        values, answers = scalar.root_samples(
+            "rsqrt" if name == "inversesqrt" else "sqrt"
+        )
+        result = answers[lanes]
+    else:
+        (values,), _ = scalar.samples(operation)
+        result = _result(name, values, lanes)
+    stride = 1 if name == "distance" else 4
+    initial = np.full(
+        n * stride + opencl_compute._GUARD_WORDS, execution._UNWRITTEN, np.uint32
+    )
+    return [values], initial, result.view(np.uint32).ravel()
+
+
+def _result(name, values, lanes):
+    import numpy as np
+
     if name == "distance":
         # Slide a length-three window over these exact component differences.
         # Its length is always 0, 3, 4, 5, 12 or 13, avoiding rounding ambiguity.
@@ -109,11 +179,7 @@ def samples(name):
             "trunc": np.trunc,
         }
         result = rounding[name](values[lanes])
-    stride = 1 if name == "distance" else 4
-    initial = np.full(
-        n * stride + opencl_compute._GUARD_WORDS, execution._UNWRITTEN, np.uint32
-    )
-    return [values], initial, result.view(np.uint32).ravel()
+    return result
 
 
 def components(name, words):

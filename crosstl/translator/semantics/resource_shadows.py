@@ -9,7 +9,9 @@ part of the stage's interface, and so do pointer parameters, which stand for the
 The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
 WGSL output lets a local hide a resource as its source does. There a local may not hide a parameter that is passed by
 reference, so :func:`rename_reference_shadows` renames it. GLSL output calls a copy of a function for each image it is
-given, and :func:`rename_image_parameters` keeps the parameter apart from an image of the same name.
+given, and :func:`rename_image_parameters` keeps the parameter apart from an image of the same name. The GLSL
+generator proves the ranges of its loops with the constants of the program and dropped ``for (int SIZE = 0; SIZE < 4;
+SIZE++)`` next to ``const int SIZE = 5;``, so :func:`rename_constant_shadows` renames such a local.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from .hub_types import element_type_node, iter_functions
 from .scoped_walk import program_stages
 
 __all__ = [
+    "rename_constant_shadows",
     "rename_image_parameters",
     "rename_reference_shadows",
     "rename_resource_shadows",
@@ -41,6 +44,8 @@ _KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "wgsl"})
 _MODULE_WORKGROUP_TARGETS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "vulkan", "spirv", "slang", "rust"}
 )
+_CONSTANT_TARGETS = frozenset({"glsl", "opengl", "webgl"})
+_CONSTANT = frozenset({"const", "constant", "constexpr"})
 _WORKGROUP = frozenset({"threadgroup", "groupshared", "workgroup", "shared"})
 _WRITTEN = frozenset({"inout", "out"})
 _BUFFER = re.compile(
@@ -111,6 +116,37 @@ def rename_shadows(program, names) -> None:
     """Rename the locals of ``program``, and the plain parameters of its functions, that are called one of ``names``."""
     if names:
         _rename(program, names, lambda node: False)
+
+
+def rename_constant_shadows(program, target) -> None:
+    """Rename the locals and parameters of ``program`` that hide one of its constants."""
+    target = str(target or "").lower()
+    if target not in _CONSTANT_TARGETS or not isinstance(program, A.ShaderNode):
+        return
+    constants = [
+        variable
+        for variable in _module_variables(program)
+        if _is_constant(variable)
+        and not _is_resource(getattr(variable, "var_type", None))
+    ]
+    names = {
+        declared.name
+        for declared in [*constants, *(program.constants or [])]
+        if isinstance(getattr(declared, "name", None), str)
+    }
+    if names:
+        _rename(program, names, lambda node: False, lambda type_node: True)
+
+
+def _is_constant(variable):
+    """Whether the program cannot change a variable of the module whose value it states.
+
+    OpenCL C's ``__constant int N = 3;`` is a uniform with a value.
+    """
+    words = {str(word) for word in variable.qualifiers or []}
+    return not _CONSTANT.isdisjoint(words) or (
+        "uniform" in words and getattr(variable, "initial_value", None) is not None
+    )
 
 
 def rename_workgroup_shadows(program, target) -> None:

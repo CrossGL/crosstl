@@ -1,7 +1,7 @@
 """Native compute adapters for the harness's ordered storage-buffer ABI.
 
 Each adapter binds the input files at slots 0 through n-1 and ``output.bin`` at slot n of the job directory,
-dispatches ``ceil(threads / group)`` one-dimensional workgroups, and writes every buffer back so the runner can
+dispatches ``ceil(threads / group)`` workgroups along X, and writes every buffer back so the runner can
 check the output and confirm that every input buffer and the output guard words were not overwritten. When the job
 has a constants block, ``constants.bin`` is bound read-only as that API's uniform or constant buffer at the slot
 discovered in the artifact, or pushed as push constants. Every adapter reports the identity of the device that ran
@@ -250,10 +250,33 @@ def execute_opengl(job):
         context.release()
 
 
+def _vulkan_grid(job):
+    """Keep multidimensional local sizes separate from dispatch dimensions."""
+    x, y, z = job["group"]
+    if "dispatch_groups" not in job:
+        if (y, z) != (1, 1):
+            raise ValueError("Missing explicit dispatch for a 2D local size")
+        return _groups(job), 1, 1
+    groups = tuple(job["dispatch_groups"])
+    if (
+        len(groups) != 3
+        or groups[1:] != (1, 1)
+        or any(type(n) is not int or n < 1 for n in (*groups, x, y, z))
+        or y == 1
+        or z != 1
+        or x * y > 128
+        or type(job["threads"]) is not int
+        or groups[0] * x * y != job["threads"]
+        or "specialization" in job
+    ):
+        raise ValueError("Invalid dispatch for a fixed 2D local size")
+    return groups
+
+
 def execute_vulkan(job):
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     directory = Path(job["directory"])
-    args = [executable, job["binary"], job["entry"], _groups(job), 1, 1]
+    args = [executable, job["binary"], job["entry"], *_vulkan_grid(job)]
     if "specialization" in job:
         args.append(f"spec0:{job['specialization']:08x}")
     for binding, filename in zip(
@@ -297,7 +320,7 @@ def execute_vulkan(job):
 
 
 def execute_vulkan_draw(job):
-    """Draw a descriptor-free vertex or fragment fixture with a fresh readback."""
+    """Draw a descriptor-free vertex, geometry or fragment fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
     depth = job.get("depth", False)
@@ -347,17 +370,50 @@ def execute_vulkan_draw(job):
         "view-index": ("--draw-views", 3),
         "stencil-export": ("--draw-stencil", 1),
     }
+    geometry = job.get("geometry")
     routes = captures if capture is not None else ("", *fragment_routes)
+    if geometry is not None:
+        from .vulkan_geometry import TOPOLOGIES
+
+        if (
+            not isinstance(geometry, str)
+            or not geometry
+            or not isinstance(route, str)
+            or capture is not None
+            or job.get("geometry_shader")
+        ):
+            raise ValueError(
+                "A geometry draw requires one geometry probe and its input topology"
+            )
+        routes = TOPOLOGIES
+    evaluation = job.get("evaluation")
+    if evaluation is not None:
+        if (
+            not isinstance(evaluation, list)
+            or len(evaluation) != 3
+            or not all(isinstance(path, str) and path for path in evaluation)
+            or geometry is not None
+            or capture is not None
+            or job.get("geometry_shader")
+        ):
+            raise ValueError(
+                "A patch draw needs a control fixture, an evaluation shader and a geometry reader"
+            )
+        routes = ("triangles",)
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A vertex, multiview, stencil, layer or viewport draw requires one single-sample color attachment"
+            "A vertex, geometry, multiview, stencil, layer or viewport draw requires one single-sample color attachment"
         )
     layers = 1
     mode = "--draw" if colors == 1 else "--draw-mrt"
     if capture is not None:
         mode = captures[route]
+    elif geometry is not None:
+        mode = "--geometry-" + route
+    elif evaluation is not None:
+        mode = "--evaluate-triangles"
     elif route:
         mode, layers = fragment_routes[route]
     elif reader is not None:
@@ -384,6 +440,10 @@ def execute_vulkan_draw(job):
         args.append(reader)
     if capture is not None:
         args.append(capture)
+    if geometry is not None:
+        args.append(geometry)
+    if evaluation is not None:
+        args.extend(evaluation)
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("geometry_shader"):
@@ -531,6 +591,7 @@ def d3d12_pipeline_models(dxc, directory, models):
 # The request, readback and runtime-identity formats of crosstl/project/directx_runtime_worker.cpp.
 D3D12_REQUEST, D3D12_READBACKS, D3D12_IDENTITY = 0x31565844, 0x31525844, 0x314C5844
 D3D12_CBV, D3D12_SRV, D3D12_UAV, D3D12_RAW = 0, 1, 2, 4
+D3D12_CBV_SPACE = 32
 D3D12_LIBRARIES = ("d3d12.dll", "D3D12Core.dll", "d3d10warp.dll")
 # Below the 60 s limit of the job process, so a dispatch that never finishes is reported as a timeout.
 D3D12_TIMEOUT = 45
@@ -568,12 +629,22 @@ def d3d12_request(job, shader):
         )
         allocations.append(data)
         files.append(filename)
+    encoded = [struct.pack("<4I2Q", *view) for view in views]
     block, data = _constants(job, "uniform")
     if block is not None:
         padded = data.ljust(max(256, -(-len(data) // 256) * 256), b"\0")
-        views.append((D3D12_CBV, block["slot"], len(allocations), 0, 0, len(padded)))
+        space = block.get("space", 0)
+        if type(space) is not int or not 0 <= space < 0xFFFFFFF0:
+            raise RuntimeError("Invalid D3D12 constant-buffer register space")
+        kind = D3D12_CBV_SPACE if space else D3D12_CBV
+        encoded.append(
+            struct.pack(
+                "<4I2Q", kind, block["slot"], len(allocations), 0, 0, len(padded)
+            )
+        )
+        if space:
+            encoded[-1] += struct.pack("<I", space)
         allocations.append(padded)
-    encoded = [struct.pack("<4I2Q", *view) for view in views]
     # Textures, samplers and the other resources go last, in the worker's extended views.
     extras, queue = job.get("extras", []), None
     if "d3d12_queue" in job:

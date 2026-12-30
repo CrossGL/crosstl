@@ -6,22 +6,29 @@ outside functions, so :func:`hoist_static_locals` rewrites ``static __device__ i
 written: it becomes the program's ``__device__`` variable ``hits``, or ``f_hits`` when the program already has that
 name, and imports as every namespace-scope ``__device__`` variable does. It starts at zero.
 
+Without a memory space, ``static int hits;`` in device code is in ``__device__`` memory too (the same section of the
+guide), so it moves as well. One that has an initializer and that its function only reads stays a local variable: every
+call sees the same value either way, and some targets have no program-scope device memory.
+
 A ``static __constant__`` local cannot be written by device code or named by the host, so the importers keep it in the
 function as a constant.
 """
 
 from __future__ import annotations
 
-from ..common_ast import ASTNode
+import re
+
+from ..common_ast import ASTNode, FunctionNode
 from .keyword_renames import source_identifier_names
 from .local_memory_spaces import STATIC_STORAGE_MEMORY_SPACES
+from .object_writes import ObjectChanges
+from .object_writes import nodes as _nodes
+from .object_writes import texts as _texts
 
 __all__ = ["hoist_static_locals", "hoist_static_locals_of_statements"]
 
-# The fields of a node whose text is not an expression.
-_OTHER_TEXT = frozenset(
-    {"name", "vtype", "return_type", "member", "op", "operator", "operation", "linkage"}
-)
+_DEVICE_FUNCTION = frozenset({"__global__", "__device__"})
+_WORD = re.compile(r"\w+")
 
 
 def hoist_static_locals(program, functions, variables, add, refuse) -> None:
@@ -31,7 +38,11 @@ def hoist_static_locals(program, functions, variables, add, refuse) -> None:
     another one that ``function`` uses, and ``refuse`` reports a declaration that cannot be moved.
     """
     declared = {variable.name for variable in variables}
-    moves = [(function, list(_moved_declarations(function))) for function in functions]
+    changes = ObjectChanges(program, functions)
+    moves = [
+        (function, list(_moved_declarations(function, changes)))
+        for function in functions
+    ]
     if not any(moved for _function, moved in moves):
         return
     taken = set(source_identifier_names(program))
@@ -74,7 +85,7 @@ def hoist_static_locals_of_statements(program, refuse) -> None:
     statements = program.statements
     hoist_static_locals(
         program,
-        [item for item in statements if getattr(item, "body", None) is not None],
+        [item for item in statements if isinstance(item, FunctionNode)],
         [item for item in statements if hasattr(item, "vtype")],
         lambda variable, function: statements.insert(
             statements.index(function), variable
@@ -87,31 +98,47 @@ def _index(items, wanted) -> int:
     return next(index for index, item in enumerate(items) if item is wanted)
 
 
-def _moved_declarations(function):
+def _moved_declarations(function, changes):
+    device = _DEVICE_FUNCTION & set(getattr(function, "qualifiers", None) or [])
     for owner in _lists(function):
         for node in list(owner):
             if not isinstance(node, ASTNode) or not hasattr(node, "vtype"):
                 continue
             qualifiers = set(getattr(node, "qualifiers", None) or [])
+            if (
+                device
+                and _is_implicit_device_variable(node, qualifiers)
+                and _needs_storage(function, node, changes)
+            ):
+                node.qualifiers = [*node.qualifiers, "__device__"]
+                yield owner, node
+                continue
             if not qualifiers & set(STATIC_STORAGE_MEMORY_SPACES):
                 continue
             if "static" in qualifiers and "__constant__" not in qualifiers:
                 yield owner, node
 
 
-def _nodes(root):
-    """Every node and list under ``root``, once."""
-    pending, seen = [root], set()
-    while pending:
-        current = pending.pop()
-        if isinstance(current, tuple):
-            pending.extend(current)
-            continue
-        if not isinstance(current, (ASTNode, list)) or id(current) in seen:
-            continue
-        seen.add(id(current))
-        yield current
-        pending.extend(current if isinstance(current, list) else vars(current).values())
+def _is_implicit_device_variable(node, qualifiers) -> bool:
+    """Whether ``node`` is a ``static`` variable without a memory space that is not a constant."""
+    if "static" not in qualifiers or qualifiers & {
+        *STATIC_STORAGE_MEMORY_SPACES,
+        "__shared__",
+        "const",
+        "constexpr",
+    }:
+        return False
+    # ``const int*`` points at constants and may itself change; ``int* const`` may not.
+    return "const" not in _WORD.findall(str(node.vtype).rpartition("*")[2])
+
+
+def _needs_storage(function, node, changes) -> bool:
+    if node.value is None:
+        return any(
+            node.name in _WORD.findall(text)
+            for _owner, _key, text in _texts(function.body)
+        )
+    return changes.may_change(function, node)
 
 
 def _lists(function):
@@ -126,15 +153,6 @@ def _declarations_of(function, name) -> int:
         and getattr(node, "name", None) == name
         for node in _nodes(function)
     )
-
-
-def _texts(root):
-    """``(owner, key, text)`` of each expression that ``root`` keeps as text."""
-    for node in _nodes(root):
-        items = enumerate(node) if isinstance(node, list) else vars(node).items()
-        for key, value in list(items):
-            if isinstance(value, str) and key not in _OTHER_TEXT:
-                yield node, key, value
 
 
 def _used_elsewhere(functions, function, name) -> bool:

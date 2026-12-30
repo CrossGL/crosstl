@@ -1,10 +1,10 @@
-"""Word-exact scalar function probes for OpenCL C and its ES translation."""
+"""Word-exact function probes for OpenCL C and its ES translation."""
 
 from __future__ import annotations
 
 import re
 
-from . import opencl_bitcasts
+from . import opencl_bitcasts, opencl_results
 from .model import Param, Signature, Type
 
 _CASTS = {
@@ -13,13 +13,25 @@ _CASTS = {
     "as_uint": "floatBitsToUint",
 }
 _ROUND = {"ceil", "floor", "rint", "trunc"}
-_BINARY = {"step", "distance"}
-FUNCTIONS = _CASTS.keys() | _ROUND | _BINARY
+_BINARY = {"step", "distance", "cross", "pow", "powr"}
+POWERS = {"exp2", "log2", "pow"}
+TERNARY = {"fma", "smoothstep"}
+_ROOTS = {"sqrt", "rsqrt"}
+FUNCTIONS = _CASTS.keys() | _ROUND | _BINARY | _ROOTS | POWERS | TERNARY | {"fract"}
+
+
+def _arity(name):
+    return 3 if name in TERNARY else 2 if name in _BINARY else 1
 
 
 def layout(name):
     source = "iin" if name == "as_float" else "fin"
-    result = {"as_int": "int", "as_uint": "uint"}.get(name, "float")
+    result = {
+        "as_int": "int",
+        "as_uint": "uint",
+        "cross": "vec4",
+        "fract": "float2",
+    }.get(name, "float")
     return (source,), result
 
 
@@ -34,17 +46,30 @@ def _compute(f):
 def accepts(f):
     if not (_compute(f) and f.name in FUNCTIONS):
         return False
+    if f.name == "fract":
+        return opencl_results.accepts(f)
+    if f.name == "cross":
+        v = Type("float", (4,))
+        return (
+            f.group == "geometric"
+            and f.crossgl == f.name
+            and f.signature == Signature(v, (Param(v), Param(v)))
+        )
     if f.name in _CASTS:
         return (
             f.crossgl == _CASTS[f.name]
             and opencl_bitcasts.checked(f.name, f.group)
             and opencl_bitcasts.accepts(f, layout(f.name))
         )
-    arity = 2 if f.name in _BINARY else 1
-    group = {"step": "common", "distance": "geometric"}.get(f.name, "math")
+    arity = _arity(f.name)
+    group = {"step": "common", "smoothstep": "common", "distance": "geometric"}.get(
+        f.name, "math"
+    )
     return (
         f.group == group
-        and f.crossgl == ("roundEven" if f.name == "rint" else f.name)
+        and f.crossgl == {"rint": "roundEven", "rsqrt": "inversesqrt"}.get(
+            f.name, f.name
+        )
         and f.signature == Signature(Type("float"), (Param(Type("float")),) * arity)
     )
 
@@ -58,6 +83,9 @@ def matches(f, partner):
     if f.name in _CASTS:
         if partner.name not in _CASTS.values():
             return False
+    elif f.name == "powr":
+        # The ES peer is pow. Both operands are strictly positive in the probe.
+        return partner.name == "pow" and es_vector(partner)
     elif partner.name != f.crossgl:
         return False
     return es_vector(partner)
@@ -66,14 +94,19 @@ def matches(f, partner):
 def es_vector(partner):
     if not (_compute(partner) and partner.crossgl == partner.name):
         return False
-    group = "geometric-functions" if partner.name == "distance" else "common-functions"
+    if partner.name in {"distance", "cross"}:
+        group = "geometric-functions"
+    elif partner.name in {"sqrt", "inversesqrt"} or partner.name in POWERS:
+        group = "exponential-functions"
+    else:
+        group = "common-functions"
     source = {"intBitsToFloat": "int", "uintBitsToFloat": "uint"}.get(
         partner.name, "float"
     )
     result = {"floatBitsToInt": "int", "floatBitsToUint": "uint"}.get(
         partner.name, "float"
     )
-    arity = 2 if partner.name in _BINARY else 1
+    arity = _arity(partner.name)
     signature = Signature(
         Type(result, () if partner.name == "distance" else (3,)),
         (Param(Type(source, (3,))),) * arity,
@@ -89,9 +122,143 @@ _READ = re.compile(
 )
 
 
+def ternary_bounded(body):
+    # Only fma and smoothstep read the next scalar after the pair.
+    body = re.sub(
+        r"^    float a2 = fin\[(?:i \+ 2u|\(i \+ 2u\))\];$",
+        "",
+        body,
+        flags=re.MULTILINE,
+    )
+    return bounded(body)
+
+
 def bounded(body):
     rest = re.sub(r"\boutp\[i\]\s*=(?!=)", "", _READ.sub("", body))
     return not re.search(r"\b(?:fin|iin|outp|i)\b|#", rest)
+
+
+def cross_bounded(body, *, kernel=False):
+    # These four-component constructors read overlapping input windows.
+    # Permit only constant offsets and stores to this invocation's vector.
+    kind = r"float4 a[01] = \(float4\)" if kernel else r"vec4 a[01] = vec4"
+    index = r"i \+ [0-7]u" if kernel else r"\(i \+ [0-7]u\)"
+    args = ", ".join([rf"fin\[{index}\]"] * 4)
+    rest = re.sub(rf"^    {kind}\({args}\);$", "", body, flags=re.MULTILINE)
+    rest = re.sub(r"\boutp\[i\]\s*=(?!=)", "", rest)
+    return not re.search(
+        r"\b(?:fin|outp|i|__kernel|barrier|atomic_\w*)\b|#|/\*|//|\\", rest
+    )
+
+
+def cross_samples(width):
+    import numpy as np
+
+    from . import execution
+
+    # Small integer eighths keep both products and the subtraction exact.
+    # Each of the 64 overlapping windows produces a distinct vector.
+    i = np.arange(execution.THREADS + execution.SPAN)
+    nums = i * (i + 1) % 163 - 81
+    idx = i[: execution.THREADS, None] + np.arange(3)
+    a, b = nums[idx], nums[idx + width]
+    j, k = [1, 2, 0], [2, 0, 1]
+    expected = (a[:, j] * b[:, k] - a[:, k] * b[:, j]).astype(np.float32) / 64
+    if width == 4:
+        # OpenCL's float4 cross product ignores both w inputs and writes +0.
+        expected = np.pad(expected, ((0, 0), (0, 1)))
+    return nums.astype(np.float32) / 8, expected
+
+
+def root_samples(name):
+    import numpy as np
+
+    from . import execution
+
+    # Build the inputs from their exact answers. Keep every nonzero value
+    # normal. Positive powers of four also have an exact reciprocal root.
+    i = np.arange(execution.THREADS + execution.SPAN)
+    if name == "rsqrt":
+        exponent = i * 67 % 127 - 63
+        unit = np.ones(len(i), np.float32)
+        return np.ldexp(unit, 2 * exponent), np.ldexp(unit, -exponent)
+    roots = np.ldexp((1 + (i * 39 % 63) / 64).astype(np.float32), i * 67 % 121 - 60)
+    roots[:6] = [0.0, -0.0, 1.0, 0.5, 2.0**-63, 2.0**63]
+    squares = roots * roots
+    squares[1] = -0.0
+    return squares, roots
+
+
+# Each input also supplies another invocation's edges. They must increase
+# strictly, so only the last scalar or last three vector components can
+# exercise the lower clamp and the interior. Use distinct scalar uploads.
+_STEP_OFFSETS = (-1, 1, 3)
+SMOOTHSTEP_UPLOADS = len(_STEP_OFFSETS)
+
+
+def smoothstep_samples(stride):
+    import numpy as np
+
+    from . import execution
+
+    n = execution.THREADS
+    i = np.arange(n + execution.SPAN)
+    ramp = (4 * (i // stride - 10) + i % stride).astype(np.float32)
+    tail = n + 2 * stride - 1
+    lanes = np.arange(n)[:, None] + np.arange(stride)
+    inputs, expected = [], []
+    for j in range(0, SMOOTHSTEP_UPLOADS, stride):
+        data = ramp.copy()
+        data[tail : tail + stride] = (
+            data[n - 1 : n - 1 + stride] + _STEP_OFFSETS[j : j + stride]
+        )
+        # At a quarter and three quarters, 3t² - 2t³ gives 5/32 and 27/32.
+        result = np.ones_like(data)
+        result[n - 1 : n - 1 + stride] = (0, 5 / 32, 27 / 32)[j : j + stride]
+        inputs.append(data)
+        expected.append(result[lanes])
+    return inputs, np.concatenate(expected)
+
+
+def power_samples(name, stride):
+    import numpy as np
+
+    from . import execution
+
+    def binary32(exponents):
+        # A positive normal power of two has only the biased exponent bits set.
+        return ((exponents + 127).astype(np.uint32) << 23).view(np.float32)
+
+    i = np.arange(execution.THREADS + execution.SPAN)
+    if name in ("pow", "powr"):
+        # Each exponent input also serves as another invocation's base.
+        # Arrange the cycle so (2**a)**(2**b) has integral exponent a*2**b,
+        # even at 16**0.25 and 4**0.5. All bases are positive.
+        cycle = np.array([2, -1, 1, 2, 3, 4, -2, 1, 3, 1, 0, -2, 3, 2, 1, 0, 2, 0, 1])
+        e = cycle[(i // stride + (i % stride) * 7) % len(cycle)]
+        quarters = e[:-stride] << (e[stride:] + 2)
+        return binary32(e), binary32(quarters // 4)
+    exponent = i * 67 % 254 - 126
+    exponent[:9] = [-126, -125, 126, 127, 1, -1, 0, 7, -7]
+    x, y = exponent.astype(np.float32), binary32(exponent)
+    return (x, y) if name == "exp2" else (y, x)
+
+
+def fractional_parts():
+    import numpy as np
+
+    from . import execution
+
+    # Exact multiples of 2**-26. For negative numbers near zero the
+    # remainder can round to 1 in ES. OpenCL must clamp it below 1.
+    i = np.arange(execution.THREADS + execution.SPAN, dtype=np.int64)
+    units = (i * 37 % 127 - 63) * (1 << 23)
+    units[:10] = [0, 0, 1, -1, 2, -2, 3, -3, 1 << 26, -(1 << 26)]
+    whole, remainder = np.divmod(units, 1 << 26)
+    values = np.ldexp(units.astype(np.float32), -26)
+    whole = whole.astype(np.float32)
+    values[1] = whole[1] = -0.0
+    return values, np.ldexp(remainder.astype(np.float32), -26), whole
 
 
 def samples(name):
@@ -102,6 +269,36 @@ def samples(name):
 
     n = execution.THREADS
     count = n + execution.SPAN
+    if name == "smoothstep":
+        uploads, expected = smoothstep_samples(1)
+        return uploads, expected.view(np.uint32).ravel()
+    if name in POWERS or name == "powr":
+        values, answers = power_samples(name, 1)
+        return [values], answers[:n].view(np.uint32)
+    if name == "fract":
+        values, fraction, whole = fractional_parts()
+        fraction = np.minimum(fraction, np.float32(1 - 2**-24))
+        fraction[values == 0] = values[values == 0]
+        pair = np.column_stack((fraction, whole))
+        return [values], pair[:n].view(np.uint32).ravel()
+    if name == "fma":
+        # Each input is a multiple of 2^-13. Form the exact 2^-26 sum as an
+        # integer before rounding once. The two cancellation results are
+        # respectively -2^-26 and +2^-26, both zero with a rounded product.
+        scale = 8192
+        units = (np.arange(count, dtype=np.int64) * 37 % 127 - 63) * 1024
+        units[:3] = [scale + 1, scale - 1, -scale]
+        units[32:35] = [scale + 1, 1 - scale, scale]
+        sums = units[:-2] * units[1:-1] + units[2:] * scale
+        values = np.ldexp(units.astype(np.float32), -13)
+        expected = np.ldexp(sums[:n].astype(np.float32), -26)
+        return [values], expected.view(np.uint32)
+    if name in _ROOTS:
+        values, expected = root_samples(name)
+        return [values], expected[:n].view(np.uint32)
+    if name == "cross":
+        values, expected = cross_samples(4)
+        return [values], expected.view(np.uint32).ravel()
     if name in _CASTS:
         inputs, _ = opencl_bitcasts.prepare(name, count)
         words = inputs[0].view(np.uint32)

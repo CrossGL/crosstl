@@ -336,10 +336,6 @@ def test_union_storage_executes_natively(tmp_path, case):
     [
         ("union Bad { uint4 words; uint pair[2]; };", "member-size-mismatch"),
         (
-            "union Bad { uint words[2]; uchar4 bytes[2]; };",
-            "aggregate-alignment-unsupported",
-        ),
-        (
             "union Bad { uint4 words; float2 pairs[2]; };",
             "member-storage-shape-mismatch",
         ),
@@ -443,18 +439,14 @@ def test_union_storage_in_a_buffer_is_its_words(tmp_path):
     assert "output_[0].values[0].CrossGLUnionStorage = uvec2(0u);" in generated
 
 
-def test_union_storage_overlapping_reference_arguments_fail_closed(tmp_path):
-    source = tmp_path / "union.metal"
-    source.write_text(
+@pytest.mark.parametrize("target", TARGETS)
+def test_references_to_one_union_see_each_others_writes(tmp_path, target):
+    source = (
         HEADER
         + "void combine(thread Word& first, thread Word& second) { first.word += 1u; second.word += first.word; }\n"
         "kernel void run(device uint* results [[buffer(0)]]) { Word value; value.word = 3u; combine(value, value); results[0] = value.word; }"
     )
-    with pytest.raises(OpenGLUnionLayoutError) as error:
-        translate(
-            str(source), backend="opengl", source_backend="metal", format_output=False
-        )
-    assert error.value.reason == "union-reference-unsupported"
+    assert _results(tmp_path, target, source, ".metal", [[7]]) == [[8]]
 
 
 @pytest.mark.parametrize("initializer", ["{}", "{uint2(1u, 2u)}"])
@@ -469,7 +461,9 @@ def test_union_storage_initializer_uses_one_physical_member(tmp_path, initialize
     generated = translate(
         str(source), backend="opengl", source_backend="metal", format_output=False
     )
-    assert "Bits(" in generated
+    # A function writes the first member's value into the storage; without a value the storage is zero.
+    value = "cgl_Bits_of(uvec2(1u, 2u))" if "uint2" in initializer else "Bits("
+    assert f"Bits value = {value}" in generated
     assert "uvec4 bytes[2]" not in generated
 
 

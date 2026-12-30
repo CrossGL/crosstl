@@ -3,6 +3,7 @@
 from ..ast import (
     ArrayNode,
     ArrayType,
+    ParameterNode,
     PointerType,
     ReferenceType,
     ResourceMemoryQualifierNode,
@@ -154,6 +155,18 @@ class OpenGLInterfaceBlockMixin:
             mapped_type
         )
 
+    def glsl_is_value_parameter(self, node):
+        """Whether ``node`` is a parameter that the function gets a copy of, not a resource or a reference."""
+        declared = self.resource_node_type(node)
+        while isinstance(declared, ArrayType):
+            declared = declared.element_type
+        return (
+            isinstance(node, ParameterNode)
+            and not isinstance(declared, (PointerType, ReferenceType))
+            and not self.is_structured_buffer_type(declared)
+            and not self.is_opaque_resource_type(self.map_type(declared))
+        )
+
     def glsl_typed_resource_memory_qualifier(
         self,
         node,
@@ -221,6 +234,8 @@ class OpenGLInterfaceBlockMixin:
         self.validate_resource_access_metadata_consistency(node, access_choices)
 
         for qualifier in self.typed_resource_memory_qualifiers(node):
+            if qualifier.kind == "volatile" and self.glsl_is_value_parameter(node):
+                continue  # Only this invocation reaches the copy, and GLSL qualifies memory.
             qualifiers.add(
                 self.glsl_typed_resource_memory_qualifier(
                     node,

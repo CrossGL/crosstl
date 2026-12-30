@@ -28,7 +28,8 @@ public:
 
 // A view's kind holds the resource kind in bits 0-1 (0 constant buffer, 1 shader resource, 2 unordered access,
 // 3 static sampler) and these flags: 4 a raw buffer view, 8 an extension record follows the view, 16 the view is
-// the next descriptor of the previous view's range, as the elements of a resource array are.
+// the next descriptor of the previous view's range, as the elements of a resource array are. A constant-buffer
+// view with kind 32 carries one additional uint32_t after its length for a nonzero register space.
 //
 // The extension record is eight 32-bit words: the DXGI format of a typed buffer or texture view (for a sampler,
 // 1 when it is a comparison sampler); the bytes of one of its elements or texels; the texture dimension (0 for a
@@ -41,7 +42,7 @@ struct View {
     uint32_t kind, slot, allocation, stride;
     uint64_t offset, length;
     uint32_t format = 0, element_bytes = 0, dimension = 0, width = 0, height = 0, layers = 0, counter = 0;
-    uint32_t levels = 0;
+    uint32_t levels = 0, space = 0;
     uint32_t resource_kind() const { return kind & 3u; }
     bool raw() const { return (kind & 4u) != 0; }
     bool extended() const { return (kind & 8u) != 0; }
@@ -164,7 +165,14 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
     view.stride = read_u32(input);
     view.offset = read_integer(input, 8);
     view.length = read_integer(input, 8);
-    if (view.kind & ~31u) throw std::runtime_error("invalid buffer view");
+    if (view.kind == 32u) {
+        view.space = read_u32(input);
+        // D3D12_SYSTEM_RESERVED_REGISTER_SPACE_VALUES_START.
+        if (!view.space || view.space >= 0xfffffff0u)
+            throw std::runtime_error("invalid constant-buffer register space");
+    } else if (view.kind & ~31u) {
+        throw std::runtime_error("invalid buffer view");
+    }
     if (view.extended()) {
         view.format = read_u32(input);
         view.element_bytes = read_u32(input);
@@ -201,7 +209,8 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
             throw std::runtime_error("a continued descriptor range needs the previous register");
     }
     for (const auto& previous : previous_views) {
-        if (previous.resource_kind() == view.resource_kind() && previous.slot == view.slot)
+        if (previous.resource_kind() == view.resource_kind() && previous.slot == view.slot &&
+            previous.space == view.space)
             throw std::runtime_error("duplicate register");
         if (previous.sampler() || view.sampler()) continue;
         if ((previous.counter && (previous.counter - 1 == view.allocation || previous.counter == view.counter)) ||
@@ -528,6 +537,7 @@ Layout describe(const Dispatch& dispatch) {
                 : view.resource_kind() == 1 ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
             range.NumDescriptors = 1;
             range.BaseShaderRegister = view.slot;
+            range.RegisterSpace = view.space;
             layout.ranges.push_back(range);
             layout.first.push_back(static_cast<UINT>(layout.views.size()));
         }

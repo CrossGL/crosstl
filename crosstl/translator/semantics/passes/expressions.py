@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aggregate_calls import store_aggregate_calls
 from ..aggregate_equality import lower_aggregate_equality
+from ..assigned_places import write_after_assignments
 from ..assignment_order import mark_assignment_order
 from ..assignments_in_order import settle_assignment_order
 from ..atomic_fences import lower_atomic_fences
@@ -31,6 +32,8 @@ from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
 from ..integer_dots import lower_integer_dots
+from ..integer_magnitudes import FUNCTIONS as MAGNITUDES
+from ..integer_magnitudes import write_integer_magnitudes
 from ..local_references import lower_local_references
 from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
@@ -56,7 +59,9 @@ from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_byte_updates import write_out_union_byte_updates
+from ..union_constructors import write_union_constructors
 from ..union_lane_words import read_union_lanes
+from ..union_wide_members import split_wide_union_members
 from ..union_word_views import split_union_word_views
 from ..unused_templates import drop_unused_templates
 from ..unused_unions import drop_unused_unions
@@ -64,6 +69,7 @@ from ..value_checks import check_values
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
+from ..volatile_unions import check_volatile_union_storage
 from ..weak_compare_exchange import lower_weak_compare_exchange
 from ..workgroup_initializers import settle_workgroup_initializers
 from ..wrapped_constants import fold_wrapped_constants
@@ -82,11 +88,15 @@ def run(program, report, entry_point=None) -> None:
     join_match_arms(program, report.source)
     drop_unused_templates(program, report.target, source=report.source)
     drop_unused_unions(program, report.target)
+    if report.may_use_part("volatile"):
+        check_volatile_union_storage(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     convert_narrow_list_values(program, report.target)
     check_values(program, report, entry_point, lowering=True)
+    if report.may_use(MAGNITUDES):
+        write_integer_magnitudes(program, report.target)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
     convert_registered_structures(program, report.target)
@@ -110,9 +120,12 @@ def run(program, report, entry_point=None) -> None:
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
+    write_after_assignments(program, report.target)
     if lower_local_references(program, report.target):
         write_to_chosen_places(program, report.target)
     share_overlapping_references(program, report.target)
+    write_union_constructors(program, report.target)
+    split_wide_union_members(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)

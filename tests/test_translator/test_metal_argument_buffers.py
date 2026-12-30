@@ -303,6 +303,14 @@ CONSTANT_FORMS = {
     ),
 }
 
+CONSTANT_FORMS["pointer to element"] = (
+    CONSTANT_FORMS["pointer"][0].replace(
+        "outp[i] = slots[k].tex",
+        "constant Slot* slot = &slots[k]; k = 0; outp[i] = slot->tex",
+    ),
+    "slots_tex[",
+)
+
 
 @pytest.mark.parametrize("backend", TARGETS)
 @pytest.mark.parametrize("form", sorted(CONSTANT_FORMS))
@@ -358,3 +366,124 @@ def test_targets_that_hold_resources_in_buffers_are_untouched(tmp_path, target):
         if struct.name == "Args"
         for member in struct.members
     )
+
+
+INDIRECT_SLOTS = (
+    SLOT_ARRAY.replace(
+        "kernel void probe",
+        "struct Scene { constant Slot *slots [[id(1)]]; };\nkernel void probe",
+    )
+    .replace("device const Slot* slots", "constant Scene& scene")
+    .replace("slots[k].tex", "scene.slots[k].tex")
+)
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "slang"])
+def test_pointer_to_texture_slots_selects_a_separate_descriptor(tmp_path, target):
+    code = _translate(tmp_path, INDIRECT_SLOTS, target)
+    assert "scene_slots_tex" in code
+    if target == "vulkan":
+        assert "OpCapability RuntimeDescriptorArray" in code
+        assert " NonUniform" in code
+        _validate_spirv(tmp_path, code)
+    elif target == "opengl":
+        assert "scene_slots_tex[nonuniformEXT(k)]" in code
+        _validate_glsl(tmp_path, code, "comp")
+    else:
+        assert "scene_slots_tex[NonUniformResourceIndex(k)]" in code
+        assert "StructuredBuffer<Slot>" not in code
+        if target == "directx":
+            _validate_hlsl(tmp_path, code, "cs_6_6", "CSMain")
+
+
+def test_pointer_to_texture_slots_keeps_the_wgsl_array_refusal(tmp_path):
+    from crosstl.translator.refusals import WGSLRefusal
+
+    with pytest.raises(
+        WGSLRefusal, match="sampled texture resource array scene_slots_tex"
+    ):
+        _translate(tmp_path, INDIRECT_SLOTS, "wgsl")
+
+
+MESH_PARTS = """
+#include <metal_stdlib>
+using namespace metal;
+struct Part { uint mode; constant uint *indices; };
+struct Mesh { constant Part *parts; };
+kernel void decode(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]],
+                   constant Mesh *meshes [[buffer(1)]]) {
+    out[i] = meshes[i].parts[i/2u].indices[i];
+}
+"""
+
+
+def test_vulkan_indexes_descriptors_with_the_loaded_record_offset(tmp_path):
+    assembly = _translate(tmp_path, MESH_PARTS, "vulkan")
+    assert "OpCapability StorageBufferArrayNonUniformIndexing" in assembly
+    assert re.search(r"OpAccessChain %\S+ %meshes_parts_offsets %int_0 %\S+", assembly)
+    assert "OpIAdd %uint" in assembly
+    assert re.search(r"OpAccessChain %\S+ %meshes_parts_indices %\S+", assembly)
+    _validate_spirv(tmp_path, assembly)
+
+
+def test_vulkan_nested_record_tables_avoid_local_names(tmp_path):
+    source = MESH_PARTS.replace(
+        "out[i] =", "uint meshes_parts_offsets = 2; out[i] = meshes_parts_offsets +"
+    )
+    assembly = _translate(tmp_path, source, "vulkan")
+    assert 'OpName %meshes_parts_offsets_ "meshes_parts_offsets_"' in assembly
+    assert "OpAccessChain %_ptr_Uniform_uint %meshes_parts_offsets_ " in assembly
+    _validate_spirv(tmp_path, assembly)
+
+
+def test_vulkan_record_paths_of_different_depths_can_share_a_type(tmp_path):
+    # The same Mesh type is reached directly and through five more arrays.
+    layers, previous = [], "Mesh"
+    for i in range(5):
+        layers.append(f"struct Layer{i} {{ constant {previous} *children; }};")
+        previous = f"Layer{i}"
+    source = MESH_PARTS.replace("kernel ", "\n".join(layers) + "\nkernel ")
+    source = source.replace(
+        "constant Mesh *meshes",
+        "constant Layer4 *tree [[buffer(2)]], constant Mesh *meshes",
+    )
+    source = source.replace(
+        "out[i] =", "out[i] = tree[i]" + ".children[0]" * 5 + ".parts[i].indices[0] +"
+    )
+    assembly = _translate(tmp_path, source, "vulkan")
+    assert "tree" + "_children" * 5 + "_parts_indices" in assembly
+    assert "meshes_parts_indices" in assembly
+    _validate_spirv(tmp_path, assembly)
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        (
+            "constant Part *parts",
+            "constant Mesh *parts",
+            "recursive argument-buffer pointer",
+        ),
+        ("constant Part *parts", "device Part *parts", "single read-only pointer"),
+        ("constant Part *parts", "constant Part *parts[2]", "single read-only pointer"),
+        ("meshes[i]", "meshes[i++]", "changing index"),
+        ("parts[i/2u]", "parts[i++]", "changing index"),
+        (
+            "meshes[i].parts[i/2u].indices[i]",
+            "uint(meshes[i].parts != nullptr)",
+            "must select a record",
+        ),
+    ],
+)
+def test_vulkan_rejects_ambiguous_record_pointers(tmp_path, old, new, reason):
+    with pytest.raises(ArgumentBufferUnsupportedError, match=reason):
+        _translate(tmp_path, MESH_PARTS.replace(old, new), "vulkan")
+
+
+def test_vulkan_refuses_a_nested_record_table_in_a_helper(tmp_path):
+    source = MESH_PARTS.replace(
+        "kernel void",
+        "uint readIndex(constant Mesh& m, uint j) { return m.parts[j].indices[j]; }\nkernel void",
+    ).replace("meshes[i].parts[i/2u].indices[i]", "readIndex(meshes[i], i)")
+    with pytest.raises(ArgumentBufferUnsupportedError, match="in the entry point"):
+        _translate(tmp_path, source, "vulkan")

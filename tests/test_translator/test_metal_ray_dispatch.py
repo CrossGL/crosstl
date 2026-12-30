@@ -1,9 +1,10 @@
-"""Ray generation launch values and ray flags on Metal; traces whose payload Metal cannot fill are refused.
+"""Ray generation launch values and ray flags on Metal, and the ray's state in hit and miss shaders.
 
 A ray generation stage becomes a Metal ``kernel``. Its launch index and size (``gl_LaunchIDEXT``,
 ``DispatchRaysIndex()``, ``gl_LaunchSizeEXT``, ``DispatchRaysDimensions()``) and the GLSL ray flag constants were
 printed verbatim, which MSL does not declare; a ``traceRayEXT`` naming a ``rayPayloadEXT`` variable lowered to an
-``intersect`` call while the payload became a zero constant. See :mod:`crosstl.translator.semantics.metal_ray_dispatch`.
+``intersect`` call while the payload became a zero constant. See :mod:`crosstl.translator.semantics.metal_ray_dispatch`,
+and ``test_metal_ray_pipeline.py`` for the pipelines that hit and miss shaders make.
 """
 
 from __future__ import annotations
@@ -123,19 +124,19 @@ def test_glsl_ray_flags_become_their_values(tmp_path):
     assert "gl_RayFlags" not in code
 
 
-def test_traced_payload_is_refused(tmp_path):
-    with pytest.raises(MetalRayDispatchUnsupportedError) as caught:
-        translate(tmp_path, "shader.rgen", GLSL_TRACED_PAYLOAD)
-    assert caught.value.code == "project.translate.metal-ray-dispatch-unsupported"
-    assert "'hitValue'" in caught.value.reason
-    assert "shader binding table" in caught.value.reason
+def test_traced_payload_reaches_the_shaders_of_the_records(tmp_path):
+    code = translate(tmp_path, "shader.rgen", GLSL_TRACED_PAYLOAD)
+    assert re.search(
+        r"crossgl_trace_ray\(crossgl_ray, topLevelAS, 1u, (?:255u?|0xffu?), 0u?, 0u?, 0u?, .*, hitValue\);",
+        code,
+    ), code
+    assert "constant CrossGLRayPipeline& crossgl_ray_pipeline [[buffer(" in code
 
 
-def test_launch_value_outside_ray_generation_is_refused(tmp_path):
-    with pytest.raises(MetalRayDispatchUnsupportedError) as caught:
-        translate(tmp_path, "shader.rchit", GLSL_CLOSEST_HIT_LAUNCH)
-    assert "ray_closest_hit" in str(caught.value)
-    assert "[[visible]]" in caught.value.reason
+def test_launch_value_outside_ray_generation_comes_with_the_ray(tmp_path):
+    code = translate(tmp_path, "shader.rchit", GLSL_CLOSEST_HIT_LAUNCH)
+    assert "float3(float2(crossgl_ray.launch_id.xy), 0.0)" in code
+    assert "crossgl_ray = crossgl_incoming;" in code
 
 
 def test_launch_value_in_helper_is_refused(tmp_path):
@@ -162,10 +163,11 @@ void main(inout Payload p, in Attributes attribs) {
 }
 """
 
-HLSL_MISS_TRANSFORM = """struct Payload { float3 v; };
-[shader("miss")]
-void main(inout Payload p) {
-    p.v = mul(WorldToObject4x3(), float4(p.v, 1.0));
+HLSL_CLOSEST_HIT_TRANSFORM = """struct Payload { float3 v; };
+struct Attributes { float2 bary; };
+[shader("closesthit")]
+void main(inout Payload p, in Attributes attribs) {
+    p.v = mul(float4(p.v, 1.0), WorldToObject4x3());
 }
 """
 
@@ -179,18 +181,27 @@ void main() { hitValue = gl_WorldRayDirectionEXT * gl_HitTEXT; }
 @pytest.mark.parametrize(
     ("name", "text", "spelling"),
     [
-        ("shader.hlsl", HLSL_CLOSEST_HIT_STATE, "WorldRayDirection()"),
-        ("shader.hlsl", HLSL_MISS_TRANSFORM, "WorldToObject4x3()"),
-        ("shader.rchit", GLSL_CLOSEST_HIT_STATE, "gl_WorldRayDirectionEXT"),
+        (
+            "shader.hlsl",
+            HLSL_CLOSEST_HIT_STATE,
+            "crossgl_ray.direction * crossgl_ray.distance",
+        ),
+        (
+            "shader.hlsl",
+            HLSL_CLOSEST_HIT_TRANSFORM,
+            "float4(p.v, 1.0) * transpose(crossgl_ray.world_to_object)",
+        ),
+        (
+            "shader.rchit",
+            GLSL_CLOSEST_HIT_STATE,
+            "crossgl_ray.direction * crossgl_ray.distance",
+        ),
     ],
 )
-def test_ray_state_in_a_visible_function_is_refused(tmp_path, name, text, spelling):
-    # The DXR intrinsics used to be printed verbatim, which MSL does not declare.
-    with pytest.raises(MetalRayDispatchUnsupportedError) as caught:
-        translate(tmp_path, name, text)
-    assert caught.value.code == "project.translate.metal-ray-dispatch-unsupported"
-    assert spelling in caught.value.reason
-    assert "[[visible]]" in caught.value.reason
+def test_ray_state_of_a_hit_shader_comes_with_the_ray(tmp_path, name, text, spelling):
+    # The DXR intrinsics used to be printed verbatim, which MSL does not declare, and later refused.
+    code = translate(tmp_path, name, text)
+    assert spelling in code, code
 
 
 def test_ray_state_keeps_its_spelling_on_hlsl(tmp_path):
@@ -237,15 +248,14 @@ TRIANGLE_ATTRIBUTES_STRUCT = re.compile(
         ("shader.slang", SLANG_CLOSEST_HIT_TRIANGLE),
     ],
 )
-def test_triangle_hit_attributes_are_declared_for_a_visible_function(
-    tmp_path, name, text
-):
+def test_triangle_hit_attributes_are_declared_for_a_hit_shader(tmp_path, name, text):
     # MSL has no BuiltInTriangleIntersectionAttributes; the HLSL name used to be printed undeclared.
     code = translate(tmp_path, name, text)
     assert code.count("struct BuiltInTriangleIntersectionAttributes") == 1
     declaration = TRIANGLE_ATTRIBUTES_STRUCT.search(code)
     assert declaration is not None, code
-    assert declaration.start() < code.index("[[visible]]")
+    entry = re.search(r"\[\[visible\]\] void \w+\(|\bCrossGLAnyHit \w+\(", code)
+    assert declaration.start() < entry.start()
     assert "BuiltInTriangleIntersectionAttributes attr" in code
     artifact = tmp_path / "out.metal"
     artifact.write_text(code)
@@ -253,3 +263,52 @@ def test_triangle_hit_attributes_are_declared_for_a_visible_function(
     if verdict["verdict"] == "unavailable":
         pytest.skip("no metal checker installed")
     assert verdict["verdict"] == "accepted", verdict.get("log", "")
+
+
+@pytest.mark.parametrize(
+    "name, source, expression",
+    [
+        (
+            "shader.rcall",
+            """#version 460
+#extension GL_EXT_ray_tracing : require
+layout(location=0) callableDataInEXT vec3 color;
+void main() {
+    vec2 tile = vec2(gl_LaunchIDEXT / 8);
+    color = vec3(tile, 1);
+}
+""",
+            "float2((crossgl_ray.launch_id / 8).xy)",
+        ),
+        (
+            "shader.rgen",
+            GLSL_TRACED_PAYLOAD.replace(
+                "ivec2(gl_LaunchIDEXT.xy)", "ivec2(gl_LaunchIDEXT / 16)"
+            ),
+            "int2((crossgl_ray.launch_id / 16).xy)",
+        ),
+        (
+            "size.rcall",
+            """#version 460
+#extension GL_EXT_ray_tracing : require
+layout(location=0) callableDataInEXT vec3 color;
+void main() {
+    vec2 size = vec2(gl_LaunchSizeEXT);
+    float x = float(gl_LaunchIDEXT);
+    color = vec3(size, x);
+}
+""",
+            "float2(crossgl_ray.launch_size.xy)",
+        ),
+    ],
+)
+def test_narrow_ray_launch_vectors_after_arithmetic(tmp_path, name, source, expression):
+    code = translate(tmp_path, name, source)
+    assert expression in code
+    if name == "size.rcall":
+        assert "float(crossgl_ray.launch_id.x)" in code
+    artifact = tmp_path / "out.metal"
+    artifact.write_text(code, encoding="utf-8")
+    verdict = checks.check(artifact, "metal", ["compute"])
+    if verdict["verdict"] != "unavailable":
+        assert verdict["verdict"] == "accepted", verdict.get("log", "")

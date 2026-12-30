@@ -53,7 +53,9 @@ class _Updates(_Rewriter):
             if written is not None:
                 set_child(node, field, key, written)
                 child = written
-            if isinstance(node, A.BlockNode) and isinstance(child, A.AssignmentNode):
+            if isinstance(node, (A.BlockNode, A.CaseNode)) and isinstance(
+                child, A.AssignmentNode
+            ):
                 self._written(child)
             self._walk(child)
         if isinstance(node, A.ForNode):
@@ -79,7 +81,7 @@ class _Updates(_Rewriter):
             element = self._element_of(node.target)
         if element is not None:
             updated = A.BinaryOpNode(clone(node.target), node.operator[:-1], node.value)
-            node.value = call(element, [updated])
+            set_child(node, "value", None, call(element, [updated]))
             node.operator = "="
             self.changed += 1
         return node
@@ -89,7 +91,7 @@ class _Updates(_Rewriter):
         if isinstance(statement, A.ExpressionStatementNode):
             node = statement.expression
         else:
-            node = statement if isinstance(parent, A.BlockNode) else None
+            node = statement if isinstance(parent, (A.BlockNode, A.CaseNode)) else None
         if not isinstance(node, A.AssignmentNode):
             return None
         place, operator = node.target, node.operator

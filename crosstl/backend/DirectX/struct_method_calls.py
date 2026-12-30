@@ -236,6 +236,17 @@ class HLSLStructMethodCallMixin:
             return self.global_resource_array_dims.get(static[0], 0)
         return self.struct_member_array_dims.get(owner, {}).get(name, 0)
 
+    def own_method_call(self, expr):
+        """The method that ``get()`` calls inside another method of the structure, or a static ``S::get()``."""
+        owner, _, member = expr.name.rpartition("::")
+        current = getattr(self, "current_struct_method", None)
+        if not owner:
+            if current is None or member in self.current_struct_method_locals:
+                return None
+            owner = current.owner
+        table = getattr(self, "struct_methods", None) or {}
+        return self.struct_method_overload(table.get(owner, {}).get(member), expr.args)
+
     def struct_method_call_expression(self, expr, is_main):
         """Lower calls of struct member functions to free-function calls."""
         table = getattr(self, "struct_methods", None)
@@ -293,6 +304,11 @@ class HLSLStructMethodCallMixin:
         args = [
             self.generate_expression(arg, is_main) for arg in [*expr.args, *defaults]
         ]
+        args = self.truncated_to_types(
+            [*expr.args, *defaults],
+            args,
+            [None if p.array_sizes else p.vtype for p in parameters],
+        )
         if receiver is not None:
             args.insert(0, receiver)
         callee = self.render_function_identifier(method.qualified_name)

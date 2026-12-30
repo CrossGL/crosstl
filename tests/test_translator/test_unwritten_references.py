@@ -70,6 +70,30 @@ def test_methods_that_only_read(tmp_path, target):
     _close(values, [level(5, 1.0)])
 
 
+@pytest.mark.parametrize(
+    "index, last", [("int(x) & 1", 1), ("3 & int(x)", 3), ("int(x) & 7", None)]
+)
+def test_rust_table_index_needs_a_known_bound(tmp_path, index, last):
+    path = tmp_path / "k.metal"
+    path.write_text(
+        METHODS.replace("int(x) & 3", index).replace("c.table[i]", "c.table[i & 3]")
+    )
+    code = crosstl.translate(str(path), backend="rust", format_output=False)
+    # A store still needs an assignable place, even with a bounded index.
+    assert "c.table[(i & 3) as usize] =" in code
+    read = next(line for line in code.splitlines() if "self_.table[" in line)
+    if last is None:
+        # Seven is outside the four-element table. Keep the bounds check.
+        assert "& 7) as usize]" in read
+        assert "match " not in read
+    else:
+        assert "match " in read
+        assert read.count("cgl_rule_sat_ftoi(x)") == 1
+        for i in range(last):
+            assert f"{i} => self_.table[{i}]" in read
+        assert f"_ => self_.table[{last}]" in read
+
+
 def test_spirv_calls_methods_that_only_read(tmp_path):
     path = tmp_path / "k.metal"
     path.write_text(METHODS)

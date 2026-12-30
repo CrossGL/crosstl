@@ -322,6 +322,15 @@ class HLSLMatrixImportMixin:
             return None
         return self.hlsl_matrix_shape(raw_type)
 
+    def computed_row_raw_type(self, expr):
+        """``float3`` for a row of ``expr``, a computed ``float2x3`` such as ``mul(a, b)``; ``None`` for other values."""
+        if not isinstance(
+            expr, (BinaryOpNode, UnaryOpNode, TernaryOpNode, FunctionCallNode)
+        ):
+            return None
+        shape = self.matrix_expression_shape(expr)
+        return None if shape is None else f"{shape[0]}{shape[2]}"
+
     def _matrix_call_shape(self, expr):
         name = self.normalize_hlsl_intrinsic_name(expr.name)
         args = list(expr.args or [])
@@ -338,7 +347,12 @@ class HLSLMatrixImportMixin:
             right = self.matrix_expression_shape(args[1])
             if left is not None and right is not None:
                 return left[0], left[1], right[2]
-            return self.thin_matrix_product_shape(args)
+            thin = self.thin_matrix_product_shape(args)
+            if thin is not None or (left is None) == (right is None):
+                return thin
+            # A product with a scalar keeps the shape of the matrix.
+            scalar = args[0] if left is None else args[1]
+            return (left or right) if self.hlsl_value_kind(scalar) == "scalar" else None
         if name == "transpose" and len(args) == 1:
             shape = self.matrix_expression_shape(args[0])
             return None if shape is None else (shape[0], shape[2], shape[1])
@@ -347,6 +361,9 @@ class HLSLMatrixImportMixin:
                 shape = self.matrix_expression_shape(arg)
                 if shape is not None:
                     return shape
+        if name in {"isfinite", "isinf", "isnan"} and len(args) == 1:
+            shape = self.matrix_expression_shape(args[0])
+            return None if shape is None else ("bool", *shape[1:])
         return self.hlsl_matrix_shape(self.raytracing_matrix_call_raw_type(expr))
 
     def is_builtin_hit_object_type(self, raw_type):
@@ -478,15 +495,15 @@ class HLSLMatrixImportMixin:
             rendered = self.postfix_operand(
                 matrix, self.generate_expression(matrix, is_main)
             )
-            row_text = self.generate_expression(row, is_main)
-            column_text = self.generate_expression(expr.index, is_main)
+            row_text = self.subscript_text(row, is_main)
+            column_text = self.subscript_text(expr.index, is_main)
             return f"{rendered}[{column_text}][{row_text}]"
         access = self.matrix_row_access(expr)
         if access is None:
             return None
         matrix, row = access
         rendered = self.generate_expression(matrix, is_main)
-        return f"transpose({rendered})[{self.generate_expression(row, is_main)}]"
+        return f"transpose({rendered})[{self.subscript_text(row, is_main)}]"
 
     def matrix_element_members(self, member):
         """``[(row, col), ...]`` for an HLSL ``_mRC`` or ``_RC`` matrix swizzle, else ``None``."""
@@ -666,8 +683,12 @@ class HLSLMatrixImportMixin:
         return self.matrix_conversion_expression(shape, value, is_main)
 
     def _converts_matrix_implicitly(self, source, target):
-        """Whether storing a ``source`` matrix in a ``target`` one changes an integer or boolean element type."""
-        return source[1:] == target[1:] and (
+        """Whether storing a ``source`` matrix in a ``target`` one drops rows or columns, or changes an integer or
+        boolean element type.
+        """
+        if source[1:] != target[1:]:
+            return source[1] >= target[1] and source[2] >= target[2]
+        return (
             source[0] in _INTEGER_MATRIX_SCALAR or target[0] in _INTEGER_MATRIX_SCALAR
         )
 
@@ -740,7 +761,8 @@ class HLSLMatrixImportMixin:
         if isinstance(expr, UnaryOpNode):
             if _operator_text(expr.op) == "!":
                 return "bool"
-            return self.hlsl_scalar_family(expr.operand)
+            family = self.hlsl_scalar_family(expr.operand)
+            return "int" if family == "bool" else family
         if isinstance(expr, BinaryOpNode):
             operator = _operator_text(expr.op)
             if operator in _COMPARISON_OPERATORS | {"&&", "||"}:
@@ -815,6 +837,22 @@ class HLSLMatrixImportMixin:
         if None in kinds:
             return None
         return "scalar"
+
+    def matrix_choices(self, first, second, is_main):
+        """The texts of two values of which one is chosen, with a scalar beside a matrix repeated into one."""
+        shapes = [self.matrix_expression_shape(value) for value in (first, second)]
+        if (shapes[0] is None) == (shapes[1] is None):
+            return None
+        shape = shapes[0] or shapes[1]
+        return [
+            (
+                self.scalar_matrix_splat_expression(shape, value, is_main)
+                if known is None
+                else None
+            )
+            or self.generate_expression(value, is_main)
+            for value, known in zip((first, second), shapes)
+        ]
 
     def scalar_matrix_assignment_value(self, node, is_main):
         """The splat for ``m = scalar;`` or the base value for ``base = derived;``, otherwise ``None``."""
@@ -927,14 +965,14 @@ class HLSLMatrixImportMixin:
         if self.matrix_expression_shape(expr) is not None:
             return None
         try:
-            raw_type = self.resolve_integer_alias(self.expression_value_raw_type(expr))
+            raw_type = self.expression_value_raw_type(expr)
         except ValueError:
             return None
-        if (
-            raw_type
-            and self.vector_element_raw_type(raw_type)
-            and raw_type[-1].isdigit()
-        ):
+        if raw_type is None:
+            width = self.hlsl_component_width(expr)
+            return width if width is not None and width > 1 else None
+        raw_type = self.resolve_integer_alias(raw_type)
+        if self.vector_element_raw_type(raw_type) and raw_type[-1].isdigit():
             return int(raw_type[-1])
         return None
 
@@ -965,7 +1003,32 @@ class HLSLMatrixImportMixin:
                 right = self._truncated_mul_vector(args[1], right, width)
                 precise_dot = self.precise_intrinsic_call("dot", args, [left, right])
                 return precise_dot or f"dot({left}, {right})"
+        if (left_shape is None) != (right_shape is None):
+            left, right = self._mul_operands_in_one_type(args, [left, right])
         return self.generate_mul_expression(args, [left, right])
+
+    def _mul_operands_in_one_type(self, args, rendered):
+        """The vector or scalar and the matrix of a product in ``float`` when one of them holds integers."""
+        families = [self.hlsl_scalar_family(arg) for arg in args]
+        shapes = [self.matrix_expression_shape(arg) for arg in args]
+        families = [
+            family if shape is None else self._type_family(shape[0])
+            for family, shape in zip(families, shapes)
+        ]
+        if "float" not in families or None in families:
+            return rendered
+        return [
+            (
+                text
+                if family == "float"
+                else (
+                    self.float_operand(arg, text)
+                    if shape is None
+                    else f"{self.matrix_crossgl_type(('float', *shape[1:]))}({text})"
+                )
+            )
+            for arg, family, shape, text in zip(args, families, shapes, rendered)
+        ]
 
     def _truncated_mul_vector(self, expr, rendered, width):
         current = self.value_vector_width(expr)

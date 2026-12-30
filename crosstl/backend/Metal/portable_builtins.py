@@ -39,12 +39,13 @@ from .scalar_library_arguments import (
 
 __all__ = [
     "METAL_RENAMED_FUNCTIONS",
+    "fixed_result_type",
     "generate_portable_builtin_support_code",
-    "packing_result_type",
     "render_portable_builtin_call",
     "renamed_metal_function",
 ]
 
+_FRAGMENT_RESULT_TYPES = {"get_num_samples": "uint", "get_sample_position": "float2"}
 METAL_RENAMED_FUNCTIONS = {"dfdx": "dFdx", "dfdy": "dFdy", "rint": "roundEven"}
 _NORMALIZED_FORMS = {
     "unorm4x8": "f16vec4",
@@ -86,9 +87,12 @@ def _library_name(converter: Any, name: Any) -> str | None:
     return text
 
 
-def packing_result_type(converter: Any, name: Any) -> str | None:
-    """The MSL type a call of the packing function ``name`` returns, or None when ``name`` is no such function."""
-    return PACKING_RESULT_TYPES.get(_library_name(converter, name) or "")
+def fixed_result_type(converter: Any, name: Any) -> str | None:
+    """The MSL type of a call of ``name``, a packing or fragment function, or None when it is no such function."""
+    library_name = _library_name(converter, name) or ""
+    return PACKING_RESULT_TYPES.get(library_name) or _FRAGMENT_RESULT_TYPES.get(
+        library_name
+    )
 
 
 def renamed_metal_function(converter: Any, name: Any) -> str | None:

@@ -23,9 +23,9 @@ from typing import TYPE_CHECKING
 
 from ..tracker.model import ITEMS, items_marker, items_of
 from . import chart, decorations, entries, execution, ir, linking, placeholders, publish
-from .causes import Causes, causes_of, diagnostic, grouped, headline
+from .causes import Causes, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, kept_folder
-from .report import execution_verdicts, link_verdicts, timed_out
+from .report import device_check, execution_verdicts, link_verdicts, timed_out
 
 if TYPE_CHECKING:
     from .github import GitHub
@@ -220,23 +220,6 @@ def _covered(body: str | None) -> list[str]:
     return found.group(1).split(",") if found and found.group(1) else []
 
 
-def device_check(detail: str) -> tuple[str, str] | None:
-    """The failed check and device in a raw diagnostic, including the original WebGPU wording."""
-    if not isinstance(detail, str):
-        return None
-    first = detail.partition("\n")[0]
-    match = re.match(
-        r"on ([a-z][a-z0-9-]*)(?: as SPIR-V from [^,]+)?, the translation ", first
-    )
-    if not match:
-        return None
-    if linking.found(first):
-        return "linked", match[1]
-    if execution.found(first):
-        return "runtime", match[1]
-    return None
-
-
 def _row_checks(row: dict) -> set[tuple[str, tuple[str, str]]]:
     """A passing check or a changed failure on the same device can supersede the previous finding."""
     observed = set()
@@ -253,6 +236,13 @@ def _row_checks(row: dict) -> set[tuple[str, tuple[str, str]]]:
     return observed
 
 
+def _reported_check(issue: Issue) -> tuple[str, str] | None:
+    """The diagnostic names the runtime, unlike the normalized bug title."""
+    return device_check(
+        (issue.body or "").replace("\r\n", "\n").partition("```text\n")[2]
+    )
+
+
 def _retain_unmeasured(plan: _Plan, row: dict) -> None:
     """Keep open reports on this route until the affected probes have evidence on the same device."""
     prefix = key("wrong", row["language"], row["direction"]) + "/"
@@ -261,9 +251,8 @@ def _retain_unmeasured(plan: _Plan, row: dict) -> None:
     for issue in plan.managed.values():
         if issue.state != "open" or not issue.key.startswith(prefix):
             continue
-        # The generated diagnostic preserves the original runtime id, unlike the normalized title.
         body = (issue.body or "").replace("\r\n", "\n")
-        check = device_check(body.partition("```text\n")[2])
+        check = _reported_check(issue)
         names = _covered(body)
         if not check and " --execute --keep probes" not in body:
             if missing := [name for name in names if name in untested]:
@@ -358,12 +347,15 @@ def tracking_body(row: dict, repository: str, bugs: dict[str, int]) -> str:
             row, "Each wrong result of a backend also has its own `bug` issue."
         ),
     ]
-    causes = causes_of(row)
+    links: dict[str, list[str]] = {}
+    for text, features in grouped(row):
+        if number := bugs.get(bug_key(row, text)):
+            for feature in features:
+                links.setdefault(feature["name"], []).append(f"#{number}")
 
     def link(feature: dict) -> str:
-        text = causes.get(feature["name"])
-        number = bugs.get(bug_key(row, text)) if text is not None else None
-        return f" (#{number})" if number else ""
+        numbers = links.get(feature["name"])
+        return " (" + ", ".join(numbers) + ")" if numbers else ""
 
     return _checklist(lines, row, link, "COVERAGE.md")
 
@@ -496,6 +488,22 @@ def bug_body(
         what = (
             f"{tool} accepts the native {chart.name(language)} probe, but CrossTL returns no CrossGL code "
             "for the round trip."
+        )
+    elif language == "metal" and (first.get("detail") or "").startswith(
+        "after the round trip: the host interface changes: "
+        if direction == "input"
+        else "the host interface differs from the native Metal probe's: "
+    ):
+        # metal_reflection compares interfaces only after both sources compile to AIR.
+        translated = (
+            "round trip through CrossGL"
+            if direction == "input"
+            else "translation of the CrossGL probe"
+        )
+        what = (
+            f"The Metal compiler accepts both the native probe and the {translated}. "
+            "Their AIR metadata shows that the entry points expose different host interfaces. "
+            "Reproducing this check requires the Metal compiler."
         )
     elif decorations.LOSES in (first.get("detail") or "").partition("\n")[0]:
         # The translation validates but drops an anchor of the feature (:mod:`.decorations`).
@@ -815,8 +823,15 @@ def _stale(
     Each comes with its features that the row still lists and the keys of the causes those features fail with now.
     An issue with an untested feature is left out: a result that could not be measured says nothing about the bug.
     """
-    successor = {f["name"]: bug_key(row, text) for text, group in causes for f in group}
-    present = set(successor.values())
+    successor: dict[str, list] = {}
+    present = set()
+    for text, group in causes:
+        current = bug_key(row, text)
+        present.add(current)
+        for feature in group:
+            successor.setdefault(feature["name"], []).append(
+                (current, device_check(feature.get("detail")))
+            )
     prefix = key("wrong", row["language"], row["direction"]) + "/"
     outcomes = {f["name"]: f["outcome"] for f in row["features"]}
     for issue in sorted(plan.managed.values(), key=lambda i: i.number):
@@ -828,7 +843,17 @@ def _stale(
             continue
         covered = [n for n in _covered(issue.body) if n in outcomes]
         if "untested" not in (outcomes[n] for n in covered):
-            yield issue, covered, {successor[n] for n in covered if n in successor}
+            check = _reported_check(issue)
+            yield (
+                issue,
+                covered,
+                {
+                    current
+                    for name in covered
+                    for current, device in successor.get(name, ())
+                    if not check or device == check
+                },
+            )
 
 
 def _adopt(plan: _Plan, row: dict, causes: Causes) -> None:

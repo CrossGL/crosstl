@@ -38,7 +38,7 @@ from ..semantics.host_constant_queries import DEFINED_QUERY
 from ..semantics.hub_types import is_pure_callee
 from .array_utils import format_c_style_array_declaration, split_array_type_suffix
 from .glsl_written_globals import written_unqualified_global_ids
-from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
+from .metal_keyword_identifiers import METAL_UNDECLARABLE_NAMES
 from .metal_reference_argument_aliasing import metal_reference_argument_aliases
 from .metal_reference_parameters import (
     binds_address_space_reference,
@@ -355,7 +355,13 @@ class MetalHlslFunctionMixin:
         Array and pointer parameters are Metal pointers rather than references:
         the callee writes through the argument, so it needs no temporary.
         """
-        overload = self.function_overloads_by_name[self.function_call_name(call)][0]
+        name = self.function_call_name(call)
+        overloads = self.function_overloads_by_name[name]
+        if len(overloads) > 1:
+            # The temporary must match the selected reference, including
+            # half and bfloat overloads with identical arity and qualifiers.
+            overloads = self.metal_call_overload_candidates(name, call.args)
+        overload = overloads[0]
         parameter = list(
             getattr(overload, "parameters", getattr(overload, "params", [])) or []
         )[index]
@@ -687,7 +693,7 @@ class MetalHlslFunctionMixin:
                 "object_data",
             }
         )
-        | METAL_KEYWORD_IDENTIFIERS
+        | METAL_UNDECLARABLE_NAMES
     )
 
     def rename_metal_reserved_program_identifiers(self, ast):

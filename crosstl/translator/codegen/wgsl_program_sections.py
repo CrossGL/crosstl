@@ -94,6 +94,7 @@ class WGSLProgramSectionMixin:
     ):
         """Reset every per-program table before a new module is generated."""
         self._workgroup_size_overrides = WorkgroupSizeOverrides(ast)
+        self.expression_effects = LazyExpressionEffects(ast)
         self.pure_user_function_names = pure_user_function_names(
             node for node in walk_ast_values(ast) if isinstance(node, FunctionNode)
         )
@@ -371,7 +372,9 @@ class WGSLProgramSectionMixin:
         )
         # Blocks whose typed declaration WGSL would lay out elsewhere are read from registers
         # (wgsl_uniform_registers); only the typed blocks need uniform forms of their structs.
-        self._uniform_registers = plan_uniform_registers(self, cbuffers, structs)
+        self._uniform_registers = plan_uniform_registers(
+            self, cbuffers, structs, all_function_nodes
+        )
         register_blocks = (
             self._uniform_registers.blocks if self._uniform_registers else {}
         )

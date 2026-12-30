@@ -13,20 +13,14 @@ than the host wrote, or had no uniform of that form.
 
 :func:`bind_constant_arrays` rewrites the arguments and the parameters of the functions that receive them. A use of the
 whole array, such as a copy to a local variable, reads its elements one by one.
-
-HLSL output declares the argument of a kernel as a structured buffer itself, and declared the parameters of functions so
-too. A call that passes a constant table of the program, ``mix(table)``, then had no function to go to. Such a parameter
-becomes a pointer as well, for which HLSL output writes one function for each memory that the calls pass, or an array by
-value where the function uses the array as a whole.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from ..codegen.glsl_block_layout import declared_buffer_layout
 from ..codegen.hlsl_buffer_layout import BUFFER_LAYOUT_ATTRIBUTE
-from .constant_table_arguments import constant_array_parameters
-from .hub_types import call_name, iter_functions
+from .declaration_scopes import FreshNames
+from .hub_types import iter_functions
 from .memory_places import literal_int
 from .rewrite import (
     call,
@@ -40,11 +34,11 @@ from .scoped_walk import program_stages
 
 __all__ = ["bind_constant_arrays"]
 
+_HLSL = frozenset({"directx", "hlsl"})
 # HLSL output declares such an argument as a structured buffer itself, and CUDA, HIP and Metal take the address.
 _TARGETS = frozenset(
     {"slang", "spirv", "vulkan", "opengl", "webgl", "wgsl", "rust", "mojo", "opencl"}
 )
-_HLSL_TARGETS = frozenset({"directx", "hlsl"})
 
 
 def _is_constant_array(parameter):
@@ -62,6 +56,14 @@ def _is_constant_buffer(parameter):
         str(attribute.name).lower() == "constant"
         for attribute in parameter.attributes or []
     )
+
+
+def _layout_marks(parameter):
+    return [
+        attribute
+        for attribute in parameter.attributes or []
+        if str(attribute.name).lower() == BUFFER_LAYOUT_ATTRIBUTE
+    ]
 
 
 def _count(array_type):
@@ -188,110 +190,157 @@ class _Arguments:
         )
 
 
-def _is_only_indexed(node, name, pointed, functions):
-    """Whether each use of the array ``name`` below ``node`` reads an element or passes it to a parameter in ``pointed``."""
-    for field, position in child_slot_list(node):
-        child = get_child(node, field, position)
-        if isinstance(child, A.IdentifierNode) and child.name == name:
-            if isinstance(node, A.ArrayAccessNode) and field in ("array_expr", "array"):
-                continue
-            called = getattr(getattr(node, "function", None), "name", None)
-            taken = functions.get(called)
-            if (
-                field != "arguments"
-                or taken is None
-                or position >= len(taken.parameters or [])
-                or (called, taken.parameters[position].name) not in pointed
-            ):
-                return False
-        elif isinstance(child, A.ASTNode) and not _is_only_indexed(
-            child, name, pointed, functions
-        ):
-            return False
-    return True
+class _TableReceivers:
+    """Tells the constant array parameters that a buffer reaches from those that are given a table of constants.
 
+    HLSL output declares a constant array parameter as a structured buffer, and neither a ``static const`` table nor
+    a member of a constant buffer is one. Such a parameter becomes an array that is passed by value. A function that
+    is given both is copied for the tables.
+    """
 
-def _mark_layouts(program, functions, pointed) -> None:
-    """Give the parameters in ``pointed`` the layout that the buffers passed to them declare."""
-    changed = True
-    while changed:
-        changed = False
+    def __init__(self, program):
+        self.program = program
+        self.functions = {}
         for function in iter_functions(program):
-            marks = {
-                parameter.name: attribute
-                for parameter in function.parameters or []
-                for attribute in parameter.attributes or []
-                if str(attribute.name).lower() == BUFFER_LAYOUT_ATTRIBUTE
+            self.functions.setdefault(function.name, []).append(function)
+        self.entries = [
+            stage.entry_point
+            for stage in program_stages(program)
+            if getattr(stage, "entry_point", None) is not None
+        ]
+        self.reached = set()
+        self.has_layouts = (
+            False  # Whether a function takes a buffer whose elements lie apart.
+        )
+        self.held = (
+            {}
+        )  # The argument positions that hold a buffer, by the id of the call.
+        self.copies = {}
+        self.names = FreshNames(program)
+
+    def run(self):
+        for entry in self.entries:
+            buffers = {
+                parameter.name: _layout_marks(parameter)
+                for parameter in entry.parameters or []
+                if _is_constant_array(parameter) or _is_constant_buffer(parameter)
             }
-            if not marks or function.body is None:
-                continue
-            for node in iter_subtree_nodes(function.body):
-                called = call_name(node) if isinstance(node, A.FunctionCallNode) else ""
-                taken = getattr(functions.get(called), "parameters", None) or []
-                for parameter, argument in zip(taken, node.arguments if taken else ()):
-                    mark = marks.get(getattr(argument, "name", None))
-                    if (
-                        mark is not None
-                        and (called, parameter.name) in pointed
-                        and declared_buffer_layout(parameter.attributes) is None
-                    ):
-                        parameter.attributes = [*(parameter.attributes or []), mark]
-                        changed = True
+            self.follow(entry.body, buffers)
+        functions = list(iter_functions(self.program))
+        for function in functions:
+            self.redirect(function)
+        for function in functions:
+            if not any(function is entry for entry in self.entries):
+                for parameter in function.parameters or []:
+                    if id(parameter) not in self.reached:
+                        self.take_values(parameter)
 
-
-def _pass_tables(program) -> None:
-    """Let the functions that a call gives a constant table of ``program`` take one in HLSL."""
-    tables = constant_array_parameters(program)
-    if not tables:
-        return
-    entries = {id(stage.entry_point) for stage in program_stages(program)}
-    functions = {
-        function.name: function
-        for function in iter_functions(program)
-        if id(function) not in entries
-    }
-    parameters = {
-        (function.name, parameter.name): parameter
-        for function in functions.values()
-        for parameter in function.parameters or []
-        if (function.name, parameter.name) in tables and _is_constant_array(parameter)
-    }
-    pointed = set(parameters)
-    while True:
-        copied = {
-            (function, name)
-            for function, name in pointed
-            if not _is_only_indexed(functions[function].body, name, pointed, functions)
-        }
-        if not copied:
-            break
-        pointed -= copied
-    for key, parameter in parameters.items():
-        if key in pointed:
-            _Arguments._point(parameter)
-        else:
+    @staticmethod
+    def take_values(parameter):
+        if _is_constant_array(parameter):
             parameter.qualifiers = [
                 value for value in parameter.qualifiers if value != "constant"
             ]
-    if pointed:
-        _bind_entries(program)
-        _mark_layouts(program, functions, pointed)
+            marks = _layout_marks(parameter)
+            parameter.attributes = [
+                value for value in parameter.attributes or [] if value not in marks
+            ]
 
+    def follow(self, node, names):
+        """Note which calls under ``node`` pass on one of the buffers ``names``, whose layouts are its values."""
+        names = dict(names)
+        for slot in child_slot_list(node):
+            child = get_child(node, *slot)
+            if isinstance(child, A.VariableNode):
+                self.follow(child, names)
+                names.pop(child.name, None)
+            elif isinstance(child, A.ASTNode):
+                self.follow(child, names)
+        for function in self.called(node):
+            for position, parameter in enumerate(function.parameters):
+                argument = getattr(node.arguments[position], "name", None)
+                if argument not in names:
+                    continue
+                self.held.setdefault(id(node), set()).add(position)
+                if _is_constant_array(parameter) and id(parameter) not in self.reached:
+                    self.reached.add(id(parameter))
+                    if not _layout_marks(parameter):
+                        parameter.attributes = [
+                            *(parameter.attributes or []),
+                            *names[argument],
+                        ]
+                        self.has_layouts |= bool(names[argument])
+                    self.follow(
+                        function.body, {parameter.name: _layout_marks(parameter)}
+                    )
 
-def _bind_entries(program):
-    arguments = _Arguments(program)
-    for stage in program_stages(program):
-        if getattr(stage, "entry_point", None) is not None:
-            arguments.entry(stage.entry_point)
+    def called(self, node):
+        if not isinstance(node, A.FunctionCallNode):
+            return []
+        name = getattr(node.function, "name", node.function)
+        return [
+            function
+            for function in self.functions.get(name, [])
+            if len(function.parameters or []) == len(node.arguments)
+        ]
+
+    def redirect(self, function):
+        """Give the calls of ``function`` that pass a table a copy of a function that is given a buffer elsewhere."""
+        for node in list(iter_subtree_nodes(function.body)):
+            for called in self.called(node)[:1]:
+                held = self.held.get(id(node), set())
+                tables = tuple(
+                    position
+                    for position, parameter in enumerate(called.parameters)
+                    if _is_constant_array(parameter) and position not in held
+                )
+                if any(
+                    id(called.parameters[position]) in self.reached
+                    for position in tables
+                ):
+                    node.function = A.IdentifierNode(self.copy(called, tables))
+
+    def copy(self, function, tables):
+        key = id(function), tables
+        if key not in self.copies:
+            copied = clone(function)
+            copied.name = self.names.fresh(f"{function.name}_values")
+            self.copies[key] = copied.name
+            buffers = {}
+            for position, parameter in enumerate(copied.parameters):
+                if position in tables:
+                    self.take_values(parameter)
+                elif _is_constant_array(parameter):
+                    self.reached.add(id(parameter))
+                    buffers[parameter.name] = _layout_marks(parameter)
+            self.follow(copied.body, buffers)
+            for functions in self.scopes():
+                for index, other in enumerate(functions):
+                    if other is function:
+                        functions.insert(index + 1, copied)
+                        break
+            self.redirect(copied)
+        return self.copies[key]
+
+    def scopes(self):
+        yield self.program.functions
+        for stage in program_stages(self.program):
+            yield stage.local_functions
 
 
 def bind_constant_arrays(program, target) -> None:
     """Declare the constant array arguments of the entry points of ``program`` as buffers."""
-    if str(target or "").lower() in _HLSL_TARGETS and isinstance(program, A.ShaderNode):
-        _pass_tables(program)
+    target = str(target or "").lower()
+    if not isinstance(program, A.ShaderNode):
         return
-    if str(target or "").lower() not in _TARGETS or not isinstance(
-        program, A.ShaderNode
-    ):
+    if target in _HLSL:
+        receivers = _TableReceivers(program)
+        receivers.run()
+        if not receivers.has_layouts:
+            return
+    elif target not in _TARGETS:
         return
-    _bind_entries(program)
+    arguments = _Arguments(program)
+    for stage in program_stages(program):
+        if getattr(stage, "entry_point", None) is not None:
+            arguments.entry(stage.entry_point)

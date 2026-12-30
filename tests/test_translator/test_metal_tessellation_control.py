@@ -449,7 +449,7 @@ Point main(InputPatch<Point, 3> patch, uint id : SV_OutputControlPointID{paramet
         (
             _hull(
                 constants_members=(
-                    "float edges[4] : SV_TessFactor;\n    float inside : SV_InsideTessFactor;"
+                    "float edges[2] : SV_TessFactor;\n    float inside : SV_InsideTessFactor;"
                 )
             ),
             "is not an array of 3 floats",
@@ -466,18 +466,29 @@ def test_hull_shapes_metal_cannot_write_are_refused(tmp_path, source, phrase):
     assert phrase in str(raised.value)
 
 
-def test_glsl_form_tessellation_control_stays_refused(tmp_path):
-    path = tmp_path / "control.tesc"
-    path.write_text(
-        "#version 450\nlayout(vertices = 3) out;\nlayout(location = 0) in vec4 inPosition[];\n"
-        "layout(location = 0) out vec4 outPosition[];\nvoid main() {\n"
-        "    outPosition[gl_InvocationID] = inPosition[gl_InvocationID] * 2.0;\n"
-        "    barrier();\n    gl_TessLevelOuter[0] = 1.0;\n    gl_TessLevelInner[0] = 1.0;\n}\n"
-    )
+def test_a_control_stage_in_neither_form_is_refused(tmp_path):
+    source = CROSSGL_HULL.replace(" @patchconstantfunc(patchConstants)", "")
     with pytest.raises(MetalStageUnsupportedError) as raised:
-        crosstl.translate(str(path), backend="metal")
+        MetalCodeGen().generate(parse(source))
     assert raised.value.stage == "tessellation_control"
-    assert "GLSL-form" in str(raised.value)
+    assert "patch-constant function" in str(raised.value)
+
+
+def test_factors_a_domain_lacks_are_left_out(tmp_path):
+    # Vulkan's levels have a quad's sizes in every domain, and DXC takes them so for SPIR-V.
+    metal = translate(
+        tmp_path,
+        _hull(
+            constants_members=(
+                "float edges[4] : SV_TessFactor;\n    float inside[2] : SV_InsideTessFactor;"
+            )
+        ),
+    )
+    flat = " ".join(metal.split())
+    assert "edgeTessellationFactor[2] = half(main_constants.edges[2]);" in flat
+    assert "insideTessellationFactor = half(main_constants.inside[0]);" in flat
+    assert "edges[3]" not in flat and "inside[1]" not in flat
+    compile_metal(tmp_path, metal)
 
 
 ARRAY_MEMBER_HULL = """
@@ -577,3 +588,31 @@ def test_hull_record_array_members_with_locations_compile_and_run(tmp_path):
     assert (
         list(struct.iter_unpack("<4e", written["main_tessellation_factors"])) == factors
     )
+
+
+TWO_HULLS = """
+struct Point { float4 position : SV_Position; };
+struct Factors { float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };
+Factors factors(InputPatch<Point, 3> patch) {
+    Factors output;
+    output.edges[0] = output.edges[1] = output.edges[2] = output.inside = 2.0;
+    return output;
+}
+[shader("hull")] [domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+[outputcontrolpoints(3)] [patchconstantfunc("factors")]
+Point Same(InputPatch<Point, 3> patch, uint id : SV_OutputControlPointID) { return patch[id]; }
+[shader("hull")] [domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+[outputcontrolpoints(3)] [patchconstantfunc("factors")]
+Point Moved(InputPatch<Point, 3> patch, uint id : SV_OutputControlPointID) {
+    Point output = patch[id];
+    output.position.x += 1.0;
+    return output;
+}
+"""
+
+
+def test_each_hull_shader_of_a_library_becomes_a_kernel(tmp_path):
+    source = tmp_path / "library.hlsl"
+    source.write_text(TWO_HULLS, encoding="utf-8")
+    metal = crosstl.translate(str(source), "metal", format_output=False)
+    assert re.findall(r"\bkernel void (\w+)\(", metal) == ["Same", "Moved"]

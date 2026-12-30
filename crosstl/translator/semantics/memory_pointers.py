@@ -34,6 +34,7 @@ program is then left as it is, for the generators to refuse.
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from dataclasses import replace
 from functools import cached_property
 from typing import NamedTuple
@@ -147,6 +148,8 @@ _ONE_OBJECT_NAMES = _SPIRV_TARGETS | {"directx"}
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
 _VIEWS_ONLY = _SPIRV_TARGETS | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
+# The targets that declare unions themselves.
+_OWN_UNIONS = frozenset({"metal", "opencl"})
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
 WORD_VIEWS = "word_views"
@@ -276,7 +279,7 @@ class PointerLowering:
             viewed  # The keys of the memories that views reach, by :meth:`_memory_key`.
         )
         self.as_words = words  # The names of the ones declared as ``uint``.
-        self.views = ViewWords(program, *views, blocks)
+        self.views = ViewWords(program, *views, blocks, target not in _OWN_UNIONS)
         self.float_words = float_words
         self.pass_buffers = pass_buffers
         self.several = several or {}  # Pointer variable -> the memories it points into.
@@ -403,7 +406,11 @@ class PointerLowering:
         # Its temporary helpers, word choices and memory numbers must not escape.
         probe = copy.copy(self)
         probe.views = ViewWords(
-            self.program, self.views.rules, self.views.packed, self.views.blocks
+            self.program,
+            self.views.rules,
+            self.views.packed,
+            self.views.blocks,
+            self.views.shapes.union_words,
         )
         probe.views.names = self.module_names | set(self.by_name) | set(self.globals)
         probe.in_words, probe.wide = set(), {}
@@ -1294,6 +1301,73 @@ def _reads_a_sum(node):
     )
 
 
+def _uses_a_choice(program, target):
+    """Whether ``program`` uses one of several pointers to buffers or tables where it chooses it.
+
+    ``(i > 0 ? a : b)[n]`` reads or writes an element of one, and ``sum(i > 0 ? a : b, 4)`` passes one to a function.
+    HLSL output itself writes ``(i > 0 ? a : a + 1)[n]``, whose pointers are into one buffer.
+    """
+    fewest = 2 if target == "directx" else 1
+    shared = {
+        variable.name
+        for variable in program.global_variables or []
+        if storage_buffer(variable, "var_type")
+        or isinstance(variable.var_type, A.ArrayType)
+    }
+    pointed = {}
+    for function in program_function_nodes(program):
+        pointed.setdefault(function.name, set()).update(
+            index
+            for index, parameter in enumerate(function.parameters or [])
+            if memory_parameter_kind(parameter, True)
+        )
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        memories = None
+        for node in function_body_nodes(function):
+            for chosen in _chosen_pointers(node, pointed):
+                if memories is None:
+                    memories = shared.union(
+                        parameter.name
+                        for parameter in function.parameters or []
+                        if memory_parameter_kind(parameter, True)
+                    )
+                if len(memories & _pointed_names(chosen)) >= fewest:
+                    return True
+    return False
+
+
+def _chosen_pointers(node, pointed):
+    """The conditional expressions that ``node`` indexes, dereferences or passes for a pointer.
+
+    ``pointed`` has the positions of the pointer parameters of each function.
+    """
+    if isinstance(node, A.ArrayAccessNode):
+        used = [node.array_expr]
+    elif isinstance(node, A.UnaryOpNode) and node.operator == "*":
+        used = [node.operand]
+    elif isinstance(node, A.FunctionCallNode):
+        positions = pointed.get(call_name(node), ())
+        used = [
+            argument
+            for index, argument in enumerate(node.arguments or [])
+            if index in positions
+        ]
+    else:
+        return []
+    return [value for value in used if isinstance(value, A.TernaryOpNode)]
+
+
+def _pointed_names(node):
+    """The variables that the pointer ``node``, a choice or a sum, can point into."""
+    if isinstance(node, A.TernaryOpNode):
+        return _pointed_names(node.true_expr) | _pointed_names(node.false_expr)
+    if isinstance(node, A.BinaryOpNode):
+        return _pointed_names(node.left) | _pointed_names(node.right)
+    return {node.name} if isinstance(node, A.IdentifierNode) else set()
+
+
 def _mentions_pointers(program, structured_parameters):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1483,6 +1557,37 @@ def _write(lowering):
     program.functions = replaced(program.functions)
 
 
+def declare_entry_resources(program, function, resources):
+    """Take the parameters ``resources`` from the entry point ``function``; returns the variables they become."""
+    declarations = []
+    for parameter in resources:
+        declaration = _global_resource(parameter)
+        if _is_compute_entry(program, function):
+            declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
+        else:
+            declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
+        declarations.append(declaration)
+    function.parameters = [p for p in function.parameters if p not in resources]
+    return declarations
+
+
+def declare_on_module(program, function, declarations, taken):
+    """Declare ``declarations`` of ``function`` on the module, under names that are not ``taken``."""
+    renames = {}
+    for declaration in declarations:
+        if declaration.name in taken:
+            renames[declaration.name] = _unique(
+                f"{function.name}_{declaration.name}", taken
+            )
+            declaration.name = renames[declaration.name]
+    if renames:
+        _rename_identifiers(function.body, renames)
+    program.global_variables = [
+        *(getattr(program, "global_variables", None) or []),
+        *declarations,
+    ]
+
+
 def _is_group_static(needed):
     """Whether a helper function declares ``needed`` in workgroup memory: one object for every call in a group."""
     info = needed.info
@@ -1498,7 +1603,7 @@ def _declare_globally(lowering, info, name):
     """
     program, function = lowering.program, info.function
     taken = lowering.module_names | set(lowering.globals)
-    declarations, renames = [], {}
+    declarations = []
     if name in info.workgroup_locals:
         local = info.workgroup_locals[name]
         if isinstance(local.var_type, A.ArrayType) and not lowering.has_constant_size(
@@ -1524,26 +1629,8 @@ def _declare_globally(lowering, info, name):
             resources = [
                 p for p in function.parameters if p in resources or _is_resource(p)
             ]
-        for parameter in resources:
-            declaration = _global_resource(parameter)
-            if _is_compute_entry(program, function):
-                declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
-            else:
-                declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
-            declarations.append(declaration)
-        function.parameters = [p for p in function.parameters if p not in resources]
-    for declaration in declarations:
-        if declaration.name in taken:
-            renames[declaration.name] = _unique(
-                f"{function.name}_{declaration.name}", taken
-            )
-            declaration.name = renames[declaration.name]
-    if renames:
-        _rename_identifiers(function.body, renames)
-    program.global_variables = [
-        *(getattr(program, "global_variables", None) or []),
-        *declarations,
-    ]
+        declarations = declare_entry_resources(program, function, resources)
+    declare_on_module(program, function, declarations, taken)
     lowering.module_names.update(declaration.name for declaration in declarations)
 
 
@@ -1620,7 +1707,8 @@ def _point_references(program):
 def _opened_unions(program):
     """``[(function, variable, union)]`` of the local unions with members the generators have no storage for.
 
-    Each is used only through its members, so the variable can be the words the members share.
+    Each is used only through its members, so the variable can be the words the members share. A name that another
+    variable of the function has too stays as it is.
     """
     unions = {
         struct.name: struct
@@ -1651,6 +1739,11 @@ def _opened_unions(program):
             for node in nodes
             if isinstance(node, A.IdentifierNode) and id(node) not in used
         }
+        declared = Counter(
+            node.name
+            for node in (*(function.parameters or []), *nodes)
+            if isinstance(node, (A.VariableNode, A.ParameterNode))
+        )
         found += [
             (function, node, unions[node.var_type.name])
             for node in nodes
@@ -1658,6 +1751,7 @@ def _opened_unions(program):
             and getattr(node.var_type, "name", None) in unions
             and node.initial_value is None
             and node.name not in whole
+            and declared[node.name] == 1
         ]
     return found
 
@@ -2225,7 +2319,9 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
-            needed = _copies_shared_references(program, target)
+            needed = _copies_shared_references(program, target) or _uses_a_choice(
+                program, target
+            )
         else:
             needed = (
                 opened
@@ -2236,6 +2332,7 @@ def lower_memory_pointers(program, target, source="") -> None:
                     for node in program.walk()
                 )
                 or _passes_null_pointers(program)
+                or _uses_a_choice(program, target)
                 or target in _SPIRV_TARGETS
                 and _copies_shared_references(program, target, atomically=True)
                 or (pointers and not views_only)

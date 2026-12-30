@@ -22,17 +22,21 @@ from tools.coverage import (
     gles_fragments,
     gles_image_functions,
     gles_images,
+    gles_qualifiers,
     gles_samplers,
     gles_shared,
+    glsl_fences,
     ir,
     linking,
     pairs,
+    rust_matrices,
     storage_writes,
     validators,
 )
 from tools.coverage.model import Feature
 from tools.coverage.report import (
     execution_verdicts,
+    independently_unrun,
     link_verdicts,
     successful_executions,
     timed_out,
@@ -113,6 +117,7 @@ class _Probe:
     source: str = ""
     check: str = ""
     group: str = ""
+    shared_operator: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
 
@@ -160,13 +165,22 @@ class _Probe:
 
     @property
     def checker(self) -> str:
-        # The Vulkan image-store oracle checks the source image independently
-        # of the target. Each target must still supply its own comparison to recover.
+        if self.shared_operator:
+            return self.source
+        # These Vulkan checks verify the native output independently of the
+        # target. Each target still needs its own comparison to recover.
         if (
             self.runtime == "vulkan-lavapipe"
             and execution.runs_pair(self.source, self.language)
-            and storage_writes.image_store(
-                Feature(self.source, self.category, self.name, None)
+            and (
+                storage_writes.image_store(
+                    Feature(self.source, self.category, self.name, None)
+                )
+                or (
+                    self.source == "rust"
+                    and self.category == "function"
+                    and self.name in rust_matrices.CHECKED
+                )
             )
             and _reference_check(self.reason, output_only=True)
         ):
@@ -211,7 +225,7 @@ class _Probe:
         ):
             observed.add(f"validator/{tool}/{item}")
 
-    def command(self, *, prefix: str = "") -> str:
+    def command(self, *, prefix: str = "", others: tuple[str, ...] = ()) -> str:
         route = (
             "--pairs published/coverage.json"
             if self.source
@@ -220,9 +234,12 @@ class _Probe:
         run = " --execute" if self.runtime else ""
         if self.check == "runtime":
             run += f" --runtimes {self.runtime}"
+        selectors = "".join(
+            f" --feature {shlex.quote(name)}" for name in (self.name, *others)
+        )
         return (
             f"python -m tools.coverage run --backend {self.language} {route}"
-            f" --feature {shlex.quote(self.name)}{run} --keep {prefix}probes --output {prefix}check.json"
+            f"{selectors}{run} --keep {prefix}probes --output {prefix}check.json"
         )
 
     def description(self) -> str:
@@ -317,6 +334,27 @@ def _finding(
     )
 
 
+def _direction_commands(probes: list[_Probe]) -> list[str]:
+    """Replay a shared pipeline diagnostic without requesting unaffected checks in either row."""
+    if not 10 < len(probes) <= 20 or any(
+        p.source
+        or p.category != "function"
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", p.name)
+        for p in probes
+    ):
+        return []
+    commands = []
+    for direction in ("input", "output"):
+        group = [p for p in probes if p.direction == direction]
+        if not 1 <= len(group) <= 10:
+            return []
+        first, *rest = group
+        commands.append(
+            first.command(prefix=direction + "-", others=tuple(p.name for p in rest))
+        )
+    return commands
+
+
 def _report(
     key: str,
     probes: list[_Probe],
@@ -331,6 +369,7 @@ def _report(
     matrix = bool(first.source)
     timeouts = any(p.check == "timeout" for p in probes)
     pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
+    replay = _direction_commands(probes) if len(pipelines) == len(probes) else []
     if first.check == "uniform":
         title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
     elif matrix and first.runtime:
@@ -367,8 +406,8 @@ def _report(
     for reason, names in sorted(
         groups.items(), key=lambda entry: (-len(entry[1]), entry[0])
     ):
-        shown = ", ".join(names[:10])
-        more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+        shown = ", ".join(names if replay else names[:10])
+        more = f" and {len(names) - 10} more" if not replay and len(names) > 10 else ""
         listed.append(f"{text.code(text.short(reason, 260))} — {shown}{more}")
     intro = [
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
@@ -472,8 +511,7 @@ def _report(
                         if matrix
                         else []
                     ),
-                    first.command(),
-                    *extra,
+                    *(replay or [first.command(), *extra]),
                     "```",
                     "",
                     text.fence(first.reason),
@@ -482,7 +520,12 @@ def _report(
                 [
                     "### What to check",
                     "",
-                    "Reproduce the first case with the pinned tools from the coverage workflow. Check the native "
+                    (
+                        "Reproduce both directions"
+                        if replay
+                        else "Reproduce the first case"
+                    )
+                    + " with the pinned tools from the coverage workflow. Check the native "
                     "probe, compiler options and runner capabilities before changing the translator. Preserve the "
                     "reference check and add a regression test. If the device cannot implement this operation, "
                     "document the limitation and which device can exercise it.",
@@ -576,7 +619,11 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
         *gles_feedback.STAGES.values(),
     ):
         if name in probes and probe.category == probes[name]:
-            return message == mismatch and not detail
+            if detail:
+                return False
+            return message == mismatch or message == gles_qualifiers.NATIVE_MISSING.get(
+                name
+            )
     if name in gles_atomics.OPERATIONS:
         return probe.category == "function" and message in {
             "native atomic update differs from the expected words",
@@ -588,14 +635,21 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
             and message
             == "native shared atomic results differ from the expected values"
         )
-    if name in gles_shared.PROBES:
+    if name in gles_shared.PROBES or name == "barrier":
+        if name == "barrier":
+            if probe.category != "function" or probe.group != gles_shared.BARRIER.group:
+                return False
+            if message == gles_shared.NO_BARRIER and not detail:
+                return True
+            mismatch = gles_shared.WORD_MISMATCH
+        elif probe.category == "compute":
+            mismatch = gles_shared.MISMATCH
+        else:
+            return False
         check = "native shared probe failed the host check: "
-        return probe.category == "compute" and (
-            (message == check + execution._BROKEN["memory-corruption"] and not detail)
-            or (
-                message == check + execution.DIVERGED and detail == gles_shared.MISMATCH
-            )
-        )
+        return (
+            message == check + execution._BROKEN["memory-corruption"] and not detail
+        ) or (message == check + execution.DIVERGED and detail == mismatch)
     if name in gles_counters.PROBES:
         check = "native counter probe failed the host check: "
         return probe.category == "function" and (
@@ -839,6 +893,7 @@ def rows(
             and row.get("validator") == "metal"
             and any(device == "metal-apple" for _, device in successful_executions(row))
         )
+        other_device = independently_unrun(row)
         # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
         for field, verdicts in (
             ("runtime", execution_verdicts),
@@ -888,12 +943,22 @@ def rows(
                     )
                     or _MISSING.match(detail)
                     or _PARAMETER.fullmatch(detail)
+                    or (
+                        language in ("glsl", "gles")
+                        and feature["category"] == "function"
+                        and feature.get("group") == glsl_fences.GROUP
+                        and name in glsl_fences.NAMES
+                        and detail.startswith(glsl_fences.UNKNOWN + " ")
+                    )
                 ):
                     groups[make_key("probe", language, "validator")].append(probe)
                 continue
             if feature["outcome"] in _MEASURED:
                 probe.observe(row, feature, observed)
-                if feature["outcome"] == "supported" and feature.get("unrun"):
+                if (
+                    feature["outcome"] == "supported"
+                    or (feature["category"], name) in other_device
+                ) and feature.get("unrun"):
                     for missing in _missing_checks(
                         feature,
                         probe,
@@ -919,11 +984,56 @@ def rows(
     )
 
 
+_OPERATOR_REFERENCES = {
+    "float-comparison": "comparison mask",
+    "signed-comparison": "comparison mask",
+    "unsigned-comparison": "comparison mask",
+    "unsigned-division": "unsigned quotient and remainder",
+}
+
+
+def _operator_reference(probe: _Probe) -> bool:
+    """The first bad native word and a receipt for the shader and its full oracle."""
+    rule = _OPERATOR_REFERENCES.get(probe.name)
+    if (
+        probe.runtime != "vulkan-lavapipe"
+        or probe.category != "operator"
+        or not rule
+        or not execution.runs_pair(probe.source, probe.language)
+        or not _reference_check(probe.reason, output_only=True)
+    ):
+        return False
+    match = re.fullmatch(
+        rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word ([0-9]{{1,3}}), "
+        rf"expected (0x[0-9a-f]{{8}}) \({rule}, reference [0-9a-f]{{64}}\)",
+        probe.reason.partition("\n")[2],
+    )
+    return bool(match and match[1] != match[3] and int(match[2]) < execution.THREADS)
+
+
+def _matrix_references(failures: list[_Probe]):
+    """Keep a target marker for each blocked pair, even as other targets recover."""
+    candidates = defaultdict(list)
+    for probe in failures:
+        if _operator_reference(probe):
+            candidates[probe.source, probe.name].append(probe)
+        else:
+            yield probe
+
+    for matched in candidates.values():
+        # A different shader, lowering, input, oracle or actual mismatch
+        # leaves the conflicting diagnoses with their individual targets.
+        same = all(probe.reason == matched[0].reason for probe in matched)
+        for probe in matched:
+            yield replace(probe, shared_operator=True) if same else probe
+
+
 def matrix(
     report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
 ) -> Scan:
     """Group missing toolchains by checker and matrix validation gaps by shader language and runtime."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
+    blocked = []
     observed = set()
     for cell in report.get("pairs", ()):
         source, target = cell["source"], cell["target"]
@@ -967,10 +1077,7 @@ def matrix(
                         if diagnosed and failure.diagnostic in diagnosed:
                             # Do not open another report or infer a matrix recovery from a row.
                             continue
-                        key = make_key(
-                            "pair-check", failure.checker, "runtime", failure.runtime
-                        )
-                        groups[key].append(failure)
+                        blocked.append(failure)
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
             ):
@@ -979,6 +1086,9 @@ def matrix(
                 groups[make_key("pair-check", source, "uniform")].append(
                     replace(probe, check="uniform")
                 )
+    for failure in _matrix_references(blocked):
+        key = make_key("pair-check", failure.checker, "runtime", failure.runtime)
+        groups[key].append(failure)
     return Scan(
         "matrix probe checks",
         [

@@ -14,6 +14,7 @@ from .array_utils import (
     evaluate_literal_int_expression,
     split_array_type_suffix,
 )
+from .entry_captures import visible_in_helpers
 from .generic_function_utils import (
     generic_function_call_name,
     generic_function_definition_name,
@@ -301,6 +302,7 @@ class MetalFunctionDependencyMixin:
                 )
                 if getattr(parameter, "name", None)
             }
+            stage_parameters = visible_in_helpers(ast, stage, stage_parameters)
             for parameter in stage_parameters.values():
                 parameter_nodes[parameter.name] = parameter
 
@@ -422,6 +424,10 @@ class MetalFunctionDependencyMixin:
         }
 
     def direct_stage_output_dependency(self, func):
+        # An explicit resource named output already travels through the helper
+        # call chain. Its uses do not refer to the stage's return value.
+        if "output" in self.function_global_resource_dependencies.get(func.name, ()):
+            return False
         parameter_names = {
             getattr(param, "name", None)
             for param in getattr(func, "parameters", getattr(func, "params", [])) or []

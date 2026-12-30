@@ -21,6 +21,7 @@ from .CudaAst import (
     TypeAliasNode,
 )
 from .CudaLexer import CudaLexer
+from .distinct_locals import separate_default_names
 from .matrix_library import matrix_library_tokens
 from .namespace_qualifiers import (
     parse_step_declarations,
@@ -43,6 +44,7 @@ from .parsing.struct_methods import CudaStructMethodMixin
 from .parsing.types import CudaTypeMixin
 from .parsing.variable_declarations import CudaVariableDeclarationMixin
 from .pragma_pack import PragmaPack
+from .template_type_names import TemplateTypeNames
 
 
 class CudaParser(
@@ -397,9 +399,13 @@ class CudaParser(
         )
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
-            tokens, kind=lambda token: token[0], value=lambda token: token[1]
+            tokens,
+            kind=lambda token: token[0],
+            value=lambda token: token[1],
+            renamed=lambda token, text: (token[0], text, *token[2:]),
         )
         self.source_type_names = {}
+        find_references = self.namespace_scopes.reference_finder(tokens)
         for name_records in (
             name_typedef_records,
             name_anonymous_members,
@@ -422,10 +428,15 @@ class CudaParser(
             tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
         )
         self.tokens = tokens
+        # The names in :attr:`tokens` that had the qualifier of a namespace, with its path.
+        self.namespace_references = find_references(tokens)
+        # The :class:`Declarations` of the program, once a cast asks for them.
+        self.names = None
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
         self.pragma_pack = PragmaPack()
         self.type_aliases = set()
+        self.template_types = TemplateTypeNames([str(token[1]) for token in tokens])
         self.namespace_aliases = {}
         self.wmma_namespaces = set()
         self.struct_names = self.collect_struct_names()
@@ -542,6 +553,7 @@ class CudaParser(
         shader.namespace_aliases = dict(self.namespace_aliases)
         shader.struct_method_names = sorted(self.struct_method_names)
         shader.explicit_instantiations = list(self.explicit_instantiations)
+        separate_default_names(shader)
         return shader
 
     def eat(self, expected_type):

@@ -185,6 +185,7 @@ jobs:
           tests/coverage/test_tint.py::test_election_readback_catches_an_inverted_result
           tests/coverage/test_tint.py::test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard
           tests/coverage/test_tint.py::test_all_wgsl_workgroup_array_probes_run_in_both_directions
+          tests/coverage/test_tint.py::test_webgpu_sampling_checks_texels_bias_and_depth
 
       # Use the runner's Chrome when available. The locked playwright-core version fixes the
       # headless shell revision for runners without Chrome. Both must identify SwiftShader.
@@ -401,10 +402,16 @@ jobs:
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_routes_both_halves
           tests/conformance/test_vulkan_draw.py::test_lavapipe_captures_vertex_positions
+          tests/conformance/test_vulkan_geometry.py::test_observe_position_of_each_emitted_point
+          tests/coverage/test_vulkan_geometry.py::test_geometry_positions_match_a_verified_reference
+          tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle
+          tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
+          tests/coverage/test_wgsl_output.py::test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum
+          tests/coverage/test_wgsl_output.py::test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word
           tests/test_translator/test_private_view_writes.py
           tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard
           tests/test_translator/test_union_shared_byte_writes.py
@@ -741,6 +748,16 @@ jobs:
         run: >-
           python -m tools.pytest_required -q -rs
           'tests/coverage/test_wgsl_reference.py::test_wgsl_barrier_reference_matches_only_the_unmodified_translation[rust]'
+
+      - name: Check Rust matrix operations on lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_rust_glam.py::test_only_output_addressing_is_removed_from_matrix_semantics
+          tests/coverage/test_rust_glam.py::test_glam_translation_in_the_last_column_reaches_lavapipe
 
   metal:
     name: Coverage (Metal)

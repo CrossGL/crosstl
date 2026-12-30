@@ -1,5 +1,6 @@
 """A missing verdict can be investigated independently of translation defects."""
 
+import shlex
 from collections import Counter
 from dataclasses import replace
 
@@ -542,6 +543,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native signed integer conversion differs from the expected binary32 words",
         ),
         (
+            "round",
+            "math",
+            "floor",
+            "native rounded value differs from the expected binary32 word\n"
+            "Native word 66 is 0x00000000, expected 0x3f800000.",
+        ),
+        (
+            "rint",
+            "math",
+            "trunc",
+            "native rounded value differs from the expected binary32 word",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",
@@ -584,6 +598,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "explicit-conversions",
             "convert_float_rte",
             "native binary64 result differs from the expected words",
+        ),
+        (
+            "get_image_dim",
+            "image-read-and-write",
+            "get_image_num_samples",
+            "native image query differs from the host descriptor\n"
+            "Native word 255 is 0x00000004, expected 0x00000005.",
         ),
     ],
 )
@@ -636,6 +657,100 @@ def _runtime_cell(target, *features, source="spirv"):
         "executed": row["executed"],
         "executions": row["executions"],
     }
+
+
+def test_desktop_sampler_reference_needs_both_draws_to_recover():
+    from tools.coverage import execution, opengl_sampler_pairs
+
+    host = opengl_sampler_pairs.RUNTIME
+    failure = opengl_sampler_pairs.comparison(
+        [
+            {
+                "wrong": (
+                    f"{execution.DIVERGED}\nGradient draw 1, pixel (2, 4), channel 3 differs."
+                )
+            }
+        ]
+    )
+    failed = _supported(
+        "textureProjOffset",
+        group="texture-functions",
+        linked=host,
+        unrun=[f"on {host}, {failure['unrun']}"],
+    )
+    linked = failed | {"unrun": []}
+    passed = linked | {"runtime": host}
+
+    def scan(native, output):
+        return _rows(
+            _row(native, language="glsl", direction="input"),
+            _row(output, language="glsl"),
+        )
+
+    both = scan(failed, failed)
+    (finding,) = both.findings
+    assert finding.key == f"probe/glsl/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/glsl/{side}/function/textureProjOffset"
+        for side in ("input", "output")
+    }
+    issue = _issue(finding)
+    assert not _plan(both, issue)
+    assert not _plan(scan(passed, linked), issue)
+    assert not _plan(scan(passed, passed | {"runtime": "vulkan-lavapipe"}), issue)
+    (closed,) = _plan(scan(passed, passed), issue)
+    assert closed.kind == "close"
+
+
+def test_a_failed_native_mat4_keeps_all_six_target_measurements_together():
+    host = "vulkan-lavapipe"
+    targets = ("gles", "glsl", "hlsl", "slang", "spirv", "wgsl")
+    reason = (
+        f"on {host}, its native probe diverged from the expected output\n"
+        "the native Mat4::abs wrote 0xbf800000 at word 15, expected 0x3f800000 (all four columns)"
+    )
+    failed = _supported("Mat4::abs", unrun=[reason])
+
+    def scan(*features):
+        return _matrix(
+            *(_runtime_cell(t, f, source="rust") for t, f in zip(targets, features))
+        )
+
+    report = scan(*([failed] * len(targets)))
+    (finding,) = report.findings
+    assert finding.key == f"pair-check/rust/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/rust/{target}/function/Mat4::abs" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(report, issue)
+    ok = _supported("Mat4::abs", runtime=host)
+    measured = [ok] * (len(targets) - 1)
+    assert not _plan(scan(*measured), issue)
+    assert not _plan(scan(*measured, _supported("Mat4::abs")), issue)
+    assert not _plan(
+        scan(*measured, _supported("Mat4::abs", runtime="d3d12-warp")), issue
+    )
+    (closed,) = _plan(scan(*measured, ok), issue)
+    assert closed.kind == "close"
+
+    for feature in (
+        failed | {"category": "construct"},
+        failed | {"name": "Mat4::inverse"},
+        failed | {"unrun": [reason.replace(host, "d3d12-warp")]},
+        failed | {
+            "unrun": [
+                f"on {host}, its native probe changed an input or the output guard"
+            ]
+        },
+        failed | {
+            "unrun": [
+                f"on {host}, the translation did not run (invalid)\ninvalid layout"
+            ]
+        },
+    ):
+        (other,) = scan(feature).findings
+        assert other.key.startswith("pair-check/gles/runtime/")
 
 
 def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
@@ -718,6 +833,12 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ),
         ("stage", "fragment", PIXELS),
         ("graphics", "front-facing", PIXELS),
+        ("graphics", "conservative-depth", "native fragment tree lacks depth_greater"),
+        (
+            "graphics",
+            "invariant-position",
+            "native vertex tree lacks invariant gl_Position",
+        ),
         ("control-flow", "discard", PIXELS),
         ("stage", "vertex", VERTICES),
         ("graphics", "vertex-index", VERTICES),
@@ -910,6 +1031,49 @@ def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
 @pytest.mark.parametrize(
     "reason",
     [
+        "its native probe lacks workgroup synchronization before the shared read",
+        SHARED + "The results differ from the published workgroup word.",
+        "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
+    ],
+)
+def test_failed_gles_barrier_needs_the_link_and_then_the_same_workgroup_readback(
+    reason,
+):
+    device = "opengles-llvmpipe"
+    failed = _supported(
+        "barrier",
+        group="shader-invocation-control-functions",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
+    )
+
+    def scan(entry, direction="output"):
+        return _rows(_row(entry, language="gles", direction=direction))
+
+    current = scan(failed)
+    (finding,) = current.findings
+    assert finding.key == f"probe/gles/runtime/{device}"
+    assert items_of(finding.body) == {f"runtime/{device}/gles/output/function/barrier"}
+    issue = _issue(finding)
+    assert not _plan(current, issue)
+    for changes in (
+        {"group": "shader-memory-control-functions"},
+        {"category": "compute"},
+        {"linked": ""},
+        {"unrun": [f"on {device}, {reason}..."]},
+        {"unrun": []},
+    ):
+        partial = scan(failed | changes)
+        assert not partial.findings and not _plan(partial, issue)
+    healthy = failed | {"unrun": [], "runtime": device}
+    assert not _plan(scan(healthy, "input"), issue)
+    (closed,) = _plan(scan(healthy), issue)
+    assert closed.kind == "close"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
         "the translation needs a different fragment interface",
         "missing ES fragment context",
         "native fragment pixels differ",
@@ -936,6 +1100,10 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
         ),
         ("vertex-index", "its native probe returned incomplete vertex feedback"),
         ("vertex-index", VERTICES + "\nunrelated diagnostic"),
+        ("vertex-index", "native vertex tree lacks invariant gl_Position"),
+        ("conservative-depth", "native vertex tree lacks invariant gl_Position"),
+        ("invariant-position", "native fragment tree lacks depth_greater"),
+        ("invariant-position", "native vertex tree lacks invariant gl_Position\nextra"),
         ("vertex-index", PIXELS),
         ("vertex-index", GEOMETRY),
         (
@@ -1498,6 +1666,143 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
     assert finding.key == f"pair-check/wgsl/runtime/{other}"
 
 
+def _operator_failure(name="unsigned-comparison"):
+    if name == "unsigned-division":
+        expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    else:
+        expected, rule = "0x40c00000", "comparison mask"
+    return _supported(
+        name,
+        category="operator",
+        unrun=[
+            "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+            f"the native {name} wrote 0x40800000 at word 3, "
+            f"expected {expected} ({rule}, reference {'a' * 64})"
+        ],
+    )
+
+
+@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
+    host = "vulkan-lavapipe"
+    targets = ("gles", "glsl", "rust", "slang", "spirv", "wgsl")
+
+    def scan(*features):
+        return _matrix(
+            *(
+                _runtime_cell(target, feature, source="hlsl")
+                for target, feature in zip(targets, features)
+            )
+        )
+
+    failed = _operator_failure(name)
+    initial = scan(*[failed] * len(targets))
+    (finding,) = initial.findings
+    assert finding.key == f"pair-check/hlsl/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/hlsl/{target}/operator/{name}" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(initial, issue)
+    (unseen,) = _plan(scan(failed), issue)
+    assert unseen.kind == "edit" and unseen.key == finding.key
+    assert items_of(unseen.body) == items_of(issue.body)
+    # The only remaining failing target retains the original report key.
+    passed = _supported(name, category="operator", runtime=host)
+    partial = [passed] * (len(targets) - 1)
+    (edited,) = _plan(scan(*partial, failed), issue)
+    assert edited.kind == "edit" and edited.key == finding.key
+    assert items_of(edited.body) == {f"runtime/{host}/hlsl/wgsl/operator/{name}"}
+    assert not _plan(scan(*partial), issue)
+    assert not _plan(scan(*partial, passed | {"runtime": ""}), issue)
+    assert not _plan(scan(*partial, passed | {"runtime": "d3d12-warp"}), issue)
+    (closed,) = _plan(scan(*partial, passed), issue)
+    assert closed.kind == "close"
+
+
+@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+def test_operator_causes_and_compiler_errors_stay_separate(name):
+    failed = _operator_failure(name)
+    reason = failed["unrun"][0]
+
+    def keys(*features):
+        return {
+            f.key
+            for f in _matrix(
+                *(
+                    _runtime_cell(target, feature, source="hlsl")
+                    for target, feature in zip(("gles", "glsl", "wgsl"), features)
+                )
+            ).findings
+        }
+
+    for changed in (
+        reason.replace("a" * 64, "b" * 64),
+        reason.replace("word 3", "word 4"),
+        reason.replace("40800000", "40800001"),
+        reason.replace("expected 0x4", "expected 0x5"),
+    ):
+        assert keys(failed, failed | {"unrun": [changed]}) == {
+            "pair-check/gles/runtime/vulkan-lavapipe",
+            "pair-check/glsl/runtime/vulkan-lavapipe",
+        }
+    assert keys(failed, failed, failed | {"unrun": [TRANSLATED]}) == {
+        "pair-check/hlsl/runtime/vulkan-lavapipe",
+        "pair-check/wgsl/runtime/vulkan-lavapipe",
+    }
+    other = (
+        "unsigned-comparison" if name == "unsigned-division" else "unsigned-division"
+    )
+    wrong_rule = _operator_failure(other)["unrun"][0].replace(other, name)
+    assert keys(failed | {"unrun": [wrong_rule]}) == {
+        "pair-check/gles/runtime/vulkan-lavapipe"
+    }
+
+
+def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
+    failed = _operator_failure()
+    diagnosed = set()
+    probes.rows(
+        coverage_report(_row(failed, language="hlsl")), "o/r", diagnosed=diagnosed
+    )
+
+    def blocked(feature):
+        cell = _runtime_cell("wgsl", feature, source="hlsl")
+        report = coverage_report() | {"pairs": [cell]}
+        return probes.matrix(report, "o/r", diagnosed=diagnosed).findings
+
+    assert not blocked(failed)
+    other = failed["unrun"][0].replace("a" * 64, "b" * 64)
+    (finding,) = blocked(failed | {"unrun": [other]})
+    assert finding.key == "pair-check/hlsl/runtime/vulkan-lavapipe"
+
+
+def test_comparison_group_needs_a_direct_vulkan_source_and_a_complete_proof():
+    failed = _operator_failure()
+    reason = failed["unrun"][0]
+
+    def checker(feature, source="hlsl"):
+        (finding,) = _matrix(_runtime_cell("wgsl", feature, source=source)).findings
+        return finding.key
+
+    target_key = "pair-check/wgsl/runtime/vulkan-lavapipe"
+    for changed in (
+        reason.replace(", reference " + "a" * 64, ""),
+        reason[:-1],
+        reason.replace("word 3", "word 64"),
+        reason.replace("40800000", "40c00000"),
+        reason.replace("unsigned-comparison", "signed-comparison"),
+    ):
+        assert checker(failed | {"unrun": [changed]}) == target_key
+    assert checker(failed, source="cuda") == target_key
+    assert checker(failed | {"category": "function"}) == target_key
+    other = reason.replace("vulkan-lavapipe", "opengl-llvmpipe")
+    assert (
+        checker(failed | {"unrun": [other]})
+        == "pair-check/wgsl/runtime/opengl-llvmpipe"
+    )
+
+
 def test_reference_reports_distinguish_sources_and_require_consistent_evidence():
     fault = "on vulkan-lavapipe, its native probe changed an input or the output guard"
     feature = _supported("size", unrun=[fault])
@@ -1725,6 +2030,67 @@ def test_metal_pipeline_rejections_form_one_reference_issue_until_both_direction
         )
     fixed = _rows(_metal(passed), _metal(passed, direction="output"))
     assert [a.kind for a in _plan(fixed, issue)] == ["close"]
+
+
+def test_shared_pipeline_replays_cover_only_the_named_failures_in_each_direction():
+    from tools.coverage.__main__ import _parser
+
+    common = [
+        "atomic_min",
+        "atomic_max",
+        "atomic_min_explicit",
+        "atomic_max_explicit",
+        "interleave",
+        "deinterleave",
+    ]
+    failed = [_supported(name, unrun=[_PIPELINE]) for name in common]
+    new = _supported("simd_min", unrun=[_PIPELINE])
+    measured = _supported("simd_min", runtime="metal-apple")
+    source = _metal(new, *failed)
+    target = _metal(*failed, measured, direction="output")
+    (finding,) = _rows(source, target).findings
+    assert len(items_of(finding.body)) == 13 and finding.weight == 13
+    section = finding.body.partition("### Affected checks")[2]
+    assert "more" not in section.split("###")[0]
+    commands = finding.body.partition("```bash\n")[2].partition("```")[0].splitlines()
+    assert len(commands) == 2
+    for command, direction in zip(commands, ("input", "output")):
+        argv = shlex.split(command)
+        assert argv[:3] == ["python", "-m", "tools.coverage"]
+        request = _parser().parse_args(argv[3:])
+        assert request.backend == ["metal"] and request.direction == direction
+        assert request.feature == sorted(
+            common + (["simd_min"] if direction == "input" else [])
+        )
+        assert request.execute and request.runtimes == "metal-apple"
+        assert (
+            str(request.keep) == direction + "-probes"
+            and str(request.output) == direction + "-check.json"
+        )
+        for name in request.feature:
+            assert f"{direction} `{name}`" in section
+    assert "output `simd_min`" not in section
+    reordered = _metal(*reversed(failed), new)
+    assert not _plan(_rows(target, reordered), _issue(finding))
+
+
+def test_large_or_mixed_pipeline_groups_keep_the_bounded_example():
+    failed = [_supported(f"case_{n}", unrun=[_PIPELINE]) for n in range(11)]
+    other = _supported(
+        "other",
+        unrun=["on metal-apple, its native probe changed an input or the output guard"],
+    )
+    for source, target, omitted in (
+        (failed, failed[:1], 2),
+        (failed[:6], failed[:5] + [other], 1),
+        (failed[:6], failed[:5] + [_supported("not a symbol", unrun=[_PIPELINE])], 2),
+    ):
+        (finding,) = _rows(
+            _metal(*source), _metal(*target, direction="output")
+        ).findings
+        assert finding.body.count("python -m tools.coverage run ") == 1
+        assert finding.body.count("--feature ") == 1
+        assert f"and {omitted} more" in finding.body
 
 
 def test_metal_pipeline_failures_need_a_live_apple_row_and_exact_stage_diagnostic():

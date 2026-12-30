@@ -72,6 +72,7 @@ from .spirv_local_declarations import SpirvLocalDeclarationMixin
 from .spirv_local_references import SpirvLocalReferenceMixin
 from .spirv_math_polyfills import SpirvMathPolyfillMixin
 from .spirv_matrix_builtins import SpirvMatrixBuiltinMixin
+from .spirv_mesh_output_parts import SpirvMeshOutputPartMixin
 from .spirv_mesh_outputs import SpirvMeshOutputMixin
 from .spirv_module_assembly import SpirvModuleAssemblyMixin
 from .spirv_module_phases import SpirvModulePhaseMixin
@@ -107,6 +108,7 @@ class VulkanSPIRVCodeGen(
     SpirvTextureCallMixin,
     SpirvRayTracingMixin,
     SpirvMeshOutputMixin,
+    SpirvMeshOutputPartMixin,
     SpirvGroupOperationMixin,
     SpirvAtomicFenceMixin,
     SpirvBuiltinCallMixin,

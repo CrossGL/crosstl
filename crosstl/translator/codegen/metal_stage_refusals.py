@@ -2,16 +2,15 @@
 
 Metal has no geometry stage: an MSL entry point is a ``vertex``, ``fragment``, ``kernel``, ``visible``,
 ``intersection``, ``object`` or ``mesh`` function (Metal Shading Language Specification, section 5.1, "Function
-qualifiers"). A geometry shader can only be emulated by a different pipeline the host builds, for example an
-object and mesh pipeline, so the generator refuses the stage instead of writing a function no pipeline can call.
+qualifiers"). A geometry stage of the program becomes a mesh function (:mod:`.metal_geometry_stages`). A function that
+only has the qualifier ``geometry`` is refused, instead of written as a function no pipeline can call.
 
 Metal tessellation is structured differently from HLSL's and GLSL's (MSL section 5.1.5, "Post-tessellation vertex
 functions"): tessellation factors and per-patch data are written to buffers by a compute kernel, and the
 post-tessellation ``[[patch(...)]] vertex`` function reads them with the control points through ``[[stage_in]]``.
-A tessellation evaluation (domain) stage becomes that function (:mod:`.metal_post_tessellation`) and a hull stage in
-the HLSL form, with a patch-constant function, becomes that kernel (:mod:`.metal_tessellation_control`). A control
-stage in the GLSL form, whose invocations each write their element of ``gl_out`` and synchronise with ``barrier()``,
-is refused: running its invocations in one kernel thread needs its body split at every barrier.
+A tessellation evaluation (domain) stage becomes that function (:mod:`.metal_post_tessellation`) and a control (hull)
+stage that kernel, in the HLSL form (:mod:`.metal_tessellation_control`) as well as in the GLSL form
+(:mod:`.metal_glsl_tessellation_control`). A control stage in neither form is refused.
 """
 
 from __future__ import annotations
@@ -21,13 +20,13 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 _REASONS = {
     "geometry": (
         "Metal has no geometry stage: MSL entry points are vertex, fragment, kernel, visible, intersection, "
-        "object and mesh functions (Metal Shading Language Specification 5.1); a geometry shader needs a "
-        "host-built emulation pipeline"
+        "object and mesh functions (Metal Shading Language Specification 5.1); a geometry shader becomes a mesh "
+        "function if it is the entry point of a geometry stage"
     ),
     "tessellation_control": (
         "Metal computes tessellation factors in a compute kernel that writes them to a buffer (Metal Shading "
-        "Language Specification 5.1.5); lowering a GLSL-form tessellation control stage, whose invocations "
-        "write gl_out and synchronise with barrier(), to that kernel is not implemented"
+        "Language Specification 5.1.5); a tessellation control stage becomes one if it names a patch-constant "
+        "function, as HLSL's do, or takes no parameters and returns nothing, as GLSL's do"
     ),
 }
 

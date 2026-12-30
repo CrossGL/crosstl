@@ -184,7 +184,7 @@ def _rust(name: str) -> Template:
     _, _, mode, count = _INPUTS[source]
     emitted = len(positions)
     return _rust_program(
-        f"{mode} = {count}, {_OUTPUTS[target][2]} = {emitted}, output_vertices = {emitted}",
+        f"{mode} = {count}, {_OUTPUTS[target][2]} = {emitted}, output_vertices = {emitted}, invocations = 1",
         f"position: [Vec4; {count}], {_RUST_OUTPUT}",
         "".join(
             f"    *out_position = {position};\n{_RUST_EMIT}" for position in positions
@@ -213,6 +213,29 @@ def _crossgl_program(
         + "".join(f"        {layout}\n" for layout in layouts)
         + f"        void main() {{\n{body}        }}\n    }}\n}}\n"
     )
+
+
+def gles_emission(name: str, language: str) -> str:
+    """Emit two points or two separate line segments from each input point."""
+    from . import gles
+
+    strip = name == "EndPrimitive"
+    kind, count = ("line_strip", 4) if strip else ("points", 2)
+    layouts = ("layout(points) in;", f"layout({kind}, max_vertices = {count}) out;")
+    position = "inPosition" if language == "crossgl" else "position"
+    statements = []
+    for i in range(count):
+        if strip and i == 2:
+            # Without this call the strip includes an extra connecting line.
+            statements.append("EndPrimitive();")
+        statements.extend(
+            (f"gl_Position = {position}[0] * {i + 1}.0;", "EmitVertex();")
+        )
+    if language == "crossgl":
+        body = "".join(f"            {line}\n" for line in statements)
+        return _crossgl_program(1, layouts, body).program
+    body = "".join(f"    {line}\n" for line in statements)
+    return gles.program(_glsl_program("\n".join(layouts) + "\n", body).program)
 
 
 def _crossgl(name: str) -> Template:

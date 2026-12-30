@@ -6,7 +6,13 @@ from .. import ast as A
 from .hub_types import iter_functions
 from .rewrite import child_slot_list, clone, get_child, set_child
 
-__all__ = ["StatementSplitter", "expression_statement", "subtree"]
+__all__ = [
+    "StatementSplitter",
+    "expression_statement",
+    "header_parts",
+    "is_body",
+    "subtree",
+]
 
 # Fields that can hold a list of statements that run in order.
 _STATEMENT_LISTS = (
@@ -20,6 +26,19 @@ _LABELLED = (A.CaseNode, A.SwitchNode)
 
 def expression_statement(expression):
     return A.ExpressionStatementNode(expression)
+
+
+def header_parts(part):
+    """The declarations and expressions of a loop's initializer or update, in order."""
+    if part is None:
+        return []
+    if isinstance(part, list):
+        return [inner for item in part for inner in header_parts(item)]
+    if isinstance(part, A.CommaExpressionNode):
+        return header_parts(part.expressions)
+    if isinstance(part, A.ExpressionStatementNode):
+        return header_parts(part.expression)
+    return [part]
 
 
 def subtree(root):
@@ -36,7 +55,7 @@ def subtree(root):
         )
 
 
-def _is_body(node, field):
+def is_body(node, field):
     """Whether the statement in ``field`` runs as a whole: a loop's initializer and update stay expressions."""
     if isinstance(node, A.IfNode):
         return field in ("then_branch", "else_branch")
@@ -84,7 +103,7 @@ class StatementSplitter:
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             self._visit(child)
-            if key is None and _is_body(node, field):
+            if key is None and is_body(node, field):
                 parts = self._parts(child)
                 if parts is not None:
                     set_child(node, field, key, A.BlockNode(parts))

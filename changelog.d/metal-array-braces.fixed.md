@@ -1,0 +1,1 @@
+Metal's `array<T, N>` can have the braces of both the structure and its array, as in `array<int, 3> a = {{1, 2, 3}}`, wherever a program writes such a list. Vulkan output was invalid and the other targets refused it. Direct3D and Metal output also choose between two arrays when a call returns one of them.

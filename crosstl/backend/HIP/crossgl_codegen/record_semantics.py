@@ -73,6 +73,9 @@ class HipRecordSemanticMixin:
             operand = self.visit_lvalue_expression(node.operand)
         else:
             operand = grouped_operand(self, node.operand)
+            if operand and node.op in ("+", "-") and operand.startswith(node.op):
+                # ``-S::N`` is the negation of a negative number, not ``--1``.
+                operand = f"({operand})"
         if mutates_operand:
             self.clear_lvalue_metadata_source(node.operand)
         if isinstance(node.op, str) and node.op.endswith("_POST"):

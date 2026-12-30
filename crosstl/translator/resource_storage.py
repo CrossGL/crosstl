@@ -6,10 +6,13 @@ import json
 import re
 from typing import Any, Mapping, NoReturn, Sequence
 
-from .artifact_contracts import RESOURCE_STORAGE_PREFIX, artifact_contract_headers
+from .artifact_contracts import (
+    MAX_RESOURCE_STORAGE_HEADER_BYTES,
+    RESOURCE_STORAGE_PREFIX,
+    artifact_contract_headers,
+)
 from .refusals import MetadataContractError
 
-MAX_RESOURCE_STORAGE_HEADER_BYTES = 65536
 BINARY16_STORAGE = {
     "logicalElementType": "float16",
     "encoding": "ieee754-binary16",

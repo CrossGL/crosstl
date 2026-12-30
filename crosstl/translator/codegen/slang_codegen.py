@@ -201,6 +201,7 @@ from .slang_varying_locations import (
     fragment_output_location_node_ids,
     location_attribute_index,
     struct_member_location_prefix,
+    user_semantic,
     varying_location_semantic,
 )
 from .slang_wave_extensions import (
@@ -277,7 +278,8 @@ class SlangCodeGen(
         "/": 10,
         "%": 10,
     }
-    ASSOCIATIVE_BINARY_OPS = {"&&", "||", "&", "|", "^"}
+    # `&`, `|` and `^` join operands of different widths, so `u16 | (i16 | 3)` differs from `(u16 | i16) | 3`.
+    ASSOCIATIVE_BINARY_OPS = {"&&", "||"}
     SLANG_WAVE_INTRINSIC_ARITIES = {
         "WaveGetLaneCount": 0,
         "WaveGetLaneIndex": 0,
@@ -1052,7 +1054,7 @@ class SlangCodeGen(
                         location + blend_source(node.attributes),
                         id(node) in self.slang_fragment_output_location_ids,
                     )
-                return attr.name
+                return user_semantic(self, attr) or attr.name
         return None
 
     def slang_static_storage_prefix(self, node, mapped_type=None):

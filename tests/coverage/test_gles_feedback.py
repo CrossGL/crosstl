@@ -13,7 +13,6 @@ from tools.coverage import (
     gles_compute,
     gles_feedback,
     linking,
-    probes,
     runner,
 )
 from tools.coverage.model import Feature, Result
@@ -25,13 +24,13 @@ def _row(name, direction="input"):
 
 
 def _feedback_row(feature, direction):
-    native = probes.build(feature, "gles")
+    native = runner._row_probe(feature, "gles")
     if direction == "input":
         cgl = runner.translate(
             native.source, native.suffix, "cgl", runner.INPUT_BACKENDS["gles"]
         )
     else:
-        cgl = probes.build(feature, "crossgl").source
+        cgl = runner._row_probe(feature, "crossgl").source
     target = runner.translate(cgl, ".cgl", "gles", "cgl")
     return Result(feature, direction, "supported", sources=(native.source, target))
 
@@ -42,7 +41,7 @@ def test_feedback_needs_one_known_position_input(name):
     assert execution.executable(row)
     assert not execution.executable(replace(row, into="glsl"))
     for changes in (
-        dict(name="invariant-position"),
+        dict(name="unknown-position"),
         dict(language="glsl"),
         dict(category="resource"),
         dict(stage="geometry"),

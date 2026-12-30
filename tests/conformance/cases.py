@@ -89,6 +89,8 @@ class Case:
     omitted_input: bool = False
     # A one-word load or store through the first input's Vulkan device address.
     address_word: str = ""
+    # Slang storage heap operation and whether this is a generated output layout.
+    slang_heap: tuple[str, bool] | None = field(default=None, kw_only=True)
     # Opt-in preflight for HLSL exchanges. Only a positive check on the
     # signed module permits a possibly cross-invocation read to run.
     dxil_barrier: Callable[[str], bool | None] | None = field(
@@ -113,9 +115,15 @@ class Case:
     spec_id_zero: bool | int | float | None = None
     # Opt in only when ID 0 controls the workgroup's X dimension.
     specialize_group_x: bool = False
+    # A fixed 2D SPIR-V reference. Here group is the total local
+    # invocation count and all workgroups are dispatched along X.
+    vulkan_local_size: tuple[int, int, int] | None = field(default=None, kw_only=True)
     # HLSL structured UAV type and register. The queue and its attached
     # counter are the second and third inputs, both checked after dispatch.
     d3d12_queue: tuple[str, int] | None = None
+    # An explicit constant-buffer register and space, or the name of a
+    # native Vulkan push probe for which DXC must assign the sole CBV to b0.
+    d3d12_cbv: tuple[int, int] | str | None = None
 
     @property
     def input_buffers(self):

@@ -1,10 +1,11 @@
 """What one function does with the argument buffers it can name, for :mod:`.metal_argument_buffers`.
 
-The names of a function for an argument buffer, or for a part of one, are its parameters and the local names it gives
-them: a reference (``device Slot& slot = slots[i];``), a copy (``Slot slot = slots[i];``), and a local handle of a
-resource (``texture2d<float> t = slots[i].tex;``, ``device float* p = args.buffers[i];``). References and handles are
-replaced by what they name, with the index they were bound with. A copy keeps its data, which the function can change
-without changing the buffer, and its resources are those of the element it copied.
+A function can refer to an argument buffer through a parameter, a reference
+(``device Slot& slot = slots[i];``), a pointer to one element (``constant Slot* p = &slots[i];``),
+a copy (``Slot slot = slots[i];``) or a local resource handle (``texture2d<float> t = slots[i].tex;``).
+References and handles are replaced by what they name, with the index they were bound with.
+A copy keeps its data, which the function can change without changing the buffer, and its
+resources are those of the element it copied.
 """
 
 from __future__ import annotations
@@ -51,6 +52,63 @@ def _element_index(array, index):
     return _index(array, index)
 
 
+def _dereferenced(node):
+    """The pointer read by *p, p->member or p[0], if any."""
+    if isinstance(node, A.UnaryOpNode) and node.operator == "*":
+        return node.operand
+    if isinstance(node, A.PointerAccessNode):
+        return node.pointer_expr
+    if (
+        isinstance(node, A.ArrayAccessNode)
+        and isinstance(node.index_expr, A.LiteralNode)
+        and _literal_int(node.index_expr) == 0
+    ):
+        return node.array_expr
+    return None
+
+
+def _element_references(body, pointers):
+    """Treat a pointer used only to access one record as a reference to it.
+
+    Keep the original pointer if it can move or escape, or if another
+    declaration shares its name. Otherwise the reference binder can capture
+    the index once, even when selecting the record has side effects.
+    """
+    reads = {name: [] for name in pointers}
+    for parent in body.walk():
+        if (
+            isinstance(parent, A.VariableNode)
+            and pointers.get(parent.name) is not parent
+        ):
+            pointers.pop(parent.name, None)
+        if not pointers:
+            return
+        dereferenced = _dereferenced(parent)
+        for field, key in child_slots(parent):
+            child = get_child(parent, field, key)
+            if isinstance(child, A.IdentifierNode):
+                if child is not dereferenced:
+                    pointers.pop(child.name, None)
+                continue
+            pointer = _dereferenced(child)
+            if isinstance(pointer, A.IdentifierNode) and pointer.name in pointers:
+                reads[pointer.name].append((parent, field, key, pointer))
+
+    for name, node in pointers.items():
+        pointer = node.var_type
+        node.var_type = node.vtype = A.ReferenceType(
+            pointer.pointee_type,
+            is_mutable=pointer.is_mutable,
+            address_space=pointer.address_space,
+        )
+        node.initial_value = node.initial_value.operand
+        for parent, field, key, value in reads[name]:
+            read = get_child(parent, field, key)
+            if isinstance(read, A.PointerAccessNode):
+                value = A.MemberAccessNode(value, read.member)
+            set_child(parent, field, key, value)
+
+
 class FunctionRewriter:
     """Rewrites the body of ``function``, where ``names`` has the :class:`Place` of each argument-buffer parameter.
 
@@ -71,7 +129,7 @@ class FunctionRewriter:
 
     def run(self):
         body = self.function.body
-        self._check_names(body)
+        self._prepare_locals(body)
         parameters = dict(self.names)
         references = []
         self._name_locals(body, references)
@@ -87,12 +145,33 @@ class FunctionRewriter:
         self._record_copies(body)
         self._visit_children(body)
 
-    def _check_names(self, body):
+    def _prepare_locals(self, body):
+        pointers = {}
         for node in body.walk():
             if isinstance(node, A.VariableNode) and node.name in self.names:
                 self.refuse(
                     f"local '{node.name}' shadows argument buffer '{node.name}'", node
                 )
+
+            if (
+                isinstance(node, A.VariableNode)
+                and isinstance(node.var_type, A.PointerType)
+                and isinstance(node.initial_value, A.UnaryOpNode)
+                and node.initial_value.operator == "&"
+            ):
+                place = self.places.place(node.initial_value.operand)
+                if (
+                    place
+                    and not place.pending
+                    and self.places.struct(place) == self.structs.holds(node.var_type)
+                ):
+                    pointers[node.name] = node
+        if pointers:
+            for parameter in self.function.parameters or ():
+                pointers.pop(parameter.name, None)
+            for variable in self.flattener.program.global_variables or ():
+                pointers.pop(getattr(variable, "name", None), None)
+            _element_references(body, pointers)
 
     # Local names -----------------------------------------------------------------------------------------------
 
@@ -219,6 +298,13 @@ class FunctionRewriter:
         if not isinstance(node, A.ASTNode):
             return
         self._check_write(node)
+        if isinstance(node, A.ArrayAccessNode):
+            outer = self.places.leaf(node.array_expr)
+            if outer and outer.resource.path in outer.origin.offsets:
+                child = self._record(outer, node)
+                set_child(parent, field, key, child)
+                self._visit_children(child)
+                return
         leaf = self.places.leaf(node)
         if leaf is not None:
             resource = self._resource(leaf, node)
@@ -284,9 +370,30 @@ class FunctionRewriter:
             f"the shader writes {written} of argument buffer '{origin.name}'", node
         )
 
+    def _record(self, outer, node):
+        """Turn a selection through a record pointer into one index into the flat child buffer."""
+        origin, path = outer.origin, outer.resource.path
+        if self.helper or len(outer.indices) != 1:
+            self.refuse(
+                f"select records through '{origin.flat[path]}' in the entry point", node
+            )
+        parent = _uniform(outer.indices[0])
+        index = _uniform(node.index_expr)
+        if not is_pure(parent) or not is_pure(index):
+            self.refuse(
+                f"selection through '{origin.flat[path]}' has a changing index", node
+            )
+        start = _index(A.IdentifierNode(origin.offsets[path]), clone(parent))
+        at = A.BinaryOpNode(start, "+", call("uint", [index]))
+        return _index(A.IdentifierNode(origin.flat[path]), at)
+
     def _resource(self, leaf, node):
         """The variable, parameter or element of an array of resources that ``leaf`` is."""
         origin, resource = leaf.origin, leaf.resource
+        if resource.path in origin.offsets:
+            self.refuse(
+                f"pointer '{origin.flat[resource.path]}' must select a record", node
+            )
         if origin.is_parameter(resource):
             return A.IdentifierNode(self.buffer(origin, resource.path))
         array = A.IdentifierNode(origin.flat[resource.path])

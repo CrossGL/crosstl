@@ -124,3 +124,63 @@ def test_metal_library_structures_keep_their_names(tmp_path):
     code = _translate(tmp_path, source)
     assert "MTLDispatchThreadgroupsIndirectArguments_" not in code, code
     assert "struct MTLDispatchThreadgroupsIndirectArguments {" not in code, code
+
+
+def test_constants_and_structures_named_like_metal_functions_compile(tmp_path):
+    code = _translate(
+        tmp_path,
+        """static const uint all = 3;
+static const float step[2] = {1.0, 2.0};
+struct dot { float x; };
+RWStructuredBuffer<float> o : register(u0);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    dot d; d.x = 1.0;
+    float min = 2.0;
+    o[id.x] = step[id.x & 1] + float(all) + d.x + min;
+}
+""",
+        ".hlsl",
+    )
+    assert re.search(r"\buint all_ = 3;", code)
+    assert "step_[id.x & 1" in code
+    assert "struct dot_ {" in code
+    assert "float min = 2.0;" in code
+    _compile(tmp_path, code)
+
+
+MACROS = """#version 450
+layout(local_size_x = 1) in;
+struct FLT_MAX { int NAN; };
+layout(std430, binding = 0) buffer Output { int o[]; };
+layout(binding = 1) uniform Block { int UINT_MAX; int other; };
+const int INT_MAX = 2147483647;
+const float INFINITY = 1e30;
+int M_PI_F(int MAXFLOAT) { return MAXFLOAT + 1; }
+void main() {
+    int CHAR_BIT = 3;
+    FLT_MAX value = FLT_MAX(4);
+    o[0] = INT_MAX - CHAR_BIT + M_PI_F(2) + (INFINITY > 2.0 ? 1 : 0) + value.NAN + UINT_MAX + other;
+}
+"""
+
+
+def test_names_of_metal_macros_are_not_declared(tmp_path):
+    """``<metal_stdlib>`` defines them, and the preprocessor would replace the name in its declaration."""
+    code = _translate(tmp_path, MACROS, ".comp")
+    names = "FLT_MAX NAN UINT_MAX INT_MAX INFINITY M_PI_F MAXFLOAT CHAR_BIT".split()
+    for name in names:
+        assert re.search(rf"\b{name}_", code), name
+        assert not re.search(rf"\b{name}\b", code), name
+    _compile(tmp_path, code)
+
+
+def test_metal_macros_that_a_program_reads_stay(tmp_path):
+    code = _translate(
+        tmp_path,
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void f(device float* o [[buffer(0)]]) { o[0] = INFINITY; o[1] = M_PI_F; o[2] = INT_MAX; }\n",
+        ".metal",
+    )
+    assert "INFINITY_" not in code and "M_PI_F_" not in code and "INT_MAX_" not in code
+    _compile(tmp_path, code)

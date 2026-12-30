@@ -90,3 +90,53 @@ def test_only_nonempty_rewrites_contained_in_a_body_affect_its_parameters():
     assert processor._preserve_rewritten_function_parameter_usage(
         source, calls, [], []
     ) == [(6, 11, "int x [[maybe_unused]]")]
+
+
+def test_rewritten_parameter_uses_do_not_require_local_declaration_scans(monkeypatch):
+    processor = MetalPreprocessor()
+    checked = []
+    locals_in = processor._local_variable_names
+
+    def track(body):
+        checked.append(body)
+        return locals_in(body)
+
+    monkeypatch.setattr(processor, "_local_variable_names", track)
+    parameters = "uint n, thread int *data"
+    old = "return a.read(n) + data[n];"
+    new = "return A__read(a, n) + data[n];"
+    for rewrite in (old, new):
+        assert (
+            processor._preserve_parameter_usage(parameters, old, rewrite) == parameters
+        )
+    assert checked == []
+
+
+def test_only_disappearing_bare_uses_receive_the_unused_attribute():
+    processor = MetalPreprocessor()
+    before = "return a.read(n, lane) + data[lane];"
+    after = 'return a.n + data[lane] + fn("n") /* n */;'
+    args = "uint lane, thread int *data, uint absent, uint n = 2"
+    result = processor._preserve_parameter_usage(args, before, after)
+    assert (
+        result
+        == "uint lane, thread int *data, uint absent, uint n [[maybe_unused]] = 2"
+    )
+
+
+def test_local_and_lambda_declarations_do_not_count_as_lost_parameter_uses():
+    processor = MetalPreprocessor()
+    args = "uint local, uint lane, uint count"
+    before = "{ uint local = 1; f(local); } auto f = [](uint lane){ return lane; }; g(count);"
+    after = "g(2);"
+    result = processor._preserve_parameter_usage(args, before, after)
+    assert result == "uint local, uint lane, uint count [[maybe_unused]]"
+
+
+def test_accessor_requires_one_bare_use_even_when_the_parameter_is_live():
+    processor = MetalPreprocessor()
+    uses = processor._uses_bare_identifier
+    assert not uses("lane_id + thread.lane + p->lane", "lane")
+    assert uses("lane_id + lane + thread.lane", "lane", exactly_once=True)
+    assert not uses("lane + block.lane + lane", "lane", exactly_once=True)
+    assert uses("lane + block.lane + lane", "lane")
