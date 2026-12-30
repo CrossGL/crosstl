@@ -172,17 +172,34 @@ def test_the_targets_whose_barrier_needs_every_invocation(tmp_path, target, guar
         "uint group = gl_WorkGroupID.x; if (group > params.count) { return; } barrier(); results[id] = 1.0;",
         # No barrier follows the return.
         "lanes[lane] = 1.0; barrier(); if (id >= params.count) { return; } results[id] = lanes[0];",
-        # The barrier's loop differs between the invocations: nothing can be shown.
-        "if (lane == 1u) { return; } for (uint i = 0u; i < lane; ++i) { barrier(); } results[id] = 1.0;",
         # A workgroup that left as a whole would never leave this loop when `rounds` is 0.
         "if (lane >= params.rounds) { return; } for (uint i = 0u; i < 9u; i += params.rounds) { barrier(); }",
     ],
-    ids=(
-        "uniform-parameter uniform-group after-the-barrier varying-loop endless-loop"
-    ).split(),
+    ids=("uniform-parameter uniform-group after-the-barrier endless-loop").split(),
 )
-def test_other_returns_stay(tmp_path, body):
-    assert FLAG not in _translate(tmp_path, body, "opengl")
+@pytest.mark.parametrize("target", ["opengl", "wgsl"])
+def test_other_returns_stay(tmp_path, body, target):
+    assert FLAG not in _translate(tmp_path, body, target)
+
+
+VARYING_LOOP = "if (lane == 1u) { return; } for (uint i = 0u; i < lane; ++i) { barrier(); } results[id] = 1.0;"
+
+
+def test_only_the_converged_loop_needs_the_early_return_guard(tmp_path):
+    assert FLAG not in _translate(tmp_path, VARYING_LOOP, "opengl")
+    code = _translate(tmp_path, VARYING_LOOP, "wgsl")
+    assert FLAG in code
+    assert "workgroupUniformLoad(" in code
+
+
+def test_return_before_an_uneven_loop_keeps_the_inactive_lane_out_of_the_store(
+    tmp_path,
+):
+    code = _translate(tmp_path, VARYING_LOOP, "wgsl")
+    guard = -99.0
+    buffers = [("f", [0.0] * 8), ("I", [0] * 4), ("f", [guard] * 8)]
+    _, _, results = run_code(tmp_path, "wgsl", code, buffers, 1)
+    assert results == [1.0, guard, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 
 
 @pytest.mark.parametrize("target, changes", [("directx", False), ("wgsl", True)])
@@ -252,7 +269,9 @@ def test_functions_with_barriers_are_told_which_invocations_still_run(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "body, functions", [(SMOOTH, ""), (CALLS, PASSES)], ids=["exits", "calls"]
+    "body, functions",
+    [(SMOOTH, ""), (CALLS, PASSES), (VARYING_LOOP, "")],
+    ids=["exits", "calls", "uneven-loop"],
 )
 def test_tint_accepts_the_barriers(tmp_path, body, functions):
     """Tint refuses a module whose barrier not every invocation can be shown to reach (WGSL section 15.2)."""
