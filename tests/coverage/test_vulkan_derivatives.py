@@ -11,6 +11,7 @@ from tests.conformance import runtimes
 from tools.coverage import execution, lowering, probes, runner, rustgpu, validators
 from tools.coverage import vulkan_derivatives as derivatives
 from tools.coverage import vulkan_draws as draws
+from tools.coverage import vulkan_projections
 from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 
 
@@ -94,7 +95,7 @@ def test_an_invalid_companion_cannot_erase_the_normal_row(monkeypatch):
     monkeypatch.setattr(
         runner, "_validated", lambda *a: validators.Verdict(False, "rejected")
     )
-    result = runner._derivative_draw(checked)
+    result = runner._varying_draw(checked)
     assert result.outcome == "supported" and not result.runtime and not result.sources
     assert "invalid native derivative draw" in result.unrun
 
@@ -160,8 +161,8 @@ def test_vulkan_observes_gradient_direction_edges_mode_and_moved_pixels(tmp_path
 def test_matrix_draws_require_two_exact_fragment_operations():
     source = _feature()
     partner = _feature("rust", "Derivative::dfdx_fine", 1)
-    assert derivatives.partners(source, partner)
-    assert derivatives.partners(partner, source)
+    assert vulkan_projections.partners(source, partner)
+    assert vulkan_projections.partners(partner, source)
     assert derivatives.counterpart("glsl", "dFdxFine", "rust") == partner.name
     assert not derivatives.counterpart("glsl", "fwidthFine", "hlsl")
     for other in (
@@ -172,7 +173,7 @@ def test_matrix_draws_require_two_exact_fragment_operations():
         _feature("hlsl", "ddy_fine", 2, "dFdyFine"),
         _feature("slang", "ddx_coarse", 2, "dFdxCoarse"),
     ):
-        assert not derivatives.partners(source, other)
+        assert not vulkan_projections.partners(source, other)
     row = Result(
         source,
         PAIR,

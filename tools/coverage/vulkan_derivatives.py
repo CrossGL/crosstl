@@ -12,6 +12,7 @@ import re
 from . import rustgpu
 from .model import Feature, Param, Signature, Type
 
+LABEL = "derivative"
 _WIDTHS = {"glsl": 3, "spirv": 3, "wgsl": 3, "hlsl": 2, "slang": 2, "rust": 1}
 
 
@@ -43,15 +44,6 @@ _OPERATIONS = {(lang, op): name for (lang, name), (_, op) in _NAMES.items()}
 def counterpart(language: str, name: str, target: str) -> str:
     """Look up the exact target operation, including the derivative mode."""
     return _OPERATIONS.get((target, opcode(language, name)), "")
-
-
-def partners(source: Feature, target: Feature) -> bool:
-    return (
-        source.language != target.language
-        and supports(source)
-        and supports(target)
-        and target.name == counterpart(source.language, source.name, target.language)
-    )
 
 
 def opcode(language: str, name: str) -> str:
