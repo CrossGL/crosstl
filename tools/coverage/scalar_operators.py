@@ -1,6 +1,7 @@
 """Independent integer results for the scalar operator probes."""
 
 import hashlib
+import re
 
 NAMES = frozenset(
     {
@@ -8,6 +9,7 @@ NAMES = frozenset(
         "unsigned-comparison",
         "float-comparison",
         "unsigned-division",
+        "unsigned-wraparound",
     }
 )
 TIE_LANE = 3
@@ -42,6 +44,8 @@ def seed(name, values, threads):
 
 
 def _rule(name):
+    if name == "unsigned-wraparound":
+        return "wrapped sum, product and difference"
     return (
         "unsigned quotient and remainder"
         if name == "unsigned-division"
@@ -72,9 +76,37 @@ def value(name, sample):
     return sum(int(bit) << index for index, bit in enumerate(flags))
 
 
+def block_stores(body, name, output="outp"):
+    """Recognize only the extra direct stores before checking the remaining indices."""
+    if name != "unsigned-wraparound":
+        return body
+    index = r"i \+ (?:64|128|192)u"
+    return re.sub(
+        rf"(?m)^    {output}\[(?:{index}|\({index}\))\] = ",
+        f"    {output}[i] = ",
+        body,
+    )
+
+
+def wrap_values(sample):
+    """Four exactly representable integers, independent of the shader's shifts."""
+    # 0xffffffff + n + 1 is n modulo 2**32. Compute the remaining
+    # operations in Python integers and split at the 24-bit float limit.
+    n = int(sample) % 2**32
+    product, low_product = divmod(n * 2654435761 % 2**32, 2**24)
+    difference, low_difference = divmod((n - 16) % 2**32, 2**24)
+    upper, lower = divmod(n, 2**16)
+    summary = lower % 16 + (product // 16) * 16 + (difference // 16) * 256
+    high = upper + (product % 16) * 2**16 + (difference % 16) * 2**20
+    return summary + (lower // 16) * 4096, low_product, low_difference, high
+
+
 def expected(name, inputs, threads):
     import numpy as np
 
+    if name == "unsigned-wraparound":
+        values = [wrap_values(k) for k in inputs[:threads]]
+        return np.array(values, np.float32).T.flatten().view(np.uint32)
     values = np.fromiter(
         (value(name, k) for k in inputs[:threads]), np.float32, count=threads
     )
@@ -85,7 +117,8 @@ def reference(name, inputs, threads, words, unwritten, *, native=None):
     import numpy as np
 
     result = np.full(threads * words, unwritten, np.uint32)
-    result[:threads] = expected(name, inputs, threads)
+    active = expected(name, inputs, threads)
+    result[: active.size] = active
     rule = _rule(name)
     if native:
         # Matrix targets can share a Vulkan reference. Distinguish changed
@@ -101,14 +134,15 @@ def reference(name, inputs, threads, words, unwritten, *, native=None):
             digest.update(len(data).to_bytes(8, "big"))
             digest.update(data)
         rule += f", reference {digest.hexdigest()}"
-    return result, name, threads, rule
+    return result, name, active.size, rule
 
 
 def mismatch(name, inputs, output, threads):
     """Only a complete native readback can establish a translated defect."""
     import numpy as np
 
-    if output.shape != (threads,) or output.dtype != np.uint32:
+    count = 4 * threads if name == "unsigned-wraparound" else threads
+    if output.shape != (count,) or output.dtype != np.uint32:
         return "unexpected native scalar output storage"
     words = expected(name, inputs, threads)
     different = np.flatnonzero(output != words)

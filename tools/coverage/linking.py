@@ -252,6 +252,11 @@ def _link_all(
                 **(
                     {
                         "inputs": execution.input_buffers(texts[0]),
+                        **(
+                            {"exchange": result.companion_sources}
+                            if language == "gles" and result.companion_sources
+                            else {}
+                        ),
                         "feature": result.feature.name,
                         "output": result.direction == "output",
                     }
@@ -534,6 +539,17 @@ def _serve(request: Path, answers: Path) -> int:
 
                     verdict["readback"] = gles_feedback.compare(
                         job["sources"], job["feature"], context
+                    )
+                elif "exchange" in job:
+                    from . import gles_fences
+
+                    verdict["readback"] = gles_fences.compare(
+                        job["sources"],
+                        job["inputs"],
+                        job["feature"],
+                        job["exchange"],
+                        output=job["output"],
+                        driver=context,
                     )
                 else:
                     verdict["readback"] = gles_compute.compare(

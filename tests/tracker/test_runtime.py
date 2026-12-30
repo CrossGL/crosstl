@@ -4,7 +4,13 @@ from dataclasses import replace
 
 import pytest
 
-from tools.coverage import execution, report
+from tools.coverage import (
+    execution,
+    gles_from_opencl,
+    opencl_compute,
+    opencl_from_gles,
+    report,
+)
 from tools.coverage.model import PAIR, Feature, Result
 from tools.tracker import engine
 from tools.tracker.model import items_of
@@ -185,6 +191,131 @@ def test_free_text_and_conflicting_measurements_cannot_open_or_close_issues():
     feature["runtime"] = DEVICE
     data["pairs"][0].update(executed=1, executions={DEVICE: 1})
     assert not runtime.scan(data, "o/r")
+
+
+@pytest.mark.parametrize("status", ["timeout", "runtime-error"])
+def test_a_native_failure_and_a_translation_status_cannot_agree(status):
+    result = failed("sin", status)
+    data = matrix(result)
+    (create,) = engine.plan(runtime.scan(data, "o/r"), [])[0]
+    issues = engine.applied([], [(create, 1, 1)])
+    target = result.unrun
+    native = failed("sin", native="timeout").unrun
+    other = "runtime-error" if status == "timeout" else "timeout"
+    feature = data["pairs"][0]["features"][0]
+    feature["validation_timeout"] = "spirv-val"
+    assert not runtime.scan(data, "o/r")
+    del feature["validation_timeout"]
+    for reasons in (
+        [native],
+        [target, native],
+        [native, target],
+        [failed("sin", other).unrun],
+        [f"on {DEVICE}, {other}"],
+        [f"on {DEVICE}, its native probe diverged from the expected output"],
+        [f"on {DEVICE}, missing compiler"],
+        [target, None],
+        target,
+    ):
+        feature["unrun"] = reasons
+        assert not runtime.scan(data, "o/r"), reasons
+        assert engine.plan(coverage.scan(data, "o/r"), issues) == ([], 0)
+        assert engine.plan(coverage.scan(data, "o/r"), []) == ([], 0)
+
+    # The other device's failure and quoted driver logs do not contradict
+    # the matching status. An older typed record can omit the log entirely.
+    for reasons in (
+        [],
+        [target, target],
+        [native.replace(DEVICE, "d3d12-warp"), target],
+        [target + "\n" + native],
+    ):
+        feature["unrun"] = reasons
+        (scan,) = runtime.scan(data, "o/r")
+        assert scan.findings[0].key == create.key
+        assert items_of(scan.findings[0].body) == {"function/sin"}
+
+
+def test_one_conflicting_device_does_not_erase_a_second_failure_or_prove_recovery():
+    data = matrix(failed("floor"), failed("sin"))
+    (create,) = engine.plan(runtime.scan(data, "o/r"), [])[0]
+    issues = engine.applied([], [(create, 1, 1)])
+    feature = data["pairs"][0]["features"][0]
+    assert feature["name"] == "floor"
+    other = "d3d12-warp"
+    feature["runtime_failures"][other] = "runtime-error"
+    feature["unrun"] = [
+        failed("floor", native="driver-rejected").unrun,
+        f"on {other}, the translation did not run (runtime-error)\nDispatch error",
+    ]
+    scans = runtime.scan(data, "o/r")
+    assert {scan.findings[0].key: scan.observed for scan in scans} == {
+        create.key: {"function/sin"},
+        f"runtime/pair/glsl/spirv/{other}": {"function/floor"},
+    }
+    actions, deferred = engine.plan(scans, issues)
+    assert not deferred and len(actions) == 2
+    by_key = {action.key: action for action in actions}
+    edit, new = by_key[create.key], by_key[f"runtime/pair/glsl/spirv/{other}"]
+    assert edit.kind == "edit" and edit.key == create.key
+    assert items_of(edit.body) == {"function/floor", "function/sin"}
+    assert "earlier failures still need a result" in edit.body
+    assert new.kind == "create" and new.key.endswith(other)
+    assert "Dispatch error" in new.body and "driver-rejected" not in new.body
+    issues = engine.applied(issues, [(edit, 1, 1), (new, 2, 2)])
+    assert engine.plan(scans, issues) == ([], 0)
+    good = matrix(succeeded("floor"), succeeded("sin"))
+    (closed,) = engine.plan(runtime.scan(good, "o/r"), issues)[0]
+    assert closed.kind == "close" and closed.key == create.key
+
+
+@pytest.mark.parametrize("source", ["gles", "opencl"])
+def test_pocl_dispatch_failures_can_have_a_driver_message_instead_of_a_status(source):
+    feature = Feature(source, "function", "sin", None)
+
+    def scans(failure):
+        if source == "gles":
+            data = matrix(failure)
+        else:
+            row = {
+                "language": "opencl",
+                "direction": "output",
+                "executes": True,
+                "executed": 0,
+                "features": [report._verdict(failure)],
+            }
+            data = {"commit": COMMIT, "backends": [row]}
+        return runtime.scan(data, "o/r")
+
+    for verdict in (
+        {"failure": "timeout"},
+        {"failure": "runtime-error"},
+        {"failure": "runtime-error", "unrun": "clEnqueueNDRangeKernel failed"},
+    ):
+        if source == "gles":
+            route = "pair/gles/opencl"
+            row = Result(feature, PAIR, "supported", into="opencl")
+            failure = gles_from_opencl.judge(row, {}, verdict, opencl_from_gles.DEVICES)
+        else:
+            route = "row/opencl/output"
+            row = Result(feature, "output", "supported")
+            failure = opencl_compute._judge(row, verdict)
+        (device,) = failure.runtime_failures
+        (scan,) = scans(failure)
+        assert scan.findings[0].key == f"runtime/{route}/{device}"
+        assert verdict["failure"] in scan.findings[0].body
+        for reason in (
+            "native probe failed",
+            "its native probe changed an input",
+            "cannot verify a single PoCL subgroup with consecutive lane IDs",
+            "no PoCL CPU device with a compiler",
+            "unverified OpenCL kernel arguments or storage indexing",
+            "timeout",
+        ):
+            if reason == verdict["failure"]:
+                continue
+            conflict = replace(failure, unrun=f"on {device}, {reason}")
+            assert not scans(conflict)
 
 
 @pytest.mark.parametrize("count", [None, True, 0, -1, 2, "1"])

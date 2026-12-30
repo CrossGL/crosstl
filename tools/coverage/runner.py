@@ -24,6 +24,7 @@ from . import (
     opencl_atomics,
     opencl_fp64,
     opencl_image_queries,
+    opencl_image_texels,
     opencl_wide,
     optix,
     placeholders,
@@ -491,6 +492,32 @@ def _missing_validator(language: str, target: str) -> str:
     return f"{tool} is not installed"
 
 
+def _es_fence_exchange(row: Result) -> Result:
+    """Supplement the one-invocation program without replacing either checked shader."""
+    from . import gles_fences
+
+    f = row.feature
+    native = gles_fences.source(f.name, probes.DIALECTS["gles"])
+    _keep(f, row.direction, "gles", "exchange.comp", native)
+    try:
+        if row.direction == "input":
+            crossgl = translate(
+                native, ".comp", "cgl", INPUT_BACKENDS["gles"], **probe_options(f)
+            )
+        else:
+            crossgl = gles_fences.source(f.name, probes.DIALECTS["crossgl"])
+        _keep(f, row.direction, "gles", "exchange.cgl", crossgl)
+        if row.direction == "input":
+            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS["gles"], "cgl")
+        else:
+            probe = probes.Probe("crossgl", crossgl, "main", ".cgl")
+            translated = _checked_translation(probe, OUTPUT_BACKENDS["gles"])
+    except (Broken, Refused) as error:
+        return replace(row, unrun=f"the fence exchange did not translate\n{error}")
+    _keep(f, row.direction, "gles", "translated-exchange.comp", translated)
+    return replace(row, companion_sources=(native, translated))
+
+
 def _check_glsl_fence(result: Result, text: str, *, native: bool) -> Result | None:
     """A missing reference cannot prove a translation lost a fence."""
     name = result.feature.name
@@ -536,6 +563,8 @@ def _with_sources(
         )
         if gap:
             return gap
+        if result.feature.language == "gles":
+            return _es_fence_exchange(replace(result, sources=(native, translated)))
     if result.feature.language == "opencl" and (
         detail := opencl_output_difference(native, translated, result.feature)
     ):
@@ -778,9 +807,12 @@ def run_output(feature: Feature, language: str) -> Result:
             )
             or linking.links(feature, language)
         ):
-            return _with_sources(
-                result("supported"), native.source, translated, original, verdict
-            )
+            row = result("supported")
+            if language == "opencl":
+                row.storage_format = opencl_image_texels.storage_format(
+                    feature, probe.source
+                )
+            return _with_sources(row, native.source, translated, original, verdict)
     return result("supported")
 
 

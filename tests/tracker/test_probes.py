@@ -606,6 +606,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native image query differs from the host descriptor\n"
             "Native word 255 is 0x00000004, expected 0x00000005.",
         ),
+        (
+            "write_imageui",
+            "image-read-and-write",
+            "write_imageh",
+            "native OpenCL image results differ from the expected texels\n"
+            "Native word 88 is 0x80000011, expected 0x80000010. Image texel (9, 1), channel R.",
+        ),
     ],
 )
 def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
@@ -1669,6 +1676,8 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
 def _operator_failure(name="unsigned-comparison"):
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    elif name == "unsigned-wraparound":
+        expected, rule = "0x4b512dfd", "wrapped sum, product and difference"
     else:
         expected, rule = "0x40c00000", "comparison mask"
     return _supported(
@@ -1682,7 +1691,9 @@ def _operator_failure(name="unsigned-comparison"):
     )
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+)
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "rust", "slang", "spirv", "wgsl")
@@ -1720,7 +1731,9 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
     assert closed.kind == "close"
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+)
 def test_operator_causes_and_compiler_errors_stay_separate(name):
     failed = _operator_failure(name)
     reason = failed["unrun"][0]
@@ -1756,6 +1769,16 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
     wrong_rule = _operator_failure(other)["unrun"][0].replace(other, name)
     assert keys(failed | {"unrun": [wrong_rule]}) == {
         "pair-check/gles/runtime/vulkan-lavapipe"
+    }
+    # The last written word is part of the reference. A write into the
+    # output guard does not prove that the same operation failed.
+    length = 256 if name == "unsigned-wraparound" else 64
+    last = failed | {"unrun": [reason.replace("word 3", f"word {length - 1}")]}
+    guard = failed | {"unrun": [reason.replace("word 3", f"word {length}")]}
+    assert keys(last, last) == {"pair-check/hlsl/runtime/vulkan-lavapipe"}
+    assert keys(guard, guard) == {
+        "pair-check/gles/runtime/vulkan-lavapipe",
+        "pair-check/glsl/runtime/vulkan-lavapipe",
     }
 
 

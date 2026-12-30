@@ -43,6 +43,7 @@ from .parsing.type_arguments import ParserTypeArgumentMixin
 from .parsing.type_declarations import ParserTypeDeclarationMixin
 from .parsing.variable_declarations import ParserVariableDeclarationMixin
 from .parsing.vocabulary import (
+    POINTER_SUFFIXES,
     SHADER_STAGE_TOKEN_TYPES,
     TEXTURE_TYPE_NAMES,
 )
@@ -693,10 +694,14 @@ class Parser(
             sizes.append(size)
         base_type = self.wrap_array_dimensions(base_type, sizes)
 
-        while self.current_token[0] in {"MULTIPLY", "BITWISE_AND"}:
+        while self.current_token[0] in POINTER_SUFFIXES:
             if self.current_token[0] == "MULTIPLY":
                 self.eat("MULTIPLY")
                 base_type = PointerType(base_type)
+                continue
+            if self.current_token[0] == "POWER":
+                self.eat("POWER")
+                base_type = PointerType(PointerType(base_type))
                 continue
 
             self.eat("BITWISE_AND")

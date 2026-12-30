@@ -2095,21 +2095,22 @@ def test_glsl_fragment_invocation_density_lowers_supported_targets(
         assert snippet in generated
 
 
-def test_glsl_fragment_invocation_density_reports_metal_target_diagnostic(tmp_path):
-    source_path = _write_source(
-        tmp_path, "CubeFDM_fs.glsl", GLSL_FRAGMENT_INVOCATION_DENSITY_SOURCE
+@pytest.mark.parametrize(
+    "source",
+    [
+        GLSL_FRAGMENT_INVOCATION_DENSITY_SOURCE,
+        GLSL_FRAGMENT_INVOCATION_DENSITY_HELPER_SOURCE,
+    ],
+    ids=["entry", "helper"],
+)
+def test_glsl_fragment_invocation_density_is_one_pixel_in_metal(tmp_path, source):
+    """Metal runs a fragment shader once for each pixel, or once for a group whose size it does not report."""
+    source_path = _write_source(tmp_path, "CubeFDM_fs.glsl", source)
+    generated = crosstl.translate(
+        str(source_path), backend="metal", format_output=False
     )
-    output_path = tmp_path / "CubeFDM_fs.metal.out"
-
-    with pytest.raises(ValueError, match="GL_EXT_fragment_invocation_density"):
-        crosstl.translate(
-            str(source_path),
-            backend="metal",
-            save_shader=str(output_path),
-            format_output=False,
-        )
-
-    assert not output_path.exists()
+    assert "gl_FragSizeEXT" not in generated
+    assert "int2(1, 1)" in generated
 
 
 def test_glsl_fragment_invocation_density_helper_lowers_to_directx(tmp_path):
@@ -2133,25 +2134,6 @@ def test_glsl_fragment_invocation_density_helper_lowers_to_directx(tmp_path):
     assert "float4 FragmentDensityToColor(uint2 _crossglFragSize)" in generated
     assert "FragmentDensityToColor(_crossglFragSize)" in generated
     assert "gl_FragSizeEXT" not in generated
-
-
-def test_glsl_fragment_invocation_density_helper_reports_metal_diagnostic(tmp_path):
-    source_path = _write_source(
-        tmp_path,
-        "CubeFDM_fs.glsl",
-        GLSL_FRAGMENT_INVOCATION_DENSITY_HELPER_SOURCE,
-    )
-    output_path = tmp_path / "CubeFDM_fs.metal"
-
-    with pytest.raises(ValueError, match="GL_EXT_fragment_invocation_density"):
-        crosstl.translate(
-            str(source_path),
-            backend="metal",
-            save_shader=str(output_path),
-            format_output=False,
-        )
-
-    assert not output_path.exists()
 
 
 def test_metal_max_total_threads_metadata_translates_to_vulkan(tmp_path):

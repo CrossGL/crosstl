@@ -9,6 +9,7 @@ WGSL cannot print from a shader and refuse it with a typed diagnostic.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -171,6 +172,15 @@ def test_metal_prints_through_os_log_with_vectors_by_component(tmp_path):
     _validate_metal(tmp_path, code)
 
 
+def test_the_last_value_may_be_longer_than_its_conversion(tmp_path):
+    """Vulkan's sample shader_debugprintf prints a position with ``%v3f`` and passes all four components."""
+    body = 'printf("%d %v3f", 1, vec4(v, 1.0));'
+    code = _translate(tmp_path, "print.cgl", _compute(body), "metal")
+    assert '"%d %f, %f, %f"' in code
+    assert re.search(r"(\w+)\.x, \1\.y, \1\.z\);", code), code
+    _validate_metal(tmp_path, code)
+
+
 @pytest.mark.parametrize(
     "name, source", [("print.frag", GLSL_PRINT), ("print.hlsl", HLSL_PRINT)]
 )
@@ -187,7 +197,8 @@ def test_metal_compiles_imported_debug_prints(tmp_path, name, source):
         ('printf("%d %d", 1);', "has no value to print"),
         ('printf("%d", 1, 2);', "have no conversion"),
         ('printf("%*d", 1, 2);', "width from an argument"),
-        ('printf("%v2f", v);', "prints a 3-component value"),
+        ('printf("%v2f %d", v, 1);', "prints a 3-component value"),
+        ('printf("%v4f", v);', "prints a 3-component value"),
     ],
 )
 def test_metal_refuses_formats_os_log_cannot_print(tmp_path, body, message):
