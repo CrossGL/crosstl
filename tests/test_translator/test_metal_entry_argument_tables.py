@@ -21,6 +21,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
 TWO_SCALAR_KERNELS = """
 extern "C" __global__ void fill(float* x, unsigned int n) {
@@ -153,6 +154,23 @@ __global__ void merge(float* hist, const float* part) {
 """
 
 
+PAIR = "struct Pair { float x; float y; };\n"
+READ_PAIRS = """
+extern "C" __global__ void peek(const void *data, float *out) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const Pair *view = (const Pair *)data;
+    out[i] = view[i].x;
+}
+"""
+WRITE_PAIRS = """
+extern "C" __global__ void fill(void *data) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    Pair *view = (Pair *)data;
+    view[i].x = 10.0f;
+}
+"""
+
+
 def _translate(tmp_path, name, source, entry_point=None):
     path = tmp_path / name
     path.write_text(source)
@@ -239,6 +257,39 @@ def _run(source, kernel, buffers, count, constants=None):
         )
         for index, handle in handles.items()
     }
+
+
+@pytest.mark.parametrize("suffix,prefix", [("cu", "kernel_"), ("hip", "")])
+@pytest.mark.parametrize("reader_first", [True, False])
+def test_generic_views_keep_their_own_entry_access(
+    tmp_path, suffix, prefix, reader_first
+):
+    kernels = READ_PAIRS + WRITE_PAIRS if reader_first else WRITE_PAIRS + READ_PAIRS
+    metal = _translate(tmp_path, "views." + suffix, PAIR + kernels)
+
+    peek, fill = _kernel(metal, prefix + "peek"), _kernel(metal, prefix + "fill")
+    assert "const device Pair *view = reinterpret_cast<const device Pair *>" in peek
+    assert "device Pair *view = reinterpret_cast<device Pair *>" in fill
+    _compile(tmp_path, metal)
+
+
+def test_generic_views_run_with_independent_argument_tables(tmp_path):
+    metal = _translate(tmp_path, "views.cu", PAIR + READ_PAIRS + WRITE_PAIRS)
+    pairs = [2.0, 3.0, -4.0, 5.0, -6.0, 7.0]
+    read = _run(metal, "kernel_peek", {0: pairs, 1: [0.0, 0.0, 42.0]}, 2)
+    assert read == {0: pairs, 1: [2.0, -4.0, 42.0]}
+    written = _run(metal, "kernel_fill", {0: pairs}, 2)
+    assert written == {0: [10.0, 3.0, 10.0, 5.0, -6.0, 7.0]}
+
+
+@pytest.mark.parametrize("write", ["view[i].x = 1.0f;", "save(view, i);"])
+def test_another_entry_cannot_make_a_generic_view_writable(tmp_path, write):
+    helper = "__device__ void save(Pair *p, int i) { p[i].x = 1.0f; }\n"
+    invalid = READ_PAIRS.replace("const Pair", "Pair").replace(
+        "out[i] = view[i].x;", write
+    )
+    with pytest.raises(MetalLoweringRefused, match="writes through .*read-only device"):
+        _translate(tmp_path, "readonly.cu", PAIR + helper + invalid + WRITE_PAIRS)
 
 
 def test_two_cuda_kernels_take_their_own_args_block_at_the_same_index(tmp_path):
