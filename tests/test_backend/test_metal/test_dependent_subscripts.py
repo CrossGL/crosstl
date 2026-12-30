@@ -152,9 +152,10 @@ def test_instantiated_dependent_columns_reach_metal(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["cgl", "metal"])
-def test_user_subscript_operator_keeps_dependent_subscript_refused(tmp_path, backend):
-    with pytest.raises(Exception, match="aggregate-subscript"):
-        _translate(tmp_path, USER_SUBSCRIPT, backend)
+def test_user_subscript_operator_is_called_in_an_instance(tmp_path, backend):
+    code = _translate(tmp_path, USER_SUBSCRIPT, backend)
+
+    assert "reg.v[i] = x + float(i);" in code
 
 
 def _struct(source):
