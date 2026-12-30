@@ -501,7 +501,9 @@ def test_a_nested_expression_is_looked_up_once(translate, monkeypatch, wrapped):
         translate(source + in_a_kernel("out[0] = step();"), "cuda")
         return len(calls)
 
-    assert visits(24) - visits(16) == visits(16) - visits(8)
+    # A program that was translated before may come from a cache.
+    first, second, third = visits(8), visits(16), visits(24)
+    assert third - second == second - first > 0
 
 
 @pytest.mark.parametrize("target", ["opengl", "metal", "directx", "spirv"])
