@@ -230,47 +230,19 @@ def _reference(value_type):
     return words
 
 
-def _differences(actual, value_type, *, ordered_subgroups):
-    """Return every invariant the readback violates.
-
-    Metal numbers subgroups in invocation order. The DirectX translation
-    numbers physical waves in arrival order, so there the identities of a
-    workgroup must be a permutation of ``0..12`` that is uniform within each
-    wave, and lane ``k`` of the first subgroup publishes the pair of the wave
-    whose identity is ``k``. Lanes and wave membership follow invocation
-    order on both, and the final index never depends on the numbering.
-    """
-
-    differences = []
-    assert len(actual) == GROUPS * GROUP_SIZE * RECORD
+def _differences(actual, value_type):
+    """Every subgroup publishes its pair at the index of its first thread divided by WIDTH."""
     reference = _reference(value_type)
-    for group in range(GROUPS):
-        base = group * GROUP_SIZE * RECORD
-        records = [actual[base + tid * RECORD :][:RECORD] for tid in range(GROUP_SIZE)]
-        expected_records = [
-            reference[base + tid * RECORD :][:RECORD] for tid in range(GROUP_SIZE)
-        ]
-        identities = [records[wave * WIDTH][0] for wave in range(WAVES)]
-        if sorted(identities) != list(range(WAVES)):
-            differences.append({"group": group, "subgroupIdentities": identities})
-            continue
-        if ordered_subgroups and identities != list(range(WAVES)):
-            differences.append({"group": group, "subgroupIdentities": identities})
-            continue
-        wave_by_identity = {identity: wave for wave, identity in enumerate(identities)}
-        first = wave_by_identity[0]
-        for tid, (record, wanted) in enumerate(zip(records, expected_records)):
-            wave, lane = divmod(tid, WIDTH)
-            expected = [identities[wave], *wanted[1:4], SENTINEL, SENTINEL, SENTINEL]
-            if wave == first and lane < WAVES:
-                published = expected_records[wave_by_identity[lane] * WIDTH]
-                expected[4:6] = published[2:4]
-            if wave == first and lane == 0:
-                expected[6] = expected_records[0][6]
-            if record != expected:
-                differences.append(
-                    {"group": group, "tid": tid, "expected": expected, "actual": record}
-                )
+    assert len(actual) == len(reference)
+    differences = []
+    for offset in range(0, len(reference), RECORD):
+        record = actual[offset : offset + RECORD]
+        expected = reference[offset : offset + RECORD]
+        if record != expected:
+            group, tid = divmod(offset // RECORD, GROUP_SIZE)
+            differences.append(
+                {"group": group, "tid": tid, "expected": expected, "actual": record}
+            )
     return differences
 
 
@@ -316,7 +288,7 @@ def _translate(tmp_path, target, value_type):
 
 def test_reference_breaks_ties_by_the_lower_index():
     reference = _reference("half")
-    assert _differences(reference, "half", ordered_subgroups=True) == []
+    assert _differences(reference, "half") == []
     for group in range(GROUPS):
         values = [_value(group, tid) for tid in range(GROUP_SIZE)]
         maxima = [tid for tid, value in enumerate(values) if value == max(values)]
@@ -326,7 +298,7 @@ def test_reference_breaks_ties_by_the_lower_index():
     torn = list(reference)
     # A published value that lost its bits loses the tie to a later subgroup.
     torn[2 * RECORD + 5] = 0
-    assert _differences(torn, "half", ordered_subgroups=True) == [
+    assert _differences(torn, "half") == [
         {
             "group": 0,
             "tid": 2,
@@ -334,6 +306,21 @@ def test_reference_breaks_ties_by_the_lower_index():
             "actual": torn[2 * RECORD :][:RECORD],
         }
     ]
+
+
+def test_swapped_subgroups_cannot_hide_behind_the_same_winning_index():
+    words = _reference("uint")
+    # Swap two whole waves and their published pairs. The winner stays the same.
+    for lane in range(WIDTH):
+        words[(WIDTH + lane) * RECORD] = 2
+        words[(2 * WIDTH + lane) * RECORD] = 1
+    left, right = RECORD + 4, 2 * RECORD + 4
+    words[left : left + 2], words[right : right + 2] = (
+        words[right : right + 2],
+        words[left : left + 2],
+    )
+    differences = _differences(words, "uint")
+    assert [d["tid"] for d in differences] == [1, 2, *range(WIDTH, 3 * WIDTH)]
 
 
 @pytest.mark.parametrize("value_type", VALUE_TYPES)
@@ -369,7 +356,7 @@ def test_index_ties_execute_repeatedly(tmp_path, directx_runtime, value_type):
             workgroup_count=(GROUPS, 1, 1),
             module_compiler=lambda *_args, **_kwargs: (artifact, module),
         )
-        differences = _differences(actual, value_type, ordered_subgroups=False)
+        differences = _differences(actual, value_type)
         if differences:
             failures[repeat] = {"count": len(differences), "first": differences[:8]}
     (tmp_path / "failures.json").write_text(json.dumps(failures, indent=2))
@@ -416,9 +403,7 @@ def test_metal_index_ties_match_reference(
         actual = data["values"]
         assert actual[len(expected) :] == [0xDEADBEEF] * len(guard)
         if actual[: len(expected)] != expected:
-            differences = _differences(
-                actual[: len(expected)], value_type, ordered_subgroups=True
-            )
+            differences = _differences(actual[: len(expected)], value_type)
             failures[repeat] = {"count": len(differences), "first": differences[:8]}
     assert not failures, failures
 

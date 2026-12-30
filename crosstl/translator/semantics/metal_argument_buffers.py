@@ -22,6 +22,9 @@ SPIRV-Cross maps an argument buffer to a descriptor set:
   way, so ``scene.surfaces[j].tex`` becomes ``scene_surfaces_tex[j]``;
 * each ``device`` or ``constant`` pointer member of a single struct becomes a structured buffer, so ``args.w[i]``
   becomes ``args_w[i]``, and an array of pointers becomes an array of buffers;
+* on Vulkan, an array element's constant pointer to more resource records is a table of starting record
+  indices and a flat buffer of children. For example, ``meshes[i].parts[j].tex`` selects the texture at
+  ``meshes_parts_offsets[i] + j``. The host supplies one unsigned starting index per mesh in that table;
 * the parameter keeps its data members and its binding. Its struct loses the resource members, or, when another
   declaration still names the struct, the parameter takes a copy of it named ``<struct>_data`` with only the data;
   a parameter left with no data is dropped;
@@ -122,6 +125,7 @@ class _Origin:
         self.parameter, self.name = parameter, parameter.name
         self.struct, self.single = struct, single
         self.depth = 0 if single else 1
+        self.offsets = {}
         self.resources = {resource.path: resource for resource in resources}
         self.flat = (
             {}
@@ -153,12 +157,15 @@ class _Helper:
 
 
 class _Flattener:
-    def __init__(self, program, target):
+    def __init__(self, program, target, parents=None):
         self.program, self.target = program, target
         self.structs = ArgumentStructs(program)
         self.taken = None
         self.globals = []
-        self.has_buffer_of_resources = False
+        # A parameter can introduce another array of records for the next pass.
+        # Track each path separately: two independent branches can share a type.
+        self.parents = parents or {}
+        self.children = {}
         self.helpers = {}
         self.originals = {}
         self.typed = (
@@ -265,6 +272,30 @@ class _Flattener:
         ArgumentBufferData(self.program, self.structs, self.unique).reduce(self.typed)
         return len(origins)
 
+    def _buffers(self, origin, resource, name, child):
+        """The buffer for a pointer field, preceded by its record offsets when the parents form an array."""
+        if origin.depth:
+            if not resource.is_constant or resource.outer or resource.sizes:
+                self.refuse(
+                    f"member '{resource.name}' of {origin.struct} must be a single read-only pointer to records",
+                    origin.parameter,
+                )
+            offsets = self.unique(name + "_offsets")
+            origin.offsets[resource.path] = offsets
+            table = A.NamedType("StructuredBuffer", [A.PrimitiveType("uint")])
+            yield A.ParameterNode(offsets, table)
+
+        parameter = buffer_parameter(name, resource)
+        if child:
+            path = (*self.parents.get(id(origin.parameter), ()), origin.struct)
+            if child in path:
+                self.refuse(
+                    f"recursive argument-buffer pointer from {origin.struct} to {child}",
+                    origin.parameter,
+                )
+            self.children[id(parameter)] = path
+        yield parameter
+
     def declare(self, function, origin):
         """One module-scope resource per texture, sampler or array of buffers, one entry parameter per other pointer.
 
@@ -275,11 +306,13 @@ class _Flattener:
         for resource in origin.resources.values():
             name = self.unique(f"{origin.name}_{resource.name}")
             origin.flat[resource.path] = name
-            if origin.is_parameter(resource):
-                if self.structs.holds(resource.base.pointee_type):
-                    self.has_buffer_of_resources = True
-                parameters.append(buffer_parameter(name, resource))
-                continue
+            if resource.is_pointer:
+                child = self.structs.holds(resource.base.pointee_type)
+                if origin.is_parameter(resource) or (
+                    child and self.target == "vulkan" and origin.depth
+                ):
+                    parameters.extend(self._buffers(origin, resource, name, child))
+                    continue
             declared = buffer_type(resource) if resource.is_pointer else resource.base
             sizes = [*resource.outer, *resource.sizes]
             if origin.is_flat(resource):
@@ -452,12 +485,9 @@ def legalize_metal_argument_buffers(program, target) -> int:
     if target in TARGETS:
         flattener = _Flattener(program, target)
         count = flattener.run()
-        if flattener.has_buffer_of_resources:
-            # A pointer to records in a single argument buffer becomes a new
-            # entry parameter. Split the resources inside those records too.
-            # These parameters are always arrays, so their pointer fields
-            # become descriptor arrays, never another entry parameter.
-            count += _Flattener(program, target).run()
+        while flattener.children:
+            flattener = _Flattener(program, target, flattener.children)
+            count += flattener.run()
         drop_unused_pointer_structs(program)
     _drop_member_marks(program, target)
     return count

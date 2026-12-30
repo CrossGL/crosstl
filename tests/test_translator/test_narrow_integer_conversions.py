@@ -18,8 +18,8 @@ from crosstl.translator.codegen.directx_codegen import (
 )
 from crosstl.translator.codegen.metal_codegen import (
     MetalCodeGen,
-    UnsupportedMetalFeatureError,
 )
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
@@ -526,10 +526,12 @@ BYTE_PLACES = pytest.mark.parametrize("member", (False, True), ids=("element", "
 
 @BYTE_UPDATES
 @BYTE_PLACES
-def test_byte_update_with_an_index_effect_is_refused_in_metal(tmp_path, update, member):
-    with pytest.raises(UnsupportedMetalFeatureError) as error:
-        _byte_update(tmp_path, "metal", update, member)
-    assert error.value.reason == "byte-update-lvalue-unsupported"
+def test_byte_update_in_metal_steps_the_index_once(tmp_path, update, member):
+    code = _byte_update(tmp_path, "metal", update, member)
+    assert code.count("index++") == 1
+    # Metal output has no compiler here, so its text is read again: 255 wraps, and the index moved by one.
+    values = kernel_values(tmp_path, code, "vulkan", [("i", [7])], 1)
+    assert values == [[3 if "+=" in update else 1]]
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))

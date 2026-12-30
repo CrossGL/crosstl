@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import execution, gles_compute, validators
+from . import execution, gles_compute, opengl_sampler_pairs, validators
 from .model import Result
 
 # The context each language's probes link in: the EGL API, its version and whether it is a core profile.
@@ -138,8 +138,10 @@ def run(results: list[Result], workers: int = execution.DEFAULT_WORKERS):
     results = list(results)
     jobs: dict[str, list[tuple[int, Result]]] = {}
     for index, result in enumerate(results):
-        # The compute pass linked the GLSL ES shaders it ran in this same worker.
+        # The execution pass linked these shaders in the worker that ran them.
         if result.feature.language == "gles" and (result.linked or result.unrun):
+            continue
+        if result.linked and opengl_sampler_pairs.direct(result):
             continue
         if linkable(result):
             jobs.setdefault(CONTEXTS[result.feature.language][0], []).append(
@@ -202,9 +204,11 @@ def found(detail: str) -> bool:
     )
 
 
-def readbacks(items: list[tuple[int, Result]], root: Path, workers: int):
-    """Link and run the eligible GLSL ES probes on the same OpenGL ES context."""
-    verdicts, context = _link_all("opengles", items, root, workers, readback=True)
+def readbacks(
+    items: list[tuple[int, Result]], root: Path, workers: int, *, api="opengles"
+):
+    """Run eligible shaders on the OpenGL or OpenGL ES context that linked them."""
+    verdicts, context = _link_all(api, items, root, workers, readback=True)
     if not context:
         return
     for index, result in items:
@@ -212,7 +216,14 @@ def readbacks(items: list[tuple[int, Result]], root: Path, workers: int):
         linked = _judge(result, verdict, context)
         # Extension rows can already have a link verdict from driver validation.
         if linked.linked and linked.outcome == "supported" and not linked.unrun:
-            linked = gles_compute.judge(linked, verdict.get("readback", {}))
+            readback = verdict.get("readback", {})
+            if api == "opengl":
+                readback = (
+                    opengl_sampler_pairs.comparison(readback)
+                    if context == opengl_sampler_pairs.RUNTIME
+                    else {}
+                )
+            linked = gles_compute.judge(linked, readback)
         yield index, linked
 
 
@@ -249,6 +260,10 @@ def _link_all(
                 ),
             }
         )
+        if readback and api == "opengl":
+            jobs[-1]["gradients"] = [
+                prepared(language, link_stage, text) for text in result.sampler_colors
+            ]
     chunks = [jobs[n::workers] for n in range(workers) if jobs[n::workers]]
     with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
         done = list(
@@ -491,6 +506,13 @@ def _serve(request: Path, answers: Path) -> int:
             kind = SHADER_TYPES[job["stage"]]
             native, translated = (context.link(kind, text) for text in job["sources"])
             verdict = {"id": job["id"], "native": native, "translated": translated}
+            if (
+                "gradients" in job
+                and api == "opengl"
+                and identity == opengl_sampler_pairs.RUNTIME
+                and native["status"] == translated["status"] == "linked"
+            ):
+                verdict["readback"] = opengl_sampler_pairs.draw(context, job)
             if (
                 "inputs" in job
                 and identity == gles_compute.RUNTIME

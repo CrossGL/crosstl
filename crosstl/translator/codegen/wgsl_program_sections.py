@@ -372,7 +372,9 @@ class WGSLProgramSectionMixin:
         )
         # Blocks whose typed declaration WGSL would lay out elsewhere are read from registers
         # (wgsl_uniform_registers); only the typed blocks need uniform forms of their structs.
-        self._uniform_registers = plan_uniform_registers(self, cbuffers, structs)
+        self._uniform_registers = plan_uniform_registers(
+            self, cbuffers, structs, all_function_nodes
+        )
         register_blocks = (
             self._uniform_registers.blocks if self._uniform_registers else {}
         )

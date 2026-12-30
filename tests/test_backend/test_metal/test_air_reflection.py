@@ -230,7 +230,7 @@ def _round_trip(monkeypatch, translated: str, moved: str):
         runner, "_validated", lambda *args, **kwargs: validators.Verdict(True)
     )
     monkeypatch.setattr(
-        runner, "_native_rejection", lambda feature, language: (feature, "")
+        runner, "_output_verdict", lambda feature, language: (feature, None, None)
     )
     monkeypatch.setattr(runner, "_runs", lambda feature, language: False)
     translations = {"cgl": "r = sin(a0);", "metal": translated, "hip": translated}
@@ -291,7 +291,7 @@ def _output(monkeypatch, stage: str, moved: str):
         runner, "_validated", lambda *args, **kwargs: validators.Verdict(True)
     )
     monkeypatch.setattr(
-        runner, "_native_rejection", lambda feature, language: (feature, "")
+        runner, "_output_verdict", lambda feature, language: (feature, None, None)
     )
     monkeypatch.setattr(runner, "_runs", lambda feature, language: False)
     monkeypatch.setattr(runner, "translate", lambda *args: "fragment float4 f();")

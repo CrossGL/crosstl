@@ -86,6 +86,10 @@ FRAGMENT_PROFILES["viewport-index"] = FRAGMENT_VIEWPORT
 FRAGMENT_PROFILES["view-index"] = FRAGMENT_MULTIVIEW
 FRAGMENT_PROFILES["stencil-export"] = FRAGMENT_STENCIL
 FRAGMENT_PROFILES["sample-index"] = FRAGMENT_SAMPLE
+# glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
+# before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
+OPTIMIZED = "vulkan1.1-opt1"
+OPTIMIZED_FLAGS = ("-Copt-level=1", "-Clto=off", "-Ccodegen-units=1")
 GEOMETRY_CORE = "vulkan1.1-geometry"
 GEOMETRY_PROFILES = dict.fromkeys(
     (
@@ -97,16 +101,25 @@ GEOMETRY_PROFILES = dict.fromkeys(
     ),
     GEOMETRY_CORE,
 )
-DRAW_PROFILES = {**VERTEX_PROFILES, **FRAGMENT_PROFILES, **GEOMETRY_PROFILES}
+# Only three patch inputs are live. Optimize both sides before validating
+# so rust-gpu can fold a whole [Vec4; 32] parameter into three direct reads.
+EVALUATION_CORE = "vulkan1.1-tessellation-evaluation-opt1"
+EVALUATION_PROFILES = dict.fromkeys(
+    ("tessellation-evaluation", "tessellation-level-input", "tessellation-winding-cw"),
+    EVALUATION_CORE,
+)
+DRAW_PROFILES = {
+    **VERTEX_PROFILES,
+    **FRAGMENT_PROFILES,
+    **GEOMETRY_PROFILES,
+    **EVALUATION_PROFILES,
+}
 DRAW_FLAGS = {
     **VERTEX_FLAGS,
     **FRAGMENT_FLAGS,
     GEOMETRY_CORE: ("-Ctarget-feature=+Geometry",),
+    EVALUATION_CORE: ("-Ctarget-feature=+Tessellation", *OPTIMIZED_FLAGS),
 }
-# glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
-# before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
-OPTIMIZED = "vulkan1.1-opt1"
-OPTIMIZED_FLAGS = ("-Copt-level=1", "-Clto=off", "-Ccodegen-units=1")
 # Vec3::write_to_slice copies through core::slice. Inline the copy chain and fold its known
 # length before rust-gpu sees it. Keep inlining off elsewhere, particularly for format_args.
 SLICE_COPY = "vulkan1.1-opt1-mir3-inline-copy"

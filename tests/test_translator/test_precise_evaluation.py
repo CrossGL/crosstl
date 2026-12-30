@@ -264,7 +264,6 @@ def test_rust_gpu_decorates_every_precise_operation(tmp_path):
         "var h: f16 = f16(a[i]); o[i] = f32(h * h);",
         "o[i] = a[i] % 2.0f;",
         "o[i] = a[i]; o[i]++;",
-        "a[i++] *= 2.0f;",
     ],
 )
 def test_rust_refuses_a_precise_operation_without_a_decorated_instruction(
@@ -306,7 +305,6 @@ def test_a_precise_local_guards_its_function_in_wgsl(tmp_path):
         "var m: mat2 = mat2(1.0f); o[i] = (m * m)[0].x;",
         "o[i] = a[i] % 2.0f;",
         "o[i] = a[i]; o[i]++;",
-        "a[i++] *= 2.0f;",
     ],
 )
 def test_wgsl_refuses_a_precise_operation_it_cannot_guard(tmp_path, statement):
@@ -315,6 +313,17 @@ def test_wgsl_refuses_a_precise_operation_it_cannot_guard(tmp_path, statement):
         translate(tmp_path, source, "wgsl")
     assert caught.value.missing_capabilities == ("wgsl.precise-evaluation",)
     assert "WGSL section 15.7.5" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("backend", "function"),
+    [("rust", "__cgl_precise_mul_f32"), ("wgsl", "cgl_precise_mul_f32_")],
+)
+def test_a_precise_assignment_evaluates_its_subscript_once(tmp_path, backend, function):
+    source = SCALAR_KERNEL.replace("o[i] = a[i] * a[i] - acc;", "a[i++] *= 2.0f;")
+    code = translate(tmp_path, source, backend)
+    assert code.count("i += 1;") == 1
+    assert re.search(rf"a\[(index_0.*)\] = {function}\(a\[\1\], 2.0\);", code)
 
 
 def test_nvcc_emits_no_multiply_add_for_a_precise_function(tmp_path):
