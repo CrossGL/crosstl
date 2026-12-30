@@ -1,6 +1,7 @@
 """Resource registers, spaces and Vulkan bindings in the Slang generator, plus constant buffers and global-variable signatures."""
 
 from ..refusals import SlangRefusal
+from ..semantics.texture_buffers import is_texture_buffer
 from ..semantics.vulkan_slots import vulkan_slots
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -128,6 +129,9 @@ class SlangResourceBindingsMixin:
                 space_expr = self.register_space_expr(argument)
                 if space_expr is not None:
                     break
+            if is_texture_buffer(node):
+                # A constant buffer here, which slangc refuses in a register of textures.
+                return None, None, None, space, space_expr
             return register_prefix, binding, binding_expr, space, space_expr
         return None, None, None, None, None
 

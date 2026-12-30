@@ -301,7 +301,7 @@ class HLSLIntrinsicArgumentMixin:
         )
         bits = max(shape[1] for shape in shapes)
         if bits < 32:
-            return None
+            return "uint16_t" if unsigned else "int16_t"
         return self.integer_scalar_raw_type(kind, bits)
 
     def _element_raw_type(self, expr):

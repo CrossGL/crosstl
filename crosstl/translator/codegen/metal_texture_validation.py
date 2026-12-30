@@ -9,6 +9,7 @@ from ..validation import (
     IMAGE_RESOURCE_INTRINSIC_NAMES,
     expression_debug_name,
     texture_gather_component_argument_index,
+    texture_query_lod_coordinate_argument_index,
     texture_sample_index_argument_index,
 )
 from .image_access_contracts import (
@@ -269,9 +270,17 @@ class MetalTextureValidationMixin:
         )
         return self.unsigned_coordinate_expression(texel_coord, dimensions), layer
 
-    def texture_query_lod_coordinate(self, texture_type, coord):
+    def texture_query_lod_coordinate(self, texture_type, coord, func_name, args):
+        """``coord`` without the layer of an array texture, which the source may have left out."""
         texture_type = self.resource_base_type(texture_type)
         swizzle = texture_query_lod_coordinate_swizzle("Metal", texture_type)
+        index = texture_query_lod_coordinate_argument_index(
+            func_name, self.texture_call_uses_explicit_sampler(args), len(args)
+        )
+        if swizzle and index is not None:
+            given = self.expression_result_type(args[index])
+            if self.query_lod_coordinate_dimension(given) == len(swizzle):
+                return coord
         if swizzle:
             return self.vector_component(coord, swizzle)
         return coord

@@ -547,6 +547,16 @@ class DeleteNode(ASTNode):
         return f"DeleteNode(expression={self.expression}, is_array={self.is_array})"
 
 
+class GotoNode(ASTNode):
+    """Node representing a C++ goto statement"""
+
+    def __init__(self, label):
+        self.label = label
+
+    def __repr__(self):
+        return f"GotoNode(label={self.label})"
+
+
 class PreprocessorNode(ASTNode):
     """Node representing preprocessor directives"""
 

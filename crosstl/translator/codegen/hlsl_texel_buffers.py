@@ -16,6 +16,7 @@ otherwise. Loads widen to four components and stores keep the declared ones.
 
 import re
 
+from .hlsl_image_formats import strip_texel_modifier
 from .image_access_contracts import (
     explicit_image_format,
     image_format_channel_count,
@@ -65,7 +66,7 @@ ONE = {"float": "1.0", "int": "1", "uint": "1u"}
 
 
 _HLSL_TEXEL_BUFFER = re.compile(
-    r"(Buffer|RWBuffer|RasterizerOrderedBuffer)<\s*(float|int|uint)[1-4]?\s*>"
+    r"(Buffer|RWBuffer|RasterizerOrderedBuffer)<\s*(?:[su]norm\s+)?(float|int|uint)[1-4]?\s*>"
 )
 
 
@@ -96,13 +97,13 @@ def explicit_hlsl_texel_buffer_type(type_name):
     match = _HLSL_TEXEL_BUFFER.fullmatch(text)
     if match is None:
         return None
-    return re.sub(r"\s+", "", text)
+    return re.sub(r"(?<!norm)\s+", "", text)
 
 
 def hlsl_texel_buffer_element(hlsl_type):
     """``(scalar, component count)`` of an HLSL ``Buffer<T>``/``RWBuffer<T>``."""
     text = str(hlsl_type)
-    element = text.split("<", 1)[1].rsplit(">", 1)[0].strip()
+    element = strip_texel_modifier(text.split("<", 1)[1].rsplit(">", 1)[0])
     if element[-1:].isdigit():
         return element[:-1], int(element[-1])
     return element, 1
@@ -238,7 +239,8 @@ class HLSLTexelBuffers:
     def generate_atomic(self, func_name, args, crossgl_type, hlsl_type):
         scalar, count = hlsl_texel_buffer_element(hlsl_type)
         value_count = 2 if func_name == "imageAtomicCompSwap" else 1
-        if scalar not in {"int", "uint"} or count != 1:
+        exchanges = func_name == "imageAtomicExchange" and scalar == "float"
+        if count != 1 or not (exchanges or scalar in {"int", "uint"}):
             return self.refuse(
                 f"'{func_name}' on {crossgl_type} needs a single-channel 32-bit "
                 f"integer texel buffer, which {hlsl_type} is not"

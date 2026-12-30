@@ -21,6 +21,10 @@ from tools.coverage.model import Feature, Result
 
 def _row(name, direction="input"):
     feature = Feature("gles", gles_feedback.PROBES[name], name, None, stage="vertex")
+    return _feedback_row(feature, direction)
+
+
+def _feedback_row(feature, direction):
     native = probes.build(feature, "gles")
     if direction == "input":
         cgl = runner.translate(

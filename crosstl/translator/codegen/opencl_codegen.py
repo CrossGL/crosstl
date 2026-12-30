@@ -58,6 +58,7 @@ from .opencl_refusals import OpenCLLoweringRefused, refuse
 from .opencl_resources import (
     RESOURCE_KINDS,
     Resource,
+    buffer_resource,
     called_names,
     constant_buffer,
     declared_names,
@@ -791,10 +792,7 @@ class OpenCLCodeGen(
                 or ("read" in qualifiers and "read_write" not in qualifiers)
                 or getattr(node.var_type, "access_mode", None) == "readonly"
             )
-            pointer = CLType(
-                "pointer", element=element, space="__global", const=readonly
-            )
-            return Resource(node.name, kind, pointer, declaration(pointer, cl))
+            return buffer_resource(node, element, readonly)
         if kind == "local":
             if t.kind != "pointer" and not (t.kind == "array" and t.size is None):
                 refuse(
@@ -949,6 +947,9 @@ class OpenCLCodeGen(
                 for a in getattr(parameter, "attributes", None) or []
                 if glsl_builtin_name(a) is None
             }
+            if spaces and isinstance(parameter.param_type, A.PointerType):
+                unknown = [q for q in unknown if q != "volatile"]
+                attributes.discard("volatile")
             if image_kind(parameter.param_type):
                 attributes = {a for a in attributes if not is_image_attribute(a)}
             unknown.extend(sorted(attributes))
@@ -1038,6 +1039,8 @@ class OpenCLCodeGen(
             element=t.element,
             space=space,
             const=t.const or "readonly" in qualifiers,
+            volatile="volatile" in qualifiers
+            or any(a.name == "volatile" for a in parameter.attributes or []),
         )
 
     def _compute_captures(self):
@@ -1387,7 +1390,9 @@ class OpenCLCodeGen(
             )
             resource = self._resource(node, kind, qualifiers)
             self.declare(parameter.name, resource.symbol())
-            is_volatile = any(a.name == "volatile" for a in parameter.attributes or [])
+            is_volatile = kind != "buffer" and any(
+                a.name == "volatile" for a in parameter.attributes or []
+            )
             return f"{'volatile ' if is_volatile else ''}{resource.parameter}", None
         if t.kind in (
             "void",

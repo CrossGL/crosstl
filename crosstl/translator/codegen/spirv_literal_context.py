@@ -9,9 +9,9 @@ the other operand's type, or the parameter's, and otherwise keeps its own (GLSL 
 
 from __future__ import annotations
 
-from ..ast import LiteralNode, UnaryOpNode
+from ..ast import BinaryOpNode, LiteralNode, TernaryOpNode, UnaryOpNode
 
-__all__ = ["is_literal_operand"]
+__all__ = ["is_literal_argument", "is_literal_operand"]
 
 _LITERAL_PREFIXES = frozenset({"-", "+", "~"})
 
@@ -23,3 +23,17 @@ def is_literal_operand(node) -> bool:
             return False
         node = node.operand
     return isinstance(node, LiteralNode)
+
+
+def is_literal_argument(node) -> bool:
+    """Whether the value of ``node`` is a literal, one chosen by ``?:`` or an operation on literals.
+
+    ``uint(min(b ? 1 : 0, 2 - 3))`` is the minimum of two ``int`` values.
+    """
+    if isinstance(node, TernaryOpNode):
+        return is_literal_argument(node.true_expr) and is_literal_argument(
+            node.false_expr
+        )
+    if isinstance(node, BinaryOpNode):
+        return is_literal_argument(node.left) and is_literal_argument(node.right)
+    return is_literal_operand(node)

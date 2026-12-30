@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import half_helpers as H
+from .array_constructors import array_constructor
 from .constant_calls import program_evaluators
 from .half_matrices import (
     MatrixRules,
@@ -155,6 +156,7 @@ _ROUNDED = frozenset(
         "tanpi",
         "rsqrt",
         "inversesqrt",
+        "inverseSqrt",
         "rcp",
         "fract",
         "mix",
@@ -796,6 +798,9 @@ class HalfLegalizer(MatrixRules):
         shape = self.matrix_shape(name)
         if shape is not None:
             return self.construct_matrix(shape, arguments, node)
+        constructor = self._half_array_constructor(node)
+        if constructor is not None:
+            return self.construct_array(constructor, node)
         if (
             self.TO_BITS.fullmatch(name)
             and len(arguments) == 1
@@ -917,6 +922,28 @@ class HalfLegalizer(MatrixRules):
         if exact:
             return _mark(vector, half.lanes)
         return self.helper("cgl_half_round", half.lanes, [vector], node)
+
+    def _half_array_constructor(self, node):
+        """The array constructor that ``node`` calls when its elements hold halves, else ``None``."""
+        constructor = array_constructor(node)
+        if constructor is None:
+            return None
+        element = constructor.element
+        half = self.type_from_name(element) or self.matrix_shape(element)
+        return constructor if half is not None else None
+
+    def construct_array(self, constructor, node):
+        """``f16vec2[2](a, b)`` as an array of ``float`` vectors, or of matrices, with each component rounded."""
+        element = A.NamedType(constructor.element)
+        if constructor.dimensions == 1:
+            node.arguments[:] = [self.fit(item, element) for item in node.arguments]
+        half = self.type_from_name(constructor.element)
+        if half is None:
+            name = H.matrix_name(self.matrix_shape(constructor.element))
+        else:
+            name = "float" if half.lanes == 1 else f"vec{half.lanes}"
+        constructor.rename(name)
+        return node
 
     def convert(self, expr, half, node):
         kind = self.kind(expr)
@@ -1217,6 +1244,7 @@ class HalfLegalizer(MatrixRules):
                     and (
                         self.type_from_name(call_name(node))
                         or self.is_matrix(call_name(node))
+                        or self._half_array_constructor(node) is not None
                     )
                 )
                 or (

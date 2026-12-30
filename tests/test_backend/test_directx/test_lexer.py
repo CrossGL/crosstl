@@ -296,13 +296,21 @@ def test_numeric_literals_tokenization():
         "0.5",
         "1e-3",
         "6.02e23",
-        "2.5h",
+        "2.5f",
         "42",
         "0u",
         "123u",
         "0xFF",
     ]
     assert_values_present(values, expected)
+
+
+def test_the_h_suffix_is_a_float_without_native_16_bit_types():
+    # DXC compiles ``half`` as ``float`` unless a program needs native 16-bit types.
+    plain = token_values(tokenize_code("half h = 2.5h; half s = 1e-3h;"))
+    assert_values_present(plain, ["2.5f", "1e-3f"])
+    native = token_values(tokenize_code("float16_t h = 2.5h; half s = 1e-3H;"))
+    assert_values_present(native, ["2.5h", "1e-3H"])
 
 
 def test_scalar_literal_swizzle_keeps_dot_token():

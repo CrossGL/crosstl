@@ -812,11 +812,10 @@ class OpenGLProgramOptionMixin:
         if uses_ray_stage:
             lines.append("#extension GL_EXT_ray_tracing : require")
         lines.extend(invocation_reorder_extension_lines(self, ast, target_stage))
-        if self.uses_ray_query(ast, target_stage) or (
-            self.uses_acceleration_structure(ast, target_stage) and not uses_ray_stage
-        ):
+        ray = self.glsl_ray_usage(ast, target_stage)
+        if ray.query or (ray.acceleration_structure and not uses_ray_stage):
             lines.append("#extension GL_EXT_ray_query : require")
-        if self.uses_ray_tracing_position_fetch(ast, target_stage):
+        if ray.position_fetch:
             lines.append("#extension GL_EXT_ray_tracing_position_fetch : require")
         if self.uses_fragment_stencil_export(ast, target_stage):
             lines.append("#extension GL_ARB_shader_stencil_export : require")

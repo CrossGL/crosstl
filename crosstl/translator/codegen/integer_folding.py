@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from ..ast import BinaryOpNode, LiteralNode, UnaryOpNode
+from ..ast import BinaryOpNode, FunctionCallNode, LiteralNode, UnaryOpNode
 
-__all__ = ["folded_integer", "is_literal_arithmetic"]
+__all__ = ["folded_integer", "is_literal_arithmetic", "is_literal_integer_call"]
 
 
 def _divide(left, right):
@@ -49,19 +49,37 @@ def folded_integer(expr, value_of):
     return value if -(2**31) <= value < 2**31 else None
 
 
+# The functions of integers whose result for abstract integers WGSL computes as an abstract integer.
+_ABSTRACT_FUNCTIONS = frozenset({"abs", "clamp", "max", "min", "sign"})
+
+
+def _is_literal_integer(node):
+    """Whether ``node`` holds integer literals, operators and :data:`_ABSTRACT_FUNCTIONS` alone."""
+    if isinstance(node, UnaryOpNode):
+        return _is_literal_integer(node.operand)
+    if isinstance(node, BinaryOpNode):
+        return _is_literal_integer(node.left) and _is_literal_integer(node.right)
+    if is_literal_integer_call(node):
+        return True
+    return (
+        isinstance(node, LiteralNode)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    )
+
+
+def is_literal_integer_call(expr):
+    """Whether ``expr`` is a call such as ``min(-1, 12)``, which WGSL reads as an abstract integer."""
+    return (
+        isinstance(expr, FunctionCallNode)
+        and getattr(expr.function, "name", None) in _ABSTRACT_FUNCTIONS
+        and all(map(_is_literal_integer, expr.arguments))
+    )
+
+
 def is_literal_arithmetic(expr):
     """Whether ``expr`` is arithmetic on integer literals alone, which WGSL reads as an abstract integer."""
-
-    def is_literal(node):
-        if isinstance(node, UnaryOpNode):
-            return is_literal(node.operand)
-        if isinstance(node, BinaryOpNode):
-            return is_literal(node.left) and is_literal(node.right)
-        return (
-            isinstance(node, LiteralNode)
-            and isinstance(node.value, int)
-            and not isinstance(node.value, bool)
-        )
-
     operand = expr.operand if isinstance(expr, UnaryOpNode) else expr
-    return isinstance(operand, (BinaryOpNode, UnaryOpNode)) and is_literal(operand)
+    return isinstance(operand, (BinaryOpNode, UnaryOpNode)) and _is_literal_integer(
+        operand
+    )

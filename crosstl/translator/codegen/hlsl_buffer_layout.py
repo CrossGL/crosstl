@@ -283,6 +283,16 @@ def cbuffer_struct_placements(layout_type):
     return placements, cursor
 
 
+def packoffset_counts_words(member_type, offset):
+    """Whether DXC refuses ``packoffset`` for a member with 16-bit components at ``offset``.
+
+    It counts a word for each component, so ``float16_t4 b : packoffset(c0.z)`` does not fit although its bytes do.
+    """
+    if member_type.kind != "vector" or member_type.scalar_size >= 4:
+        return False
+    return offset % CBUFFER_REGISTER_SIZE // 4 + member_type.components > 4
+
+
 def cbuffer_held_struct_placements(layout_type):
     """Member placements of a struct held by a constant buffer, relative to the struct's start.
 

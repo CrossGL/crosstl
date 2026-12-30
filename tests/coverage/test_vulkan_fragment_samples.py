@@ -12,7 +12,7 @@ from tools.coverage import (
     runner,
     rustgpu,
     validators,
-    vulkan_fragments,
+    vulkan_draws,
 )
 
 from .construct_grammar import construct_feature
@@ -26,7 +26,7 @@ def test_sample_id_requires_the_capability_in_the_matching_compiler_profile():
     )
     for plain, profile in [(shader, ""), (core, rustgpu.FRAGMENT_SAMPLE)]:
         module = plain + "OpCapability SampleRateShading\n"
-        accepts = vulkan_fragments._supported_module
+        accepts = vulkan_draws._supported_module
         assert accepts(module, profile, "sample-index")
         assert not accepts(plain, profile, "sample-index")
         assert not accepts(module, rustgpu.FRAGMENT_CORE, "sample-index")
@@ -40,7 +40,7 @@ def test_a_resolve_or_partial_sample_readback_is_not_a_comparison(tmp_path, leng
     record = {"status": "executed", "runtime": runtime.id, "device": runtime.expect}
     (tmp_path / "pixels.bin").write_bytes(bytes(length))
     outputs = {}
-    evidence = vulkan_fragments._readback(
+    evidence = vulkan_draws._readback(
         tmp_path / "execute.json",
         record,
         "00000-native",
@@ -69,14 +69,14 @@ def _draw(name):
 def test_an_unavailable_extraction_module_prevents_only_multisample_draws(monkeypatch):
     sample = _draw("sample-index")
     plain = _draw("fragment")
-    fixture = vulkan_fragments._fixture
+    fixture = vulkan_draws._fixture
 
     def unavailable(path, shader):
         if path.suffix == ".frag":
             return None, "failed sample reader validation"
         return fixture(path, shader)
 
-    monkeypatch.setattr(vulkan_fragments, "_fixture", unavailable)
+    monkeypatch.setattr(vulkan_draws, "_fixture", unavailable)
     (missing, good), devices = execution.run(
         [sample, plain], "vulkan-lavapipe", workers=1
     )
@@ -205,7 +205,7 @@ def test_other_centroid_positions_are_inconclusive_only_inside_the_covered_trian
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     record = {"status": "executed", "runtime": runtime.id, "device": runtime.expect}
     name = "centroid-interpolation"
-    samples = vulkan_fragments.expected(name).view("<f4").reshape(-1, 4)
+    samples = vulkan_draws.expected(name).view("<f4").reshape(-1, 4)
     assert tuple(samples[19]) == (0.96875, 0.09375, 0, 1)
     assert tuple(samples[44]) == (0.03125, 0.90625, 0, 1)
     assert sum(sample[2] == 0 for sample in samples) == 8
@@ -213,7 +213,7 @@ def test_other_centroid_positions_are_inconclusive_only_inside_the_covered_trian
     def check(pixels):
         (tmp_path / "pixels.bin").write_bytes(pixels.tobytes())
         outputs = {}
-        result = vulkan_fragments._readback(
+        result = vulkan_draws._readback(
             tmp_path / "execute.json", record, "00000-" + side, outputs, name, runtime
         )
         return result, outputs
