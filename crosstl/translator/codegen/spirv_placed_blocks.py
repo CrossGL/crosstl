@@ -92,6 +92,8 @@ class PlacedUniformBlock:
     clone_key: str
     # Root column-major matrix members declared as arrays of their columns (see :func:`_column_array_members`).
     column_arrays: frozenset = frozenset()
+    # Whether the matrices in nested structures and arrays are arrays of their columns too.
+    nested_columns: bool = False
 
 
 def _unsupported(feature, message, capability):
@@ -229,19 +231,20 @@ def _placements_signature(placements, layout):
     )
 
 
-def _validator_extent(layout_type, layout, placed_size):
+def _validator_extent(layout_type, layout, placed_size, nested_columns=False):
     """The bytes ``spirv-val`` counts for a value when it checks that members do not overlap.
 
     SPIR-V Tools sizes a column-major matrix as ``columns * MatrixStride``, padding included, and an array as
     ``(count - 1) * ArrayStride`` plus its element's size; other values take the bytes their layout gives them.
+    With ``nested_columns`` a matrix is an array of its columns.
     """
     kind = layout_type.kind
-    if kind == "matrix" and not layout_type.row_major:
+    if kind == "matrix" and not layout_type.row_major and not nested_columns:
         return layout_type.registers * _matrix_stride(layout_type, layout)
     if kind == "array":
         element = layout_type.element
         element_size = _validator_extent(
-            element, layout, _placed_value_size(element, layout)
+            element, layout, _placed_value_size(element, layout), nested_columns
         )
         stride = layout_array_stride(layout_type, layout)
         return (layout_type.count - 1) * stride + element_size
@@ -289,13 +292,13 @@ def _column_array_members(placements, layout):
 
 
 def _check_validator_extents(
-    struct_name, placements, layout, column_arrays=frozenset()
+    struct_name, placements, layout, column_arrays=frozenset(), nested_columns=False
 ):
     """Refuse members that start inside the padding ``spirv-val`` counts as part of the member before them.
 
-    A column-major matrix whose last column leaves room for the next member has a SPIR-V spelling only as a root
-    member of the block (``column_arrays``, see :func:`_column_array_members`); inside a nested struct or an
-    array ``spirv-val`` counts its whole last column stride and reports the members as overlapping.
+    A column-major matrix whose last column leaves room for the next member is declared as an array of its
+    columns: a root member of the block through ``column_arrays`` (see :func:`_column_array_members`), one in a
+    nested struct or an array through ``nested_columns``.
     """
     ordered = sorted(placements, key=lambda placement: placement.offset)
     for previous, placement in zip(ordered, ordered[1:]):
@@ -303,7 +306,7 @@ def _check_validator_extents(
             end = previous.offset + previous.size
         else:
             end = previous.offset + _validator_extent(
-                previous.layout_type, layout, previous.size
+                previous.layout_type, layout, previous.size, nested_columns
             )
         if placement.offset < end:
             raise HlslLayoutError(
@@ -317,7 +320,12 @@ def _check_validator_extents(
             nested = nested.element
         if nested.kind == "struct":
             nested_placements, _size = layout_struct_placements(nested, layout)
-            _check_validator_extents(nested.struct_name, nested_placements, layout)
+            _check_validator_extents(
+                nested.struct_name,
+                nested_placements,
+                layout,
+                nested_columns=nested_columns,
+            )
 
 
 def _without_placements(layout_type):
@@ -381,22 +389,41 @@ def placed_uniform_block(
         ):
             return None
         column_arrays = _column_array_members(placements, layout)
-        _check_validator_extents(node.name, placements, layout, column_arrays)
+        nested_columns = False
+        try:
+            _check_validator_extents(node.name, placements, layout, column_arrays)
+        except HlslLayoutError:
+            nested_columns = True
+            _check_validator_extents(
+                node.name, placements, layout, column_arrays, nested_columns
+            )
     except HlslLayoutError as exc:
         raise _unsupported(
             "uniform block layout",
             f"Cannot reproduce the {layout} layout of uniform block '{node.name}' in SPIR-V: {exc}",
             f"spirv.uniform_block.{layout}_layout",
         ) from exc
+    clone_key = f"placed_{layout}_by_column" if nested_columns else f"placed_{layout}"
     return PlacedUniformBlock(
-        layout, layout_type, placements, f"placed_{layout}", column_arrays
+        layout, layout_type, placements, clone_key, column_arrays, nested_columns
     )
 
 
 def placed_member_type(codegen, member_type, member_name, plan: PlacedUniformBlock):
     """The SPIR-V type of a member of a placed block: its layout clone, or an array of a matrix's columns."""
-    if member_name not in plan.column_arrays:
-        return codegen.storage_layout_type(member_type, plan.clone_key)
+    if member_name in plan.column_arrays:
+        return _column_array_type(codegen, member_type, member_name, plan)
+    if plan.nested_columns:
+        for placement in plan.placements:
+            if placement.name == member_name:
+                return _type_by_column(
+                    codegen, member_type, member_name, placement.layout_type, plan
+                )
+    return codegen.storage_layout_type(member_type, plan.clone_key)
+
+
+def _column_array_type(codegen, member_type, member_name, plan):
+    """An array of the columns of the matrix ``member_type``."""
     matrix_info = codegen.matrix_type_info_from_type(member_type)
     if matrix_info is None:
         raise _unsupported(
@@ -412,11 +439,31 @@ def placed_member_type(codegen, member_type, member_name, plan: PlacedUniformBlo
     return array_type
 
 
-def matrix_from_column_array(codegen, value, array_type, matrix_type):
+def _type_by_column(codegen, member_type, name, layout_type, plan):
+    """The layout clone of ``member_type`` whose column-major matrices are arrays of their columns."""
+    if layout_type.kind == "matrix" and not layout_type.row_major:
+        return _column_array_type(codegen, member_type, name, plan)
+    if layout_type.kind == "array":
+        element_type, size = codegen.array_type_info_from_type(member_type)
+        element = _type_by_column(
+            codegen, element_type, name, layout_type.element, plan
+        )
+        return codegen.register_layout_array_type(element, size, plan.clone_key)
+    if layout_type.kind == "struct":
+        members = codegen.current_struct_members[member_type.type.base_type]
+        held = [
+            (_type_by_column(codegen, held_type, held_name, layout, plan), held_name)
+            for (held_type, held_name), (_, layout) in zip(members, layout_type.members)
+        ]
+        return codegen.register_layout_struct_type(member_type, plan.clone_key, held)
+    return codegen.storage_layout_type(member_type, plan.clone_key)
+
+
+def matrix_from_column_array(codegen, value, array_type):
     """Rebuild a matrix value from a loaded array of its columns."""
     column_type, columns = codegen.array_type_info_from_type(array_type)
     return codegen.composite_construct(
-        matrix_type,
+        codegen.matrix_column_arrays[array_type.id],
         [
             codegen.composite_extract(value, column_type, index)
             for index in range(int(columns))
@@ -445,6 +492,10 @@ def _decorate_once(codegen, type_id, decoration, value, decorated):
 def _decorate_value(codegen, type_id, layout_type, layout, decorated):
     """Decorate the array strides and nested struct offsets of a value of ``layout_type``."""
     kind = layout_type.kind
+    if type_id.id in codegen.matrix_column_arrays:
+        stride = _matrix_stride(layout_type, layout)
+        _decorate_once(codegen, type_id, "ArrayStride", stride, decorated)
+        return
     if kind == "array":
         array_info = codegen.array_type_info_from_type(type_id)
         if array_info is None:
@@ -465,15 +516,18 @@ def _decorate_value(codegen, type_id, layout_type, layout, decorated):
     _decorate_members(codegen, type_id, placements, layout, decorated)
 
 
-def _innermost_matrix(layout_type):
+def _innermost_matrix(codegen, type_id, layout_type):
+    """The layout of the SPIR-V matrix in ``type_id``, or in the array it is, if there is one."""
     while layout_type.kind == "array":
+        type_id = codegen.array_type_info_from_type(type_id)[0]
         layout_type = layout_type.element
-    return layout_type if layout_type.kind == "matrix" else None
+    is_matrix = (
+        layout_type.kind == "matrix" and type_id.id not in codegen.matrix_column_arrays
+    )
+    return layout_type if is_matrix else None
 
 
-def _decorate_members(
-    codegen, struct_type, placements, layout, decorated, column_arrays=frozenset()
-):
+def _decorate_members(codegen, struct_type, placements, layout, decorated):
     members = codegen.current_struct_members.get(struct_type.type.base_type) or []
     if len(members) != len(placements):
         raise HlslLayoutError(
@@ -483,11 +537,7 @@ def _decorate_members(
         codegen.decorations.append(
             f"OpMemberDecorate %{struct_type.id} {index} Offset {placement.offset}"
         )
-        if placement.name in column_arrays:
-            stride = _matrix_stride(placement.layout_type, layout)
-            _decorate_once(codegen, member_type, "ArrayStride", stride, decorated)
-            continue
-        matrix = _innermost_matrix(placement.layout_type)
+        matrix = _innermost_matrix(codegen, member_type, placement.layout_type)
         if matrix is not None:
             orientation = "RowMajor" if matrix.row_major else "ColMajor"
             codegen.decorations.append(
@@ -513,7 +563,6 @@ def decorate_placed_uniform_block(codegen, block_type, plan: PlacedUniformBlock)
             plan.placements,
             plan.layout,
             decorated,
-            plan.column_arrays,
         )
     except HlslLayoutError as exc:
         raise _unsupported(

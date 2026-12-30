@@ -1731,9 +1731,8 @@ class SpirvTypeConstantMixin:
             self.resource_type_metadata[id_value] = resource_metadata
         if self.is_non_uniform_value(variable_id):
             self.mark_non_uniform_result(spirv_id)
-        matrix_type = self.matrix_column_arrays.get(result_type.id)
-        if matrix_type is not None:
-            return matrix_from_column_array(self, spirv_id, result_type, matrix_type)
+        if result_type.id in self.matrix_column_arrays:
+            return matrix_from_column_array(self, spirv_id, result_type)
         return spirv_id
 
     def convert_value_for_store(

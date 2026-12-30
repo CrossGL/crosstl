@@ -8,6 +8,7 @@ from typing import (
 
 from .generic_function_utils import generic_function_parameters
 from .spirv_matrix_constructors import matrix_array_element_from_scalar
+from .spirv_placed_blocks import matrix_from_column_array
 from .spirv_sample_masks import load_sample_mask_value
 from .spirv_specialization_conversions import specialization_constituent
 from .spirv_tessellation_levels import load_tessellation_level_value
@@ -257,6 +258,9 @@ class SpirvAccessChainMixin:
             return value_id
 
         if source_type is not None:
+            if source_type.id in self.matrix_column_arrays:
+                matrix = matrix_from_column_array(self, value_id, source_type)
+                return self.convert_value_to_type(matrix, target_type)
             aggregate_value = self.convert_aggregate_value_to_type(
                 value_id, source_type, target_type
             )
@@ -347,6 +351,7 @@ class SpirvAccessChainMixin:
         if source_type is not None:
             return ("struct", source_type.id)
 
+        type_id = self.matrix_column_arrays.get(type_id.id, type_id)
         array_info = self.array_type_info_from_type(type_id)
         if array_info is not None:
             element_type, size = array_info
