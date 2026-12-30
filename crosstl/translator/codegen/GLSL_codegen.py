@@ -148,7 +148,7 @@ from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_host_workgroup_size import widen_workgroup_size
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
-from .glsl_lane_queries import LANE_QUERY, reads_system_input
+from .glsl_lane_queries import LANE_QUERIES, reads_system_input
 from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_per_vertex_inputs import sized_per_vertex_inputs
@@ -1252,7 +1252,10 @@ class GLSLCodeGen(
                     records.append((name, node))
                     continue
                 operation = self.glsl_wave_operation_name(name)
-            if operation in self.GLSL_WAVE_INTRINSIC_ARITIES.keys() - {LANE_QUERY}:
+            if (
+                operation in self.GLSL_WAVE_INTRINSIC_ARITIES
+                and operation not in LANE_QUERIES
+            ):
                 records.append((operation, node))
         return records
 
