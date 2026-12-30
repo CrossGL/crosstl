@@ -15262,10 +15262,19 @@ def _materialize_inherited_source_template_helpers(
     # All contexts see the same materialized text until the replacements are
     # applied. A generated child above has its own source and needs a fresh cache.
     type_cache = _MetalMaterializationTypeEnvironmentCache()
+    names_in_source = identifier_index(materialized)
     call_replacements: list[tuple[int, int, str]] = []
     for context in source_contexts:
         replacements_by_name: dict[str, str] = {}
-        helper_names = helper_calls(context.template)
+        # A call that is bound by now names its own instance, for the types it passes.
+        named = {
+            name
+            for start, end in function_spans_by_name.get(context.materialized_name, [])
+            for _, name in names_in_source.places(template_names, start, end)
+        }
+        helper_names = [
+            name for name in helper_calls(context.template) if name in named
+        ]
         other_types = (
             _calls_with_other_types(
                 preprocessor,

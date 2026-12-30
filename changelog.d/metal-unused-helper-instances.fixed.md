@@ -1,0 +1,1 @@
+- Metal kernels that call a helper template with arguments of a type of their own, such as the integer positions of PyTorch's binary operators, no longer get an instance of it for every type of the kernel. An instance that nothing calls could stop the translation.
