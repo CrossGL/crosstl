@@ -33,6 +33,7 @@ from ..ast import (
     WildcardPatternNode,
 )
 from ..loop_controls import writes_loop_control
+from .ast_walk import continues_loop
 from .match_utils import (
     generate_match_expression_assignment,
     generate_ordered_conditional_match,
@@ -269,15 +270,23 @@ class SlangControlFlowMixin:
                 node.condition, "do-while-loop condition context"
             ),
         )
-        result = "do\n{\n"
+        # slangc 2026.20 can lose the continue edge of a do-while with
+        # a constant false test, letting the rest of the body run. A for
+        # update gives continue a real target and still runs exactly once.
+        if condition in ("false", "0", "0u", "0U") and continues_loop(node.body):
+            once = self.unique_expression_temp_name("cgl_once")
+            result = f"for (bool {once} = true; {once}; {once} = false)\n{{\n"
+            end = "}"
+        else:
+            result = "do\n{\n"
+            end = f"}} while ({condition});"
 
         self.indent_level += 1
         for stmt in self.get_statements(node.body):
             result += self.emit_statement(stmt) + "\n"
         self.indent_level -= 1
 
-        result += self.indent() + f"}} while ({condition});"
-        return result
+        return result + self.indent() + end
 
     def generate_switch(self, node):
         prelude, _results, expression = self.generate_expression_with_prelude(
