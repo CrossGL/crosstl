@@ -53,6 +53,17 @@ def saturated_index(rendered):
     return f"uint(min(uint64_t({rendered}), 0xFFFFFFFFul))"
 
 
+# What GLSL's functions that split a word or a double return.
+_UNPACKED_TYPES = {
+    "unpackDouble2x32": "uvec2",
+    "unpackHalf2x16": "vec2",
+    "unpackSnorm2x16": "vec2",
+    "unpackSnorm4x8": "vec4",
+    "unpackUnorm2x16": "vec2",
+    "unpackUnorm4x8": "vec4",
+}
+
+
 class OpenGLFunctionSignatureMixin:
     """Function signature members of ``GLSLCodeGen``."""
 
@@ -1239,6 +1250,8 @@ class OpenGLFunctionSignatureMixin:
     def glsl_componentwise_unary_result_type(self, function_name, arguments):
         if len(arguments) != 1:
             return None
+        if function_name in _UNPACKED_TYPES:
+            return _UNPACKED_TYPES[function_name]
         if function_name not in glsl_call_names_resolving_to(
             self, "componentwise-unary", self.GLSL_COMPONENTWISE_UNARY_FUNCTIONS
         ):
