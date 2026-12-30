@@ -32,6 +32,7 @@ def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
             "test_election_readback_catches_an_inverted_result",
             "test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard",
             "test_all_wgsl_workgroup_array_probes_run_in_both_directions",
+            "test_webgpu_sampling_checks_texels_bias_and_depth",
         )
     }
 

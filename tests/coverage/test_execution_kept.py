@@ -247,6 +247,8 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tests/conformance/worker.py",
         "tests/conformance/vkrun.c",
         "tools/coverage/webgpu/tint.mjs",
+        "tools/coverage/webgpu/samples.mjs",
+        "tools/coverage/wgsl_samples.py",
         "tools/coverage/webgpu/webgl.mjs",
         "tools/coverage/webgl_pairs.py",
         "tools/coverage/webgl_pair_draw.py",
