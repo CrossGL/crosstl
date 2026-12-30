@@ -5,7 +5,7 @@ import re
 import pytest
 
 import crosstl
-from tests.kernel_value_helpers import kernel_values
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import validators
 
 SOURCE = """
@@ -81,3 +81,27 @@ def test_each_call_takes_the_overload_that_cpp_takes(tmp_path, suffix, target):
         tmp_path, source, target, buffers, 2, suffix=suffix, **options
     )
     assert list(result[0]) == [item for value in VALUES for item in _expected(value)]
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_metal_promotes_small_unsigned_arguments_to_int(tmp_path, target):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    int f(int x) { return x + 1; }
+    int f(uint x) { return x + 2; }
+    kernel void k(device int* out [[buffer(0)]]) {
+        uchar a = 255;
+        ushort b = 65535;
+        out[0] = f(a);
+        out[1] = f(b);
+        out[2] = f(255u);
+        out[3] = f(65535u);
+    }
+    """
+    assert list(kernel_values(tmp_path, source, target, [("i", [0] * 4)], 1)[0]) == [
+        256,
+        65536,
+        257,
+        65537,
+    ]

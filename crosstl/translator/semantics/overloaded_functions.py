@@ -80,18 +80,18 @@ def _declaration(function):
     return f"{function.name}({', '.join(types)})"
 
 
-def rename_overloaded_functions(program, target) -> int:
+def rename_overloaded_functions(program, target, source=None) -> int:
     """Give every overload its own name; returns how many functions were renamed."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in TARGETS:
         return 0
-    return _rename_overloads(program, target)
+    return _rename_overloads(program, target, promotes=source in _CPP_SOURCES)
 
 
 def rename_small_overloads(program, target, source=None) -> int:
     """Give overloads their own names where one takes a value ``target`` holds in 32 bits; returns how many.
 
-    A CUDA or HIP call ``f(byte)`` takes ``f(int)`` rather than ``f(unsigned)`` too, which a target that holds the
+    A CUDA, HIP or Metal call ``f(byte)`` takes ``f(int)`` rather than ``f(unsigned)`` too, which a target that holds the
     byte as a ``uint`` would call.
     """
     if target not in _WIDENED:
@@ -263,7 +263,7 @@ def _is_word_in_metal(known, parameter):
 
 
 # The sources with C++'s integral promotions.
-_CPP_SOURCES = frozenset({"cuda", "hip"})
+_CPP_SOURCES = frozenset({"cuda", "hip", "metal", "msl"})
 # The targets whose own choice among overloads isn't C++'s for ``unsigned char`` and ``unsigned short``.
 _PLAIN_NARROW_TARGETS = frozenset({"directx", "metal", "slang"})
 _WIDENED = {
