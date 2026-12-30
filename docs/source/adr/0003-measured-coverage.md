@@ -306,6 +306,19 @@ on one Vulkan adapter. It checks the elected lanes and the untouched inactive la
 workgroup probes each run 64 one-invocation workgroups, with identical input words in both runs. The comparison
 checks every output word and a guard after the last one. A missing adapter leaves the probe compile-only.
 
+Direct WGSL rows for `textureSample`, `textureSampleBias` and `textureSampleCompare` first validate
+the original buffer programs. Their fixed coordinates have zero derivatives and every fragment
+writes the same slot, so a companion draws varying coordinates into a separate pixel per fragment.
+The input companion round-trips WGSL through CrossGL. The output companion starts from an independent
+CrossGL combined sampler. Both keep the original compiler checks, matrix cells and IR results.
+`--keep` writes each companion beside the original files with a `draw-` prefix.
+
+Dawn draws a 4 by 4 viewport twice on one Vulkan adapter. A 16 by 16 RGBA16F texture with five
+distinct mip levels selects level two, or levels one and three with opposite biases.
+The second upload changes every sign. Depth comparisons include equal, higher and lower stored depths.
+Before judging the translation the host verifies all 288 reference words, including the clear border
+of each RGBA32F image. An unavailable device or invalid reference leaves execution unmeasured.
+
 For WGSL output, the native reference stores the texture dimensions, layers, levels and sample counts as
 signed integers to match CrossGL. For a 2D array, it combines the width and height at level zero with
 `textureNumLayers` and compares all three components of the generated `textureSize` result. The input row

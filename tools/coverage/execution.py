@@ -133,6 +133,7 @@ from . import (
     vulkan_to_opencl,
     webgl,
     webgl_pairs,
+    wgsl_samples,
     workgroup_barrier,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
@@ -418,7 +419,7 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
-    if vulkan_draws.accepts(result):
+    if vulkan_draws.accepts(result) or wgsl_samples.accepts(result):
         return True
     if opengl_pairs.applies(result):
         return opengl_pairs.accepts(result)
@@ -2439,6 +2440,8 @@ _WGSL_WORKGROUP_ARRAYS = _WGSL_SHARED_ARRAYS | {"specialization-array-size"}
 def _webgpu(result: Result) -> bool:
     """Compare two WGSL shaders directly on WebGPU."""
     feature = result.feature
+    if feature.stage == "fragment":
+        return wgsl_samples.accepts(result)
     if result.into:
         if not (
             result.into == result.reference == "wgsl"
@@ -2460,14 +2463,10 @@ _WEBGPU = "webgpu-vulkan"
 
 def _run_webgpu(result: Result) -> Result:
     runtime = _WEBGPU
-    words = None
-    if result.feature.name != "subgroupElect":
-        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
-        # negative float or changing a signed word in the JSON transport.
-        (name,) = input_buffers(result.sources[0])
-        values = probe_inputs(result.feature, name)
-        words = values[:THREADS].view("uint32").tolist()
-    matches, detail = tint.compare(result.sources, words)
+    if wgsl_samples.accepts(result):
+        matches, detail = wgsl_samples.compare(result)
+    else:
+        matches, detail = _workgroup_comparison(result)
     if matches is None:
         return replace(result, unrun=f"on {runtime}, {detail}")
     if matches:
@@ -2484,6 +2483,17 @@ def _run_webgpu(result: Result) -> Result:
         outcome="wrong",
         detail=f"on {runtime}, the translation {reason}\n{detail}",
     )
+
+
+def _workgroup_comparison(result: Result) -> tuple[bool | None, str]:
+    words = None
+    if result.feature.name != "subgroupElect":
+        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
+        # negative float or changing a signed word in the JSON transport.
+        (name,) = input_buffers(result.sources[0])
+        values = probe_inputs(result.feature, name)
+        words = values[:THREADS].view("uint32").tolist()
+    return tint.compare(result.sources, words)
 
 
 # A mixed check reports one replayable runtime for the pair of devices.
@@ -2889,6 +2899,11 @@ def run(
                 results[index] = replace(result, unrun=opengl_pairs.NOT_SELECTED)
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
+        if wgsl_samples.accepts(result):
+            result = replace(result, runtime="", runtime_failures={}, unrun="")
+            if not webgpu:
+                results[index] = replace(result, unrun=wgsl_samples.NOT_SELECTED)
+                continue
         if webgpu and _webgpu(result):
             results[index] = _run_webgpu(result)
             used.add(results[index].runtime)
@@ -3125,13 +3140,18 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
     # A vertex capture, a fragment draw and a compute dispatch use different
     # pipelines. A result from one cannot prove that the others ran.
     def path(r):
+        if wgsl_samples.accepts(r):
+            return _label(r), "WebGPU fragment"
         return _label(r), r.feature.stage if vulkan_draws.accepts(r) else ""
 
-    ran = {
-        path(r)
-        for r in results
-        if r.runtime and not (_label(r) in needs_naga and r.runtime.startswith(_WEBGPU))
-    }
+    def ran_here(r):
+        if wgsl_samples.accepts(r):
+            return r.runtime == _WEBGPU
+        return r.runtime and not (
+            _label(r) in needs_naga and r.runtime.startswith(_WEBGPU)
+        )
+
+    ran = {path(r) for r in results if ran_here(r)}
     skipped = set(unlowered(results))
     tried = {
         path(r)
@@ -3140,6 +3160,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         and r.unrun != opengl_pairs.NOT_SELECTED
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
+        and r.unrun != wgsl_samples.NOT_SELECTED
         and all(r.unrun != host.NOT_SELECTED for host in DIRECT_PAIRS.values())
         and _attempted(r)
         and r.unrun != vulkan_draws.NOT_SELECTED
