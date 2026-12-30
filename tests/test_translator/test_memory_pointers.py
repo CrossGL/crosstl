@@ -18,6 +18,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 LOCAL = """shader Probe {
@@ -441,7 +442,7 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return [
