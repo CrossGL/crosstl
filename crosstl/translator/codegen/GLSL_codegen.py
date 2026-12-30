@@ -2917,6 +2917,7 @@ class GLSLCodeGen(
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
             ast, target_stage
         )
+        self.glsl_skipped_functions = None
         self.global_type_aliases = self.collect_glsl_type_aliases(ast)
         self.current_type_aliases = dict(self.global_type_aliases)
         self.glsl_builtin_option_available = self.glsl_ast_declares_type(ast, "Option")

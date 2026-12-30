@@ -214,10 +214,19 @@ class MetalTopLevelParsingMixin:
                 f"Expected comma or end of parameter fragment, got {self.current_token[0]}"
             )
 
+    def is_deduction_guide(self):
+        """Whether ``Pair(int, int) -> Pair<float>;`` starts here, which the preprocessor has applied already."""
+        following = self.skip_balanced_tokens_at(self.pos + 1, "LPAREN", "RPAREN")
+        return self.tokens[following][0] == "ARROW"
+
     def skip_bare_macro_invocation(self):
         """Pass over a call that declares nothing. Any other call at namespace scope is a macro that nothing
         defines, and the program would lose what it declares."""
         name = self.current_token[1]
+        if self.is_deduction_guide():
+            while self.current_token[0] not in ("SEMICOLON", "EOF"):
+                self.eat(self.current_token[0])
+            return
         if name not in _NAMESPACE_SCOPE_CALLS:
             raise MetalSyntaxError(
                 f"'{name}(...)' at namespace scope is a macro that nothing defines, so what it declares is not "

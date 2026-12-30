@@ -26,7 +26,7 @@ from typing import Any, Sequence, Tuple
 
 from .concrete_free_operators import materialize_concrete_free_operators
 from .free_operator_names import (
-    COMPOUND_OPERATORS,
+    ASSIGNMENT_OPERATORS,
     OPERATOR_TOKEN,
     UNARY_OPERATORS,
     operator_label,
@@ -110,7 +110,7 @@ def _operator_edits(
         return None if free is None else ((head, finish, ""), free)
     if len(declared) > 1 or (not declared and operator not in UNARY_OPERATORS):
         return None
-    compound = operator in COMPOUND_OPERATORS
+    compound = operator in ASSIGNMENT_OPERATORS
     if re.sub(r"\bconst\b|&", " ", _ADDRESS_SPACES_RE.sub(" ", tail)).strip():
         return None
     name = f"crosstl_operator_{operator_label(operator, 1 + len(declared))}"
