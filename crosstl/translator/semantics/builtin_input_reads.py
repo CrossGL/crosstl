@@ -75,6 +75,7 @@ from .. import ast as A
 from ..codegen.metal_builtin_reads import lower_metal_builtin_reads
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_values import BuiltinValueUnsupportedError, glsl_builtin_name
+from .declaration_scopes import FreeReads
 from .hub_types import call_name
 from .rewrite import child_slot_list, child_values, get_child, set_child
 from .warp import inline_cuda_warp_helpers
@@ -327,7 +328,7 @@ class _NameIndex:
     def taken(self):
         """The names in use in the program; :func:`_fresh` adds the ones it makes."""
         if self._taken is None:
-            self._taken = _all_names(self.program)
+            self._taken = _all_names(self.program, self.declared)
         return self._taken
 
     def _entry(self, function):
@@ -344,6 +345,8 @@ class _NameIndex:
                     identifiers.add(node.name)
                 elif isinstance(node, A.VariableNode):
                     declared.add(node.name)
+                elif isinstance(node, A.ForInNode):
+                    declared.add(node.pattern)
                 elif isinstance(node, A.FunctionCallNode):
                     calls.add(call_name(node))
             entry = (function, declared, identifiers, calls)
@@ -355,6 +358,13 @@ class _NameIndex:
 
     def reads(self, function, names):
         return self._entry(function)[2] & names
+
+    def free_reads(self, function, names):
+        """An input may be visible before or outside a declaration of the same name."""
+        used = self.reads(function, names)
+        if used and not used.isdisjoint(self.declared(function)):
+            return set(FreeReads(function, used).reads)
+        return used
 
     def readers(self, names):
         """The ids of the stages' functions that read one of ``names``."""
@@ -413,7 +423,7 @@ def _program_names(program):
     return names
 
 
-def _all_names(program):
+def _all_names(program, declared):
     names = _program_names(program)
     for struct in getattr(program, "structs", None) or []:
         names.add(struct.name)
@@ -423,10 +433,10 @@ def _all_names(program):
             functions.append(stage.entry_point)
         for function in functions:
             names.add(function.name)
-            names |= _declared(function)
+            names |= declared(function)
     for function in getattr(program, "functions", None) or []:
         names.add(function.name)
-        names |= _declared(function)
+        names |= declared(function)
     return names
 
 
@@ -744,9 +754,9 @@ def pass_builtin_inputs(
         # A stage input the stage declares (``uint3 gl_GlobalInvocationID @input @gl_GlobalInvocationID;``) is bound
         # by the generator in the entry point only, so a helper that reads it takes it as a parameter.
         for helper in reading:
-            direct[helper.name] |= index.reads(
-                helper, set(declared_inputs) - index.declared(helper)
-            ) | (set(threaded.get(id(helper), ())) & set(declared_inputs))
+            direct[helper.name] |= index.free_reads(helper, set(declared_inputs)) | (
+                set(threaded.get(id(helper), ())) & set(declared_inputs)
+            )
         declared = sorted(
             set().union(*(direct[helper.name] for helper in reading))
             & set(declared_inputs)
@@ -790,7 +800,7 @@ def pass_copied_inputs(program, target, copied) -> None:
         direct = {}
         for helper in helpers if inputs else ():
             direct.setdefault(helper.name, set()).update(
-                index.reads(helper, set(inputs) - index.declared(helper)),
+                index.free_reads(helper, set(inputs)),
                 set(threaded.get(id(helper), ())) & set(inputs),
             )
         read = sorted(set().union(*direct.values()))
@@ -943,5 +953,12 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
                 ]
                 # ``args`` aliases ``arguments`` on call nodes.
                 call.arguments = call.args = arguments
-        _replace_reads(function, replaced)
+        # A helper can forward an input without reading it. An argument or a local
+        # of the same name still refers to that declaration, even in an overload.
+        if function is not entry and not index.declared(function).isdisjoint(replaced):
+            for name, reads in FreeReads(function, replaced).reads.items():
+                for read in reads:
+                    read.name = replaced[name].name
+        else:
+            _replace_reads(function, replaced)
     return rewritten

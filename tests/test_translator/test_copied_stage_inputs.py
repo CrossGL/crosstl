@@ -5,10 +5,14 @@ into the declared structure. Its helpers read that structure by name, so they re
 """
 
 import re
+import struct
 
 import pytest
 
 import crosstl
+from tests.conformance import native, vulkan_draw
+from tests.conformance.test_vulkan_draw import _module
+from tests.test_translator.test_memory_pointers import _vulkan_runtime
 from tools.coverage import validators
 
 BLOCK = """
@@ -82,3 +86,85 @@ def test_metal_helpers_take_the_copied_input(tmp_path, name):
             assert set(re.findall(r"\w*input\w*", body)) == {received}
     assert "FragmentInput input;" in entry
     assert re.search(r"\w+\((?:\w[\w.]*, )?input\)", entry)
+
+
+SHADOWED = """
+shader main {
+    struct Surface { vec2 uv @ TEXCOORD0; };
+    struct FragmentInput { Surface surface; };
+    fragment {
+        float leaf() {
+            float x = 0.0;
+            for cgl_input in 0..1 { x += float(cgl_input) + input.surface.uv.x; }
+            return x;
+        }
+        float shade(FragmentInput input) { return input.surface.uv.x + leaf(); }
+        float shadow(float input) { return input + leaf(); }
+        float loop_item() {
+            float x = leaf();
+            for input in 7..8 { x += float(input); }
+            return x;
+        }
+        float local() {
+            float x = input.surface.uv.x;
+            { float input = 7.0; x += input; }
+            return x + input.surface.uv.y;
+        }
+        float pick(vec3 input) { return input.y; }
+        float pick(float n) { return n + input.surface.uv.x; }
+        vec4 main(FragmentInput input) @ gl_FragColor {
+            FragmentInput copy = input;
+            copy.surface.uv.x = 7.0;
+            vec2 uv = input.surface.uv;
+            return vec4(shade(copy), (shadow(7.0) + loop_item()) * 0.5,
+                        local(), pick(vec3(7.0)) + pick(0.0)) - vec4(uv.x, uv.x, uv.x + uv.y, uv.x);
+        }
+    }
+}
+"""
+
+
+def _shadowed(tmp_path, target):
+    path = tmp_path / "shadowed.cgl"
+    path.write_text(SHADOWED, encoding="utf-8")
+    return crosstl.translate(str(path), target, format_output=False)
+
+
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "wgsl"])
+def test_helpers_can_hide_the_name_of_the_copy(tmp_path, target):
+    code = _shadowed(tmp_path, target)
+    language = LANGUAGES[target]
+    if not validators.available(language):
+        pytest.skip(f"no {language} compiler")
+    result = validators.validate(language, code, "fragment")
+    assert result.accepted, result.log
+
+
+def test_metal_passes_the_stage_input_and_the_argument_separately(tmp_path):
+    code = _shadowed(tmp_path, "metal")
+    assert re.search(r"return input\.surface\.uv\.x \+ leaf\(cgl_input\w*\);", code)
+    assert re.search(r"float\(cgl_input\) \+ cgl_input_\d+\.surface\.uv\.x", code)
+    assert "shade(copy, input)" in code
+    assert "return input.y;" in code
+    assert "x += float(input);" in code
+
+
+def test_the_copy_is_only_read_where_the_input_is_visible(tmp_path):
+    if not _vulkan_runtime():
+        pytest.skip("no host Vulkan runtime with vkrun")
+    code = _shadowed(tmp_path, "opengl")
+    location = re.search(r"layout\(location = (\d+)\) in vec2 ", code)[1]
+    native.execute_vulkan_draw(
+        {
+            "directory": tmp_path,
+            "vertex": _module(
+                tmp_path, "tiles.vert", vulkan_draw.vertex(int(location))
+            ),
+            "binary": _module(tmp_path, "shade.frag", code),
+            "entry": "main",
+            "colors": 1,
+            "runtime": "vulkan",
+        }
+    )
+    # The varying at each pixel center cancels the free reads in the helpers.
+    assert (tmp_path / "pixels.bin").read_bytes() == struct.pack("<64f", *([7.0] * 64))
