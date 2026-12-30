@@ -984,6 +984,7 @@ _OPERATOR_REFERENCES = {
     "signed-comparison": "comparison mask",
     "unsigned-comparison": "comparison mask",
     "unsigned-division": "unsigned quotient and remainder",
+    "unsigned-wraparound": "wrapped sum, product and difference",
 }
 
 
@@ -1003,7 +1004,10 @@ def _operator_reference(probe: _Probe) -> bool:
         rf"expected (0x[0-9a-f]{{8}}) \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
-    return bool(match and match[1] != match[3] and int(match[2]) < execution.THREADS)
+    words = 4 if probe.name == "unsigned-wraparound" else 1
+    return bool(
+        match and match[1] != match[3] and int(match[2]) < words * execution.THREADS
+    )
 
 
 def _matrix_references(failures: list[_Probe]):
