@@ -13,6 +13,7 @@ built-in functions apart, so their output has the source's name all the same (:f
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from .ast import ASTNode, AttributeNode, FunctionCallNode, FunctionNode, ShaderNode
 
@@ -97,10 +98,11 @@ def restore_entry_names(program) -> None:
         return
     declared, called = _names(program, entries)
     sources = [entry.annotations[SOURCE_NAME] for entry in entries]
+    counts = Counter(sources)
     for entry, source in zip(entries, sources):
         if (
             source in declared
-            or sources.count(source) > 1
+            or counts[source] > 1
             or not _IDENTIFIER.fullmatch(source)
         ):
             continue

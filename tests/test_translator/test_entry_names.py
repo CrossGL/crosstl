@@ -6,6 +6,8 @@ import pytest
 
 import crosstl
 from crosstl.project import load_project_config, translate_project
+from crosstl.translator import ast as A
+from crosstl.translator.entry_names import SOURCE_NAME, restore_entry_names
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from tools.coverage import validators
@@ -211,3 +213,21 @@ def test_an_entry_keeps_its_name_beside_a_declaration_of_the_other():
         'shader S { struct scale { float x; } compute { @stage_entry("scale") void scale_1() {} } }'
     )
     assert entry.name == "scale_1"
+
+
+def test_only_unique_source_names_can_be_restored_in_a_module():
+    entries = [
+        A.FunctionNode(f"job_{i}", A.PrimitiveType("void"), []) for i in range(3)
+    ]
+    for function, source in zip(entries, ("compute", "buffer", "compute")):
+        function.annotations[SOURCE_NAME] = source
+
+    program = A.ShaderNode("Jobs", A.ExecutionModel.COMPUTE_KERNEL, functions=entries)
+    restore_entry_names(program)
+    assert [function.name for function in entries] == ["job_0", "buffer", "job_2"]
+    assert SOURCE_NAME not in entries[1].annotations
+    assert (
+        entries[0].annotations[SOURCE_NAME]
+        == entries[2].annotations[SOURCE_NAME]
+        == "compute"
+    )
