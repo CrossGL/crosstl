@@ -133,6 +133,7 @@ from crosstl.backend.Metal.template_overloads import (
 from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
+    trailing_name_start,
 )
 from crosstl.backend.Metal.texture_type_defaults import without_default_texture_access
 from crosstl.backend.Metal.unreachable_constrained_callers import (
@@ -17006,11 +17007,11 @@ def _metal_function_return_type(
     if open_paren is None:
         return None
     before_params = _masked_metal_non_code_text(header[:open_paren]).rstrip()
-    match = re.search(rf"\b{re.escape(function_name)}\s*$", before_params)
-    if match is None:
+    name_start = trailing_name_start(before_params, function_name)
+    if name_start is None:
         return None
     # The first function of a namespace follows the brace that opens it: ``namespace lib { inline float2 mul(...)``.
-    declared = before_params[: match.start()].rpartition("{")[2]
+    declared = before_params[:name_start].rpartition("{")[2]
     return_type = _strip_metal_attribute_blocks(declared)
     return_type = _strip_metal_type_qualifiers(return_type)
     return return_type or None

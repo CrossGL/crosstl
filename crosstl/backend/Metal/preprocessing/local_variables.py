@@ -11,6 +11,7 @@ from typing import (
 
 from ..explicit_operator_calls import index_dereferenced_functors
 from ..identifier_index import identifier_index
+from ..text_scanners import trailing_name_start
 from ..value_receiver_templates import template_call_on_value
 from .support import (
     CALL_CONTINUATION_RE,
@@ -53,11 +54,11 @@ class MetalLocalVariableMixin:
                 if open_bracket == -1:
                     break
                 declarator = declarator[:open_bracket].rstrip()
-            name_match = re.search(rf"\b{re.escape(name)}\s*$", declarator)
-            if name_match is None:
+            name_start = trailing_name_start(declarator, name)
+            if name_start is None:
                 continue
 
-            declaration_position = statement_start + leading + name_match.start()
+            declaration_position = statement_start + leading + name_start
             scope_start, scope_end = self._innermost_lexical_scope(
                 lexical_scopes,
                 declaration_position,
@@ -203,7 +204,7 @@ class MetalLocalVariableMixin:
             if open_bracket == -1:
                 break
             declarator = declarator[:open_bracket].rstrip()
-        type_text = re.sub(rf"\b{re.escape(name)}\s*$", "", declarator).strip()
+        type_text = declarator[: trailing_name_start(declarator, name)].strip()
         normalized = self._normalize_inferred_type(type_text)
         return normalized or None
 

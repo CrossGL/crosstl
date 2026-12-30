@@ -36,9 +36,10 @@ from ..local_decltypes import (
 )
 from ..member_declarator_lists import split_bit_fields, split_member_declarator_list
 from ..name_patterns import any_name
+from ..pattern_cache import pattern
 from ..reopened_namespaces import ReopenedNamespaceIndex
 from ..signed_type_spellings import fold_integer_type_spellings
-from ..text_scanners import split_top_level_assignment
+from ..text_scanners import split_top_level_assignment, trailing_name_start
 from .support import (
     _UNPARSED,
     IDENTIFIER_RE,
@@ -355,7 +356,7 @@ class MetalLocalDeclarationMixin:
                     type_alias=bool(type_tokens)
                     and type_tokens[0] in {"using", "typedef"},
                     function=name in member.type_text
-                    and re.search(rf"\b{re.escape(name)}\s*\(", member.type_text)
+                    and pattern(rf"\b{re.escape(name)}\s*\(").search(member.type_text)
                     is not None,
                 ),
             )
@@ -701,12 +702,12 @@ class MetalLocalDeclarationMixin:
                 if open_bracket == -1:
                     break
                 declarator = declarator[:open_bracket].rstrip()
-            name_match = re.search(rf"\b{re.escape(name)}\s*$", declarator)
-            if name_match is None:
+            name_start = trailing_name_start(declarator, name)
+            if name_start is None:
                 continue
 
             type_start = statement_start + leading
-            type_end = type_start + name_match.start()
+            type_end = type_start + name_start
             type_text = body[type_start:type_end]
             shadowed_aliases = self._shadowed_type_aliases_at(local_aliases, type_start)
             canonical = self._canonicalize_struct_scoped_type(
@@ -1302,7 +1303,7 @@ class MetalLocalDeclarationMixin:
             array_suffix = lhs[open_bracket:] + array_suffix
             lhs = lhs[:open_bracket].rstrip()
         # Remove the trailing member name to leave the (full) type text.
-        type_text = re.sub(rf"\b{re.escape(name)}\s*$", "", lhs).strip()
+        type_text = lhs[: trailing_name_start(lhs, name)].strip()
         type_text = re.sub(r"\s+", " ", type_text)
         if not type_text:
             return None
