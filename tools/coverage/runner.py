@@ -22,6 +22,7 @@ from . import (
     metal_reflection,
     opencl_atomics,
     opencl_fp64,
+    opencl_image_queries,
     opencl_wide,
     optix,
     placeholders,
@@ -356,7 +357,9 @@ def _native_verdict(
 
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
-    if language in ("opencl", "crossgl") and opencl_wide.supports(feature):
+    if language in ("opencl", "crossgl") and (
+        opencl_wide.supports(feature) or opencl_image_queries.keep_high_word(feature)
+    ):
         return probes.build(feature, language, keep_high_word=True)
     if feature.language == "gles" and language in ("gles", "crossgl"):
         from . import (
