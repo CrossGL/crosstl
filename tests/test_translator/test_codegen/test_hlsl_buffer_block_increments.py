@@ -88,18 +88,21 @@ def test_increments_store_through_the_buffer(tmp_path):
 def test_increment_with_a_used_value_is_moved_in_front(tmp_path):
     source = _main("    float before = values[i]++;\n    values[i + 1u] = before;\n")
     code = _translate(tmp_path, source)
-    load = code.index("float stepped_value_0 = asfloat(b1.Load((i * 4)));")
-    store = code.index("b1.Store((i * 4), asuint((stepped_value_0 + 1)));")
-    assert load < store < code.index("float before = stepped_value_0;")
+    load = code.index("float prior_value_0 = asfloat(b1.Load((i * 4)));")
+    store = code.index("b1.Store((i * 4), asuint(float((prior_value_0 + 1.0))));")
+    assert load < store < code.index("float before = prior_value_0;")
 
 
-def test_conditional_increment_with_a_used_value_is_refused(tmp_path):
-    # Moved in front of the statement, the increment would always run.
+def test_conditional_increment_runs_in_its_branch_only(tmp_path):
     source = _main(
         "    float before = i > 1u ? values[i]++ : 0.0;\n    values[i + 1u] = before;\n"
     )
-    with pytest.raises(BufferBlockUnsupportedError, match="not a statement of its own"):
-        _translate(tmp_path, source)
+    code = re.sub(r"\s+", "", _translate(tmp_path, source))
+    assert (
+        "if(i>1u){floatprior_value_0=asfloat(b1.Load((i*4)));"
+        "b1.Store((i*4),asuint(float((prior_value_0+1.0))));chosen_0=prior_value_0;}"
+        "else{chosen_0=0.0;}floatbefore=chosen_0;"
+    ) in code
 
 
 def test_increment_with_side_effects_is_refused(tmp_path):

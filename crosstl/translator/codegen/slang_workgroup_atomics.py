@@ -13,6 +13,8 @@ Only ``int``, ``uint`` and ``float`` scalars, wherever arrays and structures hol
 
 from __future__ import annotations
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     ArrayNode,
@@ -25,6 +27,7 @@ from .slang_structured_atomics import FLOAT_ATOMICS, INTEGER_ATOMICS, inner_plac
 
 __all__ = ["SlangWorkgroupAtomics", "workgroup_variable_names"]
 
+_VECTOR = re.compile(r"(u?int(?:64_t)?)[234]")
 _WORKGROUP_QUALIFIERS = frozenset({"groupshared", "shared", "threadgroup", "workgroup"})
 
 
@@ -84,6 +87,10 @@ class SlangWorkgroupAtomics:
             depth += 1
             node = inner_place(node)
         dimensions = declared.count("[")
+        if depth == dimensions + 1:
+            # The last subscript selects a component of a vector.
+            vector = _VECTOR.fullmatch(self.codegen.convert_type(element) or "")
+            return vector and vector.group(1)
         if dimensions and depth != dimensions:
             return None
         return self.codegen.convert_type(element)

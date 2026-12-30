@@ -158,6 +158,13 @@ def prepare(
         return cell
     base["artifactSHA256"] = digest(artifact.read_bytes())
     try:
+        if case.vulkan_local_size is not None and (
+            route != "reference"
+            or case.lang != "spirv"
+            or target != "spirv"
+            or case.address_word
+        ):
+            raise InterfaceChanged("A 2D group requires a direct SPIR-V reference")
         if case.address_word:
             from .vulkan_addresses import word_interface
 
@@ -195,7 +202,18 @@ def prepare(
                 specialize_group_x=case.specialize_group_x,
                 d3d12_queue=case.d3d12_queue,
                 d3d12_cbv=case.d3d12_cbv,
+                vulkan_local_size=case.vulkan_local_size,
             )
+            if case.vulkan_local_size is not None:
+                if (
+                    type(case.threads) is not int
+                    or case.threads <= 0
+                    or case.threads % case.group
+                ):
+                    raise InterfaceChanged("A 2D dispatch needs whole workgroups")
+                abi["dispatch_groups"] = (case.threads // case.group, 1, 1)
+                base["localSize"] = list(abi["group"])
+                base["dispatchGroups"] = list(abi["dispatch_groups"])
             if case.specialize_group_x and (
                 case.threads <= 0 or case.threads % abi["group"][0]
             ):

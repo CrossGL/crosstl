@@ -303,6 +303,14 @@ CONSTANT_FORMS = {
     ),
 }
 
+CONSTANT_FORMS["pointer to element"] = (
+    CONSTANT_FORMS["pointer"][0].replace(
+        "outp[i] = slots[k].tex",
+        "constant Slot* slot = &slots[k]; k = 0; outp[i] = slot->tex",
+    ),
+    "slots_tex[",
+)
+
 
 @pytest.mark.parametrize("backend", TARGETS)
 @pytest.mark.parametrize("form", sorted(CONSTANT_FORMS))

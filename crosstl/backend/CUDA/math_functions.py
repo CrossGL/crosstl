@@ -191,8 +191,26 @@ _FUNCTIONS = {
         "float",
         "float x",
         "if (x > 14.5f) return 1.0f; if (x < -14.5f) return 0.0f; float z = x * -0.707106769f; "
-        "float low = fmaf(x, -0.707106769f, -z) + x * -1.21016169e-08f; float r = erfcf(z); "
-        "if (z > 1.0f) r -= 2.0f * z * low * r; return 0.5f * r;",
+        # The low part of x * -0.707106769f must survive targets that split fmaf.
+        # Here both factors and z are normal. In units of 2**(exponent(x) - 47)
+        # the exact product is the product of two 24-bit significands. Put z in
+        # the same units. Its exponent is either that of x or one less, so its
+        # hidden bit lies above bit 31. Only the low word of each product matters
+        # since the rounding error fits in [-2**23, 2**23].
+        # The floats from 2**(exponent(x) - 24) to twice that value have
+        # exactly the required spacing. Step from the lower end for a positive
+        # error, or back from the upper end for a negative one. Subtracting
+        # the starting value recovers the residual without any rounding.
+        "float r = erfcf(z); if (z > 1.0f) { "
+        "unsigned int xb = __float_as_uint(x); unsigned int zb = __float_as_uint(z); "
+        "unsigned int xe = (xb >> 23u) & 255u; "
+        "unsigned int product = ((xb & 0x7fffffu) | 0x800000u) * 0xb504f3u; "
+        "unsigned int shift = (zb >> 23u) == xe ? 24u : 23u; "
+        "unsigned int error = product - (zb << shift); "
+        "unsigned int start = (xe - 24u + (error >> 31u)) << 23u; "
+        "float delta = __uint_as_float(start + error) - __uint_as_float(start); "
+        "float low = delta + x * -1.21016169e-08f; "
+        "r -= 2.0f * z * low * r; } return 0.5f * r;",
     ),
     "normcdf": (
         "double",

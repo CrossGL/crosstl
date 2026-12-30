@@ -592,6 +592,8 @@ def _coerce_literal_int(type_name, value) -> Optional[int]:
     """Return an integer value when the target type preserves integer indexing."""
     if value is None:
         return None
+    if isinstance(value, _UnsignedLiteralInt) and type_name in ("int", "i32"):
+        return int(value) if value < 2**31 else None
     if _is_signed_integer_scalar_type(type_name):
         return None if isinstance(value, _UnsignedLiteralInt) else value
     if _is_unsigned_integer_scalar_type(type_name):
