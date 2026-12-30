@@ -176,16 +176,8 @@ _FLOAT_TYPES = frozenset(
 _DOUBLE_TYPES = frozenset({"double", "f64", "float64_t"})
 _BOOL_TYPES = frozenset({"bool"})
 _INT_TYPE_TAGS = frozenset({"i32", "u32", "i64", "u64"})
-_FLOAT_UNARY_BUILTINS = frozenset(
+_FLOAT_ONLY_UNARY_BUILTINS = frozenset(
     {
-        "floor",
-        "ceil",
-        "trunc",
-        "round",
-        "roundEven",
-        "fract",
-        "sqrt",
-        "inversesqrt",
         "exp",
         "exp2",
         "log",
@@ -197,7 +189,21 @@ _FLOAT_UNARY_BUILTINS = frozenset(
         "degrees",
     }
 )
-_FLOAT_BINARY_BUILTINS = frozenset({"mod", "pow", "step"})
+_FLOAT_OR_DOUBLE_UNARY_BUILTINS = frozenset(
+    {
+        "floor",
+        "ceil",
+        "trunc",
+        "round",
+        "roundEven",
+        "fract",
+        "sqrt",
+        "inversesqrt",
+    }
+)
+_FLOAT_ONLY_BINARY_BUILTINS = frozenset({"pow"})
+_FLOAT_OR_DOUBLE_BINARY_BUILTINS = frozenset({"mod", "step"})
+_FLOAT_ONLY_ARG_TYPES = frozenset({"float", "i32", "u32"})
 _VECTOR_ELEMENT_TYPES = {
     "ivec2": "int",
     "ivec3": "int",
@@ -477,8 +483,14 @@ def _infer_builtin_call_type(
     if len(arg_types) == 1:
         arg_type = arg_types[0]
         if func_name in {"abs", "sign"}:
-            return arg_type if arg_type != "bool" else None
-        if func_name in _FLOAT_UNARY_BUILTINS:
+            if arg_type in {"bool", "u64"}:
+                return None
+            if arg_type == "u32":
+                return "float"
+            return arg_type
+        if func_name in _FLOAT_ONLY_UNARY_BUILTINS:
+            return "float" if arg_type in _FLOAT_ONLY_ARG_TYPES else None
+        if func_name in _FLOAT_OR_DOUBLE_UNARY_BUILTINS:
             if arg_type == "bool":
                 return None
             return "double" if arg_type == "double" else "float"
@@ -487,7 +499,13 @@ def _infer_builtin_call_type(
         if func_name in {"min", "max"}:
             common = _common_glsl_type(arg_types[0], arg_types[1])
             return common if common != "bool" else None
-        if func_name in _FLOAT_BINARY_BUILTINS:
+        if func_name in _FLOAT_ONLY_BINARY_BUILTINS:
+            return (
+                "float"
+                if all(arg_type in _FLOAT_ONLY_ARG_TYPES for arg_type in arg_types)
+                else None
+            )
+        if func_name in _FLOAT_OR_DOUBLE_BINARY_BUILTINS:
             if "bool" in arg_types:
                 return None
             return "double" if "double" in arg_types else "float"
@@ -740,17 +758,22 @@ def _eval_builtin_call(
         if not _is_numeric(arg):
             return None
         if func_name == "abs":
+            if isinstance(arg, _Uint64):
+                return None
+            if isinstance(arg, _Uint32):
+                return abs(float(arg))
             if _is_exact_int(arg):
-                return _wrap_int(
-                    abs(int(arg)), bits=_int_bits(arg), unsigned=_is_unsigned_int(arg)
-                )
+                return _wrap_int(abs(int(arg)), bits=_int_bits(arg), unsigned=False)
             return abs(arg)
         if func_name == "sign":
+            if isinstance(arg, _Uint64):
+                return None
+            if isinstance(arg, _Uint32):
+                fval = float(arg)
+                return 1.0 if fval > 0.0 else (-1.0 if fval < 0.0 else 0.0)
             if _is_exact_int(arg):
                 sign_val = 1 if arg > 0 else (-1 if arg < 0 else 0)
-                return _wrap_int(
-                    sign_val, bits=_int_bits(arg), unsigned=_is_unsigned_int(arg)
-                )
+                return _wrap_int(sign_val, bits=_int_bits(arg), unsigned=False)
             return 1.0 if arg > 0.0 else (-1.0 if arg < 0.0 else 0.0)
         fval = float(arg)
         try:
@@ -853,7 +876,12 @@ def _eval_builtin_call(
             if not (_is_numeric(first) and _is_numeric(second)):
                 return None
             if isinstance(third, bool):
-                return second if third else first
+                common_type = _common_glsl_type(
+                    _value_scalar_type(first), _value_scalar_type(second)
+                )
+                if common_type is None:
+                    return None
+                return _convert_to_scalar_type(second if third else first, common_type)
             if not _is_numeric(third):
                 return None
             try:

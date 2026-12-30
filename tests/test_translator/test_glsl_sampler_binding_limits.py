@@ -737,3 +737,173 @@ def test_ternary_text_constant_common_type_and_dead_branch_non_eval():
         evaluate_glsl_constant_int("80 + int(((1 if true else 2.0) / 2) == 0.0)") == 80
     )
     assert evaluate_glsl_constant_int("-1 if true else unknown_sym") is None
+
+
+@pytest.mark.parametrize(
+    ("refused_expr", "accepted_expr"),
+    [
+        (
+            "80 + int((true ? 1 : sign(0u)) / 2 == 0.5)",
+            "80 + int((true ? 1 : sign(0u)) / 2 == 0.0)",
+        ),
+        (
+            "80 + int(sign(1u) / 2 == 0.5)",
+            "80 + int(sign(1u) / 2 == 0.0)",
+        ),
+        (
+            "80 + int((true ? 1 : sign(-1)) / 2 == 0)",
+            "80 + int((true ? 1 : sign(-1)) / 2 == 0.5)",
+        ),
+        (
+            "80 + int((true ? 1 : abs(-1)) / 2 == 0)",
+            "80 + int((true ? 1 : abs(-1)) / 2 == 0.5)",
+        ),
+    ],
+    ids=[
+        "ternary-sign-uint",
+        "direct-sign-uint",
+        "ternary-sign-int-control",
+        "ternary-abs-int-control",
+    ],
+)
+def test_abs_and_sign_glsl_overload_resolution_sampler_array_limit(
+    tmp_path, refused_expr, accepted_expr
+):
+    template = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = {expr};
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {{
+    color = texture(tex[0], uv);
+}}
+"""
+    ok_code = _translate(tmp_path, template.format(expr=accepted_expr))
+    assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in ok_code
+    _assert_glslang_accepts(tmp_path, ok_code)
+
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, template.format(expr=refused_expr))
+
+
+def test_builtin_overload_edges_u64_mix_and_float_only():
+    from crosstl.translator import ast as crossgl_ast
+    from crosstl.translator.codegen.glsl_sampler_limits import (
+        _eval_builtin_call,
+        _infer_builtin_call_type,
+        _Int32,
+        _Uint32,
+        _Uint64,
+    )
+
+    # Note: CrossTL's shared semantic pass fold_constant_calls currently folds
+    # abs(0u)/abs(1u) to uint literals before GLSL_codegen runs, so verify
+    # glsl_sampler_limits directly on unfolded AST nodes as well as text form.
+    def _uint_call_expr(func_name, uint_val, cmp_val, *, ternary):
+        call = crossgl_ast.FunctionCallNode(
+            crossgl_ast.IdentifierNode(func_name),
+            [crossgl_ast.LiteralNode(uint_val, crossgl_ast.PrimitiveType("uint"))],
+        )
+        operand = (
+            crossgl_ast.TernaryOpNode(
+                crossgl_ast.LiteralNode(True, crossgl_ast.PrimitiveType("bool")),
+                crossgl_ast.LiteralNode(1, crossgl_ast.PrimitiveType("int")),
+                call,
+            )
+            if ternary
+            else call
+        )
+        return crossgl_ast.BinaryOpNode(
+            crossgl_ast.LiteralNode(80, crossgl_ast.PrimitiveType("int")),
+            "+",
+            crossgl_ast.FunctionCallNode(
+                crossgl_ast.IdentifierNode("int"),
+                [
+                    crossgl_ast.BinaryOpNode(
+                        crossgl_ast.BinaryOpNode(
+                            operand,
+                            "/",
+                            crossgl_ast.LiteralNode(
+                                2, crossgl_ast.PrimitiveType("int")
+                            ),
+                        ),
+                        "==",
+                        crossgl_ast.LiteralNode(
+                            cmp_val, crossgl_ast.PrimitiveType("float")
+                        ),
+                    )
+                ],
+            ),
+        )
+
+    assert (
+        evaluate_glsl_constant_int(_uint_call_expr("abs", 0, 0.5, ternary=True)) == 81
+    )
+    assert (
+        evaluate_glsl_constant_int(_uint_call_expr("abs", 0, 0.0, ternary=True)) == 80
+    )
+    assert (
+        evaluate_glsl_constant_int(_uint_call_expr("abs", 1, 0.5, ternary=False)) == 81
+    )
+    assert (
+        evaluate_glsl_constant_int(_uint_call_expr("abs", 1, 0.0, ternary=False)) == 80
+    )
+    assert (
+        evaluate_glsl_constant_int("80 + int(((1 if true else abs(0u)) / 2) == 0.5)")
+        == 81
+    )
+    assert (
+        evaluate_glsl_constant_int("80 + int(((1 if true else abs(0u)) / 2) == 0.0)")
+        == 80
+    )
+    assert evaluate_glsl_constant_int("80 + int((abs(1u) / 2) == 0.5)") == 81
+    assert evaluate_glsl_constant_int("80 + int((abs(1u) / 2) == 0.0)") == 80
+
+    assert _infer_builtin_call_type("abs", ["u32"]) == "float"
+    assert _infer_builtin_call_type("sign", ["u32"]) == "float"
+    assert _infer_builtin_call_type("abs", ["u64"]) is None
+    assert _infer_builtin_call_type("sign", ["u64"]) is None
+    assert _infer_builtin_call_type("abs", ["i32"]) == "i32"
+    assert _infer_builtin_call_type("sign", ["i64"]) == "i64"
+    assert _infer_builtin_call_type("abs", ["double"]) == "double"
+    assert _eval_builtin_call("abs", [_Uint64(1)]) is None
+    assert _eval_builtin_call("sign", [_Uint64(1)]) is None
+    abs_u = _eval_builtin_call("abs", [_Uint32(0)])
+    sign_u = _eval_builtin_call("sign", [_Uint32(1)])
+    assert type(abs_u) is float and abs_u == 0.0
+    assert type(sign_u) is float and sign_u == 1.0
+    sign_u0 = _eval_builtin_call("sign", [_Uint32(0)])
+    assert type(sign_u0) is float and sign_u0 == 0.0
+
+    mixed_false = _eval_builtin_call("mix", [_Int32(-1), _Uint32(0), False])
+    assert isinstance(mixed_false, _Uint32) and mixed_false == 0xFFFFFFFF
+    mixed_true = _eval_builtin_call("mix", [_Int32(-1), _Uint32(0), True])
+    assert isinstance(mixed_true, _Uint32) and mixed_true == 0
+
+    for fn in (
+        "exp",
+        "exp2",
+        "log",
+        "log2",
+        "sin",
+        "cos",
+        "tan",
+        "radians",
+        "degrees",
+    ):
+        assert _infer_builtin_call_type(fn, ["float"]) == "float"
+        assert _infer_builtin_call_type(fn, ["i32"]) == "float"
+        assert _infer_builtin_call_type(fn, ["u32"]) == "float"
+        assert _infer_builtin_call_type(fn, ["double"]) is None
+        assert _infer_builtin_call_type(fn, ["i64"]) is None
+        assert _infer_builtin_call_type(fn, ["u64"]) is None
+        assert _infer_builtin_call_type(fn, ["bool"]) is None
+
+    assert _infer_builtin_call_type("pow", ["float", "u32"]) == "float"
+    assert _infer_builtin_call_type("pow", ["i32", "float"]) == "float"
+    assert _infer_builtin_call_type("pow", ["double", "float"]) is None
+    assert _infer_builtin_call_type("pow", ["float", "i64"]) is None
+    assert _infer_builtin_call_type("pow", ["u64", "u32"]) is None
+    assert _infer_builtin_call_type("pow", ["bool", "float"]) is None
