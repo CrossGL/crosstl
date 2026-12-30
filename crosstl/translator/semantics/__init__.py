@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..entry_names import entry_name
 from .aggregate_equality import (
     AggregateEqualityOperandError,
     AggregateEqualityUnsupportedError,
@@ -312,6 +313,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
     report = _report(program, source, target)
+    entry_point = entry_name(program, entry_point)
     annotations = getattr(program, "annotations", None)
     if isinstance(annotations, dict) and report.source:
         annotations[KEEPS_NARROW_TYPES] = report.source not in PROMOTING_SOURCES

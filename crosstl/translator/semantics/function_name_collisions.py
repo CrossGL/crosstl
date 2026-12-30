@@ -17,6 +17,7 @@ name appends ``_fn`` (then a number) to the old one and collides with no declare
 from __future__ import annotations
 
 from .. import ast as A
+from .builtin_input_reads import stage_entries
 from .builtin_overload_shapes import calls_only_builtins_accept
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .hub_types import call_name
@@ -58,8 +59,10 @@ def _value_names(program):
 
 def _functions(program):
     """``(function, is_entry_point)`` for every function of ``program``."""
+    # CUDA's and OpenCL's kernels are functions with ``@compute`` outside of every stage block.
+    entries = {id(entry) for _, entry, _, _ in stage_entries(program)}
     for function in getattr(program, "functions", None) or []:
-        yield function, False
+        yield function, id(function) in entries
     for stage in _stages(program):
         for function in getattr(stage, "local_functions", None) or []:
             yield function, False

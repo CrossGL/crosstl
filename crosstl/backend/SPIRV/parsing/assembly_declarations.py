@@ -64,6 +64,7 @@ class VulkanAssemblyDeclarationMixin:
                     "name": self.spirv_identifier_name(
                         operands[2], operands[1], prefix="entry_point"
                     ),
+                    "source_name": operands[2],
                     "interface_ids": operands[3:],
                 }
             )

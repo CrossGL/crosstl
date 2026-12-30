@@ -4,6 +4,7 @@ import math
 import re
 import struct
 
+from crosstl.translator.entry_names import stage_entry_attribute
 from crosstl.translator.loop_controls import source_loop_attribute
 
 from ...common_ast import (
@@ -151,11 +152,13 @@ class FunctionStatementMixin:
         )
         semantic = self.map_semantic(func.semantic)
         semantic = f" {semantic}" if semantic else ""
-        stage_entry_attribute = " @ stage_entry" if stage_entry else ""
-        stage_entry_attribute += explicit_specialization_annotation(self, func)
         function_name = getattr(self, "specialization_identifiers", {}).get(
             id(func)
         ) or self.render_function_identifier(entry_name or func.name)
+        entry_attribute = ""
+        if stage_entry:
+            entry_attribute = f" @ {stage_entry_attribute(func.name, function_name)}"
+        entry_attribute += explicit_specialization_annotation(self, func)
         precise_prefix = (
             "" if precise_as_attribute else self.format_precise_qualifier_prefix(func)
         )
@@ -165,7 +168,7 @@ class FunctionStatementMixin:
         )
         code += (
             f"{return_type} "
-            f"{function_name}({params}){semantic}{stage_entry_attribute} {{\n"
+            f"{function_name}({params}){semantic}{entry_attribute} {{\n"
         )
         previous_return_type = self.current_function_return_type
         previous_source_function = getattr(self, "current_source_function", None)

@@ -9,6 +9,7 @@ the first pass. It also saves the work on them.
 from __future__ import annotations
 
 from .. import ast as A
+from ..entry_names import entry_name
 from .constant_reference_layouts import mark_constant_block_conflicts
 from .declared_types import entry_dropped_function_ids
 
@@ -26,6 +27,7 @@ def drop_unselected_kernels(program, entry_point) -> None:
     if any(kind != A.ShaderStage.COMPUTE for kind in stages):
         return
     functions = program.functions or []
+    entry_point = entry_name(program, entry_point)
     names = [entry_point] if isinstance(entry_point, str) else list(entry_point)
     kernels = list(stages.values())
     entries = [node.name for node in functions]

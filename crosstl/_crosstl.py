@@ -28,6 +28,7 @@ from .translator.codegen.pointer_reinterpret import (
     validate_pointer_reinterpretation_target,
 )
 from .translator.default_arguments import lower_default_arguments
+from .translator.entry_names import entry_name
 from .translator.plugin_loader import discover_backend_plugins
 from .translator.refusals import SourceSyntaxError
 from .translator.semantics import (
@@ -572,6 +573,8 @@ def _generate_for_target(target, entry_point, program=None):
     # A word-view retry may have imported another program. Only the original
     # shares this index, and module diagnostics still use the full program.
     source = program
+    if name is not None:
+        name = entry_name(program, name)
     if (
         target.compute_entries is not None
         and program is target.program

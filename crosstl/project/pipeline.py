@@ -294,6 +294,7 @@ from crosstl.translator.entry_discovery import (
     SourceEntryDiscoveryDiagnostic,
     SourceEntryLocation,
 )
+from crosstl.translator.entry_names import entry_name
 from crosstl.translator.frozen_specializations import (
     fold_frozen_specialization_branches,
     frozen_specialization_header,
@@ -28069,6 +28070,7 @@ def _crossgl_stage_name(stage: Any) -> str:
 def _crossgl_compute_stages(ast: Any, entry_point: str | None) -> list[Any]:
     stages = getattr(ast, "stages", None)
     stage_items = stages.items() if hasattr(stages, "items") else []
+    entry_point = entry_name(ast, entry_point)
     return [
         stage_node
         for stage_name, stage_node in stage_items
