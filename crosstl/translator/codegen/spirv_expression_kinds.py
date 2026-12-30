@@ -1,5 +1,7 @@
 """Expression kinds of the SPIR-V generator: string literals and named constants, literal nodes, variables, array subscripts, binary, unary and ternary operators, and member accesses."""
 
+from typing import Optional
+
 from ..ast import (
     AssignmentNode,
     FunctionCallNode,
@@ -10,6 +12,7 @@ from .spirv_float_literals import (
     signed_float_literal_value,
 )
 from .spirv_literal_context import (
+    is_literal_argument,
     is_literal_operand,
 )
 from .spirv_ray_builtins import (
@@ -31,6 +34,8 @@ from .spirv_standard_constants import (
 from .spirv_value_subscripts import (
     vector_value_subscript,
 )
+
+_COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 
 
 class SpirvExpressionKindMixin:
@@ -287,26 +292,23 @@ class SpirvExpressionKindMixin:
                 finally:
                     self.current_expression_expected_type = enclosing
         else:
-            # A literal operand takes the other operand's type, or its own when that is unknown, never the
-            # enclosing expression's: in uint(v % 3) and (v > 0) ? 1u : 0u the literal stays int, so the
-            # operation stays signed. Operations without a literal operand keep an enclosing context that is
-            # no integer, which loads and constructors read: an integer one would reach the literals of
-            # uint((c ? 1 : 2) / v).
+            # A literal operand, or a selection of literals, takes the other operand's type, or its own when that
+            # is unknown, never the enclosing expression's: in uint(v % 3) and (v > 0) ? 1u : 0u the literal stays
+            # int, so the operation stays signed. A comparison's operands do not depend on what encloses it.
+            # Arithmetic without a literal operand keeps an enclosing context that is no integer, which loads and
+            # constructors read: an integer one would reach the literals of uint((c ? 1 : 2) / v).
             previous_expected_type = self.current_expression_expected_type
             if expr.op in ("<<", ">>") and is_literal_operand(expr.left):
                 # A shift has the type of its left operand: ``-8 >> count`` keeps the sign for an unsigned count.
                 self.current_expression_expected_type = None
-            elif is_literal_operand(expr.left) or is_literal_operand(expr.right):
-                operand_type = self.bitwise_expression_operand_type(
-                    self.infer_expression_result_type(expr.left),
-                    self.infer_expression_result_type(expr.right),
+            elif is_literal_argument(expr.left) or is_literal_argument(expr.right):
+                self.current_expression_expected_type = self.literal_context_type(
+                    expr.left, expr.right
                 )
-                self.current_expression_expected_type = (
-                    self.type_name_string(operand_type)
-                    if operand_type is not None
-                    else None
-                )
-            elif self.expected_primitive_type_name() in self.INTEGER_TYPE_NAMES:
+            elif (
+                expr.op in _COMPARISONS
+                or self.expected_primitive_type_name() in self.INTEGER_TYPE_NAMES
+            ):
                 self.current_expression_expected_type = None
             try:
                 left = self.process_expression(expr.left)
@@ -333,6 +335,14 @@ class SpirvExpressionKindMixin:
             result_type = left_type
 
         return self.binary_operation(expr.op, result_type, left, right)
+
+    def literal_context_type(self, left, right) -> Optional[str]:
+        """The type that a literal among the operands ``left`` and ``right`` takes, or ``None`` when unknown."""
+        operand_type = self.bitwise_expression_operand_type(
+            self.infer_expression_result_type(left),
+            self.infer_expression_result_type(right),
+        )
+        return self.type_name_string(operand_type) if operand_type is not None else None
 
     def spirv_unary_expression(
         self,
@@ -390,9 +400,24 @@ class SpirvExpressionKindMixin:
         short_circuit = lower_short_circuit_ternary(self, expr)
         if short_circuit is not None:
             return short_circuit
-        condition = self.process_expression(expr.condition)
-        true_value = self.process_expression(expr.true_expr)
-        false_value = self.process_expression(expr.false_expr)
+        enclosing = self.current_expression_expected_type
+        self.current_expression_expected_type = None
+        try:
+            condition = self.process_expression(expr.condition)
+            # A literal has the type of the other value, so that ``c ? i : 3`` is an ``int`` in every context.
+            literals = {
+                is_literal_argument(value)
+                for value in (expr.true_expr, expr.false_expr)
+            }
+            self.current_expression_expected_type = (
+                self.literal_context_type(expr.true_expr, expr.false_expr)
+                if len(literals) == 2
+                else enclosing
+            )
+            true_value = self.process_expression(expr.true_expr)
+            false_value = self.process_expression(expr.false_expr)
+        finally:
+            self.current_expression_expected_type = enclosing
 
         if condition is None:
             self.refuse_lowering(

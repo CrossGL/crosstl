@@ -194,7 +194,15 @@ def _interface(source: str, count: int) -> bool:
 
 
 def _dispatch(
-    context, shader, inputs, initial, constants, *, groups=None, first_binding=0
+    context,
+    shader,
+    inputs,
+    initial,
+    constants,
+    *,
+    groups=None,
+    first_binding=0,
+    uniform_binding=3,
 ):
     """Keep fresh storage for every dispatch, including the reference."""
     from . import execution
@@ -208,7 +216,7 @@ def _dispatch(
             buffer.bind_to_storage_buffer(slot)
         if constants is not None:
             uniform = context.buffer(constants)
-            uniform.bind_to_uniform_block(3)
+            uniform.bind_to_uniform_block(uniform_binding)
         shader.run(group_x=execution.THREADS if groups is None else groups)
         context.memory_barrier()
         context.finish()
@@ -244,6 +252,7 @@ def _readbacks(
     output=False,
     first_binding=0,
     groups=None,
+    uniform_binding=3,
 ):
     import moderngl
 
@@ -279,8 +288,10 @@ def _readbacks(
                 for key in shader
                 if isinstance(shader[key], moderngl.UniformBlock)
             ]
-            if len(blocks) != 1 or blocks[0].binding != 3:
-                raise _UniformMismatch("expected one uniform block at binding 3")
+            if len(blocks) != 1 or blocks[0].binding != uniform_binding:
+                raise _UniformMismatch(
+                    f"expected one uniform block at binding {uniform_binding}"
+                )
             size = blocks[0].size
             if not 0 < size <= len(constants[0]) or (
                 expected_size is not None and size != expected_size
@@ -295,6 +306,7 @@ def _readbacks(
                 values,
                 first_binding=first_binding,
                 groups=groups,
+                uniform_binding=uniform_binding,
             )
             for values in constants
         ], size

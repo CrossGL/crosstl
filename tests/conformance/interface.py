@@ -262,7 +262,7 @@ def _hlsl_stride(type_name, text):
 HLSL_REGISTER = r"register\(\s*([a-z])(\d+)\s*(?:,\s*space(\d+)\s*)?\)"
 
 
-def _hlsl_constant_buffers(text):
+def _hlsl_constant_buffers(text, expected):
     declared = re.findall(
         r"\b(?:cbuffer\s+\w+|ConstantBuffer\s*<\s*\w+\s*>\s+\w+)\s*:\s*"
         + HLSL_REGISTER,
@@ -270,6 +270,15 @@ def _hlsl_constant_buffers(text):
     )
     if len(declared) != len(re.findall(r"\bcbuffer\b|\bConstantBuffer\s*<", text)):
         raise InterfaceChanged("An HLSL constant buffer has no explicit register")
+    if expected is not None:
+        slot, space = expected
+        if declared != [("b", str(slot), str(space))]:
+            raise InterfaceChanged(
+                f"Expected one HLSL constant buffer at b{slot}, space{space}"
+            )
+        return [
+            {"slot": slot, "kind": "uniform", "register": f"b{slot}", "space": space}
+        ]
     blocks = []
     for register, slot, space in declared:
         if register != "b" or space not in ("", "0"):
@@ -280,11 +289,11 @@ def _hlsl_constant_buffers(text):
     return blocks
 
 
-def _hlsl(text, group, constants, slots, *, queue=None):
+def _hlsl(text, group, constants, slots, *, queue=None, cbv=None):
     entry = _single(ENTRY_PATTERNS["hlsl"], text)
     from . import directx_resources
 
-    blocks = _hlsl_constant_buffers(text)
+    blocks = _hlsl_constant_buffers(text, cbv)
     declared = directx_resources.declarations(text)
     registers = re.findall(HLSL_REGISTER, text)
     if len(registers) != len(declared) + len(blocks) or any(
@@ -597,6 +606,7 @@ def interface(
     spec_id_zero=None,
     specialize_group_x=False,
     d3d12_queue=None,
+    d3d12_cbv=None,
 ):
     """Entry point, one-dimensional workgroup size, ordered storage slots and constants block of an artifact.
 
@@ -612,6 +622,10 @@ def interface(
     block's ``slot`` (``None`` for push constants) and ``kind`` (``uniform`` or ``push``), and ``None`` otherwise.
     """
     options = {}
+    if d3d12_cbv is not None:
+        if target != "hlsl" or not constants:
+            raise InterfaceChanged("Expected an HLSL constants block")
+        options["cbv"] = d3d12_cbv
     if d3d12_queue is not None:
         if target != "hlsl" or input_count != 3 or slots is not None or constants:
             raise InterfaceChanged(

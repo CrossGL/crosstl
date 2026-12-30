@@ -70,13 +70,48 @@ from ..refusals import WGSLRefusal
 from .wgsl_frexp_modf import frexp_modf_prototype
 from .wgsl_loop_continuing import WGSLContinuingLoopNode
 from .wgsl_must_use import WGSL_MUST_USE_BUILTINS
-from .wgsl_parameter_lowering import lvalue_root, reference_parameter_qualifier
+from .wgsl_parameter_lowering import (
+    disjoint_lvalues,
+    lvalue_root,
+    reference_parameter_qualifier,
+)
 from .wgsl_read_only_globals import validate_writable_module_root
 from .wgsl_value_side_effects import SHORT_CIRCUIT_OPERATORS, replaced
 
 REFERENCE_COPY_PREFIX = "_crosstl_ref_"
 CALL_RESULT_PREFIX = "_crosstl_call_"
 CAPTURED_VALUE_PREFIX = "_crosstl_arg_"
+
+
+def _copying_parameters(function):
+    """The positions of the ``inout`` and ``out`` parameters that are not references to the caller's memory."""
+    return [
+        index
+        for index, parameter in enumerate(getattr(function, "parameters", None) or ())
+        if reference_parameter_qualifier(parameter) is not None
+        and "thread" not in {str(q) for q in getattr(parameter, "qualifiers", ()) or ()}
+    ]
+
+
+def _overlapping(arguments, positions):
+    """Those of ``positions`` whose arguments may be parts of one variable that overlap: ``swap(t[i], t[j])``.
+
+    WGSL takes no two pointers to them, but each parameter of the source has a value of its own.
+    """
+    found = set()
+    positions = [index for index in positions if index < len(arguments)]
+    for order, first in enumerate(positions):
+        root = lvalue_root(arguments[first])
+        for second in positions[order + 1 :]:
+            other = lvalue_root(arguments[second])
+            if (
+                root is not None
+                and other is not None
+                and root.name == other.name
+                and not disjoint_lvalues(arguments[first], arguments[second])
+            ):
+                found.update((first, second))
+    return found
 
 
 class _Walk:
@@ -100,19 +135,23 @@ class WGSLReferenceArgumentCopiesMixin:
             return None
         if not isinstance(node.function, IdentifierNode):
             return None
-        candidates = self.reference_argument_indices_by_name(node)
+        candidates = [
+            index
+            for index in self.reference_argument_indices_by_name(node)
+            if index < len(node.arguments)
+        ]
         if not any(
-            index < len(node.arguments)
-            and self.is_copyable_reference_argument(node.arguments[index])
+            self.is_copyable_reference_argument(node.arguments[index])
             and self.direct_reference_argument(node.arguments[index]) is None
             for index in candidates
-        ):
+        ) and not _overlapping(node.arguments, candidates):
             return None
         function = frexp_modf_prototype(self, node) or self.resolve_function_overload(
             node.function.name, node.arguments
         )
         if function is None:
             return None
+        overlapping = _overlapping(node.arguments, _copying_parameters(function))
         copied = []
         for index, parameter in enumerate(getattr(function, "parameters", None) or ()):
             if index >= len(node.arguments):
@@ -122,7 +161,7 @@ class WGSLReferenceArgumentCopiesMixin:
             argument = node.arguments[index]
             if not self.is_copyable_reference_argument(argument):
                 continue
-            if self.direct_reference_argument(argument) is None:
+            if index in overlapping or self.direct_reference_argument(argument) is None:
                 copied.append(index)
         if not copied:
             return None
@@ -460,7 +499,11 @@ class WGSLReferenceArgumentCopiesMixin:
     def hoist_copied_call(self, call, walk, statement=False):
         """Emit copy-in, the call and copy-out; return what replaces the call."""
         function, copied = self.copied_reference_call(call)
-        self.validate_reference_argument_aliasing(function, call.arguments)
+        self.validate_reference_argument_aliasing(
+            function,
+            call.arguments,
+            set(copied).intersection(_copying_parameters(function)),
+        )
         parameters = list(getattr(function, "parameters", None) or ())
         reference_roots = set()
         for index, argument in enumerate(call.arguments):

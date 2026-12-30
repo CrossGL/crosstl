@@ -266,7 +266,9 @@ def _kernel(queue, source):
     return kernel
 
 
-def _dispatch(queue, source, inputs, initial, local_size=1, *, grid=None):
+def _dispatch(
+    queue, source, inputs, initial, local_size=1, *, grid=None, by_value=None
+):
     import numpy as np
     import pyopencl as cl
 
@@ -277,7 +279,8 @@ def _dispatch(queue, source, inputs, initial, local_size=1, *, grid=None):
     buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
     kernel = _kernel(queue, source)
     global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
-    kernel(queue, global_shape, local_shape, *buffers)
+    arguments = buffers if by_value is None else [*buffers, by_value]
+    kernel(queue, global_shape, local_shape, *arguments)
     cl.enqueue_copy(queue, output, buffers[-1]).wait()
     for data, buf in zip(inputs, buffers[:-1]):
         after = np.empty_like(data)
@@ -475,7 +478,11 @@ def _serve(request: Path, answers: Path):
                 from . import gles_from_opencl
 
                 verdict = gles_from_opencl.reference(
-                    queue, sources["reference"], name, wide=sources.get("wide", False)
+                    queue,
+                    sources["reference"],
+                    name,
+                    wide=sources.get("wide", False),
+                    template=sources.get("template"),
                 )
             elif isinstance(sources, dict) and "translation" in sources:
                 from . import opencl_from_gles

@@ -32,6 +32,8 @@ from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
 from ..integer_dots import lower_integer_dots
+from ..integer_magnitudes import FUNCTIONS as MAGNITUDES
+from ..integer_magnitudes import write_integer_magnitudes
 from ..local_references import lower_local_references
 from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
@@ -88,6 +90,8 @@ def run(program, report, entry_point=None) -> None:
     type_brace_initializers(program, report.source, report.target)
     convert_narrow_list_values(program, report.target)
     check_values(program, report, entry_point, lowering=True)
+    if report.may_use(MAGNITUDES):
+        write_integer_magnitudes(program, report.target)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
     convert_registered_structures(program, report.target)
