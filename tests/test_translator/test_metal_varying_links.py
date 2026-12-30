@@ -385,5 +385,5 @@ def test_a_geometry_stage_links_the_stages_around_it(tmp_path):
         stage: sorted(int(n) for name, n in written if name in names.split())
         for stage, names in stages
     }
-    # Two inputs and one output of the geometry stage; one input and the colour of the fragment stage.
-    assert located == {"Vertex": [0, 1], "Geometry": [0, 0, 1], "Fragment": [0, 0]}
+    # What the geometry stage reads and writes; what the fragment stage reads, and its colour.
+    assert located == {"Vertex": [0, 1], "Geometry": [0, 1], "Fragment": [0, 0]}
