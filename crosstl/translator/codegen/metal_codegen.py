@@ -108,7 +108,7 @@ from .metal_glsl_buffer_blocks import MetalGLSLBufferBlockMixin
 from .metal_hlsl_functions import MetalHlslFunctionMixin
 from .metal_hlsl_resources import MetalHlslResourceMixin
 from .metal_hlsl_values import MetalHlslValueMixin
-from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
+from .metal_keyword_identifiers import METAL_UNDECLARABLE_NAMES
 from .metal_local_declarations import MetalLocalDeclarationMixin
 from .metal_matrix_builtins import MetalMatrixBuiltins
 from .metal_mesh_outputs import MetalMeshOutputMixin
@@ -348,7 +348,7 @@ class MetalCodeGen(
         "mesh",
         "object",
         "amplification",
-    } | METAL_KEYWORD_IDENTIFIERS
+    } | METAL_UNDECLARABLE_NAMES
     METAL_INTERPOLATION_ATTRIBUTES = {
         "center_no_perspective": "center_no_perspective",
         "center_perspective": "center_perspective",

@@ -37,7 +37,7 @@ from ..refusals import MetalRefusal
 from ..semantics.host_constant_queries import DEFINED_QUERY
 from .array_utils import format_c_style_array_declaration, split_array_type_suffix
 from .glsl_written_globals import written_unqualified_global_ids
-from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
+from .metal_keyword_identifiers import METAL_UNDECLARABLE_NAMES
 from .metal_reference_argument_aliasing import metal_reference_argument_aliases
 from .metal_reference_parameters import (
     binds_address_space_reference,
@@ -677,7 +677,7 @@ class MetalHlslFunctionMixin:
                 "object_data",
             }
         )
-        | METAL_KEYWORD_IDENTIFIERS
+        | METAL_UNDECLARABLE_NAMES
     )
 
     def rename_metal_reserved_program_identifiers(self, ast):
