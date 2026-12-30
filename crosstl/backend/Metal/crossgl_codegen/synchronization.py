@@ -126,7 +126,9 @@ class MetalSynchronizationMixin:
             if self.metal_user_function_overloads(name):
                 return None
             lowered = metal_barrier_statements(
-                unscoped_name, self.metal_mem_flag_names(args)
+                unscoped_name,
+                self.metal_mem_flag_names(args),
+                self.has_imageblocks,
             )
             if isinstance(lowered, str):
                 return self.refuse_import(lowered, "workgroupBarrier()")
@@ -151,7 +153,7 @@ class MetalSynchronizationMixin:
         if self.metal_user_function_overloads(name):
             return None
         lowered = metal_barrier_statements(
-            unscoped_name, self.metal_mem_flag_names(stmt.args)
+            unscoped_name, self.metal_mem_flag_names(stmt.args), self.has_imageblocks
         )
         if isinstance(lowered, str) or len(lowered) == 1:
             return None

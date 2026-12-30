@@ -258,11 +258,17 @@ class MetalExpressionParsingMixin:
         else:
             idx += 1
         idx = self.skip_type_reference_suffix_at(idx)
+        type_end = idx
+        # `(atomic_int device*)p` and `(float const&)x` have the qualifiers after the type.
+        while idx < len(self.tokens) and self.tokens[idx][0] in QUALIFIER_TOKENS:
+            saw_qualifier = True
+            idx += 1
+        type_name_evidence = type_name_evidence or saw_qualifier
         if any(
             token_type == "SCOPE"
-            for token_type, _token_value in self.tokens[type_reference_start:idx]
+            for token_type, _token_value in self.tokens[type_reference_start:type_end]
         ):
-            tail_name = self.scoped_type_tail_name_at(type_reference_start, idx)
+            tail_name = self.scoped_type_tail_name_at(type_reference_start, type_end)
             type_name_evidence = (
                 typename_prefix or saw_qualifier or tail_name in self.known_types
             )

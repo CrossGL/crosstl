@@ -21,6 +21,8 @@ def pointed_element(pointer, pointee):
         return pointer.operand
     base, offset = _moved(pointer, pointee)
     if base is not pointer and isinstance(base, UnaryOpNode) and base.op == "&":
+        if offset is None:
+            return base.operand
         # ``&a[i] + n`` is ``&a[i + n]``.
         if isinstance(base.operand, ArrayAccessNode):
             element = base.operand
