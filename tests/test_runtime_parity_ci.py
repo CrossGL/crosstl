@@ -254,6 +254,8 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
     assert {arg for arg in command if arg.startswith("tests/")} == {
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_overloads.py::test_metal_selected_overload",
+        "tests/test_translator/test_metal_vector_component_casts.py::test_vector_component_references_on_metal",
+        "tests/test_translator/test_metal_reference_overload_types.py::test_reference_overloads_on_metal",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
         "tests/test_translator/test_metal_scaled_indices.py::test_scaled_indices_on_metal",
         "tests/test_translator/test_metal_double_padding.py::test_zero_padding_on_metal",
