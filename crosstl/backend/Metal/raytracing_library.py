@@ -106,6 +106,9 @@ _QUALIFIED = re.compile(
     r"(?<![\w:])(?:::\s*)?(?:metal\s*::\s*)?raytracing\s*::\s*(?=[A-Za-z_])"
 )
 _NAMESPACE_USE = re.compile(r"\busing\s+namespace\s+(?:metal\s*::\s*)?raytracing\s*;")
+_NAME_USE = re.compile(
+    r"\busing\s+(?:metal\s*::\s*)?raytracing\s*::\s*([A-Za-z_]\w*)\s*;"
+)
 _NAME = re.compile(
     r"(?<![\w.:])(?<!->)(?P<head>(?:struct|class|enum)\s+)?(?P<name>"
     + "|".join(_NAMES)
@@ -202,6 +205,16 @@ def _names_a_ray(masked, match, qualified):
 def _rewrite_names(code, masked):
     """Rename the library's types, and return the code with the position of the first one."""
     visible = _NAMESPACE_USE.search(masked) is not None
+    # ``using raytracing::ray;`` makes one name visible. The declaration goes, as its type gets another name.
+    named = {match.group(1) for match in _NAME_USE.finditer(masked)} & set(_NAMES)
+    if named:
+        code = _NAME_USE.sub(
+            lambda use: (
+                " " * len(use.group()) if use.group(1) in named else use.group()
+            ),
+            code,
+        )
+        masked = mask_comments_and_literals(code)
     own = {
         match.group(1)
         for match in re.finditer(
@@ -220,7 +233,7 @@ def _rewrite_names(code, masked):
         if match.start() < position or (
             not qualified
             and (
-                not visible
+                not (visible or name in named)
                 or name in own
                 or masked[: match.start()].rstrip().endswith("::")
             )

@@ -10,6 +10,7 @@ import pytest
 import crosstl
 from tests.conformance.runtimes import provision
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values, run_code
+from tests.test_translator.test_memory_views import _results
 from tools.coverage import execution, lowering, tint
 
 TARGETS = ("directx", "opengl", "vulkan", "wgsl", "slang", "rust", "opencl")
@@ -181,7 +182,7 @@ def test_the_targets_whose_barrier_needs_every_invocation(tmp_path, target, guar
     ).split(),
 )
 def test_other_returns_stay(tmp_path, body):
-    assert FLAG not in _translate(tmp_path, body, "wgsl")
+    assert FLAG not in _translate(tmp_path, body, "opengl")
 
 
 @pytest.mark.parametrize("target, changes", [("directx", False), ("wgsl", True)])
@@ -469,3 +470,24 @@ def test_partial_columns_keep_the_entire_group_at_the_barrier(
     assert source == data
     assert params == shape
     assert sums == expected
+
+
+RETURNS = """shader main { shared bool marks[8];
+  compute { layout(local_size_x = 8) in; buffer int* o; void main() {
+    int id = int(gl_LocalInvocationID.x);
+    if (o[id] > 7) { return; }
+    if (o[id] == 0) { marks[id] = false; barrier(); return; }
+    marks[id] = true;
+    barrier();
+    int n = 0;
+    for (int i = 0; i < 8; i++) { if (marks[i]) n += 1; }
+    o[id] = n;
+  } }
+}"""
+
+
+@pytest.mark.parametrize("target", ["slang", "vulkan", "wgsl"])
+def test_a_branch_that_returns_behind_its_barrier(tmp_path, target):
+    buffers = [[0, 1, 2, 3, 0, 5, 6, 7]]
+    (counts,) = _results(tmp_path, target, RETURNS, ".cgl", buffers)
+    assert counts == [0, 6, 6, 6, 0, 6, 6, 6]

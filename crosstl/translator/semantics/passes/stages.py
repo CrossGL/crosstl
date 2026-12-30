@@ -110,6 +110,7 @@ from ..threadgroup_memory import (
     share_function_memory,
 )
 from ..triangle_corners import read_triangle_corners
+from ..uneven_loops import even_out_loops
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
@@ -260,6 +261,7 @@ def run(program, report, entry_point=None) -> None:
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
+    even_out_loops(program, report.target)
     load_shared_values_uniformly(program, report.target)
     share_barriers_in_branches(program, report.target, align_exits=True)
     lower_metal_ray_dispatch(program, report.target)

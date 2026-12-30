@@ -13062,9 +13062,7 @@ def test_hlsl_metal_pointer_array_reads_the_bytes_of_words(
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_pointer_array_call_rejects_same_physical_explicit_reinterpret(
-    tmp_path,
-):
+def test_hlsl_metal_pointer_array_call_reinterprets_words(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -13072,7 +13070,7 @@ def test_hlsl_metal_pointer_array_call_rejects_same_physical_explicit_reinterpre
     void load_bytes(
         const device uint8_t* rows[1],
         device uint* output) {
-      output[0] = uint(rows[0][0]);
+      output[0] = uint(rows[0][0]) + 256 * uint(rows[0][5]);
     }
 
     kernel void explicit_direct_pointer_array_reinterpret(
@@ -13082,25 +13080,12 @@ def test_hlsl_metal_pointer_array_call_rejects_same_physical_explicit_reinterpre
       load_bytes(&row, output);
     }
     """
-    shader_path = tmp_path / "same_physical_explicit_pointer_array.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert excinfo.value.function_name == "load_bytes"
-    assert excinfo.value.array_name == "rows"
-    assert excinfo.value.address_space == "device"
-    assert excinfo.value.backing_root == "words"
-    assert excinfo.value.reason == "backing-contract-unproven"
+    buffers = [[0x01020384, 0x0A0B0C0D], [0]]
+    _words, output = _results(tmp_path, "directx", shader, ".metal", buffers)
+    assert output == [0x0C84]
 
 
-def test_hlsl_metal_pointer_array_call_rejects_physical_element_mismatch(tmp_path):
+def test_hlsl_metal_pointer_array_call_reads_signed_bytes(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -13118,22 +13103,9 @@ def test_hlsl_metal_pointer_array_call_rejects_physical_element_mismatch(tmp_pat
       load_signed(&row, output);
     }
     """
-    shader_path = tmp_path / "physical_pointer_array_mismatch.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert excinfo.value.function_name == "load_signed"
-    assert excinfo.value.array_name == "rows"
-    assert excinfo.value.address_space == "device"
-    assert excinfo.value.backing_root == "input"
-    assert excinfo.value.reason == "element-type-mismatch"
+    buffers = [[0x84], [0]]
+    _bytes, output = _results(tmp_path, "directx", shader, ".metal", buffers)
+    assert output == [0xFFFFFF84]
 
 
 def test_hlsl_metal_pointer_array_rejects_cross_parameter_object_alias(tmp_path):
@@ -49639,19 +49611,50 @@ def test_hlsl_metal_storage_struct_view_writes_words(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("struct_body", "helper", "call", "reason"),
+    ("struct_body", "view", "body", "expected"),
     [
         pytest.param(
             "uint words[2];",
-            "inline void inspect(thread uint8_t* values) { values[0] = 1; }",
-            "inspect((thread uint8_t*)&block); output[0] = 0;",
-            "private-view-write-unsupported",
+            "values[1] = 9; return 0;",
+            "block.words[0] = 0x01020304; inspect((thread uint8_t*)&block); output[0] = block.words[0];",
+            0x01020904,
             id="write",
+        ),
+        pytest.param(
+            "uint tag; uint2 words[2];",
+            "return values[0] + 256 * values[12] + 65536 * values[17];",
+            "block.tag = 7; block.words[0] = uint2(5, 6); block.words[1] = uint2(0x0800, 9); "
+            "output[0] = inspect((thread uint8_t*)&block);",
+            0x080607,
+            id="alignment-padding",
+        ),
+        pytest.param(
+            "uint3 words;",
+            "return values[0] + 256 * values[8];",
+            "block.words = uint3(1, 2, 3); output[0] = inspect((thread uint8_t*)&block);",
+            0x0301,
+            id="vector-padding",
+        ),
+        pytest.param(
+            "ushort words[2];",
+            "return values[0] + 256 * values[3];",
+            "block.words[0] = 0x0102; block.words[1] = 0x0304; output[0] = inspect((thread uint8_t*)&block);",
+            0x0302,
+            id="narrow-members",
+        ),
+        pytest.param(
+            "uint words[2]; uint extra;",
+            "return values[0] + 256 * values[9];",
+            "block.words[0] = 3; block.words[1] = 0; block.extra = 0x0400; "
+            "output[0] = inspect((thread uint8_t*)&block);",
+            0x0403,
+            id="several-members",
         ),
     ],
 )
-def test_hlsl_metal_private_struct_scalar_view_rejects_unsupported_contract(
-    tmp_path, struct_body, helper, call, reason
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_metal_byte_views_of_private_structures(
+    tmp_path, target, struct_body, view, body, expected
 ):
     shader = f"""
     #include <metal_stdlib>
@@ -49661,29 +49664,15 @@ def test_hlsl_metal_private_struct_scalar_view_rejects_unsupported_contract(
         {struct_body}
     }};
 
-    {helper}
+    inline uint inspect(thread uint8_t* values) {{ {view} }}
 
-    kernel void rejected_private_view(
+    kernel void private_view(
         device uint* output [[buffer(0)]]) {{
         thread WordBlock block;
-        {call}
+        {body}
     }}
     """
-    shader_path = tmp_path / f"rejected_private_view_{reason}.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(PointerReinterpretationError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = excinfo.value
-    assert diagnostic.reason == reason
-    assert diagnostic.source_type == "WordBlock"
-    assert diagnostic.address_space == "thread"
+    assert _results(tmp_path, target, shader, ".metal", [[0]]) == [[expected]]
 
 
 def test_hlsl_metal_private_struct_view_rejects_conflicting_shadowed_backings(
