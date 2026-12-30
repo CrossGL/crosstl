@@ -333,7 +333,7 @@ RUST = {
         entry="main",
     ),
     "geometry": _rust_stage(
-        "geometry(input_points = 1, output_points = 1, output_vertices = 1)",
+        "geometry(input_points = 1, output_points = 1, output_vertices = 1, invocations = 1)",
         params="position: [Vec4; 1], #[spirv(position)] out_position: &mut Vec4",
         body="    *out_position = position[0] * 2.0;\n    unsafe {\n        spirv_std::arch::emit_vertex();\n"
         "        spirv_std::arch::end_primitive();\n    }\n",
