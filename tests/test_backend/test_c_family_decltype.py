@@ -6,6 +6,7 @@ The expected sizes and values are those of the same C++ program compiled with GC
 import pytest
 
 import crosstl
+from crosstl.backend.CUDA.overload_ranks import OverloadRanks
 from crosstl.backend.import_refusals import ImportRefused
 from tests.test_translator import test_cuda_hip_matrix_helpers as host
 
@@ -727,6 +728,15 @@ DEVICE = HOST.replace("int operator", "__device__ int operator").replace(
     "int read", "__device__ int read"
 )
 READ = f"int read(int x) {UNKNOWN_BODY}"
+# A structure with a field that has it, and overloads of which the first has the body.
+FIELD = "extern short** one; extern const short** two; struct H { decltype(true ? one : two) ptr; int v; }; "
+
+
+def overloads(qualifiers, taken, other="int x"):
+    body = UNKNOWN_BODY.replace("return x +", "return")
+    return f"{qualifiers} int pick({taken}) {body} __device__ int pick({other}) {{ return x; }}"
+
+
 PLAIN = "struct Plain { int v; __device__ int read(int x) const { return v + x; } };"
 # Programs whose kernel does not use the type, with what it stores.
 UNUSED = {
@@ -786,6 +796,90 @@ UNUSED = {
         "int H = 7; o[0] = H;",
         7,
     ),
+    "an overload for the host with a worse conversion": (
+        overloads("__host__ constexpr", "long x"),
+        "o[0] = pick(7);",
+        7,
+    ),
+    "an overload for the host with a better conversion": (
+        overloads("__host__ constexpr", "int x", "long x"),
+        "o[0] = pick(7);",
+        7,
+    ),
+    "a constant overload with the same parameters": (
+        overloads("constexpr", "int x"),
+        "o[0] = pick(7);",
+        7,
+    ),
+    "a constant overload that needs a conversion": (
+        overloads("constexpr", "long x"),
+        "o[0] = pick(7);",
+        7,
+    ),
+    "a constant overload that needs a conversion and no promotion": (
+        overloads("constexpr", "long x"),
+        "short x = 7; o[0] = pick(x);",
+        7,
+    ),
+    "a constant overload for the second argument": (
+        overloads("constexpr", "int x, long y", "int x, int y"),
+        "o[0] = pick(7, 1);",
+        7,
+    ),
+    "a constant overload for a structure": (
+        "struct V { int v; }; " + overloads("constexpr", "V x"),
+        "o[0] = pick(7);",
+        7,
+    ),
+    "a constant overload for a pointer to a constant": (
+        overloads("constexpr", "const float* x", "float* x").replace(
+            "return x;", "return x[0];"
+        ),
+        "o[0] = 7; o[0] = pick(o);",
+        7,
+    ),
+    "an overload for a variable of an inner block": (
+        overloads("constexpr", "long x"),
+        "long x = 1; { int x = 7; o[0] = pick(x); }",
+        7,
+    ),
+    "an overload for a local alias": (
+        "using I = long; " + overloads("constexpr", "long x"),
+        "using I = int; I x = 7; auto y = x; o[0] = pick(y);",
+        7,
+    ),
+    "a function that such an overload calls": (
+        f"constexpr {READ} constexpr int pick(long x) {{ return read(1); }} __device__ int pick(int x) {{ return x; }}",
+        "o[0] = pick(7);",
+        7,
+    ),
+    "a local alias": (FIELD, "using H = int; H x = 7; o[0] = x;", 7),
+    "a local typedef": (FIELD, "typedef int H; H x = 7; o[0] = x;", 7),
+    "a local alias in a cast": (FIELD, "using H = int; o[0] = (H)7.5f;", 7),
+    "a local alias in an inner block": (
+        FIELD,
+        "using H = int; if (o != nullptr) { H x[2] = {7, 1}; o[0] = x[0]; }",
+        7,
+    ),
+    "a local alias of a local alias": (
+        FIELD,
+        "using A = int; using H = A; using B = H; const B x = 7; o[0] = x;",
+        7,
+    ),
+    "a local structure": (FIELD, "struct H { int a; }; H x; x.a = 7; o[0] = x.a;", 7),
+    "a local enumeration": (FIELD, "enum H { A = 7 }; H x = A; o[0] = x;", 7),
+    "an alias in a structure": (
+        FIELD + "struct S { using H = int; H v; };",
+        "S x; x.v = 7; o[0] = x.v;",
+        7,
+    ),
+    "an alias in a base structure": (
+        FIELD
+        + "struct S { using T = H; int v; }; struct B { using T = int; }; struct D : B { T v; };",
+        "D d; d.v = 7; o[0] = d.v;",
+        7,
+    ),
+    "a local alias that nothing uses": (FIELD, "using T = H; o[0] = 7;", 7),
 }
 # Kernels that use it.
 USED = {
@@ -836,6 +930,58 @@ USED = {
         "struct S { H h; }; using T = S;",
         "T s; s.h.v = 7; o[0] = s.h.v;",
     ),
+    "a constant function": (f"constexpr {READ}", "o[0] = read(7);"),
+    "a constant function for the host and the device": (
+        overloads("__host__ __device__ constexpr", "int x", "long x"),
+        "o[0] = pick(7);",
+    ),
+    "a constant overload with a better conversion": (
+        overloads("constexpr", "int x", "long x"),
+        "o[0] = pick(7);",
+    ),
+    "a constant overload in one of two calls": (
+        overloads("constexpr", "long x"),
+        "o[0] = pick(7); o[1] = pick(7L);",
+    ),
+    "a constant overload for a variable of an inner block": (
+        overloads("constexpr", "long x"),
+        "int a = 1; { long a = 7; o[0] = pick(a); }",
+    ),
+    "a constant overload for a constant object": (
+        "struct V { int v; }; "
+        + overloads("constexpr", "const V& z, int x", "V& z, int x"),
+        "const V a = {1}; o[0] = pick(a, 7);",
+    ),
+    "a function that a local variable hides": (
+        f"constexpr {READ}",
+        "int read = 7; o[0] = ::read(read);",
+    ),
+    "a function with the name of a field": (
+        f"constexpr {READ}",
+        "struct S { int read; }; S s; s.read = 7; o[0] = read(s.read);",
+    ),
+    "a structure": (FIELD, "H x; x.v = 7; o[0] = x.v;"),
+    "a structure before a local alias": (
+        FIELD,
+        "H x; x.v = 7; using H = int; H y = 1; o[0] = x.v + y;",
+    ),
+    "a structure after a local alias": (
+        FIELD,
+        "{ using H = int; H y = 1; o[1] = y; } H x; x.v = 7; o[0] = x.v;",
+    ),
+    "a structure in the other branch": (
+        FIELD,
+        "if (o[1]) { using H = int; H y = 1; o[0] = y; } else { H x; x.v = 7; o[0] = x.v; }",
+    ),
+    "a local alias of the structure": (
+        FIELD,
+        "using A = H; using B = A; B x; x.v = 7; o[0] = x.v;",
+    ),
+    "an alias of the structure behind a local alias": (
+        FIELD + "using T = H;",
+        "using H = int; T x; x.v = 7; o[0] = x.v;",
+    ),
+    "a structure with the name of its variable": (FIELD, "H H; H.v = 7; o[0] = H.v;"),
 }
 
 
@@ -859,3 +1005,86 @@ def test_what_a_kernel_uses_is_refused(tmp_path, suffix, case):
         ImportRefused, match="the type of the expression cannot be told"
     ):
         crosstl.translate(str(path), backend="cuda", format_output=False)
+
+
+# The parameters of overloads, a call of them, and the number of the one that Clang takes.
+CHOICES = [
+    ("int x|long x|float x", "s", 0),
+    ("int x|double x", "f", 1),
+    ("long x|double x|unsigned char x", "2L", 0),
+    ("bool x|int x", "n < 2", 0),
+    ("char x|int x", "'a'", 0),
+    ("char x|int x", "'a' + 1", 1),
+    ("E x|int x|long x", "A", 0),
+    ("long x|int x", "A", 1),
+    ("int x|const V& x", "v", 1),
+    ("V& x|const V& x", "w", 1),
+    ("int& x|long x", "7", 1),
+    ("long& x|int x", "n", 1),
+    ("int* x|const void* x", "o", 0),
+    ("const int* x|bool x", "o", 0),
+    ("long x|const int* x", "&n", 1),
+    ("unsigned x|int x", "sizeof(int) > 1 ? 1u : 2u", 0),
+    ("int x, float y|int x, int y", "s, c", 1),
+    ("int x, int y = 1|float x", "f", 1),
+    ("long long x|int x", "(long long)n", 0),
+    ("const long& x|const int& x", "n * 2", 1),
+]
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("parameters, arguments, taken", CHOICES)
+def test_a_call_uses_the_overload_that_it_means(
+    tmp_path, suffix, parameters, arguments, taken
+):
+    """Each overload but the one that the call means could stop the import."""
+    path = tmp_path / f"program{suffix}"
+    parameters = parameters.split("|")
+    for number, _ in enumerate(parameters):
+        bodies = ["{ return 1; }"] * len(parameters)
+        bodies[number] = UNKNOWN_BODY.replace("return x +", "return")
+        functions = " ".join(
+            f"constexpr int pick({given}) {body}"
+            for given, body in zip(parameters, bodies)
+        )
+        path.write_text(
+            f"struct V {{ int v; }}; enum E {{ A = 7 }}; {functions}\n"
+            'extern "C" __global__ void k(int* o) { short s = 1; int n = 1; float f = 1; char c = 1; V v; '
+            f"const V w = {{1}}; v.v = 1; o[0] = pick({arguments}); }}",
+            encoding="utf-8",
+        )
+        if number == taken:
+            with pytest.raises(ImportRefused, match="cannot be told"):
+                crosstl.translate(str(path), backend="cgl", format_output=False)
+        else:
+            crosstl.translate(str(path), backend="cgl", format_output=False)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_the_choice_of_overloads_grows_with_the_program(tmp_path, suffix, monkeypatch):
+    compared = []
+    rank = OverloadRanks.rank
+    monkeypatch.setattr(
+        OverloadRanks,
+        "rank",
+        lambda *arguments: compared.append(1) or rank(*arguments),
+    )
+    counts = []
+    for size in (20, 40):
+        compared.clear()
+        path = tmp_path / f"program{suffix}"
+        functions = " ".join(
+            f"struct V{n} {{ int v; }}; constexpr int pick(V{n} x) {{ return x.v; }}"
+            for n in range(size)
+        )
+        calls = " ".join(
+            f"V{n} v{n}; v{n}.v = 1; o[0] = pick(v{n}); o[1] = pick(v{n});"
+            for n in range(size)
+        )
+        path.write_text(
+            f'{FIELD}{functions}\nextern "C" __global__ void k(int* o) {{ {calls} }}',
+            encoding="utf-8",
+        )
+        crosstl.translate(str(path), backend="cgl", format_output=False)
+        counts.append(len(compared))
+    assert counts == [20, 40]

@@ -123,7 +123,7 @@ def refuse_unknown_types(program, types, refuse):
         _is_unknown(*text) for _, texts in items for text in texts
     ):
         return False
-    used = used_on_device(program)
+    used = used_on_device(program, types)
     has_device_code = any(isinstance(node, FunctionNode) for node in used.values())
     marked = False
     reasons = {}

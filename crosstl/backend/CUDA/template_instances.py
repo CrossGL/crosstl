@@ -1191,6 +1191,8 @@ class TypeReader:
         # What DeducedTypes looks up besides: variables of the program, enumerators, and the declaration it rewrites.
         self.variables, self.enumerators, self.integers = {}, {}, {}
         self.place = None
+        # What tells the types of names where a walk of the program is, with ``variable_type`` and ``plain_type``.
+        self.names = None
         for name in (*_PROGRAM_LISTS, "structs"):
             for item in getattr(program, name, None) or []:
                 if isinstance(item, FunctionNode):
@@ -1225,6 +1227,22 @@ class TypeReader:
         ]:
             if isinstance(item, FunctionNode) and not template_parameters(item):
                 methods.setdefault(str(item.name), []).append(item)
+
+    def add_enumeration(self, node):
+        """Know the enumerators of ``node``, and what they are promoted to."""
+        kind = str(node.name or "")
+        if not kind:
+            return
+        scoped = getattr(node, "is_scoped", False)
+        if not scoped:
+            self.integers[kind] = promoted_type(
+                getattr(node, "underlying_type", None) or "int"
+            )
+        for member in node.members or ():
+            name = str(member[0] if isinstance(member, (list, tuple)) else member)
+            self.enumerators[f"{kind}::{name}"] = kind
+            if not scoped:
+                self.enumerators[name] = kind
 
     def owner_of(self, function):
         """The structure that has the member function ``function``, or ``None``."""
@@ -1360,6 +1378,8 @@ class TypeReader:
 
     def integer_of(self, text):
         """The integer that a value of the enumeration ``text`` without a scope is promoted to, or ``text``."""
+        if self.names is not None and text is not None:
+            text = self.names.plain_type(text)
         if not self.integers or text is None:
             return text
         return self.integers.get(" ".join(_record_words(text)), text)
@@ -1417,6 +1437,8 @@ class TypeReader:
         vtype = self.members.get(owner.strip(), {}).get(member.strip())
         if vtype:
             return vtype
+        if self.names is not None:
+            return self.names.variable_type(name)
         # The nodes are kept, not their types, which a pass may rewrite between two questions.
         known = self._declarations.get(id(caller))
         if known is None or known[0] is not caller:

@@ -544,18 +544,8 @@ class DeducedTypes:
             str(item.name): item for item in items if isinstance(item, VariableNode)
         }
         for item in items:
-            if isinstance(item, EnumNode) and item.name:
-                kind = str(item.name)
-                scoped = getattr(item, "is_scoped", False)
-                if not scoped:
-                    self.types.integers[kind] = promoted_type(
-                        getattr(item, "underlying_type", None) or "int"
-                    )
-                for member in item.members or ():
-                    name = str(member[0] if isinstance(member, tuple) else member)
-                    self.types.enumerators[f"{kind}::{name}"] = kind
-                    if not scoped:
-                        self.types.enumerators[name] = kind
+            if isinstance(item, EnumNode):
+                self.types.add_enumeration(item)
             if isinstance(item, (TypeAliasNode, VariableNode)):
                 self.name_types(item, outside)
         for record in items:
