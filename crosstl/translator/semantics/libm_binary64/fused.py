@@ -6,6 +6,10 @@ significant word first. Normalize the product and addend to bit 126, leaving one
 Alignment can discard bits only when the exponents differ by at least 22. In particular
 near cancellation is exact. For a larger difference, jamming the discarded bits into the
 lowest bit preserves which side of a rounding boundary the exact sum lies on.
+
+Quiet an input NaN by setting the quiet bit alone, preserving its sign and payload.
+With multiple NaNs, use the first in argument order.
+Only an invalid operation without a NaN input needs a newly generated NaN.
 """
 
 from .bits import BITS, PREFIX
@@ -159,15 +163,14 @@ _FMA_CODE = f"""double {FMA}(double x, double y, double z) {{
     int ex = int((a.y >> 20u) & 2047u);
     int ey = int((b.y >> 20u) & 2047u);
     int ez = int((c.y >> 20u) & 2047u);
-    a.y = a.y & 0xFFFFFu;
-    b.y = b.y & 0xFFFFFu;
-    c.y = c.y & 0xFFFFFu;
-    bool zeroProduct = (ex == 0 && (a.x | a.y) == 0u) || (ey == 0 && (b.x | b.y) == 0u);
+    uint ax = a.y & 0xFFFFFu;
+    uint bx = b.y & 0xFFFFFu;
+    uint cx = c.y & 0xFFFFFu;
+    bool zeroProduct = (ex == 0 && (a.x | ax) == 0u) || (ey == 0 && (b.x | bx) == 0u);
     if (ex == 2047 || ey == 2047 || ez == 2047) {{
-        if ((ex == 2047 && (a.x | a.y) != 0u) || (ey == 2047 && (b.x | b.y) != 0u)
-                || (ez == 2047 && (c.x | c.y) != 0u)) {{
-            return {BITS}(0x7FF80000u, 0u);
-        }}
+        if (ex == 2047 && (a.x | ax) != 0u) {{ return {BITS}(a.y | 0x80000u, a.x); }}
+        if (ey == 2047 && (b.x | bx) != 0u) {{ return {BITS}(b.y | 0x80000u, b.x); }}
+        if (ez == 2047 && (c.x | cx) != 0u) {{ return {BITS}(c.y | 0x80000u, c.x); }}
         if (ex == 2047 || ey == 2047) {{
             if (zeroProduct || (ez == 2047 && ps != zs)) {{ return {BITS}(0x7FF80000u, 0u); }}
             return {BITS}(ps | 0x7FF00000u, 0u);
@@ -175,12 +178,12 @@ _FMA_CODE = f"""double {FMA}(double x, double y, double z) {{
         return z;
     }}
     if (zeroProduct) {{
-        if (ez == 0 && (c.x | c.y) == 0u) {{ return {BITS}(ps & zs, 0u); }}
+        if (ez == 0 && (c.x | cx) == 0u) {{ return {BITS}(ps & zs, 0u); }}
         return z;
     }}
-    a.y = a.y | (ex != 0 ? 0x100000u : 0u);
-    b.y = b.y | (ey != 0 ? 0x100000u : 0u);
-    c.y = c.y | (ez != 0 ? 0x100000u : 0u);
+    a.y = ax | (ex != 0 ? 0x100000u : 0u);
+    b.y = bx | (ey != 0 ? 0x100000u : 0u);
+    c.y = cx | (ez != 0 ? 0x100000u : 0u);
     uvec4 product = {_PRODUCT}(a, b);
     int ptop = {TOP}(product);
     int pe = (ex == 0 ? 1 : ex) + (ey == 0 ? 1 : ey) - 2150 + ptop;

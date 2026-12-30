@@ -89,6 +89,38 @@ def test_single_rounding(tmp_path, suffix, target):
             assert _bits(value) == _bits(expected), (row, value.hex())
 
 
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx", "slang", "rust"])
+def test_fma_quiets_nans_without_losing_sign_or_payload(tmp_path, target):
+    # Pass integer words to avoid quieting signaling NaNs on the host.
+    # Each row contains one NaN. Neither a preference between multiple
+    # NaNs nor the encoding of a newly generated NaN is assumed here.
+    one = 0x3FF0000000000000
+    quiet = 1 << 51
+    guard = 0xA01B04058D113579
+    inputs, expected = [], []
+    for nan in (
+        0x7FF0000000000025,
+        0xFFF1456700000000,
+        0x7FF8ABCD00000001,
+        0xFFF800000000001D,
+    ):
+        for row in ((nan, one, one), (one, nan, one), (one, one, nan)):
+            inputs.extend(row)
+            expected.append(nan | quiet)
+    n = len(expected)
+    result, original = kernel_values(
+        tmp_path,
+        _KERNEL,
+        target,
+        [("Q", [guard] * (n + 2)), ("Q", inputs)],
+        n,
+        suffix=".cu",
+        source_options=_OPTIONS,
+    )
+    assert original == inputs
+    assert result == [guard, *expected, guard]
+
+
 def _translate(tmp_path, source, suffix=".cgl", target="opengl"):
     path = tmp_path / ("kernel" + suffix)
     path.write_text(source, encoding="utf-8")
