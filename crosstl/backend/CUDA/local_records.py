@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import StructNode
+from .local_names import outer_uses, visible_names
 from .member_definitions import Tokens, _is_scope
 from .static_local_memory import _nodes
 
@@ -21,7 +22,6 @@ __all__ = ["place_local_records", "refuse_local_records"]
 _WORD = re.compile(r"[A-Za-z_]\w*")
 _RECORDS = {"struct", "class", "union"}
 _DEVICE = {"__device__", "__global__"}
-_NAME_DECLARATIONS = {"const", "constexpr", "static", "using", "typedef", "enum"}
 _LEVELS = 256
 
 
@@ -42,13 +42,13 @@ def place_local_records(tokens, value, renamed_token, record_at, start_of):
                 for name, start, opened, closed in _device_functions(source)
                 if (found := _records(source, opened, closed, record_at))
                 and any(_needs_program_scope(source, record) for record in found)
-                and not _uses_local_names(source, start, opened, closed, found)
+                and not _uses_local_names(source, start, name, found, record_at)
             ),
             None,
         )
         if found is None:
             break
-        tokens = _place(source, tokens, renamed_token, start_of, *found)
+        tokens = _place(source, tokens, renamed_token, start_of, record_at, *found)
     return tokens
 
 
@@ -136,43 +136,24 @@ def _needs_program_scope(source, record) -> bool:
     return bool(record.bases or {"(", "=", "{"} & set(body))
 
 
-def _uses_local_names(source, start, opened, closed, records) -> bool:
-    """Whether a structure names a template parameter, a constant or a type that the function declares."""
-    text = source.text
-    names = set()
-    if text[start] == "template":
-        names.update(source.template_header(start)[0])
-    index = opened + 1
-    inside = {
-        at for record in records for at in range(record.keyword, record.closed + 1)
-    }
-    while index < closed:
-        if index in inside or text[index] not in _NAME_DECLARATIONS:
-            index += 1
-            continue
-        while index < closed and text[index] != ";" and index not in inside:
-            if _WORD.fullmatch(text[index]):
-                names.add(text[index])
-            index += 1
+def _uses_local_names(source, start, name, records, record_at) -> bool:
+    """Whether a structure of the function ``name`` at ``start`` names something that the function declares.
+
+    The other structures move with it.
+    """
+    moved = {source.text[record.name] for record in records} | {name}
     for record in records:
-        body = text[record.opened + 1 : record.closed]
-        declared = {
-            word
-            for before, word, after in zip(body, body[1:], body[2:])
-            if after in (";", ",", "=", "[", "{", "(", ")")
-            and (_WORD.fullmatch(before) or before in ("*", "&", ">"))
-            and before not in ("return", "case", "else", "new")
-        }
-        if (names - declared - _KNOWN_WORDS) & set(body):
+        names = visible_names(source, start, record.keyword, record_at)
+        if outer_uses(
+            source,
+            record.name + 1,
+            record.closed + 1,
+            record_at,
+            set(names) - moved,
+            [record],
+        ):
             return True
     return False
-
-
-# Words of a constant's declaration that are no names of the function.
-_KNOWN_WORDS = frozenset(
-    "const constexpr static using typedef enum struct class union unsigned signed int float double char bool short "
-    "long void auto size_t true false __device__ __constant__ __shared__ volatile".split()
-)
 
 
 def _block_end(source, record):
@@ -188,16 +169,18 @@ def _block_end(source, record):
     return len(source.text) - 1
 
 
-def _place(source, tokens, renamed_token, start_of, function, start, record, block):
+def _place(
+    source, tokens, renamed_token, start_of, record_at, function, start, record, block
+):
     text, at = source.text, source.at
     name = text[record.name]
     placed = f"{function}_{name}"
     while placed in text:
         placed += "_"
     tokens = list(tokens)
-    for index in range(record.keyword, block):
-        if text[index] == name and text[index - 1] not in (".", "->", "::"):
-            tokens[at[index]] = renamed_token(tokens[at[index]], placed)
+    uses = outer_uses(source, record.name + 1, block, record_at, {name}, [record])
+    for index in (record.name, *uses):
+        tokens[at[index]] = renamed_token(tokens[at[index]], placed)
     first, last = at[record.keyword], at[record.closed]
     moved = tokens[first : last + 1]
     semicolon = next(token for token, word in zip(_at(tokens, at), text) if word == ";")

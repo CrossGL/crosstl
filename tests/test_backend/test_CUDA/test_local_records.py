@@ -61,10 +61,41 @@ BODIES = {
         [11, 4],
     ),
 }
+BODIES |= {
+    "initial value that names a member": (
+        "int x = 11; struct S { int x = 4; int y = x + 1; }; S s{}, t{7}; o[0] = s.y; o[1] = t.y;",
+        [5, 8],
+    ),
+    "field with the name of the structure": (
+        "struct V { int a = 4; }; struct Holder { int V; int get() { return V + 1; } }; Holder h{};"
+        "h.V = 3; V v{}; o[0] = h.V + v.a; o[1] = h.get();",
+        [7, 4],
+    ),
+    "variables with the name of the structure": (
+        "struct V { int a = 4; }; V v{}; { int V = 3; o[1] = V; }"
+        "for (int V = 0; V < 2; V++) o[1] += V; V w{}; o[0] = v.a + w.a;",
+        [8, 4],
+    ),
+    "parameter with the name of a constant": (
+        "constexpr int C = 5; struct S { int a = 1; int get(int C) { return C + a; } }; S s{}; o[0] = s.get(C);",
+        [6, 4],
+    ),
+    "constant behind the structure": (
+        "struct S { int a = 1; int get() { return SIZE + a; } }; constexpr int SIZE = 5; S s{}; o[0] = s.get();",
+        [21, 4],
+    ),
+    "constant of a block before the structure": (
+        "{ constexpr int SIZE = 5; o[1] = SIZE; } struct S { int a = SIZE; }; S s{}; o[0] = s.a;",
+        [20, 5],
+    ),
+}
 CALLER = """
 float* o;
 void compute_main() { int v[2] = {3, 4}; k(v); o[0] = v[0]; o[1] = v[1]; }
 """
+
+
+SIZE = "constexpr int SIZE = 20;\n"
 
 
 @pytest.fixture(params=["cu", "hip"])
@@ -86,7 +117,7 @@ def in_a_kernel(body):
 def test_a_local_structure_does_what_its_source_does(
     tmp_path, translate, target, body, expected
 ):
-    code = translate(in_a_kernel(body), target) + CALLER
+    code = translate(SIZE + in_a_kernel(body), target) + CALLER
     assert run_on_host(tmp_path, code, {"o": [0, 0]})["o"] == expected
 
 
@@ -139,6 +170,139 @@ template <> struct F<0> { static constexpr int value = 1; }; }
 def test_a_structure_that_needs_a_name_of_the_function_is_refused(translate, body):
     with pytest.raises(Exception, match="names something that the function declares"):
         translate(in_a_kernel(body))
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        "int value() { return C + a; } int get(int C) { return C; }",
+        "int value() { return a * C; }",
+        "int value() { int r = C; int C = 3; return r + C; }",
+        "int value() { { int C = 3; a += C; } return a + C; }",
+        "int value() { for (int C = 0; C < 3; C++) a += C; return a + C; }",
+        "int value() { for (int C = 0; C < 3; C++) { a += C; } return a + C; }",
+        "int value() { return a ? C : 2; }",
+        "int value() { switch (a) { case C: return 1; default: return 3; } }",
+        "int value() { return twice<C>(); }",
+        "S() : a(C) {} int value() { return a; }",
+        "enum class E { B, C }; int value() { return C; }",
+        "int b[C]; int value() { return b[0]; }",
+        "int b = C; int value() { return b; }",
+        "int b{C}; int value() { return b; }",
+    ],
+)
+@pytest.mark.parametrize("constant", ["constexpr int C = 5", "enum { B, C = 5 }"])
+def test_a_constant_that_moving_would_replace_is_refused(translate, constant, members):
+    source = "constexpr int C = 20;\ntemplate <int N> __device__ int twice() { return N * 2; }\n"
+    body = (
+        f"{constant}; struct S {{ int a = 1; {members} }}; S s{{}}; o[0] = s.value();"
+    )
+    with pytest.raises(Exception, match="names something that the function declares"):
+        translate(source + in_a_kernel(body))
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        "int value(int C = 3) { return C + a; }",
+        "int value() { { int C = 3; a += C; } return a; }",
+        "int value() { for (int C = 0, i = 1; C < 3; C++) { a += C * i; } return a; }",
+        "int value() { return C + a; } int C = 3;",
+        "int b = 1, C = 3; int value() { return C + a; }",
+        "int value() { int b = 1 < 3, C = 3; return C + b; }",
+        "int value() { int* C = &a; return *C + 3; }",
+        "S(int C) : a(C + 1) {} S() : S(3) {} int value() { return a; }",
+    ],
+)
+def test_a_structure_that_declares_the_name_itself_moves(translate, members):
+    if members.startswith("S("):
+        body = f"constexpr int C = 5; struct S {{ int a; {members.replace(' S() : S(3) {}', '')} }}; S s(3);"
+    else:
+        body = f"constexpr int C = 5; struct S {{ int a = 1; {members} }}; S s{{}};"
+    code = translate(in_a_kernel(f"{body} o[0] = s.value();"))
+    assert re.search(r"struct k_S\b", code)
+
+
+DEFAULTS = "struct S { int x = 4; int y = x + 1; };\n"
+INITIAL = {
+    "empty braces": (DEFAULTS, "int x = 11; S s{}; o[0] = s.y;", [5, 4]),
+    "a given member": (DEFAULTS, "int x = 11; S s{7}; o[0] = s.y;", [8, 4]),
+    "designated": (
+        DEFAULTS,
+        "int x = 11; S s{.y = 2}; o[0] = s.x; o[1] = s.y;",
+        [4, 2],
+    ),
+    "temporary": (DEFAULTS, "int x = 11; o[0] = S{}.y; o[1] = S{x}.y;", [5, 12]),
+    "array": (
+        DEFAULTS,
+        "int x = 11; S s[2] = {{1}, {}}; o[0] = s[0].y; o[1] = s[1].y;",
+        [2, 5],
+    ),
+    "loop": (
+        DEFAULTS,
+        "o[0] = 0; for (int x = 0; x < 3; x++) { S s{x}; o[0] += s.y; }",
+        [6, 4],
+    ),
+    "assignment": (
+        DEFAULTS,
+        "int x = 11; S s{1, 2}; s = {}; o[0] = s.y; s = S{8}; o[1] = s.y;",
+        [5, 9],
+    ),
+    "without a local variable": (DEFAULTS, "S s{}; o[0] = s.y;", [5, 4]),
+    "this": (
+        "struct S { int x = 4; int y = this->x + 1; };\n",
+        "S s{}; o[0] = s.y;",
+        [5, 4],
+    ),
+    "member function": (
+        "struct S { int x = 4; int y = more() + 1; __device__ int more() { return x; } };\n",
+        "S s{}; o[0] = s.y;",
+        [5, 4],
+    ),
+    "constant": (
+        SIZE + "struct S { int y = SIZE + 1; };\n",
+        "int SIZE = 11; S s{}; o[0] = s.y; o[1] = SIZE;",
+        [21, 11],
+    ),
+    "nested": (
+        DEFAULTS + "struct T { S s{}; int z = 1; };\n",
+        "int x = 11; T t{}; o[0] = t.s.y + t.z;",
+        [6, 4],
+    ),
+    "members without a value": (
+        "struct Q { int a; int b; }; struct S { int x; int p[2]; Q q; int y = x + 1; };\n",
+        "int x = 11; S s{1}; o[0] = s.p[1] + s.q.b; o[1] = s.y;",
+        [0, 2],
+    ),
+}
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "structure, body, expected", INITIAL.values(), ids=list(INITIAL)
+)
+def test_an_initial_value_reads_the_members_of_its_structure(
+    tmp_path, translate, target, structure, body, expected
+):
+    code = translate(structure + in_a_kernel(body), target) + CALLER
+    assert run_on_host(tmp_path, code, {"o": [0, 0]})["o"] == expected
+
+
+@pytest.mark.parametrize(
+    "body, message",
+    [
+        ("int x = 2; T t{x++, x++}; o[0] = t.z;", "depend on their order"),
+        ("U u{{5, 6}}; o[0] = u.z;", "values for the array 'p'"),
+    ],
+)
+def test_values_that_no_function_can_take_are_refused(translate, body, message):
+    structures = (
+        "struct T { int x = 4; int y = 5; int z = x + y; };\n"
+        "struct U { int p[2]; int z = p[1]; };\n"
+    )
+    with pytest.raises(Exception, match=message) as refused:
+        translate(structures + in_a_kernel(body))
+    assert getattr(refused.value, "code", None)
 
 
 def test_a_structure_with_plain_members_stays_as_it_was(translate):
