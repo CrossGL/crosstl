@@ -1712,20 +1712,31 @@ class HLSLCodeGen(
                 for func in generic_function_specializations.values()
             }
         )
-        self.comparison_sampler_parameters = self.collect_comparison_sampler_parameters(
-            ast
-        )
-        self.regular_sampler_parameters = self.collect_regular_sampler_parameters(ast)
-        self.comparison_sampler_struct_members = self.collect_sampler_struct_members(
-            ast,
-            self.comparison_sampler_parameters,
-            self.comparison_texture_function_names(),
-        )
-        self.regular_sampler_struct_members = self.collect_sampler_struct_members(
-            ast,
-            self.regular_sampler_parameters,
-            self.regular_texture_function_names(),
-        )
+        sampling = self.has_sampling_calls(ast)
+        if sampling:
+            self.comparison_sampler_parameters = (
+                self.collect_comparison_sampler_parameters(ast)
+            )
+            self.regular_sampler_parameters = self.collect_regular_sampler_parameters(
+                ast
+            )
+            self.comparison_sampler_struct_members = (
+                self.collect_sampler_struct_members(
+                    ast,
+                    self.comparison_sampler_parameters,
+                    self.comparison_texture_function_names(),
+                )
+            )
+            self.regular_sampler_struct_members = self.collect_sampler_struct_members(
+                ast,
+                self.regular_sampler_parameters,
+                self.regular_texture_function_names(),
+            )
+        else:
+            self.comparison_sampler_parameters = {}
+            self.regular_sampler_parameters = {}
+            self.comparison_sampler_struct_members = set()
+            self.regular_sampler_struct_members = set()
         self.function_parameter_names = collect_function_parameter_names(functions)
         self.function_parameter_types = self.collect_function_parameter_types(functions)
         self.function_overloads = self.collect_function_overloads(functions)
@@ -1813,12 +1824,15 @@ class HLSLCodeGen(
         # After the software subgroup contract, whose recursive-helper diagnostic is more specific.
         validate_hlsl_call_cycles(ast)
         self.validate_global_resource_shadows(ast)
-        self.global_mixed_sampler_names = self.collect_global_mixed_sampler_names(ast)
-        self.global_mixed_sampler_aliases = {
-            name: self.hlsl_comparison_sampler_alias_name(name)
-            for name in self.global_mixed_sampler_names
-        }
-        self.validate_explicit_sampler_role_conflicts(ast)
+        if sampling:
+            self.global_mixed_sampler_names = self.collect_global_mixed_sampler_names(
+                ast
+            )
+            self.global_mixed_sampler_aliases = {
+                name: self.hlsl_comparison_sampler_alias_name(name)
+                for name in self.global_mixed_sampler_names
+            }
+            self.validate_explicit_sampler_role_conflicts(ast)
         self.hlsl_program_functions = None
         code = "\n"
         code += source_license_comments(ast, "directx")
@@ -1860,19 +1874,27 @@ class HLSLCodeGen(
         self.keep_program_functions(ast)
         self.hlsl_atomic_resources.prepare(ast)
         self.storage_parameter_texels.prepare(ast, walk=self.walk_ast)
-        comparison_texture_names, comparison_sampler_names = (
-            self.collect_comparison_resources(ast)
-        )
-        self.implicit_texture_sampler_parameters = (
-            self.collect_implicit_texture_sampler_parameters(ast)
-        )
-        comparison_sampler_names |= self.collect_comparison_sampler_arguments(
-            ast, self.comparison_sampler_parameters
-        )
-        comparison_texture_names |= self.collect_implicit_comparison_texture_arguments(
-            ast, self.implicit_texture_sampler_parameters
-        )
-        sampler_parameter_names = self.collect_sampler_parameter_names(ast)
+        if self.has_sampling_calls(ast):
+            comparison_texture_names, comparison_sampler_names = (
+                self.collect_comparison_resources(ast)
+            )
+            self.implicit_texture_sampler_parameters = (
+                self.collect_implicit_texture_sampler_parameters(ast)
+            )
+            comparison_sampler_names |= self.collect_comparison_sampler_arguments(
+                ast, self.comparison_sampler_parameters
+            )
+            comparison_texture_names |= (
+                self.collect_implicit_comparison_texture_arguments(
+                    ast, self.implicit_texture_sampler_parameters
+                )
+            )
+            sampler_parameter_names = self.collect_sampler_parameter_names(ast)
+        else:
+            comparison_texture_names = set()
+            comparison_sampler_names = set()
+            self.implicit_texture_sampler_parameters = {}
+            sampler_parameter_names = set()
         declared_sampler_names = set()
         explicit_sampler_names = set()
         for node in global_vars:

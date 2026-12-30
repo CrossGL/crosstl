@@ -249,3 +249,30 @@ def test_without_storage_image_parameters_no_texel_call_site_walk(
     generator = HLSLCodeGen()
     assert function in generator.generate(crosstl.translator.parse(source))
     assert not walks
+
+
+def test_sampler_roles_need_a_sampling_call(monkeypatch):
+    generator = HLSLCodeGen()
+    expected = HLSLCodeGen().generate(crosstl.translator.parse(COMPUTE))
+    source = SAMPLED.replace("texture(map, uvz)", "textureCompare(map, uvz.xy, uvz.z)")
+    sampled = generator.generate(crosstl.translator.parse(source))
+    assert "SamplerComparisonState" in sampled
+
+    def unexpected_scan(*args):
+        pytest.fail("a scalar compute shader has no sampler roles to infer")
+
+    with monkeypatch.context() as patch:
+        for name in (
+            "collect_comparison_sampler_parameters",
+            "collect_regular_sampler_parameters",
+            "collect_implicit_texture_sampler_parameters",
+            "collect_comparison_resources",
+            "validate_explicit_sampler_role_conflicts",
+        ):
+            patch.setattr(generator, name, unexpected_scan)
+        assert generator.generate(crosstl.translator.parse(COMPUTE)) == expected
+        assert not generator.implicit_texture_sampler_parameters
+        assert not generator.comparison_sampler_parameters
+        assert not generator.regular_sampler_parameters
+
+    assert generator.generate(crosstl.translator.parse(source)) == sampled
