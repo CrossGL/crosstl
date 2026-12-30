@@ -271,6 +271,20 @@ def test_views_of_two_buffers_and_their_lengths(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", TARGETS)
+def test_atomics_on_a_view_of_one_of_two_buffers(tmp_path, target):
+    body = """
+        uint* p = (uint*)(uint16_t*)words;
+        if (outp[1] == 1u) { p = (uint*)(uint16_t*)other; }
+        outp[0] = atomicAdd(p[1], 3u);
+    """
+    buffers = [[1, 2], [5, 6], [0, 1]]
+    words, other, outp = _results(
+        tmp_path, target, CROSSGL.format(body=body), ".cgl", buffers
+    )
+    assert (words, other, outp) == ([1, 2], [5, 9], [6, 1])
+
+
+@pytest.mark.parametrize("target", TARGETS)
 def test_an_entry_point_moves_its_own_buffer_parameters(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
@@ -291,8 +305,6 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
 @pytest.mark.parametrize(
     "body",
     [
-        # Atomics on one of two buffers.
-        "uint* p = (uint*)(uint16_t*)words; p = (uint*)(uint16_t*)other; outp[0] = atomicAdd(p[1], 1u);",
         # A write through a 64-bit view that moves over a local array.
         "uint local[4]; uint64_t* p = (uint64_t*)local; p++; p[0] = uint64_t(words[0]); outp[0] = local[3];",
     ],

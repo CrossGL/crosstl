@@ -9475,20 +9475,20 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
             using namespace metal;
 
             void select_row(
-                device atomic_uint* input,
-                device atomic_uint* other,
+                device atomic_ulong* input,
+                device atomic_ulong* other,
                 int selected) {
-              device atomic_uint* rows[2];
+              device atomic_ulong* rows[2];
               for (int i = 0; i < 2; ++i) {
                 rows[i] = i == 0 ? input : other;
               }
-              atomic_fetch_add_explicit(rows[selected], 1, memory_order_relaxed);
+              atomic_max_explicit(rows[selected], 1ul, memory_order_relaxed);
             }
 
             kernel void pointer_array(
-                device atomic_uint* input [[buffer(0)]],
+                device atomic_ulong* input [[buffer(0)]],
                 constant int& selected [[buffer(2)]],
-                device atomic_uint* other [[buffer(3)]]) {
+                device atomic_ulong* other [[buffer(3)]]) {
               select_row(input, other, selected);
             }
             """).strip(),
@@ -9671,10 +9671,10 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
-                        threadgroup atomic_uint left;
-                        threadgroup atomic_uint right[8];
-                        threadgroup atomic_uint* selected = (lid == 0u) ? &left : right;
-                        atomicAdd(selected[0], 1u);
+                        threadgroup atomic_ulong left;
+                        threadgroup atomic_ulong right[8];
+                        threadgroup atomic_ulong* selected = (lid == 0u) ? &left : right;
+                        atomicMax(selected[0], 1ul);
                     }
                 }
             }
