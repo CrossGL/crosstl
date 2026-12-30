@@ -1147,10 +1147,10 @@ class DirectXWaveIntrinsicMixin:
                     else self.generate_expression_with_expected(args[2], logical_half)
                 )
                 value = self.hlsl_half_storage.convert(logical_half, value, encode=True)
-                storage_access = self.generate_hlsl_resource_pointer_access(
-                    args[0], args[1], require_write=True, physical=True
+                place = self.hlsl_half_storage.place(
+                    logical_half, args[0], args[1], write=True
                 )
-                store = f"{storage_access} = {value}"
+                store = f"{place} = {value}"
                 return (
                     store
                     if statement_context

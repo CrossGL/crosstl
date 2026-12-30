@@ -754,6 +754,9 @@ class OpenGLResourceSpecializationMixin:
             "param_type",
             getattr(parameter, "vtype", None),
         )
+        if isinstance(raw_type, PointerType):
+            # A pointer to arrays is no array.
+            return None
         extent_expression = None
         element_type = None
         if isinstance(raw_type, ArrayType):

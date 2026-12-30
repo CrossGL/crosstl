@@ -1,0 +1,1 @@
+- Buffers of Metal's bfloat matrices (`device bfloat4x4* m`): whole matrices can be stored, copied through references and pointers and converted to `half4x4` and `float4x4` in every target. HLSL output read them without the structure that holds each one, and Slang, CUDA and HIP output converted the bits of an element as if they were its value.
