@@ -16,7 +16,8 @@ of them somewhere:
 * the generator writes no WGSL attribute for ``@ offset`` or ``@ align``.
 
 The generator keeps its typed declaration of a block when WGSL places every scalar of it at the byte the block's
-layout gives it and the uniform address space accepts the struct (:func:`typed_layout_matches`). Any other block is
+layout gives it and the uniform address space accepts the struct (:func:`typed_layout_matches`), unless the program
+reads an array of scalars as a whole: its elements are structures of 16 bytes in that declaration. Any other block is
 declared as ``registers: array<vec4<T>, N>``, the block's bytes in 16-byte registers, and each read of a member, or
 of an element, column or struct member inside one, is built from the words at the offsets the layout gives them::
 
@@ -45,6 +46,7 @@ from ..ast import (
     MemberAccessNode,
 )
 from ..refusals import WGSLRefusal
+from ..semantics.rewrite import iter_subtree_nodes
 from .buffer_member_layout import (
     member_explicit_offset,
     member_is_packed,
@@ -351,8 +353,24 @@ def _holds_placements(structs, members, stack=()):
     return False
 
 
-def _register_block(codegen, cbuffer, structs):
-    """The register block a constant block needs, or ``None`` when its typed declaration is exact."""
+def _names_without_subscript(functions):
+    """The names that ``functions`` use as whole values, outside ``name[index]``."""
+    nodes = [node for function in functions for node in iter_subtree_nodes(function)]
+    subscripted = {
+        id(node.array_expr) for node in nodes if isinstance(node, ArrayAccessNode)
+    }
+    return {
+        node.name
+        for node in nodes
+        if isinstance(node, IdentifierNode) and id(node) not in subscripted
+    }
+
+
+def _register_block(codegen, cbuffer, structs, whole):
+    """The register block a constant block needs, or ``None`` when its typed declaration serves the program.
+
+    ``whole`` are the names that the program reads as whole values.
+    """
     for member in getattr(cbuffer, "members", None) or []:
         codegen.validate_cbuffer_member(cbuffer, member)
     layout = block_layout(cbuffer)
@@ -364,7 +382,13 @@ def _register_block(codegen, cbuffer, structs):
             raise HlslLayoutError(
                 "only float, int, uint and bool members have 4-byte words"
             )
-        if typed_layout_matches(layout_type, placements, layout):
+        copied = any(
+            placement.name in whole
+            and placement.layout_type.kind == "array"
+            and placement.layout_type.element.kind == "scalar"
+            for placement in placements
+        )
+        if not copied and typed_layout_matches(layout_type, placements, layout):
             return None
         extent = max(
             offset
@@ -398,16 +422,17 @@ def _register_block(codegen, cbuffer, structs):
     )
 
 
-def plan_uniform_registers(codegen, cbuffers, structs):
-    """The register plan of a program's constant blocks, or ``None`` when every typed declaration is exact."""
+def plan_uniform_registers(codegen, cbuffers, structs, functions=()):
+    """The register plan of a program's constant blocks, or ``None`` when typed declarations serve them all."""
     struct_nodes = {
         getattr(struct, "name", None): struct
         for struct in structs
         if isinstance(getattr(struct, "name", None), str)
     }
     blocks = {}
+    whole = _names_without_subscript(functions) if cbuffers else ()
     for cbuffer in cbuffers:
-        block = _register_block(codegen, cbuffer, struct_nodes)
+        block = _register_block(codegen, cbuffer, struct_nodes, whole)
         if block is not None:
             blocks[cbuffer.name] = block
     if not blocks:

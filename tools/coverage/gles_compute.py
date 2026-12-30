@@ -111,6 +111,17 @@ def accepts(result: Result) -> bool:
     """Only kernels with a known storage layout and workgroup size have a reference."""
     from . import comparison_masks, execution, gles_image_functions, gles_shared
 
+    if result.feature.name == "barrier":
+        return (
+            result.feature == gles_shared.BARRIER
+            and result.direction in {"input", "output"}
+            and not result.into
+            and not result.reference
+            and execution.THREADS == 64
+            and len(result.sources) == 2
+            and gles_shared.barrier_schedule(result.sources[0]) is not None
+        )
+
     if result.feature.name in gles_shared.PROBES:
         return gles_shared.accepts(result.feature) and gles_shared.safe(
             result.sources[0], result.feature.name
@@ -348,7 +359,7 @@ def compare(
         return {"unrun": str(error)}
 
     native, translated = sources
-    if feature in gles_shared.PROBES:
+    if feature == "barrier" or feature in gles_shared.PROBES:
         return gles_shared.compare(sources, names, feature)
     if not _interface(translated, len(names)) or _extra_resources(translated, feature):
         return {"unrun": "the translation needs a different dispatch or resources"}
@@ -570,6 +581,33 @@ def compare(
 
 def judge(linked: Result, comparison: dict) -> Result:
     """Retain link evidence independently of whether either shader produced an output."""
+    if linked.feature.name == "barrier":
+        from . import execution, gles_shared
+
+        if linked.linked != RUNTIME or not accepts(linked):
+            return linked
+        if set(comparison) != {"unrun"}:
+            native, translated = map(gles_shared.barrier_schedule, linked.sources)
+            if (
+                native
+                and translated is False
+                and comparison.get("native_verified") is True
+                and comparison == {
+                    "native_verified": True,
+                    "withheld": execution.LOST_BARRIER,
+                }
+            ):
+                return replace(
+                    linked,
+                    outcome="wrong",
+                    detail=f"on {RUNTIME}, the translation {execution.LOST_BARRIER}\n"
+                    "The native exchange matched every lane. The translated shader lacks a "
+                    "workgroup barrier between the write and read, so it was not dispatched.",
+                )
+            if not (
+                native and translated and set(comparison) in ({"matched"}, {"wrong"})
+            ):
+                comparison = {}
     if comparison.get("matched") is True:
         return replace(linked, runtime=linked.linked)
     if detail := comparison.get("wrong"):

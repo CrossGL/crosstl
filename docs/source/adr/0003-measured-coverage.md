@@ -276,6 +276,13 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
+GLSL and GLSL ES storage fences leave the same zero in the output even when the call is missing.
+For the six direct memory-control functions, inspect glslang's intermediate tree under the same
+GL profile before accepting that result. Require the original operation in the native entry and
+at least its memory classes and scope before the translated store. For example, the full
+memory fence covers atomic counters too. A missing native operation or an unrecognized tree
+leaves the check unmeasured. This compile check confers no additional device coverage.
+
 The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
 `OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
 SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
@@ -294,6 +301,12 @@ wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+For the direct GLSL ES `barrier()` rows, llvmpipe runs this exchange twice with different inputs.
+Both programs must link in the same ES context. The host requires a single in-bounds publisher
+and an unconditional barrier before any shared read. It checks every word, the input and the
+output guard. A missing barrier on the translated read is reported only after both native
+checks pass. The unsafe program is withheld and earns no execution credit. Unrecognized layouts
+keep only their link result.
 Direct HLSL checks on WARP inspect DXC's listing of each signed DXIL module before dispatch.
 Both storage views must be four-byte UAVs at the expected bindings. The writer must
 rejoin all lanes before they read its words, with group synchronization and the

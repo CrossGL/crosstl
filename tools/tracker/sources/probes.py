@@ -24,6 +24,7 @@ from tools.coverage import (
     gles_images,
     gles_samplers,
     gles_shared,
+    glsl_fences,
     ir,
     linking,
     pairs,
@@ -223,7 +224,7 @@ class _Probe:
         ):
             observed.add(f"validator/{tool}/{item}")
 
-    def command(self, *, prefix: str = "") -> str:
+    def command(self, *, prefix: str = "", others: tuple[str, ...] = ()) -> str:
         route = (
             "--pairs published/coverage.json"
             if self.source
@@ -232,9 +233,12 @@ class _Probe:
         run = " --execute" if self.runtime else ""
         if self.check == "runtime":
             run += f" --runtimes {self.runtime}"
+        selectors = "".join(
+            f" --feature {shlex.quote(name)}" for name in (self.name, *others)
+        )
         return (
             f"python -m tools.coverage run --backend {self.language} {route}"
-            f" --feature {shlex.quote(self.name)}{run} --keep {prefix}probes --output {prefix}check.json"
+            f"{selectors}{run} --keep {prefix}probes --output {prefix}check.json"
         )
 
     def description(self) -> str:
@@ -329,6 +333,27 @@ def _finding(
     )
 
 
+def _direction_commands(probes: list[_Probe]) -> list[str]:
+    """Replay a shared pipeline diagnostic without requesting unaffected checks in either row."""
+    if not 10 < len(probes) <= 20 or any(
+        p.source
+        or p.category != "function"
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", p.name)
+        for p in probes
+    ):
+        return []
+    commands = []
+    for direction in ("input", "output"):
+        group = [p for p in probes if p.direction == direction]
+        if not 1 <= len(group) <= 10:
+            return []
+        first, *rest = group
+        commands.append(
+            first.command(prefix=direction + "-", others=tuple(p.name for p in rest))
+        )
+    return commands
+
+
 def _report(
     key: str,
     probes: list[_Probe],
@@ -343,6 +368,7 @@ def _report(
     matrix = bool(first.source)
     timeouts = any(p.check == "timeout" for p in probes)
     pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
+    replay = _direction_commands(probes) if len(pipelines) == len(probes) else []
     if first.check == "uniform":
         title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
     elif matrix and first.runtime:
@@ -379,8 +405,8 @@ def _report(
     for reason, names in sorted(
         groups.items(), key=lambda entry: (-len(entry[1]), entry[0])
     ):
-        shown = ", ".join(names[:10])
-        more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+        shown = ", ".join(names if replay else names[:10])
+        more = f" and {len(names) - 10} more" if not replay and len(names) > 10 else ""
         listed.append(f"{text.code(text.short(reason, 260))} — {shown}{more}")
     intro = [
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
@@ -484,8 +510,7 @@ def _report(
                         if matrix
                         else []
                     ),
-                    first.command(),
-                    *extra,
+                    *(replay or [first.command(), *extra]),
                     "```",
                     "",
                     text.fence(first.reason),
@@ -494,7 +519,12 @@ def _report(
                 [
                     "### What to check",
                     "",
-                    "Reproduce the first case with the pinned tools from the coverage workflow. Check the native "
+                    (
+                        "Reproduce both directions"
+                        if replay
+                        else "Reproduce the first case"
+                    )
+                    + " with the pinned tools from the coverage workflow. Check the native "
                     "probe, compiler options and runner capabilities before changing the translator. Preserve the "
                     "reference check and add a regression test. If the device cannot implement this operation, "
                     "document the limitation and which device can exercise it.",
@@ -600,14 +630,21 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
             and message
             == "native shared atomic results differ from the expected values"
         )
-    if name in gles_shared.PROBES:
+    if name in gles_shared.PROBES or name == "barrier":
+        if name == "barrier":
+            if probe.category != "function" or probe.group != gles_shared.BARRIER.group:
+                return False
+            if message == gles_shared.NO_BARRIER and not detail:
+                return True
+            mismatch = gles_shared.WORD_MISMATCH
+        elif probe.category == "compute":
+            mismatch = gles_shared.MISMATCH
+        else:
+            return False
         check = "native shared probe failed the host check: "
-        return probe.category == "compute" and (
-            (message == check + execution._BROKEN["memory-corruption"] and not detail)
-            or (
-                message == check + execution.DIVERGED and detail == gles_shared.MISMATCH
-            )
-        )
+        return (
+            message == check + execution._BROKEN["memory-corruption"] and not detail
+        ) or (message == check + execution.DIVERGED and detail == mismatch)
     if name in gles_counters.PROBES:
         check = "native counter probe failed the host check: "
         return probe.category == "function" and (
@@ -901,6 +938,13 @@ def rows(
                     )
                     or _MISSING.match(detail)
                     or _PARAMETER.fullmatch(detail)
+                    or (
+                        language in ("glsl", "gles")
+                        and feature["category"] == "function"
+                        and feature.get("group") == glsl_fences.GROUP
+                        and name in glsl_fences.NAMES
+                        and detail.startswith(glsl_fences.UNKNOWN + " ")
+                    )
                 ):
                     groups[make_key("probe", language, "validator")].append(probe)
                 continue
