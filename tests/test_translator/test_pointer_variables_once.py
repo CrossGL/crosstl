@@ -1,7 +1,8 @@
-"""Programs whose pointer variables no HLSL or GLSL generator writes itself get their final form at the first try."""
+"""Programs whose pointers no HLSL, GLSL or SPIR-V generator writes itself get their final form at the first try."""
 
 import pytest
 
+import crosstl
 from crosstl import _crosstl as translator
 from tests.kernel_value_helpers import kernel_values
 
@@ -37,6 +38,34 @@ kernel void pick(
     device uint* result [[buffer(2)]],
     uint i [[thread_position_in_grid]]) {
   result[i] = third(some, others, i + 1u);
+}
+"""
+SHARED = """
+#include <metal_stdlib>
+using namespace metal;
+struct Range { uint first; uint last[2]; };
+
+inline void measure(threadgroup uint* total, threadgroup atomic_uint* seen, threadgroup Range* range, uint n) {
+  *total = n + 7u;
+  atomic_fetch_add_explicit(seen, n, memory_order_relaxed);
+  range->first = n;
+  range->last[1] = 2u * n;
+}
+
+kernel void count(device uint* result [[buffer(0)]], constant uint& n [[buffer(1)]]) {
+  threadgroup uint total;
+  threadgroup atomic_uint seen;
+  threadgroup Range range;
+  atomic_store_explicit(&seen, 1u, memory_order_relaxed);
+  measure(&total, &seen, &range, n);
+  result[0] = total;
+  result[1] = atomic_load_explicit(&seen, memory_order_relaxed);
+  result[2] = range.first + range.last[1];
+}
+"""
+PLAIN = """
+kernel void copy(device char* to [[buffer(0)]], device const char* from [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+  to[i] = from[i];
 }
 """
 
@@ -76,3 +105,23 @@ def test_a_pointer_to_one_of_two_buffers(tmp_path, imports, target):
     values = kernel_values(tmp_path, CHOICE, target, buffers, 3)
     assert list(values[2]) == [130, 14, 150]
     assert not any(imports)
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_the_address_of_a_threadgroup_number(tmp_path, imports, target):
+    buffers = [("I", [0, 0, 0]), ("I", [5])]
+    values = kernel_values(tmp_path, SHARED, target, buffers, 1)
+    assert list(values[0]) == [12, 6, 15]
+    assert not any(imports)
+
+
+def test_a_kernel_without_the_address_keeps_its_buffers(tmp_path, imports):
+    """A GLSL file holds one kernel, so only the kernel that needs it gets the second form."""
+    path = tmp_path / "kernels.metal"
+    path.write_text(SHARED + PLAIN, encoding="utf-8")
+    artifacts = crosstl.translate_artifacts(str(path), "opengl", format_output=False)
+    path.write_text(SHARED.split("struct")[0] + PLAIN, encoding="utf-8")
+    alone = crosstl.translate_artifacts(str(path), "opengl", format_output=False)
+    codes = [artifact.code for artifact in artifacts]
+    assert len(codes) == 2 and alone[0].code in codes
+    assert imports.count(True) == 1
