@@ -22,6 +22,7 @@ from .metal_entry_return import (
     refuse_unreturnable_metal_entry_semantic,
 )
 from .metal_imageblocks import metal_raster_order_group_suffix
+from .metal_interpolation_qualifiers import is_integer_varying
 from .metal_invariant_position import metal_invariant_attribute_suffix
 from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_post_tessellation import (
@@ -405,7 +406,9 @@ class MetalFunctionPartsMixin:
                 varying_attribute = metal_varying_attribute(self, p, semantic)
                 if varying_attribute is not None:
                     # The [[stage_in]] member keeps the parameter's interpolation, as a struct member does.
-                    varying_attribute += self.metal_interpolation_only_suffix(p)
+                    varying_attribute += self.metal_interpolation_only_suffix(p) or (
+                        " [[flat]]" if is_integer_varying(param_type) else ""
+                    )
                 fragment_stage_input_parameters.append(
                     {
                         "name": p.name,

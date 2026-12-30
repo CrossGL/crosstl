@@ -11,6 +11,8 @@ centroid sampling. A combined Metal spelling (``@ centroid_no_perspective``) is 
 
 from __future__ import annotations
 
+import re
+
 from ..refusals import MetalRefusal
 
 # Interpolation modes, and the Metal suffix each one takes after the sampling location.
@@ -40,6 +42,14 @@ _COMBINED = {
     "linear_noperspective_centroid": ("no_perspective", "centroid"),
     "linear_noperspective_sample": ("no_perspective", "sample"),
 }
+
+
+_INTEGER = re.compile(r"u?(?:int|short|char)[234]?(?=\s*(?:\[|$))")
+
+
+def is_integer_varying(metal_type):
+    """Whether values of ``metal_type``, or its elements, are integers, which a rasterizer does not interpolate."""
+    return _INTEGER.match(str(metal_type or "")) is not None
 
 
 def _split(name):

@@ -189,7 +189,7 @@ def test_stage_inputs_and_outputs_have_types_that_metal_takes(tmp_path):
     assert "ushort4 a [[color(0)]];" in code and "short2 b [[color(1)]];" in code
     assert "short c [[color(2)]];" in code
     assert "o.a = ushort4(i.tag + uchar4(uchar(pid)));" in code
-    assert "uchar4 tag [[user(TEXCOORD1)]];" in code
+    assert "uchar4 tag [[user(TEXCOORD1)]] [[flat]];" in code
 
 
 COMPUTE_INPUTS = """

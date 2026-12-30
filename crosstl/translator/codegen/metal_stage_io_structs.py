@@ -44,6 +44,7 @@ from .metal_array_copies import (
 )
 from .metal_grid_quads import metal_grid_quad_lane_requirements
 from .metal_imageblocks import metal_pixel_format_type, with_raster_order_group
+from .metal_interpolation_qualifiers import is_integer_varying
 from .metal_library_structs import is_metal_library_struct
 from .metal_member_attributes import attach_member_attributes
 from .metal_nested_stage_io import collect_metal_nested_stage_io_member_lowerings
@@ -523,6 +524,19 @@ class MetalStageIOStructMixin:
         )
         return metal_varying_attribute(self, member, semantic, offset=offset)
 
+    def metal_member_interpolation_attribute(self, member, semantic_attr, struct_name):
+        """How a varying is interpolated. An integer is not, also where HLSL leaves out ``nointerpolation``."""
+        attribute = self.metal_interpolation_attribute_suffix(member)
+        if attribute or not self.metal_is_varying_struct(struct_name):
+            return attribute
+        if struct_name in getattr(self, "metal_mesh_primitive_struct_names", ()):
+            return attribute
+        if "[[user(" in semantic_attr and is_integer_varying(
+            self.map_type(self.struct_member_raw_type(member))
+        ):
+            return " [[flat]]"
+        return attribute
+
     def metal_member_semantic_attribute(
         self, member, semantic, struct_name, default_member_semantics
     ):
@@ -575,6 +589,10 @@ class MetalStageIOStructMixin:
                 )
                 if semantic_attr is None:
                     semantic_attr = self.map_semantic(semantic) if semantic else ""
+                elif not interpolation_attr:
+                    interpolation_attr = self.metal_member_interpolation_attribute(
+                        member, semantic_attr, struct_name
+                    )
                 code += (
                     f"    {field_type} {field_name}{semantic_attr}"
                     f"{interpolation_attr};\n"
@@ -594,7 +612,9 @@ class MetalStageIOStructMixin:
                 semantic_attr = self.metal_member_semantic_attribute(
                     member, semantic, struct_name, default_member_semantics
                 )
-                interpolation_attr = self.metal_interpolation_attribute_suffix(member)
+                interpolation_attr = self.metal_member_interpolation_attribute(
+                    member, semantic_attr, struct_name
+                )
                 declaration = attach_member_attributes(
                     resource_array_declaration, member.name, abi_attr
                 )
@@ -611,7 +631,9 @@ class MetalStageIOStructMixin:
             semantic_attr = self.metal_member_semantic_attribute(
                 member, semantic, struct_name, default_member_semantics
             )
-            interpolation_attr = self.metal_interpolation_attribute_suffix(member)
+            interpolation_attr = self.metal_member_interpolation_attribute(
+                member, semantic_attr, struct_name
+            )
             mapped_type = self.map_type(element_type)
             mapped_type = self.metal_packed_storage_type(member, mapped_type)
             dependencies.update(self.metal_struct_type_dependencies(mapped_type))
@@ -638,7 +660,9 @@ class MetalStageIOStructMixin:
         semantic_attr = self.metal_member_semantic_attribute(
             member, semantic, struct_name, default_member_semantics
         )
-        interpolation_attr = self.metal_interpolation_attribute_suffix(member)
+        interpolation_attr = self.metal_member_interpolation_attribute(
+            member, semantic_attr, struct_name
+        )
 
         if hasattr(member, "member_type"):
             if self.is_array_type_node(member.member_type):
