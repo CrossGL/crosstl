@@ -12,10 +12,10 @@ import operator
 from .. import ast as A
 from .annotate import int32_literal
 from .constant_walk import ConstantWalker
-from .hub_types import HubType, call_name, type_from_node
+from .hub_types import HubType, call_name, type_from_name, type_from_node
 from .rewrite import child_slot_list, get_child, set_child
 
-__all__ = ["fold_wrapped_constants"]
+__all__ = ["fold_wrapped_constants", "narrowed_wide_literal"]
 
 _TARGETS = frozenset({"rust", "rs", "wgsl"})
 _NAMES = {32: "uint", 64: "uint64_t"}
@@ -31,7 +31,6 @@ _BITWISE = {
     "|": lambda a, b: a | b,
     "^": lambda a, b: a ^ b,
 }
-_CONVERSIONS = {"int": "i", "uint": "u"}
 
 
 def _wrapped(value, kind):
@@ -53,13 +52,20 @@ class _Folder(ConstantWalker):
         if isinstance(node, A.IdentifierNode):
             return self.named(node)
         if isinstance(node, A.FunctionCallNode):
-            kind = _CONVERSIONS.get(call_name(node))
-            if kind is None or len(node.arguments or []) != 1:
+            if len(node.arguments or []) != 1:
+                return None
+            # A 64-bit size_t may be formed from a folded 32-bit byte count.
+            kind = type_from_name(call_name(node))
+            if (
+                kind is None
+                or kind.kind not in {"u", "i"}
+                or kind.bits not in _NAMES
+                or kind.lanes != 1
+            ):
                 return None
             operand = self.value(node.arguments[0])
-            if operand is None or operand[1].bits != 32:
+            if operand is None or operand[1].bits not in _NAMES:
                 return None
-            kind = HubType(kind, 32)
             return _wrapped(operand[0], kind), kind
         found = self.folded(node)
         return None if found is None else (_wrapped(*found), found[1])
@@ -134,3 +140,27 @@ def fold_wrapped_constants(program, target) -> int:
     folder = _Folder(program)
     folder.run_program()
     return folder.changed
+
+
+def narrowed_wide_literal(call):
+    """An explicit conversion of wide integer arithmetic on literals to a 32-bit result.
+
+    glslang's HLSL reader rejects uint64_t(1), and reads 1UL as 32 bits.
+    Only narrow after evaluating the complete expression at its original width.
+    No program bindings are visible here, so a local cannot be mistaken for a constant.
+    """
+    if len(call.arguments or ()) != 1 or not isinstance(
+        call.arguments[0], A.BinaryOpNode
+    ):
+        return None
+    name = call_name(call)
+    if name not in {"int", "i32", "uint", "u32"}:
+        return None
+    operand = _Folder(None).value(call.arguments[0])
+    if operand is None or operand[1].bits != 64:
+        return None
+    kind = type_from_name(name)
+    value = _wrapped(operand[0], kind)
+    if kind.kind == "i":
+        return int32_literal(value)
+    return A.LiteralNode(value, A.PrimitiveType("uint"))

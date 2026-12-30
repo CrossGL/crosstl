@@ -2843,6 +2843,43 @@ void Flatten::eval_gpu(const std::vector<array>& inputs, array& out) {
   reshape_view(inputs, out);
 }
 
+// A metadata-only view does not pass through the copy worker. Bound both
+// ends of the source in whole elements relative to its byte offset. The
+// origin can be unaligned after a legal widening of an offset byte slice.
+static void check_view_storage(const array& in) {
+  if (in.size() == 0) {
+    return;
+  }
+  const auto capacity = in.buffer_size();
+  const auto width = in.itemsize();
+  const auto offset = static_cast<uint64_t>(in.offset());
+  if (offset > capacity || width > capacity - offset) {
+    throw std::invalid_argument("CrossTL dtype view exceeds its allocation.");
+  }
+  uint64_t before = offset / width;
+  uint64_t after = (capacity - offset) / width - 1;
+  if (in.flags().row_contiguous) {
+    if (in.size() - 1 > after) {
+      throw std::invalid_argument("CrossTL dtype view exceeds its allocation.");
+    }
+    return;
+  }
+  for (size_t axis = 0; axis < in.shape().size(); ++axis) {
+    if (in.shape()[axis] <= 1) {
+      continue;
+    }
+    const uint64_t steps = in.shape()[axis] - 1;
+    const auto stride = in.strides()[axis];
+    auto& available = stride < 0 ? before : after;
+    const uint64_t distance = stride < 0 ? uint64_t(0) - uint64_t(stride)
+                                           : uint64_t(stride);
+    if (distance > available / steps) {
+      throw std::invalid_argument("CrossTL dtype view exceeds its allocation.");
+    }
+    available -= distance * steps;
+  }
+}
+
 // Ports mlx/backend/gpu/primitives.cpp View::eval_gpu; the general copy
 // runs through the translated copy kernels.
 void View::eval_gpu(const std::vector<array>& inputs, array& out) {
@@ -2851,19 +2888,41 @@ void View::eval_gpu(const std::vector<array>& inputs, array& out) {
     throw std::invalid_argument("CrossTL view requires one input.");
   }
   const auto& in = inputs[0];
+  check_view_storage(in);
   const auto ibytes = size_of(in.dtype());
   const auto obytes = size_of(out.dtype());
-  // Upstream's disjunction; row contiguity is tested first so a scalar never
-  // reads the last stride of an empty stride vector.
-  if (in.flags().row_contiguous || ibytes == obytes ||
+  if (ibytes == obytes) {
+    out.copy_shared_buffer(in);
+    return;
+  }
+  // The public view operation permits scalars only at equal widths.
+  if (in.ndim() == 0) {
+    throw std::invalid_argument("CrossTL cannot change a scalar's element size.");
+  }
+  if (in.flags().row_contiguous ||
       (obytes < ibytes && in.strides().back() == 1)) {
+    // A singleton last axis is row contiguous even with a zero, negative
+    // or non-unit stride. Its newly visible subwords are adjacent in memory.
     auto strides = in.strides();
-    for (int i = 0; i < static_cast<int>(strides.size()) - 1; ++i) {
-      strides[i] *= ibytes;
-      strides[i] /= obytes;
+    strides.back() = 1;
+    for (size_t i = 0; i + 1 < strides.size(); ++i) {
+      if (obytes < ibytes) {
+        const int64_t ratio = ibytes / obytes;
+        if (strides[i] < std::numeric_limits<int64_t>::min() / ratio ||
+            strides[i] > std::numeric_limits<int64_t>::max() / ratio) {
+          throw std::invalid_argument("CrossTL dtype view stride exceeds its bounds.");
+        }
+        strides[i] *= ratio;
+      } else {
+        strides[i] /= obytes / ibytes;
+      }
     }
+    auto flags = in.flags();
+    auto [_, row, col] = check_contiguity(out.shape(), strides);
+    flags.row_contiguous = row;
+    flags.col_contiguous = col;
     out.copy_shared_buffer(
-        in, strides, in.flags(), in.data_size() * ibytes / obytes);
+        in, strides, flags, in.data_size() * ibytes / obytes);
     return;
   }
   // Upstream copies the input elements densely and reinterprets the result.

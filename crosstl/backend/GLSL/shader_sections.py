@@ -11,6 +11,7 @@ from .OpenglAst import (
     ReturnNode,
     VariableNode,
 )
+from .overloaded_calls import overloaded_signatures
 
 # The fragment built-ins a shader writes besides its colour outputs: depth, the sample mask and the stencil
 # reference value of GL_ARB_shader_stencil_export (GL_EXT spelling included). A fragment entry that writes one of
@@ -48,6 +49,9 @@ class GLSLShaderSectionMixin:
             for function in getattr(node, "functions", []) or []
             if getattr(function, "name", None)
         }
+        self.overloaded_functions = overloaded_signatures(
+            getattr(node, "functions", None)
+        )
         self.glsl_function_return_types = {}
         for function in getattr(node, "functions", []) or []:
             if getattr(function, "name", None):

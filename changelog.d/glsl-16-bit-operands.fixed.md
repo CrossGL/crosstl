@@ -1,0 +1,1 @@
+GLSL's explicit 16-bit types keep GLSL's conversions in every target. `min`, `max` and `clamp` of a 16-bit and a 32-bit integer meet at the wider type, a vector such as `i16vec2(w) + 40000` is widened, and `7us` keeps its 16 bits as an operand. Comparisons of 16-bit operations are no longer refused.

@@ -33,11 +33,12 @@ def sized_vector(type_node):
     return tuple(arguments) if is_vector and len(arguments) == 2 else None
 
 
-def generics_to_instantiate(functions):
+def generics_to_instantiate(functions, required_callees=frozenset()):
     """The names of generic functions whose calls the generators can't resolve by themselves.
 
     Several with bodies share the name and take as many arguments, or a parameter is a ``vec<T, N>``. A generic
-    function that calls one belongs to them.
+    function that calls one belongs to them. A target may also need the exact argument types at every call to
+    one of the non-generic names in ``required_callees``.
     """
     generics = [
         function
@@ -60,8 +61,14 @@ def generics_to_instantiate(functions):
             for node in function.walk()
             if isinstance(node, A.FunctionCallNode)
         }
-        for function in (generics if wanted else ())
+        for function in (generics if wanted or required_callees else ())
     }
+    if required_callees:
+        wanted.update(
+            function.name
+            for function in generics
+            if called[id(function)] & required_callees
+        )
     while True:
         callers = {
             function.name

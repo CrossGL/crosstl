@@ -210,8 +210,8 @@ def test_a_control_stage_fixes_the_patch_size():
         (GL_IN.replace("triangles,", "isolines,"), "isolines"),
         (GL_IN.replace("cw) in;", "cw, point_mode) in;"), "point_mode"),
         (
-            GL_IN.replace("gl_TessCoord.x * gl_in", "gl_TessLevelOuter[0] * gl_in"),
-            "host-bound buffer",
+            GL_IN.replace("gl_in[0].gl_Position", "gl_in[0].gl_ClipDistance[0]"),
+            "gl_ClipDistance",
         ),
         (
             GL_IN.replace("gl_in[0].gl_Position", "vec4(gl_PatchVerticesIn)")
@@ -224,9 +224,7 @@ def test_a_control_stage_fixes_the_patch_size():
             "take attribute 30, and Metal has 31|claim the same location",
         ),
         (
-            TRIANGLES.replace(
-                "patchIndex = gl_PrimitiveID;", "patchIndex = position.length();"
-            ),
+            TRIANGLES.replace("patchIndex = gl_PrimitiveID;", "vec4 all[] = position;"),
             "other than through a subscript",
         ),
     ],
@@ -234,6 +232,70 @@ def test_a_control_stage_fixes_the_patch_size():
 def test_forms_metal_cannot_write_are_refused(tmp_path, source, phrase):
     with pytest.raises(MetalPostTessellationError, match=phrase):
         translate(tmp_path, source)
+
+
+FUNCTIONS = """#version 450
+layout(triangles, equal_spacing, cw) in;
+struct Shape { float bend; vec2 normal; };
+layout(location = 0) in VS { vec3 normal; vec2 uv; } points[];
+layout(location = 3) in Shape shape[];
+layout(location = 5) in float weights[][2];
+layout(location = 7) patch in mat2 frame;
+layout(location = 9) patch in Patch { vec4 colours[2]; float scale; } extra;
+layout(location = 0) out DS { vec3 normal; vec2 uv; } result;
+layout(location = 2) out vec4 colour;
+
+vec3 blend(vec3 a, vec3 b, vec3 c) { return a * gl_TessCoord.x + b * gl_TessCoord.y + c * gl_TessCoord.z; }
+void writeUv() { result.uv = frame * points[gl_PrimitiveID % 3].uv * extra.scale; }
+float levels() { return gl_TessLevelOuter[2] + gl_TessLevelInner[0]; }
+
+void main() {
+    float bent = weights[1][1] * shape[2].bend;
+    result.normal = blend(points[0].normal, points[1].normal, points[2].normal);
+    writeUv();
+    gl_Position = gl_in[0].gl_Position * bent * float(gl_PatchVerticesIn);
+    colour = extra.colours[1] * levels();
+}
+"""
+
+
+def test_functions_use_the_stage_and_parts_take_attributes(tmp_path):
+    code = translate(tmp_path, FUNCTIONS)
+
+    # Each part of a structure, an array or a matrix is an attribute at the location GLSL gives it.
+    for attribute in (
+        "float3 points_normal [[attribute(0)]];",
+        "float2 points_uv [[attribute(1)]];",
+        "float shape_bend [[attribute(3)]];",
+        "float2 shape_normal [[attribute(4)]];",
+        "float weights_0 [[attribute(5)]];",
+        "float weights_1 [[attribute(6)]];",
+        "float2 frame_0 [[attribute(7)]];",
+        "float2 frame_1 [[attribute(8)]];",
+        "float4 extra_colours_1 [[attribute(10)]];",
+        "float extra_scale [[attribute(11)]];",
+    ):
+        assert attribute in code, code
+    flat = " ".join(code.split())
+    assert "shape.bend = _crossglPatch.points[_crossglPoint].shape_bend;" in flat
+    assert "_crossglConstants.frame[1] = _crossglPatch.frame_1;" in flat
+    # The draw gives the number of points, and the tessellator's buffer the levels.
+    assert "int _crossglPatchVertices = int(_crossglPatch.points.size());" in flat
+    assert re.search(
+        r"device MTLTriangleTessellationFactorsHalf ?\* ?main_tessellation_factors \[\[buffer\(0\)\]\]",
+        flat,
+    )
+    assert re.search(
+        r"_crossglInsideLevels\[0\] = float\( ?main_tessellation_factors\[_crossglPatchId\]\.insideTessellationFactor\);",
+        flat,
+    )
+    assert re.search(r"\bwriteUv\(\w+, \w+, \w+, _crossglOutput\);", flat), code
+    compile_metal(tmp_path, code)
+
+
+def test_the_length_of_the_points_is_glsls_largest_patch(tmp_path):
+    source = TRIANGLES.replace("= gl_PrimitiveID;", "= position.length();")
+    assert "patchIndex = 32;" in translate(tmp_path, source)
 
 
 HELPERS = """#version 460
@@ -273,7 +335,8 @@ def test_helpers_take_the_stage_values_they_use(tmp_path):
     assert "thread main_TessellationOutput& _crossglOutput" in parameters("finish")
     assert "int _crossglPatchVertices" in parameters("finish")
     # A parameter with the name of a stage variable is the helper's own.
-    assert parameters("scaled") == "float4 extra, float shade"
+    assert parameters("scaled") == "float4 extra_1, float shade_1"
+    assert "return extra_1.x * shade_1;" in code
     assert re.search(r"scaled\(float4\(3\.0\), 4\.0\)", code)
     assert "int _crossglPatchVertices = int(_crossglPatch.points.size());" in code
     compile_metal(tmp_path, code)

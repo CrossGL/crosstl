@@ -137,3 +137,32 @@ def test_other_programs_keep_their_inputs(tmp_path):
     source = HLSL[: HLSL.index("[numthreads")] + HLSL[HLSL.index("float4 pixelMain") :]
     code = _translate(tmp_path, source, "pixelMain")
     assert "perprimitive" not in code and "GL_EXT_mesh_shader" not in code
+
+
+def test_the_vulkan_locations_follow_the_declarations(tmp_path):
+    """They followed the order of the first writes, and a matrix took one location."""
+    source = """
+struct Corner { float4 p : SV_Position; float3x3 basis : BASIS; float2 uv : UVS; float3 n : NRM; };
+struct Face { float4 color : TINT; [[vk::location(9)]] float gain : GAIN; float shade : SHADE; };
+[numthreads(3, 1, 1)] [outputtopology("triangle")]
+void main(
+    uint i : SV_GroupIndex, out vertices Corner v[3], out primitives Face f[1], out indices uint3 t[1]
+) {
+    SetMeshOutputCounts(3, 1);
+    f[0].shade = 3; f[0].gain = 2; f[0].color = 1;
+    v[i].n = 1; v[i].uv = i; v[i].basis = (float3x3)1; v[i].p = float4(i, 0, 0, 1);
+    if (i == 0) t[0] = uint3(0, 1, 2);
+}
+"""
+    code = _translate(tmp_path, source, "main", "vulkan")
+    names = dict(re.findall(r'^OpName (%\S+) "(\w+)"', code, re.M))
+    locations = {
+        names[variable].rsplit("_", 1)[-1]: int(location)
+        for variable, location in re.findall(
+            r"^OpDecorate (%\S+) Location (\d+)", code, re.M
+        )
+    }
+    assert locations == {
+        **{"basis": 0, "uv": 3, "n": 4},
+        **{"color": 5, "gain": 9, "shade": 6},
+    }

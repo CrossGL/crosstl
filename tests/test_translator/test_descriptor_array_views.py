@@ -190,3 +190,67 @@ def test_branch_views_cannot_move_escape_or_redeclare_in_one_block(tmp_path, bra
         PointerReinterpretationError, match="cannot follow this pointer"
     ):
         _translate(tmp_path, KERNEL.replace("BODY", body), "vulkan")
+
+
+NESTED = """
+#include <metal_stdlib>
+using namespace metal;
+struct Tile {
+    uint flags [[id(0)]];
+    constant uint *indices [[id(1)]];
+};
+struct Mesh { constant Tile *tiles [[id(0)]]; };
+kernel void decode(device uint *result [[buffer(0)]], constant Mesh &table [[buffer(1)]],
+                   uint i [[thread_position_in_grid]]) {
+    BODY
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "flag,expected", [(0, (0x3210ABCD, 0xFEDCBA98)), (1, (0x8765, 0xABCD))]
+)
+def test_pointer_to_argument_records_keeps_data_and_selected_buffers(
+    tmp_path, flag, expected
+):
+    source = NESTED.replace(
+        "BODY",
+        """
+    constant Tile& tile = table.tiles[0];
+    if (tile.flags) {
+        constant ushort* indices = (constant ushort*)tile.indices;
+        result[0] = uint(indices[1]); result[1] = uint(indices[2]);
+    } else {
+        constant uint* indices = (constant uint*)tile.indices;
+        result[0] = indices[1]; result[1] = indices[2];
+    }
+    """,
+    )
+    code = _translate(tmp_path, source, "vulkan")
+    assert "OpShiftRightLogical" in code
+    assert '"table_tiles_indices"' in code
+    _validate_spirv(tmp_path, code)
+    env = _vulkan_runtime()
+    if not env or not shutil.which("spirv-as"):
+        pytest.skip("needs a Vulkan runtime with vkrun and spirv-as")
+    guard = bytes.fromhex("deadbeef") * 4
+    words = struct.pack("<3I", 0x87654321, 0x3210ABCD, 0xFEDCBA98) + guard
+    flags = struct.pack("<I", flag) + guard
+    got = _run(tmp_path, env, code, [bytes(8) + guard, words, flags])
+    assert got == [struct.pack("<2I", *expected) + guard, words, flags]
+
+
+def test_indirect_argument_view_captures_its_descriptor_index(tmp_path):
+    source = NESTED.replace(
+        "BODY",
+        """
+    uint selected = i;
+    constant ushort* p = (constant ushort*)table.tiles[selected].indices;
+    selected = 0;
+    result[i] = uint(p[i]);
+    """,
+    )
+    code = _translate(tmp_path, source, "vulkan")
+    assert "OpCapability RuntimeDescriptorArray" in code and " NonUniform" in code
+    assert "OpShiftRightLogical" in code
+    _validate_spirv(tmp_path, code)

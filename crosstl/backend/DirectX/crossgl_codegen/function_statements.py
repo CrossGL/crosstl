@@ -12,6 +12,7 @@ from ...common_ast import (
     CastNode,
     ContinueNode,
 )
+from ..declared_conditions import declared_condition_statement, declares_condition
 from ..DirectxAst import (
     AssignmentNode,
     BinaryOpNode,
@@ -301,6 +302,8 @@ class FunctionStatementMixin:
 
     def generate_body_statement(self, stmt, indent=0, is_main=False):
         """Render one statement of a function body, indented by ``indent`` levels."""
+        if declares_condition(stmt):
+            stmt = declared_condition_statement(stmt)
         code = ""
         if isinstance(stmt, FunctionCallNode):
             return self.generate_function_call_statement(stmt, indent, is_main)
@@ -367,6 +370,7 @@ class FunctionStatementMixin:
                     is_main,
                     expected_type=self.current_function_return_type,
                 )
+                value = self.truncated_return_value(stmt.value, value)
                 code += f"{self.stage_struct_return(value, indent)}\n"
         elif isinstance(stmt, ForNode):
             code += source_loop_attribute(getattr(stmt, "attributes", None))

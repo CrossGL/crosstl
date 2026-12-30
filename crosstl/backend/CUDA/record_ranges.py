@@ -64,7 +64,11 @@ def lower_record_ranges(program):
         for function in getattr(program, name, None) or []
         if isinstance(function, FunctionNode)
     ]
-    if not any(isinstance(node, RangeForNode) for node in walk(functions)):
+    # A loop may be in a member function only.
+    if not any(
+        isinstance(node, RangeForNode)
+        for node in walk([functions, getattr(program, "structs", None) or []])
+    ):
         return
     types, used = RecordTypes(program), set(source_identifier_names(program))
     owned = [(function, None) for function in functions]

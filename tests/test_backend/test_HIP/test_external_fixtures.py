@@ -2833,7 +2833,7 @@ def test_public_cuda_kernel_if_init_statement_hip_parity_codegen_reparse():
     """
 
     ast, crossgl = assert_crossgl_reparses(source)
-    loop_body = ast.statements[0].body[2].body
+    loop_body = ast.statements[0].body[2].body[0].statements
 
     assert isinstance(loop_body[0], VariableNode)
     assert loop_body[0].name == "r"

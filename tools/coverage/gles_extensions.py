@@ -106,10 +106,10 @@ class DriverCheck:
             )
         return replace(
             result,
-            # The vertex worker reads the exact pair that passed these driver checks.
+            # The graphics worker reads the exact pair that passed these driver checks.
             sources=(
                 (native, translated)
-                if not partner and not result.into and feature.stage == "vertex"
+                if not partner and not result.into
                 else result.sources
             ),
             validator=compiler,

@@ -9,7 +9,10 @@ values with C's rules for scalars and refuses vectors of two types, because Meta
 CUDA's and HIP's ``half`` is a class with a conversion to ``float`` and one from it, so ``half * float`` is ambiguous.
 For these targets a ``half`` beside a wider scalar is converted as well, from any source.
 
-Two 16-bit integer types, literals, and operands whose type cannot be inferred stay as they are.
+HLSL gives a literal beside a 16-bit value that value's type. ``c ? h : 0.1`` of a source where ``0.1`` is a ``float``
+becomes ``c ? float(h) : 0.1``.
+
+Two 16-bit integer types, other literals, and operands whose type cannot be inferred stay as they are.
 """
 
 from __future__ import annotations
@@ -171,8 +174,45 @@ class _Halves(_Operands):
         node.value = node.right = value
 
 
+def _is_literal(node):
+    """Whether HLSL takes ``node`` as a literal, which has no type of its own beside a 16-bit value."""
+    if isinstance(node, A.UnaryOpNode):
+        return _is_literal(node.operand)
+    if isinstance(node, A.BinaryOpNode):
+        return _is_literal(node.left) and _is_literal(node.right)
+    return isinstance(node, A.LiteralNode)
+
+
+class _LiteralSelections(ScopedWalker):
+    """Converts the 16-bit value of ``c ? h : 0.1``, where HLSL would round the literal to the ``half``'s type."""
+
+    def visit(self, node):
+        if not isinstance(node, A.TernaryOpNode):
+            return
+        values = {"true_expr": node.true_expr, "false_expr": node.false_expr}
+        numbers = [name for name, value in values.items() if not _is_literal(value)]
+        if len(numbers) != 1:
+            return
+        number = self.scope.infer(values.pop(numbers[0]))
+        literal = self.scope.infer(*values.values())
+        if number is None or literal is None:
+            return
+        common = arithmetic_result(number, literal)
+        if (
+            number.bits == 16
+            and common.bits > 16
+            and (common.kind, common.bits) in _NAMES
+        ):
+            value = _converted(
+                getattr(node, numbers[0]), common.with_lanes(number.lanes)
+            )
+            set_child(node, numbers[0], None, value)
+
+
 def convert_narrow_operands(program, source, target) -> None:
     """Write out the conversions of 16-bit operands of ``program`` for HLSL, CUDA and HIP output."""
+    if target == "directx":
+        _LiteralSelections(program).run_program()
     if target in _HALF_CLASSES:
         walker = _Halves(program)
     elif target == "directx" and str(source or "").lower() in _SOURCES:

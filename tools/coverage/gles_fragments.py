@@ -4,7 +4,7 @@ import ctypes
 import re
 from contextlib import ExitStack
 
-from . import gles_draw, gles_fragment_textures
+from . import gles_draw, gles_fragment_textures, gles_samples, gles_views
 from .model import Param, Signature, Type
 
 _U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
@@ -18,13 +18,46 @@ _CLEAR = (-8.0, -7.0, -6.0, -5.0)
 _POINTS, _TRIANGLES = 0, 4
 
 
+def _qualifier(fragment):
+    return "" if "CROSSGL_LOCATION(0)" in fragment else "layout(location = 0) "
+
+
 def _vertex(fragment, name):
     """Match the actual ES varying. CROSSGL_LOCATION is empty outside SPIR-V builds."""
     version = fragment.splitlines()[0]
-    qualifier = "" if "CROSSGL_LOCATION(0)" in fragment else "layout(location = 0) "
+    qualifier = _qualifier(fragment)
+    if name == "view-index":
+        version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
     if name == "flat-interpolation":
         qualifier += "flat "
-    if name == "point-coordinate":
+    for method in ("sample", "centroid"):
+        if name == f"{method}-interpolation" and f"{method} in vec2 uv;" in fragment:
+            qualifier += f"{method} "
+    kind = "vec2"
+    if name == "noperspective-interpolation":
+        # Match the actual qualifier so dropping it produces an observable
+        # perspective-correct value, rather than a mismatched stage interface.
+        if "noperspective in vec2 uv;" in fragment:
+            version += "\n#extension GL_NV_shader_noperspective_interpolation : require"
+            qualifier += "noperspective "
+        # Two unclipped triangles keep exact viewport coordinates even with
+        # unequal w. Clipping a larger triangle would round the varying.
+        body = """    int i = gl_VertexID % 3;
+    vec2 p = vec2(float((i << 1) & 2), float(i & 2)) * 0.5;
+    if (gl_VertexID >= 3) p = vec2(1.0) - p;
+    uv = reverse ? p.yx : p;
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0) * float(1 << i);"""
+    elif name in INTERPOLANTS or name in gles_samples.PARTIAL:
+        # The partial triangle spans 3.625 pixels of our four-pixel viewport.
+        partial = name in gles_samples.PARTIAL
+        scalar = name in INTERPOLANTS
+        kind = "float" if scalar else "vec2"
+        body = f"""    int i = gl_VertexID;
+    vec2 p = vec2(float((i << 1) & 2), float(i & 2)){' * 0.453125' if partial else ''};
+    vec2 q = reverse ? {'vec2(1.0) - p' if partial else 'p.yx'} : p;
+    uv = {'q.x + 2.0 * q.y' if scalar else 'q'};
+    gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);"""
+    elif name == "point-coordinate":
         body = """    uv = reverse ? vec2(0.75, 0.5) : vec2(0.25, 0.5);
     gl_PointSize = reverse ? 2.0 : 4.0;
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);"""
@@ -40,7 +73,7 @@ def _vertex(fragment, name):
     return f"""{version}
 precision highp float;
 uniform bool reverse;
-{qualifier}out vec2 uv;
+{qualifier}out {kind} uv;
 void main() {{
 {body}
 }}
@@ -49,7 +82,10 @@ void main() {{
 
 def _program(driver, stack, fragment, name):
     vertex = _vertex(fragment, name)
-    program = gles_draw.program(driver, stack, vertex, fragment)
+    geometry = None
+    if name in ("layer", "viewport-index"):
+        geometry = gles_views.geometry(name, _qualifier(fragment))
+    program = gles_draw.program(driver, stack, vertex, fragment, geometry=geometry)
     loc = driver._gl("glGetUniformLocation", _I, _U, ctypes.c_char_p)(
         program, b"reverse"
     )
@@ -68,19 +104,33 @@ def _frames(name):
     return 4 if name == "fragment-depth" else 2
 
 
+def _count(name):
+    if name in gles_views.LAYERED:
+        return gles_views.LAYERS
+    return 2 if name == "multiple-render-targets" else 1
+
+
 def _read(driver, fragment, name, output=False):
     import numpy as np
 
     gl = driver._gl
-    count = 2 if name == "multiple-render-targets" else 1
+    count = _count(name)
     result = np.full((_frames(name), count, _SIDE, _SIDE, 4), np.nan, dtype=np.float32)
     with ExitStack() as stack:
+        if name in gles_views.PROBES:
+            gles_views.prepare(driver, stack, name)
         gles_draw.prepare(driver, stack)
+        if name == "viewport-index":
+            gles_views.narrow_second(gl)
         program, loc = _program(driver, stack, fragment, name)
         sampled = name in gles_fragment_textures.SIGNATURES
         if sampled:
             gles_fragment_textures.bind(driver, stack, program, output)
-        locations = gles_draw.targets(driver, stack, count)
+        texture = None
+        if name in gles_views.LAYERED:
+            texture, locations = gles_views.targets(driver, stack)
+        else:
+            locations = gles_draw.targets(driver, stack, count)
         if name == "fragment-depth":
             gles_draw.depth_columns(driver, stack)
         draw = gl("glDrawArrays", None, _U, _I, _I)
@@ -89,9 +139,13 @@ def _read(driver, fragment, name, output=False):
             if sampled:
                 gles_fragment_textures.upload(driver, draw_index)
             for index in range(count):
+                if texture is not None:
+                    gles_views.select(gl, texture, index)
                 gl("glClearBufferfv", None, _U, _I, _PTR)(
-                    _COLOR, index, (_F * 4)(*_CLEAR)
+                    _COLOR, 0 if texture is not None else index, (_F * 4)(*_CLEAR)
                 )
+            if texture is not None:
+                gles_views.attach(gl, texture, name)
             gl("glUniform1i", None, _I, _I)(loc, reverse)
             if name == "fragment-depth":
                 # Every pixel must pass GL_EQUAL and fail GL_NOTEQUAL.
@@ -99,8 +153,13 @@ def _read(driver, fragment, name, output=False):
             if name == "point-coordinate":
                 draw(_POINTS, 0, 1)
             else:
-                draw(_TRIANGLES, 0, 6 if reverse and name == "primitive-id" else 3)
-            for location, image in zip(locations, frame):
+                two = name == "noperspective-interpolation" or (
+                    reverse and name == "primitive-id"
+                )
+                draw(_TRIANGLES, 0, 6 if two else 3)
+            for index, (location, image) in enumerate(zip(locations, frame)):
+                if texture is not None:
+                    gles_views.select(gl, texture, index)
                 gl("glReadBuffer", None, _U)(location)
                 gl("glReadPixels", None, _I, _I, _I, _I, _U, _U, _PTR)(
                     0, 0, _SIDE, _SIDE, _RGBA, _FLOAT, image.ctypes.data
@@ -112,23 +171,34 @@ def _read(driver, fragment, name, output=False):
     return result
 
 
-def _expected(name):
+def _expected(name, positions=None):
     """A 4x4 viewport starts at (1, 1). Pixels outside it and discarded samples stay untouched."""
 
     import numpy as np
 
+    if name in gles_samples.PROBES:
+        return gles_samples.expected(name, positions, _CLEAR)
     y, x = np.mgrid[:4, :4].astype(np.float32) + 0.5
     u, v = x / 4, y / 4
-    count = 2 if name == "multiple-render-targets" else 1
+    count = _count(name)
     result = np.full((_frames(name), count, _SIDE, _SIDE, 4), _CLEAR, np.float32)
     # Both depth comparisons with GL_NOTEQUAL leave the clear colour untouched.
     for reverse, frame in enumerate(result[:2]):
+        if name in gles_views.PROBES:
+            gles_views.expected(frame, name, reverse, u, v)
+            continue
         pixels = frame[0, 1:-1, 1:-1]
         pixels[..., 0] = u
         pixels[..., 1] = v
         pixels[..., 2:] = (0, 1)
         if name in gles_fragment_textures.SIGNATURES:
             pixels[:] = gles_fragment_textures.expected(name, reverse)
+        if name == "interpolateAtOffset":
+            # The varying changes by 1/4 horizontally and 1/2 vertically.
+            scalar = u + 2 * v
+            pixels[..., 0] = scalar - 1 / 16
+            pixels[..., 1] = scalar + 5 / 32
+            pixels[..., 2] = scalar
         if name in DERIVATIVES:
             pixels[..., :3] = DERIVATIVES[name]
             pixels[..., 3] = u * 0.5 + v
@@ -172,20 +242,59 @@ DERIVATIVES = {
 _VEC3 = Type("float", (3,))
 
 
-def derivative(feature):
+_SCALAR = Type("float")
+INTERPOLANTS = {
+    "interpolateAtOffset": Signature(
+        _SCALAR, (Param(_SCALAR), Param(Type("float", (2,))))
+    ),
+    "interpolateAtSample": Signature(_SCALAR, (Param(_SCALAR), Param(Type("int")))),
+    "interpolateAtCentroid": Signature(_SCALAR, (Param(_SCALAR),)),
+}
+
+
+def _overload(feature, signature):
     return (
         feature.language == "gles"
-        and feature.name in DERIVATIVES
         and feature.name == feature.crossgl
-        and feature.category == "function"
         and feature.stage == "fragment"
-        and feature.signature == Signature(_VEC3, (Param(_VEC3),))
+        and feature.category == "function"
+        and feature.signature == signature
         and not (
             feature.spelling
             or feature.target
-            or feature.extension
             or feature.counterpart
+            or feature.extension
         )
+    )
+
+
+def interpolant(feature):
+    return feature.name in INTERPOLANTS and _overload(
+        feature, INTERPOLANTS[feature.name]
+    )
+
+
+def interpolation_source(name, dialect):
+    """Read a scalar plane without writing one SSBO word from every fragment."""
+    uv = dialect.stage_input("uv")
+    if name == "interpolateAtSample":
+        lines = [f"float s{i} = interpolateAtSample({uv}, {i});" for i in range(4)]
+        color = "vec4(s0, s1, s2, s3)"
+    elif name == "interpolateAtCentroid":
+        lines = [f"float center = interpolateAtCentroid({uv});"]
+        color = f"vec4(center, {uv}, center - {uv}, 1.0)"
+    else:
+        lines = [
+            f"float first = interpolateAtOffset({uv}, vec2(0.25, -0.25));",
+            f"float second = interpolateAtOffset({uv}, vec2(-0.125, 0.375));",
+        ]
+        color = f"vec4(first, second, {uv}, 1.0)"
+    return dialect.fragment([], lines, inputs=[("float", "uv")], fragment_color=color)
+
+
+def derivative(feature):
+    return feature.name in DERIVATIVES and _overload(
+        feature, Signature(_VEC3, (Param(_VEC3),))
     )
 
 
@@ -205,6 +314,8 @@ def derivative_source(name, dialect):
 
 NATIVE_MISMATCH = "native fragment pixels differ from the expected framebuffer"
 PROBES = {
+    **gles_views.PROBES,
+    **gles_samples.PROBES,
     **dict.fromkeys(DERIVATIVES, "function"),
     **dict.fromkeys(gles_fragment_textures.SIGNATURES, "function"),
     "fragment": "stage",
@@ -215,28 +326,56 @@ PROBES = {
     "fragment-depth": "graphics",
     "front-facing": "graphics",
     "flat-interpolation": "graphics",
+    "noperspective-interpolation": "graphics",
+    "interpolateAtOffset": "function",
     "multiple-render-targets": "graphics",
 }
 _OUTPUT = re.compile(r"layout\(location = (\d+)\) out vec4 (\w+);")
 _INPUT = re.compile(
-    r"(?:layout\(location = 0\)|CROSSGL_LOCATION\(0\)) (flat )?in vec2 uv;"
+    r"(?:layout\(location = 0\)|CROSSGL_LOCATION\(0\)) (flat |noperspective |sample |centroid )?in (vec2|float) uv;"
 )
 _EXTRA = re.compile(
-    r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|gl_SampleMask|for|while|do)\b"
+    r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|for|while|do)\b"
 )
 
 
 def _shape(text, name, output=False):
     versions = {"#version 300 es", "#version 320 es"}
+    if name in gles_views.PROBES and not (name == "view-index" and output):
+        versions = {"#version 320 es"}
     if name in gles_fragment_textures.SIGNATURES:
         versions = {"#version 310 es"} if output else {"#version 320 es"}
         text = gles_fragment_textures.remaining(text, output)
         if not text:
             return False
+    if name in gles_samples.PROBES:
+        versions = (
+            {"#version 300 es"}
+            if name == "centroid-interpolation" and output
+            else {"#version 320 es"}
+        )
+    if name == "interpolateAtSample" and "interpolateAtSample" in re.sub(
+        r"interpolateAtSample\(uv, [0-3]\)", "", text
+    ):
+        return False
+    if name != "sample-mask" and re.search(r"\bgl_SampleMask\b", text):
+        return False
     if name != "fragment-depth" and "gl_FragDepth" in text:
         return False
-    if _EXTRA.search(text) or _INPUT.findall(text) != (
-        ["flat "] if name == "flat-interpolation" else [""]
+    inputs = _INPUT.findall(text)
+    kind = "float" if name in INTERPOLANTS else "vec2"
+    allowed = {"flat "} if name == "flat-interpolation" else {""}
+    if name == "noperspective-interpolation":
+        allowed.add("noperspective ")
+    if name == "sample-interpolation":
+        allowed.add("sample ")
+    if name == "centroid-interpolation":
+        allowed.add("centroid ")
+    if (
+        _EXTRA.search(text)
+        or len(inputs) != 1
+        or inputs[0][0] not in allowed
+        or inputs[0][1] != kind
     ):
         return False
     if len(re.findall(r"\bin\b", text)) != 1:
@@ -251,6 +390,14 @@ def _shape(text, name, output=False):
 
 
 def _known(feature):
+    if feature.name in INTERPOLANTS:
+        return interpolant(feature)
+    if (
+        feature.name in gles_views.PROBES
+        or feature.name in gles_samples.PROBES
+        or feature.name == "noperspective-interpolation"
+    ) and (feature.spelling or feature.crossgl):
+        return False
     if feature.name in DERIVATIVES:
         return derivative(feature)
     if feature.name in gles_fragment_textures.SIGNATURES:
@@ -290,23 +437,36 @@ def compare(sources, name, driver, *, output=False):
         or not _shape(sources[1], name, output)
     ):
         return {"unrun": "the translation needs a different fragment interface"}
-    target = _expected(name)
-    bits = target.view(np.uint32)
     role = "its native probe"
     try:
-        native = _read(driver, sources[0], name)
-        if not np.array_equal(native.view(np.uint32), bits):
-            return {"unrun": NATIVE_MISMATCH}
-        role = "the translation"
-        actual = _read(driver, sources[1], name, output)
+        with ExitStack() as stack:
+            samples = (
+                gles_samples.Target(driver, stack, name)
+                if name in gles_samples.PROBES
+                else None
+            )
+            target = _expected(name, samples.positions if samples else None)
+            bits = target.view(np.uint32)
+
+            def read(text, generated=False):
+                if samples is None:
+                    return _read(driver, text, name, generated)
+                return samples.read(*_program(driver, stack, text, name), _CLEAR)
+
+            native = read(sources[0])
+            if not np.array_equal(native.view(np.uint32), bits):
+                return {"unrun": NATIVE_MISMATCH}
+            role = "the translation"
+            actual = read(sources[1], output)
     except (RuntimeError, ValueError) as error:
         return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
     if np.array_equal(actual.view(np.uint32), bits):
         return {"matched": True}
     draw, slot, y, x, c = np.argwhere(actual.view(np.uint32) != bits)[0]
     index = (draw, slot, y, x, c)
+    location = "sample" if samples else "attachment"
     return {
         "wrong": (
-            f"{execution.DIVERGED}\nDraw {draw}, attachment {slot}, pixel ({x}, {y}), channel {c} is {actual[index]}, expected {target[index]}."
+            f"{execution.DIVERGED}\nDraw {draw}, {location} {slot}, pixel ({x}, {y}), channel {c} is {actual[index]}, expected {target[index]}."
         )
     }

@@ -774,6 +774,9 @@ class TypeScope:
         if name in _FLOAT_RESULT_CALLS:
             return first.scalar if first is not None else None
         if name == "dot":
+            narrow = first is not None and first.kind in "iu" and first.bits < 32
+            if narrow and not self.keeps_narrow:
+                return HubType(first.kind, 32)
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
             return first
