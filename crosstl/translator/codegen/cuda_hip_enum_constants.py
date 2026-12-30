@@ -196,6 +196,3 @@ def _rename_taken(nodes, enums, paths):
                 node.name = f"{node.name.partition('::')[0]}::{renamed[node.name]}"
                 if hasattr(node, "identifier"):
                     node.identifier = node.name
-        elif isinstance(node, A.MemberAccessNode):
-            owner = getattr(node.object_expr, "name", None)
-            node.member = renamed.get(f"{owner}::{node.member}", node.member)

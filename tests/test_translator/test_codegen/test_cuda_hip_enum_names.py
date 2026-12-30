@@ -156,3 +156,34 @@ def test_each_use_reads_its_own_constant(
         "float* o; void compute_main() { int v[2] = {0, 11}; kernel_(v); o[0] = v[0]; }"
     )
     assert run_on_host(tmp_path, f"{code}\n{caller}", {"o": [0]})["o"] == [expected]
+
+
+@pytest.mark.parametrize(
+    "fields, body, expected",
+    [
+        (
+            "int A; int A_;",
+            "Pair E; E.A = n; E.A_ = 13; int E_A = 2; o[0] = E.A + E_A;",
+            13,
+        ),
+        ("int A;", "Pair E; E.A = n; int E_A = 2; o[0] = E.A + E_A;", 13),
+        (
+            "int A;",
+            "int E_A = 2; { Pair E; E.A = n; E_A += E.A; } o[0] = E_A + (int)E::A;",
+            18,
+        ),
+        ("int A;", "Pair E[2]; E[1].A = n; int E_A = 2; o[0] = E[1].A + E_A;", 13),
+    ],
+    ids=["colliding field", "no such field", "end of the scope", "array"],
+)
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+def test_a_field_is_no_constant(tmp_path, target, extension, fields, body, expected):
+    path = tmp_path / f"program.{extension}"
+    path.write_text(
+        f"enum class E {{ A = 5 }};\nstruct Pair {{ {fields} }};\n"
+        f'extern "C" __global__ void k(int* o, int n) {{ {body} }}',
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    caller = "float* o; void compute_main() { int v[1]; k(v, 11); o[0] = v[0]; }"
+    assert run_on_host(tmp_path, f"{code}\n{caller}", {"o": [0]})["o"] == [expected]
