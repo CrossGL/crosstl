@@ -292,6 +292,17 @@ at least its memory classes and scope before the translated store. For example, 
 memory fence covers atomic counters too. A missing native operation or an unrecognized tree
 leaves the check unmeasured. This compile check confers no additional device coverage.
 
+For these six direct GLSL ES functions, llvmpipe must also run the original one-invocation
+program and its translation, then a separate two-invocation exchange and its translation.
+Each lane publishes through shared memory, a coherent buffer, a coherent unsigned image
+or an atomic counter. The memory fence must precede an unconditional workgroup barrier.
+The host checks both operations in glslang's full tree before dispatching a known schedule.
+It checks the zero stores, exchanged words, image or counter contents, input buffers and
+unused words. The input round trip currently widens `memoryBarrierAtomicCounter()` to
+`memoryBarrier()`. The direct output must retain the original counter fence.
+The exchange tests the resulting behavior in one workgroup. It cannot establish
+ordering between workgroups or prove that removing the fence alone would change a value.
+
 The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
 `OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
 SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
