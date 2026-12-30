@@ -25,6 +25,7 @@ from . import (
     opencl_float_vectors,
     opencl_fp64,
     opencl_groups,
+    opencl_image_queries,
     opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
@@ -174,7 +175,7 @@ def output_difference(
 
 def exact_words(name, group):
     """A direct comparison that verifies more than one word per work item."""
-    for check in (opencl_float_vectors, opencl_fp64):
+    for check in (opencl_float_vectors, opencl_fp64, opencl_image_queries):
         if check.checked(name, group):
             return check
     return None
@@ -327,7 +328,17 @@ def _compare(queue, name, group, sources, started):
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
     exact = exact_words(name, group)
-    if exact:
+    if exact is opencl_image_queries:
+        try:
+            pair = exact.prepare(queue, name, execution.THREADS)
+        except cl.Error as error:
+            return {"unrun": f"{exact.UNAVAILABLE}: {str(error)[:350]}"}
+        if pair is None:
+            return {"unrun": exact.UNAVAILABLE}
+        images, expected = pair
+        kind, count = "uint", len(expected) // 2
+        initial = np.resize(initial, count + _GUARD_WORDS)
+    elif exact:
         if exact is opencl_fp64 and not opencl_fp64.available(queue.device):
             return {"unrun": opencl_fp64.UNAVAILABLE}
         kind = "uint"
@@ -377,11 +388,17 @@ def _compare(queue, name, group, sources, started):
     incomplete = object()
 
     def read(source):
-        first = _dispatch(queue, source, inputs, initial, local_size)
-        if repeat is None or first is None:
-            return first
-        second = _dispatch(queue, source, [repeat], initial, local_size)
-        if second is None:
+        if exact is opencl_image_queries:
+            first, second = (
+                _dispatch(queue, source, [], initial, by_value=image)
+                for image in images
+            )
+        else:
+            first = _dispatch(queue, source, inputs, initial, local_size)
+            if repeat is None or first is None:
+                return first
+            second = _dispatch(queue, source, [repeat], initial, local_size)
+        if first is None or second is None:
             return None
         if any(
             words.shape != (count,) or words.dtype != np.uint32
@@ -496,7 +513,7 @@ def _compare(queue, name, group, sources, started):
                 f"{execution.DIVERGED}\n{len(words)} output words differ. The first, word {i}, is "
                 f"{int(actual[i]):#010x}; the native probe writes {int(reference[i]):#010x}."
             )
-            if repeat is not None and i >= count:
+            if (repeat is not None or exact is opencl_image_queries) and i >= count:
                 detail += f" The second dispatch starts at word {count}."
     return {"wrong": detail} if detail else {"matched": True}
 

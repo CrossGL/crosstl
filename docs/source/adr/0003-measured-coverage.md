@@ -843,6 +843,16 @@ A failed native launch or an incomplete reference leaves the probe unmeasured at
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
 
+Seven direct OpenCL C image queries take one read-only image after the output
+buffer. The host checks the dimensions and channel format of two distinct images
+before dispatch. The 1D array has an explicit layer count. No query reads a
+texel. Each native launch must return the requested width, height, depth,
+layer count, channel order, channel data type or both components of the 2D
+dimensions for all 64 work-items. The direct array query stores both words of
+the layer count in a `uint2`. Compare the translation on both images,
+counting each row once. Mip levels and multisample counts stay outside this
+profile.
+
 The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
 conversion from `float` in a `uint2`. The host computes both words from the same
 binary32 inputs. Inputs include halfway cases and values beyond 32 bits. Only
