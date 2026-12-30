@@ -1582,9 +1582,8 @@ class VulkanToCrossGLConverter:
         """Return CrossGL attributes needed to preserve stage entry identity and modes."""
         stage = self.function_shader_stage(node)
         attributes = []
-        source = node.name
-        if getattr(node, "spirv_entry_point", None):
-            source = node.spirv_entry_point["source_name"]
+        point = getattr(node, "spirv_entry_point", None) or {}
+        source = point.get("source_name", point.get("name", node.name))
         # slangc calls every entry point main. Then the name of the function says more.
         if stage is not None and (source, node.name) != ("main", "main"):
             source = node.name if source == "main" else source

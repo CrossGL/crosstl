@@ -57,14 +57,16 @@ class VulkanAssemblyDeclarationMixin:
         elif opcode == "OpGroupMemberDecorate" and len(operands) >= 3:
             group_member_decorates.append((operands[0], operands[1:]))
         elif opcode == "OpEntryPoint" and len(operands) >= 3:
+            name = self.spirv_identifier_name(
+                operands[2], operands[1], prefix="entry_point"
+            )
             entry_points.append(
                 {
                     "execution_model": operands[0],
                     "id": operands[1],
-                    "name": self.spirv_identifier_name(
-                        operands[2], operands[1], prefix="entry_point"
-                    ),
-                    "source_name": operands[2],
+                    "name": name,
+                    # The module's own name where CrossGL needs another one.
+                    **({"source_name": operands[2]} if name != operands[2] else {}),
                     "interface_ids": operands[3:],
                 }
             )
