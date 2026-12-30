@@ -1,0 +1,1 @@
+OpenCL C output keeps volatile storage accesses through helpers and pointer aliases and emits `restrict` only on the original buffer bindings. Unsupported calls that would drop volatile accesses now report a diagnostic.

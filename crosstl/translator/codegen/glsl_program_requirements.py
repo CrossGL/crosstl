@@ -35,6 +35,8 @@ def finish_glsl_program_requirements(codegen, code: str) -> str:
     )
     if getattr(codegen, "glsl_shadow_lod_extension_used", False):
         code = require_shadow_lod_extension(code)
+    checked_program = code
+    checked_extensions = codegen.current_glsl_extensions.copy()
     code = codegen.ensure_glsl_version_supports_generated_layouts(code)
     code = finish_buffer_reference_program(declare_device_memory(code))
     code = codegen.ensure_glsl_formatted_image_load_support(code)
@@ -43,6 +45,13 @@ def finish_glsl_program_requirements(codegen, code: str) -> str:
         code, getattr(codegen, "glsl_stage_builtin_extensions", ())
     )
     code = codegen.ensure_glsl_int64_support(code)
+    # A second scan is redundant only when both inputs are unchanged. In particular, int64 support can enable
+    # an extension already declared in the text, and ES precision defaults can change the text on the first scan.
+    if (
+        code == checked_program
+        and codegen.current_glsl_extensions == checked_extensions
+    ):
+        return code
     # The steps above add extension directives, and glslang declares the built-ins of several extensions only from
     # a version of its own (:mod:`.glsl_extension_versions`), so the line is resolved again. Resolution only
     # raises, and a refusal it repeats is recorded once.

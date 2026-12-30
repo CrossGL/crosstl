@@ -1,5 +1,7 @@
 """CUDA to CrossGL Code Generator"""
 
+from math import prod
+
 from ...translator.semantics.warp import (
     ORDERED_WORKGROUP_BARRIER,
     OTHER_WARP_INTRINSICS,
@@ -17,9 +19,9 @@ from ..thread_hierarchy import (
     normalize_threadgroup_size_option,
 )
 from ..union_initializers import construct_unions
+from .anonymous_members import reach_anonymous_members
 from .array_extents import IntegerConstants
 from .array_pointers import pointed_array
-from .array_unions import lower_array_unions
 from .bit_fields import lower_bit_fields
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
@@ -391,17 +393,21 @@ class CudaToCrossGLConverter(
                 ast_node, TypeReader(ast_node), self.refuse_import
             )
         drop_unreferenced_functions(ast_node)
-        if "union" in words:
-            lower_array_unions(ast_node)
         if "numeric_limits" in words:
             resolve_numeric_limits(ast_node, self.parsed_functions)
         if any(MINIFLOAT.fullmatch(word) for word in words):
             lower_minifloats(
                 ast_node, TypeReader(ast_node).type_of, self.parsed_functions
             )
-        define_library_functions(
+        uses_matrix = define_library_functions(
             ast_node, TypeReader(ast_node).type_of, self.parsed_functions
         )
+        if (
+            uses_matrix
+            and self.threadgroup_size is not None
+            and prod(self.threadgroup_size) % 32
+        ):
+            self.refuse_import("CUDA matrix assembly requires complete 32-thread warps")
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         matrices = self.collect_generated_matrix_helper_types(ast_node)
@@ -415,6 +421,7 @@ class CudaToCrossGLConverter(
         )
         lower_struct_methods(ast_node, self.refuse_import)
         drop_unused_static_variants(ast_node)
+        reach_anonymous_members(ast_node, TypeReader(ast_node), self.refuse_import)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
             ast_node,

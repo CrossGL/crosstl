@@ -1,5 +1,6 @@
-"""Check CUDA and HIP buffer conversions at binary32 rounding boundaries."""
+"""Check CUDA and HIP buffer conversions at binary64 rounding boundaries."""
 
+import math
 import re
 import struct
 
@@ -31,7 +32,14 @@ def _translate(tmp_path, suffix, source, entry=None):
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 @pytest.mark.parametrize(
     "src,dst,helper",
-    [("float", "double", "from_float"), ("double", "float", "to_float")],
+    [
+        ("float", "double", "from_float"),
+        ("double", "float", "to_float"),
+        ("int", "double", "from_int"),
+        ("double", "unsigned", "to_uint"),
+        ("int64_t", "double", "from_int64_t"),
+        ("double", "uint64_t", "to_uint64_t"),
+    ],
 )
 def test_conversion_shared_with_strided_load(tmp_path, suffix, src, dst, helper):
     body = "if (i == 0) y[i] = x[i]; else y[i] = x[i * 3];"
@@ -45,12 +53,20 @@ def test_conversion_shared_with_strided_load(tmp_path, suffix, src, dst, helper)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
-def test_scope_before_proving_conversions(tmp_path, suffix):
-    source = _kernel("float", "double") + _kernel(
+@pytest.mark.parametrize(
+    "src,dst,helper",
+    [
+        ("float", "double", "from_float"),
+        ("int", "double", "from_int"),
+        ("double", "unsigned", "to_uint"),
+    ],
+)
+def test_scope_before_proving_conversions(tmp_path, suffix, src, dst, helper):
+    source = _kernel(src, dst) + _kernel(
         "double", "double", "y[i] = x[i] * x[i];", name="square"
     )
     code = _translate(tmp_path, suffix, source, "convert")
-    assert "cgl_binary64_from_float(x[i])" in code
+    assert f"cgl_binary64_{helper}(x[i])" in code
     assert "square" not in code
     for entry in (None, "square"):
         with pytest.raises(MetalLoweringRefused, match="double-precision value"):
@@ -58,19 +74,27 @@ def test_scope_before_proving_conversions(tmp_path, suffix):
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
-def test_conversion_does_not_repeat_or_capture_index(tmp_path, suffix):
-    body = "unsigned cgl_binary64_from_float = i; y[i] = x[cgl_binary64_from_float++];"
-    code = _translate(tmp_path, suffix, _kernel("float", "double", body))
-    assert code.count("cgl_binary64_from_float++") == 1
-    assert "cgl_binary64_from_float_1(x[cgl_binary64_from_float++])" in code
+@pytest.mark.parametrize(
+    "src,helper",
+    [("float", "cgl_binary64_from_float"), ("unsigned", "cgl_binary64_from_uint")],
+)
+def test_conversion_does_not_repeat_or_capture_index(tmp_path, suffix, src, helper):
+    body = f"unsigned {helper} = i; y[i] = x[{helper}++];"
+    code = _translate(tmp_path, suffix, _kernel(src, "double", body))
+    assert code.count(helper + "++") == 1
+    assert f"{helper}_1(x[{helper}++])" in code
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 @pytest.mark.parametrize(
     "src,dst,body",
     [
-        ("int", "double", "y[i] = x[i];"),
-        ("double", "unsigned", "y[i] = x[i];"),
+        ("int", "double", "y[i] = x[i] + x[i];"),
+        ("double", "unsigned", "y[i] = x[i] * x[i];"),
+        ("int", "double", "y[i] = (y[i+1] = x[i]);"),
+        ("double", "unsigned", "y[i] += x[i];"),
+        ("bool", "double", "y[i] = x[i];"),
+        ("double", "bool", "y[i] = x[i];"),
         ("float", "double", "y[i] = x[i] + x[i];"),
         ("double", "float", "y[i] = x[i] * x[i];"),
         ("double", "float", "y[i] += x[i];"),
@@ -88,6 +112,8 @@ def test_unproven_conversions_still_refused(tmp_path, suffix, src, dst, body):
     [
         ("float", "double", "unsigned asuint(float v) { return 0u; }"),
         ("float", "double", "int findMSB(unsigned v) { return -1; }"),
+        ("int", "double", "int findMSB(unsigned v) { return -1; }"),
+        ("uint64_t", "double", "unsigned clz(unsigned v) { return 0u; }"),
         ("double", "float", "float asfloat(unsigned v) { return 0.0f; }"),
     ],
 )
@@ -147,3 +173,111 @@ def test_metal_conversions(tmp_path, suffix, widen):
     buffers = {"x": raw + guard, "y": b"\xa5" * len(expected) + guard}
     actual = _run_metal(code, buffers, threads=len(cases))
     assert actual == {"x": raw + guard, "y": expected + guard}
+
+
+_INTEGER_TYPES = [
+    ("int8_t", "char", "b"),
+    ("uint8_t", "uchar", "B"),
+    ("int16_t", "short", "h"),
+    ("uint16_t", "ushort", "H"),
+    ("int", "int", "i"),
+    ("unsigned", "uint", "I"),
+    ("int64_t", "int64_t", "q"),
+    ("uint64_t", "uint64_t", "Q"),
+]
+
+
+def _integer_kernel(integer):
+    return f"""
+extern "C" __global__ void both(const {integer}* x, double* wide,
+                               const double* y, {integer}* narrow) {{
+    unsigned i = threadIdx.x;
+    wide[i] = x[i];
+    narrow[i] = y[i];
+}}
+"""
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize("integer,storage,fmt", _INTEGER_TYPES)
+def test_integer_conversions_preserve_buffer_widths(
+    tmp_path, suffix, integer, storage, fmt
+):
+    code = _translate(tmp_path, suffix, _integer_kernel(integer))
+    assert f"const device {storage}* x" in code
+    assert f"device {storage}* narrow" in code
+    assert "const device uint64_t* y" in code
+    assert "device uint64_t* wide" in code
+    assert "cgl_binary64_from_" in code and "cgl_binary64_to_" in code
+    assert code.count("x[i]") == code.count("y[i]") == 1
+    assert not re.search(r"\b(double|float|half)\b", code)
+    # Loads through 32 bits always convert exactly.
+    assert ("half_ulp" in code) == (struct.calcsize(fmt) == 8)
+
+
+def _integer_inputs(fmt):
+    bits = 8 * struct.calcsize(fmt)
+    signed = fmt.islower()
+    top = 1 << (bits - int(signed))
+    values = [0, 1, top // 2, top - 1]
+    if signed:
+        values.extend([-1, -top, 1 - top])
+    if bits == 64:
+        # Halfway on either side of an even significand and a rounding carry.
+        ties = [(1 << 53) + 1, (1 << 53) + 3, (1 << 54) - 1]
+        values.extend(ties)
+        if signed:
+            values.extend(-x for x in ties)
+    return values
+
+
+def _truncation_cases(fmt, cuda):
+    bits = 8 * struct.calcsize(fmt)
+    signed = fmt.islower()
+    top = 1 << (bits - int(signed))
+    values = [0.0, -0.0, 5e-324, 0.999, 1.999, math.nextafter(float(top), 0.0)]
+    if signed:
+        values.extend([-1.999, float(-top)])
+    cases = [(v, int(v)) for v in values]
+    if cuda:
+        # NVCC uses cvt.rzi.{s,u}{32,64}.f64 followed by a store. PTX
+        # clamps infinities, while NaN sets the high bit before truncation.
+        high_bit = (1 << (bits - 1)) if bits >= 32 else 0
+        if signed:
+            high_bit = -high_bit
+        cases.extend(
+            [
+                (math.nan, high_bit),
+                (-math.inf, high_bit if signed else 0),
+                (math.inf, -1 if signed and bits < 32 else top - 1),
+            ]
+        )
+    return cases
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize("integer,storage,fmt", _INTEGER_TYPES)
+def test_integer_rounding_and_truncation(tmp_path, suffix, integer, storage, fmt):
+    code = _translate(tmp_path, suffix, _integer_kernel(integer))
+    inputs = _integer_inputs(fmt)
+    cases = _truncation_cases(fmt, suffix == "cu")
+    count = max(len(inputs), len(cases))
+    inputs += [0] * (count - len(inputs))
+    cases += [(0.0, 0)] * (count - len(cases))
+    guard = b"\x5a" * 32
+
+    def pack(kind, data):
+        return struct.pack(f"<{count}{kind}", *data) + guard
+
+    buffers = {
+        "x": pack(fmt, inputs),
+        "wide": b"\xa5" * (count * 8) + guard,
+        "y": pack("d", [value for value, _ in cases]),
+        "narrow": b"\xa5" * (count * struct.calcsize(fmt)) + guard,
+    }
+    expected = dict(
+        buffers,
+        wide=pack("d", [float(x) for x in inputs]),
+        narrow=pack(fmt, [value for _, value in cases]),
+    )
+    assert _run_metal(code, buffers, threads=count) == expected

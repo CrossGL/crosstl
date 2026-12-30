@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .model import Param, Signature, Type
 
-# Each of these vector overloads writes the first boolean component to outp[i].
+# Each row of the mask buffer holds one component across all invocations.
 _VECTOR = {
     "glsl": (3, {"isinf": "inf", "isnan": "nan"}),
     "spirv": (3, {"OpIsInf": "inf", "OpIsNan": "nan"}),
@@ -43,8 +43,16 @@ def _rust_operation(feature):
     return _RUST_METHODS[method], span
 
 
-def _operation(feature):
-    family = _VECTOR.get(feature.language)
+def _operation(feature, *, building=False):
+    language = feature.language
+    # Native SPIR-V instructions use a GLSL probe before disassembly.
+    if (
+        building
+        and language == "glsl"
+        and feature.group == "core-relational-and-logical"
+    ):
+        language = "spirv"
+    family = _VECTOR.get(language)
     if not family:
         return None
     width, operations = family
@@ -56,6 +64,17 @@ def _operation(feature):
     ):
         return None
     return kind, 1
+
+
+def vector_mask(feature):
+    """Only the measured boolean vectors, never a scalar reduction."""
+    return (
+        feature.stage == "compute"
+        and feature.category == "function"
+        and not feature.counterpart
+        and _operation(feature, building=True) is not None
+        and bool(feature.signature.result.shape)
+    )
 
 
 def prepare(result, runtime, names, inputs, threads):
@@ -76,8 +95,15 @@ def prepare(result, runtime, names, inputs, threads):
     if not operation:
         return None
     kind, span = operation
+    shape = result.feature.signature.result.shape
 
     import numpy as np
+
+    if len(inputs) != 1 or inputs[0].dtype != np.float32 or inputs[0].ndim != 1:
+        return None
+    width = shape[0] if shape else span
+    if len(inputs[0]) < threads + width - 1 or (shape and result.feature.counterpart):
+        return None
 
     # A uniform draw near zero yields only normal numbers. Exercise both
     # signs of zero, the smallest and largest normals, infinity and quiet NaN.
@@ -88,7 +114,11 @@ def prepare(result, runtime, names, inputs, threads):
     if result.feature.language == "rust" and kind in ("normal", "subnormal"):
         # The native Rust method must distinguish both ends from zero and normal.
         words[10:14] = (1, 0x007FFFFF, 0x80000001, 0x807FFFFF)
-    if span > 1:
+    if shape:
+        samples = np.lib.stride_tricks.sliding_window_view(words, shape[0])[
+            :threads
+        ].T.ravel()
+    elif span > 1:
         # Invocation i loads fin[i:i+span]. Put each exceptional value by
         # itself in every component, including the last column of a Mat4.
         words[31], words[50] = 0x7FC00000, 0x7F800000
@@ -114,18 +144,20 @@ def prepare(result, runtime, names, inputs, threads):
     return expected.astype(np.uint32)
 
 
-def check_native(expected, output, unwritten):
+def check_native(expected, output, unwritten, threads, words):
     """An invalid native mask cannot establish a defect in the translation."""
     import numpy as np
 
-    if len(output) < len(expected):
+    if output.shape != (threads * words,) or output.dtype != np.uint32:
         return False, {"reason": "incomplete native classification readback"}
     differing = np.flatnonzero(output[: len(expected)] != expected)
     if len(differing):
         i = int(differing[0])
+        axis, lane = divmod(i, threads)
+        component = f" (component {'xyz'[axis]})" if len(expected) > threads else ""
         return False, {
             "reason": (
-                f"native classification at lane {i} wrote {int(output[i])}, expected {int(expected[i])}"
+                f"native classification at lane {lane} wrote {int(output[i])}, expected {int(expected[i])}{component}"
             )
         }
     if np.any(output[len(expected) :] != unwritten):

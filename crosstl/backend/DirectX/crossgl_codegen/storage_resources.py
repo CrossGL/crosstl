@@ -241,7 +241,8 @@ class StorageResourceMixin:
             return self.generate_storage_image_store(access, value, operator, is_main)
         return None
 
-    def generate_storage_image_atomic_value(self, arg, component_type, is_main):
+    def generate_atomic_value(self, arg, component_type, is_main):
+        """An operand of an atomic operation, which HLSL converts to the type of the texel."""
         if (
             component_type == "uint"
             and isinstance(arg, int)
@@ -249,7 +250,12 @@ class StorageResourceMixin:
             and arg >= 0
         ):
             return f"{arg}u"
-        return self.generate_expression(arg, is_main)
+        value = self.generate_expression(arg, is_main)
+        value_type = self.raw_type_base(self.expression_value_raw_type(arg))
+        converts = {component_type, value_type} <= {"int", "uint", "float"}
+        if converts and value_type != component_type:
+            return f"{component_type}({value})"
+        return value
 
     def typed_buffer_component_type(self, access):
         raw_type = self.expression_raw_type(access)
@@ -360,16 +366,6 @@ class StorageResourceMixin:
         )
         return f"texelFetch({texture}, {coord}, 0){suffix}"
 
-    def generate_typed_buffer_atomic_value(self, arg, component_type, is_main):
-        if (
-            component_type == "uint"
-            and isinstance(arg, int)
-            and not isinstance(arg, bool)
-            and arg >= 0
-        ):
-            return f"{arg}u"
-        return self.generate_expression(arg, is_main)
-
     def interlocked_storage_image_atomic_expression(self, func_name, args, is_main):
         operation_map = {
             "InterlockedAdd": "imageAtomicAdd",
@@ -380,6 +376,7 @@ class StorageResourceMixin:
             "InterlockedMax": "imageAtomicMax",
             "InterlockedExchange": "imageAtomicExchange",
             "InterlockedCompareExchange": "imageAtomicCompSwap",
+            "InterlockedCompareStore": "imageAtomicCompSwap",
         }
         operation = operation_map.get(func_name)
         if (
@@ -389,28 +386,21 @@ class StorageResourceMixin:
         ):
             return None
 
-        expected_min_args = 3 if func_name == "InterlockedCompareExchange" else 2
+        compares = "Compare" in func_name
+        expected_min_args = 3 if compares else 2
         if len(args) < expected_min_args:
             return None
 
         image, coord = self.generate_storage_image_access_parts(args[0], is_main)
         component_type = self.storage_image_component_type(args[0])
-        if func_name == "InterlockedCompareExchange":
+        if compares:
             value_args = [
-                self.generate_storage_image_atomic_value(
-                    args[1], component_type, is_main
-                ),
-                self.generate_storage_image_atomic_value(
-                    args[2], component_type, is_main
-                ),
+                self.generate_atomic_value(args[1], component_type, is_main),
+                self.generate_atomic_value(args[2], component_type, is_main),
             ]
             original_index = 3
         else:
-            value_args = [
-                self.generate_storage_image_atomic_value(
-                    args[1], component_type, is_main
-                )
-            ]
+            value_args = [self.generate_atomic_value(args[1], component_type, is_main)]
             original_index = 2
 
         atomic_call = f"{operation}({image}, {coord}, {', '.join(value_args)})"
@@ -448,20 +438,12 @@ class StorageResourceMixin:
         component_type = self.typed_buffer_component_type(args[0])
         if func_name == "InterlockedCompareExchange":
             value_args = [
-                self.generate_typed_buffer_atomic_value(
-                    args[1], component_type, is_main
-                ),
-                self.generate_typed_buffer_atomic_value(
-                    args[2], component_type, is_main
-                ),
+                self.generate_atomic_value(args[1], component_type, is_main),
+                self.generate_atomic_value(args[2], component_type, is_main),
             ]
             original_index = 3
         else:
-            value_args = [
-                self.generate_typed_buffer_atomic_value(
-                    args[1], component_type, is_main
-                )
-            ]
+            value_args = [self.generate_atomic_value(args[1], component_type, is_main)]
             original_index = 2
 
         atomic_call = f"{operation}({target}, {', '.join(value_args)})"

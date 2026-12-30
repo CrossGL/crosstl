@@ -4105,7 +4105,7 @@ class TestHipParser:
 
         body = ast.statements[0].body
         assert isinstance(body[0], IfNode)
-        assert body[0].if_body == []
+        assert [jump.label for jump in body[0].if_body] == ["errorEnd"]
         assert isinstance(body[1], AssignmentNode)
         assert isinstance(body[2], ReturnNode)
 

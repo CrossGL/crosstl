@@ -205,7 +205,7 @@ class Dialect:
         expression with ``{}`` for it, or ``None`` when the probe cannot."""
         return None
 
-    def stored(self, kind: Type, value: str) -> str:
+    def stored(self, kind: Type, value: str, *, index: str = "i") -> str:
         """``value``, of type ``kind``, as the output buffer's element type holds it."""
         return value
 

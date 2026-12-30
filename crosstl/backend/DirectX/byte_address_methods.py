@@ -16,8 +16,9 @@ plus a bit cast: ``Load<float4>(a)`` is ``uintBitsToFloat(buffer_load4(b, a))``,
 is ``buffer_store(b, a, floatBitsToUint(f))``. A ``bool`` is stored as ``0u`` or ``1u`` and loaded as the word
 compared with zero, as DXC does. A structure goes through a helper function
 (:mod:`~crosstl.backend.DirectX.byte_address_structs`), and so does a ``T`` of 64-bit components, each of which is
-two words with the low one first. A long vector (Shader Model 6.9) moves with ``coopVecLoad`` and ``coopVecStore``. Other ``T`` (16-bit components, matrices, arrays) and stored values whose type is
-not known are refused.
+two words with the low one first, or of 16-bit components (:mod:`~crosstl.backend.DirectX.byte_address_narrow`). A long
+vector (Shader Model 6.9) moves with ``coopVecLoad`` and ``coopVecStore``. Other ``T`` (matrices, arrays) and stored
+values whose type is not known are refused.
 """
 
 from __future__ import annotations
@@ -327,8 +328,8 @@ def byte_address_method_expression(
             return f"coopVecLoad<{long_vector[1]}>({arguments})"
         if shape is None:
             return importer.refuse_import(
-                f"DirectX ByteAddressBuffer Load<{template}>: only scalar and vector types of 32- or 64-bit "
-                "components and structures of them are imported",
+                f"DirectX ByteAddressBuffer Load<{template}>: only scalar and vector types and structures of "
+                "them are imported, from buffers that are global variables",
                 f"buffer_load({buffer}, 0u)",
             )
         if len(rendered_args) != 1:
@@ -369,7 +370,7 @@ def byte_address_method_expression(
             described = f"Store of a {stored_type or 'value of unknown type'}"
         return importer.refuse_import(
             f"DirectX ByteAddressBuffer {described}: Store moves the bytes of its value's type, and only "
-            "scalar and vector types of 32- or 64-bit components and structures of them are imported",
+            "scalar and vector types and structures of them are imported, into buffers that are global variables",
             f"buffer_store({buffer}, {rendered_args[0]}, 0u)",
         )
     return word_store(shape, buffer, rendered_args[0], rendered_args[1], value_shape)

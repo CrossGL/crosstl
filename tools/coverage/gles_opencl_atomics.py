@@ -28,11 +28,19 @@ OPERATIONS = {
 def matches(feature, partner):
     # The ES catalog records the unsigned overload. The generated program
     # must declare signed input and output buffers for the OpenCL kernel.
-    word = Type("uint")
     return (
         feature.name in OPERATIONS
         and opencl_atomics.returns_word(feature)
-        and partner.name == partner.crossgl == feature.crossgl
+        and partner.name == feature.crossgl
+        and unsigned(partner)
+    )
+
+
+def unsigned(partner):
+    word = Type("uint")
+    return (
+        partner.name in OPERATIONS.values()
+        and partner.name == partner.crossgl
         and partner.stage == "compute"
         and partner.category == "function"
         and partner.group == "atomic-memory-functions"
@@ -72,7 +80,7 @@ def bounded(body):
     return not re.search(r"\b(?:fin|iin|outp|i)\b|#", rest)
 
 
-def samples(name):
+def unsigned_samples(operation):
     """Use different low-bit patterns so every update changes the preloaded word."""
     import numpy as np
 
@@ -82,5 +90,68 @@ def samples(name):
     old = (lane << 8) | ((lane & 1) << 31) | 5
     operand = (lane << 8) | (lane << 16) | ((lane & 2) << 30) | 3
     # Exchange and bitwise operations are identical on signed and unsigned bits.
-    updated = gles_atomics.expected(OPERATIONS[name], operand, old)
+    return operand, old, gles_atomics.expected(operation, operand, old)
+
+
+def samples(name):
+    import numpy as np
+
+    operand, old, updated = unsigned_samples(OPERATIONS[name])
     return operand.view(np.int32), old, np.concatenate((updated, old))
+
+
+# These compute probes operate on one signed local word. They do not share
+# the unsigned storage-buffer layout of the similarly named ES functions.
+CELLS = {
+    "atomic-add": "StorageClass.Workgroup OpAtomicIAdd",
+    "atomic-exchange": "StorageClass.Workgroup OpAtomicExchange",
+    "atomic-compare-exchange": "StorageClass.Workgroup OpAtomicCompareExchange",
+    "atomic-min-max": "StorageClass.Workgroup OpAtomicSMin OpAtomicSMax",
+}
+
+
+def cell_samples(name):
+    import numpy as np
+
+    # Exercise negative operands, both paths of compare-exchange and both
+    # sides of the min/max thresholds. The encoded results are exact floats.
+    values = (np.arange(64, dtype=np.int32) * 11) % 64 - 24
+    expected = gles_atomics.shared_expected(name, values)
+    return values, expected.astype(np.float32).view(np.uint32)
+
+
+def cell_resources(source):
+    """Check the generated symbol with the ES resource scanner. Run the original."""
+    if (
+        source.count("shared int probe_cell;") != 1
+        or re.search(r"\bcell\b", source)
+        or not re.search(
+            r"uint i = gl_GlobalInvocationID\.x;\n"
+            r"    probe_cell = (?:iin\[i\]|\(iin\[i\] (?:& 3|- 8)\)|-?\d+);\n",
+            source,
+        )
+    ):
+        return None
+    return re.sub(r"\bprobe_cell\b", "cell", source)
+
+
+def cell_body(body):
+    """Only the local word can be addressed. All buffer accesses stay in lane."""
+    initial = re.match(
+        r"    cell = (?:b0\[i\]|\(b0\[i\] & 3\)|as_int\(\(as_uint\(b0\[i\]\) - 8u\)\)|-?\d+);\n",
+        body,
+    )
+    if not initial:
+        return False
+    # Leave changes to the operation, returned values or final store visible
+    # to the device. Never allow a pointer to another cell or buffer word.
+    residue = re.sub(
+        r"\batomic_(?:add|xchg|cmpxchg|min|max)\(&cell, (?:\(-?\d+\)|\d+)(?:, \d+)?\)",
+        "",
+        body[initial.end() :],
+    )
+    residue = re.sub(r"\bb[01]\[i\]", "", residue)
+    return not re.search(
+        r"\b(?:__global|global|__local|local|__kernel|kernel|barrier|atomic_\w*|b[0-9]+|i)\b|&|#|\[|/\*|//|\\",
+        residue,
+    )

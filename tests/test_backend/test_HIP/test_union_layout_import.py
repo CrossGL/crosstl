@@ -4,9 +4,8 @@ The members of a HIP union share storage, and HIP code reads a member other than
 stored bytes. The importer used to write a union as a CrossGL struct and refuse every program that read another
 member, copied a union, passed one to a function or reached one through a pointer. It now marks each named union
 ``@union_layout(size, alignment, little_endian, hip)`` and each member ``@union_member_layout(0, size, alignment)``
-with the layout hipcc gives it, as the CUDA importer does, so those programs import. A union whose layout the importer
-cannot describe is refused, and an anonymous union, whose members the importer writes into the enclosing record, is
-still refused when a member other than the one written is read.
+with the layout hipcc gives it, as the CUDA importer does, so those programs import. An unnamed union gets a name and is
+such a union too. A union whose layout the importer cannot describe is refused.
 """
 
 from __future__ import annotations
@@ -18,8 +17,8 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.backend.HIP.HipCrossGLCodeGen import HipRecordSemanticError
 from crosstl.backend.import_refusals import HipImportRefused
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 HEADER = "#include <hip/hip_runtime.h>\n"
 
@@ -166,10 +165,6 @@ def test_union_layout_follows_hip_rules(tmp_path, declarations, union, members):
     ("declarations", "reason"),
     [
         ("union U { unsigned int a : 3; unsigned int b; };", "bit-field"),
-        (
-            "union U { struct { unsigned short lo; unsigned short hi; }; unsigned int w; };",
-            "anonymous struct members 'lo', 'hi'",
-        ),
         ("union U { alignas(16) float f; int i; };", "alignas(16)"),
         ("union U { float f __attribute__((aligned(16))); int i; };", "aligned(16)"),
         ("union __attribute__((packed)) U { float f; int i; };", "packed"),
@@ -186,19 +181,35 @@ def test_union_whose_layout_cannot_be_described_is_refused(
     assert "HIP union 'U'" in str(refused.value)
 
 
-def test_anonymous_union_in_a_struct_still_tracks_its_active_member(tmp_path):
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_unnamed_union_in_a_structure_shares_its_storage(tmp_path, target):
     source = (
         "struct S { union { float f; unsigned int u; }; int k; };\n"
-        "__global__ void k(float* o) { S s; s.f = o[0]; o[1] = (float)s.u; }\n"
+        "__global__ void k(const float* in, unsigned int* o) {\n"
+        "  S s; s.k = 5; s.f = in[0]; o[0] = s.u; s.u += 0x00800000u;\n"
+        "  o[1] = (unsigned int)s.f; o[2] = s.k; }\n"
     )
-    with pytest.raises(HipRecordSemanticError, match="overlapping storage access"):
-        _translate(tmp_path, source, "cgl")
+    buffers = [("f", [1.5]), ("I", [0, 0, 0])]
+    values = kernel_values(tmp_path, source, target, buffers, 1, suffix=".hip")
+    assert values[1] == [0x3FC00000, 3, 5]
 
 
-def test_union_kernel_buffer_without_a_vector_of_its_bytes_is_refused(tmp_path):
-    source = "union Bits { float f[3]; unsigned int u; };\n"
+@pytest.mark.parametrize("target", ["vulkan", "directx", "opengl", "wgsl", "slang"])
+def test_unnamed_structure_in_a_union_shares_its_storage(tmp_path, target):
+    source = (
+        "union U { struct { unsigned short lo; unsigned short hi; }; unsigned int w; };\n"
+        "__global__ void k(unsigned int* o) {\n"
+        "  U x; x.w = 0x00070003u; o[0] = x.lo; o[1] = x.hi; x.hi = 9; o[2] = x.w; }\n"
+    )
+    buffers = [("I", [0, 0, 0])]
+    (out,) = kernel_values(tmp_path, source, target, buffers, 1, suffix=".hip")
+    assert out == [3, 7, 0x00090003]
+
+
+def test_union_kernel_buffer_without_whole_words_is_refused(tmp_path):
+    source = "union Bits { unsigned char f[3]; signed char u; };\n"
     source += "__global__ void k(Bits* d, unsigned int* o) { o[0] = d[0].u; }\n"
-    with pytest.raises(Exception, match="a union whose size is not its alignment"):
+    with pytest.raises(Exception, match="a union without whole words"):
         _translate(tmp_path, source, "cgl")
 
 

@@ -4389,7 +4389,7 @@ kernel void k(device float* o [[buffer(0)]],
 
         color_id = spirv_named_variable(spv_code, "color", storage_class="Function")
         insert_ids = re.findall(
-            rf"(%\d+) = OpCompositeInsert %\d+ %\d+ %\d+ [01]\b",
+            r"(%\d+) = OpCompositeInsert %\d+ %\d+ %\d+ [01]\b",
             spv_code,
         )
 
@@ -4525,7 +4525,7 @@ kernel void k(device float* o [[buffer(0)]],
 
         color_id = spirv_named_variable(spv_code, "color", storage_class="Function")
         inserted_components = re.findall(
-            rf"%\d+ = OpCompositeInsert %\d+ %\d+ %\d+ ([0123])\b",
+            r"%\d+ = OpCompositeInsert %\d+ %\d+ %\d+ ([0123])\b",
             spv_code,
         )
 
@@ -11745,7 +11745,7 @@ kernel void k(device float* o [[buffer(0)]],
         index_parameter = spirv_named_parameter(spv_code, "primitiveIndex")
 
         assert re.search(
-            rf"%\d+ = OpFunctionCall %\d+ %\d+ %\d+\s*$",
+            r"%\d+ = OpFunctionCall %\d+ %\d+ %\d+\s*$",
             spv_code,
             re.MULTILINE,
         )
@@ -13244,7 +13244,8 @@ kernel void k(device float* o [[buffer(0)]],
             == 1
         )
         assert (
-            "imageAtomicExchange requires an integer storage image" in spv_code_refused
+            "imageAtomicExchange requires a scalar storage image format"
+            in spv_code_refused
         )
         assert (
             "imageAtomicAdd requires a scalar storage image format" in spv_code_refused
@@ -16123,7 +16124,7 @@ kernel void k(device float* o [[buffer(0)]],
         )
         assert re.search(rf"OpLoad {re.escape(particle_type)} %\d+", spv_code)
         assert re.search(rf"OpStore {re.escape(particle_variable)} %\d+", spv_code)
-        assert re.search(rf"OpStore %\d+ %\d+", spv_code)
+        assert re.search(r"OpStore %\d+ %\d+", spv_code)
         assert_spirv_stores_use_matching_value_types(spv_code)
         assert "WARNING" not in spv_code
 
@@ -21223,7 +21224,7 @@ kernel void k(device float* o [[buffer(0)]],
 
             compute {
                 void main() {
-                    ivec3 coord = ivec3(1, 2, 3);
+                    ivec3 coord = ivec3(1, 2, 9);
                     vec4 color = imageLoad(cubeLayers, coord);
                     imageStore(cubeLayers, coord, color);
                 }
@@ -28454,7 +28455,7 @@ kernel void k(device float* o [[buffer(0)]],
         )
         assert "OpImageSampleExplicitLod" in spv_code
         assert re.search(
-            rf"OpImageSampleExplicitLod %\d+ %\d+ %\d+ Lod %\d+",
+            r"OpImageSampleExplicitLod %\d+ %\d+ %\d+ Lod %\d+",
             spv_code,
         )
 

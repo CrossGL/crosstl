@@ -25,6 +25,7 @@ from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
 from ..local_reference_import import local_variable_type, referenced_object
 from ..parameter_defaults import merge_declared_defaults
+from ..record_views import read_record_views
 from ..reference_parameters import ReferenceParameters
 from ..union_layout_import import anonymous_union_members
 from ..wmma import lower_wmma
@@ -66,6 +67,7 @@ class CudaImportDeclarationMixin:
         if "BlockScan" in self.source_identifier_names:
             lower_block_scans(self, node)
         adjust_array_parameters(node)
+        read_record_views(node)
         self.reference_parameters = ReferenceParameters(node)
         if "fragment" in self.source_identifier_names:
             lower_wmma(self, node)
@@ -108,6 +110,10 @@ class CudaImportDeclarationMixin:
         return self.crossgl_safe_generic_type_argument(element_type)
 
     def visit_StructNode(self, node):
+        with self.integer_constants.record(node):
+            self.emit_record(node)
+
+    def emit_record(self, node):
         struct_name = self.convert_cuda_record_name_to_crossgl(node.name)
         layouts = getattr(self, "emitted_buffer_layouts", None)
         if layouts is not None:

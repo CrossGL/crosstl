@@ -267,7 +267,7 @@ def separate_local_names(program, source, target) -> None:
     if not isinstance(program, A.ShaderNode):
         return
     if str(target or "").lower() in _HLSL_TARGETS:
-        separate_pointer_names(program, _is_pointer_or_buffer)
+        separate_pointer_names(program, _is_pointer_or_buffer, passed_arrays=True)
     if str(target or "").lower() in _WGSL_TARGETS:
         _separate_reference_names(program)
 
@@ -352,12 +352,31 @@ def _repeats(names, declared):
     return is_repeated
 
 
-def separate_pointer_names(program, is_pointer=None) -> None:
+def _unlike_arrays(function):
+    """The names of arrays that ``function`` passes to calls and declares with several types."""
+    types = {}
+    for node in function.body.walk():
+        if isinstance(node, A.VariableNode) and isinstance(node.var_type, A.ArrayType):
+            types.setdefault(node.name, set()).add(repr(node.var_type))
+    names = {name for name, found in types.items() if len(found) > 1}
+    if not names:
+        return names
+    return names & {
+        argument.name
+        for node in function.body.walk()
+        if isinstance(node, A.FunctionCallNode)
+        for argument in node.arguments or []
+        if isinstance(argument, A.IdentifierNode)
+    }
+
+
+def separate_pointer_names(program, is_pointer=None, passed_arrays=False) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
     ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. So have the
     ``threadgroup`` arrays of two blocks, which are two pieces of memory. ``is_pointer`` tells the types that count as
     pointers. Without it, arrays of two types with one name, whose first elements two calls point at, are named apart too.
+    With ``passed_arrays``, so are arrays of several types that calls take.
     """
     arrays = is_pointer is None
     is_pointer = is_pointer or _is_pointer
@@ -385,6 +404,8 @@ def separate_pointer_names(program, is_pointer=None) -> None:
                 or (arrays and _are_other_arrays(found))
             )
         }
+        if passed_arrays:
+            names |= _unlike_arrays(function)
         if names:
             if taken is None:
                 taken = declared_names(program, include_reads=True)

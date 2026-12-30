@@ -40,6 +40,12 @@ from .stage_utils import (
     requests_post_depth_coverage,
 )
 
+# Stages whose entry point receives the thread's place in its threadgroup and SIMD-group (MSL 4.1 sections 5.2.3.5 to
+# 5.2.3.8).
+_THREADGROUP_STAGES = frozenset(
+    {"compute", "ray_generation", "mesh", "object", "task", "amplification"}
+)
+
 
 def _fragment_word_output(semantic, mapped_type):
     """Preserve the body-local declaration and export one uint for the Metal attribute."""
@@ -566,7 +572,7 @@ class MetalFunctionPartsMixin:
                 reserved_parameter_names.add(name)
                 self.current_metal_graphics_builtin_parameter_names[builtin_name] = name
 
-        if shader_type in {"compute", "ray_generation"}:
+        if shader_type in _THREADGROUP_STAGES:
             existing_param_names = {getattr(p, "name", None) for p in param_list}
             explicit_stage_builtins = self.explicit_compute_stage_builtin_parameters(
                 param_list

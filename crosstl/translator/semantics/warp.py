@@ -74,8 +74,12 @@ from .rewrite import (
     set_child,
 )
 from .uniform_functions import uniform_functions
+from .unwritten_buffers import unwritten_buffers
+from .warp_exchanges import SharedExchanges
 from .warp_exits import divided_branches, returns_before
 from .warp_helpers import (
+    _is_pointer,
+    _is_reference,
     fresh_warp_name,
     inline_warp_helpers,
     refuse_returning_warp_helpers,
@@ -181,6 +185,8 @@ _UNIFORM_BUILTINS = frozenset(
 # SV_GroupID is a parameter semantic, not a built-in identifier.
 _UNIFORM_INPUTS = _UNIFORM_BUILTINS | {"SV_GroupID"}
 _UNIFORM_QUALIFIERS = frozenset({"uniform", "const", "constant"})
+# Nobody writes these while the program runs, so one element is the same for all (WGSL section 15.2.8 agrees).
+_READ_ONLY_BUFFERS = frozenset({"StructuredBuffer", "ByteAddressBuffer"})
 _ESCAPES = (A.BreakNode, A.ContinueNode, A.ReturnNode)
 _LANE = "gl_LocalInvocationIndex"
 # A workgroup barrier of these targets waits for the invocations that have not returned, as CUDA's does.
@@ -333,6 +339,7 @@ class WarpLegalizer:
         self.tainted = False
         self.left_divergently = False
         self.skipped_divergently = False
+        self.continued_divergently = False
         self.locals = frozenset()
         self.bindings = {}
         self.nonuniform = set()
@@ -340,6 +347,11 @@ class WarpLegalizer:
         self.uniform_globals = set()
         self.uniform_inputs = {}
         self.uniform_functions = frozenset()
+        self.shared = SharedExchanges()
+        self.private_names = set()
+        self.readers = set()
+        self.writable_arguments = {}
+        self.indirect_writes = []
 
     # Program structure ------------------------------------------------------------------------------------------
     def is_warp_call(self, node):
@@ -371,6 +383,7 @@ class WarpLegalizer:
             return False
         # enum_values reads this module's entries through sized_enums.
         from .enum_values import enumerator_names
+        from .exits_before_barriers import _is_writable
 
         self.uniform_globals |= enumerator_names(self.program)
         for constant in getattr(self.program, "constants", None) or []:
@@ -381,6 +394,18 @@ class WarpLegalizer:
         self.uniform_functions = uniform_functions(
             self.program, self.uniform_globals | _UNIFORM_BUILTINS
         )
+        self.readers = set(self.uniform_functions)
+        # An overloaded helper can write an argument if any of its
+        # declarations takes that position by mutable reference.
+        for function in iter_functions(self.program):
+            if not isinstance(function.return_type, A.PrimitiveType):
+                self.readers.discard(function.name)
+            for position, parameter in enumerate(function.parameters or []):
+                if _is_writable(parameter) or _is_reference(parameter):
+                    self.writable_arguments.setdefault(function.name, set()).add(
+                        position
+                    )
+
         reached = _reached_functions(self.program, self.selected)
         for function in getattr(self.program, "functions", None) or []:
             if is_compute_function_entry(function):
@@ -412,7 +437,10 @@ class WarpLegalizer:
     def _declare_globals(self, variables):
         for variable in variables:
             self.scope.declare(variable.name, variable.var_type)
-            if set(variable.qualifiers or []) & _UNIFORM_QUALIFIERS:
+            if (
+                set(variable.qualifiers or []) & _UNIFORM_QUALIFIERS
+                or getattr(variable.var_type, "name", None) in _READ_ONLY_BUFFERS
+            ):
                 self.uniform_globals.add(variable.name)
 
     def _declare_blocks(self, blocks):
@@ -461,18 +489,41 @@ class WarpLegalizer:
         # Check once per entry before the uniformity analysis visits each loop repeatedly.
         self.has_group_shuffle = False
         self.may_exit = self.has_syncwarp = self.has_combine = False
-        found = False
+        found, declared, others = False, set(), set()
+        self.indirect_writes = []
+        borrowed = set()
         for node in entry.walk():
-            if isinstance(node, self.escapes):
+            if isinstance(node, A.VariableNode):
+                is_private = set(node.qualifiers or []) <= {"const"}
+                (declared if is_private else others).add(node.name)
+                if (
+                    isinstance(node.var_type, A.ReferenceType)
+                    and node.var_type.is_mutable
+                ):
+                    self.indirect_writes.append(node.initial_value)
+            elif isinstance(node, A.UnaryOpNode) and node.op == "&":
+                if id(node) not in borrowed:
+                    self.indirect_writes.append(node.operand)
+            elif isinstance(node, self.escapes):
                 self.may_exit = True
             elif isinstance(node, A.FunctionCallNode):
-                if call_name(node) == SYNCWARP:
+                name = call_name(node)
+                if name == SYNCWARP:
                     self.has_syncwarp = True
+                if name in self.readers:
+                    # A pure scalar helper cannot modify or return the
+                    # address it receives directly.
+                    borrowed.update(id(arg) for arg in node.arguments or [])
+                else:
+                    for index in self.writable_arguments.get(name, ()):
+                        if index < len(node.arguments):
+                            self.indirect_writes.append(node.arguments[index])
                 if self.is_warp_call(node):
                     found = True
                     if call_name(node) == GROUP_SHUFFLE:
                         self.has_group_shuffle = True
                     self.has_combine = self.has_combine or self.combines(node)
+        self.private_names = declared - others
         return found
 
     def entry(self, stage, entry):
@@ -493,12 +544,13 @@ class WarpLegalizer:
         self._declare_blocks(getattr(stage, "local_cbuffers", None) or [])
         # Input aliases are local to this entry and may shadow uniform globals.
         self.uniform_inputs = {}
+        unwritten = unwritten_buffers(entry)
         for parameter in entry.parameters or []:
             declared = getattr(parameter, "param_type", None)
             self.scope.declare(parameter.name, declared)
             # An attribute names a built-in value; without one it is a number that the host passes.
             inputs = {attribute.name for attribute in parameter.attributes or []}
-            self.uniform_inputs[parameter.name] = (
+            self.uniform_inputs[parameter.name] = parameter.name in unwritten or (
                 inputs <= _UNIFORM_INPUTS and type_from_node(declared) is not None
             )
         self.find_early_returns(entry.body)
@@ -562,7 +614,7 @@ class WarpLegalizer:
         result = []
         for item in items:
             result.extend(self.statement(item))
-        return result
+        return self.shared.join(result, self.private_names)
 
     def branch(self, node, uniform=True):
         """Rewrite a nested statement; ``uniform`` says whether control reaching it stays uniform."""
@@ -624,6 +676,8 @@ class WarpLegalizer:
             self.tainted = True
             if isinstance(node, (A.BreakNode, A.ContinueNode)):
                 self.skipped_divergently = True
+                if isinstance(node, A.ContinueNode):
+                    self.continued_divergently = True
             else:
                 self.left_divergently = True
 
@@ -650,6 +704,7 @@ class WarpLegalizer:
     def loop(self, node):
         prelude = []
         tainted, skipped = self.tainted, self.skipped_divergently
+        continued = self.continued_divergently
         uniform = not self.divergent_exit(node.body)
         self.scope.push()
         if isinstance(node, A.ForNode) and isinstance(node.init, list):
@@ -668,7 +723,7 @@ class WarpLegalizer:
                 uniform = uniform and self.is_uniform_statement(part)
         set_child(node, "body", None, self.branch(node.body, uniform))
         self.scope.pop()
-        self.skipped_divergently = skipped
+        self.skipped_divergently, self.continued_divergently = skipped, continued
         # Every invocation that does not return leaves the loop, so a divergent condition, break or continue in it does
         # not reach past it: GLSL 4.60 section 8.16 (and Vulkan, Direct3D and Metal) ask only that the conditions that
         # lead to a barrier be dynamically uniform, and the loop's do not. WGSL section 15.2.6 likewise gives a loop that
@@ -679,6 +734,8 @@ class WarpLegalizer:
     def switch(self, node):
         prelude = self.eager(node, "expression", node)
         uniform = self.is_uniform(node.expression)
+        tainted, skipped = self.tainted, self.skipped_divergently
+        continued, self.continued_divergently = self.continued_divergently, False
         for case in node.cases or []:
             self.forbid(getattr(case, "value", None), "a case label")
             outer = self.uniform_here
@@ -689,6 +746,10 @@ class WarpLegalizer:
             self.uniform_here = outer
         if node.default_case is not None:
             node.default_case = self.branch(node.default_case, uniform)
+        if not self.continued_divergently and not self.left_divergently:
+            # A break leaves the switch alone, and the lanes meet again behind it.
+            self.tainted, self.skipped_divergently = tainted, skipped
+        self.continued_divergently = self.continued_divergently or continued
         return prelude + [node]
 
     def forbid(self, node, where):
@@ -844,23 +905,14 @@ class WarpLegalizer:
         )
         exchange = self.exchange(value_type)
         result_name = self.fresh("cgl_warp_result")
-        prelude.extend(
-            [
-                _statement(
-                    A.AssignmentNode(
-                        A.ArrayAccessNode(_ident(exchange), _ident(_LANE)),
-                        _ident(value_name),
-                    )
-                ),
-                self.barrier(),
-                A.VariableNode(
-                    result_name,
-                    clone_type(value_type),
-                    A.ArrayAccessNode(_ident(exchange), _ident(source_name)),
-                ),
-                self.barrier(),
-            ]
-        )
+        slot = A.ArrayAccessNode(_ident(exchange), _ident(_LANE))
+        store = _statement(A.AssignmentNode(slot, _ident(value_name)))
+        load = A.ArrayAccessNode(_ident(exchange), _ident(source_name))
+        result = A.VariableNode(result_name, clone_type(value_type), load)
+        opening, closing = self.barrier(), self.barrier()
+        prelude.extend([store, opening, result, closing])
+        own = isinstance(value, A.IdentifierNode) and value.name in self.private_names
+        self.shared.add(exchange, value.name if own else None, store, opening, closing)
         self.scope.declare(value_name, value_type)
         self.scope.declare(result_name, value_type)
         return _ident(result_name)
@@ -1140,10 +1192,15 @@ class WarpLegalizer:
         if isinstance(node, A.ExpressionStatementNode):
             node = node.expression
         if isinstance(node, A.AssignmentNode):
-            root = _root_identifier(node.target)
-            return not self._is_nonuniform(root) and self.is_uniform(node.value)
+            root = _storage_base(node.target)
+            return (
+                isinstance(root, A.IdentifierNode)
+                and not self._is_nonuniform(root)
+                and self.is_uniform(node.value)
+            )
         if isinstance(node, A.UnaryOpNode):
-            return not self._is_nonuniform(_root_identifier(node.operand))
+            root = _storage_base(node.operand)
+            return isinstance(root, A.IdentifierNode) and not self._is_nonuniform(root)
         return self.is_uniform(node)
 
     def _uniform_expression(self, node):
@@ -1195,15 +1252,22 @@ class WarpLegalizer:
         """
         declared = set()
         writes = []
-        _collect_writes(body, declared, writes)
+        # The tree is stable only for this fixed point. Later barrier
+        # checks must see the current loop body, including any rewrites.
+        jump_paths = set() if self.may_exit else None
+        _collect_writes(body, declared, writes, jump_paths)
         self.locals = frozenset(declared)
         self.bindings = local_bindings(body)
         self.nonuniform = set()
         self.nonuniform_names = set()
+        # A helper can change a loop bound or an index after an otherwise
+        # uniform read. Seed the same scoped fixed point as a direct write.
+        for place in self.indirect_writes:
+            self._mark_storage(place)
         while True:
             before = len(self.nonuniform)
             for _, node, children in writes:
-                self._writes(node, children, False)
+                self._writes(node, children, False, jump_paths)
             if len(self.nonuniform) == before:
                 return self.nonuniform
 
@@ -1226,25 +1290,48 @@ class WarpLegalizer:
         self.nonuniform.add(key)
         self.nonuniform_names.add(name)
 
-    def _writes(self, node, children, divergent):
+    def _mark_storage(self, place):
+        root = _storage_base(place)
+        if isinstance(root, A.IdentifierNode):
+            self._mark_nonuniform(self._variable_key(root), root.name)
+        elif isinstance(root, A.TernaryOpNode):
+            self._mark_storage(root.true_expr)
+            self._mark_storage(root.false_expr)
+        elif isinstance(root, A.BinaryOpNode) and root.op in {"+", "-"}:
+            # Both p + i and i + p name storage in p. A scalar offset
+            # is read, never overwritten by a write through that pointer.
+            for operand in (root.left, root.right) if root.op == "+" else (root.left,):
+                local = self.bindings.get(id(operand))
+                if local and isinstance(
+                    getattr(local[1], "var_type", None), A.PrimitiveType
+                ):
+                    continue
+                self._mark_storage(operand)
+
+    def _writes(self, node, children, divergent, jump_paths):
         if isinstance(node, A.VariableNode):
             if divergent or (
                 node.initial_value is not None
                 and not self._uniform_expression(node.initial_value)
             ):
                 self._mark_nonuniform(id(node), node.name)
+            # An array can decay to a pointer without an address operator.
+            # A write through that pointer can change its original storage.
+            if id(node) in self.nonuniform and _is_pointer(node.var_type):
+                self._mark_storage(node.initial_value)
         elif isinstance(node, A.AssignmentNode):
-            root = _root_identifier(node.target)
-            if root is not None and (
+            if (
                 divergent
                 or not self._uniform_expression(node.value)
                 or not self._uniform_expression(node.target)
             ):
-                self._mark_nonuniform(self._variable_key(root), root.name)
-        elif isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
-            root = _root_identifier(node.operand)
-            if root is not None and divergent:
-                self._mark_nonuniform(self._variable_key(root), root.name)
+                self._mark_storage(node.target)
+                if node.operator == "=" and isinstance(node.target, A.IdentifierNode):
+                    local = self.bindings.get(id(node.target))
+                    if local and _is_pointer(getattr(local[1], "var_type", None)):
+                        self._mark_storage(node.value)
+        elif divergent and isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+            self._mark_storage(node.operand)
         nested = divergent
         if isinstance(node, A.IfNode):
             nested = divergent or not all(
@@ -1255,23 +1342,30 @@ class WarpLegalizer:
             nested = (
                 divergent
                 or not self._uniform_expression(node.condition)
-                or self.divergent_exit(node.body)
+                or self.divergent_exit(node.body, jump_paths)
             )
         elif isinstance(node, A.SwitchNode):
             nested = divergent or not self._uniform_expression(node.expression)
         for field, child, subtree in children:
-            self._writes(child, subtree, divergent if field == "condition" else nested)
+            # A loop can evaluate its condition again after only some
+            # invocations broke out. An if evaluates its condition once.
+            once = field == "condition" and isinstance(node, A.IfNode)
+            self._writes(child, subtree, divergent if once else nested, jump_paths)
 
-    def divergent_exit(self, body):
-        """True when a break, continue or return in ``body`` sits under a non-uniform condition (strict mode only).
+    def divergent_exit(self, body, jump_paths=None):
+        """True when a jump out of ``body`` or its turn sits under a non-uniform condition (strict mode only).
 
-        Where barriers wait for the invocations that have not returned, a return leaves the others in step.
+        A break or continue in a loop of ``body`` stays in it. Where barriers wait for the invocations that have not
+        returned, a return leaves the others in step.
         """
         if not self.strict or not self.may_exit:
             return False
-        escapes = self.escapes
+        if isinstance(body, list):
+            return any(self.divergent_exit(item, jump_paths) for item in body)
 
-        def search(node, divergent):
+        def search(node, divergent, escapes):
+            if not escapes or (jump_paths is not None and id(node) not in jump_paths):
+                return False
             if isinstance(node, escapes) and divergent:
                 return True
             if isinstance(node, A.IfNode):
@@ -1281,49 +1375,68 @@ class WarpLegalizer:
                 )
             elif isinstance(node, (A.ForNode, A.WhileNode, A.DoWhileNode)):
                 divergent = divergent or not self._uniform_expression(node.condition)
+                escapes = tuple({A.ReturnNode} & {*escapes})
             elif isinstance(node, A.SwitchNode):
                 divergent = divergent or not self._uniform_expression(node.expression)
+                escapes = tuple({*escapes} - {A.BreakNode})
             return any(
-                search(get_child(node, field, key), divergent)
+                search(get_child(node, field, key), divergent, escapes)
                 for field, key in child_slots(node)
             )
 
-        return body is not None and search(body, False)
+        return body is not None and search(body, False, tuple(self.escapes))
 
 
-def _collect_writes(node, declared, writes, field=None):
-    """Keep paths to potential writes, in structural order, for one fixed point.
+def _collect_writes(node, declared, writes, jump_paths, field=None):
+    """Keep paths to writes and jumps for one fixed point. Return whether a jump was found.
 
     Only the tree shape is stable. Each round must check expressions and divergent
     exits on the original nodes with the facts known at that point in the walk.
     """
+    has_jump = False
     if isinstance(node, list):
         for item in node:
-            _collect_writes(item, declared, writes, field)
-        return
+            if _collect_writes(item, declared, writes, jump_paths, field):
+                has_jump = True
+        return has_jump
     if not isinstance(node, A.ASTNode):
-        return
+        return False
     if isinstance(node, A.VariableNode):
         declared.add(node.name)
     children = []
     for name, key in child_slot_list(node):
-        _collect_writes(get_child(node, name, key), declared, children, name)
+        if _collect_writes(
+            get_child(node, name, key), declared, children, jump_paths, name
+        ):
+            has_jump = True
     if (
         children
         or isinstance(node, (A.VariableNode, A.AssignmentNode))
         or (isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"))
     ):
         writes.append((field, node, children))
+    if jump_paths is not None and (has_jump or isinstance(node, _ESCAPES)):
+        jump_paths.add(id(node))
+        return True
+    return False
 
 
-def _root_identifier(node):
-    while isinstance(node, (A.ArrayAccessNode, A.MemberAccessNode, A.SwizzleNode)):
-        node = (
-            getattr(node, "array_expr", None)
-            or getattr(node, "object_expr", None)
-            or getattr(node, "vector_expr", None)
-        )
-    return node if isinstance(node, A.IdentifierNode) else None
+def _storage_base(node):
+    while True:
+        if isinstance(node, (A.ArrayAccessNode, A.MemberAccessNode, A.SwizzleNode)):
+            node = (
+                getattr(node, "array_expr", None)
+                or getattr(node, "object_expr", None)
+                or getattr(node, "vector_expr", None)
+            )
+        elif isinstance(node, A.PointerAccessNode):
+            node = node.pointer_expr
+        elif isinstance(node, (A.CastNode, A.PointerReinterpretNode)):
+            node = node.expression
+        elif isinstance(node, A.UnaryOpNode) and node.op in {"*", "&"}:
+            node = node.operand
+        else:
+            return node
 
 
 def clone_type(node):

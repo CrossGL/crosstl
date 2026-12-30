@@ -22,12 +22,14 @@ function that shares its name with none, for every target.
 
 from __future__ import annotations
 
+import re
 from itertools import chain
 
 from .. import ast as A
 from ..codegen.generic_value_arguments import substitute_value_parameters
 from ..refusals import TargetRefusal
 from .double_constants import DOUBLE_LITERAL_SOURCES, literal_value
+from .empty_constructors import constructs_parameter
 from .generic_specificity import (
     generics_to_instantiate,
     most_specialized,
@@ -54,7 +56,7 @@ from .overloaded_functions import (
     separates_overloads,
 )
 from .rewrite import call, clone, set_child
-from .scoped_walk import ScopedWalker, program_stages
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = ["instantiate_typed_calls"]
 
@@ -69,7 +71,8 @@ _TYPES = {
     # These write a literal beside a ``double`` as one, and a ``float`` with its suffix.
     "cuda": frozenset({_DOUBLE}),
     "hip": frozenset({_DOUBLE}),
-    "opencl": frozenset({_DOUBLE}),
+    # Its generator does not deduce a type from a conversion to a byte.
+    "opencl": frozenset({_DOUBLE, ("i", 8), ("u", 8)}),
 }
 _KEEP_GENERICS = frozenset({"", "cgl", "crossgl"})
 
@@ -82,11 +85,12 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
     if not isinstance(program, A.ShaderNode):
         return 0
     types = _TYPES.get(target, frozenset()) if uses_types else frozenset()
-    generic, plain = set(), set()
+    generic, plain, constructs = set(), set(), False
     for functions, _ in _function_lists(program):
         for function in functions:
             if isinstance(function, A.FunctionNode):
                 (generic if function.generic_params else plain).add(function.name)
+                constructs = constructs or constructs_parameter(function, target)
     if not generic:
         return 0
     unresolved = set()
@@ -94,7 +98,7 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
         functions = [f for found, _ in _function_lists(program) for f in found]
         unresolved = generics_to_instantiate(functions)
     enumerations = enumeration_types(program)
-    if any(
+    if constructs or any(
         separates_overloads(functions, target, enumerations)
         for functions, _ in _function_lists(program)
     ):
@@ -210,16 +214,15 @@ class _Instances(NarrowGenericCalls):
         # Overloads are chosen by the literal's own type, which otherwise leaves the type argument open.
         found = name in self.unresolved and self._accepting(name, node, explicit, True)
         found = found or self._accepting(name, node, explicit)
-        plain = None if explicit or not found else self._exact_function(name, node)
+        primaries = [entry[0] for entry in found]
+        plain = None if explicit else self._plain_function(name, node, primaries)
         if plain is not None:
             set_child(node, "function", None, A.IdentifierNode(self._copy(plain)))
             return None
-        is_unresolved = name in self.unresolved and not any(
-            # The instances of the function around the call name theirs.
-            bound.spelling in self.legalizer.type_parameters
-            for _, _, bindings in found
-            for bound in bindings.values()
-        )
+        # A generator may also take a function of the same name whose parameters the arguments convert to.
+        is_unresolved = (
+            name in self.unresolved or self._shares_its_name(name, node)
+        ) and not any(self._of_the_caller(bindings) for _, _, bindings in found)
         wanted = [is_unresolved or self._wanted(bindings) for _, _, bindings in found]
         if not any(wanted):
             return None
@@ -304,28 +307,66 @@ class _Instances(NarrowGenericCalls):
         ]
         return super()._bindings(primary, node, named)
 
+    def _of_the_caller(self, bindings):
+        """Whether a type argument is a type parameter of the function around the call, whose instances name theirs."""
+        parameters = self.legalizer.type_parameters
+        return any(bound.spelling in parameters for bound in bindings.values())
+
     def _wanted(self, bindings):
-        return self.types is None or any(
+        if self.types is None:
+            return not self._of_the_caller(bindings)
+        return any(
             isinstance(bound.value, HubType)
             and (bound.value.kind, bound.value.bits) in self.types
             for bound in bindings.values()
         )
 
-    def _exact_function(self, name, node):
-        """The function that is not generic whose parameters have the types of the arguments."""
+    def _shares_its_name(self, name, node):
+        count = len(node.arguments or [])
+        return any(
+            len(function.parameters or []) == count
+            for function in self.legalizer.functions.get(name, ())
+        )
+
+    def _plain_function(self, name, node, primaries):
+        """The function without type parameters that ``node`` calls rather than an instance of ``primaries``.
+
+        It takes each argument at least as well as they do ([over.match.best]p2): exactly where their parameter
+        names a type parameter, and with a conversion that is not worse where theirs has a type of its own, as for
+        the ``7`` in ``f(x, 7)`` between ``f(float, uint)`` and ``f(T, uint)``.
+        """
+        if not primaries:
+            return None
         scope = self.legalizer.scope
         arguments = [_argument_type(item, scope) for item in node.arguments or []]
-        exact = [
+        needed = []
+        for index, argument in enumerate(arguments):
+            ranks = [
+                (
+                    _EXACT
+                    if _names_any(
+                        parameter_type(primary.parameters[index]),
+                        {parameter.name for parameter in primary.generic_params},
+                    )
+                    else _rank(argument, _signature(primary)[index])
+                )
+                for primary in primaries
+            ]
+            # An argument of an unknown type decides nothing.
+            needed.append(max(rank or _UNKNOWN for rank in ranks) or _EXACT)
+        fitting = [
             function
             for function in self.legalizer.functions.get(name, ())
             if len(function.parameters or []) == len(arguments)
             and all(
-                _rank(argument, parameter) == _EXACT
-                for argument, parameter in zip(arguments, _signature(function))
+                (_rank(argument, parameter) or _UNKNOWN) >= rank
+                for argument, parameter, rank in zip(
+                    arguments, _signature(function), needed
+                )
             )
         ]
         # The definition rather than its prototype.
-        return next((f for f in exact if f.body is not None), None)
+        return next((f for f in fitting if f.body is not None), None)
 
     def _copy(self, function):
         """The name of a copy of ``function`` that no generic function shares."""
@@ -412,6 +453,24 @@ def _fit(argument, parameter):
         if t is not None
     )
     return _UNKNOWN if rank is None and not named else rank
+
+
+def _names_any(declared, names) -> bool:
+    """Whether the type ``declared`` is made with one of the type parameters ``names``."""
+    pending, seen = [declared], set()
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if names.intersection(re.findall(r"\w+", item)):
+                return True
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+        elif isinstance(item, A.ASTNode) and id(item) not in seen:
+            seen.add(id(item))
+            pending.extend(
+                value for field, value in vars(item).items() if field != "parent"
+            )
+    return False
 
 
 def _narrow_integer(type_or_spelling):

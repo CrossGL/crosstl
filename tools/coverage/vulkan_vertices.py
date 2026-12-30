@@ -94,7 +94,7 @@ def _distance_array(field, definitions):
 
 
 class IndirectOutput(Exception):
-    """The vertex probe does not use the straight-line output store the reader can prove."""
+    """The probe does not use the straight-line output store the reader can prove."""
 
 
 def _output_index(key, definitions):
@@ -113,22 +113,25 @@ def _output_index(key, definitions):
         )
     ):
         return "0"
-    raise IndirectOutput("Indirect vertex output index")
+    raise IndirectOutput("Indirect shader output index")
 
 
-def _require_write(text, definitions, entry, slot, member, kind):
-    # The GLSL output block may declare each built-in even when only
-    # Position was written. Never read uninitialized members in geometry.
+def require_write(text, definitions, entry, slot, member, kind):
+    """Require a straight-line store, including the member index for gl_PerVertex.
+
+    The block can declare built-ins that the vertex stage never writes. Likewise,
+    a stencil output with no store leaves its replacement value undefined.
+    """
     from tests.conformance.interface import InterfaceChanged
 
     match = re.search(
         rf"^\s*{re.escape(entry)} = OpFunction .*?OpFunctionEnd", text, re.M | re.S
     )
     if match is None:
-        raise InterfaceChanged("Missing vertex entry body")
+        raise InterfaceChanged("Missing shader entry body")
     body = match[0]
     if re.search(r"\bOp(BranchConditional|Switch|LoopMerge)\b", body):
-        raise IndirectOutput("Conditional vertex output")
+        raise IndirectOutput("Conditional shader output")
     # A standalone array can be written as a whole or at index zero.
     required = [] if member is None else [str(member)]
     written = False
@@ -154,7 +157,7 @@ def _require_write(text, definitions, entry, slot, member, kind):
         return
     if re.search(r"\bOp(FunctionCall|CopyObject|CopyMemory|Phi)\b", body):
         raise IndirectOutput(f"Could not verify a direct {kind} output")
-    raise InterfaceChanged(f"Expected a vertex write to {kind}")
+    raise InterfaceChanged(f"Expected a shader write to {kind}")
 
 
 def _uses_base(name: str, language: str, origin: str) -> bool:
@@ -294,7 +297,7 @@ def entry(
             and _vec4(type_id, definitions)
         ):
             if extra:
-                _require_write(text, definitions, entry_id, key, None, "Position")
+                require_write(text, definitions, entry_id, key, None, "Position")
             attributes.append("Position")
         elif storage == "Output" and extra and tag == ["BuiltIn", extra]:
             if extra == "PointSize":
@@ -308,7 +311,7 @@ def entry(
             ]:
                 # Naga records a tightly packed element stride for this output array.
                 del decorations[type_id]
-            _require_write(text, definitions, entry_id, key, None, extra)
+            require_write(text, definitions, entry_id, key, None, extra)
             attributes.append(extra)
         elif (
             storage == "Output"
@@ -325,8 +328,8 @@ def entry(
             attributes.append("Position")
             block_members = len(fields)
             if extra and extra in _PER_VERTEX[:block_members]:
-                _require_write(text, definitions, entry_id, key, 0, "Position")
-                _require_write(
+                require_write(text, definitions, entry_id, key, 0, "Position")
+                require_write(
                     text, definitions, entry_id, key, _PER_VERTEX.index(extra), extra
                 )
                 attributes.append(extra)

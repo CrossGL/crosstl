@@ -249,6 +249,13 @@ def prepare(
             return cell
         abi["read_storage"] = True
     binary = directory / ("shader" + BINARIES[target])
+    guard = {}
+    if case.dxil_barrier is not None:
+        if target != "hlsl" or route != "reference":
+            cell.outcome = "harness-error"
+            base["message"] = "DXIL barrier checks require a direct HLSL reference."
+            return cell
+        guard["dxil_barrier"] = case.dxil_barrier
     validations, reflection = validate(
         artifact,
         target,
@@ -257,12 +264,19 @@ def prepare(
         config=config,
         environment=environment,
         profile=profile,
+        **guard,
     )
     base["validation"] = [item.to_json() for item in validations]
     failed = next((item for item in validations if item.status != "accepted"), None)
     if failed:
         cell.outcome = {"rejected": "invalid"}.get(failed.status, failed.status)
         return cell
+    if guard:
+        base["dxilBarrier"] = reflection.get("dxilBarrier")
+        if base["dxilBarrier"] is not True:
+            cell.outcome = "withheld"
+            base["message"] = "Cannot verify workgroup synchronization in DXIL."
+            return cell
     if "metal_language" in reflection:
         # The driver compiles the artifact under the MSL version the offline check accepted it under.
         abi["metal_language"] = reflection["metal_language"]

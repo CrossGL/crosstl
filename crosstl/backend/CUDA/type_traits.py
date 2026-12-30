@@ -4,6 +4,9 @@ A template asks ``std::is_same_v<T, float>`` about its parameter, returns ``std:
 part in a call only where ``std::enable_if_t<std::is_integral<T>::value, T>`` names a type ([temp.deduct]p8). In a
 copy of the template for one ``T`` each of these has a value: :func:`fold_traits` writes it in place of the trait, and
 :func:`keep_chosen_branches` drops the branches of ``if constexpr`` that the copy discards ([stmt.if]p2).
+
+It also drops a branch that is never taken and would stop the program, ``if (columns > most) { abort(); }``: no target
+has a word for that.
 """
 
 from __future__ import annotations
@@ -15,7 +18,14 @@ from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level
 from .record_types import walk
 
-__all__ = ["fold_traits", "has_types", "keep_chosen_branches", "names_traits"]
+__all__ = [
+    "fold_traits",
+    "has_constexpr_branches",
+    "has_types",
+    "keep_chosen_branches",
+    "names_traits",
+    "stopping_functions",
+]
 
 # Whether each integer type has a sign, by the name that the importer compares types with.
 _INTEGERS = {
@@ -33,6 +43,7 @@ _TRAIT = re.compile(
 )
 _MEMBER = re.compile(r"\s*(?:::\s*(?:value|type)\b(?:\s*\(\s*\))?|\{\s*\}|\(\s*\))")
 _TYPENAME = re.compile(r"\btypename\s+$")
+_STOPS = frozenset({"__trap", "abort", "exit", "std::abort", "std::exit"})
 
 
 class _NotViable(Exception):
@@ -245,22 +256,59 @@ def _is_constexpr(node):
     )
 
 
-def keep_chosen_branches(function, constants):
-    """Write the branch that each ``if constexpr`` of ``function`` keeps in its place."""
+def has_constexpr_branches(function):
+    """Whether ``function`` has an ``if constexpr``."""
+    return any(map(_is_constexpr, walk(function)))
+
+
+def stopping_functions(functions):
+    """The names of the ``functions`` that always end the program, and of the library's."""
+    names = set(_STOPS)
+    found = True
+    while found:
+        found = {
+            function.name
+            for function in functions
+            if function.name not in names and _calls_one(function.body, names)
+        }
+        names |= found
+    return names
+
+
+def _calls_one(statements, names):
+    """Whether one of ``statements`` itself, not of a branch in them, is a call of a function in ``names``."""
+    return any(
+        isinstance(item, FunctionCallNode) and item.name in names
+        for item in _statements(statements)
+    )
+
+
+def _may_stop(node, stops):
+    """Whether a branch of ``node`` ends the program."""
+    return isinstance(node, IfNode) and any(
+        isinstance(item, FunctionCallNode) and item.name in stops for item in walk(node)
+    )
+
+
+def keep_chosen_branches(function, constants, stops=frozenset()):
+    """Write the branch that each ``if constexpr`` of ``function`` keeps in its place.
+
+    Any other ``if`` with a known condition counts as well when one of its branches calls a function in ``stops``.
+    """
     changed = True
     while changed:
         changed = False
         for item in list(walk(function)):
             for field, content in vars(item).items():
                 if not isinstance(content, list):
-                    if _is_constexpr(content):
+                    if _is_constexpr(content) or _may_stop(content, stops):
                         kept = _chosen(content, constants)
                         if kept is not None:
                             setattr(item, field, kept)
                             changed = True
                     continue
                 for index, node in enumerate(content):
-                    if not _is_constexpr(node):
+                    if not (_is_constexpr(node) or _may_stop(node, stops)):
                         continue
                     kept = _chosen(node, constants)
                     if kept is None:

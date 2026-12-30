@@ -18651,15 +18651,6 @@ class TestHipCodeGen:
                 "derived-to-base value",
             ),
             (
-                "anonymous-union-overlap",
-                "struct State { union { int signed_value; "
-                "unsigned unsigned_value; }; };",
-                "",
-                "State state; state.signed_value=input[0]; "
-                "output[0]=int(state.unsigned_value);",
-                "union overlapping storage",
-            ),
-            (
                 "mutable-static-through-alias",
                 "class State { public: static int Value; }; "
                 "int State::Value=13; using Alias=State;",

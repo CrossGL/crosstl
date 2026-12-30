@@ -193,10 +193,23 @@ def test_structures_in_an_array_reach_a_function(tmp_path, target):
 def test_a_reference_to_unknown_uses_is_never_read_at_other_bytes(tmp_path):
     source = _kernel(
         "constant float3 (&p)[4]",
+        "constant float* q = (constant float*)&p; o[i] = q[i];",
+    )
+    with pytest.raises(StructuredLayoutUnsupportedError, match="p is used other than"):
+        _translate(tmp_path, source, "directx")
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_function_takes_a_reference_and_a_table(tmp_path, target):
+    source = _kernel(
+        "constant float3 (&p)[4]",
         "o[i] = pick(p, i) + pick(table, i);",
         "constant float3 table[4] = {float3(1), float3(2), float3(3), float3(4)};\n"
         "float pick(constant float3 (&v)[4], uint i) { return v[i].y; }\n",
     )
-    with pytest.raises(StructuredLayoutUnsupportedError, match="p is passed to pick"):
-        _translate(tmp_path, source, "directx")
-    assert "vec3 p[]" in _translate(tmp_path, source, "opengl")
+    # One element of p starts every 16 bytes.
+    host = "f", [float(value * 10) for value in range(16)]
+    _read, written = kernel_values(
+        tmp_path, HEADER + source, target, [host, ("f", [0.0] * 4)], 4, dx_layout=True
+    )
+    assert written == [11.0, 52.0, 93.0, 134.0]

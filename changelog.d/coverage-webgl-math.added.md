@@ -1,0 +1,1 @@
+WebGL math comparisons now check the original shader on both Chromium and the target GL driver. Translated desktop and embedded GLSL must exactly match the same driver’s result, and an inaccurate native reference earns no execution credit.

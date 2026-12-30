@@ -9,7 +9,8 @@ and GLSL ``textureGrad`` on a ``sampler1D`` become ``textureSampleLevel`` at tha
 gives ``log2(0) = -inf``, which selects the base level and the magnification filter; the level is written
 with the smallest normal ``f32`` instead, which selects the same, so no infinity reaches the sampler.
 
-WGSL has no offset overload of ``textureSampleLevel`` for a 1D texture, so an offset read is refused.
+No WGSL lookup of a 1D texture takes an offset, so :func:`refuse_wgsl_1d_texture_offset` refuses one. Adding ``offset /
+width`` to the coordinate instead can round to another texel.
 """
 
 from __future__ import annotations
@@ -24,16 +25,22 @@ def is_wgsl_1d_texture(texture_type):
     return bool(texture_type) and texture_type.startswith("texture_1d")
 
 
-def wgsl_texture_1d_grad_call(codegen, function_name, args, *, offset):
+def refuse_wgsl_1d_texture_offset(codegen, function_name, texture):
+    """Refuse ``function_name``, a lookup with an offset, when ``texture`` is 1D."""
+    if is_wgsl_1d_texture(
+        codegen.sampled_texture_type(codegen.expression_type(texture))
+    ):
+        raise WGSLRefusal(
+            f"WGSL target cannot lower {function_name}() with an offset on a 1D texture: WGSL's textureSample and "
+            "textureSampleLevel have no 1D offset overload and textureSampleGrad takes no 1D texture"
+        )
+
+
+def wgsl_texture_1d_grad_call(codegen, function_name, args):
     """``textureSampleLevel`` at the gradients' level for a 1D texture, else ``None`` for any other texture."""
     texture_type = codegen.sampled_texture_type(codegen.expression_type(args[0]))
     if not is_wgsl_1d_texture(texture_type):
         return None
-    if offset:
-        raise WGSLRefusal(
-            f"WGSL target cannot lower {function_name}() with an offset on a 1D texture: WGSL's "
-            "textureSampleGrad takes no 1D texture and textureSampleLevel has no 1D offset overload"
-        )
     implicit = 4
     explicit = 5
     rendered = codegen.generate_texture_call_args(
