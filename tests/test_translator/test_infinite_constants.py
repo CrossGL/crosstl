@@ -3,10 +3,10 @@
 import math
 
 import pytest
-from tools.coverage import validators
 
 import crosstl
 from tests.kernel_value_helpers import kernel_values, run_code
+from tools.coverage import validators
 
 SOURCE = """#version 450
 layout(local_size_x = 1) in;
