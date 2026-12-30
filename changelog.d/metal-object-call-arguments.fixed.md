@@ -1,0 +1,1 @@
+- Results of function objects and member functions decide the template arguments of a Metal call: `f(op(a), op)`, `f(s.get(), 2)`. Metal and CrossGL output no longer keeps the member call `op.get()` when the object is made in the call's arguments, as in `f(a, Scale{x})`.
