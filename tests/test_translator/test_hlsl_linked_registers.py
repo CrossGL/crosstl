@@ -59,6 +59,18 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @loca
     return select(uv, -p, f);
 }
 """
+OUTPUTS = """
+void VSMain(uint i : SV_VertexID, out nointerpolation uint2 k : COLOR, out float4 p : SV_Position, out noperspective float2 uv : TEXCOORD0,
+            out float3 n : NORMAL) { k = 1; p = float4(i, 0, 0, 1); uv = 2; n = 3; }
+float4 PSMain(float3 n : NORMAL) : SV_Target { return n.xyzx; }
+"""
+# The members of ``In`` lie on both sides of ``m``, so they become parameters.
+MIXED = """
+struct Out { float4 p : SV_Position; float2 uv : TEXCOORD0; float4 a[2] : COLOR0; float3 m : NORMAL; nointerpolation float b : COLOR2; };
+struct In { nointerpolation float b : COLOR2; float4 a[2] : COLOR0; };
+Out VSMain(uint i : SV_VertexID) { return (Out)0; }
+float4 PSMain(float3 m : NORMAL, In v, bool f : SV_IsFrontFace) : SV_Target { return f ? v.a[1] * v.b : m.xyzx; }
+"""
 GEOMETRY = """
 struct VOut { float4 p : SV_Position; float2 uv : TEXCOORD0; float3 n : NORMAL; };
 struct GIn { float3 n : NORMAL; float4 p : SV_Position; };
@@ -102,6 +114,8 @@ PROGRAMS = {
     "interpolation": (INTERPOLATION, "metal", {"VSMain": (("PSMain", 8),)}),
     "patches": (PATCHES, "metal", {"DSMain": (("PSMain", 4),)}),
     "loose": (LOOSE, "wgsl", {"VSMain": (("PSMain", 5),)}),
+    "outputs": (OUTPUTS, "hlsl", {"VSMain": (("PSMain", 4),)}),
+    "mixed": (MIXED, "hlsl", {"VSMain": (("PSMain", 7),)}),
     "geometry": (
         GEOMETRY,
         "hlsl",
@@ -191,6 +205,15 @@ def test_structures_take_the_unread_outputs():
     )
 
 
+def test_a_structure_that_has_to_stay_is_filled_from_parameters():
+    pixel = PIXEL.replace("return v.c;", "PIn w = {v.c};\n    return w.c;")
+    assert link_registers(VERTEX + pixel) == VERTEX + pixel.replace(
+        "PIn v): SV_TARGET {\n",
+        "float4 p: SV_POSITION, float2 uv: TEXCOORD0, float4 v_c: TEXCOORD1): SV_TARGET {\n"
+        "    PIn v;\n    v.c = v_c;\n",
+    )
+
+
 @pytest.mark.parametrize(
     "code",
     [
@@ -210,8 +233,12 @@ def test_structures_take_the_unread_outputs():
         .replace("    float2 uv: TEXCOORD0;\n", ""),
         # Another type takes other components.
         VERTEX + PIXEL.replace("float4 c", "float3 c"),
-        # The members are given in their order.
-        VERTEX + PIXEL.replace("return v.c;", "PIn w = {v.c};\n    return w.c;"),
+        # The members are given in their order, and only an input itself has a value for another sample.
+        VERTEX
+        + PIXEL.replace(
+            "return v.c;",
+            "PIn w = {v.c};\n    return w.c + EvaluateAttributeCentroid(v.c);",
+        ),
     ],
 )
 def test_what_links_or_cannot_be_told_stays(code):
