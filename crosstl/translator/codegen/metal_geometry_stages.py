@@ -59,6 +59,11 @@ from ..semantics.compound_values import identifier_names
 from ..semantics.geometry_streams import GeometryEntry, stream_method
 from ..semantics.hlsl_geometry_streams import raise_geometry_streams_for_metal
 from ..semantics.hub_types import call_name
+from ..semantics.metal_clip_distances import (
+    clip_distance_members,
+    clip_distances,
+    fragment_takes_clip_distances,
+)
 from ..semantics.nested_stage_interfaces import split_member
 from ..semantics.rewrite import set_child
 from ..semantics.stage_varyings import INTERPOLATION, replace_statement, slots
@@ -400,7 +405,7 @@ class _MeshLowering(GeometryEntry):
         self.parts = {}
         of_vertex, of_primitive = (
             [part for member in members for part in self.split(struct, member)]
-            for members in (of_vertex, of_primitive)
+            for members in (self.separate_clips(struct, of_vertex), of_primitive)
         )
         sized = topology != "point" or "point_size" in found.values()
         # The input vertices lie in a buffer, so their structure keeps its attributes for another entry only.
@@ -431,6 +436,22 @@ class _MeshLowering(GeometryEntry):
                 )
             )
         return StructNode(self.fresh(f"{name}_Vertex"), members), primitive_struct
+
+    def separate_clips(self, struct, members):
+        """``members`` with the clip distances of ``struct`` in the form that the stages of Metal take."""
+        found = clip_distances(struct)
+        varyings = fragment_takes_clip_distances(self.program)
+        if found is None or (found.plain and not varyings):
+            return members
+        taken = {member.name for member in struct.members}
+        added, places = clip_distance_members(found, taken, True, varyings)
+        for (name, *element), (source, *index) in places:
+            text = source + "".join(f"[{i}]" for i in index)
+            if element:
+                self.parts.setdefault(name, []).append(text)
+            else:
+                self.parts[name] = text
+        return [m for m in members if m.name not in found.members] + added
 
     def split(self, struct, member):
         """The members of a mesh structure that carry ``member``: one for each array of vectors or matrix in it."""
@@ -555,9 +576,14 @@ class _MeshLowering(GeometryEntry):
         }
         stored.update(self.parts)
         for member in struct.members:
-            given = (
-                f"{source}.{stored[member.name]}" if member.name in stored else "1.0"
-            )
+            place = stored.get(member.name)
+            if isinstance(place, list):
+                lines += [
+                    f"{value}.{member.name}[{index}] = {source}.{element};"
+                    for index, element in enumerate(place)
+                ]
+                continue
+            given = "1.0" if place is None else f"{source}.{place}"
             lines.append(f"{value}.{member.name} = {given};")
         return "\n".join([*lines, f"{target}[{{}}] = {value};"])
 

@@ -55,7 +55,11 @@ from .written_stage_inputs import (
 
 __all__ = [
     "NestedStageInterfaceError",
+    "StageInterfaces",
+    "assign",
     "flatten_nested_stage_interfaces",
+    "member_place",
+    "replace_returns",
     "split_member",
 ]
 
@@ -108,7 +112,7 @@ def flatten_nested_stage_interfaces(program, target) -> None:
     target = str(target or "").lower()
     if target in _NESTING_TARGETS - {"slang"} or not isinstance(program, A.ShaderNode):
         return
-    interfaces = _Interfaces(program, target)
+    interfaces = StageInterfaces(program, target)
     for function, _functions, structs in _entries(program):
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
@@ -204,7 +208,9 @@ def _names(node):
     }
 
 
-class _Interfaces:
+class StageInterfaces:
+    """The structures that the entry points of a program take and return in place of the declared ones."""
+
     def __init__(self, program, target):
         self.program = program
         self.target = target
@@ -538,7 +544,7 @@ class _Interfaces:
                         )
                     )
                     after.append(
-                        _assign(A.IdentifierNode(output), _member(name, place))
+                        assign(A.IdentifierNode(output), member_place(name, place))
                     )
             function.parameters[index : index + 1] = replacements
         body = function.body
@@ -563,9 +569,9 @@ class _Interfaces:
                 statements.append(A.ReturnNode(A.IdentifierNode(output)))
                 return statements
 
-            _replace_returns(body, leave)
+            replace_returns(body, leave)
         elif after:
-            _replace_returns(
+            replace_returns(
                 body, lambda node: [*(clone(statement) for statement in after), node]
             )
             if not isinstance((body.statements or [None])[-1], A.ReturnNode):
@@ -616,7 +622,7 @@ def _is_semantic(attribute):
     return not attribute.arguments and name not in _MODIFIERS
 
 
-def _member(local, place):
+def member_place(local, place):
     value = A.IdentifierNode(local)
     for step in place:
         value = (
@@ -635,7 +641,7 @@ def _spelled(place):
     return ".".join(map(str, place))
 
 
-def _assign(target, value):
+def assign(target, value):
     return A.ExpressionStatementNode(A.AssignmentNode(target, value))
 
 
@@ -651,7 +657,8 @@ def _copies(local, interface, places, inward):
     for flat_name, place, count in places:
         # An array varying becomes one member per element on targets that take no array there.
         for index in [None] if count is None else range(count):
-            flat, nested = _member(interface, (flat_name,)), _member(local, place)
+            path = flat_name if isinstance(flat_name, tuple) else (flat_name,)
+            flat, nested = member_place(interface, path), member_place(local, place)
             if index is not None:
                 flat, nested = (
                     A.ArrayAccessNode(
@@ -659,13 +666,11 @@ def _copies(local, interface, places, inward):
                     )
                     for value in (flat, nested)
                 )
-            statements.append(
-                _assign(nested, flat) if inward else _assign(flat, nested)
-            )
+            statements.append(assign(nested, flat) if inward else assign(flat, nested))
     return statements
 
 
-def _replace_returns(node, leave):
+def replace_returns(node, leave):
     """Replace every ``return`` below ``node`` by the statements ``leave`` makes of it."""
     if isinstance(node, A.LambdaNode):
         return
@@ -675,11 +680,11 @@ def _replace_returns(node, leave):
             if isinstance(statements[index], A.ReturnNode):
                 statements[index : index + 1] = leave(statements[index])
             else:
-                _replace_returns(statements[index], leave)
+                replace_returns(statements[index], leave)
         return
     for field, key in list(child_slots(node)):
         child = get_child(node, field, key)
         if isinstance(child, A.ReturnNode):
             set_child(node, field, key, A.BlockNode(leave(child)))
         else:
-            _replace_returns(child, leave)
+            replace_returns(child, leave)
