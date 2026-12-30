@@ -7,7 +7,7 @@ from functools import lru_cache
 
 # Host result as a function of the other invocation's input. The loop accumulates
 # (x+k)*(k+1) for k = 0, 1, 2. All other combinations are exact in binary32.
-_EXPECTED = {
+EXCHANGE = {
     "shared-memory": (1, 0),
     "shared-memory-in-helper": (2, 1),
     "barrier-in-loop": (6, 8),
@@ -15,7 +15,7 @@ _EXPECTED = {
     "shared-struct-array": (5, 5),
     "shared-2d-array": (9, 12),
 }
-PROBES = set(_EXPECTED)
+PROBES = set(EXCHANGE)
 MISMATCH = "The results differ from the other lane's shared values."
 
 
@@ -51,7 +51,7 @@ for (int k = 0; k < 3; k++) {
 outp[i] = total;"""
 
 
-def _body(name):
+def body(name):
     prefix = [
         "uint lane = gl_LocalInvocationID.x;",
         "uint other = lane ^ 1u;",
@@ -91,7 +91,7 @@ def _body(name):
 
 
 def source(name, dialect):
-    prelude, shared, lines = _body(name)
+    prelude, shared, lines = body(name)
     return dialect.kernel(
         [("int", "iin"), ("float", "outp")],
         lines,
@@ -143,7 +143,7 @@ def _body_schedule(text):
 def _expected_schedule(name):
     # Validate the expected entry directly from its lane operations. The
     # execution harness must not pull in the probe template registry.
-    prelude, shared, lines = _body(name)
+    prelude, shared, lines = body(name)
     entry = ["void main() {", "uint i = gl_GlobalInvocationID.x;", *lines, "}"]
     text = "".join([*prelude, *shared, *entry])
     return _body_schedule("".join(text.split()))
@@ -161,7 +161,7 @@ def _difference(context, text, name):
     from . import execution, gles_compute
 
     n = execution.THREADS
-    scale, bias = _EXPECTED[name]
+    scale, bias = EXCHANGE[name]
     shader = context.compute_shader(text)
     try:
         initial = np.full(n + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32)

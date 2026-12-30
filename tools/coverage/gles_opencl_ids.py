@@ -1,8 +1,10 @@
-"""Require an unchanged single-lane probe and a freshly ported 4 by 2 group."""
+"""Require both the original single-invocation probe and a freshly ported workgroup."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+
+from . import gles_opencl_shared as exchanges
 
 _GROUPS = {
     "local-invocation-id": "LocalInvocationId",
@@ -60,6 +62,12 @@ def samples(name, wide):
     return values, (values + np.asarray(delta, np.float32)).view(np.uint32)
 
 
+def grid(name, wide):
+    if not wide:
+        return None
+    return ((64,), (2,)) if name in exchanges.GROUPS else GRID
+
+
 def larger_group(probe, language):
     if language == "gles":
         size = (
@@ -91,25 +99,32 @@ def run(items, root, launch):
     """Direct pairs are always re-executed. Preserve the original probes on replay."""
     wide = []
     original = {}
+    labels = {}
     for index, row in launch(items, root):
         if (
-            row.feature.name not in NAMES
+            (row.feature.name not in NAMES and row.feature.name not in exchanges.GROUPS)
             or not row.runtime
             or row.outcome != "supported"
         ):
             yield index, row
             continue
+        label = (
+            "two-lane exchange"
+            if row.feature.name in exchanges.GROUPS
+            else "4 by 2 workgroup"
+        )
         companion, error = _companion(replace(row, runtime=""))
         if companion is None:
-            reason = f"on {row.runtime}, cannot verify 4 by 2 group: {error[:350]}"
+            reason = f"on {row.runtime}, cannot verify {label}: {error[:350]}"
             yield index, replace(row, runtime="", unrun=reason)
         else:
             original[index] = row.sources
+            labels[index] = label
             wide.append((index, companion))
     if wide:
         for index, row in launch(wide, root / "wide", wide=True):
             if row.unrun:
-                row = replace(row, unrun=row.unrun + "\n4 by 2 workgroup.")
+                row = replace(row, unrun=row.unrun + f"\n{labels[index]}.")
             elif row.outcome == "wrong":
-                row = replace(row, detail=row.detail + "\n4 by 2 workgroup.")
+                row = replace(row, detail=row.detail + f"\n{labels[index]}.")
             yield index, replace(row, sources=original[index])

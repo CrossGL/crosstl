@@ -14138,7 +14138,7 @@ def test_sign_and_classification_intrinsics_infer_bool_vectors_and_smoke_compile
         in generated_code
     )
     assert (
-        "let signed_scale: f32 = { let c = scale; if c > 0.0 { 1.0 } else if c < 0.0 { -1.0 } else { 0.0 } };"
+        "let signed_scale: f32 = { let c: f32 = scale; let s: f32 = if c > 0.0 { 1.0 } else if c < 0.0 { -1.0 } else { 0.0 }; s };"
         in generated_code
     )
     assert "let nan_mask: BVec3 = (value).is_nan_mask();" in generated_code

@@ -3046,7 +3046,11 @@ class GLSLParser:
         if self.current_token[0] in TYPE_TOKENS or self.is_name_token():
             name = self.current_token[1]
             self.advance()
-            if name in TEMPLATE_TYPE_NAMES or self.is_template_call_suffix_start():
+            if name in TEMPLATE_TYPE_NAMES or (
+                # Only the constructor of a built-in type: ``a < b && c > (d)`` is a comparison.
+                name in TEMPLATE_DECLARATION_TYPE_NAMES
+                and self.is_template_call_suffix_start()
+            ):
                 name += self.parse_type_template_suffix()
             return VariableNode("", name)
         if self.current_token[0] in ("STRING", "CHAR_LITERAL"):

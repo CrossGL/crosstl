@@ -28,6 +28,7 @@ __all__ = [
     "hlsl_byteaddress_typed_load",
     "hlsl_byteaddress_typed_store",
     "hlsl_byteaddress_wide_column",
+    "hlsl_byteaddress_word_value",
     "is_stored_value_path",
 ]
 
@@ -83,6 +84,17 @@ def hlsl_byteaddress_component_refusal(codegen, member_info):
                 "widen_native_float16 does not compute in"
             )
     return None
+
+
+_INTEGERS = frozenset({"int", "uint", "int16_t", "uint16_t", "bool"})
+# The value types whose bits are those of the member's component, for an assignment and for a compound assignment,
+# which computes in the common type of the member and the value.
+_KEPT_BITS = {
+    ("float", False): frozenset({"float"}),
+    ("float", True): _INTEGERS | {"float", "half", "float16_t", "int64_t", "uint64_t"},
+    ("int", False): frozenset({"int", "uint"}),
+    ("int", True): _INTEGERS,
+}
 
 
 def _typed_name(scalar, components):
@@ -160,3 +172,19 @@ def is_stored_value_path(value):
     evaluated once for each column would read the columns it has already written.
     """
     return _VALUE_PATH.fullmatch(str(value)) is not None
+
+
+def hlsl_byteaddress_word_value(codegen, value, rendered, access, op="="):
+    """``rendered``, which stores ``value`` with ``op``, converted to the 32-bit type whose bits ``access`` stores.
+
+    HLSL and Slang convert ``f = i`` of an ``int`` to a ``float``, but ``asuint(i)``, which a raw buffer stores, keeps
+    the bits of the integer. ``asuint(float(i))`` holds the number. A value whose type is unknown is converted too.
+    """
+    component = access["component_type"]
+    kept = _KEPT_BITS.get((component, op != "="))
+    if kept is None or access.get("matrix_columns"):
+        return rendered
+    declared = codegen.expression_result_type(value)
+    if declared and re.sub("[1-4]$", "", str(codegen.map_type(declared))) in kept:
+        return rendered
+    return f"{_typed_name(component, access['components'])}({rendered})"
