@@ -562,6 +562,8 @@ class _MetalReceiverDeclaration:
 @dataclass
 class _MetalSourceAnalysis:
     comment_and_literal_spans: Optional[List[Tuple[int, int]]] = None
+    # The text without comments and literals. Tables keyed by it find the same string again, not only an equal one.
+    masked: Optional[str] = None
     lexical_brace_scopes: Optional[List[Tuple[int, int]]] = None
     template_declaration_spans: Optional[List[Tuple[int, int]]] = None
     # Where the text sets the constant of each name, in order (local_template_arguments.py).
