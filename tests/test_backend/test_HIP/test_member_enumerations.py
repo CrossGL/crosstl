@@ -533,8 +533,8 @@ def test_a_qualified_name_does_not_read_the_field_that_hides_it(tmp_path, extens
     path = tmp_path / f"program.{extension}"
     before = SPACE + reader("int M = 3; enum { C = 1 };", "oo::M")
     path.write_text(KERNEL % (before, BOTH), encoding="utf-8")
-    with pytest.raises(SyntaxError, match="'::'"):
-        crosstl.translate(str(path), backend="cuda")
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    assert run_on_host(tmp_path, code + CALLER, {"o": [0, 0]})["o"] == [7, 1]
 
 
 @pytest.mark.parametrize("target", ["metal", "directx", "opengl", "slang", "wgsl"])

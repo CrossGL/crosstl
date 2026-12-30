@@ -12,7 +12,7 @@ from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.local_memory_spaces import crossgl_zero_value
 from ...CUDA.local_reference_import import local_variable_type, referenced_object
 from ...device_globals import device_memory_declaration, is_device_memory
-from ...namespace_constants import is_c_family_namespace_constant
+from ...namespace_constants import evaluated_functions, is_c_family_namespace_constant
 from ..HipAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -193,7 +193,9 @@ class HipDeclarationMixin:
         from device code; a mutable global would become a host variable.
         """
         return self.namespace_scope_variable and is_c_family_namespace_constant(
-            node, self.namespace_constant_names
+            node,
+            self.namespace_constant_names,
+            evaluated_functions(self.integer_constants.functions),
         )
 
     def format_variable_initializer_value(self, value):

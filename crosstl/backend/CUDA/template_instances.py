@@ -1,6 +1,6 @@
 """Concrete functions for the CUDA and HIP templates that CrossGL's generic functions cannot stand for.
 
-An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Ten kinds
+An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Eleven kinds
 of template have no such form, and a program that used one was refused:
 
 * a kernel template, ``template <typename T> __global__ void scale(T* d)``: CrossGL has no generic entry point. The
@@ -10,6 +10,7 @@ of template have no such form, and a program that used one was refused:
 * a template that takes a function, ``template <int N, load_t load>``, or a value parameter with a default;
 * a template that names a limit of its parameter, ``std::numeric_limits<T>::max()``;
 * a template that asks a type trait about its parameter, which :mod:`.type_traits` answers;
+* a template that names a type or a value its parameter declares, ``typename H::value_type(3)`` or ``H::N``;
 * a template that sizes an array by a constant it computes from a value parameter, ``constexpr int n = rows(N);``;
 * a template that calls one of those with its own parameters, and one whose argument is an 8-bit floating-point type,
   which :mod:`.minifloats` rewrites by its uses;
@@ -37,6 +38,7 @@ from ..common_ast import (
     ASTNode,
     BinaryOpNode,
     CastNode,
+    EnumNode,
     FunctionCallNode,
     FunctionNode,
     IfNode,
@@ -314,6 +316,7 @@ class _Instances:
                 or self.asks_traits(function)
                 or self.sizes_by_constants(function)
                 or self.asks_for_sizes(function)
+                or self.names_members(function)
                 or takes_sized_arrays(function)
                 or self.records.mentions(function)
                 or names_deduced_types(function)
@@ -364,6 +367,18 @@ class _Instances:
             if isinstance(node, FunctionCallNode) and node.name in ("sizeof", "alignof")
             for argument in node.args or []
             if isinstance(argument, str)
+        )
+
+    @staticmethod
+    def names_members(function):
+        """Whether ``function`` names a type or a value that one of its own parameters declares: ``T::value_type``."""
+        names = {item.name for item in template_parameters(function) if item.is_type}
+        return any(
+            names & set(re.findall(r"(?<![\w:])(\w+)\s*::", text))
+            for node in walk(function)
+            for value in vars(node).values()
+            for text in (value if isinstance(value, list) else [value])
+            if isinstance(text, str) and "::" in text
         )
 
     def sizes_by_constants(self, function):
@@ -1143,6 +1158,18 @@ _DOUBLE_CONSTANTS = frozenset(
 )
 
 
+def global_types(program):
+    """The type of each variable and unscoped enumerator that ``program`` declares outside its functions."""
+    found = {}
+    for name in ("global_variables", "statements", "structs"):
+        for item in getattr(program, name, None) or []:
+            if isinstance(item, VariableNode):
+                found[str(item.name)] = str(item.vtype)
+            elif isinstance(item, EnumNode) and not getattr(item, "is_scoped", False):
+                found.update((str(member), "int") for member, _value in item.members)
+    return found
+
+
 class TypeReader:
     """The source types of expressions, as the parser kept them in declarations."""
 
@@ -1156,6 +1183,7 @@ class TypeReader:
                     self.functions.setdefault(str(item.name), []).append(item)
                 elif isinstance(item, StructNode):
                     self.add_record(item)
+        self.variables = global_types(program)
 
     def add_record(self, record):
         """Know the members and member functions of the structure ``record``."""
@@ -1216,6 +1244,7 @@ class TypeReader:
             return (
                 literal_type(text)
                 or self.declared_type(text, caller)
+                or self.global_type(text, caller)
                 or ("double" if text in _DOUBLE_CONSTANTS else None)
             )
         if isinstance(node, CastNode):
@@ -1281,6 +1310,10 @@ class TypeReader:
         if node.op in _ARITHMETIC_OPERATORS:
             return arithmetic_type(left, right)
         return None
+
+    def forget(self, caller) -> None:
+        """Read the variables of ``caller`` again, whose body has changed."""
+        self._declarations.pop(id(caller), None)
 
     def local_record_aliases(self, caller):
         """The outermost local aliases of records that no nested alias hides."""
@@ -1351,6 +1384,11 @@ class TypeReader:
         if vtype in self.aliases:
             vtype = self.aliases[vtype]
         return None if "auto" in vtype.split() else vtype
+
+    def global_type(self, name, caller):
+        """The type of the global variable ``name`` that ``caller`` reads, or ``None``."""
+        hidden = name in self._declarations.get(id(caller), ((), ()))[1]
+        return None if hidden else self.variables.get(name) or None
 
     def initializer_type(self, item, caller):
         """The type of the structure that ``auto c = a + b;`` declares, or ``None``."""

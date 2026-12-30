@@ -35,6 +35,7 @@ from ..common_ast import (
     VariableNode,
 )
 from .function_templates import template_parameters
+from .record_types import parameter_name, parameter_type
 
 __all__ = [
     "IntegerConstants",
@@ -387,7 +388,8 @@ def _call_value(function, arguments, constants):
             if isinstance(argument, tuple)
             else _evaluate_node(argument, constants)
         )[0]
-        inner.declare(parameter.name, _converted(value, parameter.vtype))
+        vtype = parameter_type(parameter)
+        inner.declare(parameter_name(parameter), _converted(value, vtype))
     result = _returned(function.body, inner)
     if result is None:
         raise _NotConstant

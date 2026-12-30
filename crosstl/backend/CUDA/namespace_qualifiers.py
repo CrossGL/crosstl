@@ -25,10 +25,19 @@ the same name would declare it twice. :func:`refuse_namespace_member_collisions`
 
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cached_property
 
-from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hidden_names import HiddenNames, NamespaceFunction, NamespaceValue
+from .namespace_scan import (
+    GLOBAL_NAMESPACE,
+    NamespaceMemberCollisionError,
+    NamespaceScan,
+    parent_path,
+)
+from .separate_locals import separated_locals
+from .separate_namespaces import separated_names
+from .single_precision_calls import SINGLE_PRECISION_NAMES
+from .token_scopes import TokenScopes
 
 __all__ = [
     "NamespaceMemberCollisionError",
@@ -40,16 +49,6 @@ __all__ = [
     "strip_namespace_qualifiers",
 ]
 
-GLOBAL_NAMESPACE = ""
-# Tokens that carry no syntax for this scan (the HIP lexer keeps line ends).
-_INSIGNIFICANT_KINDS = frozenset({"NEWLINE", "COMMENT"})
-
-
-class NamespaceMemberCollisionError(TranslationDiagnostic):
-    """Two CUDA or HIP namespaces declare the same name, which one CrossGL program scope cannot hold twice."""
-
-    code = f"{CODE_PREFIX}namespace-member-collision"
-
 
 class NamespaceScopes:
     """The namespace around each token of a translation unit whose user-namespace qualifiers were stripped.
@@ -57,14 +56,16 @@ class NamespaceScopes:
     ``paths[i]`` is the ``::``-joined path of the innermost namespace block around token ``i`` (``""`` for the
     global namespace). ``declarators`` maps the index of each name whose qualifier was stripped at namespace scope
     (outside any function or record body, initializer or parentheses) to ``(namespace, name)``: that name declares a
-    member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does.
+    member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does. ``overloads`` are names
+    that functions of several namespaces have together, which count as members of the global namespace.
     """
 
-    def __init__(self, paths, declarators=None, imports=None, global_calls=False):
+    def __init__(self, paths, declarators, overloads, imports, global_calls):
         self.paths = paths
-        self.declarators = declarators or {}
+        self.declarators = declarators
+        self.overloads = overloads
         self.imports = {}
-        for index, imported in (imports or {}).items():
+        for index, imported in imports.items():
             self.imports.setdefault(imported, []).append(index)
         self.global_calls = global_calls
 
@@ -81,18 +82,12 @@ class NamespaceScopes:
 
     def declaration_path(self, name, start, end):
         """The namespace that declares ``name`` in the declaration written by tokens ``start`` to ``end``."""
+        if name in self.overloads:
+            return GLOBAL_NAMESPACE
         for index, (path, declarator) in self.declarators.items():
             if start <= index < end and declarator == name:
                 return path
         return self.path_at(start)
-
-
-def _join(parent, name):
-    return f"{parent}::{name}" if parent else name
-
-
-def _parent(path):
-    return path.rpartition("::")[0]
 
 
 def strip_namespace_qualifiers(tokens, kind, value, renamed):
@@ -100,220 +95,51 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
     :class:`NamespaceScopes` of the returned tokens.
 
     ``kind`` and ``value`` read a token's type (``"IDENTIFIER"``, ``"SCOPE"``, ``"NAMESPACE"``, ``"LBRACE"``, ...)
-    and its text, and ``renamed`` makes a token with another text, so the CUDA lexer's tuples and the HIP lexer's token
-    objects share this scan.
+    and its text, and ``renamed(token, text)`` is the token with another text, so the CUDA lexer's tuples and the HIP
+    lexer's token objects share this scan.
     """
-    kinds = [kind(token) for token in tokens]
-    values = [value(token) for token in tokens]
-    significant = [
-        index
-        for index, token_kind in enumerate(kinds)
-        if token_kind not in _INSIGNIFICANT_KINDS
-    ]
-
-    def at(offset):
-        if 0 <= offset < len(significant):
-            index = significant[offset]
-            return kinds[index], values[index]
-        return None, None
-
-    namespace_paths = set()
-    aliases = {}
-    # Scope -> the namespaces that ``using namespace`` makes visible in it ([namespace.udir]).
-    directives = {}
-
-    def resolve_namespace(first, scope, leading_scope):
-        """The user namespace path that ``first`` names when looked up from ``scope``, or ``None``."""
-        candidates = [first]
-        if not leading_scope:
-            candidates = []
-            while True:
-                candidates.append(_join(scope, first))
-                candidates += [_join(used, first) for used in directives.get(scope, ())]
-                if not scope:
-                    break
-                scope = _parent(scope)
-        for candidate in candidates:
-            if candidate in namespace_paths:
-                return candidate
-            if candidate in aliases:
-                return aliases[candidate]
-        return None
-
-    # Pass 1: namespace blocks, namespace aliases, and the names each namespace block mentions.
-    paths = [GLOBAL_NAMESPACE] * len(tokens)
-    namespace_scope = [True] * len(tokens)
-    mentions = {}
-    skipped = set()
-    namespace_braces = {}
-    # One entry per open brace: the namespace path it opens, or None for any other brace.
-    stack = []
-    paren_depth = 0
-    offset = 0
-    previous_index = 0
-    global_calls = False
-    while offset < len(significant):
-        index = significant[offset]
-        path = next((entry for entry in reversed(stack) if entry is not None), "")
-        for position in range(previous_index, index + 1):
-            paths[position] = path
-            namespace_scope[position] = None not in stack and paren_depth == 0
-        previous_index = index + 1
-        token_kind = kinds[index]
-        if (
-            token_kind == "SCOPE"
-            and at(offset - 1)[0] != "IDENTIFIER"
-            and at(offset + 1)[0] == "IDENTIFIER"
-            and at(offset + 2)[0] == "LPAREN"
-        ):
-            global_calls = True
-        if token_kind == "NAMESPACE":
-            if at(offset - 1)[1] == "using":
-                used = _directive(offset, path, at, resolve_namespace)
-                if used is not None:
-                    directives.setdefault(path, []).append(used)
-            offset = _scan_namespace_head(
-                offset,
-                path,
-                at,
-                significant,
-                skipped,
-                namespace_braces,
-                aliases,
-                resolve_namespace,
-                namespace_paths,
-            )
-            continue
-        if token_kind == "LBRACE":
-            block_path = namespace_braces.pop(index, None)
-            if block_path is not None:
-                namespace_paths.add(block_path)
-            stack.append(block_path)
-        elif token_kind == "RBRACE":
-            if stack:
-                stack.pop()
-        elif token_kind == "LPAREN":
-            paren_depth += 1
-        elif token_kind == "RPAREN" and paren_depth > 0:
-            paren_depth -= 1
-        elif token_kind == "IDENTIFIER" and path:
-            # A name mentioned in a namespace block is a member of it and of each namespace around it (an inline
-            # namespace's members are members of the enclosing one).
-            mention_path = path
-            while mention_path:
-                mentions.setdefault(mention_path, set()).add(values[index])
-                mention_path = _parent(mention_path)
-        offset += 1
-    for position in range(previous_index, len(tokens)):
-        paths[position] = GLOBAL_NAMESPACE
-
-    if not namespace_paths:
-        return list(tokens), NamespaceScopes(paths, global_calls=global_calls)
-
-    # Pass 2: drop each qualifier that names a user namespace.
-    hidden = HiddenNames(
-        [kinds[index] == "IDENTIFIER" for index in significant],
-        [values[index] for index in significant],
+    scan = NamespaceScan(
+        [kind(token) for token in tokens], [value(token) for token in tokens]
     )
-
-    # (namespace, name) -> the places of the name in the namespace itself, and in the ones in it.
-    own, inner = {}, {}
-    for offset, index in enumerate(significant):
-        path = paths[index]
-        if kinds[index] != "IDENTIFIER" or not namespace_scope[index] or not path:
-            continue
-        own.setdefault((path, values[index]), []).append(offset)
-        while _parent(path):
-            path = _parent(path)
-            inner.setdefault((path, values[index]), []).append(offset)
-
-    @lru_cache(maxsize=None)
-    def declares(kind, path, name):
-        """Whether the namespace ``path``, or one in it, whose members it can have, declares ``name`` as a ``kind``."""
-        places = own.get((path, name)) or inner.get((path, name), ())
-        return any(map(kind, places))
-
-    dropped, marked = set(), {}
+    program = TokenScopes(scan)
+    names, overloads = separated_names(program)
+    names = {**separated_locals(program), **names}
+    if names:
+        scan.rename(names)
+        tokens = [
+            renamed(token, names[index]) if index in names else token
+            for index, token in enumerate(tokens)
+        ]
+    hidden = _HiddenMembers(scan)
+    dropped, marked = set(scan.inline_words), {}
     declarators = {}
-    imports = {}
-    next_using = None
-    for offset, index in enumerate(significant):
-        if index in skipped or index in dropped:
-            continue
-        leading_scope = kinds[index] == "SCOPE"
-        first_offset = offset + 1 if leading_scope else offset
-        first_kind, first_value = at(first_offset)
-        if first_kind != "IDENTIFIER" or at(first_offset + 1)[0] != "SCOPE":
-            continue
-        previous_kind, previous_value = at(offset - 1)
-        if previous_kind == "SCOPE":
-            continue
-        using = (
-            offset == next_using
-            or previous_kind == "IDENTIFIER"
-            and previous_value == "using"
-        )
-        if (
-            leading_scope
-            and not using
-            and (previous_kind == "IDENTIFIER" or previous_value == ">")
-        ):
-            continue
-        resolved = resolve_namespace(first_value, paths[index], leading_scope)
-        if resolved is None:
-            continue
-        name_offset = first_offset + 2
-        while True:
-            name_kind, name_value = at(name_offset)
-            if name_kind != "IDENTIFIER" or at(name_offset + 1)[0] != "SCOPE":
-                break
-            nested = _join(resolved, name_value)
-            if nested not in namespace_paths:
-                break
-            resolved = nested
-            name_offset += 2
-        name_kind, name_value = at(name_offset)
-        if name_kind != "IDENTIFIER" or name_value not in mentions.get(resolved, ()):
-            continue
-        if using:
-            # A global using-declaration introduces the member for qualified
-            # lookup. A using-directive or a block-local import does not.
-            if namespace_scope[index] and not paths[index]:
-                imports[index] = (resolved, name_value)
-            if at(name_offset + 1)[1] == ",":
-                next_using = name_offset + 2
-            continue
-        name_index = significant[name_offset]
+    for index, name_index, resolved in scan.qualified_names():
+        name = scan.values[name_index]
+        # The importers know the library's functions as ``::sqrtf``.
+        if resolved == GLOBAL_NAMESPACE and name_index not in names:
+            # ``::fminf(x, y)`` may call an overload of the program too, which the types decide later.
+            if (
+                name in SINGLE_PRECISION_NAMES
+                or not program.declares_global(name)
+                or hidden.owner(index, name)
+            ):
+                continue
         dropped.update(range(index, name_index))
-        owner = hidden.hides(offset, name_value)
-        if owner is not None and not declares(
-            hidden.declares_type, resolved, name_value
-        ):
-            before_angle = at(name_offset + 1)[1] == "<"
-            template = before_angle and declares(
-                hidden.declares_template, resolved, name_value
-            )
-            if hidden.calls(name_offset, template):
-                marked[name_index] = NamespaceFunction(name_value)
-            else:
-                if before_angle and not template:
-                    marked[name_index] = NamespaceValue(name_value)
-                if name_value not in owner.functions:
-                    dropped.discard(significant[name_offset - 1])
-        if namespace_scope[index]:
-            declarators[name_index] = (resolved, name_value)
-
-    if not dropped:
-        return list(tokens), NamespaceScopes(
-            paths, imports=imports, global_calls=global_calls
-        )
+        text, keeps_scope = hidden.reference(index, name_index, resolved)
+        if text is not name:
+            marked[name_index] = text
+        if keeps_scope:
+            dropped.discard(name_index - 1)
+        if scan.namespace_scope[index]:
+            declarators[name_index] = (resolved, name)
     kept = [index for index in range(len(tokens)) if index not in dropped]
     renumbered = {index: position for position, index in enumerate(kept)}
     scopes = NamespaceScopes(
-        [paths[index] for index in kept],
+        [scan.paths[index] for index in kept],
         {renumbered[index]: entry for index, entry in declarators.items()},
-        {renumbered[index]: entry for index, entry in imports.items()},
-        global_calls=global_calls,
+        overloads,
+        {renumbered[index]: entry for index, entry in scan.global_imports()},
+        scan.has_global_calls(),
     )
     return [
         renamed(tokens[index], marked[index]) if index in marked else tokens[index]
@@ -321,74 +147,59 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
     ], scopes
 
 
-def _directive(offset, path, at, resolve_namespace):
-    """The user namespace of ``using namespace a::b;``, whose ``namespace`` is at ``offset``, or ``None``."""
-    offset += 1
-    leading_scope = at(offset)[0] == "SCOPE"
-    offset += leading_scope
-    used = resolve_namespace(at(offset)[1], path, leading_scope)
-    while used is not None and at(offset + 1)[0] == "SCOPE":
-        offset += 2
-        used = _join(used, at(offset)[1])
-    return used
+class _HiddenMembers:
+    """How to write the name of a namespace's member where a structure around it has a member with the name."""
 
+    def __init__(self, scan):
+        self.scan = scan
 
-def _scan_namespace_head(
-    offset,
-    path,
-    at,
-    significant,
-    skipped,
-    namespace_braces,
-    aliases,
-    resolve_namespace,
-    namespace_paths,
-):
-    """Read ``namespace a::b {`` or ``namespace alias = target;`` at ``offset``; return the offset after its head."""
-    names = []
-    cursor = offset + 1
-    while True:
-        next_kind, next_value = at(cursor)
-        if next_kind == "IDENTIFIER":
-            names.append(next_value)
-        elif next_kind not in {"SCOPE", "INLINE"}:
-            break
-        cursor += 1
-    skipped.update(significant[position] for position in range(offset + 1, cursor))
-    next_kind, _ = at(cursor)
-    if next_kind == "LBRACE":
-        block_path = path
-        for name in names:
-            block_path = _join(block_path, name)
-        namespace_braces[significant[cursor]] = block_path
-        return cursor
-    if next_kind != "ASSIGN" or len(names) != 1:
-        return cursor
+    @cached_property
+    def offsets(self):
+        return {index: offset for offset, index in enumerate(self.scan.significant)}
 
-    # ``namespace alias = target;`` names the target where the target is a user namespace.
-    end = cursor + 1
-    leading_scope = at(end)[0] == "SCOPE"
-    if leading_scope:
-        end += 1
-    parts = []
-    while at(end)[0] == "IDENTIFIER":
-        parts.append(at(end)[1])
-        end += 1
-        if at(end)[0] != "SCOPE":
-            break
-        end += 1
-    skipped.update(significant[position] for position in range(cursor, end))
-    if parts:
-        target = resolve_namespace(parts[0], path, leading_scope)
-        for part in parts[1:]:
-            if target is None:
-                break
-            target = _join(target, part)
-            if target not in namespace_paths:
-                target = None
-        if target is not None:
-            aliases[_join(path, names[0])] = target
-    return end
+    @cached_property
+    def names(self):
+        """The :class:`HiddenNames` of the program, which counts the significant tokens only."""
+        scan = self.scan
+        # (namespace, name) -> the offsets of the name in the namespace itself, and in the ones in it.
+        self.own, self.inner = {}, {}
+        for offset, index in enumerate(scan.significant):
+            path, name = scan.paths[index], scan.values[index]
+            if scan.kinds[index] != "IDENTIFIER" or not scan.namespace_scope[index]:
+                continue
+            self.own.setdefault((path, name), []).append(offset)
+            while path:
+                path = parent_path(path)
+                self.inner.setdefault((path, name), []).append(offset)
+        return HiddenNames(
+            [scan.kinds[index] == "IDENTIFIER" for index in scan.significant],
+            [scan.values[index] for index in scan.significant],
+        )
+
+    def owner(self, index, name):
+        """The structure around the token ``index`` that has a member ``name``, or ``None``."""
+        return self.names.hides(self.offsets[index], name)
+
+    def declares(self, kind, path, name):
+        """Whether the namespace ``path``, or one in it, whose members it can have, declares ``name`` as a ``kind``."""
+        places = self.own.get((path, name)) or self.inner.get((path, name), ())
+        return any(map(kind, places))
+
+    def reference(self, index, name_index, path):
+        """``(text, whether "::" stays in front)`` for the name that the namespace ``path`` qualifies from ``index``."""
+        name = self.scan.values[name_index]
+        owner = self.owner(index, name)
+        if owner is None or self.declares(self.names.declares_type, path, name):
+            return name, False
+        offset = self.offsets[name_index]
+        before_angle = self.names.text(offset + 1) == "<"
+        template = before_angle and self.declares(
+            self.names.declares_template, path, name
+        )
+        if self.names.calls(offset, template):
+            return NamespaceFunction(name), False
+        text = NamespaceValue(name) if before_angle and not template else name
+        return text, name not in owner.functions
 
 
 def _named_items(item):

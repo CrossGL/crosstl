@@ -211,7 +211,7 @@ class CudaRecordMixin:
         bases = []
         while self.current_token[0] not in {"LBRACE", "EOF"}:
             name = self.eat(self.current_token[0])[1]
-            if name in self.struct_names:
+            if name in self.struct_names or name in self.type_aliases:
                 if self.current_token[0] == "LESS_THAN":
                     name += self.parse_template_suffix()
                 bases.append(name)
