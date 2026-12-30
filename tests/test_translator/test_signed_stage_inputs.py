@@ -170,6 +170,70 @@ def test_a_change_of_a_signed_input_member_yields_a_signed_value(tmp_path, targe
 
 
 @pytest.mark.parametrize("target", ["wgsl", "directx", "slang"])
+def test_a_signed_compound_store_keeps_each_index_call_once(tmp_path, target):
+    """For mask 1 the stores produce -9, -5, -2. Only the last index call has visible side effects."""
+    source = """struct Input { float4 position : SV_Position; int index : SV_Coverage; };
+int choose(int x) { return x < 0 ? 1 : 0; }
+int slot(int x) { int s = 0; if (x < 0) s = 1; return s; }
+int advance(inout int k) { return k++; }
+[shader("pixel")]
+float4 main(Input i) : SV_Target {
+    Input t[2];
+    t[0] = i;
+    t[1] = i;
+    t[0].index = i.index - 20;
+    t[choose(i.index)].index /= 2;
+    int a = t[0].index;
+    t[slot(i.index)].index >>= 1;
+    int b = t[0].index;
+    int k = 0;
+    t[advance(k)].index %= 3;
+    return float4(a, b, t[0].index, k);
+}
+"""
+    code = _translate(tmp_path, source, ".slang", target)
+    for name in ("choose", "slot", "advance"):
+        assert len(re.findall(rf"=\s*{name}\(", code)) == 1, code
+    assembly = _assembly(code, target, "fragment")
+    if assembly is not None:
+        assert "OpSDiv" in assembly and "OpUDiv" not in assembly, code
+        assert "OpShiftRightArithmetic" in assembly, code
+
+
+@pytest.mark.parametrize("target", ["wgsl", "directx", "slang"])
+@pytest.mark.parametrize("suffix", [".slang", ".hlsl"])
+def test_a_signed_store_reads_the_member_after_an_aliased_call(
+    tmp_path, target, suffix
+):
+    """For mask 1, adjust changes -19 to -21 before the division. The other index stays unsigned."""
+    source = """struct Other { uint index; };
+struct Input { float4 position : SV_Position; int index : SV_Coverage; };
+int adjust(inout int x) { x -= 2; return 2; }
+int choose(int x) { return x < 0 ? 1 : 0; }
+[shader("pixel")]
+float4 main(Input i) : SV_Target {
+    Input t[2];
+    t[0] = i;
+    t[1] = i;
+    t[0].index = i.index - 20;
+    Other u[2];
+    u[0].index = uint(i.index) + 20u;
+    u[1].index = 7u;
+    u[choose(i.index)].index /= 2u;
+    t[choose(i.index)].index /= adjust(t[0].index);
+    return float4(t[0].index, t[1].index, u[0].index, 0);
+}
+"""
+    if suffix == ".hlsl":
+        source = source.replace('[shader("pixel")]', "")
+    code = _translate(tmp_path, source, suffix, target)
+    assert "u[choose(" in code and "].index /= 2u" in code, code
+    stored = re.search(r"\b(\w+)(?:: i32)? = adjust\(", code)
+    assert stored and f"/ {stored[1]}" in code[stored.end() :], code
+    assert _divisions(code, target, "fragment") in ({"S", "U"}, None), code
+
+
+@pytest.mark.parametrize("target", ["wgsl", "directx", "slang"])
 def test_a_changed_unsigned_mask_stays_unsigned(tmp_path, target):
     source = """struct Input { float4 position : SV_Position; uint mask : SV_Coverage; };
 [shader("pixel")]

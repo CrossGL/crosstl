@@ -18,7 +18,7 @@ from .rewrite import call, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
 from .value_steps import changed_place
 
-__all__ = ["read_signed_system_value_members"]
+__all__ = ["read_signed_system_value_members", "signed_system_value_members"]
 
 _BUILTINS = frozenset(
     "gl_VertexID gl_VertexIndex gl_InstanceID gl_InstanceIndex gl_PrimitiveID gl_PrimitiveIDIn gl_InvocationID "
@@ -116,13 +116,13 @@ class _MemberReads(ScopedWalker):
                 set_child(node, "arguments", index, call("uint", [argument]))
 
 
-def read_signed_system_value_members(program, target) -> int:
-    """Declare the ``int`` structure members on these values ``uint``, in place, and read them as ``int``."""
+def signed_system_value_members(program, target) -> dict:
+    """The signed members whose representation will change on this target."""
     target = str(target or "").lower()
     if target not in TARGETS | {"wgsl", "slang"} or not isinstance(
         program, A.ShaderNode
     ):
-        return 0
+        return {}
     # slangc converts the other values itself.
     builtins = _MASKS if target == "slang" else _BUILTINS | _MASKS
     members = {}
@@ -135,8 +135,14 @@ def read_signed_system_value_members(program, target) -> int:
                 and _carries(member, builtins)
             ):
                 members[struct.name, member.name] = member
+    return members
+
+
+def read_signed_system_value_members(program, target) -> int:
+    """Declare the signed members unsigned, in place, and read them as ``int``."""
+    members = signed_system_value_members(program, target)
     if members:
-        _MemberReads(program, members, target == "wgsl").run_program()
+        _MemberReads(program, members, str(target).lower() == "wgsl").run_program()
         for member in members.values():
             member.member_type = A.PrimitiveType("uint")
     return len(members)
