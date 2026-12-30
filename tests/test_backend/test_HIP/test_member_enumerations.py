@@ -541,3 +541,75 @@ def test_other_targets_read_the_constant(tmp_path, target):
     path.write_text(KERNEL % ("constexpr int C = 20;" + METHOD, CALL), encoding="utf-8")
     code = crosstl.translate(str(path), backend=target, format_output=False)
     assert re.search(r"\b6 \+ ", code)
+
+
+FLOATS = """
+float* o;
+void compute_main() { static int a[3]; static float r[9]; for (int i = 0; i < 3; ++i) a[i] = i + 1;
+  k(a, r); for (int i = 0; i < 9; ++i) o[i] = r[i]; }
+"""
+CALC = """
+namespace calc {
+__device__ float fminf(float x, float y) { return x * 2.0f + y; }
+template <typename T> __device__ T fmaxf(T x, T y) { return x * 3 + y; }
+constexpr int M = 7;
+}
+struct Base { float fminf = 9; };
+"""
+STORES = """
+S s{}; for (int i = 0; i < 3; ++i) {
+  o[i] = s.apply(float(a[i])); o[i + 3] = ::fminf(float(a[i]), 2.0f); o[i + 6] = calc::fminf(float(a[i]), 7.0f); }
+"""
+LIKE_LIBRARY = "__device__ float fminf(float x, float y) { return 100; }"
+OWN = "calc::fminf(i, 5.0f)"
+# The members of a structure, what its function returns for 1, 2 and 3.
+QUALIFIED = {
+    "enumerator": ("int a = 1; enum { fminf = 9 };", OWN, [7, 9, 11]),
+    "field": ("float fminf = 9;", OWN, [7, 9, 11]),
+    "constant": ("static constexpr int fminf = 9;", OWN, [7, 9, 11]),
+    "function": (LIKE_LIBRARY, OWN, [7, 9, 11]),
+    "leading scope": ("enum { fminf = 9 };", f"::{OWN}", [7, 9, 11]),
+    "nested calls": ("float fminf = 9;", f"calc::fminf({OWN}, 1.0f)", [15, 19, 23]),
+    "with the field": ("float fminf = 9;", f"{OWN} + fminf", [16, 18, 20]),
+    "library": ("float fminf = 9;", "::fminf(i, 2.0f)", [1, 2, 2]),
+    "all three": (
+        LIKE_LIBRARY,
+        f"{OWN} + ::fminf(i, 2.0f) + fminf(i, 1.0f)",
+        [108, 111, 113],
+    ),
+    "template": ("int a; enum { fmaxf = 9 };", "calc::fmaxf(i, 5.0f)", [8, 11, 14]),
+    "template with arguments": (
+        "__device__ float fmaxf(float x, float y) { return 100; }",
+        "calc::fmaxf<float>(i, 5.0f)",
+        [8, 11, 14],
+    ),
+    "comparison": (
+        "int a; enum { M = 2 };",
+        "(calc::M < i + 5 && 9 > (i)) + 10 * M",
+        [20, 20, 21],
+    ),
+}
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+@pytest.mark.parametrize("place", ["struct S", "struct S : Base", "outside"])
+@pytest.mark.parametrize("members, result, expected", QUALIFIED.values(), ids=QUALIFIED)
+def test_a_call_into_a_namespace_is_no_call_of_the_library_or_a_member(
+    tmp_path, target, extension, place, members, result, expected
+):
+    if place == "struct S : Base" and "fminf = 9" in members:
+        members = "int own = 1;"
+    head, body = "__device__ float apply(float i)", f"{{ return {result}; }}"
+    if place == "outside":
+        record = f"struct S {{ {members} {head}; }}; {head.replace('apply', 'S::apply')} {body}"
+    else:
+        record = f"{place} {{ {members} {head} {body} }};"
+    path = tmp_path / f"program.{extension}"
+    path.write_text(
+        f'{CALC}{record} extern "C" __global__ void k(const int* a, float* o) {{ {STORES} }}',
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    found = run_on_host(tmp_path, code + FLOATS, {"o": [0] * 9})["o"]
+    assert found == [*expected, 1, 2, 2, 9, 11, 13]

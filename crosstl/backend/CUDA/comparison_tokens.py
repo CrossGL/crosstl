@@ -106,7 +106,10 @@ def mark_comparisons(tokens, value, compared):
         ):
             continue
         if at > 1 and values[at - 2] == "::":
-            continue
+            # ``S::f<int>(x)`` calls a template of ``S``, and ``::M < x`` compares the variable of the program.
+            before = values[at - 3] if at > 2 else ""
+            if before == ">" or (_WORD.fullmatch(before) and before not in _NOT_TYPES):
+                continue
         # ``max<int>(a, b)`` calls the template although ``max`` is also a variable; ``i < int(x)`` compares.
         after = values[at + 1 : at + 3]
         if after and after[0] in _TYPE_WORDS and after[1:] != ["("]:

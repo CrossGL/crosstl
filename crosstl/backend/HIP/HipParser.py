@@ -470,7 +470,12 @@ class HipParser(
         )
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
-            tokens, kind=lambda token: token.type, value=lambda token: token.value
+            tokens,
+            kind=lambda token: token.type,
+            value=lambda token: token.value,
+            renamed=lambda token, text: Token(
+                token.type, text, token.line, token.column
+            ),
         )
         self.source_type_names = {}
         for name_records in (name_typedef_records, name_anonymous_members):

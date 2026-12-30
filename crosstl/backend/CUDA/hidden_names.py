@@ -8,13 +8,29 @@ outside of it, and for the members that it has from its bases.
 
 from __future__ import annotations
 
-__all__ = ["HiddenNames"]
+__all__ = ["HiddenNames", "NamespaceFunction"]
 
 _RECORDS = frozenset({"struct", "class", "union"})
 # What follows the name in the declaration of a member.
 _AFTER_MEMBER = frozenset({"=", ";", ",", "[", ":", "(", "{"})
+# What stands before the name in the declaration of a function, besides a name.
+_BEFORE_FUNCTION = frozenset(
+    {"*", "&", ">", "void", "bool", "char", "short", "int", "long", "float", "double"}
+) | {"unsigned", "signed", "auto", "size_t"}
 # These declare types and friends, which hide no value.
 _NO_MEMBERS = frozenset({"typedef", "using", "friend", "template"})
+
+
+class NamespaceFunction(str):
+    """The name in a call such as ``calc::fminf(x, y)``, where a member of the structure around it hides ``fminf``.
+
+    It is no call of the member function. ``::fminf`` could not tell this, because that is the one of the library.
+    """
+
+    __slots__ = ()
+
+    def __str__(self):
+        return self
 
 
 class _Record:
@@ -50,6 +66,22 @@ class HiddenNames:
             for base in record.bases:
                 found += self.records.get(base, ())
         return False
+
+    def calls(self, index):
+        """Whether the name at the token ``index`` is called, as in ``f(x)`` and ``f<int>(x)``."""
+        if self.text(index + 1) != "<":
+            return self.text(index + 1) == "("
+        end = self.closing_angle(index + 1)
+        # ``cfg::M < a && b > (c)`` has no template arguments.
+        declared = any(
+            text == self.texts[index]
+            and self.text(at + 1) == "("
+            and at
+            and (self.names[at - 1] or self.texts[at - 1] in _BEFORE_FUNCTION)
+            and self.texts[at - 1] not in ("return", "else")
+            for at, text in enumerate(self.texts)
+        )
+        return declared and end > index + 1 and self.text(end + 1) == "("
 
     def text(self, index):
         return self.texts[index] if 0 <= index < len(self.texts) else ""

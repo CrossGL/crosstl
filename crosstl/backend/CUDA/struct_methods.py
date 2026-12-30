@@ -69,6 +69,7 @@ from ..common_ast import (
 )
 from . import record_types
 from .CudaAst import AtomicOperationNode, CudaBuiltinNode, SharedMemoryNode
+from .hidden_names import NamespaceFunction
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
 from .pointer_math_import import is_pure_expression
@@ -332,7 +333,11 @@ class _MemberContext:
                     "contains a lambda, which the member function import does not handle"
                 )
                 return value
-            is_member = isinstance(callee, str) and callee not in self.hidden_methods
+            is_member = (
+                isinstance(callee, str)
+                and not isinstance(callee, NamespaceFunction)
+                and callee not in self.hidden_methods
+            )
             if (
                 isinstance(callee, MemberAccessNode)
                 and callee.object == "this"

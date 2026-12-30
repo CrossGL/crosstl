@@ -397,7 +397,10 @@ class CudaParser(
         )
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
-            tokens, kind=lambda token: token[0], value=lambda token: token[1]
+            tokens,
+            kind=lambda token: token[0],
+            value=lambda token: token[1],
+            renamed=lambda token, text: (token[0], text, *token[2:]),
         )
         self.source_type_names = {}
         for name_records in (

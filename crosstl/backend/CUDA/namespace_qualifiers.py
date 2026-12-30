@@ -15,6 +15,8 @@ the name after it is not mentioned in any block of that namespace (a library mem
 ``using`` declarations and namespace alias definitions, which the parsers read themselves.
 
 Where a structure has a member with the name, ``cfg::KM`` becomes ``::KM``, which still names the one in the program.
+A call keeps the bare name as a :class:`~.hidden_names.NamespaceFunction` there, because ``::fminf(x, y)`` calls the
+function of the library.
 
 Because the members share one program scope, two namespaces, or a namespace and the global namespace, that declare
 the same name would declare it twice. :func:`refuse_namespace_member_collisions` refuses that program with
@@ -24,7 +26,7 @@ the same name would declare it twice. :func:`refuse_namespace_member_collisions`
 from __future__ import annotations
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hidden_names import HiddenNames
+from .hidden_names import HiddenNames, NamespaceFunction
 
 __all__ = [
     "NamespaceMemberCollisionError",
@@ -85,12 +87,13 @@ def _parent(path):
     return path.rpartition("::")[0]
 
 
-def strip_namespace_qualifiers(tokens, kind, value):
+def strip_namespace_qualifiers(tokens, kind, value, renamed):
     """Return ``(tokens, scopes)``: ``tokens`` without the qualifiers of references to user namespaces, and the
     :class:`NamespaceScopes` of the returned tokens.
 
     ``kind`` and ``value`` read a token's type (``"IDENTIFIER"``, ``"SCOPE"``, ``"NAMESPACE"``, ``"LBRACE"``, ...)
-    and its text, so the CUDA lexer's tuples and the HIP lexer's token objects share this scan.
+    and its text, and ``renamed`` makes a token with another text, so the CUDA lexer's tuples and the HIP lexer's token
+    objects share this scan.
     """
     kinds = [kind(token) for token in tokens]
     values = [value(token) for token in tokens]
@@ -196,7 +199,7 @@ def strip_namespace_qualifiers(tokens, kind, value):
         [kinds[index] == "IDENTIFIER" for index in significant],
         [values[index] for index in significant],
     )
-    dropped = set()
+    dropped, called = set(), {}
     declarators = {}
     for offset, index in enumerate(significant):
         if index in skipped or index in dropped:
@@ -232,7 +235,10 @@ def strip_namespace_qualifiers(tokens, kind, value):
         name_index = significant[name_offset]
         dropped.update(range(index, name_index))
         if hidden.hides(offset, name_value):
-            dropped.discard(significant[name_offset - 1])
+            if hidden.calls(name_offset):
+                called[name_index] = NamespaceFunction(name_value)
+            else:
+                dropped.discard(significant[name_offset - 1])
         if namespace_scope[index]:
             declarators[name_index] = (resolved, name_value)
 
@@ -244,7 +250,10 @@ def strip_namespace_qualifiers(tokens, kind, value):
         [paths[index] for index in kept],
         {renumbered[index]: entry for index, entry in declarators.items()},
     )
-    return [tokens[index] for index in kept], scopes
+    return [
+        renamed(tokens[index], called[index]) if index in called else tokens[index]
+        for index in kept
+    ], scopes
 
 
 def _directive(offset, path, at, resolve_namespace):
