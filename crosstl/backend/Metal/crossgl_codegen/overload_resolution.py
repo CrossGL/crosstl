@@ -235,7 +235,9 @@ class MetalOverloadResolutionMixin:
                     argument_type,
                     parameter,
                 )
-                if match_rank is None:
+                if match_rank is None or not self.metal_reference_can_bind(
+                    argument, match_rank, parameter
+                ):
                     break
                 ranks.append(match_rank)
             else:
