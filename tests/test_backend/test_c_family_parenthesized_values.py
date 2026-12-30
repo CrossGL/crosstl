@@ -334,7 +334,10 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
         ("S < ( 1 > 2 ) > x ; int N ; ( S < ( 1 > 2 ) > :: N ) - 1 ;", [True]),
         ("( M ) - 1 ; ( std :: size_t ) - 1 ;", [None, None]),
         ("template < class T > struct S { } ; ( T ) - 1 ;", [None]),
-        ("typedef short T ; a & T ( b ) ; x = a > T { b } ; ( T ) - 1 ;", [False]),
+        (
+            "typedef short T ; int a ; a & T ( b ) ; x = a > T { b } ; ( T ) - 1 ;",
+            [False],
+        ),
         ("typedef short T ; vector < int > & T ( b ) ; ( T ) - 1 ;", [True]),
     ],
 )
