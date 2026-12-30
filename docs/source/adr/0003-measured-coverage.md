@@ -1108,6 +1108,15 @@ the result, all three queue elements, the count and its guard. An incorrect nati
 index, lost store or damaged guard prevents a comparison. The ordinary multi-threaded
 harness still rejects counter operations whose returned indices depend on thread order.
 
+The two HLSL push-constant probes also check the Direct3D fallback on WARP. DXC
+ignores the Vulkan attributes in the original HLSL when it generates DXIL. The
+single constant buffer must reflect at b0, with scale and bias at bytes 0 and 4.
+The generated fallback binds b2 and keeps the requested offsets, either 0 and 4
+or 16 and 20. The host places the same two pairs of coefficients in each
+shader's prescribed locations, with different values in the other locations.
+Both native runs must agree with the expected words for all 64 lanes before the
+translated results are compared. Vulkan checks its own push constants separately.
+
 ### 4. The CrossGL IR is measured as its own row
 
 CrossGL has no compatibility guarantee: its goal is to express everything any backend can, so that every backend can
