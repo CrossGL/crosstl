@@ -4681,8 +4681,8 @@ def test_preprocessor_rejects_unproven_constexpr_local_template_arguments(
         ),
         (
             """
-            void unsupported_call() {
-                constexpr int Width = choose_width();
+            void unsupported_call(int input) {
+                constexpr int Width = choose_width(input);
                 Block<Width> call_value;
             }
             """,
@@ -4711,8 +4711,8 @@ def test_preprocessor_reports_unproven_function_local_constants(
         int values[N];
     };
 
-    constexpr int choose_width() {
-        return 2;
+    constexpr int choose_width(int input) {
+        return 2 * input;
     }
     """ + function_source
 
