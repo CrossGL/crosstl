@@ -2,7 +2,7 @@
 
 import re
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 
 from ..ast import (
     ArrayAccessNode,
@@ -388,9 +388,13 @@ class OpenGLResourceSpecializationMixin:
             if signature in seen_signatures:
                 continue
             seen_signatures.add(signature)
-            prototype = deepcopy(function)
-            prototype.name = target_name
+            # Copy the signature without traversing the definition. A parameter's
+            # parent can point back to the function, so redirect that link too.
+            prototype = copy(function)
             prototype.body = None
+            fields = vars(prototype)
+            fields.update(deepcopy(fields, {id(function): prototype}))
+            prototype.name = target_name
             declarations += self.generate_function(
                 prototype,
                 stage_context=stage_context,

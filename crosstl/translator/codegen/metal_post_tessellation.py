@@ -64,6 +64,8 @@ from .stage_utils import collect_stage_entry_records, stage_layout_entries
 
 # An entry whose control-point count the draw sets (:mod:`.metal_glsl_tessellation`).
 OPEN_PATCH_ANNOTATION = "metal_post_tessellation_open_patch"
+# The local that such an entry reads the number of its control points from.
+PATCH_VERTICES_ANNOTATION = "metal_post_tessellation_patch_vertices"
 
 __all__ = [
     "MetalPostTessellationError",
@@ -86,6 +88,9 @@ _PIPELINE_ATTRIBUTES = frozenset({"partitioning", "outputtopology"})
 _GLSL_DOMAINS = frozenset({"triangles", "quads", "isolines"})
 # A vertex attribute is a scalar or vector of these (MSL 4.1 section 5.2.3.1, "Vertex Function Input Attributes").
 _ATTRIBUTE_TYPE = re.compile(r"(?:float|half|int|uint|short|ushort|char|uchar)[234]?")
+_MATRIX_TYPE = re.compile(r"(float|half)([234])x([234])")
+# Metal's vertex attributes are numbered 0 to 30.
+_ATTRIBUTE_LIMIT = 31
 
 
 class MetalPostTessellationError(TranslationDiagnostic):
@@ -126,6 +131,8 @@ class PostTessellationPlan:
     constant_members: tuple[PatchValue, ...]
     location: tuple[str, object] | None
     patch_id: tuple[str, object] | None
+    # The local that holds the number of control points the draw gives a patch, for an entry that reads it.
+    vertices: str | None = None
 
 
 def post_tessellation_plan(func):
@@ -174,22 +181,47 @@ def _explicit_location(member):
 
 
 def _attribute_indices(entry, values):
-    """``[[attribute(n)]]`` of each value: its own ``@location``, else the next index no value claims."""
-    claimed = [value.location for value in values if value.location is not None]
-    if len(set(claimed)) != len(claimed):
-        raise MetalPostTessellationError(
-            entry, "two control-point or patch-constant members claim the same location"
-        )
-    taken, indices, candidate = set(claimed), [], 0
-    for value in values:
+    """First ``[[attribute(n)]]`` of each ``(value, attribute count)``: its ``@location``, else the next free run."""
+    taken = set()
+    for value, count in values:
         if value.location is not None:
-            indices.append(value.location)
-            continue
-        while candidate in taken:
-            candidate += 1
-        taken.add(candidate)
-        indices.append(candidate)
+            claimed = set(range(value.location, value.location + count))
+            if claimed & taken:
+                raise MetalPostTessellationError(
+                    entry,
+                    "two control-point or patch-constant members claim the same location",
+                )
+            taken |= claimed
+    indices, candidate = [], 0
+    for value, count in values:
+        first = value.location
+        if first is None:
+            while taken & set(range(candidate, candidate + count)):
+                candidate += 1
+            first = candidate
+            taken |= set(range(first, first + count))
+        indices.append(first)
+    if taken and max(taken) >= _ATTRIBUTE_LIMIT:
+        raise MetalPostTessellationError(
+            entry,
+            f"its control-point and patch-constant members take attribute {max(taken)}, and Metal has "
+            f"{_ATTRIBUTE_LIMIT}",
+        )
     return indices
+
+
+def _attribute_fields(member, parts, members):
+    """The names of the stage-input members that carry the ``parts`` of ``member``."""
+    if len(parts) == 1 and parts[0][0] == member:
+        return [member]
+    names = []
+    for path, _type in parts:
+        name = base = re.sub(r"\W+", "_", path).strip("_")
+        suffix = 2
+        while name in members or name in names:
+            name, suffix = f"{base}_{suffix}", suffix + 1
+        names.append(name)
+    return names
 
 
 def _patch_object(type_node):
@@ -389,7 +421,8 @@ class _EntryLowering:
         used = self.used_names()
         if constants is not None and constants.name not in used:
             constants, constant_members = None, ()
-        if points is not None and points.name not in used:
+        vertices = self.func.get_annotation(PATCH_VERTICES_ANNOTATION, None)
+        if points is not None and points.name not in used and vertices is None:
             points = None
         open_patch = self.func.get_annotation(OPEN_PATCH_ANNOTATION, False)
         return PostTessellationPlan(
@@ -404,6 +437,7 @@ class _EntryLowering:
             constant_members=constant_members,
             location=None if location is None else (location.name, location.param_type),
             patch_id=None if patch_id is None else (patch_id.name, patch_id.param_type),
+            vertices=vertices,
         )
 
 
@@ -505,15 +539,42 @@ class MetalPostTessellationMixin:
         self.generated_return_wrapper_struct_names.add(candidate)
         return candidate
 
-    def metal_post_tessellation_attribute_type(self, function_name, owner, value):
-        mapped = self.map_type(value.type_node)
-        if not _ATTRIBUTE_TYPE.fullmatch(str(mapped)):
-            raise MetalPostTessellationError(
-                function_name,
-                f"{owner} member '{value.name}' has type '{mapped}', and a Metal patch attribute is a scalar "
-                "or vector of float, half or an integer type of 32 bits or fewer",
+    def metal_patch_attributes(self, function_name, owner, value):
+        """``(path of the part, its type)`` of each attribute that carries the member ``value``.
+
+        An attribute is a scalar or a vector, so an array takes one for each element, a matrix one for each
+        column and a structure those of its members, as their locations run in GLSL and SPIR-V.
+        """
+
+        def parts(path, type_node):
+            mapped = str(self.map_type(type_node))
+            matrix = _MATRIX_TYPE.fullmatch(mapped)
+            struct = self.structs_by_name.get(getattr(type_node, "name", None))
+            size = (
+                self.literal_int_value(type_node.size, self.literal_int_constants)
+                if isinstance(type_node, ArrayType) and type_node.size is not None
+                else None
             )
-        return mapped
+            if _ATTRIBUTE_TYPE.fullmatch(mapped):
+                yield path, mapped
+            elif matrix is not None:
+                scalar, columns, rows = matrix.groups()
+                for column in range(int(columns)):
+                    yield f"{path}[{column}]", f"{scalar}{rows}"
+            elif size is not None:
+                for index in range(size):
+                    yield from parts(f"{path}[{index}]", type_node.element_type)
+            elif struct is not None:
+                for member in struct.members or []:
+                    yield from parts(f"{path}.{member.name}", member.member_type)
+            else:
+                raise MetalPostTessellationError(
+                    function_name,
+                    f"{owner} member '{path}' has type '{mapped}', and a Metal patch attribute is a scalar "
+                    "or vector of float, half or an integer type of 32 bits or fewer",
+                )
+
+        return list(parts(value.name, value.type_node))
 
     def metal_post_tessellation_interface(self, func, function_name, reserved_names):
         """``(structures, parameters, prefix, body preamble)`` of the planned entry ``func``."""
@@ -521,31 +582,43 @@ class MetalPostTessellationMixin:
         reserved = set(reserved_names) | self.metal_function_local_variable_names(func)
         structures, parameters, preamble = "", [], []
         stage_in_members, stage_in_name = [], None
-        values = (plan.point_members if plan.points is not None else ()) + tuple(
-            plan.constant_members
+        points = plan.point_members if plan.points is not None else ()
+        attributes = [
+            self.metal_patch_attributes(function_name, owner, value)
+            for owner, values in (
+                ("control-point", points),
+                ("patch-constant", plan.constant_members),
+            )
+            for value in values
+        ]
+        values = [*points, *plan.constant_members]
+        first = _attribute_indices(
+            function_name, list(zip(values, map(len, attributes)))
         )
-        attributes = iter(_attribute_indices(function_name, values))
+        fields, copies = [], []
+        for value, parts, index in zip(values, attributes, first):
+            names = _attribute_fields(value.name, parts, {v.name for v in values})
+            fields.append(
+                [
+                    f"{mapped} {name} [[attribute({index + offset})]];"
+                    for offset, ((_path, mapped), name) in enumerate(zip(parts, names))
+                ]
+            )
+            copies.extend(
+                (path, name, len(fields) <= len(points))
+                for (path, _mapped), name in zip(parts, names)
+            )
         if plan.points is not None:
             point_struct = self.unique_metal_post_tessellation_struct_name(
                 f"{function_name}_PatchPoint"
             )
             structures += f"struct {point_struct} {{\n"
-            for value in plan.point_members:
-                mapped = self.metal_post_tessellation_attribute_type(
-                    function_name, "control-point", value
-                )
-                structures += (
-                    f"    {mapped} {value.name} [[attribute({next(attributes)})]];\n"
-                )
+            for members in fields[: len(points)]:
+                structures += "".join(f"    {member}\n" for member in members)
             structures += "};\n"
             stage_in_members.append(f"patch_control_point<{point_struct}> points;")
-        for value in plan.constant_members:
-            mapped = self.metal_post_tessellation_attribute_type(
-                function_name, "patch-constant", value
-            )
-            stage_in_members.append(
-                f"{mapped} {value.name} [[attribute({next(attributes)})]];"
-            )
+        for members in fields[len(points) :]:
+            stage_in_members.extend(members)
         if stage_in_members:
             stage_in = self.unique_metal_post_tessellation_struct_name(
                 f"{function_name}_PatchIn"
@@ -569,15 +642,20 @@ class MetalPostTessellationMixin:
         if plan.points is not None:
             point_type = self.map_type(plan.point_type)
             index = self.unique_metal_generated_name("_crossglPoint", reserved)
+            if plan.vertices is not None:
+                preamble.append(
+                    f"int {plan.vertices} = int({stage_in_name}.points.size());"
+                )
+                self.local_variable_types[plan.vertices] = "int"
             preamble.append(f"{point_type} {plan.points}[{plan.count}];")
             bound = f"{plan.count}u"
             if plan.declared_count is None:
                 bound = f"min(uint({stage_in_name}.points.size()), {bound})"
             preamble.append(f"for (uint {index} = 0u; {index} < {bound}; ++{index}) {{")
             preamble.extend(
-                f"    {plan.points}[{index}].{value.name} = "
-                f"{stage_in_name}.points[{index}].{value.name};"
-                for value in plan.point_members
+                f"    {plan.points}[{index}].{path} = {stage_in_name}.points[{index}].{name};"
+                for path, name, of_point in copies
+                if of_point
             )
             preamble.append("}")
             self.local_variable_types[plan.points] = self.type_name_string(
@@ -588,8 +666,9 @@ class MetalPostTessellationMixin:
         if plan.constants is not None:
             preamble.append(f"{self.map_type(plan.constants_type)} {plan.constants};")
             preamble.extend(
-                f"{plan.constants}.{value.name} = {stage_in_name}.{value.name};"
-                for value in plan.constant_members
+                f"{plan.constants}.{path} = {stage_in_name}.{name};"
+                for path, name, of_point in copies
+                if not of_point
             )
             self.local_variable_types[plan.constants] = self.type_name_string(
                 plan.constants_type

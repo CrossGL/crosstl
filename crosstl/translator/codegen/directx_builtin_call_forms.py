@@ -206,13 +206,13 @@ class DirectXBuiltinCallFormMixin:
         if inverse_hyperbolic_call is not None:
             return inverse_hyperbolic_call
 
-        precise_hyperbolic_call = self.generate_hlsl_precise_hyperbolic_call(
+        precise_unary_call = self.generate_hlsl_precise_unary_call(
             func_name,
             args,
             call_node=expr,
         )
-        if precise_hyperbolic_call is not None:
-            return precise_hyperbolic_call
+        if precise_unary_call is not None:
+            return precise_unary_call
 
         atan2_call = self.generate_hlsl_atan2_call(func_name, args, call_node=expr)
         if atan2_call is not None:

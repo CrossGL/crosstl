@@ -74,6 +74,59 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
             {"pairs": report._pairs([r], [], True)}, "o/r", diagnosed=diagnosed
         )
 
+    def function(name):
+        return replace(invalid, feature=Feature("webgl", "function", name, None))
+
+    (vector,) = matrix(function("isnan")).findings
+    assert items_of(vector.body) == {f"runtime/{runtime}/webgl/gles/function/isnan"}
+    params = replace(
+        invalid, feature=Feature("webgl", "resource", "uniform-array", None)
+    )
+    (block,) = matrix(params).findings
+    assert items_of(block.body) == {
+        f"runtime/{runtime}/webgl/gles/resource/uniform-array"
+    }
+    texture = replace(params, feature=replace(params.feature, name="texture-cube"))
+    (resource,) = matrix(texture).findings
+    assert items_of(resource.body) == {
+        f"runtime/{runtime}/webgl/gles/resource/texture-cube"
+    }
+    (sampler,) = matrix(function("textureGrad")).findings
+    assert items_of(sampler.body) == {
+        f"runtime/{runtime}/webgl/gles/function/textureGrad"
+    }
+    (offset,) = matrix(function("textureOffset")).findings
+    assert items_of(offset.body) == {
+        f"runtime/{runtime}/webgl/gles/function/textureOffset"
+    }
+    (derivative,) = matrix(function("dFdx")).findings
+    assert items_of(derivative.body) == {f"runtime/{runtime}/webgl/gles/function/dFdx"}
+    coords = replace(
+        invalid,
+        feature=Feature(
+            "webgl", "graphics", "fragment-coordinate", None, stage="fragment"
+        ),
+    )
+    (graphics,) = matrix(coords).findings
+    assert items_of(graphics.body) == {
+        f"runtime/{runtime}/webgl/gles/graphics/fragment-coordinate"
+    }
+    assert not matrix(
+        replace(coords, feature=replace(coords.feature, category="function"))
+    ).findings
+    vertex = replace(
+        invalid,
+        feature=Feature("webgl", "graphics", "instance-index", None, stage="vertex"),
+    )
+    (feedback,) = matrix(vertex).findings
+    assert items_of(feedback.body) == {
+        f"runtime/{runtime}/webgl/gles/graphics/instance-index"
+    }
+    assert not matrix(
+        replace(vertex, feature=replace(vertex.feature, name="invariant-position"))
+    ).findings
+    for name in ("acos", "clamp"):
+        assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings
     assert finding.key == f"pair-check/webgl/runtime/{runtime}"
     assert items_of(finding.body) == {

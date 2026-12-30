@@ -243,6 +243,14 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
+The WGSL `workgroupBarrier` probe runs one workgroup of 64 invocations on lavapipe. Invocation 32
+publishes a tagged input word in workgroup memory and every invocation combines it with its own word.
+The host checks each native result and all unused output words. The SPIR-V check follows the writer
+to the shared read so barriers added for initialization cannot stand in for the one under test.
+If the translation omits the required synchronization, the checker withholds dispatch to avoid a race.
+A verified native exchange can establish the defect, but the pair earns no execution count.
+An unrecognized memory layout or control flow leaves the comparison unmeasured.
+
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
 WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).
@@ -295,6 +303,14 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
+scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
+For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
+for Vulkan. It checks the original input location in naga's HLSL semantic before DXC numbers
+the single varying at zero, validates the one-word array in the final SPIR-V and compares all
+four samples independently. Both compilers appear in the run metadata. Missing compiler or
+device support leaves the draw unmeasured.
+
 The Linux job runs fifteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
 The browser compiles the native and translated stages unchanged, each with the same companion
 stage. Five vertex probes capture positions and point size by transform feedback across three
@@ -345,15 +361,69 @@ A browser rejection of a native probe (such as a conditional between two structu
 remains visible as an unrun comparison. The pair matrix keeps its original
 probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
 
-For WebGL 2 operators, types and control flow translated to desktop GLSL or GLSL ES,
+For WebGL 2 operators, types, control flow, uniform blocks and exact function
+overloads translated to desktop GLSL or GLSL ES,
 the Linux job also compares independently validated fragment colors. The original
 source and translation keep their compiler checks. The extra draw may add only
-the same color projections as the direct row and its short-circuit sentinel.
+a color projection and the short-circuit sentinel. For vector comparisons,
+casting Boolean lanes directly to floats avoids adding a conditional helper.
+Matrix columns, both outputs of `modf` and packed words have separate witnesses.
+Raw word transfers preserve signed zeros and carry nonfinite inputs to
+classification functions. The pair needs matching signatures. Functions
+needing approximate bounds remain outside this comparison.
+
+For `dFdx`, `dFdy` and `fwidth`, the first draw retains the uniform argument.
+A second draw varies just that argument with both fragment coordinates.
+The host checks zero in each original lane and the exact nonzero slopes or
+sums of absolute slopes in the second draw. Both carry the original input's
+first component in alpha so the uniform remains observable even if a compiler
+folds its derivative to zero. A pass requires both comparisons.
+
 Chromium uploads loose uniform arrays. The target runs in an isolated llvmpipe
 context with its own std140 block. The host verifies array types, offsets, strides,
 block size, binding and output location, then checks all 64 components against
 the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
+
+The fragment stage and the probes for fragment coordinates, face orientation,
+flat interpolation, point coordinates, depth, multiple render targets and
+discard already write colors. Both APIs execute the original programs
+without projections. The 4×4 viewport starts at the lower left, with two
+extra rows and columns of guard pixels in the translated framebuffer.
+Both face orientations, the last vertex's flat value and the two backgrounds
+in the discarded half must match the host and the browser. If a translated program
+fails to link, the host first checks the companion vertex shader against a
+known fragment with the expected input before reporting a target rejection.
+For multiple targets, compare both attachments independently. For point
+coordinates use a single four-pixel point and check the upper-left origin.
+For fragment depth, require the active depth output and run four depth-equality
+draws. Each draw must leave exactly one column colored. Check guard pixels on
+every attachment and pass.
+
+For vertex, vertex-index, instance-index and point-size pairs, both APIs
+capture the original programs' interleaved transform feedback. The GL target
+must accept the vec4 position at location zero and expose the expected position
+and optional point-size fields. Compare all three vertices of both instances
+and the untouched tail against the corresponding WebGL records and independent
+host arithmetic. Position invariance needs separate evidence.
+
+Both APIs check the complete layout of the optional `Params` block before
+assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target
+includes std140 tail padding beyond the last reflected field. All other
+bytes match the source upload, even when the row-major matrix array
+uses four `uvec4` registers in the translation. Both hosts check the final
+contents of `Params` after drawing.
+
+Sampler comparisons use independently uploaded RGBA32F mip levels and
+layers. The GL program must expose the expected loose sampler type, name,
+extent and initial unit assignments before the host binds each to a distinct
+texture unit. Each device checks sixteen coordinates against the same
+independent host calculations. Offset functions require two draws per
+device. The first preserves the original `(0, 0)` argument. The second uses
+`(1, -1)` at the same in-bounds coordinates. A pair earns a single passing
+measurement only when both comparisons succeed. The extra shader sources
+exist during execution and stay out of the stored report.
+
 Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
 GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
 
@@ -448,10 +518,29 @@ For direct ES derivatives, three smooth input planes have distinct, nonzero slop
 axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
 varying in alpha. Pair and IR checks keep the original buffer-based probes.
 
+Direct ES fragment samples use a 16 by 16 RGBA32F texture with five distinct mip levels.
+A four-pixel span selects level two, or level one after projection by two. Signed offsets
+wrap across opposite edges. The worker checks the linked sampler type and unit and every
+channel of each output pixel. The second draw changes the texels on all levels. Pair and
+IR checks retain their storage buffers.
+
 The vertex checks use transform feedback before clipping. Three positions across two instances
 expose both indices, all four position components, point size and signed clip or cull distances.
 Four guard words catch extra writes. Each extension still requires its independent driver
 validation. Position values alone cannot verify an invariant declaration.
+
+Geometry stages receive two primitives with distinct positions, including adjacency vertices
+where required. The worker checks the linked input and output topology, maximum vertices and
+invocation count before drawing. It compares every emitted position in order and the four
+untouched guard words with an independent host calculation. This also checks both invocations
+and all vertices of each line or triangle strip.
+
+Tessellation evaluation uses a companion control stage with one writer per patch constant.
+An independent draw measures the tessellator's input coordinates and primitive order. The
+worker checks linked modes, the mesh, winding and guard words before using these coordinates.
+Power-of-two inputs let the host calculate each expected position exactly, including the
+driver's quantized centre of the fractional-even mesh. Both programs must produce the expected
+bytes in order. A missing or invalid coordinate draw leaves the row unmeasured.
 
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a

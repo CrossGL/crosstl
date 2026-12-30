@@ -1371,8 +1371,9 @@ class MetalCodeGen(
             self.collect_metal_constant_conversion_operators(self.all_functions(ast))
         )
         restore_static_initializer_helpers(self, ast, scoped_ast)
-        if getattr(ast, "metal_retry_double_words", False):
-            copy_double_words(scoped_ast)
+        double_source = getattr(ast, "metal_double_retry_source", None)
+        if double_source is not None:
+            copy_double_words(scoped_ast, double_source)
         return scoped_ast
 
     def render_program(self, ast, target_stage=None):
@@ -2730,6 +2731,8 @@ class MetalCodeGen(
         if isinstance(expr, UnaryOpNode):
             operand_type = self.expression_result_type(expr.operand)
             if getattr(expr, "operator", None) == "*":
+                if self.is_structured_buffer_type(operand_type):
+                    return self.structured_buffer_element_type(operand_type)
                 return self.pointer_pointee_type_name(operand_type) or operand_type
             if getattr(expr, "operator", None) == "&" and operand_type is not None:
                 return f"{self.type_name_string(operand_type)}*"
@@ -2849,11 +2852,19 @@ class MetalCodeGen(
         return rendered
 
     def metal_matrix_compound_assignment(self, target, value, op, lhs, rhs):
-        """``m op= v`` for a componentwise matrix update MSL has no operator for, or ``None``.
+        """Render a matrix update that needs a scalar cast or a helper in MSL.
 
-        The update becomes ``m = helper(m, v)``, which evaluates ``m`` twice, so a target with side effects is
+        The helper form becomes ``m = helper(m, v)``, which evaluates ``m`` twice, so a target with side effects is
         refused.
         """
+        if op in {"*=", "/="}:
+            scale = self.metal_matrix_builtins.scale(
+                self.metal_binary_operand_type(target),
+                self.metal_binary_operand_type(value),
+                rhs,
+            )
+            if scale != rhs:
+                return f"{lhs} {op} {scale}"
         if op not in {"+=", "-=", "/="}:
             return None
         update = self.metal_matrix_builtins.componentwise(

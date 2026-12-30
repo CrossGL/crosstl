@@ -41,6 +41,7 @@ __all__ = [
     "expression_extent",
     "extent_identifier",
     "fold_integer_constant",
+    "holds_at_import",
     "integral_constant_declaration_value",
     "size_unsized_array_declaration",
     "undeclared_extent_names",
@@ -467,6 +468,17 @@ def fold_integer_constant(expression, constants):
         return None
 
 
+def holds_at_import(name, arguments, constants):
+    """Whether ``name(arguments)`` is a ``static_assert`` whose condition is known to be true here.
+
+    Its condition may name ``constexpr`` locals and call ``constexpr`` functions, which CrossGL has no word for.
+    """
+    if name != "static_assert" or not arguments:
+        return False
+    folded = fold_integer_constant(arguments[0], constants)
+    return folded is not None and folded[0] != 0
+
+
 def integral_constant_declaration_value(node, constants):
     """The value of ``node`` when it declares a ``const``/``constexpr`` integral constant, else ``None``."""
     value = getattr(node, "value", None)
@@ -480,11 +492,13 @@ def integral_constant_declaration_value(node, constants):
     if not {"const", "constexpr"} & words:
         return None
     type_words = set(vtype.split()) - _DECLARATION_QUALIFIERS
-    if not type_words or not type_words <= _INTEGRAL_WORDS:
+    if not type_words or not type_words <= _INTEGRAL_WORDS | {"bool"}:
         return None
     folded = fold_integer_constant(value, constants)
     if folded is None:
         return None
+    if "bool" in type_words:
+        return int(folded[0] != 0), False
     unsigned = bool(type_words & _UNSIGNED_WORDS)
     if unsigned and folded[0] < 0:
         return None

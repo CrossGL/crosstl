@@ -122,15 +122,19 @@ def test_lists_that_read_storage_go_through_a_temporary(tmp_path, backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_impure_target_is_refused(tmp_path, backend):
+def test_an_index_with_effects_is_evaluated_once(tmp_path, backend):
     source = CONSTANTS.replace(
         "float grid[2][3];", "float grid[2][3];\n        int n;"
     ).replace(
         "grid = {{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}};",
         "n = 0;\n        grid[n++] = {1.0, 2.0, 3.0};",
     )
-    with pytest.raises(Exception, match="array assignment"):
-        _generate(tmp_path, backend, source)
+    code = "".join(_generate(tmp_path, backend, source).split())
+
+    assert (
+        "intcgl_result_0=n++;grid[cgl_result_0][0]=1.0f;"
+        "grid[cgl_result_0][1]=2.0f;grid[cgl_result_0][2]=3.0f;" in code
+    )
 
 
 def _compile(tmp_path, tool, args, code, suffix):

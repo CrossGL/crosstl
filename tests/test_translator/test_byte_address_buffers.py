@@ -18,6 +18,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.atomic_forms import canonicalize_atomic_calls
 from crosstl.translator.source_registry import SOURCE_REGISTRY, register_default_sources
+from tests.conformance.native import metal_language_version
 
 TYPED = """
 ByteAddressBuffer src : register(t0);
@@ -213,9 +214,10 @@ def _run_metal(source, buffers, threads=1):
     device = Metal.MTLCreateSystemDefaultDevice()
     if device is None:
         pytest.skip("no Metal device")
-    library, error = device.newLibraryWithSource_options_error_(
-        source, Metal.MTLCompileOptions.new(), None
-    )
+    # Match the conformance runner. The SDK default can predate bfloat (MSL 3.1).
+    options = Metal.MTLCompileOptions.new()
+    options.setLanguageVersion_(metal_language_version(Metal))
+    library, error = device.newLibraryWithSource_options_error_(source, options, None)
     assert library is not None, error
     entry = re.search(r"kernel void (\w+)\(", source).group(1)
     pipeline, error = device.newComputePipelineStateWithFunction_error_(

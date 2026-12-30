@@ -125,17 +125,12 @@ class MetalFunctionDependencyMixin:
                 )
             ]
             structured_resources = [
-                (node, buffer_type)
-                for node, _, buffer_type, _ in self.structured_buffer_variables
+                (node, buffer_type, array_size)
+                for node, _, buffer_type, array_size in self.structured_buffer_variables
             ]
         else:
             resources = self.required_function_metal_buffer_resources(func_name)
-            structured_resources = [
-                (node, buffer_type)
-                for node, buffer_type, _ in self.required_function_structured_buffers(
-                    func_name
-                )
-            ]
+            structured_resources = self.required_function_structured_buffers(func_name)
 
         for node, buffer_type, array_size, address_space in resources:
             name = getattr(node, "name", getattr(node, "variable_name", None))
@@ -154,13 +149,15 @@ class MetalFunctionDependencyMixin:
                 self.current_readonly_metal_parameters.add(name)
                 self.current_readonly_metal_parameter_reasons[name] = "readonly"
 
-        for node, buffer_type in structured_resources:
+        for node, buffer_type, array_size in structured_resources:
             name = getattr(node, "name", getattr(node, "variable_name", None))
             if not name:
                 continue
             rendered_space = self.structured_buffer_address_space(buffer_type, node)
             address_space = "constant" if rendered_space == "constant" else "device"
-            self.local_variable_types[name] = self.type_name_string(buffer_type)
+            self.local_variable_types[name] = metal_buffer_resource_scope_type(
+                self, buffer_type, array_size
+            )
             self.current_address_space_variables[name] = address_space
             if self.structured_buffer_type_name(buffer_type) == "StructuredBuffer":
                 self.current_readonly_metal_parameters.add(name)

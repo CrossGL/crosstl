@@ -47,6 +47,11 @@ from ..semantics.constant_buffers import (
     lower_constant_buffer_resources,
 )
 from ..semantics.rewrite import child_slots, get_child, set_child
+from .glsl_block_layout import (
+    BUFFER_LAYOUT_ATTRIBUTE,
+    GLSL_BLOCK_LAYOUTS,
+    STD430_LAYOUT,
+)
 from .metal_runtime_texture_arrays import (
     SAMPLER_MEMBER,
     called_name,
@@ -59,9 +64,18 @@ from .metal_runtime_texture_arrays import (
     walk_nodes,
 )
 
-__all__ = ["lower_metal_constant_buffers", "lower_unbounded_resource_arrays"]
+__all__ = [
+    "BLOCK_ELEMENT",
+    "BUFFER_ELEMENT",
+    "BUFFER_MEMBER",
+    "lower_metal_constant_buffers",
+    "lower_unbounded_resource_arrays",
+]
 
 BUFFER_MEMBER = "elements"
+# The annotations that name what each buffer of an argument buffer holds: one block, or elements of a type.
+BLOCK_ELEMENT = "metal.block_array_element"
+BUFFER_ELEMENT = "metal.buffer_array_element"
 
 _READ_ONLY = "StructuredBuffer"
 _BUFFERS = frozenset({_READ_ONLY, "RWStructuredBuffer"})
@@ -69,12 +83,16 @@ _BLOCK_ATTRIBUTE = "glsl_buffer_block"
 
 
 class _Array:
-    """How one array is declared and read: ``kind`` is ``sampler``, ``buffer`` or ``block``."""
+    """How one array is declared and read: ``kind`` is ``sampler``, ``buffer`` or ``block``.
 
-    def __init__(self, kind, member_type=None, read_only=True):
+    ``layout`` is the one that a GLSL block array declares.
+    """
+
+    def __init__(self, kind, member_type=None, read_only=True, layout=None):
         self.kind = kind
         self.member_type = member_type
         self.read_only = read_only
+        self.layout = layout
 
     def slot(self, name):
         if self.kind == "sampler":
@@ -99,6 +117,15 @@ def _attributes(variable):
         str(getattr(attribute, "name", "")).lower()
         for attribute in getattr(variable, "attributes", None) or []
     }
+
+
+def _block_layout(variable):
+    """The layout in ``@glsl_buffer_block(scalar)``; a storage block that names none has std430."""
+    for attribute in variable.attributes:
+        if str(attribute.name).lower() == _BLOCK_ATTRIBUTE and attribute.arguments:
+            argument = attribute.arguments[0]
+            return str(getattr(argument, "name", getattr(argument, "value", argument)))
+    return STD430_LAYOUT
 
 
 def _array(variable, structs):
@@ -132,7 +159,10 @@ def _array(variable, structs):
             for member in structs[name].members
         ):
             return None
-        return _Array("block", element, "readonly" in qualifiers)
+        layout = _block_layout(variable)
+        if layout not in GLSL_BLOCK_LAYOUTS:
+            return None
+        return _Array("block", element, "readonly" in qualifiers, layout)
     return None
 
 
@@ -254,11 +284,16 @@ def _declaration(variable, array, slot):
     kind = _READ_ONLY if array.read_only else "RWStructuredBuffer"
     buffer = NamedType(kind, [NamedType(slot)])
     result = VariableNode(variable.name, buffer, attributes=attributes)
-    if is_constant_buffer_array(variable):
+    if is_constant_buffer_array(variable) or array.kind == "block":
         # The source layout describes the block behind the pointer, not the argument buffer slot.
-        result.add_annotation(
-            "metal.constant_buffer_element", deepcopy(array.member_type)
-        )
+        result.add_annotation(BLOCK_ELEMENT, deepcopy(array.member_type))
+        if array.layout is not None:
+            result.attributes.append(
+                AttributeNode(BUFFER_LAYOUT_ATTRIBUTE, [IdentifierNode(array.layout)])
+            )
+    elif array.kind == "buffer":
+        # So does the layout of a structured buffer: it places the elements that each slot points to.
+        result.add_annotation(BUFFER_ELEMENT, deepcopy(array.member_type))
     return result
 
 

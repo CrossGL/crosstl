@@ -89,22 +89,25 @@ def glsl_precise_odd_helper(name, operation, value_type, width):
     if width not in (1, 2, 3, 4):
         raise OpenGLRefusal(f"Unsupported precise odd function width: {width}")
     threshold = SERIES_THRESHOLDS[operation]
+    # Each series is nonnegative. Take the builtin magnitude before
+    # selection too. Masking off the sign after selection miscompiles on
+    # llvmpipe when this call shares a shader with precise trigonometry.
+    builtin = f"abs({operation}(magnitude))"
     if width == 1:
         unsigned = "uint"
-        selected = f"magnitude < {threshold} ? small : {operation}(magnitude)"
+        selected = f"magnitude < {threshold} ? small : {builtin}"
         nan = "isnan(value) ? value : result"
     else:
         unsigned = f"uvec{width}"
         selected = (
-            f"mix({operation}(magnitude), small, "
-            f"lessThan(magnitude, {value_type}({threshold})))"
+            f"mix({builtin}, small, " f"lessThan(magnitude, {value_type}({threshold})))"
         )
         nan = "mix(result, value, isnan(value))"
     lines = [
         f"{value_type} magnitude = abs(value);",
         f"{value_type} squared = magnitude * magnitude;",
         *_small_magnitude_lines(operation, value_type),
-        f"{unsigned} bits = floatBitsToUint({selected}) & 0x7fffffffu;",
+        f"{unsigned} bits = floatBitsToUint({selected});",
         f"{value_type} result = uintBitsToFloat("
         "bits | (floatBitsToUint(value) & 0x80000000u));",
         f"return {nan};",

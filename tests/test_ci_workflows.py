@@ -263,14 +263,19 @@ def test_webgl_browser_checks_use_the_restored_feature_catalog():
         for i, step in enumerate(steps)
         if step.get("uses") == "./.github/actions/coverage-sources"
     )
-    check = next(
-        step
-        for step in steps
-        if "tests/coverage/test_webgl_readback.py" in step.get("run", "")
+    measure = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Measure coverage"
     )
-    assert "tools.pytest_required" in check["run"]
-    assert steps.index(check) > restore
-    assert check["env"]["CROSSTL_COVERAGE_CACHE"] == "${{ runner.temp }}/coverage-cache"
+    for suite in ("test_webgl_readback.py", "test_webgl_pair_readback.py"):
+        command = f"python -m tools.pytest_required -q -rs tests/coverage/{suite}"
+        (check,) = (step for step in steps if step.get("run") == command)
+        assert restore < steps.index(check) < measure
+        assert "if" not in check and not check.get("continue-on-error")
+        assert check["timeout-minutes"] == 3
+        assert (
+            check["env"]["CROSSTL_COVERAGE_CACHE"]
+            == "${{ runner.temp }}/coverage-cache"
+        )
 
 
 def test_linux_coverage_checks_optix_before_measuring_slang():

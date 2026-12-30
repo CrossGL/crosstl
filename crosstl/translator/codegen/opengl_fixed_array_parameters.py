@@ -400,20 +400,34 @@ class OpenGLFixedArrayParameterMixin:
         """Check overflow at every operation. Only a store can tolerate a proven congruent wrap."""
         # No proof can be used without bounds on the result. In particular,
         # a data-dependent index need not type every operator beneath it.
-        result = self.glsl_private_pointer_interval(expression, intervals, constants)
+        # Bound an arithmetic subtree once for this query. Operators that
+        # the first pass skipped (for example under a mask) still need a
+        # separate proof before accepting the result.
+        operand_bounds = {}
+        result = self.glsl_private_pointer_interval(
+            expression, intervals, constants, operand_bounds
+        )
         if result is None:
             return None
+        operators = [
+            node
+            for node in self.walk_ast(expression)
+            if isinstance(node, (BinaryOpNode, UnaryOpNode))
+        ]
+        if not operators:
+            return result
         # The lexical tables stay fixed for this query. Share the expression's
         # operand types while still checking overflow at every intermediate.
         with glsl_expression_type_scope(self):
-            for node in self.walk_ast(expression):
-                if not isinstance(node, (BinaryOpNode, UnaryOpNode)):
-                    continue
-                bounds = (
-                    result
-                    if node is expression
-                    else self.glsl_private_pointer_interval(node, intervals, constants)
-                )
+            for node in operators:
+                if node is expression:
+                    bounds = result
+                elif id(node) in operand_bounds:
+                    bounds = operand_bounds[id(node)]
+                else:
+                    bounds = self.glsl_private_pointer_interval(
+                        node, intervals, constants, operand_bounds
+                    )
                 if bounds is None:
                     if require_arithmetic_types:
                         return None

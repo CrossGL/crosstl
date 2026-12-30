@@ -6,7 +6,14 @@ import pytest
 
 from tests.coverage.test_gles_compute import _probe as _compute
 from tests.coverage.test_gles_images import _run
-from tools.coverage import execution, gles_compute, gles_fragments, probes, runner
+from tools.coverage import (
+    execution,
+    gles_compute,
+    gles_fragment_textures,
+    gles_fragments,
+    probes,
+    runner,
+)
 from tools.coverage.model import Feature, Param, Result, Signature, Type
 
 
@@ -16,6 +23,13 @@ def _row(name, direction="input"):
         vector = Type("float", (3,))
         feature = replace(
             feature, crossgl=name, signature=Signature(vector, (Param(vector),))
+        )
+    if name in gles_fragment_textures.SIGNATURES:
+        feature = replace(
+            feature,
+            crossgl=name,
+            signature=gles_fragment_textures.SIGNATURES[name],
+            group="texture-functions",
         )
     native = runner._row_probe(feature, "gles")
     if direction == "input":

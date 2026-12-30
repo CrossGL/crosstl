@@ -165,12 +165,12 @@ class MetalHlslValueMixin:
         {"+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=", "&", "|", "^"}
     )
 
-    def metal_binary_operand_vector(self, operand):
-        """``(mapped type, component, width)`` of a known vector operand."""
+    def metal_binary_operand_type(self, operand):
         operand_type = self.expression_result_type(operand)
-        if operand_type is None:
-            return None
-        mapped = self.map_type(operand_type)
+        return self.map_type(operand_type) if operand_type is not None else None
+
+    def metal_binary_operand_vector(self, mapped):
+        """``(mapped type, component, width)`` of a known vector operand."""
         if not isinstance(mapped, str) or not self.is_vector_value_type(mapped):
             return None
         component = self.vector_component_type(mapped)
@@ -236,15 +236,22 @@ class MetalHlslValueMixin:
         )
 
     def metal_mixed_vector_binary_operands(self, expr, operator, left, right):
-        """Convert vector operands with different component types.
+        """Convert mixed vector operands and integer matrix scales.
 
         Source languages apply the usual arithmetic conversions to vectors of
         one width; Metal rejects mixed vector operands. Shifts keep the left
         operand type. Returns ``(left, right, common component or None)``.
         """
-        left_info = self.metal_binary_operand_vector(expr.left)
-        right_info = self.metal_binary_operand_vector(expr.right)
+        left_type = self.metal_binary_operand_type(expr.left)
+        right_type = self.metal_binary_operand_type(expr.right)
+        left_info = self.metal_binary_operand_vector(left_type)
+        right_info = self.metal_binary_operand_vector(right_type)
         if left_info is None and right_info is None:
+            if operator in {"*", "/"}:
+                right = self.metal_matrix_builtins.scale(left_type, right_type, right)
+                if operator == "*":
+                    left = self.metal_matrix_builtins.scale(right_type, left_type, left)
+                return left, right, None
             if operator != "%":
                 return left, right, None
             # An operand of unknown type gives no evidence of a floating

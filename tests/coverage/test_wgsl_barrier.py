@@ -1,0 +1,236 @@
+"""The WGSL workgroup barrier must publish a different invocation's word."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from tools.coverage import execution, lanes, lowering, probes, semantic, wgsl_barrier
+from tools.coverage.model import VOID, Feature, Param, Result, Signature, Type
+
+BARRIER = Feature(
+    "wgsl",
+    "function",
+    "workgroupBarrier",
+    Signature(VOID, ()),
+    group="barriers",
+    crossgl="barrier",
+)
+HOST = "vulkan-lavapipe"
+
+
+@pytest.mark.parametrize(
+    "language,call", [("wgsl", "workgroupBarrier"), ("crossgl", "barrier")]
+)
+def test_workgroup_publish_and_baseline_have_the_same_bindings(language, call):
+    assert lanes.cooperative(BARRIER) and not lanes.divergent(BARRIER)
+    probe = probes.build(BARRIER, language)
+    base = probes.build(BARRIER, language, baseline=True)
+    assert probe.reads == base.reads == ("uint", f"-> {Type('uint')!r}")
+    for source in (probe.source, base.source):
+        assert execution.input_buffers(source) == ("uin",)
+        assert f"if (i == {execution.THREADS // 2}u)" in source
+        assert "uin[i + 0u] + i * 16u" in source
+    write, read = probe.source.split(f"{call}();")
+    assert "tile = value ^ 1u;" in write and "outp[i] = tile ^ value;" in read
+    assert f"{call}()" not in base.source
+    assert "outp[i] = value ^ 1u;" in base.source
+
+
+def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
+    for other in (
+        replace(BARRIER, name="storageBarrier"),
+        replace(BARRIER, name="textureBarrier"),
+        replace(BARRIER, language="glsl"),
+        replace(BARRIER, category="method"),
+        replace(BARRIER, stage="fragment"),
+        replace(BARRIER, signature=Signature(VOID, (Param(Type("uint")),))),
+        replace(BARRIER, counterpart=BARRIER.signature),
+        replace(BARRIER, crossgl="memoryBarrierBuffer"),
+        replace(BARRIER, spelling="alternate"),
+        replace(BARRIER, extension="other"),
+        replace(BARRIER, target="other"),
+    ):
+        assert not lanes.wgsl_group_barrier(other)
+
+
+@pytest.mark.skipif(
+    not lowering.can_lower("wgsl"), reason="naga or spirv-dis unavailable"
+)
+def test_exchange_keeps_the_workgroup_barrier_semantic_id():
+    assert semantic.lower(BARRIER) == ("OpControlBarrier(2,2,264)", "")
+
+
+def test_every_lane_and_padding_word_are_checked(tmp_path):
+    data = (execution.inputs("uin"),)
+    n = execution.THREADS
+    ref = wgsl_barrier.reference(
+        ("uin",), data, n, execution.WORDS, execution._UNWRITTEN
+    )
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_EXCHANGE, encoding="utf-8")
+    case = execution._case(
+        "00000-native",
+        path,
+        "spirv",
+        data,
+        None,
+        {},
+        n,
+        word_reference=ref,
+    )
+    actual = np.full(n * execution.WORDS, execution._UNWRITTEN, np.uint32)
+    inputs = [int(data[0][i]) + 16 * i for i in range(n)]
+    for i in range(n):
+        actual[i] = inputs[i] ^ inputs[n // 2] ^ 1
+    assert case.check(data, actual)[0]
+    for index in (0, n // 2, n - 1, n, len(actual) - 1):
+        changed = actual.copy()
+        changed[index] ^= 1
+        ok, error = case.check(data, changed)
+        assert not ok and f"at word {index}," in error["reason"]
+    assert not case.check(data, actual[:-1])[0]
+    assert not case.check(data, actual.view(np.float32))[0]
+    for names, buffers in (
+        (("iin",), data),
+        (("uin",), (data[0][: n - 1],)),
+        (("uin",), (data[0].astype(np.int32),)),
+        (("uin",), (data[0] + 16,)),
+    ):
+        assert (
+            wgsl_barrier.reference(
+                names, buffers, n, execution.WORDS, execution._UNWRITTEN
+            )
+            is None
+        )
+
+
+_SYNC = "OpControlBarrier %group %group %order"
+_EXCHANGE = """
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 64 1 1
+%word = OpTypeInt 32 0
+%pointer = OpTypePointer Workgroup %word
+%tile = OpVariable %pointer Workgroup
+%group = OpConstant %word 2
+%order = OpConstant %word 264
+OpStore %tile %zero
+OpControlBarrier %group %group %order
+OpStore %tile %value
+OpBranch %merge
+%other = OpLabel
+OpBranch %merge
+%merge = OpLabel
+OpControlBarrier %group %group %order
+%read = OpLoad %word %tile
+"""
+
+
+def test_only_a_barrier_between_the_writer_and_reader_proves_the_exchange():
+    def ordered(assembly):
+        return wgsl_barrier.synchronized(
+            assembly, execution._spirv_buffers(assembly)[0], 64
+        )
+
+    assert ordered(_EXCHANGE)
+    before, _, after = _EXCHANGE.rpartition(_SYNC)
+    assert _SYNC in before  # A compiler-generated initialization barrier
+    assert ordered(before + after) is False
+    assert ordered(before + "; " + _SYNC + after) is False
+    assert ordered(_EXCHANGE.replace("%tile", "%3").replace("264", "328"))
+    # A storage-only fence is not a workgroup memory barrier.
+    assert ordered(_EXCHANGE.replace("264", "72")) is False
+    for changed in (
+        _EXCHANGE.replace("LocalSize 64", "LocalSize 1"),
+        _EXCHANGE.replace("GLCompute", "Fragment"),
+        _EXCHANGE.replace("264", "256"),
+        _EXCHANGE.replace("word 2\n", "word 3\n"),
+        _EXCHANGE.replace("OpTypeInt 32", "OpTypeInt 16"),
+        _EXCHANGE.replace("%read = OpLoad", "%read = OpCopyObject"),
+        _EXCHANGE.replace("OpBranch %merge", "OpBranch %else"),
+        before + "%r = OpFunctionCall %void %fn" + after,
+    ):
+        assert ordered(changed) is None
+
+
+def test_withheld_translation_requires_a_confirmed_native_result():
+    source = probes.build(BARRIER, "wgsl").source
+    result = Result(BARRIER, "input", "supported", sources=(source, source))
+    native = dict(
+        outcome="preserved",
+        case="00000-native",
+        runtime=HOST,
+        execution={"status": "executed", "runtime": HOST},
+        numericalMatch=True,
+        inputUnchanged=True,
+        outputGuardIntact=True,
+    )
+
+    def judge(**changes):
+        return execution._judge(
+            result,
+            native | changes,
+            None,
+            {},
+            False,
+            execution.LOST_BARRIER,
+            True,
+            None,
+            None,
+            0,
+        )
+
+    for missing in (
+        {"execution": None},
+        {"numericalMatch": False},
+        {"inputUnchanged": False},
+        {"outputGuardIntact": None},
+        {"runtime": "other-device"},
+        {"case": "00001-native"},
+        {"execution": {"status": "executed", "runtime": "other-device"}},
+    ):
+        checked = judge(**missing)
+        assert checked.outcome == "supported" and checked.unrun and not checked.runtime
+    checked = judge()
+    assert checked.outcome == "wrong" and not checked.runtime
+    assert execution.failure(checked.detail) == execution.LOST_BARRIER
+    assert "not dispatched" in checked.detail
+
+
+@pytest.mark.skipif(
+    not lowering.can_lower("wgsl"), reason="naga or spirv-dis unavailable"
+)
+def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(monkeypatch):
+    from tests.conformance import runner, runtimes
+
+    if not runtimes.provision(runtimes.RUNTIMES[HOST]).available:
+        pytest.skip("requires lavapipe")
+    source = probes.build(BARRIER, "wgsl").source
+    stale = source.replace("i == 32u", "i == 31u")
+    absent = source.replace("workgroupBarrier();", "")
+    stock = runner.run_suite
+
+    def guarded(cases, *args, **kwargs):
+        assert all(c.id != "00003-translated" for c in cases)
+        return stock(cases, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "run_suite", guarded)
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    cases = [
+        Result(BARRIER, "input", "supported", sources=pair)
+        for pair in (
+            (source, source),
+            (source, stale),
+            (stale, source),
+            (source, absent),
+        )
+    ]
+    (good, changed, bad_source, withheld), _ = execution.run(cases, HOST, workers=1)
+    assert good.runtime == HOST and good.outcome == "supported", good
+    assert changed.runtime == HOST and changed.outcome == "wrong"
+    assert execution.failure(changed.detail) == execution.DIVERGED
+    assert not bad_source.runtime and "native probe diverged" in bad_source.unrun
+    assert (
+        not withheld.runtime
+        and execution.failure(withheld.detail) == execution.LOST_BARRIER
+    )

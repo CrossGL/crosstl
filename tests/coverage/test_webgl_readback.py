@@ -653,7 +653,7 @@ def _params_rows():
 
 
 def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
-    from tools.coverage import webgl_uniforms
+    from tools.coverage import webgl_pairs, webgl_uniforms
 
     features = _params_rows()
     assert len(features) == len(webgl_uniforms.NAMES) == 26
@@ -661,7 +661,22 @@ def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
         native = runner._row_probe(feature, "webgl").source
         row = Result(feature, "input", "supported", sources=(native, "target"))
         assert execution.executable(row)
-        assert not execution.executable(replace(row, into="gles", direction="pair"))
+        assert not execution.executable(replace(row, into="wgsl", direction="pair"))
+        for target in ("gles", "glsl"):
+            partner = replace(feature, language=target)
+            assert webgl_pairs.matches(feature, partner)
+            assert not webgl_pairs.matches(feature, replace(partner, stage="vertex"))
+            assert not webgl_pairs.matches(feature, replace(partner, target="vulkan"))
+            pair = replace(row, into=target, direction="pair")
+            assert execution.executable(pair)
+            for other in (
+                probes.build(feature, "webgl").source,
+                native.replace("uniform Params {", "uniform Other {"),
+                native.replace("[32]", "[31]"),
+            ):
+                assert not execution.executable(
+                    replace(pair, sources=(other, "target"))
+                )
         assert not webgl.projection(replace(feature, stage="vertex"))
         assert not webgl.projection(replace(feature, target="other"))
         assert not execution.executable(
@@ -753,7 +768,7 @@ def _texture_rows():
 
 
 def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
-    from tools.coverage import webgl_textures
+    from tools.coverage import webgl_pairs, webgl_textures
 
     features = _texture_rows()
     assert len(features) == len(webgl_textures.NAMES) == 22
@@ -761,7 +776,28 @@ def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
         native = runner._row_probe(feature, "webgl").source
         row = Result(feature, "input", "supported", sources=(native, "target"))
         assert execution.executable(row)
-        assert not execution.executable(replace(row, into="gles", direction="pair"))
+        for lang in ("gles", "glsl"):
+            pair = replace(row, into=lang, direction="pair")
+            stage = (
+                "fragment"
+                if name in {
+                    "texture",
+                    "textureProj",
+                    "textureOffset",
+                    "textureProjOffset",
+                }
+                else "compute"
+            )
+            dest = replace(feature, language=lang, stage=stage)
+            eligible = not name.endswith("Offset")
+            assert webgl_pairs.matches(feature, dest)
+            assert execution.executable(pair) == eligible
+            assert not webgl_pairs.matches(feature, replace(dest, stage="vertex"))
+            assert not execution.executable(
+                replace(pair, sources=(probes.build(feature, "webgl").source, "target"))
+            )
+            if feature.signature:
+                assert not webgl_pairs.matches(feature, replace(dest, signature=None))
         assert not webgl.projection(replace(feature, stage="vertex"))
         assert not webgl.projection(replace(feature, target="other"))
         assert not webgl.projection(replace(feature, category="type"))
@@ -941,76 +977,76 @@ def test_webgl_invariance_is_checked_even_when_positions_match():
         )
 
 
-def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
-    if not os.environ.get(webgl.PACKAGE):
-        pytest.skip("WebGL 2 browser worker is not configured")
-    from tools.coverage import features, issues, pairs, webgl_pairs
+def test_projected_functions_require_the_exact_overload_and_preserve_the_body():
+    from tools.coverage import pairs, webgl_pairs
 
-    catalog = {f.name: f for f in features.load("webgl", offline=True)}
-    cases = []
-    expected = []
-    for target in ("glsl", "gles"):
-        partners = {f.name: f for f in features.load(target, offline=True)}
-
-        def add(row, expect):
-            cases.append(row)
-            expected.append((target, expect))
-
-        for name, old, changed in (
-            ("integer-arithmetic", "iin[i]", "iin[1]"),
-            ("matrix-product", "m * n", "n * m"),
-            ("conditional-side-effect", "float(k), r, s", "float(k), r, s + 1.0"),
-            ("early-return", "outp[i] = 0.0;", "outp[i] = 5.0;"),
-            ("short-circuit-logic", "(-99.0)", "(-98.0)"),
-        ):
-            f = catalog[name]
-            row = pairs.run_pair(f, "webgl", target, partners[name])
-            assert execution.executable(row), row
-            add(row, "pass")
-            native, shader = row.sources
-            assert old in shader
-            add(
-                replace(row, sources=(native, shader.replace(old, changed))),
-                execution.DIVERGED,
-            )
-            if name == "integer-arithmetic":
-                for needle, value in (
-                    ("iin[32]", "iin[31]"),
-                    ("location = 0", "location = 1"),
-                ):
-                    assert needle in shader
-                    add(
-                        replace(row, sources=(native, shader.replace(needle, value))),
-                        execution.REBOUND,
-                    )
-                add(
-                    replace(row, sources=(native, shader + "invalid;")),
-                    execution.REJECTED,
-                )
-                add(
-                    replace(
-                        row,
-                        sources=(
-                            native.replace(old, changed),
-                            shader.replace(old, changed),
-                        ),
-                    ),
-                    "native",
-                )
-    results, used = execution.run(cases)
-    assert set(used) == {webgl.RUNTIME, *webgl_pairs.DEVICES.values()}
-    for row, (target, expect) in zip(results, expected, strict=True):
-        if expect == "native":
-            assert not row.runtime and "native probe diverged" in row.unrun, row
+    catalog = {f.name: f for f in _vector_features()}
+    measured = set()
+    for f in catalog.values():
+        target = replace(f, language="gles", stage="compute")
+        if not webgl_pairs.matches(f, target):
             continue
-        assert row.runtime == webgl_pairs.device(target) and not row.linked, row
-        assert (
-            "Chromium" in row.detail
-            and "SwiftShader" in row.detail
-            and "Mesa" in row.detail
+        measured.add(f.name)
+        raw = probes.build(f, "webgl").source
+        color = webgl.projection(f, pair=True)
+        visible = probes.build(f, "webgl", fragment_color=color).source
+        assert pairs._same_body(raw, visible, f.name, function=True)
+        assert not pairs._same_body(
+            raw, visible.replace("outp[i]", "outp[1]"), f.name, function=True
         )
-        if expect == "pass":
-            assert row.outcome == "supported", row
-        else:
-            assert row.outcome == "wrong" and expect in row.detail, row
-            assert issues.device_check(row.detail) == ("runtime", row.runtime)
+        row = Result(f, "pair", "supported", into="gles", sources=(visible, "target"))
+        assert execution.executable(row)
+        assert not execution.executable(replace(row, sources=(raw, "target")))
+        assert not webgl_pairs.matches(f, replace(target, stage="fragment"))
+        assert not webgl_pairs.matches(f, replace(target, signature=None))
+        assert not webgl_pairs.matches(replace(f, stage="compute"), target)
+        assert not webgl_pairs.matches(replace(f, crossgl="other"), target)
+    assert len(measured) == 45
+    assert {"modf", "outerProduct", "isnan", "uintBitsToFloat"} <= measured
+    assert not measured.intersection(
+        {"acos", "dFdx", "fwidth", "matrixCompMult", "clamp"}
+    )
+    assert "?" in webgl.projection(catalog["isnan"])
+    assert "?" not in webgl.projection(catalog["isnan"], pair=True)
+
+
+def test_webgl_derivatives_require_the_uniform_body_and_the_varying_argument():
+    from tools.coverage import pairs, webgl_pairs, webgl_vectors
+
+    catalog = {f.name: f for f in _vector_features()}
+    for name in ("dFdx", "dFdy", "fwidth"):
+        feature = catalog[name]
+        target = replace(feature, language="gles")
+        assert webgl_pairs.matches(feature, target)
+        assert not webgl_pairs.matches(feature, replace(target, stage="compute"))
+        assert not webgl_pairs.matches(feature, replace(target, signature=None))
+        raw = probes.build(feature, "webgl").source
+        color = webgl.projection(feature, pair=True)
+        original = probes.build(
+            feature, "webgl", fragment_color=color, keep_webgl_arguments=True
+        ).source
+        companion = probes.build(feature, "webgl", fragment_color=color).source
+        assert pairs._same_body(raw, original, name, function=True)
+        assert not pairs._same_body(raw, companion, name, function=True)
+        row = Result(
+            feature, "pair", "supported", into="gles", sources=(original, "shader")
+        )
+        assert not execution.executable(row)
+        assert execution.executable(
+            replace(row, companion_sources=(companion, "other"))
+        )
+        for other in (
+            original,
+            companion.replace("gl_FragCoord.y", "gl_FragCoord.x"),
+            companion.replace("outp[i]", "outp[1]"),
+        ):
+            assert not execution.executable(
+                replace(row, companion_sources=(other, "other"))
+            )
+        uniform = webgl_vectors.derivative_pixels(name, uniform=True)
+        varying = webgl_vectors.derivative_pixels(name, uniform=False)
+        assert len(uniform) == len(varying) == 64
+        assert uniform[3::4] == varying[3::4] and len(set(uniform[3::4])) == 16
+        for lane in range(3):
+            assert not any(uniform[lane::4])
+            assert all(varying[lane::4])
