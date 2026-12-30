@@ -109,8 +109,8 @@ def _dxc(tmp_path, code, *extra):
         (
             "q[j++ + k].y *= 3.0;",
             [
-                "__crossgl_column_index = (j++ + k)",
-                "q[1][__crossgl_column_index] *= (3.0)",
+                "int index_0 = (j++ + k);",
+                "q[1][index_0] *= (3.0)",
             ],
         ),
     ],

@@ -3,6 +3,7 @@
 import random
 
 from crosstl.backend.Metal import integral_binding_visibility
+from crosstl.backend.Metal.constexpr_branches import substitute_static_member_constants
 from crosstl.backend.Metal.integral_binding_visibility import (
     IntegralBindingTable,
     indexed_visible_bindings,
@@ -236,3 +237,43 @@ def scan_values(bindings, position):
         for name, binding in scan(bindings, position).items()
         if binding.value is not None
     }
+
+
+def test_constant_initializers_only_need_declared_types_for_decltype(monkeypatch):
+    code = """
+void f() {
+    Tile outer;
+    constexpr int width = 8;
+    constexpr int count = width * 2;
+    constexpr int size = Tile::size;
+    constexpr int local = decltype(outer)::size;
+    {
+        Other outer;
+        constexpr int inner = decltype(outer)::size;
+    }
+}
+"""
+    queries = []
+    visible_at = IntegralBindingTable.visible_at
+
+    def visible(table, position, names=None):
+        if names is None:
+            queries.append(position)
+        return visible_at(table, position, names)
+
+    def fold(expression, types):
+        return substitute_static_member_constants(
+            expression,
+            types,
+            lambda owner, member: {"Tile": "4", "Other": "7"}.get(owner),
+        )
+
+    monkeypatch.setattr(IntegralBindingTable, "visible_at", visible)
+    bindings = MetalPreprocessor()._collect_local_integral_constant_bindings(
+        code, [(code.index("{"), code.rindex("}") + 1)], static_member_constants=fold
+    )
+    assert bindings["count"][0].value == "16"
+    assert bindings["size"][0].value == "4"
+    assert bindings["local"][0].value == "4"
+    assert bindings["inner"][0].value == "7"
+    assert not queries

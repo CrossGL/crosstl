@@ -1,0 +1,1 @@
+- CUDA and HIP read a value in parentheses before an operator as a value: `(N) - 1`, `(Config::Size) * n`, `(items[1]) - x`. When `N` is a constant with a capital letter or a qualified name, these were casts, and the import failed or gave a call of `N`. `(T) -x` with a template parameter `T` is a cast in CUDA.

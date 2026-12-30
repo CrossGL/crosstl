@@ -57,17 +57,36 @@ class NamespaceScopes:
     global namespace). ``declarators`` maps the index of each name whose qualifier was stripped at namespace scope
     (outside any function or record body, initializer or parentheses) to ``(namespace, name)``: that name declares a
     member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does. ``overloads`` are names
-    that functions of several namespaces have together, which count as members of the global namespace.
+    that functions of several namespaces have together, which count as members of the global namespace. ``references``
+    maps the index of every name whose qualifier was stripped to the namespace that the qualifier named.
     """
 
-    def __init__(self, paths, declarators, overloads, imports, global_calls):
+    def __init__(
+        self, paths, declarators, overloads, imports, global_calls, references
+    ):
         self.paths = paths
         self.declarators = declarators
         self.overloads = overloads
+        self.references = references
         self.imports = {}
         for index, imported in imports.items():
             self.imports.setdefault(imported, []).append(index)
         self.global_calls = global_calls
+
+    def reference_finder(self, tokens):
+        """A function that gives :attr:`references` for a list made of ``tokens``, the returned ones, and of others."""
+        # The tokens are kept, so that no other one gets the identity of one of them.
+        kept = [(tokens[index], path) for index, path in self.references.items()]
+        paths = {id(token): path for token, path in kept}
+
+        def find(later, _kept=kept):
+            return {
+                index: paths[id(token)]
+                for index, token in enumerate(later)
+                if id(token) in paths
+            }
+
+        return find
 
     @property
     def has_namespaces(self):
@@ -112,7 +131,7 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
         ]
     hidden = _HiddenMembers(scan)
     dropped, marked = set(scan.inline_words), {}
-    declarators = {}
+    declarators, references = {}, {}
     for index, name_index, resolved in scan.qualified_names():
         name = scan.values[name_index]
         # The importers know the library's functions as ``::sqrtf``.
@@ -124,6 +143,7 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
                 or hidden.owner(index, name)
             ):
                 continue
+        references[name_index] = resolved
         dropped.update(range(index, name_index))
         text, keeps_scope = hidden.reference(index, name_index, resolved)
         if text is not name:
@@ -140,6 +160,7 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
         overloads,
         {renumbered[index]: entry for index, entry in scan.global_imports()},
         scan.has_global_calls(),
+        {renumbered[index]: path for index, path in references.items()},
     )
     return [
         renamed(tokens[index], marked[index]) if index in marked else tokens[index]

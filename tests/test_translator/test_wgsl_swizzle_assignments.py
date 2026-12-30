@@ -4,6 +4,7 @@ HLSL, GLSL (GLSL 4.60 section 5.8) and MSL read the whole right side, and find t
 before they write a component. WGSL cannot assign to a swizzle, so the generator writes the components one by one.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -95,11 +96,15 @@ def test_a_scalar_the_stores_do_not_change_is_applied_to_each_component(
     assert f"v.x *= {value}; v.z *= {value};" in _glsl(tmp_path, statement)
 
 
-@pytest.mark.parametrize("operator", ["=", "*="])
-def test_an_object_whose_index_has_side_effects_is_found_once(tmp_path, operator):
-    flat = _glsl(tmp_path, f"items[next()].xy {operator} vec2(3.0, 2.0);")
+def test_an_object_whose_index_has_side_effects_is_found_once(tmp_path):
+    flat = _glsl(tmp_path, "items[next()].xy = vec2(3.0, 2.0);")
     assert flat.count("next()]") == 1, flat
     assert "_ref).x = " in flat and "_ref).y = " in flat, flat
+
+    flat = _glsl(tmp_path, "items[next()].xy *= vec2(3.0, 2.0);")
+    index = re.search(r"var (\w+): i32 = next\(\);", flat)[1]
+    assert "next()]" not in flat, flat
+    assert f"items[{index}].x = " in flat and f"items[{index}].y = " in flat, flat
 
 
 def test_loop_headers_that_assign_to_several_components(tmp_path):

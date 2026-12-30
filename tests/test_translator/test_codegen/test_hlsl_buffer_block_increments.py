@@ -16,9 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.buffer_block_diagnostics import (
-    BufferBlockUnsupportedError,
-)
 
 HEADER = """#version 460
 layout(local_size_x = 4) in;
@@ -105,11 +102,13 @@ def test_conditional_increment_runs_in_its_branch_only(tmp_path):
     ) in code
 
 
-def test_increment_with_side_effects_is_refused(tmp_path):
+def test_increment_with_side_effects_evaluates_the_index_once(tmp_path):
     # values[j++]++ would store to the element after the one it loads if the index were written twice.
     source = _main("    uint j = i;\n    values[j++]++;\n")
-    with pytest.raises(BufferBlockUnsupportedError, match="side effect"):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    assert code.count("j++") == 1
+    assert "uint index_0 = j++;" in code
+    assert "b1.Store((index_0 * 4), asuint(" in code
 
 
 @pytest.mark.skipif(shutil.which("dxc") is None, reason="dxc is not available")

@@ -15,6 +15,7 @@ from ..semantics.hub_types import iter_functions
 from ..semantics.local_writes import functions_writing_only_locals, may_change
 from ..semantics.raw_buffer_access import spells_buffer_pointer
 from ..semantics.rewrite import pure_user_function_names
+from ..semantics.value_steps import is_kept_index
 from .directx_values import (
     DirectXBooleanCompoundAssignmentError,
     DirectXContextualConversionError,
@@ -267,7 +268,7 @@ class DirectXIntegerArithmeticMixin:
                 reject()
             expression.array_expr = expression.array = stabilize(expression.array)
             index = expression.index
-            if self.literal_int_value(index, {}) is not None:
+            if self.literal_int_value(index, {}) is not None or is_kept_index(index):
                 return expression
             index_type = self.expression_result_type(index)
             info = self.hlsl_boolean_compound_type_info(index_type)
@@ -852,7 +853,7 @@ class DirectXIntegerArithmeticMixin:
         )
 
     def hlsl_minimum_precision_compound_target_is_stable(self, target):
-        if self.hlsl_repeatable_array_assignment_target(target):
+        if self.hlsl_repeatable_array_assignment_target(target, subscripts=False):
             return True
         if not isinstance(target, ArrayAccessNode):
             return False
