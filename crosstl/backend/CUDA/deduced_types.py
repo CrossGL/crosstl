@@ -8,6 +8,7 @@ not only a name gives a reference: ``decltype(a[0]) first = a[0];`` and ``declty
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from ..common_ast import (
     ArrayAccessNode,
@@ -27,8 +28,10 @@ from ..common_ast import (
     VariableNode,
 )
 from .arithmetic_types import promoted_type
+from .array_extents import IntegerConstants
 from .function_templates import template_parameters
 from .record_types import parameter_name, parameter_type, walk
+from .type_spellings import type_spelling
 from .type_traits import fold_traits
 
 __all__ = ["DeducedTypes", "names_deduced_types", "refuse_unknown_types"]
@@ -37,6 +40,13 @@ _DECLTYPE = re.compile(r"\bdecltype\s*\(")
 _TYPEOF = re.compile(r"__typeof__\s*\((.*)\)", re.S)
 _FIELDS = ("vtype", "target_type")
 _ARRAY = re.compile(r"([^&*()\[\]]+?)\s*&?\s*\[[^\[\]]*\]")
+_REFERENCES = {"lvalue": "&", "xvalue": "&&", "prvalue": ""}
+_CATEGORIES = {reference: category for category, reference in _REFERENCES.items()}
+_FORWARDS = re.compile(
+    r"(?:::)?(?:cuda::)?std::(?:move|forward\s*<(?P<type>.*)>)", re.S
+)
+_CHOOSES = re.compile(r"(?:::)?(?:cuda::)?std::(?:min|max)")
+_REFERENCE = re.compile(r"\s*(&&?)")
 _POINTER = re.compile(r"([^&*()\[\]]+?)\s*\*\s*(?:const)?")
 
 
@@ -87,7 +97,7 @@ class DeducedTypes:
 
     def __init__(self, types, parsed):
         self.types, self.parsed = types, parsed
-        self.expressions = {}
+        self.expressions, self.initializing = {}, set()
 
     def expression(self, text):
         """The tree of the expression ``text``, or ``None``."""
@@ -122,7 +132,7 @@ class DeducedTypes:
         def replaced(text):
             if (
                 isinstance(text, str)
-                and "decltype" in text
+                and ("decltype" in text or "std::" in text)
                 and not text.startswith('"')
             ):
                 return self.named(text, function)
@@ -145,9 +155,7 @@ class DeducedTypes:
         for node in walk(tree):
             if not isinstance(node, ASTNode):
                 continue
-            # An operand of an expression sees what its statement sees.
-            if hasattr(node, "vtype") or hasattr(node, "alias_type"):
-                self.types.place = node
+            self.types.place = node
             if getattr(node, "vtype", None) == "decltype(auto)":
                 value = getattr(node, "value", None)
                 if (
@@ -169,14 +177,16 @@ class DeducedTypes:
     def named(self, vtype, function):
         """The type ``vtype`` in ``function`` with what each ``decltype`` in it stands for, where that is known."""
         position = 0
-        given = vtype
         while True:
             match = _DECLTYPE.search(vtype, position)
             closed = match and _closing(vtype, match.end() - 1)
             if closed is None:
-                if vtype != given and "std::" in vtype:
+                if "std::" in vtype:
                     # ``std::remove_reference_t<decltype(a[0])>`` asks about the type that is known now.
-                    return fold_traits(vtype, self.types.canonical, {})
+                    resolve = self.types.named_in(function)
+                    return fold_traits(
+                        vtype, self.types.canonical, IntegerConstants(), resolve
+                    )
                 return vtype
             text = vtype[match.end() : closed].strip()
             found = None if text == "auto" else self.type_of(text, function)
@@ -184,9 +194,12 @@ class DeducedTypes:
                 position = closed
                 continue
             behind = vtype[closed + 1 :]
-            if "&" in found and behind.lstrip().startswith("&"):
+            outer = _REFERENCE.match(behind)
+            if "&" in found and outer is not None:
                 # A reference to a reference is one reference ([dcl.ref]p6).
-                behind = behind.lstrip().lstrip("&")
+                if outer[1] == "&":
+                    found = f"{found.rstrip('& ')} &"
+                behind = behind[outer.end() :]
             vtype = f"{vtype[: match.start()]}{found}{behind}"
             position = match.start() + len(found)
 
@@ -204,52 +217,202 @@ class DeducedTypes:
             # ``decltype(x)(1)`` is a conversion to the type.
             text = re.sub(r"^([\w ]+?)\s*&?\s*(?=\()", r"(\1)", inner)
         node = self.expression(text)
-        vtype = None if node is None else self.types.type_of(node, function)
-        if vtype is None:
+        if node is None:
             return None
-        vtype = str(vtype)
         # The name of a variable or member has its declared type, unless it is in parentheses.
         whole = text.startswith("(") and _closing(text, 0) == len(text) - 1
         if isinstance(node, (str, MemberAccessNode)) and not whole:
-            return vtype
-        if self.is_lvalue(node, function):
-            vtype = vtype.rstrip("& ")
-            return None if "[" in vtype else f"{vtype} &"
-        if "*" in vtype or "&" in vtype:
-            return vtype
-        # A value of a scalar type has no qualifiers ([expr.type]p2).
-        return re.sub(r"\b(?:const|volatile)\b\s*", "", vtype).strip()
+            return self.declared(node, function)
+        vtype, category = self.value(node, function)
+        if vtype is None or vtype.extents:
+            return None
+        return str(vtype.referred(_REFERENCES[category]))
+
+    def declared(self, node, function):
+        """The type that the variable or member ``node`` was declared with, or ``None``."""
+        vtype = self.types.type_of(node, function)
+        item = (
+            self.types.declaration(node.strip(), function)
+            if isinstance(node, str)
+            else None
+        )
+        if isinstance(item, VariableNode) and "auto" in str(item.vtype).split():
+            made = self.initialized(item, function)
+            return vtype if made is None else str(made)
+        fixed = "constexpr" in (getattr(item, "qualifiers", None) or ())
+        spelling = self.spelled(vtype, function) if fixed else None
+        return (
+            vtype
+            if spelling is None
+            else str(spelling.with_outer(spelling.outer | {"const"}))
+        )
+
+    def initialized(self, item, function):
+        """The type of the variable ``item`` that is declared with ``auto`` ([dcl.type.auto.deduct]), or ``None``."""
+        given = type_spelling(item.vtype)
+        value = getattr(item, "value", None)
+        if given is None or value is None or given.name != "auto":
+            return None
+        if id(item) in self.initializing:
+            return None
+        self.initializing.add(id(item))
+        try:
+            vtype, category = self.value(value, function)
+        finally:
+            self.initializing.discard(id(item))
+        if vtype is None:
+            return None
+        if not given.reference:
+            vtype = vtype.decayed()
+        elif vtype.extents:
+            return None
+        if "constexpr" in (item.qualifiers or ()):
+            given = given.with_outer(given.outer | {"const"})
+        if given.pointers:
+            if len(given.pointers) != 1 or not vtype.is_pointer:
+                return None
+            element = vtype.pointee()
+            element = element.with_outer(element.outer | given.qualifiers)
+            vtype = element.pointer().with_outer(given.outer)
+        else:
+            vtype = vtype.with_outer(vtype.outer | given.outer)
+        if given.reference == "&&" and category == "lvalue" and not given.outer:
+            return vtype.referred("&")
+        return vtype.referred(given.reference)
+
+    def spelled(self, vtype, function):
+        """The parts of the type ``vtype`` in ``function``, or ``None``."""
+        return (
+            None
+            if vtype is None
+            else type_spelling(vtype, self.types.named_in(function))
+        )
+
+    def value(self, node, function):
+        """The type of the object that ``node`` in ``function`` gives, or ``None``, and its value category ([basic.lval])."""
+        if isinstance(node, str):
+            vtype = self.spelled(self.declared(node, function), function)
+            named = node.strip() != "this" and self.types.declared_type(
+                node.strip(), function
+            )
+            return self.result(vtype, "lvalue" if named else "prvalue")
+        if isinstance(node, MemberAccessNode):
+            return self.member_value(node, function)
+        if isinstance(node, AssignmentNode):
+            return self.value(node.left, function)
+        if isinstance(node, TernaryOpNode):
+            return self.chosen_value(node, function)
+        if isinstance(node, BinaryOpNode) and node.op == ",":
+            return self.value(node.right, function)
+        if isinstance(node, FunctionCallNode):
+            if node.name == "cuda_comma_expression":
+                return self.value(node.args[-1], function)
+            return self.returned_value(node, function)
+        if isinstance(node, (ArrayAccessNode, UnaryOpNode)):
+            result = self.types.overload_type(node, function)
+            if result is not None:
+                return self.result(self.spelled(result, function))
+            operand = node.array if isinstance(node, ArrayAccessNode) else node.operand
+            if isinstance(node, ArrayAccessNode) or node.op == "*":
+                vtype, category = self.value(operand, function)
+                inner = vtype and vtype.pointee()
+                if inner is None:
+                    inner = self.spelled(self.types.type_of(node, function), function)
+                    return self.result(inner, "lvalue")
+                if vtype.extents and category != "lvalue":
+                    return inner, "xvalue"
+                return inner, "lvalue"
+            if node.op in ("++", "--"):
+                return self.value(operand, function)
+            if node.op == "&":
+                vtype, _category = self.value(operand, function)
+                if vtype is None or vtype.extents:
+                    return None, "prvalue"
+                return vtype.pointer(), "prvalue"
+        # A cast, or an operator that computes a value.
+        vtype = self.spelled(self.types.type_of(node, function), function)
+        if vtype is not None and not isinstance(node, CastNode):
+            return self.result(vtype.plain())
+        return self.result(vtype)
+
+    def result(self, vtype, category=None):
+        """The object and category of a value that is declared as ``vtype``: a reference to ``T`` gives a ``T``."""
+        if vtype is None:
+            return None, category or "prvalue"
+        if category is None:
+            category = _CATEGORIES[vtype.reference]
+        vtype = vtype.plain()
+        if category == "prvalue" and (
+            vtype.pointers or vtype.name not in self.types.members
+        ):
+            # A value of a scalar type has no qualifiers ([expr.type]p2).
+            vtype = vtype.with_outer(())
+        return vtype, category
+
+    def member_value(self, node, function):
+        vtype = self.spelled(self.types.type_of(node, function), function)
+        owner, category = self.value(node.object, function)
+        if vtype is None or vtype.reference:
+            return self.result(vtype, "lvalue")
+        if node.is_pointer:
+            owner, category = owner and owner.pointee(), "lvalue"
+        if owner is not None:
+            vtype = vtype.with_outer(vtype.outer | owner.outer)
+        # A member of a temporary object is one that expires as well ([expr.ref]p6).
+        return vtype, "lvalue" if category == "lvalue" else "xvalue"
+
+    def chosen_value(self, node, function):
+        """The value of a conditional expression ([expr.cond]): an object only where both sides are objects of one type."""
+        sides = [
+            self.value(side, function) for side in (node.true_expr, node.false_expr)
+        ]
+        (left, first), (right, second) = sides
+        if left is None or right is None:
+            return None, "prvalue"
+        names = [self.types.canonical(side.name) for side in (left, right)]
+        if (
+            names[0] == names[1]
+            and left.pointers == right.pointers
+            and left.extents == right.extents
+        ):
+            joined = replace(left, qualifiers=left.qualifiers | right.qualifiers)
+            subset = joined.qualifiers in (left.qualifiers, right.qualifiers)
+            if first == second and subset and (joined == left or not left.pointers):
+                return joined, first
+            if not left.extents:
+                return self.result(joined, "prvalue")
+        return self.result(
+            self.spelled(self.types.type_of(node, function), function), "prvalue"
+        )
+
+    def returned_value(self, node, function):
+        """The value of the call ``node``, by the type that the function declares."""
+        name = str(node.name)
+        passed = _FORWARDS.fullmatch(name)
+        if passed is not None and node.args:
+            if passed["type"]:
+                vtype = self.spelled(passed["type"].strip(), function)
+                return (
+                    (None, "prvalue")
+                    if vtype is None
+                    else self.result(vtype.referred("&&"))
+                )
+            return self.value(node.args[0], function)[0], "xvalue"
+        if _CHOOSES.fullmatch(name) and len(node.args or ()) == 2:
+            # ``std::min`` returns one of its arguments, and not a copy ([alg.min.max]).
+            kinds = {self.value(item, function)[0] for item in node.args}
+            kinds = {kind and kind.with_outer({"const"}) for kind in kinds}
+            if len(kinds) == 1 and None not in kinds:
+                return kinds.pop(), "lvalue"
+        vtype = self.spelled(self.types.overload_type(node, function), function)
+        if vtype is not None and "declval" in name:
+            vtype = vtype.referred("&&")
+        return self.result(vtype)
 
     def is_lvalue(self, node, function):
         """Whether the expression ``node`` in ``function`` names an object ([basic.lval])."""
-        if isinstance(node, str):
-            return self.types.declared_type(node.strip(), function) is not None
-        if isinstance(node, MemberAccessNode):
-            return bool(node.is_pointer) or self.is_lvalue(node.object, function)
-        if isinstance(node, CastNode):
-            return str(node.target_type).rstrip().endswith("&")
-        if isinstance(node, AssignmentNode):
-            return True
-        if isinstance(node, TernaryOpNode):
-            sides = (node.true_expr, node.false_expr)
-            kinds = {
-                str(self.types.type_of(side, function)).rstrip("& ") for side in sides
-            }
-            return len(kinds) == 1 and all(
-                self.is_lvalue(side, function) for side in sides
-            )
-        if isinstance(node, BinaryOpNode) and node.op == ",":
-            return self.is_lvalue(node.right, function)
-        if isinstance(node, FunctionCallNode) and node.name == "cuda_comma_expression":
-            return self.is_lvalue(node.args[-1], function)
-        if isinstance(node, (ArrayAccessNode, UnaryOpNode, FunctionCallNode)):
-            result = self.types.overload_type(node, function)
-            if result is not None:
-                return result.rstrip().endswith("&")
-            return isinstance(node, ArrayAccessNode) or (
-                isinstance(node, UnaryOpNode) and node.op in ("*", "++", "--")
-            )
-        return False
+        vtype, category = self.value(node, function)
+        return vtype is not None and category == "lvalue"
 
     def name_pointer(self, node, function):
         """A by-value auto binding to a C array holds its address, not an array copy."""

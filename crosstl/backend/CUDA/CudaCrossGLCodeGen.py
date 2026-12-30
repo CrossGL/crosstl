@@ -101,6 +101,7 @@ from .texture_elements import (
     TEXTURE_SAMPLE_COORDINATES as CUDA_TEXTURE_SAMPLE_COORDINATES,
 )
 from .texture_elements import TextureElementMixin, typed_texture_sampler
+from .type_traits import TRAITS
 from .union_layout_import import UnionLayoutContracts
 from .unreferenced_functions import (
     drop_unreferenced_functions,
@@ -381,7 +382,7 @@ class CudaToCrossGLConverter(
         words = source_identifier_names(ast_node)
         if not words.isdisjoint(ARRAY_WORDS):
             lower_std_arrays(ast_node, TypeReader(ast_node))
-        if not words.isdisjoint(("auto", "decltype")):
+        if not words.isdisjoint(("auto", "decltype", *TRAITS)):
             DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         if not words.isdisjoint(SINGLE_PRECISION_NAMES):
             narrow_single_precision_arguments(ast_node, TypeReader(ast_node))

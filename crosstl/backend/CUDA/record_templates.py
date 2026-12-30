@@ -496,7 +496,8 @@ class RecordTemplates:
             members.push()
             with self.owner.constant_scope(members):
                 self.owner.declare_locals(function)
-                fold_traits(function, self.owner.canonical, members)
+                resolve = self.owner.types.named_in(function)
+                fold_traits(function, self.owner.canonical, members, resolve)
                 keep_chosen_branches(function, members)
             members.pop()
 

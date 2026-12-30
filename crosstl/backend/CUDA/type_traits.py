@@ -12,13 +12,16 @@ has a word for that.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from ..common_ast import FunctionCallNode, IfNode, VariableNode
 from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level
 from .record_types import walk
+from .type_spellings import type_spelling
 
 __all__ = [
+    "TRAITS",
     "fold_traits",
     "has_constexpr_branches",
     "has_types",
@@ -36,12 +39,19 @@ _INTEGERS = {
 }
 _FLOATS = frozenset({"float", "double", "long double"})
 _QUALIFIED = r"(?:::)?(?:cuda::|hip::|thrust::)?(?:std::|thrust::)"
-_TRAIT = re.compile(
-    rf"{_QUALIFIED}(?P<name>is_same|is_integral|is_floating_point|is_arithmetic|is_signed|is_unsigned|is_pointer"
-    r"|is_const|is_void|enable_if|conditional|remove_cv|remove_const|remove_volatile|remove_reference|remove_cvref"
-    r"|remove_pointer|decay|make_unsigned|make_signed|type_identity|common_type)(?P<short>_v|_t)?\s*<"
+_NAMES = (
+    *("is_same", "is_integral", "is_floating_point", "is_arithmetic", "is_signed"),
+    *("is_unsigned", "is_pointer", "is_const", "is_void", "enable_if", "conditional"),
+    *("remove_cv", "remove_const", "remove_volatile", "remove_reference"),
+    *("remove_cvref", "remove_pointer", "decay", "make_unsigned", "make_signed"),
+    *("type_identity", "common_type"),
 )
+# The words of a program that asks a trait.
+TRAITS = frozenset(name + ending for name in _NAMES for ending in ("", "_v", "_t"))
+_TRAIT = re.compile(rf"{_QUALIFIED}(?P<name>{'|'.join(_NAMES)})(?P<short>_v|_t)?\s*<")
 _MEMBER = re.compile(r"\s*(?:::\s*(?:value|type)\b(?:\s*\(\s*\))?|\{\s*\}|\(\s*\))")
+# What stands for a type that could not be told.
+_UNKNOWN = re.compile(r"\bauto\b")
 _TYPENAME = re.compile(r"\btypename\s+$")
 _STOPS = frozenset({"__trap", "abort", "exit", "std::abort", "std::exit"})
 
@@ -88,9 +98,10 @@ def _without(text, words):
 
 
 class _Folder:
-    def __init__(self, canonical, constants):
+    def __init__(self, canonical, constants, resolve=None):
         self.canonical = canonical
         self.constants = constants
+        self.resolve = resolve
 
     def text(self, text):
         position = 0
@@ -133,27 +144,36 @@ class _Folder:
             if not chosen:
                 raise _NotViable
             return arguments[1] if len(arguments) > 1 else "void"
-        if name == "common_type" and len(set(map(self.canonical, arguments))) != 1:
-            return None
-        if name == "is_same":
-            if len(arguments) != 2:
-                return None
-            left, right = (self.canonical(item) for item in arguments)
-            return "true" if left == right else "false"
-        given = " ".join(arguments[0].replace("*", " * ").replace("&", " & ").split())
-        plain = self.canonical(_without(given, {"const", "volatile"}))
-        if re.search(r"::|<|\bauto\b|\bdecltype\b", plain):
+        spelled = [type_spelling(item, self.resolve) for item in arguments]
+        if None in spelled or any(
+            _UNKNOWN.search(item.name) or "decltype" in text
+            for item, text in zip(spelled, arguments)
+        ):
             return None  # the type itself is not known
-        signed = _INTEGERS.get(plain)
+        if name == "common_type":
+            kinds = {str(self.compared(item.decayed())) for item in spelled}
+            return str(spelled[0].decayed()) if len(kinds) == 1 else None
+        if name == "is_same":
+            if len(spelled) != 2:
+                return None
+            left, right = map(self.compared, spelled)
+            return "true" if left == right else "false"
+        given = spelled[0]
+        plain = self.compared(given).name
+        if re.search(r"::|<", plain):
+            return None  # the type itself is not known
+        whole = not (given.pointers or given.reference or given.extents)
+        signed = _INTEGERS.get(plain) if whole else None
+        real = whole and plain in _FLOATS
         answers = {
             "is_integral": signed is not None,
-            "is_floating_point": plain in _FLOATS,
-            "is_arithmetic": signed is not None or plain in _FLOATS,
-            "is_signed": bool(signed) or plain in _FLOATS,
+            "is_floating_point": real,
+            "is_arithmetic": signed is not None or real,
+            "is_signed": bool(signed) or real,
             "is_unsigned": signed is False,
-            "is_pointer": given.endswith("*"),
-            "is_const": given.startswith("const ") and "*" not in given,
-            "is_void": plain == "void",
+            "is_pointer": given.is_pointer,
+            "is_const": not given.reference and "const" in given.outer,
+            "is_void": whole and plain == "void",
         }
         if name in answers:
             return "true" if answers[name] else "false"
@@ -161,20 +181,27 @@ class _Folder:
             if signed is None or plain == "bool":
                 return None
             bits = {"char": "8"}.get(plain) or re.search(r"\d+", plain)[0]
-            return f"{'u' if name == 'make_unsigned' else ''}int{bits}_t"
-        if name == "remove_pointer":
-            return given[:-1].strip() if given.endswith("*") else given
-        dropped = {
-            "remove_const": {"const"},
-            "remove_volatile": {"volatile"},
-            "remove_cv": {"const", "volatile"},
-            "remove_reference": {"&"},
-            "remove_cvref": {"const", "volatile", "&"},
-            "decay": {"const", "volatile", "&"},
-        }.get(name, set())
-        if "*" in given:
-            dropped = dropped & {"&"}
-        return _without(given, dropped)
+            sign = "u" if name == "make_unsigned" else ""
+            return str(replace(given, name=f"{sign}int{bits}_t"))
+        if name in ("remove_reference", "remove_cvref"):
+            given = given.plain()
+        if name in ("remove_const", "remove_volatile", "remove_cv", "remove_cvref"):
+            dropped = {
+                "remove_const": {"const"},
+                "remove_volatile": {"volatile"},
+            }.get(name, given.outer)
+            # The qualifiers behind a reference belong to another type.
+            if not given.reference:
+                given = given.with_outer(given.outer - dropped)
+        elif name == "remove_pointer" and given.is_pointer:
+            given = given.pointee()
+        elif name == "decay":
+            given = given.decayed()
+        return str(given)
+
+    def compared(self, spelling):
+        """``spelling`` with the one name that its type is compared by."""
+        return replace(spelling, name=self.canonical(spelling.name))
 
 
 def has_types(texts, canonical, constants) -> bool:
@@ -188,9 +215,12 @@ def has_types(texts, canonical, constants) -> bool:
     return True
 
 
-def fold_traits(value, canonical, constants):
-    """``value``, a text or a node, with each trait whose answer is known replaced."""
-    folder = _Folder(canonical, constants)
+def fold_traits(value, canonical, constants, resolve=None):
+    """``value``, a text or a node, with each trait whose answer is known replaced.
+
+    ``resolve(name)`` gives the type that an alias stands for in the place of ``value``.
+    """
+    folder = _Folder(canonical, constants, resolve)
 
     def folded(text):
         try:

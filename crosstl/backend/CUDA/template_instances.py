@@ -76,6 +76,7 @@ from .record_templates import RecordTemplates, is_record_template, strip_declara
 from .record_types import parameter_type, walk, with_anonymous_members
 from .std_array_types import array_parts, extents_spelling
 from .type_calls import write_type_calls
+from .type_spellings import type_spelling
 from .type_traits import (
     fold_traits,
     has_constexpr_branches,
@@ -94,6 +95,7 @@ _INSTANTIATED = re.compile(
 )
 _EXTENT = re.compile(r"\[\s*([^\]]*?)\s*\]")
 _DECLVAL = re.compile(r"(?:::)?std::declval\s*<(.*)>", re.S)
+_POINTER_END = re.compile(r"(.*)\*(?:\s*(?:const|volatile)\b)*", re.S)
 _ARRAY_SUFFIX = re.compile(r"\[[^\[\]]*\]\s*$")
 _TRUTH_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
@@ -134,6 +136,25 @@ _CANONICAL = {
     "unsigned long long": "uint64_t",
     "size_t": "uint64_t",
 }
+# C++ allows the words of these types in any order ([dcl.type.simple]).
+_INTEGER_WORDS = frozenset({"signed", "unsigned", "short", "long", "int", "char"})
+
+
+def _canonical_type(text):
+    """The one spelling for the fundamental type ``text``, or ``None`` for another type."""
+    known = _CANONICAL.get(text)
+    words = text.split()
+    if known is not None or not words or not _INTEGER_WORDS.issuperset(words):
+        return known
+    if "char" in words:
+        # ``char`` itself is a type of its own.
+        return {"signed": "int8_t", "unsigned": "uint8_t"}.get(
+            next((word for word in words if word != "char"), None)
+        )
+    bits = 16 if "short" in words else 64 if "long" in words else 32
+    return f"{'u' if 'unsigned' in words else ''}int{bits}_t"
+
+
 _TYPE_NAMES = frozenset(
     {*_CANONICAL, *_CANONICAL.values(), "float", "double", "half", "__half", "bool"}
 )
@@ -828,7 +849,9 @@ class _Instances:
         # the signature are looked up where the function was declared.
         with self.constant_scope(self.records.declaration_constants):
             if self.asks_traits(template):
-                fold_traits(clone, self.canonical, self.constants)
+                fold_traits(
+                    clone, self.canonical, self.constants, self.types.named_in(clone)
+                )
                 keep_chosen_branches(clone, self.constants)
             if _is_kernel(clone):
                 self.drop_inactive_guard(clone)
@@ -990,7 +1013,7 @@ class _Instances:
                 break
             text = self.aliases[text]
         text = re.sub(r"\s*::\s*", "::", " ".join(text.split()))
-        canonical = _CANONICAL.get(text)
+        canonical = _canonical_type(text)
         return text if canonical is None else canonical
 
     def bind(self, template, given, arguments, caller):
@@ -1150,7 +1173,16 @@ class TypeReader:
     def __init__(self, program):
         self.functions, self.members, self.methods = {}, {}, {}
         self._declarations, self._deducing = {}, set()
-        self.aliases, self.owners = {}, {}
+        self.aliases, self.owners, self._local_types = {}, {}, {}
+        # The declarations that :attr:`place` sees, for the last one asked about.
+        self._seen = (None, {})
+        # The aliases of the program, and those of its structures as ``Block::Value``.
+        self.named_types = {
+            str(node.name): node
+            for name in ("typedefs", "statements")
+            for node in getattr(program, name, None) or []
+            if isinstance(node, TypeAliasNode)
+        }
         # What DeducedTypes looks up besides: variables of the program, enumerators, and the declaration it rewrites.
         self.variables, self.enumerators, self.integers = {}, {}, {}
         self.place = None
@@ -1165,7 +1197,7 @@ class TypeReader:
     def canonical(text):
         """One spelling for the type ``text``, to compare types with."""
         text = re.sub(r"\s*::\s*", "::", " ".join(text.split()))
-        return _CANONICAL.get(text) or text
+        return _canonical_type(text) or text
 
     def is_type_name(self, text):
         """Whether ``text`` is the name of a type."""
@@ -1174,6 +1206,9 @@ class TypeReader:
     def add_record(self, record):
         """Know the members and member functions of the structure ``record``."""
         members = getattr(record, "members", None) or []
+        for item in [*(getattr(record, "member_types", None) or []), *members]:
+            if isinstance(item, TypeAliasNode):
+                self.named_types[f"{record.name}::{item.name}"] = item
         self.members[str(record.name)] = with_anonymous_members(
             dict(map(_parameter, members)), self.members
         )
@@ -1334,7 +1369,7 @@ class TypeReader:
         if node.op in ("+", "-"):
             pointer = _pointee(left) is not None and left is not None
             if pointer:
-                if right == left:
+                if node.op == "-" and _pointee(right) is not None:
                     return "long long"
                 # An array is a pointer to its first element here ([conv.array]).
                 return f"{_pointee(left)} *" if left.count("[") == 1 else left
@@ -1416,14 +1451,76 @@ class TypeReader:
             vtype = self.aliases[vtype]
         return None if "auto" in vtype.split() else vtype
 
+    def named_in(self, caller):
+        """A function that gives the type for a name that is an alias in ``caller``, ``auto`` for one that is not known."""
+        kept = self._local_types.get(id(caller))
+        if kept is None or kept[0] is not caller:
+            kept = self._local_types[id(caller)] = (caller, {})
+            for item in walk(getattr(caller, "body", None)):
+                if isinstance(item, TypeAliasNode):
+                    kept[1].setdefault(item.name, []).append(item)
+        local = kept[1]
+
+        def named(name):
+            items = local.get(name)
+            if not items:
+                known = self.aliases.get(name)
+                if known is not None:
+                    return known
+                owner = self.owners.get(id(caller), (None, ""))[1]
+                alias = self.named_types.get(f"{owner}::{name}") or (
+                    self.named_types.get(name)
+                )
+                if alias is None:
+                    owner, _, member = name.rpartition("::")
+                    known = not owner or name in self.members
+                    # A type that an instance of a template, or a structure, declares.
+                    return (
+                        "auto"
+                        if not known and (owner.endswith(">") or owner in self.members)
+                        else name
+                    )
+                items = [alias]
+            alias = items[0]
+            if len(items) > 1:
+                alias = self.place and visible_declaration(caller, items, self.place)
+            if (
+                not alias
+                or getattr(alias, "declarator_type_suffix", "")
+                or template_parameters(alias)
+            ):
+                return "auto"
+            text = str(alias.alias_type)
+            if re.search(r"\bdecltype\b", text):
+                return "auto"
+            sizes = getattr(alias, "array_sizes", None) or ()
+            extents = "".join(f"[{size}]" for size in sizes)
+            spelled = type_spelling(
+                text + extents, lambda n: n if n == name else named(n)
+            )
+            return "auto" if spelled is None else str(spelled)
+
+        return named
+
+    def declaration(self, name, caller):
+        """The one declaration of the variable ``name`` that ``caller`` sees, or ``None``."""
+        self.declared_type(name, caller)
+        known = self._declarations.get(id(caller))
+        found = known and self.visible(known[1].get(name), name, caller)
+        return found[0] if found and len(found) == 1 else None
+
     def visible(self, declarations, name, caller):
         """Those of the ``declarations`` of ``name`` in ``caller`` that :attr:`place` sees, or the one of the program."""
         if not declarations:
             return [self.variables[name]] if name in self.variables else []
         if len(declarations) == 1 or self.place is None:
             return declarations
-        seen = visible_declaration(caller, declarations, self.place)
-        return declarations if seen is None else [seen]
+        if self._seen[0] is not self.place:
+            self._seen = (self.place, {})
+        found = self._seen[1]
+        if name not in found:
+            found[name] = visible_declaration(caller, declarations, self.place)
+        return declarations if found[name] is None else [found[name]]
 
     def initializer_type(self, item, caller):
         """The type of the structure that ``auto c = a + b;`` declares, or ``None``."""
@@ -1504,7 +1601,7 @@ class TypeReader:
                 self.returned_type(item)
                 for item in functions
                 if all(
-                    _type_words(_parameter(parameter)[1]) == _type_words(text)
+                    _record_words(_parameter(parameter)[1]) == _record_words(text)
                     for parameter, text in zip(item.params, given)
                 )
             }
@@ -1588,8 +1685,9 @@ def _pointee(text):
         return None
     text = text.replace("__restrict__", "").replace("__restrict", "")
     text = text.strip().rstrip("& ")
-    if text.endswith("*"):
-        return text[:-1].strip()
+    pointer = _POINTER_END.fullmatch(text)
+    if pointer is not None:
+        return pointer[1].strip()
     if _ARRAY_SUFFIX.search(text):
         return _ARRAY_SUFFIX.sub("", text).strip()
     held = array_parts(" ".join(_record_words(text)))

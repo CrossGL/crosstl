@@ -44,9 +44,21 @@ _NARROW = {
 _RANKS = ("int", "unsigned int", "long long", "unsigned long long", "float", "double")
 _FLOAT_FUNCTIONS = re.compile(
     r"(?:a?(?:sin|cos|tan)h?|atan2|sinpi|cospi|r?sqrt|r?cbrt|exp(?:2|10|m1)?|log(?:2|10|1p)?|pow|fabs|fma|fmod|floor"
-    r"|ceil|round|rint|trunc|fmin|fmax|hypot|erfc?|copysign|ldexp|remainder|saturate)f"
+    r"|ceil|round|rint|trunc|fmin|fmax|hypot|erfc?|copysign|ldexp|remainder|saturate"
+    r"|scalbl?n|frexp|modf|nexttoward|remquo|logb|nearbyint|nextafter|fdim|[lt]gamma)f"
 )
 _FUNCTIONS = re.compile(_FLOAT_FUNCTIONS.pattern.removesuffix("f"))
+# How many arguments of a function choose between its versions for ``float`` and ``double``, where not all do.
+_DECIDING = {
+    **dict.fromkeys(("ldexp", "scalbn", "scalbln", "frexp", "modf", "nexttoward"), 1),
+    "remquo": 2,
+}
+_RESULTS = {
+    **dict.fromkeys(("ilogb", "ilogbf"), "int"),
+    **dict.fromkeys(("lround", "lroundf", "lrint", "lrintf"), "long"),
+    **dict.fromkeys(("llround", "llroundf", "llrint", "llrintf"), "long long"),
+    **dict.fromkeys(("isnan", "isinf", "isfinite", "isnormal", "signbit"), "bool"),
+}
 _VECTOR_MAKERS = re.compile(
     r"make_((?:float|double|u?int|u?char|u?short|u?long|u?longlong|half)[1-4])"
 )
@@ -133,7 +145,11 @@ def function_type(name, arguments):
     name = re.sub(r"^(?:::)?(?:std::)?", "", name)
     if _FLOAT_FUNCTIONS.fullmatch(name):
         return "float"
+    if name in _RESULTS:
+        return _RESULTS[name]
     if _FUNCTIONS.fullmatch(name) and arguments:
+        # The exponent of ``ldexp`` and a place for a second result take no part in the choice of the overload.
+        arguments = arguments[: _DECIDING.get(name)]
         # An integer is converted to double ([c.math]).
         kinds = {_scalar(argument) for argument in arguments}
         if None in kinds:
