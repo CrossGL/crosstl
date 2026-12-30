@@ -911,6 +911,21 @@ the layer count in a `uint2`. Compare the translation on both images,
 counting each row once. Mip levels and multisample counts stay outside this
 profile.
 
+The direct `read_imagef`, `read_imagei`, `read_imageui` and corresponding
+`write_image*` probes compare two 15×14 images with different data and
+coordinates. Each launch gets a fresh image whose dimensions, format and
+contents the host verifies before dispatch. Pixel coordinates for reads
+exercise nearest sampling and clamp-to-edge. Each of the 64 writes owns a
+distinct pixel. The host reads the entire image after each launch, including
+untouched pixels, alongside the original output buffer and its guards. A
+write probe can still return zero when the translated store is missing.
+
+OpenCL C leaves the channel count to the host. Use RGBA for the unqualified
+native programs. For output, keep the CrossGL storage layout in the execution
+cache key and bind the declared single-channel or four-channel view. The
+four-channel integer test is a separate control. It contributes no additional
+coverage. Half-precision image overloads stay outside this profile.
+
 The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
 conversion from `float` in a `uint2`. The host computes both words from the same
 binary32 inputs. Inputs include halfway cases and values beyond 32 bits. Only

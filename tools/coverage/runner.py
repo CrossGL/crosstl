@@ -24,6 +24,7 @@ from . import (
     opencl_atomics,
     opencl_fp64,
     opencl_image_queries,
+    opencl_image_texels,
     opencl_wide,
     optix,
     placeholders,
@@ -778,9 +779,12 @@ def run_output(feature: Feature, language: str) -> Result:
             )
             or linking.links(feature, language)
         ):
-            return _with_sources(
-                result("supported"), native.source, translated, original, verdict
-            )
+            row = result("supported")
+            if language == "opencl":
+                row.storage_format = opencl_image_texels.storage_format(
+                    feature, probe.source
+                )
+            return _with_sources(row, native.source, translated, original, verdict)
     return result("supported")
 
 

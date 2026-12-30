@@ -606,6 +606,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native image query differs from the host descriptor\n"
             "Native word 255 is 0x00000004, expected 0x00000005.",
         ),
+        (
+            "write_imageui",
+            "image-read-and-write",
+            "write_imageh",
+            "native OpenCL image results differ from the expected texels\n"
+            "Native word 88 is 0x80000011, expected 0x80000010. Image texel (9, 1), channel R.",
+        ),
     ],
 )
 def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
