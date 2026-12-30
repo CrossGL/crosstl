@@ -65,6 +65,7 @@ from .metal_keyword_identifiers import (
 from .metal_library_functions import rename_msl_library_functions
 from .metal_namespace_names import rename_metal_namespace_names
 from .metal_post_tessellation import lower_metal_post_tessellation
+from .metal_ray_pipeline import is_native_ray_struct, lower_metal_ray_pipeline
 from .metal_reported_hits import lower_metal_reported_hits
 from .metal_runtime_texture_arrays import (
     MetalResourceArrayOverflow,
@@ -443,6 +444,7 @@ class MetalProgramEntryMixin:
     def rewrite_rendered_program(self, ast, target_stage):
         """The program ``render_program`` renders, with the Metal rewrites applied, and its stage."""
         target_stage = requested_stage_name(target_stage)
+        ast = lower_metal_ray_pipeline(ast, self)
         ast = fold_workgroup_size_extents(ast, "Metal", self.refuse_lowering)
         ast = canonicalize_rasterizer_ordered_types(ast)
         ast = lower_metal_constant_buffers(ast, self.refuse_lowering)
@@ -1347,6 +1349,8 @@ class MetalProgramEntryMixin:
             )
 
         for node in structs or []:
+            if is_native_ray_struct(node):
+                continue
             definition = self.metal_plain_struct_definition(node)
             if definition is not None:
                 definitions.append(definition)

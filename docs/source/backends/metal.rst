@@ -343,6 +343,57 @@ samples the texture is refused.
 A texture whose texels are changed atomically (``atomic_fetch_add`` and its kin,
 Metal 3.1) is declared with the format ``r32ui`` or ``r32i``.
 
+Ray Tracing Pipelines
+---------------------
+
+DXR and Vulkan pick the hit and miss shaders of a trace from a shader binding
+table. Metal has no such table, so a ray tracing pipeline from HLSL, GLSL,
+SPIR-V or Slang becomes functions that the host puts into Metal's function
+tables:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Stage
+     - Metal function
+   * - ray generation
+     - ``kernel`` over the launch grid
+   * - closest hit, miss, callable
+     - ``[[visible]]``, called from a ``visible_function_table``
+   * - any hit
+     - ``[[intersection(triangle, instancing, triangle_data, ...)]]``
+   * - intersection
+     - ``[[intersection(bounding_box, instancing, triangle_data, ...)]]``
+
+The stages of one pipeline can be translated in one file or in several. Each
+output declares the same structures. The host fills them, with ``gpuAddress`` for
+the pointers and ``gpuResourceID`` for tables and textures (Metal 3):
+
+* ``CrossGLRayPipeline`` is an argument buffer that the kernel takes. Its record
+  arrays replace the shader binding table. ``shader`` is an index into the
+  ``shaders`` table, or ``0xffffffff`` where a hit group has no shader.
+  ``instance_record_offsets`` holds the hit group offset of each instance.
+* ``intersection_functions`` points to one ``intersection_function_table`` for
+  each record offset that the shaders trace with. It is null if the pipeline has
+  neither any-hit nor intersection shaders.
+* ``CrossGLRayResources`` is an argument buffer with the buffers, textures and
+  samplers that a hit, miss or callable shader reads, because a visible function
+  has no bindings of its own. The ``resources`` member of a record points to it.
+  Any-hit and intersection shaders use ``intersection_resources``.
+* ``data`` in a record is what the shader reads as its ``shaderRecordEXT`` block.
+* The user id of an instance is its Vulkan custom index.
+
+A payload that reaches any-hit or intersection shaders holds at most
+``CROSSGL_MAX_RAY_PAYLOAD_SIZE`` bytes, 128 unless the host defines the macro.
+Compile every shader of the pipeline with one value.
+
+Metal calls one function for a candidate hit. An intersection shader therefore
+does not run the any-hit shader of its hit group, and a program with both for one
+kind of hit is refused. Vertex positions in hit shaders and hit objects (shader
+execution reordering) are refused too. A shader that declares Metal's own
+function tables or a ``primitive_acceleration_structure`` keeps them, and the
+rules above do not apply to it.
+
 Implementation Notes
 --------------------
 
