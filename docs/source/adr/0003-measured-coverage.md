@@ -118,6 +118,15 @@ differing word. WebGL 2 and mixed OpenCL C to GLSL ES comparisons use an ordered
 The unsigned boundary sample replaces a different negative value with the same mask,
 keeping the WebGL uniform array's other elements and all expected pixels unchanged.
 
+For unsigned division, the compute hosts replace one repeated sample k with k − 256.
+The unsigned dividend increases by 0xffffff00, a multiple of both 3 and 5. XORing
+the quotient with 0x55555510 removes its known 0x55555500 offset and sets bit 4
+to distinguish the high input from the original. Every quotient bit and a
+one-unit remainder error stay visible through the float32 result. The host
+independently computes the small quotient and remainder, adding 16 only for a
+negative signed input. A raster row without a repeated sample keeps its original
+inputs.
+
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
 Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts

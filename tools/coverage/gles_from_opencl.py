@@ -224,10 +224,10 @@ def _inputs(names, name, *, wide=False, from_es=False):
     else:
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
         f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
-        if name == "unsigned-comparison":
-            from . import comparison_masks
+        if name in {"unsigned-comparison", "unsigned-division"}:
+            from . import scalar_operators
 
-            comparison_masks.seed_unsigned(k)
+            scalar_operators.seed(name, k, execution.THREADS)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
     return buffers, initial
 
@@ -262,6 +262,12 @@ def scalar_words(feature):
     import numpy as np
 
     from . import execution
+
+    if feature.name == "unsigned-division":
+        from . import scalar_operators
+
+        (samples,), _ = _inputs(("iin",), feature.name)
+        return scalar_operators.expected(feature.name, samples, execution.THREADS)
 
     # The first component is the unprojected scalar output. Use the same
     # sixteen exact dyadic inputs as the independent construct definitions.

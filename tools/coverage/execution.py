@@ -108,7 +108,6 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
-    comparison_masks,
     executed,
     float_predicates,
     float_results,
@@ -127,6 +126,7 @@ from . import (
     ray_addresses,
     rust_matrices,
     rust_runtime_arrays,
+    scalar_operators,
     slang_dst,
     tint,
     validators,
@@ -754,8 +754,8 @@ def direct_inputs(name: str, buffer: str):
         if buffer == "iin":
             return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
     values = inputs(buffer)
-    if name == "unsigned-comparison" and buffer == "iin":
-        comparison_masks.seed_unsigned(values)
+    if buffer == "iin" and name in scalar_operators.NAMES:
+        scalar_operators.seed(name, values, THREADS)
     return values
 
 
@@ -784,12 +784,8 @@ def probe_inputs(feature: Feature, buffer: str):
         ):
             return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
-    if (
-        buffer == "iin"
-        and feature.name == "unsigned-comparison"
-        and comparison_masks.accepts(feature)
-    ):
-        comparison_masks.seed_unsigned(data)
+    if buffer == "iin" and scalar_operators.accepts(feature):
+        scalar_operators.seed(feature.name, data, THREADS)
     if (
         buffer == "fin"
         and feature.language == "rust"
@@ -1929,11 +1925,11 @@ def _execute(
                     rebound[index] = LOST_BARRIER
         if word_reference is not None:
             within, floating = None, False
-        elif comparison_masks.accepts(result.feature):
+        elif scalar_operators.accepts(result.feature):
             if names != ("iin",):
-                skipped[index] = "the comparison needs a single integer input"
+                skipped[index] = "the scalar operator needs a single integer input"
                 continue
-            word_reference = comparison_masks.reference(
+            word_reference = scalar_operators.reference(
                 result.feature.name,
                 data[0],
                 THREADS,
