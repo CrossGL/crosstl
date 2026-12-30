@@ -9,6 +9,7 @@ from crosstl.translator.semantics.local_structs import (
     LocalStructUnsupportedError,
     hoist_local_structs,
 )
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 
 TARGETS = ["glsl", "hlsl", "metal", "wgsl", "cuda", "hip", "slang", "rust"]
 KERNELS = {
@@ -107,4 +108,106 @@ def test_an_enumeration_that_reads_a_local_variable_is_refused(tmp_path):
     with pytest.raises(
         LocalStructUnsupportedError, match="enumeration 'E' declared in 'main' uses 'n'"
     ):
+        translate(tmp_path, source, "metal")
+
+
+VALUES = {
+    "local variable named like the output": (
+        "",
+        "enum E { A = 5 }; int k_E_A = 11; o[0] = k_E_A + A;",
+        [16, 0],
+    ),
+    "local variable named like the enumeration": (
+        "",
+        "enum E { A = 5 }; { int E = 11; o[0] = E + (int)E::A; } o[1] = A;",
+        [16, 5],
+    ),
+    "loop variable named like the enumeration": (
+        "",
+        "enum E { A = 5 }; for (int E = 0; E < 3; E++) { o[0] += E * (int)E::A; } o[1] = A;",
+        [15, 5],
+    ),
+    "outer enumeration with other enumerators": (
+        "enum E { A = 3 };",
+        "enum E { B = 5 }; o[0] = A + B; o[1] = B;",
+        [8, 5],
+    ),
+    "outer enumeration behind the block": (
+        "enum E { A = 3 };",
+        "{ enum E { B = 5 }; E e = B; o[0] = (int)e + A; } E e = A; o[1] = (int)e;",
+        [8, 3],
+    ),
+    "three levels": (
+        "enum E { A = 3 };",
+        "enum E { B = 5 }; { enum E { C = 7 }; o[0] = A * 100 + B * 10 + C; } E e = E::B; o[1] = (int)e;",
+        [357, 5],
+    ),
+    "own enumerators": (
+        "",
+        "enum E { A = 5, B = A + 2, C = A * B }; o[0] = C; o[1] = (int)E::B;",
+        [35, 7],
+    ),
+}
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize("before, body, expected", VALUES.values(), ids=list(VALUES))
+def test_a_name_means_what_it_means_in_the_source(
+    tmp_path, target, extension, before, body, expected
+):
+    source = f'{before}\nextern "C" __global__ void k(int* o) {{ {body} }}'
+    code = translate(tmp_path, source, target, extension)
+    caller = "float* o; void compute_main() { int v[2] = {}; k(v); o[0] = v[0]; o[1] = v[1]; }"
+    assert run_on_host(tmp_path, f"{code}\n{caller}", {"o": [0, 0]})["o"] == expected
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+@pytest.mark.parametrize("target", ["hlsl", "glsl"])
+def test_constants_of_the_output_do_not_meet_other_names(tmp_path, target, extension):
+    def body(name):
+        before, text, _expected = VALUES[name]
+        source = f"{before}\n{KERNELS[extension] % text}"
+        return translate(tmp_path, source, target, extension)
+
+    code = body("local variable named like the output")
+    assert "const int k_E_1_A = 5;" in code
+    assert "(k_E_A + k_E_1_A)" in code
+    code = body("local variable named like the enumeration")
+    assert "(E + int(k_E_A))" in code
+    assert "o[1] = k_E_A;" in code.replace("int(k_E_A);", "k_E_A;")
+    code = body("outer enumeration with other enumerators")
+    assert "const int E_A = 3;" in code and "const int k_E_B = 5;" in code
+    assert "(E_A + k_E_B)" in code
+
+
+def test_a_function_or_a_variable_may_have_the_name_of_an_output_constant(tmp_path):
+    source = crossgl(
+        "enum E { A = 5 }; o[0] = main_E_A() + int(E::A) + main_E_1_A;",
+        "const int main_E_1_A = 2; fn main_E_A() -> i32 { return 1; }",
+    )
+    code = translate(tmp_path, source, "hlsl")
+    assert "static const int main_E_2_A = 5;" in code
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+def test_an_enumerator_that_a_scoped_enumeration_hides_is_refused(tmp_path, extension):
+    outer = "enum Mode { Low = 1, High };\n"
+    body = "enum class Mode { Low = 7 }; o[0] = (int)Mode::Low + %s;"
+    with pytest.raises(Exception, match="'Low' is an enumerator") as refused:
+        translate(
+            tmp_path, outer + KERNELS[extension] % (body % "Low"), "hlsl", extension
+        )
+    assert getattr(refused.value, "code", None)
+    code = translate(
+        tmp_path, outer + KERNELS[extension] % (body % "High"), "hlsl", extension
+    )
+    assert "k_Mode_Low" in code and "Mode_High" in code
+
+
+def test_an_enumeration_that_reads_a_variable_before_its_own_enumerator_is_refused(
+    tmp_path,
+):
+    source = crossgl("const int B = 4; enum E { A = B, B = 1 }; o[0] = int(E::A);")
+    with pytest.raises(LocalStructUnsupportedError, match="uses 'B'"):
         translate(tmp_path, source, "metal")
