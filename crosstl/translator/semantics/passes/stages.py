@@ -116,6 +116,7 @@ from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
+from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = ["run"]
 
@@ -173,6 +174,10 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
+    if report.source == "cuda" and report.target == "metal":
+        # The helper still owns its static arrays here. Replace its pointer
+        # outputs before those declarations move to module scope.
+        pass_workgroup_arrays(program)
     declare_host_threadgroup_memory(program, report.target, report.source)
     rename_workgroup_shadows(program, report.target)
     if report.target == "rust":
