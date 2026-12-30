@@ -1459,6 +1459,11 @@ def _case(
     reads_storage = storage_write is not None or update is not None
     if receiver and identity.endswith("-translated"):
         receiver, data = receiver.translated(data)
+    cbv = None
+    if isinstance(receiver, RepeatedProbe):
+        translated = identity.endswith("-translated")
+        cbv = receiver.binding(translated)
+        constants = receiver.upload(constants, translated)
 
     def check(_, output):
         capture[identity] = np.array(output)
@@ -1545,7 +1550,7 @@ def _case(
             if language == "hlsl" and isinstance(receiver, CounterProbe)
             else None
         ),
-        d3d12_cbv=receiver.d3d12_cbv if isinstance(receiver, RepeatedProbe) else None,
+        d3d12_cbv=cbv,
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
         storage_positions=storage_positions,
@@ -1582,7 +1587,7 @@ def rebinding(
     translated_input_count: int | None = None,
     omitted: str = "",
     queue: CounterProbe | None = None,
-    d3d12_cbv: tuple[int, int] | None = None,
+    repeated: RepeatedProbe | None = None,
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
@@ -1615,7 +1620,7 @@ def rebinding(
                 slots=slots,
                 omitted_input=role == omitted,
                 d3d12_queue=queue.uav(role == "translated") if queue else None,
-                d3d12_cbv=d3d12_cbv,
+                d3d12_cbv=repeated.binding(role == "translated") if repeated else None,
             )
             objections.append("")
         except WorkgroupSizeUnread:
@@ -2101,7 +2106,7 @@ def _execute(
                 else None
             ),
             omitted=omitted,
-            d3d12_cbv=receiver.d3d12_cbv if repeated else None,
+            repeated=receiver if repeated else None,
         )
     if not cases:
         return {}, skipped

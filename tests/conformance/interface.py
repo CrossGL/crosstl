@@ -272,7 +272,10 @@ def _hlsl_constant_buffers(text, expected):
         raise InterfaceChanged("An HLSL constant buffer has no explicit register")
     if expected is not None:
         slot, space = expected
-        if declared != [("b", str(slot), str(space))]:
+        # Omitted spaces are space 0 in HLSL.
+        if [(bank, index, group or "0") for bank, index, group in declared] != [
+            ("b", str(slot), str(space))
+        ]:
             raise InterfaceChanged(
                 f"Expected one HLSL constant buffer at b{slot}, space{space}"
             )
@@ -289,11 +292,35 @@ def _hlsl_constant_buffers(text, expected):
     return blocks
 
 
+def _hlsl_push_reference(text, operation):
+    """DXC ignores the Vulkan attributes for DXIL. Only these two native
+    probes may use an implicit CBV, checked against the compiled binding."""
+    offset = {
+        "push-constant": "",
+        "push-constant-offset": r"\[\[vk::offset\(16\)\]\]\s*",
+    }.get(operation)
+    if (
+        offset is None
+        or "#" in text
+        or len(re.findall(r"\bcbuffer\b|\bConstantBuffer\s*<", text)) != 1
+        or not re.search(
+            r"\bstruct\s+Constants\s*\{\s*"
+            + offset
+            + r"float\s+scale\s*;\s*float\s+bias\s*;\s*\}\s*;\s*"
+            r"\[\[vk::push_constant\]\]\s*ConstantBuffer<Constants>\s+pc\s*;",
+            text,
+        )
+    ):
+        raise InterfaceChanged("Expected the native HLSL push-constant declaration")
+    return {"slot": 0, "kind": "uniform", "register": "b0"}
+
+
 def _hlsl(text, group, constants, slots, *, queue=None, cbv=None):
     entry = _single(ENTRY_PATTERNS["hlsl"], text)
     from . import directx_resources
 
-    blocks = _hlsl_constant_buffers(text, cbv)
+    implicit = isinstance(cbv, str)
+    blocks = [] if implicit else _hlsl_constant_buffers(text, cbv)
     declared = directx_resources.declarations(text)
     registers = re.findall(HLSL_REGISTER, text)
     if len(registers) != len(declared) + len(blocks) or any(
@@ -302,6 +329,10 @@ def _hlsl(text, group, constants, slots, *, queue=None, cbv=None):
         raise InterfaceChanged(f"Unexpected HLSL registers: {registers}")
     # The kernel's other resources bind as :mod:`.directx_resources` describes.
     buffers, extras = directx_resources.split(declared, slots)
+    if implicit:
+        if extras or slots != (0, 1):
+            raise InterfaceChanged("Expected only the two HLSL push probe buffers")
+        blocks.append(_hlsl_push_reference(text, cbv))
     resources = {}
     for slot, record in buffers.items():
         kind, register, name = record["type"], record["register"], record["name"]
