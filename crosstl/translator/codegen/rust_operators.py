@@ -762,6 +762,11 @@ class RustOperatorMixin:
         suffix = "".join(f"[{'' if size is None else size}]" for size in sizes)
         return f"{base_type}{suffix}"
 
+    def rust_per_vertex_type(self, element_type, count):
+        """The CrossGL type of ``count`` values of ``element_type``, whose own array sizes come after ``count``."""
+        base_type, sizes = self.c_array_type_parts(element_type)
+        return self.format_c_array_type(base_type, [count, *sizes])
+
     def c_array_outer_element_type_and_size(self, type_name):
         base_type, sizes = self.c_array_type_parts(type_name)
         if not sizes:
