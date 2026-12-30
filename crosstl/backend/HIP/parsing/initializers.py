@@ -1,5 +1,9 @@
 """new expressions, initializer lists, string, character and user-defined literals, designated initializers, casts and argument lists in the HIP parser."""
 
+from ...CUDA.parenthesized_values import (
+    Declarations,
+    ends_expression,
+)
 from ..HipAst import (
     BinaryOpNode,
     DesignatedInitializerNode,
@@ -167,9 +171,36 @@ class HipInitializerMixin:
             return f"{expr.op}{self.expression_to_text(expr.operand)}"
         return str(expr)
 
+    def names_value_in_parentheses(self):
+        """Whether the ``N`` of ``(N) - 1`` is one of a value, or ``None`` when the declarations do not tell."""
+        start = self.skip_newlines_at_pos(self.pos + 1)
+        if start >= len(self.tokens) or self.tokens[start].type not in {
+            "IDENTIFIER",
+            "SCOPE",
+        }:
+            return None
+        if self.names is None:
+            tokens = [
+                (at, token.value)
+                for at, token in enumerate(self.tokens)
+                if token.type != "NEWLINE"
+            ]
+            self.word_index = {at: index for index, (at, _) in enumerate(tokens)}
+            self.names = Declarations(
+                [word for _, word in tokens],
+                {
+                    self.word_index[at]: path
+                    for at, path in self.namespace_references.items()
+                },
+            )
+        return self.names.is_value(self.word_index[self.pos])
+
     def is_cast_expression(self):
         if not self.match("LPAREN"):
             return False
+        is_value = self.names_value_in_parentheses()
+        if is_value is not None:
+            return not is_value
 
         type_start = self.skip_newlines_at_pos(self.pos + 1)
         type_end = self.skip_type_at_pos(
@@ -178,10 +209,10 @@ class HipInitializerMixin:
         )
         if (
             type_end is not None
-            and type_end + 1 < len(self.tokens)
-            and self.tokens[type_end].type == "RPAREN"
-            and self.tokens[type_end + 1].type
-            in {"COLON", "COMMA", "RPAREN", "SEMICOLON"}
+            and (closed := self.skip_newlines_at_pos(type_end)) < len(self.tokens)
+            and self.tokens[closed].type == "RPAREN"
+            and (after := self.skip_newlines_at_pos(closed + 1)) < len(self.tokens)
+            and ends_expression(self.tokens[after].value)
         ):
             return False
         if self.is_unknown_identifier_cast_followed_by_ambiguous_unary(
