@@ -33,6 +33,7 @@ from tools.coverage import (
 from tools.coverage.model import Feature
 from tools.coverage.report import (
     execution_verdicts,
+    independently_unrun,
     link_verdicts,
     successful_executions,
     timed_out,
@@ -842,6 +843,7 @@ def rows(
             and row.get("validator") == "metal"
             and any(device == "metal-apple" for _, device in successful_executions(row))
         )
+        other_device = independently_unrun(row)
         # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
         for field, verdicts in (
             ("runtime", execution_verdicts),
@@ -896,7 +898,10 @@ def rows(
                 continue
             if feature["outcome"] in _MEASURED:
                 probe.observe(row, feature, observed)
-                if feature["outcome"] == "supported" and feature.get("unrun"):
+                if (
+                    feature["outcome"] == "supported"
+                    or (feature["category"], name) in other_device
+                ) and feature.get("unrun"):
                     for missing in _missing_checks(
                         feature,
                         probe,

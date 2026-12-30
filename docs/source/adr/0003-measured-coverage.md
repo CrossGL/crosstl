@@ -270,6 +270,14 @@ If the translation omits the required synchronization, the checker withholds dis
 A verified native exchange can establish the defect, but the pair earns no execution count.
 An unrecognized memory layout or control flow leaves the comparison unmeasured.
 
+When a feature runs on several devices and at least one comparison fails,
+`runtime_verdicts` records the diagnostic or explicit success for each measured
+device. One feature still contributes one verdict to the score. An independent
+failure on a second device gets its own issue. A timeout after a successful
+native run and an invalid reference use their existing checks. Only a
+comparison on the affected device can resolve its mismatch. Older reports
+with a single diagnostic do not establish success on another device.
+
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
 WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).
