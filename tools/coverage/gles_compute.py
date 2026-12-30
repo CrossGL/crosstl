@@ -14,6 +14,7 @@ from . import (
     float_results,
     gles_atomics,
     gles_counters,
+    gles_fences,
     gles_images,
     gles_samplers,
 )
@@ -122,6 +123,8 @@ def accepts(result: Result) -> bool:
             and gles_shared.barrier_schedule(result.sources[0]) is not None
         )
 
+    if result.feature.name in gles_fences.PROBES:
+        return gles_fences.accepts(result)
     if result.feature.name in gles_shared.PROBES:
         return gles_shared.accepts(result.feature) and gles_shared.safe(
             result.sources[0], result.feature.name
@@ -610,6 +613,22 @@ def judge(linked: Result, comparison: dict) -> Result:
                 native and translated and set(comparison) in ({"matched"}, {"wrong"})
             ):
                 comparison = {}
+    if linked.feature.language == "gles" and linked.feature.name in gles_fences.PROBES:
+        if linked.linked != RUNTIME or not gles_fences.accepts(linked):
+            return linked
+        if comparison == {
+            "original": True,
+            "exchange": True,
+        } and gles_fences.known_target(linked):
+            detail = linked.detail
+            if (
+                linked.direction == "input"
+                and linked.feature.name == "memoryBarrierAtomicCounter"
+            ):
+                detail = "The round trip widens memoryBarrierAtomicCounter() to memoryBarrier()."
+            return replace(linked, runtime=linked.linked, detail=detail)
+        if set(comparison) not in ({"wrong"}, {"unrun"}):
+            comparison = {}
     if comparison.get("matched") is True:
         return replace(linked, runtime=linked.linked)
     if detail := comparison.get("wrong"):

@@ -235,6 +235,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/opengl_pairs.py",
         "tools/coverage/opengl_sampler_pairs.py",
         "tools/coverage/gles_shared.py",
+        "tools/coverage/gles_fences.py",
         "tools/coverage/gles_opencl_calls.py",
         "tools/coverage/gles_opencl_ids.py",
         "tools/coverage/gles_opencl_image_layout.py",

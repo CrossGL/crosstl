@@ -19,6 +19,7 @@ from tools.coverage import (
     gles_atomics,
     gles_counters,
     gles_feedback,
+    gles_fences,
     gles_fragments,
     gles_image_functions,
     gles_images,
@@ -688,6 +689,16 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
             probe.category == "compute"
             and message
             == "native shared atomic results differ from the expected values"
+        )
+    if name in gles_fences.PROBES:
+        if probe.category != "function" or probe.group != glsl_fences.GROUP:
+            return False
+        check = gles_fences.NATIVE_CHECK
+        return (
+            message == check + execution._BROKEN["memory-corruption"] and not detail
+        ) or (
+            message == check + execution.DIVERGED
+            and detail in {gles_fences.MISMATCH, gles_fences.RAW_MISMATCH}
         )
     if name in gles_shared.PROBES or name == "barrier":
         if name == "barrier":
