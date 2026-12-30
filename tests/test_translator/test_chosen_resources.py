@@ -14,7 +14,7 @@ PARAMETERS = """
 using namespace metal;
 float4 texel(texture2d<float> t, uint2 p) { return t.read(p); }
 float4 element(array<texture2d<float>, 2> list, uint2 p, uint k) { return list[k].read(p) + list[0].read(p); }
-texture2d<float> pick(texture2d<float> x, texture2d<float> y, uint k) { if (k > 1) return x; return y; }
+texture2d<float> pick(texture2d<float> x, texture2d<float> y, uint k) { return k > 1 ? x : y; }
 kernel void k(texture2d<float> a [[texture(0)]], texture2d<float> b [[texture(1)]],
               array<texture2d<float>, 3> many [[texture(2)]], sampler near [[sampler(0)]], sampler far [[sampler(1)]],
               device float2* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {

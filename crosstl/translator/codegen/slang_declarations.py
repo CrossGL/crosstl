@@ -163,7 +163,7 @@ class SlangDeclarationsMixin:
             left = self.format_array_size_expression(expr.left)
             right = self.format_array_size_expression(expr.right)
             return f"({left} {expr.op} {right})"
-        if isinstance(expr, UnaryOpNode):
+        if isinstance(expr, UnaryOpNode) and expr.op in ("+", "-", "~", "!"):
             return f"{expr.op}{self.format_array_size_expression(expr.operand)}"
         return self.generate_expression(expr)
 
