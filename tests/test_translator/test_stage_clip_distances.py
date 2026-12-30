@@ -351,6 +351,29 @@ VSOutput main(float4 p : POSITION0) { return make(p); }
 """
 
 
+def test_glsl_distance_parameters_fill_and_read_the_arrays(tmp_path):
+    source = PARAMETERS_HLSL.replace(
+        "out float a : SV_ClipDistance0",
+        "out float a : SV_ClipDistance0, out float c : SV_CullDistance",
+    ).replace("a = p.z;", "a = p.z; c = p.w;")
+    vertex, fragment = source.split("float4 PSMain")
+
+    code = _translate(tmp_path, vertex, "parameters.vert.hlsl", "opengl")
+    stores = ("a", "b[0]", "b[1]")
+    for index, value in enumerate(stores):
+        # Both returns write them.
+        assert code.count(f"gl_ClipDistance[{index}] = {value};") == 2
+    assert code.count("gl_CullDistance[0] = c;") == 2
+    _glslang(tmp_path, code, "vert")
+
+    code = _translate(
+        tmp_path, "float4 PSMain" + fragment, "parameters.frag.hlsl", "opengl"
+    )
+    for index, value in enumerate(stores):
+        assert f"{value} = gl_ClipDistance[{index}];" in code
+    _glslang(tmp_path, code, "frag")
+
+
 def test_glsl_entry_returning_a_call_copies_every_output(tmp_path):
     # ``void main()`` cannot return the structure, so each member is copied to its output.
     code = _translate(tmp_path, CALL_RETURN_HLSL, "call.vert", "opengl")

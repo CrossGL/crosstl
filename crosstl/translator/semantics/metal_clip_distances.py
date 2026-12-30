@@ -48,6 +48,7 @@ __all__ = [
 ]
 
 _CLIP = "gl_ClipDistance"
+_GLSL_TARGETS = frozenset({"opengl", "glsl"})
 _ROLES = {
     "vertex": "output",
     "tessellation_evaluation": "output",
@@ -64,6 +65,9 @@ class ClipDistances:
     elements: list = field(default_factory=list)
     # Whether one member of the structure is a float or a float array that Metal can take.
     plain: bool = True
+    # Whether the first one has the semantic index 0, and whether it is the only one and a float array.
+    starts: bool = True
+    is_array: bool = False
 
 
 def _member_count(member):
@@ -79,13 +83,13 @@ def _member_count(member):
     return distance_component_count(text, size)
 
 
-def clip_distances(struct):
-    """The :class:`ClipDistances` of ``struct``, or ``None`` if it has none or one that no target can lay out."""
+def clip_distances(struct, builtin=_CLIP):
+    """The :class:`ClipDistances` of ``struct``, or those of another ``builtin``, or ``None`` if it has none or one that no target can lay out."""
     found = []
     for member in struct.members:
         for attribute in member.attributes or []:
             parsed = distance_semantic(attribute.name)
-            if parsed is not None and parsed[0] == _CLIP:
+            if parsed is not None and parsed[0] == builtin:
                 found.append((parsed[1], member, _member_count(member)))
     if (
         not found
@@ -105,6 +109,8 @@ def clip_distances(struct):
         frozenset(member.name for _index, member, _count in found),
         elements,
         plain=len(found) == 1 and index == 0 and shape != "vector",
+        starts=index == 0,
+        is_array=len(found) == 1 and index == 0 and shape == "array",
     )
 
 
@@ -197,14 +203,14 @@ class _ClipInterfaces(StageInterfaces):
         return self.flat[key]
 
 
-def clip_distance_members(found, taken, clips, varyings):
+def clip_distance_members(found, taken, clips, varyings, builtin=_CLIP):
     """The members that carry the clip distances ``found``, and ``(place in them, place in the declared structure)``.
 
     ``clips`` asks for the array that clips the primitive, and ``varyings`` for the fragment shader's values.
     """
     members, places = [], []
     if clips:
-        name = _unique("clipDistances", taken)
+        name = _unique(f"{builtin[3].lower()}{builtin[4:]}s", taken)
         members.append(
             A.StructMemberNode(
                 name,
@@ -212,7 +218,7 @@ def clip_distance_members(found, taken, clips, varyings):
                     A.PrimitiveType("float"),
                     A.LiteralNode(len(found.elements), A.PrimitiveType("int")),
                 ),
-                attributes=[A.AttributeNode(distance_semantic_spelling(_CLIP, 0))],
+                attributes=[A.AttributeNode(distance_semantic_spelling(builtin, 0))],
             )
         )
         places += [((name, k), place) for k, place in enumerate(found.elements)]
@@ -232,20 +238,20 @@ def clip_distance_members(found, taken, clips, varyings):
     return members, places
 
 
-def _clip_parameters(function):
+def _clip_parameters(function, builtin=_CLIP):
     return [
         parameter
         for parameter in function.parameters or []
         if any(
-            (distance_semantic(a.name) or ("",))[0] == _CLIP
+            (distance_semantic(a.name) or ("",))[0] == builtin
             for a in parameter.attributes or []
         )
     ]
 
 
-def _separate_parameters(function, role, varyings):
-    """Give an entry point that takes or writes clip distances as parameters the ones that Metal has."""
-    parameters = _clip_parameters(function)
+def _separate_parameters(function, role, metal, varyings, builtin=_CLIP):
+    """Give an entry point that takes or writes clip distances as parameters the ones that the target has."""
+    parameters = _clip_parameters(function, builtin)
     if not parameters:
         return
     declared = A.StructNode(
@@ -255,11 +261,22 @@ def _separate_parameters(function, role, varyings):
             for p in parameters
         ],
     )
-    found = clip_distances(declared)
-    if found is None or (found.plain and not varyings):
+    found = clip_distances(declared, builtin)
+    # The GLSL generator itself reads the first elements into one input.
+    taken_as_is = found and (
+        (found.plain and not varyings)
+        if metal
+        else (
+            found.is_array
+            or (role == "input" and found.starts and len(parameters) == 1)
+        )
+    )
+    if found is None or taken_as_is:
         return
     taken = _declared_names(function)
-    members, places = clip_distance_members(found, taken, role == "output", varyings)
+    members, places = clip_distance_members(
+        found, taken, role == "output" or not metal, varyings, builtin
+    )
     index = function.parameters.index(parameters[0])
     function.parameters = [p for p in function.parameters if p not in parameters]
     function.parameters[index:index] = [
@@ -292,8 +309,19 @@ def _place(place):
 
 
 def carry_clip_distances(program, source, target) -> None:
-    """Give the stages of ``program`` clip distances that Metal takes, unless ``source`` is Metal."""
-    if target != "metal" or source == "metal" or not isinstance(program, A.ShaderNode):
+    """Give the stages of ``program`` clip distances that Metal takes, unless ``source`` is Metal.
+
+    GLSL has the arrays ``gl_ClipDistance`` and ``gl_CullDistance``, which take the place of HLSL's parameters.
+    """
+    if not isinstance(program, A.ShaderNode):
+        return
+    if target in _GLSL_TARGETS:
+        for stage, role in _ROLES.items():
+            for function, *_rest in _entries(program, frozenset({stage})):
+                for builtin in (_CLIP, "gl_CullDistance") if function.body else ():
+                    _separate_parameters(function, role, False, False, builtin)
+        return
+    if target != "metal" or source == "metal":
         return
     entries = _entries(program, _VERTEX_STAGES | {"fragment"})
     if not any(
@@ -309,7 +337,7 @@ def carry_clip_distances(program, source, target) -> None:
         for function, _functions, structs in _entries(program, frozenset({stage})):
             if function.body is not None:
                 interfaces.flatten(function, structs, parameters=role == "input")
-                _separate_parameters(function, role, interfaces.varyings)
+                _separate_parameters(function, role, True, interfaces.varyings)
     interfaces.role = "output"
     for stage in stages(program):
         if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
