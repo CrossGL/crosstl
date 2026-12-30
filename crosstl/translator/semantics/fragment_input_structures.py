@@ -9,7 +9,7 @@ from __future__ import annotations
 from .. import ast as A
 from .hub_types import iter_structs
 from .rewrite import clone
-from .stage_varyings import stage_name, stages, type_name
+from .stage_varyings import FreshNames, stage_name, stages, type_name
 
 __all__ = ["separate_fragment_inputs"]
 
@@ -19,6 +19,7 @@ def separate_fragment_inputs(program, target) -> None:
         return
     structs = {struct.name: struct for struct in iter_structs(program)}
     copies: dict = {}
+    fresh = None
     for stage in stages(program):
         function = stage.entry_point
         returned = type_name(getattr(function, "return_type", None))
@@ -28,13 +29,13 @@ def separate_fragment_inputs(program, target) -> None:
             if type_name(parameter.param_type) != returned:
                 continue
             struct, name = structs[returned], parameter.name
+            if fresh is None:
+                fresh = FreshNames(program)
             if returned not in copies:
                 copies[returned] = clone(struct)
-                copies[returned].name = f"{returned}_input"
-                while copies[returned].name in structs:
-                    copies[returned].name += "_"
+                copies[returned].name = fresh(f"{returned}_input")
                 program.structs.append(copies[returned])
-            given = f"{name}_given"
+            given = fresh(f"{name}_given")
             members = [
                 A.MemberAccessNode(A.IdentifierNode(given), member.name)
                 for member in struct.members

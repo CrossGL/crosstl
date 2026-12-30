@@ -26,6 +26,21 @@ void main() {
 }""",
         ("directx", "slang"),
     ),
+    "reserved_names.cgl": (
+        """shader s {
+    struct V { vec4 color @ location(0); vec2 uv @ location(1); };
+    struct V_input { float scale; };
+    fragment {
+        V main(V v) {
+            V_input v_given = V_input(v.uv.x);
+            float v_given1 = v.uv.y;
+            v.color = v.color * v_given.scale + v_given1;
+            return v;
+        }
+    }
+}""",
+        ("directx", "slang"),
+    ),
     # dxc's validator: "Interpolation mode for PS input position must be linear_noperspective_centroid".
     "conservative_depth.frag": (
         """#version 450
@@ -61,6 +76,10 @@ def test_the_stage_is_valid(tmp_path, name, target):
     path = tmp_path / name
     path.write_text(PROGRAMS[name][0], encoding="utf-8")
     code = crosstl.translate(str(path), target, format_output=False)
+    if name == "reserved_names.cgl":
+        assert "V_input1 v_given2" in code
+        assert "v_given2.color" in code and "v_given2.uv" in code
+        assert "v_given.scale" in code and "v_given1" in code
     language = LANGUAGES[target]
     if not validators.missing(language):
         result = validators.validate(language, code, "fragment")

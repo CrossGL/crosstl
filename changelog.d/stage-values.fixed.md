@@ -5,6 +5,6 @@
 - GLSL output computes HLSL's `dot` of 64-bit integer vectors in integers.
 - Mesh stages pass clip and cull distances in GLSL and SPIR-V output, and several mesh stages may share their output structures in WGSL output.
 - Locals named `mul` in HLSL and Slang output, and `atan2` in Slang output, get another name where the output calls those functions.
-- HLSL and Slang output give a fragment stage that takes and returns the same structure a copy of it for its inputs.
+- HLSL and Slang output give a fragment stage that takes and returns the same structure a copy of it for its inputs, with a type and parameter name distinct from the shader’s declarations.
 - HLSL output interpolates `SV_Position` as `noperspective centroid` beside a conservative depth output, which dxc's validator requires.
 - SPIR-V output gives a uniform structure that arrays also hold a block type of its own.
