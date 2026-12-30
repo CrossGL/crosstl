@@ -22,6 +22,9 @@ count, as in a GLSL interface block. In an array of structures without a semanti
 semantic indices after those of the element before it, as DXC assigns them. An array whose structure has explicit
 locations, built-ins or another such array, and an outer HLSL semantic over a matrix or an array, are refused. The GLSL, Metal and SPIR-V generators number the members of a structure under ``@location`` and of an interface
 block themselves, so there such a structure stays.
+
+Metal and WGSL give a vector its own location, and their generators split a matrix or an array of vectors that far. A
+member of more dimensions (``vec2 t[2][3]``, ``mat3 m[2]``) becomes one member per array of vectors or matrix here.
 """
 
 from __future__ import annotations
@@ -37,6 +40,11 @@ from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
 from .stage_varyings import explicit_location, literal_int, location_span, stages
+from .stored_stage_structures import (
+    mesh_output_parameters,
+    separate_mesh_outputs,
+    stored_structures,
+)
 from .written_stage_inputs import (
     _declared_names,
     _entries,
@@ -45,7 +53,15 @@ from .written_stage_inputs import (
     _walk,
 )
 
-__all__ = ["NestedStageInterfaceError", "flatten_nested_stage_interfaces"]
+__all__ = [
+    "NestedStageInterfaceError",
+    "StageInterfaces",
+    "assign",
+    "flatten_nested_stage_interfaces",
+    "member_place",
+    "replace_returns",
+    "split_member",
+]
 
 # Targets that read semantics through nested structures themselves, and CrossGL, which carries them.
 _NESTING_TARGETS = frozenset(
@@ -65,6 +81,8 @@ _NESTING_TARGETS = frozenset(
 _ROLE_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl", "metal"})
 # Targets whose generators number the members of a structure from the ``@location`` of the member that holds it.
 _LOCATED_TARGETS = _ROLE_TARGETS | {"vulkan", "spirv", "spir-v"}
+# Targets whose generators split a matrix or an array of vectors into its vectors, and nothing larger.
+_VECTOR_TARGETS = frozenset({"metal", "wgsl", "webgpu"})
 _STAGES = frozenset({"vertex", "fragment"})
 _OUTPUT_QUALIFIERS = frozenset({"out", "inout"})
 _MODIFIERS = frozenset(
@@ -94,11 +112,77 @@ def flatten_nested_stage_interfaces(program, target) -> None:
     target = str(target or "").lower()
     if target in _NESTING_TARGETS - {"slang"} or not isinstance(program, A.ShaderNode):
         return
-    interfaces = _Interfaces(program, target)
+    interfaces = StageInterfaces(program, target)
     for function, _functions, structs in _entries(program):
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
+    if interfaces.stored:
+        # Metal's tessellated vertex function reads its patch in a form of its own, but returns an ordinary structure.
+        for function, _functions, structs in _entries(
+            program, frozenset({"tessellation_evaluation"})
+        ):
+            if function.body is not None:
+                interfaces.flatten(function, structs, parameters=False)
+        for stage in stages(program):
+            if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
+                interfaces.separate_mesh_outputs(stage)
     interfaces.release_members()
+
+
+def _refuse(place, reason, target):
+    raise NestedStageInterfaceError(
+        f"the stage interface member {_spelled(place)} {reason}, which takes more than one location; declare its "
+        "members in the interface structure itself",
+        target=target,
+    )
+
+
+def _splits(member, target):
+    """Whether ``target`` takes only the elements of the array ``member``: arrays of vectors, or matrices."""
+    kind = member.member_type
+    return (
+        target in _VECTOR_TARGETS
+        and isinstance(kind, A.ArrayType)
+        and isinstance(kind.element_type, (A.ArrayType, A.MatrixType))
+        and "imageblock_data" not in _names(member)
+    )
+
+
+def split_member(place, member, attributes, target):
+    """``(place, member, attributes)`` for each part of a member without a structure that ``target`` takes.
+
+    That is the member itself, or each array of vectors and each matrix in an array of them.
+    """
+    if not _splits(member, target):
+        return [(place, member, attributes)]
+    count = _element_count(member.member_type)
+    element_type = member.member_type.element_type
+    if count is None:
+        _refuse(place, "is an array without a constant size", target)
+    found = []
+    for index in range(count):
+        element = clone(member)
+        element.member_type = clone(element_type)
+        moved = [clone(attribute) for attribute in attributes]
+        for attribute in filter(_is_semantic, moved):
+            _move(place, attribute, index * location_span(element_type), target)
+        found += split_member((*place, index), element, moved, target)
+    return found
+
+
+def _move(place, attribute, distance, target):
+    """Move the semantic ``attribute`` of the member at ``place`` up by ``distance`` locations."""
+    name = str(attribute.name)
+    if name.lower() == "location":
+        first = literal_int(attribute.arguments[0])
+        if first is None:
+            _refuse(place, "has no constant location", target)
+        attribute.arguments = [A.LiteralNode(first + distance, A.PrimitiveType("int"))]
+        return
+    if name.lower().startswith(("gl_", "sv_")):
+        _refuse(place, "is an array of arrays or matrices", target)
+    base, index = re.fullmatch(r"(.*?)(\d*)", name).groups()
+    attribute.name = f"{base}{int(index or 0) + distance}"
 
 
 def _stage_lookup(program):
@@ -124,7 +208,9 @@ def _names(node):
     }
 
 
-class _Interfaces:
+class StageInterfaces:
+    """The structures that the entry points of a program take and return in place of the declared ones."""
+
     def __init__(self, program, target):
         self.program = program
         self.target = target
@@ -134,6 +220,8 @@ class _Interfaces:
         )  # Structure name -> (flat structure name, [(flat member name, path, array elements)])
         self.visited = {}
         self.stage_of = _stage_lookup(program)
+        # Structures whose members Metal output declares for a buffer, so no stage can take them.
+        self.stored = stored_structures(program) if target == "metal" else frozenset()
         self.vertex_inputs = {
             getattr(parameter.param_type, "name", None)
             for function, _functions, structs in _entries(program)
@@ -185,7 +273,12 @@ class _Interfaces:
         ):
             return None
         return (
-            struct if any(self.inner(m, structs)[0] for m in struct.members) else None
+            struct
+            if any(
+                self.inner(m, structs)[0] or _splits(m, self.target)
+                for m in struct.members
+            )
+            else None
         )
 
     def shared(self, type_node, structs):
@@ -193,8 +286,11 @@ class _Interfaces:
 
         GLSL and Metal declare the two roles of a member differently: an attribute, and a varying that both stages name.
         On every target a position is an attribute in the first role and the position built-in in the second.
+        For Metal, a structure that a buffer holds needs a second one too (:mod:`.stored_stage_structures`).
         """
         name = getattr(type_node, "name", None)
+        if name in self.stored and isinstance(type_node, A.NamedType):
+            return structs.get(name)
         if name not in self.vertex_inputs or not isinstance(type_node, A.NamedType):
             return None
         struct = structs.get(name)
@@ -226,7 +322,7 @@ class _Interfaces:
                     own = self.element_attributes(place, member, element)
                 held = {str(attribute.name).lower() for attribute in own}
                 own += [clone(m) for m in modifiers if m.name.lower() not in held]
-                found.append((place, member, own))
+                found += split_member(place, member, own, self.target)
                 continue
             outer = next((a for a in own if _is_semantic(a)), None)
             numbered = semantic or (outer and _Numbered(outer))
@@ -256,17 +352,16 @@ class _Interfaces:
             name = str(attribute.name)
             if name.lower().startswith(("gl_", "sv_")) or name.lower() == "location":
                 self.refuse(place, "is in an array of structures")
-            base, index = re.fullmatch(r"(.*?)(\d*)", name).groups()
-            moved = int(index or 0) + element * location_span(member.member_type)
-            attribute.name = f"{base}{moved}"
+            _move(
+                place,
+                attribute,
+                element * location_span(member.member_type),
+                self.target,
+            )
         return attributes
 
     def refuse(self, place, reason):
-        raise NestedStageInterfaceError(
-            f"the stage interface member {_spelled(place)} {reason}, which takes more than one location; declare its "
-            "members in the interface structure itself",
-            target=self.target,
-        )
+        _refuse(place, reason, self.target)
 
     def refuse_repeated_semantics(self, leaves):
         """Two members of one interface with the same semantic would overwrite each other."""
@@ -292,7 +387,7 @@ class _Interfaces:
         self.refuse_repeated_semantics(leaves)
         last = [place[-1] for place, _member, _attributes in leaves]
         for place, member, attributes in leaves:
-            short = last.count(place[-1]) == 1
+            short = isinstance(place[-1], str) and last.count(place[-1]) == 1
             flat_name = _unique(place[-1] if short else _joined(place), taken)
             copied = clone(member)
             copied.name = flat_name
@@ -345,6 +440,36 @@ class _Interfaces:
                 for member in struct.members:
                     member.attributes = []
 
+    def separate_mesh_outputs(self, stage):
+        """Give a mesh shader's vertices and primitives structures of their own where a buffer holds the declared one."""
+        structs = {
+            struct.name: struct
+            for holder in (self.program.structs, getattr(stage, "local_structs", None))
+            for struct in holder or []
+            if isinstance(struct, A.StructNode)
+        }
+        entry = stage.entry_point
+        for parameter in mesh_output_parameters(entry):
+            struct = self.shared(parameter.param_type.element_type, structs)
+            if struct is None:
+                continue
+            names = self.used | _declared_names(entry)
+            flat, places = self.flat_struct(struct, structs)
+            use = separate_mesh_outputs(
+                entry,
+                parameter,
+                flat,
+                places,
+                lambda preferred, names=names: _unique(preferred, names),
+                _copies,
+            )
+            if use is not None:
+                self.refuse(
+                    (parameter.name,),
+                    f"is an array of '{struct.name}', which a buffer holds too, and is used other than by an "
+                    "assignment to an element or its member",
+                )
+
     # Entry points ------------------------------------------------------------
 
     def only_reads_members(self, function, parameter, structs):
@@ -364,19 +489,21 @@ class _Interfaces:
                 members += 1
         return uses == members
 
-    def flatten(self, function, structs):
+    def flatten(self, function, structs, parameters=True):
         returned = self.nested(function.return_type, structs) or self.shared(
             function.return_type, structs
         )
         vertex = self.stage_of(function) == "vertex"
         parameters = [
             (parameter, struct)
-            for parameter in function.parameters or []
+            for parameter in (function.parameters or [] if parameters else [])
             if (
                 struct := self.nested(parameter.param_type, structs)
                 or (
                     None
-                    if vertex and not _names(parameter) & _OUTPUT_QUALIFIERS
+                    if vertex
+                    and not _names(parameter) & _OUTPUT_QUALIFIERS
+                    and getattr(parameter.param_type, "name", None) not in self.stored
                     else self.shared(parameter.param_type, structs)
                 )
             )
@@ -417,7 +544,7 @@ class _Interfaces:
                         )
                     )
                     after.append(
-                        _assign(A.IdentifierNode(output), _member(name, place))
+                        assign(A.IdentifierNode(output), member_place(name, place))
                     )
             function.parameters[index : index + 1] = replacements
         body = function.body
@@ -442,9 +569,9 @@ class _Interfaces:
                 statements.append(A.ReturnNode(A.IdentifierNode(output)))
                 return statements
 
-            _replace_returns(body, leave)
+            replace_returns(body, leave)
         elif after:
-            _replace_returns(
+            replace_returns(
                 body, lambda node: [*(clone(statement) for statement in after), node]
             )
             if not isinstance((body.statements or [None])[-1], A.ReturnNode):
@@ -495,7 +622,7 @@ def _is_semantic(attribute):
     return not attribute.arguments and name not in _MODIFIERS
 
 
-def _member(local, place):
+def member_place(local, place):
     value = A.IdentifierNode(local)
     for step in place:
         value = (
@@ -514,7 +641,7 @@ def _spelled(place):
     return ".".join(map(str, place))
 
 
-def _assign(target, value):
+def assign(target, value):
     return A.ExpressionStatementNode(A.AssignmentNode(target, value))
 
 
@@ -530,7 +657,8 @@ def _copies(local, interface, places, inward):
     for flat_name, place, count in places:
         # An array varying becomes one member per element on targets that take no array there.
         for index in [None] if count is None else range(count):
-            flat, nested = _member(interface, (flat_name,)), _member(local, place)
+            path = flat_name if isinstance(flat_name, tuple) else (flat_name,)
+            flat, nested = member_place(interface, path), member_place(local, place)
             if index is not None:
                 flat, nested = (
                     A.ArrayAccessNode(
@@ -538,13 +666,11 @@ def _copies(local, interface, places, inward):
                     )
                     for value in (flat, nested)
                 )
-            statements.append(
-                _assign(nested, flat) if inward else _assign(flat, nested)
-            )
+            statements.append(assign(nested, flat) if inward else assign(flat, nested))
     return statements
 
 
-def _replace_returns(node, leave):
+def replace_returns(node, leave):
     """Replace every ``return`` below ``node`` by the statements ``leave`` makes of it."""
     if isinstance(node, A.LambdaNode):
         return
@@ -554,11 +680,11 @@ def _replace_returns(node, leave):
             if isinstance(statements[index], A.ReturnNode):
                 statements[index : index + 1] = leave(statements[index])
             else:
-                _replace_returns(statements[index], leave)
+                replace_returns(statements[index], leave)
         return
     for field, key in list(child_slots(node)):
         child = get_child(node, field, key)
         if isinstance(child, A.ReturnNode):
             set_child(node, field, key, A.BlockNode(leave(child)))
         else:
-            _replace_returns(child, leave)
+            replace_returns(child, leave)

@@ -12,6 +12,7 @@ import crosstl
 from crosstl.translator.semantics.nested_stage_interfaces import (
     NestedStageInterfaceError,
 )
+from tests.metal_compiler import compile_where_available
 
 LINKED = """struct Attr { float2 uv : TEXCOORD0; };
 struct VsOut { Attr a; float4 pos : SV_Position; };
@@ -229,3 +230,77 @@ def test_shared_functions_are_read_once(tmp_path, monkeypatch):
     crosstl.translate(str(source), "vulkan", format_output=False)
     assert 0 < len(walked) <= 2 * len(set(walked))
     assert len(walked) < 40
+
+
+# Members of more dimensions than the stages of Metal and WGSL take.
+ARRAYS_VERTEX = """#version 450
+layout(location = 0) in vec4 place;
+layout(location = 1) out mat3 frames[2];
+layout(location = 8) out vec2 uvs[2][3];
+void main() {
+    for (int i = 0; i < 2; i++) {
+        frames[i] = mat3(place.x + float(i));
+        for (int j = 0; j < 3; j++) uvs[i][j] = place.xy * float(i * 3 + j);
+    }
+    gl_Position = place;
+}
+"""
+ARRAYS_FRAGMENT = """#version 450
+layout(location = 1) in mat3 frames[2];
+layout(location = 8) in vec2 uvs[2][3];
+layout(location = 0) out vec4 color;
+void main() {
+    vec2 sum = vec2(0.0);
+    for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 3; j++) sum += uvs[i][j] * frames[i][j].xy;
+    vec2 last[3] = uvs[1];
+    color = vec4(sum, last[2]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["metal", "wgsl"])
+def test_arrays_of_arrays_and_of_matrices_are_split_into_vectors(tmp_path, target):
+    found = []
+    for suffix, source in ((".vert", ARRAYS_VERTEX), (".frag", ARRAYS_FRAGMENT)):
+        code = _translate(tmp_path, source, target, suffix)
+        interface = re.search(r"struct \w+Interface \{(.*?)\n\}", code, re.S).group(1)
+        if target == "metal":
+            parts = re.findall(r"(\w+) (\w+) \[\[user\(locn(\d+)\)\]\];", interface)
+            found.append([(name, kind, int(at)) for kind, name, at in parts])
+            compile_where_available(tmp_path, code)
+        else:
+            parts = re.findall(r"@location\((\d+)\) (\w+): ([\w<>]+),", interface)
+            found.append([(name, kind, int(at)) for at, name, kind in parts])
+            for command in _commands(tmp_path, target, code):
+                if shutil.which(command[0]) is not None:
+                    ran = subprocess.run(command, capture_output=True, text=True)
+                    assert ran.returncode == 0, ran.stdout + ran.stderr + code
+    column, uv = (
+        ("float3", "float2") if target == "metal" else ("vec3<f32>", "vec2<f32>")
+    )
+    # GLSL gives a column of a matrix and an element of an array one location each, in order.
+    expected = [
+        *(
+            (f"frames_{i}_{j}", column, 1 + 3 * i + j)
+            for i in range(2)
+            for j in range(3)
+        ),
+        *((f"uvs_{i}_{j}", uv, 8 + 3 * i + j) for i in range(2) for j in range(3)),
+    ]
+    assert found == [expected, expected]
+
+
+def test_the_parts_of_an_hlsl_array_take_consecutive_semantics(tmp_path):
+    source = """struct V { float2 uv[2][2] : TEXCOORD3; float4 pos : SV_Position; };
+V VSMain(float4 p : POSITION) { V o; o.pos = p; o.uv[0][0] = o.uv[0][1] = o.uv[1][0] = p.xy; o.uv[1][1] = p.zw; return o; }
+float4 PSMain(V v) : SV_Target { return float4(v.uv[1][1], v.uv[0][1]); }
+"""
+    code = _translate(tmp_path, source, "metal")
+    assert re.findall(r"float2 (\w+) \[\[user\((\w+)\)\]\];", code) == [
+        ("uv_0_0", "TEXCOORD3"),
+        ("uv_0_1", "TEXCOORD4"),
+        ("uv_1_0", "TEXCOORD5"),
+        ("uv_1_1", "TEXCOORD6"),
+    ]
+    compile_where_available(tmp_path, code)
