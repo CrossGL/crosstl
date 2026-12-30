@@ -3394,8 +3394,8 @@ missing reduction package before copying the base. The earlier dispatch-only
 registration entry point remains available, but cannot enable slice reductions.
 The Python adapter and prepared MLX build must be regenerated together.
 
-`verify_slice_updates` requires 304 existing and 16 allocation-capacity CPU/native
-workloads, the unchanged
+`verify_slice_updates` requires 304 slice cases, 36 Boolean cases and 16
+allocation-capacity cases on CPU and the native host, the unchanged
 `test_array_at_slice_update_extensive` method and eight isolated rejection
 checks. It checks exact result storage, source preservation, native copy
 and reduction readbacks, destination metadata, guards and artifact hashes.
@@ -3405,9 +3405,17 @@ broadcasts, aliasing, rank-three arrays and the old allocation boundary. Each
 batch's uploaded values and complete intermediate destination are checked
 against an independent flattened selection, including ordered exact coverage.
 The verifier checks retained compiled modules, source identities, entry points
-and actual dispatch geometry. Boolean full-region arithmetic can be simplified
-into binary operations before reaching the slice hook; that separate host gap
-is tracked in [#2149](https://github.com/CrossGL/crosstl/issues/2149).
+and actual dispatch geometry.
+
+MLX simplifies a full Boolean slice reduction to a binary operation before
+the slice hook. The verifier checks [#2149](https://github.com/CrossGL/crosstl/issues/2149)
+against the original Boolean truth tables. Addition and maximum take the
+logical OR, while multiplication and minimum take the logical AND. A matching
+proper subregion must use the slice kernel and preserve its surrounding values.
+The full-region checks require the corresponding binary specialization from the
+pinned `binary.metal` source, including vector, scalar and strided operands.
+The native host translates these entries on demand using the MLX source root.
+
 The separate three-OS slice-update job requires the same verifier after building
 its matching host adapter and downloading the same-run integer64 packages.
 
