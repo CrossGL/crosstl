@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import vulkan_environment
 from tests.metal_compiler import compile_where_available
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 
@@ -148,7 +149,7 @@ def test_the_values_pass_through_the_geometry_shader(tmp_path, geometry, target)
         "main",
         image,
         reader,
-        env=env,
+        env=vulkan_environment(env),
     )
     row = struct.unpack("<64f", image.read_bytes())[16:32]
     for column, (x, y, z, w) in enumerate(POSITIONS):

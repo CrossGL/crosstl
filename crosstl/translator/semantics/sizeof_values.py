@@ -38,7 +38,7 @@ from functools import cached_property
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .enum_values import scalar_enums
-from .hub_types import TypeScope, type_from_name, type_from_node
+from .hub_types import TypeScope, promote, type_from_name, type_from_node
 from .integral_types import ProgramTypeAliases
 from .rewrite import child_slots, get_child, set_child
 from .wrapped_constants import narrowed_wide_literal
@@ -329,6 +329,15 @@ def _mentions(type_value, names):
     return any(re.search(rf"\b{re.escape(name)}\b", spelling) for name in names)
 
 
+def _computes_promoted(node):
+    """Whether the value of ``node`` comes from ``+``, ``-`` or ``~``, which promote their operand ([expr.unary.op])."""
+    if isinstance(node, A.UnaryOpNode):
+        return node.op in ("+", "-", "~")
+    return isinstance(node, A.TernaryOpNode) and (
+        _computes_promoted(node.true_expr) or _computes_promoted(node.false_expr)
+    )
+
+
 class _Folder:
     def __init__(self, program, target):
         self.program = program
@@ -444,6 +453,12 @@ class _Folder:
                 return f"{operand.array_expr.name}[{count}]", False
         value = self.scope.infer(operand)
         if value is not None:
+            if (
+                value.lanes == 1
+                and not self.scope.keeps_narrow
+                and _computes_promoted(operand)
+            ):
+                value = promote(value)
             spelling = {"i": "int", "u": "uint", "f": "float", "b": "bool"}[value.kind]
             spelling = f"{spelling}{value.bits}" if value.kind != "b" else spelling
             return (

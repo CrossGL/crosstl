@@ -23,6 +23,7 @@ from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParamet
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.resource_aggregates import ResourceAggregateError
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 from .test_memory_pointers import _buffer_arguments
@@ -187,7 +188,7 @@ def _run(tmp_path, env, assembly, buffers):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return [path.read_bytes() for path in files]

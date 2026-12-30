@@ -29,6 +29,7 @@ from ..common_ast import (
 from .array_extents import fold_integer_constant
 from .function_constants import member_scope
 from .function_templates import _split_top_level, template_parameters
+from .integer_types import TypedText
 from .keyword_renames import unused_identifier_name
 from .member_templates import member_templates
 from .record_types import base_names, walk
@@ -143,6 +144,9 @@ def rewrite_text(node, change, *, record_names=None):
 
     def changed(value):
         nonlocal aliases
+        if isinstance(value, TypedText):
+            # The value of a template parameter is no name.
+            return value
         if isinstance(value, str):
             if aliases and not value.startswith('"'):
                 value = _LOCAL_NAME.sub(named, value)
@@ -444,6 +448,7 @@ class RecordTemplates:
         clone = copy.deepcopy(source)
         clone.name, clone.template_parameters = name, None
         clone.is_record_template = False
+        self.owner.keep_value_types(clone, source, bound)
         injected = re.compile(rf"(?<![\w.]){re.escape(name)}\b(?!\s*<)")
         # The class template's own name stands for the structure inside it ([temp.local]).
         rewrite_text(

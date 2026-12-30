@@ -133,6 +133,7 @@ from crosstl.backend.Metal.template_overloads import (
 from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
+    trailing_name_start,
 )
 from crosstl.backend.Metal.texture_type_defaults import without_default_texture_access
 from crosstl.backend.Metal.unreachable_constrained_callers import (
@@ -15262,10 +15263,19 @@ def _materialize_inherited_source_template_helpers(
     # All contexts see the same materialized text until the replacements are
     # applied. A generated child above has its own source and needs a fresh cache.
     type_cache = _MetalMaterializationTypeEnvironmentCache()
+    names_in_source = identifier_index(materialized)
     call_replacements: list[tuple[int, int, str]] = []
     for context in source_contexts:
         replacements_by_name: dict[str, str] = {}
-        helper_names = helper_calls(context.template)
+        # A call that is bound by now names its own instance, for the types it passes.
+        named = {
+            name
+            for start, end in function_spans_by_name.get(context.materialized_name, [])
+            for _, name in names_in_source.places(template_names, start, end)
+        }
+        helper_names = [
+            name for name in helper_calls(context.template) if name in named
+        ]
         other_types = (
             _calls_with_other_types(
                 preprocessor,
@@ -16997,11 +17007,11 @@ def _metal_function_return_type(
     if open_paren is None:
         return None
     before_params = _masked_metal_non_code_text(header[:open_paren]).rstrip()
-    match = re.search(rf"\b{re.escape(function_name)}\s*$", before_params)
-    if match is None:
+    name_start = trailing_name_start(before_params, function_name)
+    if name_start is None:
         return None
     # The first function of a namespace follows the brace that opens it: ``namespace lib { inline float2 mul(...)``.
-    declared = before_params[: match.start()].rpartition("{")[2]
+    declared = before_params[:name_start].rpartition("{")[2]
     return_type = _strip_metal_attribute_blocks(declared)
     return_type = _strip_metal_type_qualifiers(return_type)
     return return_type or None

@@ -13,7 +13,11 @@ from typing import (
 from ..source_analysis_cache import memoized
 from ..template_argument_text import unfolded_template_argument_text
 from ..template_function_parameters import template_function_pointer_parameter
-from ..text_scanners import next_template_head, strip_comments_outside_strings
+from ..text_scanners import (
+    next_template_head,
+    strip_comments_outside_strings,
+    trailing_name_start,
+)
 from .support import (
     IDENTIFIER_RE,
     METAL_NAMESPACE_DELIMITER_RE,
@@ -520,11 +524,11 @@ class MetalTemplateParameterMixin:
             # is an anonymous SFINAE constraint (`metal::enable_if_t<...> [= v]`).
             if self._non_type_parameter_has_name(declarator_no_pack):
                 name = tokens[-1]
-                name_match = re.search(rf"\b{re.escape(name)}\s*$", declarator_no_pack)
+                name_start = trailing_name_start(declarator_no_pack, name)
                 declared_type = ""
-                if name_match is not None:
+                if name_start is not None:
                     declared_type = self._normalize_inferred_type(
-                        declarator_no_pack[: name_match.start()]
+                        declarator_no_pack[:name_start]
                     )
                 records.append(
                     _TemplateParameter(

@@ -32,7 +32,7 @@ from typing import NamedTuple
 from .enum_declarations import ENUM, enumerators
 from .member_enums import _INT_MAX, _literal_value
 from .name_patterns import any_name
-from .text_scanners import mask_comments_and_literals
+from .text_scanners import blank_comments, mask_comments_and_literals
 
 __all__ = ["lift_member_types"]
 
@@ -40,6 +40,9 @@ _IDENT = r"[A-Za-z_]\w*"
 _STRUCT_HEAD = re.compile(
     rf"\b(?:struct|class|union)\s+(?:alignas\s*\([^)]*\)\s*)?(?:\[\[[^\]]*\]\]\s*)?(?P<name>{_IDENT})"
     r"\s*(?P<arguments><[^;{}]*>)?\s*(?:final\s*)?(?::(?!:)(?P<bases>[^;{}]*))?\Z"
+)
+_LIBRARY_TYPE = re.compile(
+    r"(?:packed_)?(?:bool|bfloat|double|float|half|u?(?:char|int|long|short))(?:[2-4](?:x[2-4])?)?"
 )
 _ALIAS = re.compile(rf"\busing\s+(?P<alias>{_IDENT})\s*=[^;{{}}()]*;")
 _STATEMENT_END = re.compile(
@@ -99,7 +102,8 @@ def _moved(code, masked, blocks, lifted):
     lines = "\n" * code.count("\n", low, high)
     if declaration is None:
         close = masked.rfind("}", low, high) + 1
-        declaration = _edited(code, low, close, references).replace("\n", " ") + ";"
+        text = blank_comments(_edited(code, low, close, references))
+        declaration = text.replace("\n", " ") + ";"
     edits = [edit for edit in references if not low <= edit[0] < high]
     edits.append((low, high, lifted.members + lines))
     if declaration:
@@ -151,17 +155,28 @@ def _place(code, masked, body, blocks):
     return owner, name, close + 1, declarators
 
 
+def _has_functions(masked, structure, blocks):
+    """Whether ``structure``, or one inside it, has the body of a function."""
+    return any(
+        structure.open < block.start < structure.end
+        and block.structure is None
+        and "(" in masked[block.start : block.open]
+        for block in blocks
+    )
+
+
 def _lifted_structure(code, masked, body, blocks):
     """The structure of ``body`` as it is written outside the one that declares it, or ``None`` where it stays.
 
-    The parser reads one without functions in a structure at global scope.
+    The parser reads one in a structure at global scope where neither has functions. The functions of a structure move
+    out of it, where the name alone would not find the type.
     """
     head = body.structure
     if head is None or head.start():
         # A template, or no structure.
         return None
     inner, outer = masked[body.open : body.end], body.parent.outermost()
-    if outer.parent is None and "(" not in inner:
+    if outer.parent is None and not _has_functions(masked, outer, blocks):
         return None
     place = _place(code, masked, body, blocks)
     if place is None:
@@ -169,6 +184,8 @@ def _lifted_structure(code, masked, body, blocks):
     owner, structure, end, declarators = place
     around = masked[outer.start : body.start] + ";" + masked[end : outer.end]
     used = set(re.findall(rf"(?<![\w.]){_IDENT}", (head["bases"] or "") + inner))
+    # `a * float(b)` looks like the declaration of a pointer, and nothing declares these.
+    used = {name for name in used if not _LIBRARY_TYPE.fullmatch(name)}
     if _declares(around, {name for name in used if not _declares(inner, {name})}):
         return None
     old = head["name"]

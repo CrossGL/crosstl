@@ -104,6 +104,21 @@ def test_rust_subgroup_functions_take_crossgl_wave_names():
     )
 
 
+def test_float_abs_sub_keeps_the_native_call_and_uses_crossgl_positive_difference():
+    scalar = Type("float")
+    feature = rust._feature(
+        "Float::abs_sub",
+        "float",
+        Signature(scalar, (Param(scalar), Param(scalar))),
+        ".abs_sub",
+        "",
+        "compute",
+        frozenset(),
+    )
+    assert "let r: f32 = a0.abs_sub(a1);" in probes.build(feature, "rust").source
+    assert "float r = fdim(a0, a1);" in probes.build(feature, "crossgl").source
+
+
 def test_rust_functions_take_the_crossgl_names_of_other_languages():
     features = parse(frozenset({"max", "min"}))
     # spirv-std's OpKill is CrossGL's discard, and its unsigned maximum GLSL's max.
