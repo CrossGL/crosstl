@@ -29,7 +29,11 @@ def _members(name):
         group=(
             "geometric-functions"
             if name in ("cross", "distance")
-            else "common-functions"
+            else (
+                "exponential-functions"
+                if name in ("sqrt", "inversesqrt")
+                else "common-functions"
+            )
         ),
         crossgl=name,
     )
@@ -47,7 +51,11 @@ def _members(name):
     cl = Feature(
         "opencl",
         "function",
-        "as_float" if bitcast else "rint" if name == "roundEven" else name,
+        (
+            "as_float"
+            if bitcast
+            else {"roundEven": "rint", "inversesqrt": "rsqrt"}.get(name, name)
+        ),
         Signature(Type("float"), (Param(Type("int" if bitcast else "float")),) * arity),
         group=(
             "as-type"
@@ -223,6 +231,10 @@ def test_cross_products_on_both_devices():
         )
         rows.append((faulty, "native probe diverged"))
 
+    _check_readbacks(rows)
+
+
+def _check_readbacks(rows):
     results, used = execution.run([row for row, _ in rows], ",".join(host.DEVICES))
     assert set(used) == set(host.DEVICES)
     assert len(results) == len(rows)
@@ -236,3 +248,91 @@ def test_cross_products_on_both_devices():
             assert result.outcome == "wrong" and message in result.detail, result
         else:
             assert result.outcome == "supported", result
+
+
+@pytest.mark.parametrize("name", ["sqrt", "inversesqrt"])
+def test_root_inputs_are_exact_in_both_directions(name):
+    from tools.coverage import gles_from_opencl as forward
+    from tools.coverage import gles_opencl_functions as functions
+
+    es, cl = _members(name)
+    assert forward.matches(cl, es)
+    assert not forward.matches(cl, replace(es, group="common-functions"))
+    assert not forward.matches(replace(cl, crossgl="other"), es)
+    (x,), words = functions.samples(cl.name)
+    (inputs,), _, packed = vectors.samples(name)
+    assert words.size == 64
+    assert {2.0**-126, 2.0**126} <= set(x[:64])
+    np.testing.assert_array_equal(inputs.view(np.uint32), x.view(np.uint32))
+    if name == "sqrt":
+        assert words[:2].tolist() == [0, 0x80000000]
+        exact = np.sqrt(x.astype(np.float64))
+    else:
+        assert np.all(x > 0)
+        exact = 1.0 / np.sqrt(x.astype(np.float64))
+    assert np.isfinite(exact).all()
+    np.testing.assert_array_equal(exact, exact.astype(np.float32))
+    raw = exact.astype(np.float32).view(np.uint32)
+    np.testing.assert_array_equal(raw[:64], words)
+    for i in range(3):
+        np.testing.assert_array_equal(packed[i::3], raw[i : i + 64])
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PoCL and llvmpipe"
+)
+def test_sqrt_and_reciprocal_root_bits_on_both_devices():
+    from tools.coverage import validators
+
+    rows = []
+    for name in ("sqrt", "inversesqrt"):
+        es, cl = _members(name)
+        for source, target in ((es, cl), (cl, es)):
+            lang = source.language
+            probe = probes.build(source, lang)
+            assert validators.validate(
+                lang, probe.source, "compute", probe.entry
+            ).accepted
+            row = pairs.run_pair(source, lang, target.language, target)
+            assert execution.executable(row) and row.sources[0] == probe.source, row
+            rows.append((row, ""))
+            src, out = row.sources
+            kernel = lang == "gles"
+            store = "b1[i] = r;" if kernel else "outp[i] = r;"
+            assert store in out
+            fault = (
+                "r.z = as_float(as_uint(r.z) ^ 1u);"
+                if kernel
+                else "if (r > 0.0) r = uintBitsToFloat(floatBitsToUint(r) ^ 1u);"
+            )
+            rows.append(
+                (
+                    replace(
+                        row, sources=(src, out.replace(store, fault + " " + store))
+                    ),
+                    "Word 2:" if kernel or name == "sqrt" else "Word 0:",
+                )
+            )
+            if name == "sqrt":
+                # Mesa can eliminate abs(sqrt(x)). Clear the actual sign
+                # bit so that this control reliably corrupts -0.
+                mutation = (
+                    "r = as_float3(as_uint3(r) & 0x7fffffffu);"
+                    if kernel
+                    else "r = uintBitsToFloat(floatBitsToUint(r) & 0x7fffffffu);"
+                )
+                wrong = out.replace(store, mutation + " " + store)
+                rows.append((replace(row, sources=(src, wrong)), "Word 1:"))
+            else:
+                # An ordinary square root is valid arithmetic on these inputs,
+                # but matching faulty shaders cannot validate each other.
+                bad_source = src.replace(source.name + "(a0)", "sqrt(a0)")
+                bad_target = out.replace(target.name + "(a0)", "sqrt(a0)")
+                assert bad_source != src and bad_target != out
+                broken = replace(
+                    row,
+                    direct=replace(row.direct, source=bad_source),
+                    sources=(bad_source, bad_target),
+                )
+                rows.append((broken, "native probe diverged"))
+    _check_readbacks(rows)

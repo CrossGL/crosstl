@@ -14,7 +14,8 @@ _CASTS = {
 }
 _ROUND = {"ceil", "floor", "rint", "trunc"}
 _BINARY = {"step", "distance", "cross"}
-FUNCTIONS = _CASTS.keys() | _ROUND | _BINARY
+_ROOTS = {"sqrt", "rsqrt"}
+FUNCTIONS = _CASTS.keys() | _ROUND | _BINARY | _ROOTS
 
 
 def layout(name):
@@ -51,7 +52,9 @@ def accepts(f):
     group = {"step": "common", "distance": "geometric"}.get(f.name, "math")
     return (
         f.group == group
-        and f.crossgl == ("roundEven" if f.name == "rint" else f.name)
+        and f.crossgl == {"rint": "roundEven", "rsqrt": "inversesqrt"}.get(
+            f.name, f.name
+        )
         and f.signature == Signature(Type("float"), (Param(Type("float")),) * arity)
     )
 
@@ -73,11 +76,12 @@ def matches(f, partner):
 def es_vector(partner):
     if not (_compute(partner) and partner.crossgl == partner.name):
         return False
-    group = (
-        "geometric-functions"
-        if partner.name in {"distance", "cross"}
-        else "common-functions"
-    )
+    if partner.name in {"distance", "cross"}:
+        group = "geometric-functions"
+    elif partner.name in {"sqrt", "inversesqrt"}:
+        group = "exponential-functions"
+    else:
+        group = "common-functions"
     source = {"intBitsToFloat": "int", "uintBitsToFloat": "uint"}.get(
         partner.name, "float"
     )
@@ -137,6 +141,25 @@ def cross_samples(width):
     return nums.astype(np.float32) / 8, expected
 
 
+def root_samples(name):
+    import numpy as np
+
+    from . import execution
+
+    # Build the inputs from their exact answers. Keep every nonzero value
+    # normal. Positive powers of four also have an exact reciprocal root.
+    i = np.arange(execution.THREADS + execution.SPAN)
+    if name == "rsqrt":
+        exponent = i * 67 % 127 - 63
+        unit = np.ones(len(i), np.float32)
+        return np.ldexp(unit, 2 * exponent), np.ldexp(unit, -exponent)
+    roots = np.ldexp((1 + (i * 39 % 63) / 64).astype(np.float32), i * 67 % 121 - 60)
+    roots[:6] = [0.0, -0.0, 1.0, 0.5, 2.0**-63, 2.0**63]
+    squares = roots * roots
+    squares[1] = -0.0
+    return squares, roots
+
+
 def samples(name):
     """Both devices get the same bytes. Check the native results against the host first."""
     import numpy as np
@@ -145,6 +168,9 @@ def samples(name):
 
     n = execution.THREADS
     count = n + execution.SPAN
+    if name in _ROOTS:
+        values, expected = root_samples(name)
+        return [values], expected[:n].view(np.uint32)
     if name == "cross":
         values, expected = cross_samples(4)
         return [values], expected.view(np.uint32).ravel()

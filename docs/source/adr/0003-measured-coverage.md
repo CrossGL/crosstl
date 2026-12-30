@@ -645,6 +645,12 @@ The ES source has two `vec3` operands and three defined output words per lane.
 OpenCL C reads two `float4` values, ignores both fourth inputs and writes positive
 zero in the fourth component. That direction checks all 256 defined words.
 
+The scalar and vector `sqrt` probes start with exact binary roots and square
+them to build finite inputs, retaining each sign of zero. The reciprocal-root
+probes use only positive powers of four with exactly representable answers.
+Both directions require every result bit and span inputs from 2⁻¹²⁶ to 2¹²⁶
+without relying on subnormal support or a particular rounding tolerance.
+
 For the unsigned ES atomic AND, OR, XOR and exchange probes, each invocation has a
 distinct preloaded word. The second 64-word region records the complement of the
 returned word. Both regions must match the independent host values. Before a launch

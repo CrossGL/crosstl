@@ -20,6 +20,8 @@ FUNCTIONS = _CASTS.keys() | {
     "step",
     "distance",
     "cross",
+    "sqrt",
+    "inversesqrt",
 }
 
 
@@ -94,6 +96,11 @@ def samples(name):
     lanes = np.arange(n)[:, None] + np.arange(3)
     if name == "cross":
         values, result = scalar.cross_samples(3)
+    elif name in {"sqrt", "inversesqrt"}:
+        values, answers = scalar.root_samples(
+            "rsqrt" if name == "inversesqrt" else "sqrt"
+        )
+        result = answers[lanes]
     else:
         (values,), _ = scalar.samples(operation)
         result = _result(name, values, lanes)
