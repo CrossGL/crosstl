@@ -7,25 +7,26 @@ import copy
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
+    FunctionCallNode,
     MemberAccessNode,
     RangeForNode,
     VariableNode,
 )
-from ..structured_bindings import BindingPartNode
+from ..structured_bindings import BindingPartNode, MetalStructuredBindingError
 
 _REFERENCES = {"BITWISE_AND": "&", "AND": "&"}
 
 
-def _is_place(node):
-    """Whether ``node`` names an object and has no effect, so that each name can read it again."""
+def _place_indices(node):
+    """The subscripts of a named object in evaluation order, or None for another expression."""
+    indices = []
     while isinstance(node, (MemberAccessNode, ArrayAccessNode)):
         if isinstance(node, MemberAccessNode):
             node = node.object
-        elif isinstance(node.index, (str, VariableNode)):
-            node = node.array
         else:
-            return False
-    return isinstance(node, (str, VariableNode))
+            indices.append(node)
+            node = node.array
+    return reversed(indices) if isinstance(node, (str, VariableNode)) else None
 
 
 class MetalStructuredBindingMixin:
@@ -78,10 +79,29 @@ class MetalStructuredBindingMixin:
             value = self.parse_expression()
             self.eat("RBRACE" if opening == "LBRACE" else "RPAREN")
         declarations = []
-        if not _is_place(value):
+        indices = _place_indices(value)
+        if indices is None:
             source = self.structured_binding_object_name()
-            declarations.append(AssignmentNode(VariableNode("auto", source), value))
+            declared = VariableNode("auto", source)
+            if reference:
+                if not isinstance(value, FunctionCallNode):
+                    raise MetalStructuredBindingError(
+                        "Metal structured reference needs a named object or a call returning a value"
+                    )
+                declared.structured_binding_temporary = True
+            declarations.append(AssignmentNode(declared, value))
             value, reference = VariableNode("", source), ""
+        else:
+            # Bind to the chosen element, even if evaluating the subscript has
+            # effects or the index later changes. Copying it would lose writes.
+            for access in indices:
+                if isinstance(access.index, str) and access.index.isdigit():
+                    continue
+                index = self.structured_binding_object_name()
+                declarations.append(
+                    AssignmentNode(VariableNode("auto", index), access.index)
+                )
+                access.index = VariableNode("", index)
         return declarations + self.structured_binding_parts(
             names, value, qualifiers, reference
         )

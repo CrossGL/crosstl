@@ -9,6 +9,7 @@ from tests.metal_case_helpers import CASE_TARGETS, case_kernel, check_cases
 DECLARATIONS = """
 struct Pair { float a; int b; };
 Pair make(float x) { return {x, 2}; }
+thread Pair& selected(thread Pair& value) { return value; }
 struct Nested { float3 v; float w[2]; Pair p; };
 array<float, 2> two() { return {3, 4}; }
 struct Maker { Pair get() const { return {4, 5}; } };
@@ -21,6 +22,10 @@ CASES = {
     "a copy": (
         "Pair p{1, 2}; auto [a, b] = p; p.a = 9; a += 1; o[0] = a; o[1] = p.a; o[2] = b;",
         [2, 9, 2],
+    ),
+    "a copy of a returned reference": (
+        "Pair p{1, 2}; auto [x, y] = selected(p); p.a = 7; o[0] = x; o[1] = y; o[2] = p.a;",
+        [1, 2, 7],
     ),
     "a thread reference": (
         "Pair p{1, 2}; thread auto& [a, b] = p; a += 4; b *= 3; o[0] = p.a; o[1] = p.b;",
@@ -71,6 +76,22 @@ CASES = {
         " o[0] = a * b + c * d; o[1] = i;",
         [14, 1],
     ),
+    "a reference to the chosen element": (
+        "Pair ps[2] = {{1, 2}, {3, 4}}; uint i = 0; thread auto& [x, y] = ps[i++];"
+        " x += 7; y += 11; o[0] = ps[0].a; o[1] = ps[0].b; o[2] = ps[1].a; o[3] = i;",
+        [8, 13, 3, 1],
+    ),
+    "a const reference sees later stores": (
+        "Pair ps[2] = {{1, 2}, {3, 4}}; int i = 0; const thread auto& [x, y] = ps[i + 1];"
+        " i = -1; ps[1].a = 7; ps[1].b = 13; o[0] = x; o[1] = y;",
+        [7, 13],
+    ),
+    "subscripts evaluated in order": (
+        "int ps[2][2][2] = {{{1, 2}, {3, 4}}, {{5, 6}, {7, 8}}}; int i = 0; int bound_0 = 2;"
+        " thread auto& [x, y] = ps[i++][i++]; x = 11; y = 13;"
+        " o[0] = ps[0][1][0]; o[1] = ps[0][1][1]; o[2] = i; o[3] = bound_0;",
+        [11, 13, 2, 2],
+    ),
     "braces and parentheses": (
         "auto [a, b]{make(3)}; auto [c, d](make(4)); o[0] = a * b + c * d;",
         [14],
@@ -96,3 +117,15 @@ def test_as_many_names_as_parts(tmp_path, body):
     path.write_text(case_kernel(DECLARATIONS, {"names": (body + " o[0] = a;", [0])}))
     with pytest.raises(MetalStructuredBindingError):
         crosstl.translate(str(path), backend="opengl")
+
+
+@pytest.mark.parametrize("qualifier", ["thread", "const thread"])
+def test_reference_return_is_not_an_independent_copy(tmp_path, qualifier):
+    body = (
+        "Pair p{1, 2}; " + qualifier + " auto& [x, y] = selected(p);"
+        " p.a = 7; o[0] = x + y;"
+    )
+    path = tmp_path / "kernel.metal"
+    path.write_text(case_kernel(DECLARATIONS, {"alias": (body, [9])}))
+    with pytest.raises(MetalStructuredBindingError, match="return a reference"):
+        crosstl.translate(str(path), backend="vulkan")
