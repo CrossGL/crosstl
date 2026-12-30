@@ -3,7 +3,9 @@
 :mod:`.deduced_types` names the types that it knows. What is left has no form in CrossGL: a variable would take the
 type of its initializer, and ``std::is_same<decltype(c ? p : q), T>::value`` would become the name of a constant that
 nobody declares. So the import is refused where code for the device has such a type, in a declaration, a cast, a trait,
-a template argument or ``sizeof``, or where it names an alias of one. Code that only the host runs stays as it is.
+a template argument or ``sizeof``, or where it names an alias of one. A function that only the host can run is marked
+as one (:mod:`.host_functions`), so no target gets a type that nobody could tell, and a structure that only the host has
+goes without such a member.
 """
 
 from __future__ import annotations
@@ -17,18 +19,20 @@ from ..common_ast import (
     TypeAliasNode,
     VariableNode,
 )
-from .function_templates import template_parameters
+from .device_uses import (
+    TYPE_FIELDS,
+    device_parts,
+    program_items,
+    used_on_device,
+    without_device_qualifiers,
+)
 
 __all__ = ["names_unknown_type", "refuse_unknown_types"]
 
-_LISTS = ("functions", "kernels", "statements", "structs", "global_variables")
-_DEVICE_QUALIFIERS = frozenset({"__device__", "__global__"})
 # A type that is not known, and the ``auto`` that a pass has written for one in a list of template arguments.
 _UNKNOWN = re.compile(r"\bdecltype\s*\((?!\s*auto\s*\))|<[^()]*\bauto\b")
 _WORD = re.compile(r"[A-Za-z_]\w*")
 _NAME = re.compile(r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*")
-# The fields of nodes, and the keys of a HIP parameter, whose text is a type.
-_TYPES = frozenset({"vtype", "target_type", "return_type", "type"})
 _SIZES = frozenset({"sizeof", "alignof"})
 
 
@@ -61,79 +65,6 @@ def names_unknown_type(function):
     return any(_is_unknown(*item) for item in _texts(function.body))
 
 
-class _Item:
-    """A function, a structure without its functions, or a variable of the program."""
-
-    def __init__(self, node, parts, owner=None):
-        self.node, self.owner = node, owner
-        self.name = str(node.name).rpartition("::")[2].strip()
-        self.texts = list(_texts(parts))
-
-    def words(self):
-        return {word for _, _, text in self.texts for word in _WORD.findall(text)}
-
-
-def _items(program):
-    for attribute in _LISTS:
-        for node in getattr(program, attribute, None) or []:
-            if template_parameters(node):
-                continue
-            if isinstance(node, FunctionNode):
-                yield _Item(node, _parts(node))
-            elif isinstance(node, VariableNode):
-                yield _Item(node, node)
-            elif isinstance(node, StructNode):
-                members = [
-                    item
-                    for field in ("members", "methods", "static_methods")
-                    for item in getattr(node, field, None) or []
-                ]
-                functions = {
-                    id(item): item for item in members if isinstance(item, FunctionNode)
-                }
-                yield _Item(node, [i for i in members if id(i) not in functions])
-                for item in functions.values():
-                    if not template_parameters(item):
-                        yield _Item(item, _parts(item), str(node.name))
-
-
-def _parts(function):
-    return [{"return_type": function.return_type}, function.params, function.body]
-
-
-def _reached(items):
-    """Those of ``items`` that code for the device has or names."""
-
-    def on_device(item):
-        qualifiers = {
-            str(word) for word in getattr(item.node, "qualifiers", None) or ()
-        }
-        return type(item.node).__name__ == "KernelNode" or bool(
-            _DEVICE_QUALIFIERS & qualifiers
-        )
-
-    pending = [
-        item
-        for item in items
-        if isinstance(item.node, FunctionNode) and on_device(item)
-    ]
-    by_name = {}
-    for item in items:
-        name = "operator" if item.name.startswith("operator") else item.name
-        by_name.setdefault(name, []).append(item)
-    reached = {id(item) for item in pending}
-    seen = {"operator"}
-    if pending:
-        pending += [i for i in by_name.get("operator", ()) if id(i) not in reached]
-    while pending:
-        item = pending.pop()
-        reached.add(id(item))
-        for word in item.words() - seen:
-            seen.add(word)
-            pending += [i for i in by_name.get(word, ()) if id(i) not in reached]
-    return [item for item in items if id(item) in reached]
-
-
 def _unknown_aliases(program):
     """The names of the aliases in ``program`` that stand for an unknown type, some of them for a known one elsewhere."""
     aliases = {}
@@ -159,7 +90,7 @@ def _unknown_aliases(program):
 def _named_alias(node, field, text, function, types, unknown):
     """The alias of an unknown type that ``text`` names as a type, or ``None``."""
     if not (
-        field in _TYPES
+        field in TYPE_FIELDS
         or "<" in text
         or isinstance(node, FunctionCallNode)
         and (field == "name" or node.name in _SIZES)
@@ -181,27 +112,30 @@ def _named_alias(node, field, text, function, types, unknown):
 def refuse_unknown_types(program, types, refuse):
     """Call ``refuse`` for each type in the device code of ``program`` that could not be told, outside of templates.
 
-    ``types`` is a ``TypeReader`` of ``program``.
+    ``types`` is a ``TypeReader`` of ``program``. The result tells whether other functions with such a type are marked
+    as functions of the host now.
     """
     unknown = _unknown_aliases(program)
-    items = list(_items(program))
-    if not unknown and not any(_is_unknown(*text) for i in items for text in i.texts):
-        return
-    reached = {id(item) for item in _reached(items)}
+    items = [
+        (node, list(_texts(device_parts(node)))) for node in program_items(program)
+    ]
+    if not unknown and not any(
+        _is_unknown(*text) for _, texts in items for text in texts
+    ):
+        return False
+    used = used_on_device(program)
+    has_device_code = any(isinstance(node, FunctionNode) for node in used.values())
+    marked = False
     reasons = {}
-    for item in items:
-        function = item.node
-        if not isinstance(function, FunctionNode):
+    for item, texts in items:
+        function = item
+        if not isinstance(item, FunctionNode):
             function = FunctionNode("void", "", [], [])
-        if item.owner is not None:
-            types.owners[id(function)] = (function, item.owner)
-        for node, field, text in item.texts:
+        elif getattr(item, "member_of", None) is not None:
+            types.owners[id(item)] = (item, item.member_of)
+        is_used, subjects = id(item) in used, []
+        for node, field, text in texts:
             if field == "alias_type":
-                continue
-            if id(item) not in reached and not (
-                # The initializer of a variable is written for every target.
-                isinstance(item.node, VariableNode) and field != "vtype"
-            ):
                 continue
             if _is_unknown(node, field, text):
                 subject = "decltype(...)" if text == "decltype" else text
@@ -211,10 +145,25 @@ def refuse_unknown_types(program, types, refuse):
                 )
             if subject:
                 named = field == "vtype" and isinstance(node, VariableNode)
-                subject = f"{text} {node.name}" if named else subject
-                reasons[f"'{subject}': the type of the expression cannot be told"] = (
-                    None
-                )
+                subjects.append(f"{text} {node.name}" if named else subject)
+                # The initializer of a variable is written for every target.
+                if is_used or isinstance(item, VariableNode) and field != "vtype":
+                    reasons[
+                        f"'{subjects[-1]}': the type of the expression cannot be told"
+                    ] = None
+        if is_used or not subjects or not has_device_code:
+            continue
+        if isinstance(item, StructNode):
+            item.members = [
+                member
+                for member in item.members or []
+                if not _is_unknown(member, "vtype", str(getattr(member, "vtype", "")))
+            ]
+        elif isinstance(item, FunctionNode):
+            item.runs_on_host = marked = True
+            # A member function can have the qualifier of a device without a use on one.
+            item.qualifiers = without_device_qualifiers(item)
     types.place = None
     for reason in reasons:
         refuse(reason)
+    return marked

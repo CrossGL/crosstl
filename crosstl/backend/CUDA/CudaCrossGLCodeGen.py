@@ -398,8 +398,6 @@ class CudaToCrossGLConverter(
                 ast_node, TypeReader(ast_node), self.refuse_import
             )
         drop_unreferenced_functions(ast_node)
-        if "decltype" in words:
-            refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import)
         if "numeric_limits" in words:
             resolve_numeric_limits(ast_node, self.parsed_functions)
         if any(MINIFLOAT.fullmatch(word) for word in words):
@@ -432,6 +430,10 @@ class CudaToCrossGLConverter(
         )
         lower_struct_methods(ast_node, self.refuse_import)
         drop_unused_static_variants(ast_node)
+        if "decltype" in words and refuse_unknown_types(
+            ast_node, TypeReader(ast_node), self.refuse_import
+        ):
+            self.host_functions = host_functions(ast_node)
         reach_anonymous_members(ast_node, TypeReader(ast_node), self.refuse_import)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(

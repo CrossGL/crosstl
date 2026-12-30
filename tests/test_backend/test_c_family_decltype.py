@@ -715,3 +715,147 @@ def test_an_unknown_type_that_no_kernel_uses_is_not_refused(
     assert "o[1] = 1;" in crosstl.translate(
         str(path), backend="cgl", format_output=False
     )
+
+
+# A function body with a type that cannot be told, and a structure and a function that have it.
+UNKNOWN_BODY = (
+    f"{{ short** p = nullptr; const short** q = nullptr; {JOINED} ptr = nullptr; ptr = nullptr; "
+    "return x + (ptr != nullptr); }"
+)
+HOST = f"struct Host {{ int v; int operator+(int x) const {UNKNOWN_BODY} int read(int x) const {UNKNOWN_BODY} }};"
+DEVICE = HOST.replace("int operator", "__device__ int operator").replace(
+    "int read", "__device__ int read"
+)
+READ = f"int read(int x) {UNKNOWN_BODY}"
+PLAIN = "struct Plain { int v; __device__ int read(int x) const { return v + x; } };"
+# Programs whose kernel does not use the type, with what it stores.
+UNUSED = {
+    "an operator": (HOST, "int gain = 6; o[0] = gain + 1;", 7),
+    "a local variable": (HOST, "int read = 7; o[0] = read;", 7),
+    "members for the device": (DEVICE, "int read = 6; o[0] = read + 1;", 7),
+    "other members": (DEVICE, "Host h; h.v = 6; o[0] = h.v + 1;", 7),
+    "a member of another structure": (
+        HOST + PLAIN,
+        "Plain a; a.v = 3; o[0] = a.read(4);",
+        7,
+    ),
+    "a field": (
+        READ + " struct S { int read; };",
+        "S s; s.read = 7; o[0] = s.read;",
+        7,
+    ),
+    "a designator": (
+        READ + " struct S { int read; };",
+        "S s = {.read = 7}; o[0] = s.read;",
+        7,
+    ),
+    "an enumerator": (READ + " enum class E { read = 7 };", "o[0] = (int)E::read;", 7),
+    "a parameter": (
+        READ + " __device__ int same(int read) { return read; }",
+        "o[0] = same(7);",
+        7,
+    ),
+    "a variable of a loop": (
+        READ,
+        "for (int read = 0; read < 8; ++read) o[0] = read;",
+        7,
+    ),
+    "a variable of a condition": (
+        READ,
+        "o[0] = 7; if (int read = o[0]) o[0] = read; else o[0] = read + 1;",
+        7,
+    ),
+    "an overload for the host": (
+        READ.replace("int x", "int x, int y")
+        + " __device__ int read(int x) { return x; }",
+        "o[0] = read(7);",
+        7,
+    ),
+    "a free operator": (
+        "struct H { int v; }; " + READ.replace("read(", "operator+(H h, "),
+        "o[0] = 6; o[0] = o[0] + 1;",
+        7,
+    ),
+    "a function that the host calls": (
+        READ + " int main() { return read(1); }",
+        "o[0] = 7;",
+        7,
+    ),
+    "a field of a structure for the host": (
+        "struct H { decltype(open_file()) r; int v; };",
+        "int H = 7; o[0] = H;",
+        7,
+    ),
+}
+# Kernels that use it.
+USED = {
+    "an operator": (DEVICE, "Host h; h.v = 6; o[0] = h + 1;"),
+    "a member function": (DEVICE, "Host h; h.v = 6; o[0] = h.read(1);"),
+    "a member function without a qualifier": (
+        HOST,
+        "Host h; h.v = 6; o[0] = h.read(1);",
+    ),
+    "a pointer": (
+        DEVICE,
+        "Host h; Host* a = &h; h.v = 6; int read = 1; o[0] = a->read(read);",
+    ),
+    "a member function of a member function": (
+        DEVICE.replace("};", " __device__ int two() const { return *this + 2; } };"),
+        "Host h; h.v = 6; o[0] = h.two();",
+    ),
+    "a conversion": (
+        f"struct H {{ int v; __device__ operator int() const {{ int x = v; {UNKNOWN_BODY[1:]} }};",
+        "H h; h.v = 7; int x = h; o[0] = x;",
+    ),
+    "a constructor": (
+        f"struct H {{ int v; __device__ H(int x) {UNKNOWN_BODY.replace('return', 'v =')} }};",
+        "H h(7); o[0] = h.v;",
+    ),
+    "a static function": (
+        f"struct H {{ int v; static __device__ {READ} }};",
+        "o[0] = H::read(7);",
+    ),
+    "a call after a block": (
+        f"constexpr {READ}",
+        "{ int read = 3; o[0] = read; } o[0] = read(7);",
+    ),
+    "a call in the other branch": (
+        f"constexpr {READ}",
+        "if (o[1]) { int read = 3; o[0] = read; } else { o[0] = read(7); }",
+    ),
+    "a call before the variable": (
+        f"constexpr {READ}",
+        "o[0] = read(7); int read = 3; o[1] = read;",
+    ),
+    "a definition after its declaration": (
+        f"__device__ int read(int x); {READ}",
+        "o[0] = read(7);",
+    ),
+    "a field of a field": (
+        f"extern short** p; extern const short** q; struct H {{ {JOINED} r; int v; }}; "
+        "struct S { H h; }; using T = S;",
+        "T s; s.h.v = 7; o[0] = s.h.v;",
+    ),
+}
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("case", UNUSED)
+def test_what_no_kernel_uses_changes_nothing(tmp_path, suffix, case):
+    declarations, body, expected = UNUSED[case]
+    assert results(tmp_path, suffix, body, 1, declarations) == [expected]
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("case", USED)
+def test_what_a_kernel_uses_is_refused(tmp_path, suffix, case):
+    declarations, body = USED[case]
+    path = tmp_path / f"program{suffix}"
+    path.write_text(
+        f'{declarations}\nextern "C" __global__ void k(int* o) {{ {body} }}',
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        ImportRefused, match="the type of the expression cannot be told"
+    ):
+        crosstl.translate(str(path), backend="cuda", format_output=False)

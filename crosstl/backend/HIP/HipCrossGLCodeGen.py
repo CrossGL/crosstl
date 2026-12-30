@@ -703,7 +703,6 @@ class HipToCrossGLConverter(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
         )
         drop_unreferenced_functions(ast_node)
-        refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import)
         resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
         define_library_functions(
@@ -723,6 +722,8 @@ class HipToCrossGLConverter(
             self.collect_generated_matrix_helper_types(ast_node),
         )
         drop_unused_static_variants(ast_node)
+        if refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import):
+            self.host_functions = host_functions(ast_node)
         reach_anonymous_members(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
         )
