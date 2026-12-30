@@ -217,6 +217,7 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
     assert command[:3] == ["python", "-m", "tools.pytest_required"]
     assert {arg for arg in command if arg.startswith("tests/")} == {
         "tests/test_translator/test_metal_double_minmax.py::test_minmax_on_metal",
+        "tests/test_translator/test_cuda_qualified_float_arguments.py::test_narrowed_bounds_on_metal",
         "tests/test_translator/test_metal_double_pool.py::test_pool_on_metal",
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_overloads.py::test_metal_selected_overload",
