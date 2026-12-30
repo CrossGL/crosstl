@@ -549,6 +549,10 @@ class CudaToCrossGLConverter(
         else:
             return str(node)
 
+    def visit_TypedText(self, node):
+        """The value of a template parameter, which a function that is made from the template has in its place."""
+        return node.crossgl(self.generic_visit(str(node)))
+
     def lower_surface_read_destinations(self, program):
         """Write a read into a typed pointer as a read into the address of its first element.
 

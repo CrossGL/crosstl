@@ -634,6 +634,13 @@ class DirectXStageFeatureMixin:
         if not type_name:
             return None
         aliases = getattr(self, "hlsl_type_aliases", {})
+        # A bare name needs neither qualifier stripping nor a namespace lookup.
+        if (
+            type_name.__class__ is str
+            and type_name.isidentifier()
+            and type_name not in aliases
+        ):
+            return type_name if type_name in self.HLSL_SOURCE_BFLOAT16_TYPES else None
         seen = set()
         while True:
             normalized = re.sub(
