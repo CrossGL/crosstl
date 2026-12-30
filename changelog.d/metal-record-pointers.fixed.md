@@ -1,0 +1,1 @@
+- Read fields through Metal pointers to individual argument buffer records, keeping the index selected at the pointer declaration.

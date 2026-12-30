@@ -92,6 +92,8 @@ _EDGES = frozenset({"sv_tessfactor", "gl_tesslevelouter"})
 _FACTORS = _EDGES | {"sv_insidetessfactor", "gl_tesslevelinner"}
 _PATCH_OBJECTS = frozenset({"InputPatch", "OutputPatch"})
 _PIPELINE_ATTRIBUTES = frozenset({"partitioning", "outputtopology"})
+# Metal numbers a vertex function's attributes from 0 to 30.
+_ATTRIBUTE_LIMIT = 31
 _GLSL_DOMAINS = frozenset({"triangles", "quads", "isolines"})
 # A vertex attribute is a scalar or vector of these (MSL 4.1 section 5.2.3.1, "Vertex Function Input Attributes").
 _ATTRIBUTE_TYPE = re.compile(r"(?:float|half|int|uint|short|ushort|char|uchar)[234]?")
@@ -202,6 +204,12 @@ def _attribute_indices(entry, values):
             candidate += 1
         taken.add(candidate)
         indices.append(candidate)
+    if taken and max(taken) >= _ATTRIBUTE_LIMIT:
+        raise MetalPostTessellationError(
+            entry,
+            f"its control-point and patch-constant members take attribute {max(taken)}, and Metal has "
+            f"{_ATTRIBUTE_LIMIT}",
+        )
     return indices
 
 
@@ -599,6 +607,8 @@ class MetalPostTessellationMixin:
                 count = self.literal_int_value(
                     type_node.size, self.literal_int_constants
                 )
+            if not count:
+                yield path, str(self.map_type(type_node)), location
             for index in range(count or 0):
                 yield from self.metal_patch_leaves(
                     type_node.element_type,

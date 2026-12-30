@@ -1455,7 +1455,8 @@ def _pointee(text):
 
 
 def _parameter_pattern(bound):
-    return re.compile(rf"\b(?:{'|'.join(map(re.escape, bound))})\b")
+    # ``::M`` and ``Other::M`` name something else than the parameter ``M``.
+    return re.compile(rf"(?<!::)\b(?:{'|'.join(map(re.escape, bound))})\b")
 
 
 def _replace_words(text, bound, pattern=None):

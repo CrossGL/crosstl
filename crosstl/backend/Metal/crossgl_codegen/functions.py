@@ -815,9 +815,11 @@ class MetalFunctionMixin:
             self.local_integral_constant_bindings
         )
         self.template_binding_shadow_scopes.append(set())
+        names = self.saved_identifier_scope()
         try:
             return self.generate_function_body(body, indent, is_main)
         finally:
+            self.restore_identifier_scope(names)
             self.template_binding_shadow_scopes.pop()
             self.current_variable_types = previous_variable_types
             self.current_variable_type_qualifiers = previous_variable_type_qualifiers

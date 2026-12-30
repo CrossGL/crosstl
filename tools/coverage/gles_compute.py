@@ -10,6 +10,7 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
+    float_predicates,
     float_results,
     gles_atomics,
     gles_counters,
@@ -137,6 +138,16 @@ def accepts(result: Result) -> bool:
         or result.reference
         or not atomic_results.accepts(feature)
         or inputs != ("uin",)
+    ):
+        return False
+    if feature.name in float_predicates.GLES and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not float_predicates.vector_mask(feature)
+        or inputs != ("fin",)
+        or not re.search(r"\bfloat\s+fin\s*\[\s*\]\s*;", source)
+        or not re.search(r"\bint\s+outp\s*\[\s*\]\s*;", source)
     ):
         return False
     if feature.name in float_results.GLES and (
@@ -361,6 +372,7 @@ def compare(
         atomic = feature in gles_atomics.OPERATIONS
         sampled = feature if feature in gles_samplers.PROBES else None
         bit_reference = None
+        masks = None
         paired = None
         if feature in bit_queries.GLES:
             values = execution.inputs(names[0])
@@ -369,6 +381,14 @@ def compare(
             )
             if bit_reference is None:
                 return {"unrun": "unexpected ES bit query input size"}
+            inputs = [values.tobytes()]
+        elif feature in float_predicates.GLES:
+            if tuple(names) != ("fin",):
+                return {"unrun": "expected one floating-point input for a mask"}
+            values = execution.inputs("fin")
+            masks = float_predicates.es_words(feature, values, execution.THREADS)
+            if masks is None:
+                return {"unrun": "unexpected ES mask input size"}
             inputs = [values.tobytes()]
         elif feature in float_results.GLES:
             if tuple(names) != ("fin",):
@@ -398,6 +418,8 @@ def compare(
             count = 2 * execution.THREADS
         elif bit_reference is not None:
             count = bit_reference.size
+        elif masks is not None:
+            count = masks.size
         elif paired is not None:
             count = execution.THREADS * 8
         else:
@@ -417,8 +439,12 @@ def compare(
             if touched or reference[end:] != data[end:]:
                 return {"unrun": "its native probe did not produce a valid readback"}
             words = np.frombuffer(reference, dtype=np.uint32, count=count)
-            if paired is not None or bit_reference is not None:
-                if paired is not None:
+            if paired is not None or bit_reference is not None or masks is not None:
+                if masks is not None:
+                    ok, detail = float_predicates.check_native(
+                        masks, words, execution._UNWRITTEN, execution.THREADS, 3
+                    )
+                elif paired is not None:
                     ok, detail = float_results.check_native(
                         paired, words, count, execution._UNWRITTEN
                     )

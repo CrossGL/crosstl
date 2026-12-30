@@ -7,8 +7,10 @@ import operator
 from .model import Param, Signature, Type
 
 # Each row of the mask buffer holds one component across all invocations.
+_GLSL = {"isinf": "inf", "isnan": "nan"}
 _VECTOR = {
-    "glsl": (3, {"isinf": "inf", "isnan": "nan"}),
+    "glsl": (3, _GLSL),
+    "gles": (3, _GLSL),
     "spirv": (3, {"OpIsInf": "inf", "OpIsNan": "nan"}),
     "hlsl": (
         2,
@@ -49,11 +51,15 @@ _RUST_RELATIONS = {
     "Vec3::cmpge": "greaterThanEqual",
 }
 _RELATION_SIGNATURE = Signature(Type("bool", (3,)), (Param(Type("float", (3,))),) * 2)
+GLES = frozenset(_GLSL) | frozenset(_RELATIONS)
 
 
 def _relation(feature):
     """Only comparisons of two adjacent float triples returning one mask."""
-    if feature.language == "glsl" and feature.group == "vector-relational-functions":
+    if (
+        feature.language in ("glsl", "gles")
+        and feature.group == "vector-relational-functions"
+    ):
         name = feature.name
     elif feature.language == "rust" and feature.group == "vec3":
         name = _RUST_RELATIONS.get(feature.name)
@@ -102,6 +108,13 @@ def _rust_operation(feature):
 
 def _operation(feature, *, building=False):
     language = feature.language
+    if language == "gles" and (
+        feature.group != "common-functions"
+        or feature.counterpart
+        or feature.target
+        or feature.extension
+    ):
+        return None
     # Native SPIR-V instructions use a GLSL probe before disassembly.
     if (
         building
@@ -167,14 +180,34 @@ def prepare(result, runtime, names, inputs, threads):
     width = shape[0] if shape else span
     if len(inputs[0]) < threads + width - 1 or (shape and result.feature.counterpart):
         return None
+    return _classify(
+        inputs[0], threads, kind, span, shape, rust=result.feature.language == "rust"
+    )
+
+
+def es_words(name, values, threads):
+    """The linked ES host has already checked the exact signature and storage layout."""
+    import numpy as np
+
+    if name not in GLES or values.dtype != np.float32 or values.ndim != 1:
+        return None
+    if name in _RELATIONS:
+        return _compare(name, values, threads)
+    if len(values) < max(10, threads + 2):
+        return None
+    return _classify(values, threads, _GLSL[name], 1, (3,))
+
+
+def _classify(values, threads, kind, span, shape, *, rust=False):
+    import numpy as np
 
     # A uniform draw near zero yields only normal numbers. Exercise both
     # signs of zero, the smallest and largest normals, infinity and quiet NaN.
-    words = inputs[0].view(np.uint32)
+    words = values.view(np.uint32)
     cases = (0, 0x00800000, 0x7F7FFFFF, 0x7F800000, 0x7FC00001)
     words[:10:2] = cases
     words[1:10:2] = words[:10:2] | np.uint32(0x80000000)
-    if result.feature.language == "rust" and kind in ("normal", "subnormal"):
+    if rust and kind in ("normal", "subnormal"):
         # The native Rust method must distinguish both ends from zero and normal.
         words[10:14] = (1, 0x007FFFFF, 0x80000001, 0x807FFFFF)
     if shape:

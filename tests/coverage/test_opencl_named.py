@@ -1,0 +1,241 @@
+"""Original HLSL, Slang and WGSL scalar buffers beside named PoCL arguments."""
+
+import os
+from dataclasses import replace
+
+import pytest
+
+from tools.coverage import (
+    execution,
+    glsl_opencl_desktop,
+    opencl_compute,
+    opencl_named,
+    pairs,
+    probes,
+    report,
+    validators,
+)
+from tools.coverage import vulkan_to_opencl as host
+from tools.coverage.model import PAIR, DirectCompute, Feature, Result
+
+_ORIGINS = ("hlsl", "slang", "wgsl")
+_ARRAY = Feature(
+    "opencl", "type", "array-initializer", None, "OpTypeArray OpConstantComposite"
+)
+_LOGIC = Feature(
+    "opencl", "control-flow", "short-circuit-logic", None, "OpLogicalAnd OpLogicalOr"
+)
+
+
+def _raw(language, target=_ARRAY):
+    source = replace(target, language=language)
+    original = probes.build(source, language)
+    return Result(
+        source,
+        PAIR,
+        "supported",
+        into="opencl",
+        sources=(original.source, "kernel"),
+        direct=DirectCompute(source, original.source),
+    )
+
+
+def _changed(row, source):
+    return replace(
+        row, sources=(source, row.sources[1]), direct=DirectCompute(row.feature, source)
+    )
+
+
+@pytest.mark.parametrize("language", _ORIGINS)
+def test_only_preserved_sources_and_private_invocation_addresses(language):
+    row = _raw(language)
+    source, _ = row.sources
+    assert host.matches(row.feature, _ARRAY) and execution.executable(row)
+    assert opencl_named.inputs(language, source) == ["iin"]
+    assert not host.matches(row.feature, replace(_ARRAY, stage="vertex"))
+    assert not host.matches(row.feature, replace(_ARRAY, name="array"))
+    assert not host.accepts(replace(row, reference="opencl"))
+    assert not host.accepts(replace(row, partner_target="vulkan"))
+    assert not host.accepts(replace(row, direct=None))
+    assert not host.accepts(replace(row, storage_offset=1))
+    assert not host.accepts(replace(row, sources=(source + "\n", "kernel")))
+    for other in set(_ORIGINS) - {language}:
+        assert not host.accepts(_changed(row, _raw(other).sources[0]))
+    binding = {
+        "hlsl": ("register(u1)", "register(u0)"),
+        "slang": ("float> outp;", "float> outp : register(u3);"),
+        "wgsl": ("@group(0)", "@group(1)"),
+    }
+    for old, new in (
+        binding[language],
+        ("1, 1, 1", "1, 2, 1"),
+        ("id.x;", "id.y;"),
+        ("iin[i]", "iin[0]"),
+        ("outp[i]", "outp[i+1]"),
+        ("outp[i]", "id.x = 0; outp[i]"),
+        ("outp[i]", "i++; outp[i]"),
+        ("outp[i]", "unsafe(&(iin[i])); outp[i]"),
+        ("outp[i]", "outp /* hidden */ [i]"),
+    ):
+        assert old in source
+        assert not host.accepts(_changed(row, source.replace(old, new)))
+
+
+@pytest.mark.parametrize("language", _ORIGINS)
+def test_no_opengl_replay_or_translation_without_a_native_compiler(
+    language, monkeypatch
+):
+    row = _raw(language)
+    monkeypatch.setattr(host.lowering, "can_lower", lambda lang: lang != language)
+    monkeypatch.setattr(
+        opencl_compute, "_batch", lambda *_: pytest.fail("ran without a reference")
+    )
+    (missing,), used = execution.run([row], host.RUNTIME)
+    assert (
+        not used and not missing.runtime and validators.TOOLS[language] in missing.unrun
+    )
+    assert execution.idle([missing]) == [f"{language} to opencl"]
+    for selection in (glsl_opencl_desktop.RUNTIME, *host.DEVICES):
+        (skipped,), used = execution.run([row], selection)
+        assert not used and skipped.unrun == host.NOT_SELECTED
+        assert not execution.idle([skipped])
+
+
+def test_last_word_and_truncated_receipts_on_both_devices(tmp_path, monkeypatch):
+    row = _raw("slang")
+    valid = host.shared.scalar_words(row.feature).tolist()
+    assert len(valid) == 64
+    bad = valid.copy()
+    bad[-1] ^= 1
+    exact = {"words": valid, "version": "source", "matched": True}
+
+    def compare(receipt):
+        ((_, result),) = host.compare([(0, row)], {0: receipt}, tmp_path, host.DEVICES)
+        return result
+
+    monkeypatch.setattr(
+        opencl_compute,
+        "_batch",
+        lambda *_: pytest.fail("dispatched on missing or wrong last input"),
+    )
+    for words in (valid[:-1], bad):
+        result = compare({**exact, "words": words})
+        assert not result.runtime and result.unrun
+        if words == bad:
+            assert "Word 63:" in result.unrun
+    monkeypatch.setattr(
+        opencl_compute,
+        "_batch",
+        lambda *_: {0: {"words": valid[:-1], "version": "target"}},
+    )
+    short = compare(exact)
+    assert not short.runtime and "no translated" in short.unrun
+    monkeypatch.setattr(
+        opencl_compute, "_batch", lambda *_: {0: {"words": bad, "version": "target"}}
+    )
+    changed = compare(exact)
+    assert changed.runtime == host.RUNTIME and changed.outcome == "wrong"
+    assert "Word 63:" in changed.detail
+
+
+def _pair(language, target):
+    source = replace(target, language=language)
+    original = probes.build(source, language)
+    assert validators.validate(
+        language, original.source, "compute", original.entry
+    ).accepted
+    row = pairs.run_pair(source, language, "opencl", target)
+    assert execution.executable(row) and row.sources[0] == original.source
+    assert row.validator == "clang"
+    return row
+
+
+def _controls(language):
+    row = _pair(language, _ARRAY)
+    source, kernel = row.sources
+    logic = _pair(language, _LOGIC)
+    yield row, ""
+    yield logic, ""
+    store = next(line for line in kernel.splitlines() if "outp[i] = " in line)
+    for before, after, reason in (
+        ("8.0f", "9.0f", "Word 3:"),
+        (store, "", "Word 0:"),
+        (store, store + " if (i == 63u) outp[i] = 0.0f;", "unverified OpenCL"),
+        (store, store + " iin[i]++;", execution._BROKEN["memory-corruption"]),
+        ("outp[i]", "outp[0]", "unverified OpenCL"),
+        ("get_global_id(0)", "get_global_id(2)", "unverified OpenCL"),
+        ("int* iin", "uint* iin", "unverified OpenCL"),
+    ):
+        assert before in kernel
+        yield replace(row, sources=(source, kernel.replace(before, after))), reason
+    source2, kernel2 = logic.sources
+    signature = "__global float* fin, __global int* iin"
+    assert signature in kernel2
+    swapped = kernel2.replace(signature, "__global int* iin, __global float* fin")
+    yield replace(logic, sources=(source2, swapped)), "unverified OpenCL"
+    # An identical bad array in the kernel and the reference proves neither.
+    bad = source.replace("8.0", "9.0")
+    assert bad != source
+    yield (
+        _changed(replace(row, sources=(source, kernel.replace("8.0f", "9.0f"))), bad),
+        "native probe diverged",
+    )
+    changed = source.replace("outp[i] =", "iin[i] = 19; outp[i] =")
+    assert changed != source
+    yield _changed(row, changed), "native probe changed"
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires DXC, slangc, naga, lavapipe and PoCL",
+)
+def test_unchanged_sources_and_fresh_buffers_across_compiler_environments(monkeypatch):
+    from tests.conformance import runner
+
+    monkeypatch.setenv("CROSSTL_CONFORMANCE_MESA", "host")
+    cases = [case for language in _ORIGINS for case in _controls(language)]
+    suite = runner.run_suite
+    environments = {}
+
+    def checked(members, targets, configs, selection, path, *, reference, environment):
+        assert targets == ["spirv"] and configs == ["strict"] and reference
+        for case in members:
+            lang = case.id.split("-", 1)[0]
+            text = case.src.read_text()
+            assert case.threads == case.out_count == 64 and case.group == 1
+            assert environment == validators.spirv_environment([text])
+            environments[lang] = environment
+        return suite(
+            members,
+            targets,
+            configs,
+            selection,
+            path,
+            reference=reference,
+            environment=environment,
+        )
+
+    monkeypatch.setattr(runner, "run_suite", checked)
+    results, used = execution.run([row for row, _ in cases], host.RUNTIME, workers=1)
+    assert set(used) == set(host.DEVICES) and len(results) == len(cases)
+    assert set(environments) == set(_ORIGINS)
+    assert not execution.idle(results, runtimes=host.RUNTIME)
+    assert {
+        "spirv-as",
+        "spirv-dis",
+        "spirv-val",
+        "dxc",
+        "slangc",
+        "naga",
+        "clang",
+    } <= execution.comparison_tools(results)
+    for (original, reason), result in zip(cases, results):
+        assert result.sources == original.sources
+        if reason.startswith(("native ", "unverified ")):
+            assert not result.runtime and reason in result.unrun, result
+        else:
+            assert result.runtime == host.RUNTIME
+            assert result.outcome == ("wrong" if reason else "supported")
+            assert reason in result.detail
+    for cell in report._pairs(results, [(lang, "opencl") for lang in _ORIGINS], True):
+        assert cell["executions"] == {host.RUNTIME: 5}

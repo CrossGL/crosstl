@@ -24,6 +24,8 @@ from .spirv_fragment_interlock import plan_fragment_interlock
 from .spirv_mesh_builtins import is_glsl_mesh_builtin_output_declaration
 from .workgroup_size_extents import EXTENT_CONSTANT_ATTRIBUTE, WORKGROUP_SIZE_BUILTIN
 
+_CONSTANT = frozenset({"const", "constant", "constexpr"})
+
 
 class SpirvModulePhaseMixin:
     """Module-emission phases of ``VulkanSPIRVCodeGen._generate_module``."""
@@ -56,9 +58,10 @@ class SpirvModulePhaseMixin:
             if not self.spirv_specialization_constant_attributes(constant)
         ] + [
             # ``static const int LOW = 7;`` is a variable of the program, but as constant as ``const int LOW = 7;``.
+            # So is ``constant int LOW = 7;`` of a Metal file.
             ConstantNode(variable.name, variable.var_type, variable.initial_value)
             for variable in getattr(ast, "global_variables", []) or []
-            if "const" in (getattr(variable, "qualifiers", None) or [])
+            if not _CONSTANT.isdisjoint(getattr(variable, "qualifiers", None) or [])
             and getattr(variable, "initial_value", None) is not None
             and not self.spirv_specialization_constant_attributes(variable)
         ]

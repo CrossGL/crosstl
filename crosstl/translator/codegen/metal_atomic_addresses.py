@@ -1,10 +1,10 @@
 """Addresses of vector components for Metal.
 
 MSL does not let a program take the address of a vector component ("address of vector element requested"), so neither
-``&v[i].z`` nor an atomic on ``reinterpret_cast<device atomic_uint*>(&v[i].z)`` can be written. A vector's components
-are stored in order, one scalar after another, in both the natural and the packed vector types (Metal Shading
-Language Specification, sections 2.2 and 2.2.3), so the component is addressed through the vector instead:
-``reinterpret_cast<device uint*>(&v[i]) + 2``.
+``&v[i].z`` nor an atomic on ``v[i].z`` or ``v[i][k]`` as ``reinterpret_cast<device atomic_uint*>(&v[i].z)`` can be
+written. A vector's components are stored in order, one scalar after another, in both the natural and the packed vector
+types (Metal Shading Language Specification, sections 2.2 and 2.2.3), so the component is addressed through the vector
+instead: ``reinterpret_cast<device uint*>(&v[i]) + 2``.
 """
 
 from __future__ import annotations
@@ -36,18 +36,30 @@ def _vector_address(codegen, vector):
 
 def metal_vector_component_address(codegen, target, address_space, scalar_type):
     """The address of ``target`` when it is one component of an integer vector, or ``None``."""
-    if not isinstance(target, MemberAccessNode):
+    if isinstance(target, MemberAccessNode):
+        vector = target.object_expr
+        index = _COMPONENTS.get(str(target.member))
+    elif isinstance(target, ArrayAccessNode):
+        vector = target.array_expr
+        index = target.index_expr
+    else:
         return None
-    index = _COMPONENTS.get(str(target.member))
     if index is None:
         return None
-    vector = target.object_expr
     mapped = codegen.map_type(codegen.expression_result_type(vector)) or ""
     match = _INTEGER_VECTOR.fullmatch(mapped)
-    if match is None or index >= int(match.group(1)):
+    if match is None or isinstance(index, int) and index >= int(match.group(1)):
         return None
     address = _vector_address(codegen, vector)
+    index = _index_text(codegen, index)
     return f"(reinterpret_cast<{address_space} {scalar_type}*>({address}) + {index})"
+
+
+def _index_text(codegen, index):
+    if isinstance(index, int):
+        return str(index)
+    text = codegen.generate_expression(index)
+    return text if text.isalnum() else f"({text})"
 
 
 def metal_component_address(codegen, target):
@@ -55,7 +67,7 @@ def metal_component_address(codegen, target):
     if isinstance(target, MemberAccessNode):
         vector, index = target.object_expr, _COMPONENTS.get(str(target.member))
     elif isinstance(target, ArrayAccessNode):
-        vector, index = target.array, target.index
+        vector, index = target.array_expr, target.index_expr
     else:
         return None
     if index is None:
@@ -71,9 +83,6 @@ def metal_component_address(codegen, target):
         vector, vector_type
     )
     const = "const " if readonly and space != "constant" else ""
-    if not isinstance(index, int):
-        index = codegen.generate_expression(index)
-        if not index.isidentifier() and not index.isdigit():
-            index = f"({index})"
+    index = _index_text(codegen, index)
     address = f"({const}{space} {match.group(1)}*){_vector_address(codegen, vector)}"
-    return f"({address})" if index in (0, "0") else f"({address} + {index})"
+    return f"({address})" if index == "0" else f"({address} + {index})"

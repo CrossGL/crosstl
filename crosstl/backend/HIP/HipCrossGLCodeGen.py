@@ -35,6 +35,7 @@ from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
 from ..CUDA.local_memory_spaces import drop_block_scope_externs
 from ..CUDA.local_records import refuse_local_records
+from ..CUDA.member_enumerations import lower_member_enumerations, settle_enumerations
 from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.numeric_limits import resolve_numeric_limits
@@ -685,6 +686,8 @@ class HipToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.statements)
+        lower_member_enumerations(ast_node)
+        settle_enumerations(ast_node)
         name_standard_functions(ast_node)
         separate_local_types(ast_node)
         # A lambda expression takes the types of what it captures along.
@@ -709,6 +712,7 @@ class HipToCrossGLConverter(
         )
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
+        settle_enumerations(ast_node, self.refuse_import)
         hoist_static_members_of_statements(ast_node)
         hoist_static_functions_of_statements(ast_node)
         refuse_local_records(

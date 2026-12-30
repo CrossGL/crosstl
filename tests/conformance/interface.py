@@ -594,6 +594,39 @@ def _spirv(text, _group, constants, slots):
 DISCOVER = {"metal": _metal, "hlsl": _hlsl, "glsl": _glsl, "spirv": _spirv}
 
 
+def _fixed_local_size(text, expected, declared, group):
+    """Require a literal Vulkan local size within the portable 128-lane limit."""
+    if (
+        not isinstance(expected, tuple)
+        or len(expected) != 3
+        or any(type(v) is not int or v < 1 for v in expected)
+        or expected[1] == 1
+        or expected[2] != 1
+        or type(declared) is not int
+        or declared != expected[0] * expected[1]
+        or declared > 128
+    ):
+        raise InterfaceChanged(
+            "Expected a fixed 2D local size matching the group width"
+        )
+    # A WorkgroupSize built-in overrides LocalSize. Check both when
+    # both are present and never assume a specialization default.
+    entry = re.search(r"OpEntryPoint\s+GLCompute\s+(%\S+)", text)[1]
+    modes = re.findall(
+        r"^\s*OpExecutionMode\s+(%\S+)\s+LocalSize\s+(\d+)\s+(\d+)\s+(\d+)\s*$",
+        text,
+        re.M,
+    )
+    if (
+        group != expected
+        or modes != [(entry, *map(str, expected))]
+        or re.search(r"\b(?:OpSpecConstant\w*|SpecId|LocalSizeId)\b", text)
+    ):
+        raise InterfaceChanged(
+            f"Expected literal SPIR-V local size {expected}, found {group}"
+        )
+
+
 def interface(
     path,
     target,
@@ -607,12 +640,17 @@ def interface(
     specialize_group_x=False,
     d3d12_queue=None,
     d3d12_cbv=None,
+    vulkan_local_size=None,
 ):
-    """Entry point, one-dimensional workgroup size, ordered storage slots and constants block of an artifact.
+    """Entry point, workgroup size, ordered storage slots and constants block of an artifact.
 
     ``input_count`` storage inputs occupy slots 0 through n-1, followed by the output at slot n; HLSL's are the
     registers of those numbers. ``slots``, when given, are instead the ``input_count + 1`` distinct slots of the
     inputs, in order, and of the output, and the result's ``bindings`` keep that order.
+
+    ``vulkan_local_size`` opts an original SPIR-V program into a fixed two-dimensional group.
+    Its dimensions must be explicit, match the reflected shape and multiply to ``source_group``.
+    Without it all workgroups remain one-dimensional.
 
     ``omitted_input`` is for SPIR-V coverage probes that never read the harness's single input.
     The shader must bind only the output at slot 1 and leave slot 0 vacant. The host still
@@ -621,6 +659,10 @@ def interface(
     ``constants`` says whether the case gives the host a constants block; the result's ``constants`` is then the
     block's ``slot`` (``None`` for push constants) and ``kind`` (``uniform`` or ``push``), and ``None`` otherwise.
     """
+    if vulkan_local_size is not None and (
+        target != "spirv" or spec_id_zero is not None or specialize_group_x
+    ):
+        raise InterfaceChanged("A fixed 2D local size requires unspecialized Vulkan")
     options = {}
     if d3d12_cbv is not None:
         if target != "hlsl" or not constants:
@@ -673,7 +715,9 @@ def interface(
             "The SPIR-V constants block shares a storage-buffer binding"
         )
     group = tuple(found["group"])
-    if min(group) < 1 or group[1:] != (1, 1):
+    if vulkan_local_size is not None:
+        _fixed_local_size(text, vulkan_local_size, source_group, group)
+    elif min(group) < 1 or group[1:] != (1, 1):
         raise InterfaceChanged(
             f"Only one-dimensional workgroups are supported, found {group}"
         )
