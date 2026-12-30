@@ -232,7 +232,7 @@ def test_translated_matrix_kernel_reaches_every_graphics_target(tmp_path):
             "value whose type the importer cannot determine",
         ),
         (
-            "float2x2 m = float2x2(f(s));",
+            "int2x2 m = int2x2(int(f(s)));",
             "conversion of an expression with side effects",
         ),
         (

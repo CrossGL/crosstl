@@ -601,3 +601,53 @@ def test_a_bug_for_a_lost_anchor_says_the_validator_accepts_the_translation():
         body = issues.bug_body(row, trip, row["features"], "CrossGL/crosstl")
         assert f"{accepted}, {keeps}" in body
         assert "rejects" not in body
+
+
+def test_metal_reflection_reports_keep_their_keys_and_describe_compiled_interfaces():
+    mismatch = "the vertex entry's results adds vertex_output user(clip0) float"
+    for direction, prefix, subject, digest in (
+        (
+            "input",
+            "after the round trip: the host interface changes: ",
+            "round trip through CrossGL",
+            "df09d6db3b01",
+        ),
+        (
+            "output",
+            "the host interface differs from the native Metal probe's: ",
+            "translation of the CrossGL probe",
+            "04a4e04494c1",
+        ),
+    ):
+        feature = feature_entry("clip-distance", "wrong", detail=prefix + mismatch)
+        row = backend_row("metal", direction, [feature])
+        repository = Repository()
+        report = coverage_report(row)
+        issues.reconcile(report, repository)
+        key = f"wrong/metal/{direction}/{digest}"
+        [bug] = [item for item in repository.issues if item.key == key]
+        assert (
+            f"The Metal compiler accepts both the native probe and the {subject}"
+            in bug.body
+        )
+        assert "AIR metadata" in bug.body and "host interface" in bug.body
+        assert "rejects" not in bug.body and "--execute" not in bug.body
+        assert prefix + mismatch in bug.body
+        assert issues.reconcile(report, repository) == []
+
+
+def test_compiler_errors_mentioning_host_interfaces_are_still_compiler_errors():
+    detail = (
+        "the host interface differs from the native Metal probe's: a different binding"
+    )
+    for language, direction, log in (
+        ("metal", "output", "error: " + detail),
+        ("metal", "output", "error: failed to compile\n" + detail),
+        ("metal", "input", detail),
+        ("hlsl", "output", detail),
+    ):
+        row = backend_row(
+            language, direction, [feature_entry("f", "wrong", detail=log)]
+        )
+        body = issues.bug_body(row, log, row["features"], "o/r")
+        assert "rejects" in body and "AIR metadata" not in body

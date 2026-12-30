@@ -91,6 +91,10 @@ _COMPONENTS = {
     "ushort": "unsigned short",
     "longlong": "long long",
 }
+_FLOAT_CONVERSIONS = {
+    "__half2float": {"__half", "half"},
+    "__bfloat162float": {"__nv_bfloat16", "__hip_bfloat16"},
+}
 _SAME_AS_ARGUMENTS = frozenset({"min", "max", "abs"})
 
 
@@ -174,6 +178,17 @@ def component_type(vtype, member):
 
 def function_type(name, arguments):
     """The type that the library function ``name`` returns for ``arguments`` of the given types, or ``None``."""
+    # Only the scalar SDK signatures prove that a conversion already
+    # produced a float. A user overload or an unresolved type cannot.
+    parameters = _FLOAT_CONVERSIONS.get(name.removeprefix("::"))
+    if parameters and len(arguments) == 1:
+        words = [
+            word
+            for word in str(arguments[0] or "").replace("&", " ").split()
+            if word not in ("const", "volatile")
+        ]
+        if len(words) == 1 and words[0] in parameters:
+            return "float"
     name = re.sub(r"^(?:::)?(?:std::)?", "", name)
     if _FLOAT_FUNCTIONS.fullmatch(name):
         return "float"

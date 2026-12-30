@@ -588,3 +588,31 @@ def test_hull_record_array_members_with_locations_compile_and_run(tmp_path):
     assert (
         list(struct.iter_unpack("<4e", written["main_tessellation_factors"])) == factors
     )
+
+
+TWO_HULLS = """
+struct Point { float4 position : SV_Position; };
+struct Factors { float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };
+Factors factors(InputPatch<Point, 3> patch) {
+    Factors output;
+    output.edges[0] = output.edges[1] = output.edges[2] = output.inside = 2.0;
+    return output;
+}
+[shader("hull")] [domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+[outputcontrolpoints(3)] [patchconstantfunc("factors")]
+Point Same(InputPatch<Point, 3> patch, uint id : SV_OutputControlPointID) { return patch[id]; }
+[shader("hull")] [domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+[outputcontrolpoints(3)] [patchconstantfunc("factors")]
+Point Moved(InputPatch<Point, 3> patch, uint id : SV_OutputControlPointID) {
+    Point output = patch[id];
+    output.position.x += 1.0;
+    return output;
+}
+"""
+
+
+def test_each_hull_shader_of_a_library_becomes_a_kernel(tmp_path):
+    source = tmp_path / "library.hlsl"
+    source.write_text(TWO_HULLS, encoding="utf-8")
+    metal = crosstl.translate(str(source), "metal", format_output=False)
+    assert re.findall(r"\bkernel void (\w+)\(", metal) == ["Same", "Moved"]

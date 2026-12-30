@@ -14,6 +14,7 @@ from .array_utils import (
     evaluate_literal_int_expression,
     split_array_type_suffix,
 )
+from .entry_captures import visible_in_helpers
 from .generic_function_utils import (
     generic_function_call_name,
     generic_function_definition_name,
@@ -301,6 +302,7 @@ class MetalFunctionDependencyMixin:
                 )
                 if getattr(parameter, "name", None)
             }
+            stage_parameters = visible_in_helpers(ast, stage, stage_parameters)
             for parameter in stage_parameters.values():
                 parameter_nodes[parameter.name] = parameter
 

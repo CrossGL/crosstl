@@ -19,6 +19,10 @@ from contextlib import contextmanager
 from typing import Iterable, Tuple
 
 from ..refusals import OpenGLRefusal
+from .glsl_sampler_limits import (
+    OPENGL_ES_310_MAX_COMBINED_TEXTURE_IMAGE_UNITS,
+    OPENGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,
+)
 
 __all__ = ["GLSLDescriptorSetBindingsMixin", "plan_descriptor_set_bindings"]
 
@@ -27,6 +31,8 @@ PlanEntry = Tuple[str, int, int, int, str]  # namespace, set, binding, count, na
 
 def plan_descriptor_set_bindings(
     entries: Iterable[PlanEntry],
+    *,
+    texture_limit: int = OPENGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,
 ) -> dict[tuple[str, int, int], int]:
     """Map ``(name, set, binding)`` of every entry to its OpenGL binding point."""
     by_namespace: dict[str, dict[tuple[int, int], tuple[int, list[str]]]] = {}
@@ -37,14 +43,15 @@ def plan_descriptor_set_bindings(
     plan: dict[tuple[str, int, int], int] = {}
     for namespace in sorted(by_namespace):
         groups = by_namespace[namespace]
-        assigned = _assign_namespace(groups)
+        limit = texture_limit if namespace == "texture binding" else None
+        assigned = _assign_namespace(groups, limit=limit)
         for key, (_, names) in groups.items():
             for name in names:
                 plan[(name, key[0], key[1])] = assigned[key]
     return plan
 
 
-def _assign_namespace(groups):
+def _assign_namespace(groups, *, limit: int | None = None):
     """Set-0 resources keep their binding; the others claim theirs if free, else the lowest free range."""
     order = sorted(groups)
     claimed: list[tuple[int, int]] = []
@@ -58,7 +65,8 @@ def _assign_namespace(groups):
         if key[0] == 0:
             continue
         start, width = key[1], groups[key][0]
-        if _free(claimed, start, width):
+        fits_limit = limit is None or start + width <= limit
+        if fits_limit and _free(claimed, start, width):
             claimed.append((start, start + width - 1))
             assigned[key] = start
         else:
@@ -124,7 +132,14 @@ class GLSLDescriptorSetBindingsMixin:
             entries = self.opengl_descriptor_set_plan_entries(ast)
         finally:
             self.structs_by_name = own_structs
-        self.opengl_descriptor_set_plan = plan_descriptor_set_bindings(entries)
+        texture_limit = (
+            OPENGL_ES_310_MAX_COMBINED_TEXTURE_IMAGE_UNITS
+            if getattr(self, "GLSL_ES_OUTPUT", False)
+            else OPENGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS
+        )
+        self.opengl_descriptor_set_plan = plan_descriptor_set_bindings(
+            entries, texture_limit=texture_limit
+        )
 
     def opengl_descriptor_set_plan_entries(self, ast) -> list[PlanEntry]:
         from .stage_utils import (

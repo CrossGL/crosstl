@@ -495,3 +495,25 @@ def test_a_program_that_reads_no_input_takes_an_empty_input_vertex(tmp_path, emi
     assert "_crossgl_empty" not in code
     assert "point GeometryInput input[1]" in _flat(code)
     _dxc(tmp_path, code)
+
+
+GLSL_VIEW = """#version 460
+#extension GL_EXT_multiview : require
+layout(points) in;
+layout(points, max_vertices = 1) out;
+layout(location = 0) out float eye;
+void main() {
+    eye = float(gl_ViewIndex);
+    gl_Position = gl_in[0].gl_Position;
+    EmitVertex();
+}
+"""
+
+
+def test_the_view_index_is_a_parameter(tmp_path):
+    source = tmp_path / "view.geom"
+    source.write_text(GLSL_VIEW, encoding="utf-8")
+    code = crosstl.translate(str(source), backend="directx", format_output=False)
+    assert re.search(r"uint viewIndex\s*:\s*SV_ViewID", code), code
+    assert "output.eye = float(int(viewIndex));" in code
+    _dxc(tmp_path, code, "gs_6_1")
