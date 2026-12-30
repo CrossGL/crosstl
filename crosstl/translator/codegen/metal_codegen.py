@@ -46,6 +46,7 @@ from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.atomic_volatile_memory import is_volatile_number
 from ..semantics.hub_types import iter_functions
 from ..semantics.metal_double_copies import copy_double_words
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
@@ -3437,9 +3438,12 @@ class MetalCodeGen(
                 name,
                 array_size,
             )
-        return format_c_style_array_declaration(
-            self.metal_coherent_texture_type(mapped_type, function_name, name), name
+        written_type = self.metal_coherent_texture_type(
+            mapped_type, function_name, name
         )
+        if is_volatile_number(node, raw_param_type):
+            written_type = f"volatile {written_type}"
+        return format_c_style_array_declaration(written_type, name)
 
     def validate_address_space_call(self, func_name, call_args):
         if func_name not in self.user_function_names:
