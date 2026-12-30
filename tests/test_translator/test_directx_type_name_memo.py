@@ -140,3 +140,52 @@ def test_memo_output_matches_uncached_mapping(monkeypatch, source):
         uncached.requires_hlsl_native_16_bit_types
         == memoized.requires_hlsl_native_16_bit_types
     )
+
+
+@pytest.mark.parametrize(
+    "mapped,resource,texture_or_image",
+    [
+        ("float3", False, False),
+        ("Texture2D<float4>", True, True),
+        ("FeedbackTexture2D<SAMPLER_FEEDBACK_MIN_MIP>", True, True),
+        ("RWTexture2D<uint>", True, True),
+        ("RasterizerOrderedTexture2D<float>", True, True),
+        ("SamplerState", True, False),
+        ("SamplerComparisonState", True, False),
+        ("RaytracingAccelerationStructure", True, False),
+    ],
+)
+def test_resource_queries_map_the_element_once(
+    monkeypatch, mapped, resource, texture_or_image
+):
+    generator = HLSLCodeGen()
+    generator.type_mapping["Payload"] = mapped
+    calls = []
+    original = generator.map_type
+
+    def counting(name, **kwargs):
+        if kwargs.get("memoized", True):
+            calls.append(name)
+        return original(name, **kwargs)
+
+    monkeypatch.setattr(generator, "map_type", counting)
+    assert generator.is_resource_parameter_type("Payload[2]") is resource
+    assert calls == ["Payload"]
+    calls.clear()
+    assert generator.is_texture_or_image_type("Payload[2]") is texture_or_image
+    assert calls == ["Payload"]
+
+
+def test_resource_queries_follow_mapping_and_native_16_bit_requirement():
+    generator = HLSLCodeGen()
+    assert not generator.is_resource_parameter_type("Payload")
+    generator.type_mapping["Payload"] = "SamplerComparisonState"
+    assert generator.is_resource_parameter_type("Payload")
+    assert not generator.is_texture_or_image_type("Payload")
+    for query in [
+        generator.is_resource_parameter_type,
+        generator.is_texture_or_image_type,
+    ]:
+        generator.requires_hlsl_native_16_bit_types = False
+        assert not query("half[4]")
+        assert generator.requires_hlsl_native_16_bit_types
