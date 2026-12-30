@@ -29,7 +29,6 @@ from collections import Counter
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_input_reads import stage_entries
-
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .opaque_structs import _is_opaque
 from .returned_offsets import return_offsets
@@ -42,7 +41,6 @@ from .rewrite import (
     iter_subtree_nodes,
     set_child,
 )
-
 from .scoped_walk import program_stages
 
 __all__ = [
