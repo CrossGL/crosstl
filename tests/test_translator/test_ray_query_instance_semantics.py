@@ -82,10 +82,16 @@ def _translate(tmp_path, source, suffix, backend):
 
 def test_glsl_lowers_instance_id_to_the_custom_index(tmp_path):
     code = _translate(tmp_path, CROSSGL, ".cgl", "opengl")
-    assert "data[0] = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);" in code
-    assert "data[1] = rayQueryGetIntersectionInstanceIdEXT(rq, true);" in code
-    assert "data[2] = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);" in code
-    assert "data[3] = rayQueryGetIntersectionInstanceIdEXT(rq, false);" in code
+    assert (
+        "data[0] = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));"
+        in code
+    )
+    assert "data[1] = uint(rayQueryGetIntersectionInstanceIdEXT(rq, true));" in code
+    assert (
+        "data[2] = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false));"
+        in code
+    )
+    assert "data[3] = uint(rayQueryGetIntersectionInstanceIdEXT(rq, false));" in code
 
 
 def test_spirv_lowers_instance_id_to_the_custom_index(tmp_path):
@@ -96,14 +102,14 @@ def test_spirv_lowers_instance_id_to_the_custom_index(tmp_path):
 
 def test_hlsl_instance_getters_keep_their_meaning_in_glsl(tmp_path):
     code = _translate(tmp_path, HLSL, ".hlsl", "opengl")
-    assert "= rayQueryGetIntersectionInstanceCustomIndexEXT(q, true);" in code
-    assert "= rayQueryGetIntersectionInstanceIdEXT(q, true);" in code
+    assert "= uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true));" in code
+    assert "= uint(rayQueryGetIntersectionInstanceIdEXT(q, true));" in code
 
 
 def test_glsl_instance_getters_import_with_dxr_names(tmp_path):
     code = _translate(tmp_path, GLSL, ".comp", "cgl")
-    assert "values[0] = rq.CommittedInstanceID();" in code
-    assert "values[1] = rq.CommittedInstanceIndex();" in code
+    assert "values[0] = int(rq.CommittedInstanceID());" in code
+    assert "values[1] = int(rq.CommittedInstanceIndex());" in code
 
 
 @pytest.mark.parametrize(

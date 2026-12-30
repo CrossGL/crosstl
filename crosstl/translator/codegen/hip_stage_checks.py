@@ -17,7 +17,7 @@ from .enum_utils import (
 )
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
-    iter_function_nodes,
+    generic_call_roots,
     raise_unresolved_generic_function_call,
 )
 from .generic_struct_utils import (
@@ -44,9 +44,7 @@ class HipStageCheckMixin:
 
     def reject_unsupported_generic_functions(self, ast_node):
         """Reject generic functions before emitting non-compilable HIP code."""
-        functions = list(iter_function_nodes(ast_node)) + list(
-            (self.generic_function_specializations or {}).values()
-        )
+        functions = generic_call_roots(self, ast_node)
         unresolved = collect_unresolved_generic_function_call_names(self, functions)
         if unresolved:
             raise_unresolved_generic_function_call(self, unresolved[0], "HIP")

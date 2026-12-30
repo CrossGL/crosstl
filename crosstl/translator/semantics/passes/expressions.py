@@ -47,6 +47,7 @@ from ..numeric_traits import lower_numeric_traits
 from ..output_argument_copies import copy_output_arguments
 from ..overlapping_references import share_overlapping_references
 from ..packed_functions import lower_packed_functions
+from ..pointed_locals import name_pointed_locals
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..program_words import ATOMIC_WORDS, MATRIX_TYPE_WORDS
@@ -123,6 +124,7 @@ def run(program, report, entry_point=None) -> None:
     write_after_assignments(program, report.target)
     if lower_local_references(program, report.target):
         write_to_chosen_places(program, report.target)
+    name_pointed_locals(program, report.target)
     share_overlapping_references(program, report.target)
     write_union_constructors(program, report.target)
     split_wide_union_members(program, report.target)

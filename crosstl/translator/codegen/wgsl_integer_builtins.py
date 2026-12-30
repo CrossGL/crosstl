@@ -171,7 +171,8 @@ def lower_integer_builtin_inputs(program, builtin_of) -> int:
                     entry.parameters[index] = received
                     declarations.extend(statements)
                     count += 1
-                continue
+                    continue
+                builtin = SAMPLE_MASK
             if builtin is None:
                 continue
             wgsl_lanes = 3 if builtin in VECTOR_COMPUTE_BUILTINS else 1

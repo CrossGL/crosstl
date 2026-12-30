@@ -1,0 +1,1 @@
+HLSL's product of a matrix element and a matrix, `m._22 * m`, scales the matrix. `transpose(a) * transpose(b)` of matrices that aren't square becomes `transpose(b * a)`, because Mesa's Vulkan drivers crash on the first form.

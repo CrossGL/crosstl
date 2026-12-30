@@ -316,6 +316,22 @@ def clone(node):
     return duplicate
 
 
+def separate_shared_nodes(root) -> None:
+    """Give every place of the tree ``root`` a node of its own: a pass that rewrites a shared one does so twice."""
+    seen, pending = {id(root)}, [root]
+    while pending:
+        node = pending.pop()
+        for field, key in child_slot_list(node):
+            child = get_child(node, field, key)
+            if not isinstance(child, A.ASTNode) or isinstance(child, A.TypeNode):
+                continue
+            if id(child) in seen:
+                child = clone(child)
+                set_child(node, field, key, child)
+            seen.add(id(child))
+            pending.append(child)
+
+
 def replace_identifier(node, name, value) -> None:
     """Put a copy of ``value`` in the place of each read of ``name`` under ``node``, whatever a scope declares."""
     for field, key in child_slot_list(node):

@@ -39,14 +39,16 @@ def crossgl_matrix_spelling(columns, rows, scalar="float", *, short_square=True)
     return f"{prefix}{columns}x{rows}"
 
 
-_CROSSGL_VECTOR = re.compile(r"(d?)vec([234])")
+# ``float4`` and ``double4`` are other names of ``vec4`` and ``dvec4``.
+_CROSSGL_VECTOR = re.compile(r"(?:(d?)vec|(float|double))([234])")
 
 
 def _vector_shape(spelling):
     match = _CROSSGL_VECTOR.fullmatch(str(spelling or "").strip())
     if match is None:
         return None
-    return ("double" if match.group(1) else "float"), int(match.group(2))
+    double = match.group(1) or match.group(2) == "double"
+    return ("double" if double else "float"), int(match.group(3))
 
 
 def _vector_spelling(scalar, width):
@@ -83,6 +85,26 @@ def crossgl_linear_algebra_product_type(left, right):
     if vector is None:
         return str(right).strip() if str(left).strip() in {"float", "double"} else None
     return _vector_spelling(scalar, columns) if vector[1] == rows else None
+
+
+def crossgl_matrix_function_type(name, arguments, type_of):
+    """Result spelling of the built-in function ``name`` that gives a matrix, or ``None``.
+
+    ``type_of`` gives the spelling of the type of one of ``arguments``.
+    """
+    if name not in {"transpose", "inverse", "matrixCompMult", "outerProduct"}:
+        return None
+    types = [type_of(argument) for argument in arguments]
+    if name == "outerProduct":
+        shapes = [_vector_shape(spelling) for spelling in types]
+        if len(shapes) != 2 or None in shapes:
+            return None
+        return crossgl_matrix_spelling(shapes[1][1], shapes[0][1], shapes[0][0])
+    shape = crossgl_matrix_shape(types[0]) if types else None
+    if name != "transpose" or shape is None:
+        return types[0] if shape is not None else None
+    scalar, columns, rows = shape
+    return crossgl_matrix_spelling(rows, columns, scalar)
 
 
 _CROSSGL_SCALARS = frozenset({"float", "double", "int", "uint", "half"})

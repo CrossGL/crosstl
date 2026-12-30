@@ -18,7 +18,8 @@ effect that would happen more or less than once. A function that no call names a
 
 ``thread float& at(thread float* p, int i) { return p[i]; }`` returns a reference, which CrossGL writes as the value
 type. Its calls are replaced as well when one of them is written to (``at(p, 2) = 5.0;``), for every target: the value
-a call returns cannot be assigned. A written call that has to stay is refused.
+a call returns cannot be assigned. A function that returns one of its references, ``return a > b ? a : b;``, makes a
+write to the choice, see :mod:`.conditional_places`. A written call that has to stay is refused.
 """
 
 from __future__ import annotations
@@ -28,10 +29,18 @@ from collections import Counter
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_input_reads import stage_entries
-from .hub_types import call_name, iter_functions, type_from_node
+from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .opaque_structs import _is_opaque
 from .returned_offsets import return_offsets
-from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .rewrite import (
+    call,
+    child_slots,
+    clone,
+    get_child,
+    is_pure,
+    iter_subtree_nodes,
+    set_child,
+)
 from .scoped_walk import program_stages
 
 __all__ = [
@@ -138,21 +147,16 @@ def _accessors(program, returns_pointers):
     written = set()
     for function in iter_functions(program):
         _written_calls(function, written)
+    written |= _referenced_calls(program)
     shared = _shared_names(program)
     for name, functions in named.items():
         function = functions[0]
         pointer = isinstance(function.return_type, (A.PointerType, A.ReferenceType))
-        if len(functions) == 1 and (
-            (pointer and returns_pointers)
-            or (
-                not pointer
-                and name in written
-                and _is_place(_returned(function, shared))
-            )
-        ):
-            value = _returned(function, shared, pointer)
-            if value is not None:
-                accessors[name] = (function, value)
+        if len(functions) > 1 or not (returns_pointers if pointer else name in written):
+            continue
+        value = _returned(function, shared, chooses=True)
+        if value is not None and (pointer or _is_place(value, function)):
+            accessors[name] = (function, value)
     return accessors
 
 
@@ -177,24 +181,72 @@ def _written_calls(node, found, ignored=()):
         _written_calls(get_child(node, field, key), found, ignored)
 
 
+def _referenced_calls(program):
+    """The names of the functions whose calls are given to ``inout`` parameters or named by local references."""
+    changing = {}
+    for function in iter_functions(program):
+        for position, parameter in enumerate(function.parameters or []):
+            if "inout" in (getattr(parameter, "qualifiers", None) or []):
+                changing.setdefault(function.name, set()).add(position)
+    found = set()
+    for function in iter_functions(program):
+        for node in iter_subtree_nodes(function.body):
+            if isinstance(node, A.VariableNode):
+                named = isinstance(node.var_type, A.ReferenceType)
+                places = [node.initial_value] if named else []
+            elif isinstance(node, A.FunctionCallNode):
+                given = changing.get(call_name(node), ())
+                places = [
+                    argument
+                    for position, argument in enumerate(node.arguments or [])
+                    if position in given
+                ]
+            else:
+                continue
+            for place in places:
+                while isinstance(place, (A.MemberAccessNode, A.ArrayAccessNode)):
+                    member = isinstance(place, A.MemberAccessNode)
+                    place = place.object_expr if member else place.array_expr
+                if isinstance(place, A.FunctionCallNode):
+                    found.add(call_name(place))
+    return found
+
+
 def _refuse_written_calls(program, target):
-    """Refuse an assignment to a call of a function that returns a number, a vector or a matrix."""
+    """Refuse an assignment to a call of a function that returns a number, a vector, a matrix or a structure."""
     written = set()
     functions = {}
     for function in iter_functions(program):
         _written_calls(function, written, ("&",))
         functions.setdefault(function.name, []).append(function)
+    written |= _referenced_calls(program)
+    structures = {struct.name for struct in iter_structs(program)}
     for name in sorted(written & set(functions)):
-        if all(type_from_node(f.return_type) is not None for f in functions[name]):
+        if all(
+            type_from_node(f.return_type) is not None
+            or getattr(f.return_type, "name", None) in structures
+            for f in functions[name]
+        ):
             raise WrittenCallError(
-                f"the value {name}() returns is assigned, and {name} is not a function that only returns an element or "
+                f"the value {name}() returns is changed, and {name} is not a function that only returns an element or "
                 "a member of what its parameters refer to; write through the parameter instead",
                 target=target,
             )
 
 
-def _is_place(value):
-    """Whether ``value`` is an element, a member or what a pointer points at, and so can be assigned."""
+def _is_place(value, function):
+    """Whether ``value`` can be assigned: a reference parameter, an element, a member, what a pointer points at, or a
+    choice of such."""
+    if isinstance(value, A.TernaryOpNode):
+        return all(
+            _is_place(side, function) for side in (value.true_expr, value.false_expr)
+        )
+    if isinstance(value, A.IdentifierNode):
+        return any(
+            parameter.name == value.name
+            and "inout" in (getattr(parameter, "qualifiers", None) or [])
+            for parameter in function.parameters or []
+        )
     return isinstance(value, (A.ArrayAccessNode, A.MemberAccessNode)) or (
         isinstance(value, A.UnaryOpNode) and value.operator == "*"
     )

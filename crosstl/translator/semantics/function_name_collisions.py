@@ -17,6 +17,7 @@ name appends ``_fn`` (then a number) to the old one and collides with no declare
 from __future__ import annotations
 
 from .. import ast as A
+from .builtin_input_reads import function_stage
 from .builtin_overload_shapes import calls_only_builtins_accept
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .hub_types import call_name
@@ -58,9 +59,20 @@ def _value_names(program):
 
 def _functions(program):
     """``(function, is_entry_point)`` for every function of ``program``."""
+    # A stage may also expose its entry at module scope. Name checks do
+    # not need a copy of the full helper list for every kernel.
+    stages = _stages(program)
+    entries = {id(getattr(stage, "entry_point", None)) for stage in stages}
     for function in getattr(program, "functions", None) or []:
-        yield function, False
-    for stage in _stages(program):
+        yield function, (
+            id(function) in entries
+            or function_stage(function) is not None
+            or any(
+                getattr(attribute, "name", None) == "stage_entry"
+                for attribute in getattr(function, "attributes", None) or []
+            )
+        )
+    for stage in stages:
         for function in getattr(stage, "local_functions", None) or []:
             yield function, False
         entry = getattr(stage, "entry_point", None)
@@ -222,9 +234,28 @@ def rename_functions(program, names, *, by_arity=False, keep_calls=frozenset()) 
         return {}
     functions = list(_functions(program))
     taken = _declared_names(program)
+    arities = _function_arities(functions, set(names))
+    builtin_calls = calls_only_builtins_accept(program, arities) if by_arity else set()
+    # Reserve locals during the existing call walk. Choosing a suffix before seeing all scopes
+    # can put a call behind a local or parameter with exactly the new name.
+    calls = []
+    seen = set()
+    for root in _call_roots(program, functions):
+        for node in _walk(root, seen):
+            if isinstance(node, (A.VariableNode, A.ConstantNode, A.ParameterNode)):
+                taken.add(node.name)
+            elif isinstance(node, A.FunctionCallNode):
+                old_name, type_arguments = _callee_parts(node)
+                if old_name not in arities or id(node) in keep_calls:
+                    continue
+                if by_arity and (
+                    _call_arity(node) not in arities[old_name]
+                    or id(node) in builtin_calls
+                ):
+                    continue
+                calls.append((node, old_name, type_arguments))
     renamed = {name: _fresh(name, taken) for name in names}
-    arities = _function_arities(functions, renamed)
-    builtin_calls = calls_only_builtins_accept(program, renamed) if by_arity else set()
+
     for function, entry in functions:
         if not entry and function.name in renamed:
             function.name = renamed[function.name]
@@ -239,23 +270,6 @@ def rename_functions(program, names, *, by_arity=False, keep_calls=frozenset()) 
                     )
                     for argument in attribute.arguments or []
                 ]
-    seen = set()
-    for root in _call_roots(program, functions):
-        for node in _walk(root, seen):
-            if not isinstance(node, A.FunctionCallNode):
-                continue
-            old_name, type_arguments = _callee_parts(node)
-            if old_name in renamed:
-                if by_arity and (
-                    _call_arity(node) not in arities[old_name]
-                    or id(node) in builtin_calls
-                ):
-                    continue
-                if id(node) in keep_calls:
-                    continue
-                _rename_call(
-                    node,
-                    call_name(node),
-                    renamed[old_name] + type_arguments,
-                )
+    for node, old_name, type_arguments in calls:
+        _rename_call(node, call_name(node), renamed[old_name] + type_arguments)
     return renamed
