@@ -1584,10 +1584,10 @@ class TypeReader:
                 if isinstance(item, ReturnNode) and item.value is not None
             ]
             found = self.type_of(values[0], function) if values else "void"
-            kind = type_spelling(found) if declared == "const auto &" else None
-            return (
-                found if kind is None else f"{kind.with_outer(kind.outer | {'const'})}"
-            )
+            if found is None or declared != "const auto &":
+                return found
+            kind = type_spelling(found)
+            return kind and str(kind.with_outer(kind.outer | {"const"}))
         finally:
             self._deducing.discard(id(function))
 

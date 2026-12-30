@@ -1308,3 +1308,15 @@ def test_deduced_variables_choose_overloads_with_their_qualifiers(
             argument == "a"
         ):  # The overloads that other arguments do not surely rule out stay.
             crosstl.translate(str(path), backend="cgl", format_output=False)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_a_deduced_result_that_cannot_be_told_gets_no_name(tmp_path, suffix):
+    path = tmp_path / f"program{suffix}"
+    path.write_text(
+        "__device__ const auto& read(int& x) { return missing(x); }\n"
+        'extern "C" __global__ void k(int* o) { int i = 1; o[0] = read(i); }',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing"):
+        crosstl.translate(str(path), backend="cuda", format_output=False)
