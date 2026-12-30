@@ -140,6 +140,7 @@ from . import (
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
+from .slang_heaps import SlangHeapProbe
 from .storage_probes import (
     BufferProbe,
     CounterProbe,
@@ -1571,6 +1572,11 @@ def _case(
         ),
         d3d12_cbv=cbv,
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
+        slang_heap=(
+            (receiver.operation, receiver.output and identity.endswith("-translated"))
+            if isinstance(receiver, SlangHeapProbe)
+            else None
+        ),
         storage_write=storage_write,
         storage_positions=storage_positions,
         image_update=update,
@@ -1696,6 +1702,10 @@ def _execute(
         dst_reference = None
         matrix_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        heap = isinstance(receiver, SlangHeapProbe)
+        if heap and runtime != "vulkan-lavapipe":
+            skipped[index] = "the descriptor probe requires lavapipe with storage-buffer array indexing"
+            continue
         if (
             isinstance(receiver, SlangWordProbe)
             and selection["spirv"][0][0].id != "vulkan-lavapipe"
@@ -2015,12 +2025,16 @@ def _execute(
                 # Reflected bindings could silently follow a misplaced block.
                 # Establish a native verdict before reporting the static disagreement.
                 rebound[index] = f"Translation not dispatched: {changed}"
-        block = (
-            receiver.operation in gles_vulkan.OFFSETS
-            if repeated
-            else declares_constants(runs_as, paths[0], input_count=len(data))
-        )
-        constants = CONSTANTS if block else None
+        if heap:
+            constants = receiver.constants()
+            block = constants is not None
+        else:
+            block = (
+                receiver.operation in gles_vulkan.OFFSETS
+                if repeated
+                else declares_constants(runs_as, paths[0], input_count=len(data))
+            )
+            constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
         native_slots = receiver.slots(False) if receiver else None
@@ -2078,15 +2092,15 @@ def _execute(
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
             )
-            if repeated:
-                # A second payload catches hard-coded values or exchanged image bindings.
+            if repeated or heap:
+                # A second payload catches hard-coded values or exchanged bindings.
                 second = repeats[identity] = f"alternate-{identity}"
                 probe, payload = receiver.alternate(constants)
                 alternate = _case(
                     second,
                     path,
                     runs_as,
-                    data,
+                    probe.inputs() if heap else data,
                     payload,
                     outputs,
                     group,
@@ -2124,8 +2138,13 @@ def _execute(
                     )
                 )
                 environments[second] = environments[identity]
-        if index in rebound or checked_layout or isinstance(receiver, SlangWordProbe):
-            # The Slang address table and pointer origin are checked in
+        if (
+            index in rebound
+            or checked_layout
+            or heap
+            or isinstance(receiver, SlangWordProbe)
+        ):
+            # The Slang pointer and descriptor accesses are checked in
             # each harness job before dispatch. Other layouts were checked above.
             continue
         rebound[index] = rebinding(
