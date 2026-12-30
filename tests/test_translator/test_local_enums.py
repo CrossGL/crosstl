@@ -147,6 +147,32 @@ VALUES = {
         "enum E { A = 5, B = A + 2, C = A * B }; o[0] = C; o[1] = (int)E::B;",
         [35, 7],
     ),
+    "outer enumerator in the initial value of one with its name": (
+        "",
+        "enum E { A = 3 }; { enum E { A = A + 2 }; o[0] = A; } o[1] = A;",
+        [5, 3],
+    ),
+    "outer and own enumerator in initial values": (
+        "enum E { A = 3 };",
+        "enum E { A = A + 2, B = A + 1 }; o[0] = A; o[1] = B;",
+        [5, 6],
+    ),
+    "outer enumerator before the own one": (
+        "",
+        "enum E { A = 3 }; { enum E { B = A + 2, A = 9 }; o[0] = A * 10 + B; } o[1] = A;",
+        [95, 3],
+    ),
+    "initial values on three levels": (
+        "enum E { A = 3 };",
+        "enum E { A = A + 2, B = A + 1 }; { enum E { B = B * 2, A = A + B, C }; o[0] = B * 100 + C; } "
+        "o[1] = A * 10 + B;",
+        [1218, 56],
+    ),
+    "initial value that is only the name": (
+        "",
+        "enum E { A = 3 }; { enum F { A = A, B, C = A + B }; o[0] = A * 10 + C; } o[1] = A;",
+        [37, 3],
+    ),
 }
 
 
@@ -179,6 +205,17 @@ def test_constants_of_the_output_do_not_meet_other_names(tmp_path, target, exten
     code = body("outer enumeration with other enumerators")
     assert "const int E_A = 3;" in code and "const int k_E_B = 5;" in code
     assert "(E_A + k_E_B)" in code
+
+
+def test_an_initial_value_reads_the_enumerators_before_it(tmp_path):
+    source = crossgl(
+        "enum E { A = 3 }; { enum E { A = E::A + 2, B = E::A + 1 }; o[0] = int(E::B); } o[1] = int(E::A);"
+    )
+    code = translate(tmp_path, source, "hlsl")
+    assert "static const int main_E_1_A = (main_E_A + 2);" in code
+    assert "static const int main_E_1_B = (main_E_1_A + 1);" in code
+    assert "o[0] = main_E_1_B;" in code.replace("int(main_E_1_B)", "main_E_1_B")
+    assert "o[1] = main_E_A;" in code.replace("int(main_E_A)", "main_E_A")
 
 
 def test_a_function_or_a_variable_may_have_the_name_of_an_output_constant(tmp_path):
