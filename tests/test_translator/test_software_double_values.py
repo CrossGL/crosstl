@@ -408,3 +408,25 @@ def test_fmin_fmax_choose_the_zero_sign_independently_of_operand_order(
     buffers = [("Q", [0, negative]), ("Q", [1] * 8)]
     expected = [negative, 0, 0, 0, negative, 0, negative, negative]
     assert _run(tmp_path, source, target, buffers, 2)[1] == expected
+
+
+@TARGETS
+def test_extrema_return_the_number_or_quiet_the_second_nan(tmp_path, target):
+    source = """
+    extern "C" __global__ void k(const double* a, double* o) {
+        unsigned i = blockIdx.x;
+        double x = a[i], y = a[1 - i];
+        o[5 * i] = fmin(x, y);
+        o[5 * i + 1] = fmax(x, y);
+        o[5 * i + 2] = fmin(x, -1.0);
+        o[5 * i + 3] = fmax(-1.0, x);
+        o[5 * i + 4] = x + y;
+    }
+    """
+    words = [0x7FF8000000000042, 0xFFF0000000000017]
+    first, second = (word | (1 << 51) for word in words)
+    number = 0xBFF0000000000000
+    expected = [second, second, number, number, first]
+    expected += [first, first, number, number, second]
+    buffers = [("Q", words), ("Q", [0] * len(expected))]
+    assert _run(tmp_path, source, target, buffers, 2)[1] == expected

@@ -1,7 +1,7 @@
 """CrossGL functions that compute with binary64 values in 64-bit integers.
 
 Each value is the ``uint64_t`` with its bits. The functions round to nearest, ties to even, keep subnormal values and
-signed zeros. Arithmetic quiets the first NaN operand while preserving its sign and payload. An invalid operation
+signed zeros. Basic arithmetic quiets the first NaN while preserving its sign and payload. An invalid operation
 without a NaN operand gives ``0x7FF8000000000000``. A conversion between formats keeps the sign and the leading bits of a
 NaN. :mod:`.software_doubles` calls these functions where a target has no such type.
 
@@ -402,14 +402,18 @@ _SOURCES = {
         "uvec2 words",
         "return (uint64_t(words.y) << 32u) | uint64_t(words.x);",
     ),
-    # A NaN gives way to a number. Of two zeros, min takes the negative one and max the positive one.
+    # A NaN gives way to a number. For two NaNs, match the quiet second
+    # payload in metal_double_minmax. Order negative zero below positive zero.
     "min": (
         "uint64_t",
         "uint64_t a, uint64_t b",
         f"""if (((a | b) << 1u) == 0ul) {{
         return a | b;
     }}
-    return {PREFIX}lt(b, a) || (a & {_SIZE}) > {_INFINITY} ? b : a;""",
+    if ((a & {_SIZE}) > {_INFINITY}) {{
+        return (b & {_SIZE}) > {_INFINITY} ? b | {_QUIET} : b;
+    }}
+    return {PREFIX}lt(b, a) ? b : a;""",
     ),
     "max": (
         "uint64_t",
@@ -417,7 +421,10 @@ _SOURCES = {
         f"""if (((a | b) << 1u) == 0ul) {{
         return a & b;
     }}
-    return {PREFIX}lt(a, b) || (a & {_SIZE}) > {_INFINITY} ? b : a;""",
+    if ((a & {_SIZE}) > {_INFINITY}) {{
+        return (b & {_SIZE}) > {_INFINITY} ? b | {_QUIET} : b;
+    }}
+    return {PREFIX}lt(a, b) ? b : a;""",
     ),
     "sign": (
         "uint64_t",
