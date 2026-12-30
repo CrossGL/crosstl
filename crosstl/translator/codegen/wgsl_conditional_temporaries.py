@@ -259,13 +259,16 @@ class WGSLConditionalTemporariesMixin:
             return operand
         written = isinstance(expr, (AssignmentNode, ArrayAccessNode)) and index == 0
         if isinstance(expr, FunctionCallNode):
-            function = self.resolve_function_overload(
-                self.expression_name(expr.function), expr.arguments
-            )
+            name = self.expression_name(expr.function)
+            function = self.resolve_function_overload(name, expr.arguments)
             parameters = list(getattr(function, "parameters", None) or [])
-            written = index < len(parameters) and parameter_writes_caller(
-                parameters[index]
-            )
+            if function is None:
+                # An atomic function gets the address of its memory.
+                written = index == 0 and str(name).startswith("atomic")
+            else:
+                written = index < len(parameters) and parameter_writes_caller(
+                    parameters[index]
+                )
         operand_type = self.expression_type(operand)
         if written or (
             operand_type is not None

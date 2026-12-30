@@ -4,7 +4,6 @@ from hashlib import sha1
 
 from ..ast import (
     ArrayAccessNode,
-    ArrayLiteralNode,
     MemberAccessNode,
     PointerType,
 )
@@ -1058,9 +1057,7 @@ class DirectXGlslBlockMixin:
                 "subscripts have side effects",
             )
         value_type = glsl_buffer_array_value_type(access)
-        rhs = None
-        if isinstance(value, ArrayLiteralNode):
-            rhs = self.hlsl_array_value_arguments.argument(value, value_type)
+        rhs = self.hlsl_array_value_arguments.argument(value, value_type)
         if rhs is None:
             rhs = self.generate_expression_with_expected(value, value_type)
 

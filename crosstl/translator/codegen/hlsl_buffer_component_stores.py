@@ -11,8 +11,7 @@ rejects ("expression is not assignable").
 vector's components contiguous), where ``size`` is the component's width in bytes. A compound assignment reads the
 component, combines and stores it. A swizzle that writes several components evaluates the right-hand side once into
 a temporary, splatting a scalar as GLSL does. 16- and 64-bit components move with ``Load<T>``/``Store<T>``
-(``hlsl_byteaddress_typed_access``). Booleans, which a buffer block holds as 32-bit integers that the existing
-paths convert, are left to those paths. Slang lowers buffer blocks to the same ``ByteAddressBuffer`` methods, so
+(``hlsl_byteaddress_typed_access``). A boolean is a 32-bit integer in a buffer block, 0 or 1. Slang lowers buffer blocks to the same ``ByteAddressBuffer`` methods, so
 :func:`slang_buffer_component_store` shares the lowering.
 """
 
@@ -42,6 +41,7 @@ _COMPONENTS = {
 }
 _WORD_TYPES = frozenset(
     {
+        "bool",
         "float",
         "int",
         "uint",

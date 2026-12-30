@@ -12,6 +12,7 @@ import re
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
 
@@ -148,7 +149,6 @@ def test_an_increment_or_component_write_names_what_it_changes(
     [
         ("v.xy = m[k].xy++;", "slang"),
         ("v.xy = m[k].xy++;", "directx"),
-        ("m[k++].xy++;", "vulkan"),
     ],
 )
 def test_an_increment_that_needs_a_second_evaluation_is_refused(
@@ -157,6 +157,17 @@ def test_an_increment_that_needs_a_second_evaluation_is_refused(
     with pytest.raises(Exception) as error:
         translate(tmp_path, KERNEL % statement, target)
     assert getattr(error.value, "project_diagnostic_code", None)
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_a_subscript_of_an_incremented_column_is_evaluated_once(tmp_path, target):
+    source = (
+        KERNEL.replace("mat3(a[0])", "mat3(a[0], a[1], a[2], 4, 5, 6, 7, 8, 9)")
+        % "m[k++].xy++; a[0] = m[1].x; a[1] = m[2].x; a[2] = float(k);"
+    )
+    buffers = [("f", [1.0, 0.0, 1.0, 0.0])]
+    values = kernel_values(tmp_path, source, target, buffers, 1, suffix=".comp")
+    assert values == [[5.0, 7.0, 2.0, 6.0]]
 
 
 VERTEX = """

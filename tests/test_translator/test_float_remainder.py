@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 REMAINDER = """shader P {
     compute {
@@ -107,9 +108,17 @@ def test_spirv_uses_frem_for_the_operator_and_fmod_for_mod(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["metal", "opengl"])
-def test_side_effecting_remainder_target_is_refused(tmp_path, backend):
-    with pytest.raises(Exception, match="float-remainder-assignment-unsupported"):
-        _translate(tmp_path, SIDE_EFFECT_TARGET, backend)
+def test_an_explicit_remainder_evaluates_the_target_once(tmp_path, backend):
+    code = _translate(tmp_path, SIDE_EFFECT_TARGET, backend)
+    assert code.count("k++") == 1
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_a_side_effecting_remainder_target_changes_once(tmp_path, target):
+    values = kernel_values(
+        tmp_path, SIDE_EFFECT_TARGET, target, [("f", [7.5, 3.0])], 1, suffix=".cgl"
+    )
+    assert values == [[2.5, 3.0]]
 
 
 @pytest.mark.parametrize("backend", ["slang", "directx"])
