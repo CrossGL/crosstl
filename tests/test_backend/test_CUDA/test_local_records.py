@@ -398,6 +398,12 @@ def test_values_that_no_function_can_take_are_refused(translate, body, message):
     assert getattr(refused.value, "code", None)
 
 
-def test_a_structure_with_plain_members_stays_as_it_was(translate):
-    code = translate(in_a_kernel("struct V { int a; }; V v; v.a = 1; o[0] = v.a;"))
+@pytest.mark.parametrize(
+    "members",
+    ["int a;", "int a; int b[(2)];", "alignas(16) int a;", "P<int, ((2))> b; int a;"],
+)
+def test_a_structure_with_plain_members_stays_as_it_was(translate, members):
+    body = f"struct V {{ {members} }}; V v; v.a = 1; o[0] = v.a;"
+    before = "template <typename T, int N> struct P { T n[N]; };\n"
+    code = translate(before + in_a_kernel(body))
     assert re.search(r"\bstruct V\b", code)

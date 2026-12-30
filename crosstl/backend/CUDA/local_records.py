@@ -13,7 +13,13 @@ from __future__ import annotations
 import re
 
 from ..common_ast import StructNode
-from .local_names import RECORD, names_only_types, outer_uses, visible_names
+from .local_names import (
+    _ATTRIBUTES,
+    RECORD,
+    names_only_types,
+    outer_uses,
+    visible_names,
+)
 from .member_definitions import Tokens, _is_scope
 from .static_local_memory import _nodes
 
@@ -151,8 +157,19 @@ def _records(source, opened, closed, record_at):
 
 
 def _needs_program_scope(source, record) -> bool:
-    body = source.text[record.opened + 1 : record.closed]
-    return bool(record.bases or {"(", "=", "{"} & set(body))
+    """Whether ``record`` has a base, or a member function or an initial value in its body."""
+    text, index = source.text, record.opened + 1
+    while index < record.closed:
+        if text[index] in ("(", "=", "{") and text[index - 1] not in _ATTRIBUTES:
+            return True
+        # An array size, a template argument and ``alignas(16)`` may have parentheses of their own.
+        behind = None
+        if text[index] == "<":
+            behind = source.closing_angle(index)
+        elif text[index] in ("(", "["):
+            behind = source.closing(index)
+        index = behind or index + 1
+    return bool(record.bases)
 
 
 def _uses_local_names(source, start, records, record_at) -> bool:
