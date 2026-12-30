@@ -863,13 +863,24 @@ def test_builtin_overload_edges_u64_mix_and_float_only():
 
     assert _infer_builtin_call_type("abs", ["u32"]) == "float"
     assert _infer_builtin_call_type("sign", ["u32"]) == "float"
-    assert _infer_builtin_call_type("abs", ["u64"]) is None
-    assert _infer_builtin_call_type("sign", ["u64"]) is None
+    assert _infer_builtin_call_type("abs", ["u64"]) == "double"
+    assert _infer_builtin_call_type("sign", ["u64"]) == "double"
     assert _infer_builtin_call_type("abs", ["i32"]) == "i32"
     assert _infer_builtin_call_type("sign", ["i64"]) == "i64"
     assert _infer_builtin_call_type("abs", ["double"]) == "double"
-    assert _eval_builtin_call("abs", [_Uint64(1)]) is None
-    assert _eval_builtin_call("sign", [_Uint64(1)]) is None
+
+    big_u64 = (1 << 53) + 1
+    abs_u64_0 = _eval_builtin_call("abs", [_Uint64(0)])
+    abs_u64_big = _eval_builtin_call("abs", [_Uint64(big_u64)])
+    sign_u64_0 = _eval_builtin_call("sign", [_Uint64(0)])
+    sign_u64_1 = _eval_builtin_call("sign", [_Uint64(1)])
+    sign_u64_big = _eval_builtin_call("sign", [_Uint64(big_u64)])
+    assert type(abs_u64_0) is float and abs_u64_0 == 0.0
+    assert type(abs_u64_big) is float and abs_u64_big == float(big_u64)
+    assert type(sign_u64_0) is float and sign_u64_0 == 0.0
+    assert type(sign_u64_1) is float and sign_u64_1 == 1.0
+    assert type(sign_u64_big) is float and sign_u64_big == 1.0
+
     abs_u = _eval_builtin_call("abs", [_Uint32(0)])
     sign_u = _eval_builtin_call("sign", [_Uint32(1)])
     assert type(abs_u) is float and abs_u == 0.0
@@ -907,3 +918,33 @@ def test_builtin_overload_edges_u64_mix_and_float_only():
     assert _infer_builtin_call_type("pow", ["float", "i64"]) is None
     assert _infer_builtin_call_type("pow", ["u64", "u32"]) is None
     assert _infer_builtin_call_type("pow", ["bool", "float"]) is None
+
+
+def test_uint64_sign_double_overload_sampler_array_limit(tmp_path):
+    template = """#version 460
+#extension GL_ARB_gpu_shader_int64 : require
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = {expr};
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {{
+    color = texture(tex[0], uv);
+}}
+"""
+    for accepted_expr in (
+        "80 + int(sign(uint64_t(0u)) / 2 == 0.5)",
+        "80 + int(sign(uint64_t(1u)) / 2 == 0.0)",
+        "80 + int((true ? 1 : sign(uint64_t(0u))) / 2 == 0.0)",
+    ):
+        ok_code = _translate(tmp_path, template.format(expr=accepted_expr))
+        assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in ok_code
+        _assert_glslang_accepts(tmp_path, ok_code)
+
+    for refused_expr in (
+        "80 + int(sign(uint64_t(1u)) / 2 == 0.5)",
+        "80 + int((true ? 1 : sign(uint64_t(0u))) / 2 == 0.5)",
+    ):
+        with pytest.raises(
+            OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+        ):
+            _translate(tmp_path, template.format(expr=refused_expr))

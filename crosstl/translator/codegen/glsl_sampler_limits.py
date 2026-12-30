@@ -483,10 +483,12 @@ def _infer_builtin_call_type(
     if len(arg_types) == 1:
         arg_type = arg_types[0]
         if func_name in {"abs", "sign"}:
-            if arg_type in {"bool", "u64"}:
+            if arg_type == "bool":
                 return None
             if arg_type == "u32":
                 return "float"
+            if arg_type == "u64":
+                return "double"
             return arg_type
         if func_name in _FLOAT_ONLY_UNARY_BUILTINS:
             return "float" if arg_type in _FLOAT_ONLY_ARG_TYPES else None
@@ -758,19 +760,14 @@ def _eval_builtin_call(
         if not _is_numeric(arg):
             return None
         if func_name == "abs":
-            if isinstance(arg, _Uint64):
-                return None
-            if isinstance(arg, _Uint32):
-                return abs(float(arg))
+            if _is_unsigned_int(arg):
+                return abs(float(int(arg)))
             if _is_exact_int(arg):
                 return _wrap_int(abs(int(arg)), bits=_int_bits(arg), unsigned=False)
             return abs(arg)
         if func_name == "sign":
-            if isinstance(arg, _Uint64):
-                return None
-            if isinstance(arg, _Uint32):
-                fval = float(arg)
-                return 1.0 if fval > 0.0 else (-1.0 if fval < 0.0 else 0.0)
+            if _is_unsigned_int(arg):
+                return 1.0 if int(arg) > 0 else 0.0
             if _is_exact_int(arg):
                 sign_val = 1 if arg > 0 else (-1 if arg < 0 else 0)
                 return _wrap_int(sign_val, bits=_int_bits(arg), unsigned=False)
