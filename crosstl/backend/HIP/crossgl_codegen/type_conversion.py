@@ -4,6 +4,7 @@ import re
 
 from ...CUDA.array_extents import declare_enumerators
 from ...CUDA.array_pointers import pointed_array
+from ...CUDA.enumerator_names import declare_scoped_enumeration
 from ...CUDA.libm_names import LIBM_BINARY32_FUNCTIONS
 
 
@@ -392,6 +393,7 @@ class HipTypeConversionMixin:
             "atan2f": "atan2",
             "fmaf": "fma",
             "__fmaf_rn": "fma",
+            "__fmaf_ieee_rn": "fma",
             "__fma_rn": "fma",
             "fmodf": "fmod",
             "fminf": "fmin",
@@ -520,6 +522,7 @@ class HipTypeConversionMixin:
         layouts = getattr(self, "emitted_buffer_layouts", None)
         if layouts is not None:
             layouts.alias(name, suffix.removeprefix(" : ") or "i32")
+        declare_scoped_enumeration(self.identifier_name_scopes, name, node)
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 

@@ -105,7 +105,7 @@ from .rust_program_analysis import RustProgramAnalysisMixin
 from .rust_rectangular_matrices import rectangular_matrix_definitions
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
-from .rust_resource_bindings import free_identifier_names, referenced_identifier_names
+from .rust_resource_bindings import program_identifiers
 from .rust_resource_calls import RustResourceCallMixin
 from .rust_result_types import RustResultTypeMixin
 from .rust_return_values import RustReturnValueMixin
@@ -481,8 +481,9 @@ class RustCodeGen(
         prepare_rust_gpu_ray_queries(self, ast)
         lower_rust_optix_reports(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
-        self.rust_referenced_names = referenced_identifier_names(ast)
-        self.rust_free_names = free_identifier_names(ast)
+        self.rust_referenced_names, self.rust_free_names, bindings = (
+            program_identifiers(ast)
+        )
         self.struct_member_types = {}
         self.collect_rust_gpu_struct_nodes(ast)
         self.rust_stage_values = {}
@@ -512,7 +513,7 @@ class RustCodeGen(
         self.rust_spec_constant_infos = spec_constant_infos(self, ast)
         self.static_variable_names = self.collect_static_variable_names(ast)
         self.static_symbol_names = self.build_static_symbol_names(
-            self.static_variable_names
+            self.static_variable_names, bindings
         )
         self.runtime_type_collisions = self.collect_runtime_type_collisions(ast)
         self.current_return_type = None
@@ -557,8 +558,7 @@ class RustCodeGen(
         self.lambda_capture_place_alias_stack = []
         self.force_move_lambda_depth = 0
         self.nested_lambda_capture_preclone_depth = 0
-        self.rust_referenced_names = referenced_identifier_names(ast)
-        self.rust_free_names = free_identifier_names(ast)
+        self.rust_referenced_names, self.rust_free_names, _ = program_identifiers(ast)
         self.reserve_explicit_rust_resource_bindings(ast)
         self.rust_entry_resource_params_by_function_id = (
             self.collect_rust_entry_resource_params(ast)

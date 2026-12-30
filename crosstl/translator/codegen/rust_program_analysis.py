@@ -157,10 +157,10 @@ class RustProgramAnalysisMixin:
         collect(node)
         return names
 
-    def build_static_symbol_names(self, names):
+    def build_static_symbol_names(self, names, bindings):
         """Map source static names to Rust-style uppercase static symbols."""
         symbol_names = {}
-        used_symbols = set()
+        used_symbols = {self.rust_identifier(name) for name in bindings if name}
         for name in sorted(names):
             symbol = self.uppercase_static_symbol_name(name)
             base_symbol = symbol

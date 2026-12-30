@@ -25,9 +25,9 @@ SIGNATURES = {
 }
 
 
-def accepts(feature):
+def accepts(feature, *, pair=False):
     return (
-        feature.language == "gles"
+        (feature.language == "gles" or pair and feature.language == "glsl")
         and feature.stage == "fragment"
         and feature.category == "function"
         and feature.name in SIGNATURES

@@ -392,8 +392,11 @@ resource probes sample known RGBA32F texels. The browser checks each sampler's
 type, array length and texture unit. Distinct patterns expose changes to the
 selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bounds
 constant for both observable shaders.
-A browser rejection of a native probe (such as a conditional between two structures)
-remains visible as an unrun comparison. The pair matrix keeps its original
+For structure selection the CrossGL input to the output row keeps both ternary
+expressions. Its WebGL reference selects the same whole structures with branches.
+The host checks the selected fields, the updated copy and the unchanged original.
+An input row still draws the original WebGL source. If the browser rejects its
+structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
 probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
@@ -515,6 +518,13 @@ worker. Both must pass the same counter and guard checks. Only a valid reference
 establish a translation error. The detail records both contexts and any desktop replay
 at a lower shader version. Original compiler validation still uses the published sources.
 
+Pairs for `texture`, `textureOffset`, `textureProj` and `textureProjOffset` keep the original
+buffer-based fragment programs. One triangle over a single-sample, one-pixel viewport gives
+the output slot one writer. The worker checks the stored sample, the colour attachment,
+guards and the unchanged input buffer. A separate translation of a four-pixel-wide UV gradient
+checks mip selection, projected coordinates and signed offsets. Both programs must run on each
+API before the pair can pass. Each feature still counts once.
+
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
 the uploaded data, every returned word and all image contents after the dispatch. A write to a
@@ -603,6 +613,17 @@ compile and link in the same ES 3.2 context without source changes. Each feature
 and version alongside the glslang diagnostic. In the translation matrix, the driver checks the target's
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
+
+`vulkan-lavapipe-to-opencl-pocl` compares desktop GLSL 4.60 scalar operators,
+control flow and types with the generated OpenCL C kernels. glslang receives the
+original compute shader with the declared workgroup size, storage bindings
+and version intact. The Vulkan conformance worker validates and dispatches
+its SPIR-V on lavapipe. The host checks every result word against an
+independent calculation before dispatching the translation on PoCL with
+the same inputs. Both devices must preserve the inputs and trailing guards.
+A missing reference or a disagreement with the independent calculation
+leaves the pair unmeasured. Signed zero and intentionally unwritten lanes
+remain observable. This profile provides Vulkan evidence for desktop GLSL.
 
 `opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
 The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against

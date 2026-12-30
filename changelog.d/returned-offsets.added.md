@@ -1,0 +1,1 @@
+- Functions that look for something in memory and return a pointer to it, `for (...) if (a[j] == v) return a + j;` or `while (*p != v) ++p; return p;`, translate to HLSL, SPIR-V, GLSL, WGSL and Slang. They return the distance from their parameter there. Before, only functions without a loop did.

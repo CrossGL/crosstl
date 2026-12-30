@@ -15,13 +15,21 @@ program's functions) is refused; a resource nothing refers to has no value to lo
 
 from __future__ import annotations
 
-from ..ast import FunctionCallNode, FunctionNode, IdentifierNode, ParameterNode
+from ..ast import (
+    ForInNode,
+    FunctionCallNode,
+    FunctionNode,
+    IdentifierNode,
+    ParameterNode,
+    VariableNode,
+)
 from ..semantics.helpers import helper_resource_names, is_helper
 from .ast_walk import walk_ast_values
 
 __all__ = [
     "PROMOTABLE_RESOURCE_KINDS",
     "free_identifier_names",
+    "program_identifiers",
     "referenced_identifier_names",
     "refuse_module_stage_interface",
     "refuse_unbound_rust_resource",
@@ -77,12 +85,13 @@ def _parameter_names(function):
     }
 
 
-def _used_names(function):
+def _used_names(function, names=None):
     """The names ``function`` refers to that are not its parameters, counting a name a local shadows as used.
 
     A generated helper only captures the workgroup memory its pass identifies, whatever its locals are called.
     """
-    names = referenced_identifier_names(getattr(function, "body", None))
+    if names is None:
+        names = referenced_identifier_names(getattr(function, "body", None))
     if is_helper(function):
         return frozenset(helper_resource_names(function, names))
     return names - _parameter_names(function)
@@ -90,18 +99,42 @@ def _used_names(function):
 
 def free_identifier_names(ast):
     """The names ``ast`` spells outside the functions that have a parameter of that name."""
-    functions = [
-        value for value in walk_ast_values(ast) if isinstance(value, FunctionNode)
-    ]
+    return program_identifiers(ast)[1]
+
+
+def program_identifiers(ast):
+    """Return all reads, free reads and names bound in functions.
+
+    Reserve the bindings for Rust patterns. A ``let`` or parameter whose name matches
+    a module constant is a pattern matching its value, even in a nested block.
+    Collect them while finding the resources each function can read.
+    """
+    functions = []
+    reads = set()
+    for value in walk_ast_values(ast):
+        if isinstance(value, IdentifierNode):
+            reads.add(value.name)
+        elif isinstance(value, FunctionNode):
+            functions.append(value)
     hidden = set()
     free = set()
+    bindings = set()
     for function in functions:
-        names = referenced_identifier_names(getattr(function, "body", None))
-        used = _used_names(function)
+        bindings.update(_parameter_names(function))
+        names = set()
+        for value in walk_ast_values(getattr(function, "body", None)):
+            if isinstance(value, IdentifierNode):
+                names.add(value.name)
+            elif isinstance(value, VariableNode):
+                bindings.add(value.name)
+            elif isinstance(value, ForInNode) and isinstance(value.pattern, str):
+                bindings.add(value.pattern)
+        used = _used_names(function, frozenset(names))
         free |= used
         hidden |= names - used
+    referenced = frozenset(reads)
     if not hidden - free:
-        return referenced_identifier_names(ast)
+        return referenced, referenced, bindings
     inside = {
         id(value)
         for function in functions
@@ -112,7 +145,7 @@ def free_identifier_names(ast):
         for value in walk_ast_values(ast)
         if isinstance(value, IdentifierNode) and id(value) not in inside
     }
-    return frozenset(free | outside)
+    return referenced, frozenset(free | outside), bindings
 
 
 def resource_parameters(entries, helpers, resources, owners):
