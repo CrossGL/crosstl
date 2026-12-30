@@ -1,0 +1,1 @@
+Enum constants in CUDA output are named after their enum, `Mode_Low` for `Mode::Low`, and HIP output no longer declares them a second time under their own names. Two enums with equal constants did not compile, and `Mode::Low` read a variable named `Low`.

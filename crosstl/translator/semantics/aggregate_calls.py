@@ -1,11 +1,13 @@
 """Function results that are arrays or structures, stored in a local where a target needs them several times.
 
 GLSL compares two arrays or structures with ``==`` whatever their expressions are, builds a structure around an array that
-a function returns, and chooses one of two arrays with ``?:`` (GLSL 4.60 sections 5.9, 5.4.3 and 5.9). Other targets
-write these out for each member or element, so the call would run once for each of them. They refused such a program.
+a function returns, and chooses one of two arrays with ``?:`` (GLSL 4.60 sections 5.9, 5.4.3 and 5.9). It also copies an
+array out of a structure that a function returns, ``a = f(x).values``. Other targets write these out for each member or
+element, so the call would run once for each of them. They refused such a program.
 
 :func:`store_aggregate_calls` gives such a call a local of its own in front of the statement: an operand of ``==`` or
-``!=``, for Metal and HLSL a member of a structure constructor, and for Metal a branch of ``?:``.
+``!=``, for Metal and HLSL a member of a structure constructor, for Metal a branch of ``?:``, and for the targets that
+cannot assign an array the call that a whole array is read from.
 
 The call moves to the start of its statement. A function without effects can always be moved, unless something in front of it
 changes what it reads. One with effects can be moved only if the statement evaluates nothing before it and evaluates it
@@ -24,7 +26,12 @@ from .array_values import (
     type_from_spelling,
 )
 from .compound_values import root_name
-from .hub_types import call_name, is_pure_callee, iter_functions
+from .hub_types import (
+    call_name,
+    element_type_node,
+    is_pure_callee,
+    iter_functions,
+)
 from .rewrite import (
     child_slots,
     clone,
@@ -34,12 +41,16 @@ from .rewrite import (
     set_child,
 )
 from .scoped_walk import program_stages
+from .struct_scalar_splats import struct_member_types
 
 __all__ = ["store_aggregate_calls"]
 
 _MEMBER_TARGETS = frozenset({"metal", "directx", "hlsl"})
 _CHOICE_TARGETS = frozenset({"metal"})
 _LIST_TARGETS = frozenset({"slang"})
+# Targets that copy an array element by element.
+_COPY_TARGETS = frozenset({"metal", "cuda", "hip", "opencl"})
+_ACCESSES = (A.MemberAccessNode, A.ArrayAccessNode)
 
 
 def store_aggregate_calls(program, target) -> int:
@@ -51,6 +62,7 @@ def store_aggregate_calls(program, target) -> int:
     storer = _CallStorer(program, target, functions)
     for function in functions:
         storer.own = _own_variables(function)
+        storer.types = _variable_types(program, function)
         storer.body(function, "body")
     return storer.count
 
@@ -64,6 +76,11 @@ class _CallStorer(StatementHoister):
         # The variables of the current function that only it can change, those the statement has read so far, and
         # whether it has read anything else.
         self.own, self.read, self.evaluated = set(), set(), False
+        self.types = {}
+        self.members = {
+            name: dict(members)
+            for name, members in struct_member_types(program).items()
+        }
         results = {}
         for function in functions:
             results.setdefault(function.name, []).append(
@@ -96,9 +113,16 @@ class _CallStorer(StatementHoister):
     def expression(self, owner, field, hoisted, slot, effects):
         value = owner[field] if isinstance(owner, list) else getattr(owner, field, None)
         if isinstance(value, A.ASTNode):
+            self._store_source(owner, value, hoisted, slot, effects)
             self._walk(value, hoisted, slot, effects)
 
     def _walk(self, node, hoisted, slot, effects):
+        if (
+            isinstance(node, A.AssignmentNode)
+            and not is_pure(node.target)
+            and self._is_independent(node.target, node.value)
+        ):
+            self._store_source(node, node.target, hoisted, slot, effects)
         if isinstance(node, A.AssignmentNode) and is_pure(node.target):
             # The value is computed before the store, whatever the place is.
             before = set(self.read), self.evaluated
@@ -121,6 +145,7 @@ class _CallStorer(StatementHoister):
                 # What moves keeps its order, so only what stays behind counts for the next one.
                 effects[0], self.read, self.evaluated = before
                 continue
+            self._store_source(node, child, hoisted, child_slot, effects)
             self._walk(child, hoisted, child_slot, effects)
         if isinstance(node, A.IdentifierNode):
             if node.name in self.own:
@@ -129,6 +154,70 @@ class _CallStorer(StatementHoister):
                 self.evaluated = True
         if self._acts(node):
             effects[0] = self.evaluated = True
+
+    def _store_source(self, node, child, hoisted, slot, effects):
+        """Store what a copy of the array that ``child``, an operand of ``node``, names would evaluate for each element.
+
+        That is the call in ``f(x).values`` and an index with effects, as in ``rows[i++]``.
+        """
+        if self.target not in _COPY_TARGETS or (
+            isinstance(node, _ACCESSES) and child is getattr(node, _base_field(node))
+        ):
+            return
+        path = [child]
+        while isinstance(path[-1], _ACCESSES):
+            path.append(getattr(path[-1], _base_field(path[-1])))
+        root = path.pop()
+        path.reverse()
+        if not path or not isinstance(self._path_type(root, path), A.ArrayType):
+            return
+        places = [(path[0], _base_field(path[0]))] if call_name(root) else []
+        places += [
+            (access, "index_expr")
+            for access in path
+            if isinstance(access, A.ArrayAccessNode) and not is_pure(access.index_expr)
+        ]
+        for access, field in places:
+            value = getattr(access, field)
+            if not self._may_move(value, slot, effects):
+                return
+            before = effects[0], set(self.read), self.evaluated
+            self._walk(value, hoisted, slot, effects)
+            stored = self._stored(value, hoisted)
+            set_child(access, field, None, stored)
+            self.own = self.own | {stored.name}
+            effects[0], self.read, self.evaluated = before
+
+    def _path_type(self, root, path):
+        """The type of the last access in ``path``, whose first one reads ``root``, or ``None``."""
+        held = self.results.get(call_name(root))
+        if isinstance(root, A.IdentifierNode):
+            held = self.types.get(root.name)
+        for access in path:
+            if isinstance(access, A.MemberAccessNode):
+                members = self.members.get(getattr(held, "name", None), {})
+                held = members.get(access.member)
+            else:
+                held = element_type_node(held)
+        return held
+
+    def _is_independent(self, target, value):
+        """Whether the effects in the place ``target`` may come before ``value`` is computed."""
+        changed = set()
+        for node in iter_subtree_nodes(target):
+            if self._acts(node):
+                place = getattr(node, "operand", getattr(node, "target", None))
+                if isinstance(node, A.FunctionCallNode) or root_name(place) is None:
+                    return False
+                changed.add(root_name(place))
+        return (
+            changed <= self.own
+            and self._is_harmless(value)
+            and not any(
+                isinstance(node, A.IdentifierNode) and node.name in changed
+                for node in iter_subtree_nodes(value)
+            )
+        )
 
     def _acts(self, node):
         if (
@@ -201,11 +290,43 @@ class _CallStorer(StatementHoister):
 
     def _stored(self, node, hoisted):
         name = self._fresh_name("cgl_result")
-        local = A.VariableNode(name, clone(self._result_type(node)), node)
+        # An index of an array fits into 32 bits.
+        held = self._result_type(node) or A.PrimitiveType("int")
+        local = A.VariableNode(name, clone(held), node)
         local.source_location = getattr(node, "source_location", None)
         hoisted.append(local)
         self.count += 1
         return A.IdentifierNode(name)
+
+
+def _base_field(access):
+    return "object_expr" if isinstance(access, A.MemberAccessNode) else "array_expr"
+
+
+def _shared_variables(program):
+    variables = list(program.global_variables or [])
+    for stage in program_stages(program):
+        variables.extend(stage.local_variables or [])
+    return variables
+
+
+def _variable_types(program, function):
+    """The type of each variable that ``function`` may name, but for names that are declared several times."""
+    types = {}
+    declared = [
+        (getattr(variable, "name", None), getattr(variable, "var_type", None))
+        for variable in _shared_variables(program)
+    ]
+    declared += [(p.name, p.param_type) for p in function.parameters or []]
+    if function.body is not None:
+        declared += [
+            (node.name, node.var_type)
+            for node in iter_subtree_nodes(function.body)
+            if isinstance(node, A.VariableNode)
+        ]
+    for name, held in declared:
+        types[name] = None if name in types else held
+    return types
 
 
 def _own_variables(function):
@@ -227,10 +348,9 @@ def _own_variables(function):
 
 def _functions_without_effects(program, functions, structs):
     """Names of the functions that change nothing but their own variables."""
-    variables = list(program.global_variables or [])
-    for stage in program_stages(program):
-        variables.extend(stage.local_variables or [])
-    shared = {getattr(variable, "name", None) for variable in variables}
+    shared = {
+        getattr(variable, "name", None) for variable in _shared_variables(program)
+    }
     calls = {}
     for function in functions:
         called = _calls_without_effects(function, structs, shared)

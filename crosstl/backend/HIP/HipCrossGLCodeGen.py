@@ -40,6 +40,7 @@ from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.product_profile import ProfiledProducts, checked_profile
 from ..CUDA.record_sizes import fold_record_sizes
+from ..CUDA.record_views import read_record_views
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.single_precision_calls import narrow_single_precision_arguments
 from ..CUDA.standard_functions import name_standard_functions
@@ -731,12 +732,13 @@ class HipToCrossGLConverter(
             ast_node
         )
         self.user_function_names = self.collect_user_function_names(ast_node)
-        # A prototype's default arguments belong to its definition (C++17 [dcl.fct.default]).
-        merge_declared_defaults(
+        functions = [
             stmt
             for stmt in getattr(ast_node, "statements", None) or []
             if isinstance(stmt, FunctionNode)
-        )
+        ]
+        # A prototype's default arguments belong to its definition (C++17 [dcl.fct.default]).
+        merge_declared_defaults(functions)
         # The HIP program keeps its globals among its statements.
         self.global_surface_variable_types = {
             var.name: var.vtype
@@ -745,11 +747,7 @@ class HipToCrossGLConverter(
         }
         self.collect_program_resource_hints(
             ast_node,
-            [
-                stmt
-                for stmt in getattr(ast_node, "statements", None) or []
-                if isinstance(stmt, FunctionNode)
-            ],
+            functions,
             self.HIP_TEXTURE_CALL_TYPE_HINTS,
             self.HIP_SURFACE_CALL_TYPE_HINTS,
         )
@@ -759,7 +757,7 @@ class HipToCrossGLConverter(
             ast_node, self.cooperative_group_metadata_from_type
         )
         self.variable_type_scopes = [{}]
-        self.integer_constants = IntegerConstants(getattr(ast_node, "functions", None))
+        self.integer_constants = IntegerConstants(functions)
         self.device_property_source_scopes = [{}]
         self.device_attribute_source_scopes = [{}]
         self.device_query_source_scopes = [{}]
@@ -783,6 +781,7 @@ class HipToCrossGLConverter(
         self.refuse_incomplete_record_values(ast_node)
         self.prepare_global_resource_bindings(ast_node)
         adjust_array_parameters(ast_node)
+        read_record_views(ast_node)
         self.reference_parameters = ReferenceParameters(ast_node)
         self.emitted_buffer_layouts = self.new_buffer_layouts()
         self.begin_union_layout_contracts()

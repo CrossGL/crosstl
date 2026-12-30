@@ -30,6 +30,8 @@ def lower_vector_memory(gen, name, arguments):
         or address.element.is_bool
     ):
         refuse(f"function: {name} requires a pointer to numeric scalars")
+    if address.volatile:
+        refuse(f"function: {name} would discard volatile memory access")
     element = address.element
     if half and element != value("f", 16):
         refuse(f"function: {name} requires half storage")

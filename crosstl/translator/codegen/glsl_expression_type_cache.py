@@ -10,8 +10,6 @@ bodies and stage-member rewrites install their own) is kept apart from one compu
 tables.
 """
 
-from contextlib import contextmanager
-
 
 class _ExpressionTypeCache:
     __slots__ = ("depth", "entries")
@@ -20,25 +18,21 @@ class _ExpressionTypeCache:
         self.depth = 0
         self.entries = {}
 
+    def __enter__(self):
+        self.depth += 1
 
-def _expression_type_cache(generator):
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.depth -= 1
+        if self.depth == 0:
+            self.entries.clear()
+
+
+def glsl_expression_type_scope(generator):
+    """Keep types until the outermost scope around one expression ends."""
     cache = generator.__dict__.get("_glsl_expression_type_cache")
     if cache is None:
         cache = generator._glsl_expression_type_cache = _ExpressionTypeCache()
     return cache
-
-
-@contextmanager
-def glsl_expression_type_scope(generator):
-    """Keep source-expression types until the outermost scope around one expression ends."""
-    cache = _expression_type_cache(generator)
-    cache.depth += 1
-    try:
-        yield
-    finally:
-        cache.depth -= 1
-        if cache.depth == 0:
-            cache.entries.clear()
 
 
 def cached_glsl_source_expression_type(generator, expression, compute):
@@ -50,9 +44,9 @@ def cached_glsl_source_expression_type(generator, expression, compute):
     """
     if expression is None or isinstance(expression, (str, int, float)):
         return compute(expression)
-    cache = _expression_type_cache(generator)
+    cache = glsl_expression_type_scope(generator)
     if cache.depth == 0:
-        with glsl_expression_type_scope(generator):
+        with cache:
             return _cached_type(generator, cache, expression, compute)
     return _cached_type(generator, cache, expression, compute)
 

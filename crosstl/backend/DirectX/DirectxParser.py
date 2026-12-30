@@ -4237,6 +4237,9 @@ class HLSLParser:
         stripped = re.sub(r"[fFhHuUlL]+$", "", value)
         if "." in stripped or "e" in stripped or "E" in stripped:
             suffix = value[len(stripped) :]
+            if suffix in ("h", "H"):
+                # Only a program with native 16-bit types keeps this suffix, see half_width.py.
+                return CastNode("float16_t", float(stripped))
             return FloatLiteral(stripped, suffix) if suffix else float(stripped)
         return int(stripped)
 

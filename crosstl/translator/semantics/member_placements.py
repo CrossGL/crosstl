@@ -74,7 +74,7 @@ from ..codegen.push_constant_blocks import is_push_constant
 from ..codegen.slang_hlsl_cbuffer_layout import slang_placed_packoffsets
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .buffer_references import is_buffer_reference
-from .constant_buffer_layouts import TARGET_LAYOUTS
+from .constant_buffer_targets import TARGET_LAYOUTS
 from .constant_buffers import constant_buffer_element
 from .hub_types import iter_functions, iter_structs
 

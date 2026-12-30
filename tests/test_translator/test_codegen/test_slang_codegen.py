@@ -12406,29 +12406,18 @@ def test_structured_buffer_atomics_validate_target_result_types():
     assert "uint validUnsigned = cgl_atomicAdd_original;" in generated_code
     assert "int validSigned = cgl_atomicMin_original;" in generated_code
     assert "uint stillValid = loadOld(tid);" in generated_code
-    assert "float scalarUnsigned = 0;" in generated_code
-    assert (
-        "Slang structured buffer: atomicAdd returns uint but target expects float"
-        in refused.reasons
-    )
+    assert "float scalarUnsigned = cgl_atomicAdd_original_1;" in generated_code
     assert "int2 vectorSigned = int2(0);" in generated_code
     assert (
         "Slang structured buffer: atomicMin returns int but target expects int2"
         in refused.reasons
     )
-    assert "acceptFloat(0);" in generated_code
+    assert "acceptFloat(cgl_atomicExchange_original);" in generated_code
     assert (
-        "Slang structured buffer: atomicExchange returns uint but target expects float"
-        in refused.reasons
+        "float scalarArray[2] = {cgl_atomicCompareExchange_original, 1.0};"
+        in generated_code
     )
-    assert "float scalarArray[2] = {0, 1.0};" in generated_code
-    assert (
-        "Slang structured buffer: atomicCompareExchange returns uint but target expects float"
-        in refused.reasons
-    )
-    assert "float scalarUnsigned = cgl_atomicAdd_original" not in generated_code
     assert "int2 vectorSigned = cgl_atomicMin_original" not in generated_code
-    assert "acceptFloat(cgl_atomicExchange_original)" not in generated_code
     assert "atomicAdd(counters" not in generated_code
     assert "atomicMin(signedCounters" not in generated_code
     assert "atomicExchange(counters" not in generated_code
@@ -12970,7 +12959,7 @@ def test_byte_address_load_calls_validate_target_result_types():
             return value;
         }
 
-        float returnBlockedFloat(uint offset) {
+        float returnConvertedFloat(uint offset) {
             return rawInput.Load(offset);
         }
 
@@ -12988,13 +12977,13 @@ def test_byte_address_load_calls_validate_target_result_types():
                 float castScalar = asfloat(rawInput.Load(offset + 48u));
                 vec2 castPair = asfloat(rawInput.Load2(offset + 52u));
                 ivec3 signedTriple = asint(rawRW.Load3(offset + 60u));
-                float invalidFloat = rawInput.Load(offset + 72u);
+                float convertedFloat = rawInput.Load(offset + 72u);
                 uint2 invalidVectorFromHelper =
                     buffer_load(rawInput, offset + 76u);
                 uint invalidScalarFromVector =
                     rawInput.Load2(offset + 80u);
-                vec2 invalidFloatVector = rawInput.Load2(offset + 84u);
-                vec2 invalidBinary =
+                vec2 convertedVector = rawInput.Load2(offset + 84u);
+                vec2 convertedOperand =
                     rawInput.Load2(offset + 88u) + vec2(1.0);
                 mat2 invalidMatrix = rawInput.Load2(offset + 92u);
                 passUint(rawInput.Load3(offset + 108u));
@@ -13018,11 +13007,7 @@ def test_byte_address_load_calls_validate_target_result_types():
         "int3 signedTriple = asint(__crossgl_load3_uint(rawRW, offset + 60u));"
         in generated_code
     )
-    assert "float invalidFloat = 0;" in generated_code
-    assert (
-        "Slang byte-address buffer: Load returns uint but target expects float"
-        in refused.reasons
-    )
+    assert "float convertedFloat = rawInput.Load(offset + 72u);" in generated_code
     assert "uint2 invalidVectorFromHelper = uint2(0u);" in generated_code
     assert (
         "Slang byte-address buffer: buffer_load returns uint but target expects uint2"
@@ -13033,15 +13018,10 @@ def test_byte_address_load_calls_validate_target_result_types():
         "Slang byte-address buffer: Load2 returns uint2 but target expects uint"
         in refused.reasons
     )
-    assert "float2 invalidFloatVector = float2(0.0);" in generated_code
+    assert "float2 convertedVector = rawInput.Load2(offset + 84u);" in generated_code
     assert (
-        "Slang byte-address buffer: Load2 returns uint2 but target expects float2"
-        in refused.reasons
-    )
-    assert "float2 invalidBinary = float2(0.0) + float2(1.0);" in generated_code
-    assert (
-        "Slang byte-address buffer: Load2 returns uint2 but target expects float2"
-        in refused.reasons
+        "float2 convertedOperand = rawInput.Load2(offset + 88u) + float2(1.0);"
+        in generated_code
     )
     assert "float2x2 invalidMatrix = float2x2(0.0);" in generated_code
     assert (
@@ -13058,23 +13038,17 @@ def test_byte_address_load_calls_validate_target_result_types():
         "Slang byte-address buffer: buffer_load returns uint but target expects uint2"
         in refused.reasons
     )
-    assert "return 0;" in generated_code
-    assert (
-        "Slang byte-address buffer: Load returns uint but target expects float"
-        in refused.reasons
-    )
+    assert "return rawInput.Load(offset);" in generated_code
     assert "return uint4(0u);" in generated_code
     assert (
         "Slang byte-address buffer: Load2 returns uint2 but target expects uint4"
         in refused.reasons
     )
-    assert "float invalidFloat = rawInput.Load" not in generated_code
     assert "uint invalidScalarFromVector = rawInput.Load2" not in generated_code
-    assert "float2 invalidFloatVector = rawInput.Load2" not in generated_code
     assert "float2x2 invalidMatrix = rawInput.Load2" not in generated_code
     assert "passUint(rawInput.Load3" not in generated_code
     assert "passUint2(rawInput.Load" not in generated_code
-    assert "return rawInput.Load" not in generated_code
+    assert "return rawInput.Load2" not in generated_code
     assert "buffer_load(" not in generated_code
     assert "None(" not in generated_code
 
@@ -16647,22 +16621,20 @@ def test_invalid_texture_query_lod_calls_emit_slang_diagnostics():
     )
     assert "float2 samplerOnly = float2(0.0, 0.0);" in generated_code
     assert (
-        "Slang resource query: textureQueryLod requires a non-shadow non-multisampled sampled texture resource"
+        "Slang resource query: textureQueryLod requires a non-multisampled sampled texture resource"
         in refused.reasons
     )
-    assert "float2 shadowLod = float2(0.0, 0.0);" in generated_code
-    assert (
-        "Slang resource query: textureQueryLod requires a non-shadow non-multisampled sampled texture resource"
-        in refused.reasons
+    assert "float2 shadowLod = float2(shadowMap.CalculateLevelOfDetail(uv)" in (
+        generated_code
     )
     assert "float2 msLod = float2(0.0, 0.0);" in generated_code
     assert (
-        "Slang resource query: textureQueryLod requires a non-shadow non-multisampled sampled texture resource"
+        "Slang resource query: textureQueryLod requires a non-multisampled sampled texture resource"
         in refused.reasons
     )
     assert "float2 imageLod = float2(0.0, 0.0);" in generated_code
     assert (
-        "Slang resource query: textureQueryLod requires a non-shadow non-multisampled sampled texture resource"
+        "Slang resource query: textureQueryLod requires a non-multisampled sampled texture resource"
         in refused.reasons
     )
     assert "float scalarTarget = 0;" in generated_code
@@ -16690,7 +16662,7 @@ def test_invalid_texture_query_lod_calls_emit_slang_diagnostics():
         "Slang resource query: textureQueryLod returns float2 but target expects float3"
         in refused.reasons
     )
-    assert sum(site.startswith("Slang resource query") for site in refused.sites) == 16
+    assert sum(site.startswith("Slang resource query") for site in refused.sites) == 15
     assert "textureQueryLod(" not in generated_code
     assert "CalculateLevelOfDetail(querySampler" not in generated_code
     assert "CalculateLevelOfDetailUnclamped(querySampler" not in generated_code
@@ -19671,30 +19643,27 @@ def test_unsupported_resource_query_combinations_emit_slang_diagnostics():
         "Slang resource query: textureQueryLevels accepts only a resource argument"
         in refused.reasons
     )
-    assert "float levelsFloatTarget = 0;" in generated_code
     assert (
-        "Slang resource query: textureQueryLevels returns int but target expects float"
-        in refused.reasons
+        "float levelsFloatTarget = float(cgl_textureQueryLevels_sampler2D(colorMap));"
+        in generated_code
     )
     assert "int2 levelsVectorTarget = int2(0);" in generated_code
     assert (
         "Slang resource query: textureQueryLevels returns int but target expects int2"
         in refused.reasons
     )
-    assert "float textureSamplesFloatTarget = 0;" in generated_code
     assert (
-        "Slang resource query: textureSamples returns int but target expects float"
-        in refused.reasons
+        "float textureSamplesFloatTarget = float(cgl_textureSamples_sampler2DMS(msTex));"
+        in generated_code
     )
     assert "int2 textureSamplesVectorTarget = int2(0);" in generated_code
     assert (
         "Slang resource query: textureSamples returns int but target expects int2"
         in refused.reasons
     )
-    assert "float imageSamplesFloatTarget = 0;" in generated_code
     assert (
-        "Slang resource query: imageSamples returns int but target expects float"
-        in refused.reasons
+        "float imageSamplesFloatTarget = float(cgl_imageSamples_image2DMS(msImage));"
+        in generated_code
     )
     assert "int2 imageSamplesVectorTarget = int2(0);" in generated_code
     assert (
@@ -19816,7 +19785,7 @@ def test_unsupported_resource_query_combinations_emit_slang_diagnostics():
         "Slang resource query: imageSize returns int but target expects int2"
         in refused.reasons
     )
-    assert sum(site.startswith("Slang resource query") for site in refused.sites) == 57
+    assert sum(site.startswith("Slang resource query") for site in refused.sites) == 54
     assert "textureSize(" not in generated_code
     assert "imageSize(" not in generated_code
     assert "textureQueryLevels(" not in generated_code
@@ -20128,14 +20097,9 @@ def test_scalar_resource_query_expected_types_flow_through_nested_contexts():
         "return (take ? cgl_textureQueryLevels_sampler2D(colorMap) : "
         "cgl_textureSamples_sampler2DMS(msTex));" in generated_code
     )
-    assert "return (take ? 0 : 0);" in generated_code
     assert (
-        "Slang resource query: textureQueryLevels returns int but target expects float"
-        in refused.reasons
-    )
-    assert (
-        "Slang resource query: imageSamples returns int but target expects float"
-        in refused.reasons
+        "return (take ? float(cgl_textureQueryLevels_sampler2D(colorMap)) : "
+        "float(cgl_imageSamples_image2DMS(msImage)));" in generated_code
     )
     assert "return (take ? int2(0) : int2(0));" in generated_code
     assert (
@@ -20150,14 +20114,9 @@ def test_scalar_resource_query_expected_types_flow_through_nested_contexts():
         "int scalarFromTernary = (take ? cgl_textureQueryLevels_sampler2D(colorMap) "
         ": cgl_imageSamples_image2DMS(msImage));" in generated_code
     )
-    assert "float floatFromTernary = (take ? 0 : 0);" in generated_code
     assert (
-        "Slang resource query: textureQueryLevels returns int but target expects float"
-        in refused.reasons
-    )
-    assert (
-        "Slang resource query: textureSamples returns int but target expects float"
-        in refused.reasons
+        "float floatFromTernary = (take ? float(cgl_textureQueryLevels_sampler2D(colorMap)) : "
+        "float(cgl_textureSamples_sampler2DMS(msTex)));" in generated_code
     )
     assert "int2 vectorFromTernary = (take ? int2(0) : int2(0));" in generated_code
     assert (
@@ -20169,25 +20128,16 @@ def test_scalar_resource_query_expected_types_flow_through_nested_contexts():
         in refused.reasons
     )
     assert (
-        "ScalarQueryResult constructed = ScalarQueryResult(0, int2(0), cgl_imageSamples_image2DMS(msImage));"
-        in generated_code
-    )
-    assert (
-        "Slang resource query: textureQueryLevels returns int but target expects float"
-        in refused.reasons
+        "ScalarQueryResult constructed = ScalarQueryResult(float(cgl_textureQueryLevels_sampler2D(colorMap)), "
+        "int2(0), cgl_imageSamples_image2DMS(msImage));" in generated_code
     )
     assert (
         "Slang resource query: textureSamples returns int but target expects int2"
         in refused.reasons
     )
-    assert "float floatArray[2] = {0, 0};" in generated_code
     assert (
-        "Slang resource query: textureQueryLevels returns int but target expects float"
-        in refused.reasons
-    )
-    assert (
-        "Slang resource query: imageSamples returns int but target expects float"
-        in refused.reasons
+        "float floatArray[2] = {float(cgl_textureQueryLevels_sampler2D(colorMap)), "
+        "float(cgl_imageSamples_image2DMS(msImage))};" in generated_code
     )
     assert "int2 vectorArray[2] = {int2(0), int2(0)};" in generated_code
     assert (
@@ -20207,14 +20157,9 @@ def test_scalar_resource_query_expected_types_flow_through_nested_contexts():
         "acceptScalar((take ? cgl_textureQueryLevels_sampler2D(colorMap) : "
         "cgl_textureSamples_sampler2DMS(msTex)));" in generated_code
     )
-    assert "acceptFloatArray({0, 0});" in generated_code
     assert (
-        "Slang resource query: textureQueryLevels returns int but target expects float"
-        in refused.reasons
-    )
-    assert (
-        "Slang resource query: imageSamples returns int but target expects float"
-        in refused.reasons
+        "acceptFloatArray({float(cgl_textureQueryLevels_sampler2D(colorMap)), "
+        "float(cgl_imageSamples_image2DMS(msImage))});" in generated_code
     )
     assert "acceptVectorArray({int2(0), int2(0)});" in generated_code
     assert (
@@ -20230,7 +20175,7 @@ def test_scalar_resource_query_expected_types_flow_through_nested_contexts():
         "cgl_textureSamples_sampler2DMS(msTex), "
         "cgl_imageSamples_image2DMS(msImage)});" in generated_code
     )
-    assert sum(site.startswith("Slang resource query") for site in refused.sites) == 18
+    assert sum(site.startswith("Slang resource query") for site in refused.sites) == 9
     assert "textureQueryLevels(" not in generated_code
     assert "textureSamples(" not in generated_code
     assert "imageSamples(" not in generated_code
@@ -21000,7 +20945,7 @@ def test_slangc_smoke_compiles_generated_resource_query_helpers_if_available(
     compile_generated_slang(generated_code, tmp_path, "compute")
 
 
-def test_slang_texture_size_casts_int_vector_query_for_float_arithmetic(tmp_path):
+def test_slang_texture_size_is_an_operand_of_float_arithmetic(tmp_path):
     code = """
     shader SlangTextureSizeFloatArithmetic {
         sampler2D shadowMap @register(t0);
@@ -21019,8 +20964,9 @@ def test_slang_texture_size_casts_int_vector_query_for_float_arithmetic(tmp_path
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
     assert "unsupported Slang resource query" not in generated_code
+    # The division has a float operand, so Slang converts the size to floats.
     assert (
-        "float2 texelSize = 1.0 / float2(cgl_textureSize_sampler2D(shadowMap, 0));"
+        "float2 texelSize = 1.0 / cgl_textureSize_sampler2D(shadowMap, 0);"
         in generated_code
     )
     assert "int2 cgl_textureSize_sampler2D(Sampler2D<float4> tex, uint mipLevel)" in (
@@ -21744,31 +21690,20 @@ def test_image_atomics_validate_target_result_types():
     assert "uint validUnsigned = cgl_imageAtomicAdd_original;" in generated_code
     assert "int validSigned = cgl_imageAtomicMin_original;" in generated_code
     assert "uint stillValid = loadOld(counters, pixel);" in generated_code
-    assert "float scalarUnsigned = 0;" in generated_code
-    assert (
-        "Slang image atomic: imageAtomicAdd returns uint but target expects float"
-        in refused.reasons
-    )
+    assert "float scalarUnsigned = cgl_imageAtomicAdd_original_1;" in generated_code
     assert "uint2 vectorUnsigned = uint2(0u);" in generated_code
     assert (
         "Slang image atomic: imageAtomicExchange returns uint but target expects uint2"
         in refused.reasons
     )
-    assert "acceptFloat(0);" in generated_code
+    assert "acceptFloat(cgl_imageAtomicExchange_original);" in generated_code
     assert (
-        "Slang image atomic: imageAtomicExchange returns uint but target expects float"
-        in refused.reasons
+        "float scalarArray[2] = {cgl_imageAtomicCompSwap_original, 1.0};"
+        in generated_code
     )
-    assert "float scalarArray[2] = {0, 1.0};" in generated_code
-    assert (
-        "Slang image atomic: imageAtomicCompSwap returns uint but target expects float"
-        in refused.reasons
-    )
-    assert "float scalarUnsigned = cgl_imageAtomicAdd_original" not in generated_code
     assert (
         "uint2 vectorUnsigned = cgl_imageAtomicExchange_original" not in generated_code
     )
-    assert "acceptFloat(cgl_imageAtomicExchange_original)" not in generated_code
     assert "imageAtomicAdd(counters" not in generated_code
     assert "imageAtomicMin(signedCounters" not in generated_code
     assert "imageAtomicExchange(counters" not in generated_code

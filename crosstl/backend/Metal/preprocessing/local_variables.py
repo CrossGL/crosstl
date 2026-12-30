@@ -10,8 +10,10 @@ from typing import (
 )
 
 from ..explicit_operator_calls import index_dereferenced_functors
+from ..identifier_index import identifier_index
 from ..value_receiver_templates import template_call_on_value
 from .support import (
+    CALL_CONTINUATION_RE,
     IDENTIFIER_RE,
     SIMPLE_DECLARATION_EVENT_RE,
     _keyword_before,
@@ -346,82 +348,62 @@ class MetalLocalVariableMixin:
             local_integral_constants=local_integral_constants,
         )
 
+        identifiers = identifier_index(code)
+
         def scan(start: int, limit: int) -> List[Tuple[int, int, str]]:
             replacements: List[Tuple[int, int, str]] = []
-            i = start
-            while i < limit:
-                ch = code[i]
-                if ch in "\"'":
-                    _literal, consumed = self._read_string(code, i)
-                    i += consumed
+            rewritten_to = start
+            for i, ident in identifiers.outside(scan_skip_spans, start, limit):
+                ident_end = i + len(ident)
+                if i < rewritten_to or not CALL_CONTINUATION_RE.match(code, ident_end):
                     continue
-                if code.startswith("//", i):
-                    end = code.find("\n", i)
-                    i = limit if end == -1 else end + 1
-                    continue
-                if code.startswith("/*", i):
-                    end = code.find("*/", i + 2)
-                    i = limit if end == -1 else end + 2
-                    continue
-                span = self._containing_span(i, scan_skip_spans)
-                if span is not None:
-                    i = span[1]
-                    continue
-                if ch.isalpha() or ch == "_":
-                    ident, consumed = self._read_identifier(code, i)
-                    ident_end = i + consumed
-                    rewrite = self._try_rewrite_call_at(
-                        code,
-                        i,
-                        ident,
-                        ident_end,
-                        struct_names,
-                        methods_by_struct,
-                        template_methods_by_struct,
-                        operator_call_structs,
-                        variable_types,
-                        structs_by_name,
-                        buffer_element_types,
-                        local_variable_types,
-                        instantiated_template_functions,
-                        field_variable_types=field_variable_types,
-                        field_structs_by_name=field_structs_by_name,
-                        struct_type_aliases=struct_type_aliases,
-                        local_integral_constants=local_integral_constants,
-                        type_aliases=self._source_type_alias_bindings,
-                    ) or template_call_on_value(
-                        self,
-                        code,
-                        i,
-                        ident,
-                        typing={
-                            "buffer_element_types": buffer_element_types,
-                            "local_variable_types": local_variable_types,
-                            "structs_by_name": field_structs_by_name,
-                            "variable_types": field_variable_types,
-                        },
-                        rewriting={
-                            "instantiated_template_functions": (
-                                instantiated_template_functions
-                            ),
-                            "template_methods_by_struct": template_methods_by_struct,
-                            "methods_by_struct": methods_by_struct,
-                            "operator_call_structs": operator_call_structs,
-                            "rewrite_structs_by_name": structs_by_name,
-                        },
-                        infer={
-                            "local_integral_constants": local_integral_constants,
-                            "argument_type_aliases": self._source_type_alias_bindings,
-                        },
-                    )
-                    if rewrite is not None and rewrite[0] <= limit:
-                        end, replacement = rewrite
-                        replacements.append((i, end, replacement))
-                        i = end
-                        continue
-                    i = ident_end
-                    continue
-                i += 1
+                rewrite = self._try_rewrite_call_at(
+                    code,
+                    i,
+                    ident,
+                    ident_end,
+                    struct_names,
+                    methods_by_struct,
+                    template_methods_by_struct,
+                    operator_call_structs,
+                    variable_types,
+                    structs_by_name,
+                    buffer_element_types,
+                    local_variable_types,
+                    instantiated_template_functions,
+                    field_variable_types=field_variable_types,
+                    field_structs_by_name=field_structs_by_name,
+                    struct_type_aliases=struct_type_aliases,
+                    local_integral_constants=local_integral_constants,
+                    type_aliases=self._source_type_alias_bindings,
+                ) or template_call_on_value(
+                    self,
+                    code,
+                    i,
+                    ident,
+                    typing={
+                        "buffer_element_types": buffer_element_types,
+                        "local_variable_types": local_variable_types,
+                        "structs_by_name": field_structs_by_name,
+                        "variable_types": field_variable_types,
+                    },
+                    rewriting={
+                        "instantiated_template_functions": (
+                            instantiated_template_functions
+                        ),
+                        "template_methods_by_struct": template_methods_by_struct,
+                        "methods_by_struct": methods_by_struct,
+                        "operator_call_structs": operator_call_structs,
+                        "rewrite_structs_by_name": structs_by_name,
+                    },
+                    infer={
+                        "local_integral_constants": local_integral_constants,
+                        "argument_type_aliases": self._source_type_alias_bindings,
+                    },
+                )
+                if rewrite is not None and rewrite[0] <= limit:
+                    rewritten_to, replacement = rewrite
+                    replacements.append((i, rewritten_to, replacement))
             return replacements
 
         def rewrite_range(start: int, limit: int) -> str:

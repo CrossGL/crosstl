@@ -232,6 +232,62 @@ def test_warp_fixed_point_scans_the_write_paths_once():
     assert all(visits.count(key) == 1 for key in keys)
 
 
+def test_warp_fixed_point_skips_loop_subtrees_without_jumps():
+    shader = parse(program("""
+        int a = 0; int b = 0;
+        for (int k = 0; k < 4; ++k) {
+            if (a != 0) continue;
+            if (k > 1) { b = k; }
+        }
+        a = v;
+    """))
+    entry = warp._entries(shader)[0]
+    branches = [node for node in entry.walk() if isinstance(node, A.IfNode)]
+    second = branches[1]
+    legalizer = WarpLegalizer(shader, "directx")
+    legalizer.strict = True
+    legalizer._prepare_entry(entry)
+    with patch.object(warp, "child_slots", wraps=warp.child_slots) as slots:
+        varying = legalizer.nonuniform_locals(entry.body)
+    assert all(call.args[0] is not second for call in slots.call_args_list)
+    assert any(
+        isinstance(node, A.VariableNode) and node.name == "b" and id(node) in varying
+        for node in entry.walk()
+    )
+
+
+@pytest.mark.parametrize(
+    "body, varying",
+    [
+        ("for (int j = 0; j < 2; ++j) { if (a != 0) break; }", False),
+        ("for (int j = 0; j < 2; ++j) { if (a != 0) return; }", True),
+        ("switch (a) { case 1: break; }", False),
+        ("switch (a) { case 1: continue; }", True),
+    ],
+)
+@pytest.mark.parametrize("as_list", [False, True])
+def test_warp_fixed_point_follows_only_escaping_jumps(body, varying, as_list):
+    shader = parse(
+        program(
+            f"int a = 0; int b = 0; for (int k = 0; k < 2; ++k) {{ {body} b = 1; }} a = v;"
+        )
+    )
+    entry = warp._entries(shader)[0]
+    legalizer = WarpLegalizer(shader, "directx")
+    legalizer.strict = True
+    legalizer._prepare_entry(entry)
+    if as_list:
+        loop = next(node for node in entry.walk() if isinstance(node, A.ForNode))
+        loop.body = loop.body.statements
+    names = legalizer.nonuniform_locals(entry.body)
+    b = next(
+        node
+        for node in entry.walk()
+        if isinstance(node, A.VariableNode) and node.name == "b"
+    )
+    assert (id(b) in names) is varying
+
+
 def _loop_with_late_divergence(jump):
     return f"for (int k = 0; k < 3; k++) {{ if (a > 0) {jump}; b = 1; }} a = v;"
 

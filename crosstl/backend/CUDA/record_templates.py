@@ -27,10 +27,12 @@ from ..common_ast import (
     VariableNode,
 )
 from .array_extents import fold_integer_constant
+from .function_constants import member_scope
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import unused_identifier_name
 from .member_templates import member_templates
 from .record_types import base_names, walk
+from .type_traits import fold_traits, has_constexpr_branches, keep_chosen_branches
 
 __all__ = ["RecordTemplates", "is_record_template", "strip_declarator"]
 
@@ -449,9 +451,29 @@ class RecordTemplates:
                 ),
             )
         self.declare_types(clone)
+        self.keep_branches(clone)
         self.instances.append(clone)
         self.owner.added(clone)
         return spelled
+
+    def keep_branches(self, struct):
+        """Drop the branches that the member functions of the instance ``struct`` discard."""
+        templates = {id(function) for function in _member_templates(struct)}
+        members = None
+        for function in list(walk(struct)):
+            if (
+                not isinstance(function, FunctionNode)
+                or id(function) in templates
+                or not has_constexpr_branches(function)
+            ):
+                continue
+            members = members or member_scope(self.declaration_constants, struct)
+            members.push()
+            with self.owner.constant_scope(members):
+                self.owner.declare_locals(function)
+                fold_traits(function, self.owner.canonical, members)
+                keep_chosen_branches(function, members)
+            members.pop()
 
     def definition(self, template, name, values, bound):
         """The definition that ``name<values...>`` takes and the values of its own parameters."""

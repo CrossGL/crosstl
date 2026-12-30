@@ -34,6 +34,7 @@ __all__ = [
     "is_constant_buffer_array",
     "is_lowered_constant_buffer",
     "lower_constant_buffer_resources",
+    "pass_constant_buffers_as_values",
 ]
 
 # Python attributes of a lowered declaration: it was a constant buffer, and it declares one descriptor per element.
@@ -43,6 +44,7 @@ BLOCK_ARRAY_FLAG = "constant_buffer_descriptor_array"
 _UNIFORM_TARGETS = frozenset({"cuda", "hip", "mojo", "opencl", "rust"})
 # C++ targets, where the host fills one variable and an array of buffers is an array of structures.
 _ARRAY_TARGETS = frozenset({"cuda", "hip"})
+_HLSL_TARGETS = frozenset({"directx", "hlsl"})
 
 
 def constant_buffer_element(type_node):
@@ -148,10 +150,29 @@ def lower_constant_buffer_resources(ast, refuse=None, *, block_arrays=False):
     return result
 
 
-def declare_uniform_constant_buffers(program, target):
-    """Declare the constant buffers of ``program`` as uniforms, in place, where ``target`` has no type for them."""
+def pass_constant_buffers_as_values(program, target) -> int:
+    """Give each parameter of type ``ConstantBuffer<T>`` the type ``T``; returns how many parameters changed.
+
+    A function can only read such a parameter, so the value of the buffer does the same. HLSL alone passes the
+    buffer. Metal output declared a ``ConstantBuffer<Light>`` that it doesn't have, Slang output passed the structure
+    that it loads from a block with HLSL's packing, and SPIR-V and WGSL refused the type.
+    """
     from .hub_types import iter_functions  # hub_types imports this module.
 
+    if str(target or "").lower() in _HLSL_TARGETS:
+        return 0
+    changed = 0
+    for function in iter_functions(program):
+        for parameter in function.parameters or []:
+            element = constant_buffer_element(parameter.param_type)
+            if element is not None:
+                parameter.param_type = parameter.vtype = element
+                changed += 1
+    return changed
+
+
+def declare_uniform_constant_buffers(program, target):
+    """Declare the constant buffers of ``program`` as uniforms, in place, where ``target`` has no type for them."""
     target = str(target or "").lower()
     if target not in _UNIFORM_TARGETS:
         return
@@ -161,8 +182,3 @@ def declare_uniform_constant_buffers(program, target):
     if lowered is not program:
         program.global_variables = lowered.global_variables
         program.stages = lowered.stages
-    for function in iter_functions(program):
-        for parameter in function.parameters or []:
-            element = constant_buffer_element(parameter.param_type)
-            if element is not None:
-                parameter.param_type = element

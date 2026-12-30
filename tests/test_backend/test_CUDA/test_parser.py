@@ -15,6 +15,7 @@ from crosstl.backend.CUDA.CudaAst import (
     EnumNode,
     ForNode,
     FunctionCallNode,
+    GotoNode,
     IfNode,
     InitializerListNode,
     KernelLaunchNode,
@@ -800,7 +801,7 @@ class TestCudaParser:
         assert isinstance(enum.members[0][1], BinaryOpNode)
         assert ast.functions[0].body[1].value == "SHMEM_SZ"
 
-    def test_public_cuda_samples_goto_and_labels_are_skipped(self):
+    def test_public_cuda_samples_goto_and_labels(self):
         code = """
         int host(int *p) {
             int rc = -1;
@@ -819,7 +820,8 @@ class TestCudaParser:
 
         body = ast.functions[0].body
         assert isinstance(body[1], IfNode)
-        assert body[1].if_body is None
+        assert isinstance(body[1].if_body, GotoNode)
+        assert body[1].if_body.label == "Exit"
         assert isinstance(body[3], AssignmentNode)
         assert body[3].left == "rc"
         assert body[3].operator == "+="

@@ -15,12 +15,14 @@ struct keeps its bytes:
 * an element ``s.m[i][j]``, read or written, becomes ``s.m[j][i]`` when neither index has side effects;
 * ``s.m = v`` becomes ``s.m = transpose(v)``, and ``s.m op= v`` ``s.m = transpose(transpose(s.m) op v)``; ``++`` and
   ``--`` of the whole matrix are componentwise and stay as they are;
-* a struct constructor ``S(...)`` or brace initializer passes ``transpose(v)`` for the member.
+* a struct constructor ``S(...)`` or brace initializer passes ``transpose(v)`` for the member;
+* a whole array of matrices ``s.a`` becomes ``mat3[2](transpose(s.a[0]), transpose(s.a[1]))``, and a copy between two
+  such arrays stays as it is.
 
 A statement that writes a column or components of one, or passes a matrix or a column to an ``out``, ``inout`` or
 reference parameter, is written out as several by :mod:`.row_major_writes`. Uses the rewrite cannot keep exact raise
-:class:`RowMajorMemberError`: such a write inside a larger expression, an array member used without selecting one
-matrix, and a write whose value and place both have side effects. Constant buffer members keep the row-major
+:class:`RowMajorMemberError`: such a write inside a larger expression, a whole array passed to an ``out``, ``inout`` or
+reference parameter, and a write whose value and place both have side effects. Constant buffer members keep the row-major
 handling of each generator and are left alone, except on Metal, whose unmarked constant blocks
 :mod:`.row_major_constant_members` stores the same way. HLSL and Slang declare ``row_major`` themselves, so for them only the
 types of GLSL buffer blocks, which their generators lower to byte-address buffers read column by column, change. In
@@ -77,6 +79,13 @@ BLOCK_ONLY_TARGETS = frozenset(
 _SWIZZLE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4}")
 _INTEGER_MATRIX = re.compile(r"(int|uint|bool)([234])x([234])")
 _LAYOUT_ATTRIBUTES = frozenset({"row_major", "column_major"})
+_MATRIX_PREFIXES = {
+    "float": "mat",
+    "double": "dmat",
+    "half": "f16mat",
+    "float16": "f16mat",
+    "float16_t": "f16mat",
+}
 
 
 class RowMajorMemberError(TranslationDiagnostic):
@@ -94,6 +103,7 @@ class _Member:
         self.dims = dims
         # The matrix as the source declares it.
         self.matrix_type = _transposed(_matrix_dims(_declared_type(member))[0])
+        self.sizes = _array_sizes(_declared_type(member))
 
 
 def _declared_type(member):
@@ -116,6 +126,24 @@ def _matrix_dims(member_type):
     if isinstance(node, A.MatrixType) or is_integer_matrix(node):
         return node, dims
     return None, 0
+
+
+def _array_sizes(member_type):
+    """The element counts of an array type, outermost first; ``None`` for one that is no number."""
+    sizes = []
+    while isinstance(member_type, A.ArrayType):
+        size = getattr(member_type.size, "value", member_type.size)
+        sizes.append(int(size) if str(size).isdigit() else None)
+        member_type = member_type.element_type
+    return sizes
+
+
+def _matrix_name(matrix):
+    """The constructor of a matrix type, or ``None``."""
+    if is_integer_matrix(matrix):
+        return matrix.name
+    prefix = _MATRIX_PREFIXES.get(str(getattr(matrix.element_type, "name", "")))
+    return None if prefix is None else f"{prefix}{matrix.cols}x{matrix.rows}"
 
 
 def _transposed(member_type):
@@ -298,6 +326,60 @@ class _Rewriter:
             target=self.target,
         )
 
+    # Arrays -------------------------------------------------------------------------------------------------------
+    def array(self, node):
+        """``(member, sizes left)`` when ``node`` names a whole array of stored matrices, else ``None``."""
+        indices, base = 0, node
+        while isinstance(base, A.ArrayAccessNode):
+            base = base.array_expr
+            indices += 1
+        info = self.sites.get(id(base))
+        if info is None or indices >= info.dims:
+            return None
+        return info, info.sizes[indices:]
+
+    def transposed_array(self, value, matrix, sizes):
+        """The array ``value`` with every matrix in it transposed, whose type is then ``matrix``."""
+        name = _matrix_name(matrix)
+        if name is None or None in sizes or not is_pure(value):
+            self.refuse("converting an array")
+
+        def build(place, left):
+            if not left:
+                return call("transpose", [place])
+            spelling = name + "".join(f"[{size}]" for size in left)
+            return call(
+                spelling,
+                [
+                    build(
+                        A.ArrayAccessNode(
+                            clone(place), A.LiteralNode(index, A.PrimitiveType("int"))
+                        ),
+                        left[1:],
+                    )
+                    for index in range(left[0])
+                ],
+            )
+
+        return build(value, sizes)
+
+    def array_assignment(self, node, info, sizes):
+        """``s.m = v`` of whole arrays: two members that are stored alike are copied as they are."""
+        source = self.array(node.value)
+        self.matrix_parts(node.target)
+        if (
+            source is not None
+            and source[1] == sizes
+            and _matrix_name(source[0].matrix_type) == _matrix_name(info.matrix_type)
+        ):
+            self.matrix_parts(node.value)
+            return node
+        value = self.expression(node.value)
+        node.value = node.right = self.transposed_array(
+            value, _transposed(info.matrix_type), sizes
+        )
+        return node
+
     # Matching -----------------------------------------------------------------------------------------------------
     def matrix(self, node):
         """The member access when ``node`` evaluates to one stored (transposed) matrix, else ``None``."""
@@ -307,11 +389,7 @@ class _Rewriter:
             base = base.array_expr
             indices += 1
         info = self.sites.get(id(base))
-        if info is None:
-            return None
-        if indices < info.dims:
-            self.refuse(f"using the array '{info.name}' without selecting one matrix")
-        return base if indices == info.dims else None
+        return base if info is not None and indices == info.dims else None
 
     def member(self, matrix):
         """The :class:`_Member` that ``matrix``, a result of :meth:`matrix`, selects from."""
@@ -366,6 +444,10 @@ class _Rewriter:
         if isinstance(node, A.VariableNode):
             self.declaration(node)
             return node
+        array = self.array(node)
+        if array is not None:
+            self.matrix_parts(node)
+            return self.transposed_array(node, array[0].matrix_type, array[1])
         shape = self.shape(node)
         if shape is None:
             self.children(node)
@@ -386,6 +468,9 @@ class _Rewriter:
 
     def target_expression(self, node, what):
         """Rewrite ``node`` where it is written (assignment target, ``++``/``--`` operand, ``out`` argument)."""
+        array = self.array(node)
+        if array is not None:
+            self.refuse(f"{what} of the array '{array[0].name}'")
         shape = self.shape(node)
         if shape is None:
             if isinstance(node, (A.MemberAccessNode, A.SwizzleNode)):
@@ -412,6 +497,9 @@ class _Rewriter:
         return A.ArrayAccessNode(A.ArrayAccessNode(matrix, column), row)
 
     def assignment(self, node):
+        array = self.array(node.target) if node.operator == "=" else None
+        if array is not None:
+            return self.array_assignment(node, *array)
         value = self.expression(node.value)
         shape = self.shape(node.target)
         if shape is not None and shape[0] == "matrix":
@@ -483,17 +571,21 @@ class _Rewriter:
             info = self.members[struct_name].get(member.name)
             if info is None:
                 continue
-            arguments[index] = self.transposed_value(arguments[index], info.dims)
+            arguments[index] = self.transposed_value(arguments[index], info)
 
-    def transposed_value(self, value, dims):
-        if dims == 0:
+    def transposed_value(self, value, info, depth=0):
+        """``value`` of the member ``info``, or of its elements after ``depth`` subscripts, as it is stored."""
+        if depth == info.dims:
             return call("transpose", [value])
         if isinstance(value, A.ArrayLiteralNode):
             value.elements = [
-                self.transposed_value(element, dims - 1) for element in value.elements
+                self.transposed_value(element, info, depth + 1)
+                for element in value.elements
             ]
             return value
-        self.refuse("initializing an array of matrices from an array value")
+        return self.transposed_array(
+            value, _transposed(info.matrix_type), info.sizes[depth:]
+        )
 
     def literal(self, value, type_node):
         """Transpose the members of a brace initializer of ``type_node``."""
@@ -521,7 +613,7 @@ class _Rewriter:
             info = self.members.get(struct_name, {}).get(member.name)
             if info is not None:
                 value.elements[index] = self.transposed_value(
-                    value.elements[index], info.dims
+                    value.elements[index], info
                 )
             else:
                 self.literal(value.elements[index], member.member_type)
