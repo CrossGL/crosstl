@@ -7402,6 +7402,13 @@ class GLSLCodeGen(
             visit_sequence(getattr(function, "body", []), aliases, intervals)
         return access_intervals
 
+    def glsl_specialization_argument_intervals(
+        self, callee, args, lexical_source_types
+    ):
+        # Argument intervals depend on the caller's lexical types, as the binding does.
+        with self.glsl_lexical_source_type_scope(lexical_source_types):
+            return self.glsl_workgroup_call_parameter_intervals(callee, args)
+
     def glsl_resource_function_specialization_key(
         self,
         func_name,
@@ -7420,11 +7427,9 @@ class GLSLCodeGen(
             return None, None
 
         params = list(getattr(callee, "parameters", getattr(callee, "params", [])))
-        # Argument intervals depend on the caller's lexical types, as the binding does.
-        with self.glsl_lexical_source_type_scope(lexical_source_types):
-            workgroup_parameter_intervals = (
-                self.glsl_workgroup_call_parameter_intervals(callee, args)
-            )
+        # Ordinary calls do not need proofs for a specialization. Compute the
+        # intervals on the first live workgroup pointer or for the finished key.
+        workgroup_parameter_intervals = None
         access_requirements = self.function_image_access_requirements.get(func_name, {})
         bindings = {}
         key_parts = []
@@ -7707,6 +7712,12 @@ class GLSLCodeGen(
                     "kind": "workgroup-pointer",
                     "parameter_element_type": workgroup_element_type,
                 }
+                if workgroup_parameter_intervals is None:
+                    workgroup_parameter_intervals = (
+                        self.glsl_specialization_argument_intervals(
+                            callee, args, lexical_source_types
+                        )
+                    )
                 self.validate_glsl_workgroup_pointer_specialization(
                     callee,
                     param,
@@ -7905,6 +7916,10 @@ class GLSLCodeGen(
             return None, None
         # Every transferred scalar fact can affect bounds or reachability in
         # the clone, including helpers whose only resource is a storage buffer.
+        if workgroup_parameter_intervals is None:
+            workgroup_parameter_intervals = self.glsl_specialization_argument_intervals(
+                callee, args, lexical_source_types
+            )
         if workgroup_parameter_intervals or any(
             binding.get("kind")
             in {
@@ -7950,11 +7965,9 @@ class GLSLCodeGen(
         if source_func is None:
             return None
 
-        with self.glsl_lexical_source_type_scope(lexical_source_types):
-            proof_parameter_intervals = self.glsl_workgroup_call_parameter_intervals(
-                source_func,
-                args,
-            )
+        proof_parameter_intervals = self.glsl_specialization_argument_intervals(
+            source_func, args, lexical_source_types
+        )
         copied_nodes = {}
         clone = deepcopy(source_func, copied_nodes)
         # Resource specialization changes bindings, not the proven control flow.
