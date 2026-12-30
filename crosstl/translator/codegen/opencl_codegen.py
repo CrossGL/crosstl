@@ -202,7 +202,7 @@ class OpenCLCodeGen(
         self._collect_resources(ast, stage)
         self._collect_private_globals()
         self._collect_functions(ast, stage, entries)
-        self._compute_captures()
+        callee_order = self._compute_captures()
         for entry in entries:
             self._place_entry_parameters(entry)
         structs = self._struct_lines()
@@ -215,7 +215,7 @@ class OpenCLCodeGen(
         # Only a unit covering the whole executable sees every call to a shared
         # helper. Keep generic parameters for libraries and separate stage units.
         if infer_spaces and kernels:
-            self.reference_spaces.update(self.inferred_reference_spaces)
+            self._finish_reference_spaces(callee_order)
         functions = []
         for name, body in bodies:
             prototype = self._prototype(name)
@@ -312,6 +312,7 @@ class OpenCLCodeGen(
         # The memory an ``inout`` parameter refers to, by function and parameter name, where it is not private.
         self.reference_spaces = {}
         self.inferred_reference_spaces = {}
+        self.forwarded_references = {}
         self.temporaries = {}
         self.uses_mipmaps = False
         self.uses_multisampling = False
@@ -1088,11 +1089,13 @@ class OpenCLCodeGen(
             calls[name] = self._callees(self.functions[name].body)
         # The cycle check has already finished each callee before its callers.
         # Merge the completed capture lists once per edge, preserving binding order.
-        for name in self._callee_order(calls):
+        order = self._callee_order(calls)
+        for name in order:
             needed = direct[name]
             for callee in calls[name]:
                 needed.update(self.captures[callee])
             self.captures[name] = [r for r in self.resource_order if r in needed]
+        return order
 
     def _callees(self, body):
         """The program functions that ``body`` calls."""
