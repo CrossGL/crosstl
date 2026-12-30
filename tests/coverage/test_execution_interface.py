@@ -176,6 +176,58 @@ def test_rust_probe_batches_only_unused_capabilities(monkeypatch, width):
     )
 
 
+@pytest.mark.parametrize("widths", [(8,), (16,), (8, 16)])
+def test_narrow_integer_types_do_not_split_unrelated_capabilities(monkeypatch, widths):
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("spirv-as or spirv-val is not installed")
+    source = (
+        _vulkan_probe(32)
+        .replace(
+            "OpCapability Int64",
+            "OpCapability Int8\nOpCapability Int16\nOpCapability Int64",
+        )
+        .replace(
+            "%double = OpTypeFloat 32",
+            "\n".join(f"%u{w} = OpTypeInt {w} 0" for w in widths),
+        )
+    )
+    run, calls = validators.run, []
+
+    def counted(command, scratch):
+        calls.append(command)
+        return run(command, scratch)
+
+    monkeypatch.setattr(validators, "run", counted)
+    result = lowering.without_unused_capabilities(source)
+    assert lowering._CAPABILITY.findall(result) == [
+        "Shader",
+        *(f"Int{w}" for w in widths),
+        "VulkanMemoryModel",
+    ]
+    assert lowering._CAPABILITY.sub("", result) == lowering._CAPABILITY.sub(
+        "", _without_ray_tracing_and_stencil(source)
+    )
+    # Original module, the memory model, one attempt per used width and the batches between them.
+    assert len(calls) <= 2 * (5 + len(widths))
+    missing = source.replace(f"OpCapability Int{widths[0]}\n", "")
+    assert lowering.without_unused_capabilities(missing) == missing
+
+
+def test_rust_width_in_a_debug_name_does_not_keep_an_unused_capability():
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("spirv-as or spirv-val is not installed")
+    source = (
+        _vulkan_probe(32)
+        .replace("OpCapability Int64", "OpCapability Int16")
+        .replace(
+            "%void = OpTypeVoid", 'OpName %main "OpTypeInt 16 0"\n%void = OpTypeVoid'
+        )
+    )
+    result = lowering.without_unused_capabilities(source)
+    assert lowering._CAPABILITY.findall(result) == ["Shader", "VulkanMemoryModel"]
+    assert 'OpName %main "OpTypeInt 16 0"' in result
+
+
 def test_rust_extensions_leave_only_with_their_last_unused_capability():
     if not (validators.command("spirv-as") and validators.command("spirv-val")):
         pytest.skip("spirv-as or spirv-val is not installed")
@@ -379,7 +431,7 @@ def test_metal_runs_the_native_probe_against_the_translation():
 def test_supported_metal_compute_results_keep_both_sources(monkeypatch):
     monkeypatch.setattr(validators, "available", lambda language, target="": True)
     monkeypatch.setattr(
-        runner, "_native_rejection", lambda feature, language: (feature, "")
+        runner, "_output_verdict", lambda feature, language: (feature, None, None)
     )
     monkeypatch.setattr(runner, "translate", lambda *args: "translated metal")
     monkeypatch.setattr(

@@ -6,6 +6,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.refusals import MetalRefusal
+from tests.kernel_value_helpers import kernel_values
 
 from .test_bit_functions import _run_metal
 
@@ -110,19 +111,26 @@ void main() {{
 """
 
 
+def _written(tmp_path, metal):
+    """The words of ``dst`` when the Metal text is read again and run."""
+    buffers = [("I", [5, 6, 7, 0]), ("I", [0] * 12)]
+    options = {"source_options": {"threadgroup_size": [1, 1, 1]}}
+    return kernel_values(tmp_path, metal, "vulkan", buffers, 1, **options)[1]
+
+
 @pytest.mark.parametrize(
-    "statement",
+    "statement, first",
     [
-        "dst[i++] = uvec4(src[0], 12u);",
-        "dst[i++] += uvec4(src[0], 12u);",
-        "dst[i++].yz = src[0].xy;",
-        "dst[i++].zy += src[0].xy;",
+        ("dst[i++] = uvec4(src[0], 12u);", [5, 6, 7, 12]),
+        ("dst[i++] += uvec4(src[0], 12u);", [6, 8, 10, 16]),
+        ("dst[i++].yz = src[0].xy;", [1, 5, 6, 4]),
+        ("dst[i++].zy += src[0].xy;", [1, 8, 8, 4]),
     ],
 )
-def test_expanded_stores_reuse_a_single_byte_offset(tmp_path, statement):
+def test_expanded_stores_evaluate_their_index_once(tmp_path, statement, first):
     metal = _translate(tmp_path, _write(statement))
     assert metal.count("i++") == 1
-    assert "const auto __crossgl_buffer_offset_" in metal
+    assert _written(tmp_path, metal) == [*first, 1, 1, 1, 1, 0, 0, 0, 0]
 
 
 def test_ordinary_stores_keep_direct_byte_offsets(tmp_path):
@@ -135,7 +143,7 @@ def test_scalar_update_can_still_be_used_as_a_value(tmp_path):
     source = _write("dst[2].x = (dst[i++].z += src[0].x);")
     metal = _translate(tmp_path, source)
     assert metal.count("i++") == 1
-    assert " += " in metal
+    assert _written(tmp_path, metal) == [1, 2, 8, 4, 1, 1, 1, 1, 8, 0, 0, 0]
 
 
 def test_expanded_store_cannot_be_embedded_in_an_expression(tmp_path):

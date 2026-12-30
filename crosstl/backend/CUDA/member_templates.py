@@ -142,7 +142,9 @@ class MemberTemplates:
         clone = copy.deepcopy(template)
         clone.name, clone.template_parameters = spelled, None
         names = [item.name for item in template_parameters(template)]
-        self.owner.substitute(clone, dict(zip(names, bound)))
+        values = dict(zip(names, bound))
+        self.owner.keep_value_types(clone, template, values)
+        self.owner.substitute(clone, values)
         clone.return_type = self.owner.records.resolve(str(clone.return_type))
         self.owner.records.rewrite(clone.params)
         functions.append(clone)

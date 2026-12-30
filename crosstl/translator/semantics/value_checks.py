@@ -23,6 +23,7 @@ from .hub_types import (
 from .initializer_shapes import (
     ShapeWalker,
     arithmetic_result_shape,
+    declared_shape,
     refuse_initializer_shape_mismatches,
 )
 from .lane_reads import type_spelling
@@ -226,7 +227,7 @@ def _accepted_counts(overloads):
 
 
 class InvalidArgumentError(TranslationDiagnostic):
-    """No overload accepts the vector shape of the supplied argument."""
+    """No overload accepts the shape of the supplied argument."""
 
     code = CODE_PREFIX + "crossgl-invalid-argument"
 
@@ -234,7 +235,7 @@ class InvalidArgumentError(TranslationDiagnostic):
         self.source_location = getattr(call, "source_location", None)
         self.function_name = name
         self.argument_position = position
-        self.source_type = _type_name(value)
+        self.source_type = value if isinstance(value, str) else _type_name(value)
         message = f"no matching overload of '{name}' accepts '{self.source_type}' for argument {position}"
         if expected_lanes is not None:
             expected = (
@@ -434,6 +435,14 @@ class _CheckedValues(ShapeWalker):
                 )
             previous = value
 
+    def _argument_shape(self, argument):
+        """Known dimensions and a type for diagnostics. A matrix has a spelling in place of a HubType."""
+        value = self._operand(argument)
+        if value is not None:
+            return ("vector" if value.lanes > 1 else "scalar", value.lanes, value)
+        shape = self.matrix_results.get(argument) or self.value_shape(argument)
+        return shape if shape and shape[0] == "matrix" else None
+
     def _check_arguments(self, call):
         name = call_name(call)
         accepted = _MATH_COUNTS.get(name)
@@ -485,14 +494,25 @@ class _CheckedValues(ShapeWalker):
                 raise ArgumentCountError(call, name, accepted, self.target)
             return
         for index, argument in enumerate(call.arguments or ()):
-            value = self._vector(argument)
-            if value is None:
+            shape = self._argument_shape(argument)
+            if shape is None:
                 continue
             remaining = []
             for params in candidates:
-                wanted = type_from_node(parameter_type(params[index]))
-                if wanted is None or wanted.lanes == value.lanes:
+                declared = parameter_type(params[index])
+                if isinstance(declared, A.ReferenceType):
+                    declared = declared.referenced_type
+                wanted = declared_shape(declared)
+                # Scalars can broadcast to a vector. Matrix parameters still
+                # require a matching shape or an explicit constructor.
+                if (
+                    wanted is None
+                    or wanted[:-1] == shape[:-1]
+                    or (shape[0] == "scalar" and wanted[0] == "vector")
+                ):
                     remaining.append(params)
             if not remaining:
-                raise InvalidArgumentError(call, name, value, index + 1, self.target)
+                raise InvalidArgumentError(
+                    call, name, shape[-1], index + 1, self.target
+                )
             candidates = remaining

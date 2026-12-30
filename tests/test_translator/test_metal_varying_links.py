@@ -2,7 +2,7 @@
 
 The other targets link by location. A member without one took the next location of its own structure, so a fragment
 function whose structure orders its members differently, or omits one, read another member's values. See
-:mod:`crosstl.translator.semantics.metal_varying_links`.
+:mod:`crosstl.translator.semantics.stage_varying_links`.
 """
 
 import re
@@ -13,6 +13,7 @@ import pytest
 
 import crosstl
 from tests.conformance import toolchains
+from tests.kernel_value_helpers import vulkan_environment
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 
 HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -149,7 +150,7 @@ def test_fragments_read_the_members_metal_links(tmp_path, form, fragment, target
     image = tmp_path / "pixels.bin"
     result = subprocess.run(
         [environment["CROSSTL_CONFORMANCE_VKRUN"], "--draw", *modules, "main", image],
-        env=environment,
+        env=vulkan_environment(environment),
         capture_output=True,
         text=True,
     )
@@ -385,5 +386,5 @@ def test_a_geometry_stage_links_the_stages_around_it(tmp_path):
         stage: sorted(int(n) for name, n in written if name in names.split())
         for stage, names in stages
     }
-    # What the geometry stage reads and writes; what the fragment stage reads, and its colour.
-    assert located == {"Vertex": [0, 1], "Geometry": [0, 1], "Fragment": [0, 0]}
+    # Each of ``a`` and ``b`` has one location in the program. The colour of the fragment stage is at 0.
+    assert located == {"Vertex": [0, 1], "Geometry": [1, 1], "Fragment": [0, 1]}

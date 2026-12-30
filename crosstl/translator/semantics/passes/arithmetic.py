@@ -49,6 +49,7 @@ from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
 from ..unroll_sizes import limit_unrolling
 from ..unsigned_promotion import promote_unsigned_operands
+from ..unwritten_references import pass_unwritten_references_by_value
 from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..warp_barrier_checks import check_warp_barriers
 from ..webgl_bit_functions import lower_webgl_bit_functions
@@ -145,4 +146,5 @@ def run(program, report, entry_point=None) -> None:
         limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
+    pass_unwritten_references_by_value(program, report.target)
     preserve_integer_reciprocals(program, report)

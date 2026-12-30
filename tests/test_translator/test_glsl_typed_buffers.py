@@ -174,11 +174,6 @@ REFUSED = {
         "outp[i] = float(v[i]);",
         "GLSL texel buffers hold texels of one to four 16- or 32-bit",
     ),
-    "side_effects": (
-        "RWBuffer<float> v;",
-        "v[i++] += 1.0;",
-        "whose buffer or index has side effects",
-    ),
     "nested_store": (
         "RWBuffer<float> v;",
         "outp[i] = (v[i] = 2.0);",
@@ -234,6 +229,29 @@ shader P {{
 """
     with pytest.raises(OpenGLLoweringRefused, match=re.escape(reason)):
         _translate(tmp_path, source)
+
+
+def test_an_index_with_side_effects_is_evaluated_once(tmp_path):
+    source = """
+shader P {
+    RWBuffer<float> v;
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            v[i++] += 1.0;
+            v[i] = 2.0;
+        }
+    }
+}
+"""
+    glsl = _translate(tmp_path, source)
+    assert glsl.count("i++") == 1
+    assert "uint index_0 = (i++);" in glsl
+    assert "imageLoad(v, int(index_0)).x;" in glsl
+    assert "imageStore(v, int(index_0), vec4(" in glsl
+    assert "imageStore(v, int(i), vec4(2.0, 0.0, 0.0, 0.0));" in glsl
+    _validate(tmp_path, glsl, "comp")
 
 
 HLSL_HELPER_ATOMICS = """

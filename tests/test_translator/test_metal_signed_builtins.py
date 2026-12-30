@@ -132,7 +132,7 @@ def test_a_float_stencil_member_is_still_refused(tmp_path):
         _translate(tmp_path, source)
 
 
-def test_a_signed_update_of_a_target_with_side_effects_is_refused(tmp_path):
+def test_a_signed_update_of_a_target_with_side_effects_evaluates_it_once(tmp_path):
     source = """
 shader Probe {
     struct FragmentOutput {
@@ -149,8 +149,11 @@ shader Probe {
     }
 }
 """
-    with pytest.raises(ValueError, match="side effects"):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    assert "int index_0 = i++;" in code
+    assert (
+        "outputs[index_0].stencil = uint(int(outputs[index_0].stencil) / (2));" in code
+    )
 
 
 @pytest.mark.parametrize(

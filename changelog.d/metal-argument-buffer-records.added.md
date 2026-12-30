@@ -1,0 +1,1 @@
+Vulkan output can follow read-only pointers from an array of Metal argument buffers to records that contain resources. A table of starting record indices lets each parent have a different number of children.

@@ -554,8 +554,15 @@ def _mark_primitive_inputs(program, locations):
                     declaration.attributes.append(
                         _attribute("location", int_literal(location))
                     )
-                    if per_primitive:
-                        declaration.attributes.append(_attribute("perprimitiveEXT"))
+                else:
+                    # A structure that both stages take has the mark already.
+                    location = explicit_location(declaration)
+                    marked = "per_primitive" in _names(declaration)
+                    per_primitive = (
+                        not marked and (location, True) in locations.values()
+                    )
+                if per_primitive:
+                    declaration.attributes.append(_attribute("perprimitiveEXT"))
                 if _names(declaration) & _PER_PRIMITIVE:
                     declaration.attributes = [
                         attribute

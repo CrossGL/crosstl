@@ -54,6 +54,22 @@ from .stage_utils import (
 )
 
 
+def _declares_a_resource(ast, stage, name):
+    """Whether a global variable or a constant buffer of the program or ``stage`` has this name.
+
+    A GLSL block without a name for its variable, ``buffer Output { float values[]; };``, is one called ``output``.
+    """
+    return any(
+        getattr(node, "name", None) == name
+        for owner, fields in (
+            (ast, ("global_variables", "cbuffers")),
+            (stage, ("local_variables", "local_cbuffers")),
+        )
+        for field in fields
+        for node in getattr(owner, field, None) or ()
+    )
+
+
 class MetalFunctionDependencyMixin:
     """Function dependency members of ``MetalCodeGen``."""
 
@@ -389,6 +405,8 @@ class MetalFunctionDependencyMixin:
             entry_point = getattr(stage, "entry_point", None)
             output_type = getattr(entry_point, "return_type", None)
             if output_type is None or self.type_name_string(output_type) == "void":
+                continue
+            if _declares_a_resource(ast, stage, "output"):
                 continue
             stage_functions = list(getattr(stage, "local_functions", []) or [])
             if entry_point is not None:

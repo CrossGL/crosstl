@@ -9,7 +9,10 @@ from contextlib import ExitStack
 from . import gles_draw
 from . import gles_fragment_textures as texture
 from . import gles_fragments
+from .model import DIRECTIONS
 
+RUNTIME = "opengl-llvmpipe"
+NOT_SELECTED = "the desktop sampler comparison requires OpenGL"
 _LAYOUT = "sampler2D at unit 8 with five RGBA32F levels"
 LAYOUT = f"{_LAYOUT}, one fragment writing storage slot 1 from slot 0, and a separate guarded 4x4 gradient draw"
 _U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
@@ -22,23 +25,84 @@ def supports(feature):
     return feature.group == "texture-functions" and texture.accepts(feature, pair=True)
 
 
-def _shape(text, *, gradient):
+def direct(row):
+    return (
+        row.feature.language == "glsl"
+        and row.direction in DIRECTIONS
+        and not (
+            row.into
+            or row.reference
+            or row.partner_target
+            or row.storage_format
+            or row.storage_offset
+        )
+        and supports(row.feature)
+    )
+
+
+def accepts(row):
+    if not direct(row) or len(row.sources) != 2 or len(row.sampler_colors) != 2:
+        return False
+    versions = (
+        ("#version 430 core", "#version 420 core")
+        if row.direction == "output"
+        else ("#version 460",) * 2
+    )
+    return all(
+        native.startswith("#version 460\n") and translated.startswith(version + "\n")
+        for (native, translated), version in zip(
+            (row.sources, row.sampler_colors), versions
+        )
+    )
+
+
+# The independent CrossGL output uses separate OpenGL and Vulkan bindings.
+# Recognize only the emitted directives. Do not preprocess or rewrite a shader
+# before running it, or let macros change the bounded subscripts below.
+_STORAGE_HEADER = """#version 430 core
+#ifdef VULKAN
+#define CROSSGL_BINDING(s, vulkan, opengl) set = s, binding = vulkan
+#else
+#define CROSSGL_BINDING(s, vulkan, opengl) binding = opengl
+#endif
+"""
+_GRADIENT_HEADER = """#version 420 core
+#if defined(GL_SPIRV) || defined(VULKAN)
+#if !defined(GL_ES) && __VERSION__ < 410
+#extension GL_ARB_separate_shader_objects : require
+#endif
+#define CROSSGL_LOCATION(n) layout(location = n)
+#else
+#define CROSSGL_LOCATION(n)
+#endif
+"""
+
+
+def _shape(text, *, gradient, output=False):
     """Only these two layouts have slots, extents and invocation counts known to the host."""
     text = text.replace("precision highp sampler2D;", "", 1)
+    binding = r"binding = 8"
+    if output:
+        header = _GRADIENT_HEADER if gradient else _STORAGE_HEADER
+        if not text.startswith(header) or "#" in text[len(header) :]:
+            return False
+        binding = r"binding = 0" if gradient else r"CROSSGL_BINDING\(0, 2, 0\)"
     text, count = re.subn(
-        r"layout\(binding = 8\) uniform (?:highp )?sampler2D u0;", "", text, count=1
+        rf"layout\({binding}\) uniform (?:highp )?sampler2D u0;", "", text, count=1
     )
     if not count or len(re.findall(r"layout\(location = 0\) out vec4 \w+;", text)) != 1:
         return False
     text = text.replace("uint i = 0u;", "", 1)
     if gradient:
-        declaration = "layout(location = 0) in vec2 uv;"
+        location = "CROSSGL_LOCATION(0)" if output else "layout(location = 0)"
+        declaration = f"{location} in vec2 uv;"
         if declaration not in text:
             return False
         text = text.replace(declaration, "", 1)
     else:
         for slot, field in enumerate(("float fin", "vec4 outp")):
-            block = rf"layout\(std430, binding = {slot}\) buffer B{slot} {{\s*{field}\[\];\s*}}(?: b{slot})?;"
+            name = ("finBuffer", "outpBuffer")[slot] if output else f"B{slot}"
+            block = rf"layout\(std430, binding = {slot}\) buffer {name} {{\s*{field}\[\];\s*}}(?: b{slot})?;"
             text, count = re.subn(block, "", text, count=1)
             if not count:
                 return False
@@ -63,7 +127,7 @@ def _contents(gl, buffer, size):
             raise RuntimeError("fragment storage mapping failed")
 
 
-def _original(driver, source, name):
+def _original(driver, source, name, generated=False):
     """One triangle over a single-sample 1x1 viewport has just one writer for outp[0]."""
     import numpy as np
 
@@ -73,7 +137,7 @@ def _original(driver, source, name):
     with ExitStack() as stack:
         gles_draw.prepare(driver, stack)
         program, reverse = gles_fragments._program(driver, stack, source, name)
-        texture.bind(driver, stack, program, False)
+        texture.bind(driver, stack, program, generated)
         locations = gles_draw.targets(driver, stack, 1)
         gl("glViewport", None, _I, _I, _I, _I)(2, 3, 1, 1)
         bind = gl("glBindBuffer", None, _U, _U)
@@ -129,20 +193,22 @@ def _original(driver, source, name):
     return ""
 
 
-def compare(driver, source, gradient, name):
+def compare(driver, source, gradient, name, output=False):
     from . import execution
 
-    if not _shape(source, gradient=False) or not _shape(gradient, gradient=True):
+    if not _shape(source, gradient=False, output=output) or not _shape(
+        gradient, gradient=True, output=output
+    ):
         return {"unrun": "unexpected fragment sampler layout"}
     try:
         import numpy as np
 
-        wrong = _original(driver, source, name)
+        wrong = _original(driver, source, name, output)
         if error := driver._gl("glGetError", _U)():
             raise RuntimeError(hex(error))
         if wrong:
             return {"wrong": wrong}
-        actual = gles_fragments._read(driver, gradient, name)
+        actual = gles_fragments._read(driver, gradient, name, output)
         expected = gles_fragments._expected(name)
     except (ImportError, ValueError, RuntimeError) as error:
         return {"unrun": f"sampler draw failed\n{str(error)[:400]}"}
@@ -155,3 +221,56 @@ def compare(driver, source, gradient, name):
             )
         }
     return {"matched": True, "gradient": True}
+
+
+def _passed(reply):
+    return (
+        isinstance(reply, dict)
+        and len(reply) == 2
+        and reply.get("matched") is True
+        and reply.get("gradient") is True
+    )
+
+
+def draw(driver, job):
+    """Never dispatch the translation after a missing or failed reference."""
+    replies = []
+    for index, (source, gradient) in enumerate(
+        zip(job["sources"], job["gradients"], strict=True)
+    ):
+        reply = compare(
+            driver, source, gradient, job["feature"], bool(index and job["output"])
+        )
+        replies.append(reply)
+        if not _passed(reply):
+            break
+    return replies
+
+
+def comparison(replies):
+    """Require both the single writer and the gradient, on both sides."""
+    from . import execution
+
+    if not isinstance(replies, list) or len(replies) not in (1, 2):
+        return {}
+    for index, reply in enumerate(replies):
+        if _passed(reply):
+            continue
+        if not isinstance(reply, dict) or index + 1 != len(replies):
+            return {}
+        if set(reply) == {"unrun"} and isinstance(reply["unrun"], str):
+            return reply
+        if set(reply) != {"wrong"} or not isinstance(reply["wrong"], str):
+            return {}
+        corruption = reply["wrong"] == execution._BROKEN["memory-corruption"]
+        header, _, detail = reply["wrong"].partition("\n")
+        if not corruption and not (header == execution.DIVERGED and detail.strip()):
+            return {}
+        if index:
+            return reply
+        if corruption:
+            return {"unrun": "its native probe changed an input or the output guard"}
+        return {
+            "unrun": f"its native probe diverged from the expected output\n{detail}"
+        }
+    return {"matched": True} if len(replies) == 2 else {}

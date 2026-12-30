@@ -209,6 +209,9 @@ class OpenCLMemoryMixin:
             const = const or source.const
             if source.volatile:
                 t = replace(t, volatile=True)
+        elif node.initial_value is None:
+            sources = map(self.lookup, self.pointer_sources.get(node.name, ()))
+            const = const or any(s is not None and s.type.const for s in sources)
         if spaces:
             t = replace(t, space=spaces.pop())
         elif t.space == "" and source is not None and source.kind == "pointer":

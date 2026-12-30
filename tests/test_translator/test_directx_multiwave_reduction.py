@@ -47,7 +47,14 @@ SENTINEL = 0xFFFFFFFF
 REPEATS = 8
 VALUE_TYPES = ("uint", "float")
 
-SOURCE = f"""#include <metal_stdlib>
+
+def _source(observe_width=False):
+    # Keep the original five-word reproducer intact. A companion records
+    # the hardware width on the same path, including the inactive tail.
+    width = " uint width [[threads_per_simdgroup]]," if observe_width else ""
+    store = "\n  outputWords[record + 5u] = width;" if observe_width else ""
+    stride = RECORD + int(observe_width)
+    return f"""#include <metal_stdlib>
 using namespace metal;
 
 template <typename T, uint GROUP_SIZE, uint WAVES>
@@ -55,7 +62,7 @@ template <typename T, uint GROUP_SIZE, uint WAVES>
     const device uint* inputWords [[buffer(0)]],
     device uint* outputWords [[buffer(1)]],
     uint tid [[thread_position_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
+    uint lane [[thread_index_in_simdgroup]],{width}
     uint simd_id [[simdgroup_index_in_threadgroup]],
     uint group [[threadgroup_position_in_grid]]) {{
   threadgroup T partials[WAVES];
@@ -75,12 +82,12 @@ template <typename T, uint GROUP_SIZE, uint WAVES>
     observedWord = as_type<uint>(observed);
     totalWord = as_type<uint>(total);
   }}
-  uint record = index * {RECORD}u;
+  uint record = index * {stride}u;
   outputWords[record] = simd_id;
   outputWords[record + 1u] = lane;
   outputWords[record + 2u] = as_type<uint>(waveTotal);
   outputWords[record + 3u] = observedWord;
-  outputWords[record + 4u] = totalWord;
+  outputWords[record + 4u] = totalWord;{store}
 }}
 
 #define instantiate_multiwave(name, type)                      \\
@@ -89,7 +96,7 @@ template <typename T, uint GROUP_SIZE, uint WAVES>
       const device uint* inputWords [[buffer(0)]],             \\
       device uint* outputWords [[buffer(1)]],                  \\
       uint tid [[thread_position_in_threadgroup]],             \\
-      uint lane [[thread_index_in_simdgroup]],                 \\
+      uint lane [[thread_index_in_simdgroup]],{width}                 \\
       uint simd_id [[simdgroup_index_in_threadgroup]],         \\
       uint group [[threadgroup_position_in_grid]]);
 
@@ -139,7 +146,7 @@ def _wave_totals(value_type):
     ]
 
 
-def _reference(value_type):
+def _reference(value_type, observe_width=False):
     """Metal reference: subgroup ``k`` of every workgroup is ``tid / 32 == k``."""
 
     words = []
@@ -157,78 +164,64 @@ def _reference(value_type):
                     _word(group_total, value_type) if published else SENTINEL,
                 ]
             )
+            if observe_width:
+                words.append(WIDTH)
     return words
 
 
-def _differences(actual, value_type, *, ordered_subgroups):
-    """Return every invariant the readback violates.
+def _differences(actual, value_type, observe_width=False):
+    """Check the thread-to-wave mapping as well as the arithmetic.
 
-    Metal numbers subgroups in invocation order. The DirectX translation
-    numbers physical waves in arrival order, so there the subgroup identities
-    of a workgroup must be a permutation of ``0..15`` that is uniform within
-    each wave. Lanes and wave membership must still follow invocation order,
-    because the source reduces invocations ``0..15`` as lanes of one subgroup.
+    The DirectX helper ranks waves by their smallest group index. A
+    permutation can leave the sum unchanged while breaking kernels that
+    rely on subgroup zero containing thread zero.
     """
-
     differences = []
-    assert len(actual) == GROUPS * GROUP_SIZE * RECORD
-    for group, totals in enumerate(_wave_totals(value_type)):
-        group_total = sum(totals)
-        records = [
-            actual[(group * GROUP_SIZE + tid) * RECORD :][:RECORD]
-            for tid in range(GROUP_SIZE)
-        ]
-        identities = []
-        for wave in range(WAVES):
-            members = records[wave * WIDTH : (wave + 1) * WIDTH]
-            identity = members[0][0]
-            identities.append(identity)
-            for lane, record in enumerate(members):
-                tid = wave * WIDTH + lane
-                expected = {
-                    "subgroup": wave if ordered_subgroups else identity,
-                    "lane": lane,
-                    "subgroupTotal": _word(totals[wave], value_type),
-                }
-                observed = dict(zip(expected, record[:3]))
-                if observed != expected:
-                    differences.append(
-                        {
-                            "group": group,
-                            "tid": tid,
-                            "expected": expected,
-                            "actual": observed,
-                        }
-                    )
-        if sorted(identities) != list(range(WAVES)):
-            differences.append({"group": group, "subgroupIdentities": identities})
+    reference = _reference(value_type, observe_width)
+    stride = RECORD + int(observe_width)
+    assert len(actual) == len(reference)
+    for offset in range(0, len(reference), stride):
+        record = actual[offset : offset + stride]
+        wanted = reference[offset : offset + stride]
+        if record == wanted:
             continue
-        wave_by_identity = {identity: wave for wave, identity in enumerate(identities)}
-        for tid, record in enumerate(records):
-            if tid < WAVES:
-                expected = [
-                    _word(totals[wave_by_identity[tid]], value_type),
-                    _word(group_total, value_type),
-                ]
-            else:
-                expected = [SENTINEL, SENTINEL]
-            if record[3:] != expected:
-                differences.append(
-                    {
-                        "group": group,
-                        "tid": tid,
-                        "expectedPublishedAndTotal": expected,
-                        "actualPublishedAndTotal": record[3:],
-                    }
-                )
+        group, tid = divmod(offset // stride, GROUP_SIZE)
+        if record[:3] != wanted[:3]:
+            names = ("subgroup", "lane", "subgroupTotal")
+            differences.append(
+                {
+                    "group": group,
+                    "tid": tid,
+                    "expected": dict(zip(names, wanted[:3])),
+                    "actual": dict(zip(names, record[:3])),
+                }
+            )
+        if observe_width and record[5] != WIDTH:
+            differences.append(
+                {
+                    "group": group,
+                    "tid": tid,
+                    "expectedWidth": WIDTH,
+                    "actualWidth": record[5],
+                }
+            )
+        if record[3:5] != wanted[3:5]:
+            differences.append(
+                {
+                    "group": group,
+                    "tid": tid,
+                    "expectedPublishedAndTotal": wanted[3:5],
+                    "actualPublishedAndTotal": record[3:5],
+                }
+            )
     return differences
 
 
-def _translate(tmp_path, target, value_type):
+def _translate(tmp_path, target, value_type, observe_width=False):
     repo = tmp_path / "repo"
     source = repo / SOURCE_NAME
     source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text(SOURCE, encoding="utf-8")
+    source.write_text(_source(observe_width), encoding="utf-8")
     entry = f"multiwave_reduce_{value_type}"
     rules = {}
     if target != "metal":
@@ -272,12 +265,21 @@ def test_multiwave_reduction_translates_to_exact_width_hlsl(tmp_path, value_type
     _compile(generated, tmp_path, profile="cs_6_6")
 
 
+@pytest.mark.parametrize("value_type", VALUE_TYPES)
+def test_observed_width_comes_from_the_executing_wave(tmp_path, value_type):
+    generated, _ = _translate(tmp_path, "directx", value_type, observe_width=True)
+    assert "[WaveSize(32)]" in generated
+    assert "uint width = WaveGetLaneCount();" in generated
+    assert generated.count("WaveActiveSum(") == 2
+    _compile(generated, tmp_path, profile="cs_6_6")
+
+
 def test_reference_checker_rejects_lost_partials():
     reference = _reference("uint")
-    assert _differences(reference, "uint", ordered_subgroups=True) == []
+    assert _differences(reference, "uint") == []
     corrupt = list(reference)
     corrupt[3 * RECORD + 3] = 0xD8E52060
-    assert _differences(corrupt, "uint", ordered_subgroups=False) == [
+    assert _differences(corrupt, "uint") == [
         {
             "group": 0,
             "tid": 3,
@@ -291,16 +293,35 @@ def test_reference_checker_rejects_lost_partials():
         swapped[(WIDTH + lane) * RECORD] = 0
     for tid in (0, 1):
         swapped[tid * RECORD + 3] = reference[(1 - tid) * RECORD + 3]
-    assert _differences(swapped, "uint", ordered_subgroups=False) == []
-    assert _differences(swapped, "uint", ordered_subgroups=True) != []
+    differences = _differences(swapped, "uint")
+    assert differences[0]["expected"]["subgroup"] == 0
+    assert differences[0]["actual"]["subgroup"] == 1
+
+
+def test_reduction_checks_the_observed_width_in_the_tail():
+    words = _reference("float", observe_width=True)
+    words[-1] = WIDTH // 2
+    (difference,) = _differences(words, "float", observe_width=True)
+    assert (difference["group"], difference["tid"]) == (GROUPS - 1, GROUP_SIZE - 1)
+    assert difference["actualWidth"] == WIDTH // 2
+    assert difference["expectedWidth"] == WIDTH
 
 
 @pytest.mark.parametrize("value_type", VALUE_TYPES)
 def test_multiwave_reduction_executes_repeatedly(tmp_path, directx_runtime, value_type):
-    generated, _ = _translate(tmp_path, "directx", value_type)
+    _run_reduction(tmp_path, value_type, observe_width=False)
+
+
+@pytest.mark.parametrize("value_type", VALUE_TYPES)
+def test_multiwave_reduction_reports_wave_width(tmp_path, directx_runtime, value_type):
+    _run_reduction(tmp_path, value_type, observe_width=True)
+
+
+def _run_reduction(tmp_path, value_type, *, observe_width):
+    generated, _ = _translate(tmp_path, "directx", value_type, observe_width)
     artifact, module = _compile(generated, tmp_path, profile="cs_6_6")
     words = _inputs(value_type)
-    expected = _reference(value_type)
+    expected = _reference(value_type, observe_width)
     failures = {}
     for repeat in range(REPEATS):
         work = tmp_path / f"dispatch-{repeat}"
@@ -315,7 +336,7 @@ def test_multiwave_reduction_executes_repeatedly(tmp_path, directx_runtime, valu
             workgroup_count=(GROUPS, 1, 1),
             module_compiler=lambda *_args, **_kwargs: (artifact, module),
         )
-        differences = _differences(actual, value_type, ordered_subgroups=False)
+        differences = _differences(actual, value_type, observe_width)
         if differences:
             failures[repeat] = {"count": len(differences), "first": differences[:8]}
     (tmp_path / "failures.json").write_text(json.dumps(failures, indent=2))
@@ -352,7 +373,7 @@ def test_metal_multiwave_reduction_matches_reference(
 ):
     entry = f"multiwave_reduce_{value_type}"
     if variant == "original":
-        source = SOURCE
+        source = _source()
     else:
         source, artifact = _translate(tmp_path, "metal", value_type)
         assert artifact["entryPoint"]["target"] == entry
@@ -388,9 +409,7 @@ def test_metal_multiwave_reduction_matches_reference(
         actual = data["values"]
         assert actual[len(expected) :] == [0xDEADBEEF] * len(guard)
         if actual[: len(expected)] != expected:
-            differences = _differences(
-                actual[: len(expected)], value_type, ordered_subgroups=True
-            )
+            differences = _differences(actual[: len(expected)], value_type)
             failures[repeat] = {"count": len(differences), "first": differences[:8]}
     (tmp_path / "evidence.json").write_text(
         json.dumps(

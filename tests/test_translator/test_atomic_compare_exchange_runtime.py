@@ -350,11 +350,9 @@ def test_compare_helper_moves_the_index_of_the_expected_value_once(tmp_path, tar
     )
     text = artifact.read_text()
     assert text.count("slot++") == 1
+    assert "uint index_0 = slot++;" in text.replace("(slot++)", "slot++")
     held = {
-        "directx": (
-            "__crossgl_integer_index = slot++, exchange(position++, "
-            "expected[__crossgl_integer_index], desired++)"
-        ),
-        "opengl": "exchange((position++), expected[(slot++)], (desired++))",
+        "directx": "exchange(position++, expected[index_0], desired++)",
+        "opengl": "exchange((position++), expected[index_0], (desired++))",
     }[target]
     assert held in text

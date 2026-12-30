@@ -89,6 +89,8 @@ class Case:
     omitted_input: bool = False
     # A one-word load or store through the first input's Vulkan device address.
     address_word: str = ""
+    # Slang storage heap operation and whether this is a generated output layout.
+    slang_heap: tuple[str, bool] | None = field(default=None, kw_only=True)
     # Opt-in preflight for HLSL exchanges. Only a positive check on the
     # signed module permits a possibly cross-invocation read to run.
     dxil_barrier: Callable[[str], bool | None] | None = field(
