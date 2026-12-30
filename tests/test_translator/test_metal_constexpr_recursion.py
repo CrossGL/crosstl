@@ -40,6 +40,12 @@ template <uint bits> uint reversed(uint x) {
     }
     return x;
 }
+template <typename T, int n> T halved(T x) {
+    using value_type = T;
+    if constexpr (is_floating_point_v<value_type> && n > 0) { return halved<T, n - 1>(x / 2); }
+    else if constexpr (is_same<T, int>::value && n > 0) { return halved<T, n - 1>(x >> 1); }
+    else { return x; }
+}
 template <int n> struct Steps {
     float k;
     template <int i> float sum() const {
@@ -66,9 +72,11 @@ kernel void recursion(device float* out [[buffer(0)]], const device float* in [[
     Steps<4> steps{v.y};
     out[10] = steps.sum<0>();
     out[11] = steps.template from<3>(v.x);
+    out[12] = halved<float, 3>(v.y);
+    out[13] = halved<int, 2>(int(v.y) * 8);
 }
 """
-EXPECTED = [2, 13, 24, 0, 120, 6, 32, 1024, 1, 128, 12, 7]
+EXPECTED = [2, 13, 24, 0, 120, 6, 32, 1024, 1, 128, 12, 7, 0.25, 4]
 
 
 @pytest.mark.parametrize("target", TARGETS)
