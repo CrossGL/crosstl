@@ -185,3 +185,57 @@ def test_the_elements_of_an_array_link_one_by_one(tmp_path):
     assert "out vec4 n_2;" in shaders["VSMain"]
     _link(tmp_path, shaders)
     assert _draw(shaders, (4, 4)) == (2, 26, 3, 23)
+
+
+# Each stage has a structure of its own, in another order, and none of the semantics has a fixed location.
+REORDERED = """
+struct V { float4 junk : JUNK; float3 p : WORLDPOS; float3 m : FRAME; float h : NORMAL1; };
+struct Taken { float h : NORMAL1; float3 p : WORLDPOS; float3 tint : FRAME; };
+struct Control { float2 uv : UVS; float3 p : WORLDPOS; float h : NORMAL1; };
+struct Read { float h : NORMAL1; float3 p : WORLDPOS; float2 uv : UVS; };
+struct Levels { float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; float3 tint : TINT; };
+struct D { float h : NORMAL1; float4 p : SV_Position; float3 w : WORLDPOS; float2 uv : UVS; float3 tint : TINT; };
+struct P { float3 tint : TINT; float2 uv : UVS; float h : NORMAL1; };
+V VSMain(uint v : SV_VertexID) {
+    V o;
+    o.junk = 99;
+    o.p = float3(v & 1, v >> 1, 0) * 2 - 1;
+    o.m = float3(4, 5, 6);
+    o.h = 7;
+    return o;
+}
+Levels levels(InputPatch<Taken, 3> p) {
+    Levels o;
+    o.edges[0] = o.edges[1] = o.edges[2] = 2;
+    o.inside = 2;
+    o.tint = p[0].tint;
+    return o;
+}
+[domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+[outputcontrolpoints(3)] [patchconstantfunc("levels")]
+Control HSMain(InputPatch<Taken, 3> p, uint i : SV_OutputControlPointID) {
+    Control o;
+    o.p = p[i].p;
+    o.h = p[i].h;
+    o.uv = p[i].tint.xy * 2;
+    return o;
+}
+[domain("tri")]
+D DSMain(Levels c, float3 b : SV_DomainLocation, const OutputPatch<Read, 3> p) {
+    D o;
+    o.w = p[0].p * b.x + p[1].p * b.y + p[2].p * b.z;
+    o.p = float4(o.w.xy, 0.5, 1);
+    o.uv = p[0].uv;
+    o.h = p[1].h;
+    o.tint = c.tint;
+    return o;
+}
+float4 PSMain(P i) : SV_Target { return float4(i.uv.y, i.h, i.tint.xz); }
+"""
+
+
+def test_tessellation_stages_link_structures_in_any_order(tmp_path):
+    entries = ["VSMain", "HSMain", "DSMain", "PSMain"]
+    shaders = _translate(tmp_path, REORDERED, entries)
+    _link(tmp_path, shaders)
+    assert _draw(shaders, (1, 1)) == (10, 7, 4, 6)
