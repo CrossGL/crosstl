@@ -514,7 +514,7 @@ class StageInterfaces:
                 flat,
                 places,
                 lambda preferred, names=names: _unique(preferred, names),
-                _copies,
+                copies_of,
             )
             if use is not None:
                 self.refuse(

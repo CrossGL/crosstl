@@ -244,8 +244,9 @@ def _reference(name, structures, threads, body, vertex, primitive):
     """A C++ function that runs ``body`` for each invocation, one after the other, and prints the outputs."""
     shows = "".join(f" show(v[i].{part});" for part in vertex.split())
     shown = "".join(f" show(prim[i].{part});" for part in primitive.split())
+    declared = re.sub(r"SEMANTIC[(]\w+[)]", "", _as_cpp(structures))
     return f"""namespace source_{name} {{
-{re.sub(r"SEMANTIC[(]\w+[)]", "", _as_cpp(structures))}
+{declared}
 static V v[6]; static uint3 tri[2]; {"static P prim[2];" if primitive else ""}
 void invocation(uint t) {{ {_as_cpp(body)} }}
 void run() {{
