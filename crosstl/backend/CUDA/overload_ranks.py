@@ -11,6 +11,7 @@ import re
 
 from ..common_ast import BinaryOpNode, CastNode, PostfixOpNode, UnaryOpNode
 from .arithmetic_types import component_type, literal_type, promoted_type
+from .type_spellings import type_spelling
 
 __all__ = ["OverloadRanks", "argument_kind"]
 
@@ -27,6 +28,7 @@ __all__ = ["OverloadRanks", "argument_kind"]
 _UNKNOWN, _IMPOSSIBLE = None, -1
 # A reference that takes what a parameter without one does.
 _AS_VALUE = -2
+_CV = frozenset({"const", "volatile"})
 _SMALL = re.compile(r"-?\s*\d{1,9}")
 _NULL_TYPES = ("std::nullptr_t", "nullptr_t", "::nullptr_t")
 _ZERO = re.compile(r"0[xXbB]?0*[uUlL]*")
@@ -113,16 +115,20 @@ class OverloadRanks:
         if given is None:
             return _UNKNOWN
         target = wanted.plain()
-        if wanted.reference == "&&" or wanted.reference and "const" not in target.outer:
+        if wanted.reference:
             bound = self._bound(wanted.reference, target, given.plain(), node)
             if bound is not _AS_VALUE:
                 return bound
+        is_volatile = "volatile" in given.outer
         target, given = target.decayed(), given.decayed()
         if target.pointers or given.pointers:
             return self._pointer_rank(target, given, node)
+        kinds = self._kind(target), self._kind(given)
+        if is_volatile and kinds[1] == "structure":
+            # Its copy needs a constructor for ``volatile`` objects.
+            return _UNKNOWN
         if self._same(target, given):
             return _SAME
-        kinds = self._kind(target), self._kind(given)
         if None in kinds:
             return _UNKNOWN
         if "structure" in kinds:
@@ -148,13 +154,15 @@ class OverloadRanks:
         target = wanted.plain()
         if wanted.reference and target.extents:
             return _UNKNOWN
-        binds = wanted.reference == "&&" or "const" not in target.outer
-        if wanted.reference and binds and self._is_null(target):
+        if wanted.reference:
             if node == "null":
-                return _SAME if wanted.reference == "&&" else _IMPOSSIBLE
-            return self._bound(wanted.reference, target, given.plain(), node)
-        if wanted.reference == "&" and binds:
-            return _IMPOSSIBLE
+                node, given = "value", type_spelling("std::nullptr_t")
+            if self._is_null(target):
+                bound = self._bound(wanted.reference, target, given.plain(), node)
+                if bound is not _AS_VALUE:
+                    return bound
+            elif not self._takes_values(wanted.reference, target):
+                return _IMPOSSIBLE
         target = target.decayed()
         if target.pointers:
             return _CONVERTED
@@ -165,36 +173,55 @@ class OverloadRanks:
             return _UNKNOWN
         return _BY_STRUCTURE if kind == "structure" else _IMPOSSIBLE
 
-    def _bound(self, reference, target, given, node):
-        """The rank for ``T&&`` or a ``T&`` that is not ``const``.
+    @staticmethod
+    def _takes_values(reference, target):
+        """Whether a ``reference`` to ``target`` can refer to a value: ``T&&``, and ``const T&`` without ``volatile``."""
+        return reference == "&&" or target.outer & _CV == {"const"}
 
-        ``T&`` takes no value of another type, and ``T&&`` no object with a name that has the type ``T``.
+    def _bound(self, reference, target, given, node):
+        """The rank for a ``reference`` to ``target`` ([dcl.init.ref]p5), or ``_AS_VALUE`` if it takes what a value does.
+
+        An object with a name binds to ``T&`` of its own type that has each of its qualifiers, and to no ``T&&`` of
+        that type. Each other argument needs a reference that takes values.
         """
-        is_related = self._same(target, given) and (
-            target.with_outer(()).pointers == given.with_outer(()).pointers
-        )
-        if not is_related:
-            kinds = self._kind(target), self._kind(given)
-            if None in kinds or given.extents or target.extents:
+        takes_values = self._takes_values(reference, target)
+        lost = given.outer & _CV - target.outer
+        same_name = self._same(target, given)
+        depths = len(target.pointers), len(given.pointers)
+        if target.extents or given.extents:
+            if reference == "&&" or not takes_values or lost:
                 return _UNKNOWN
-            if reference == "&&":
-                depths = len(target.pointers), len(given.pointers)
-                if depths[0] == depths[1] > 0 and self._same(target, given):
-                    # Whether ``const int*&&`` takes an ``int*`` with a name changed with a defect report (CWG2352).
-                    return _AS_VALUE if node == "value" else _UNKNOWN
-                # It refers to the converted value.
-                return _UNKNOWN if "structure" in kinds else _AS_VALUE
+            return _AS_VALUE
+        if not same_name or depths[0] != depths[1]:
+            # It refers to the converted value.
+            kinds = self._kind(target), self._kind(given)
+            if None in kinds:
+                return _UNKNOWN
+            if takes_values:
+                is_moved = reference == "&&" and "structure" in kinds
+                return _UNKNOWN if is_moved else _AS_VALUE
             is_structure = kinds[1] == "structure" and not given.pointers
             return _UNKNOWN if is_structure else _IMPOSSIBLE
-        if node is None or target.extents != given.extents:
-            return _UNKNOWN
+        inner = [
+            (item.qualifiers, item.pointers)
+            for item in (target.with_outer(()), given.with_outer(()))
+        ]
+        if inner[0] != inner[1]:
+            if not takes_values:
+                # Other qualifiers inside of a pointer need ``const`` outside ([conv.qual]).
+                is_possible = node != "value" and "const" in target.outer
+                return _UNKNOWN if is_possible else _IMPOSSIBLE
+            # Whether ``const int*&&`` takes an ``int*`` with a name changed with a defect report (CWG2352).
+            is_certain = node == "value" or reference == "&" and not lost
+            return _AS_VALUE if is_certain else _UNKNOWN
+        if node is None:
+            is_certain = reference == "&" and takes_values and not lost
+            return _AS_VALUE if is_certain else _UNKNOWN
         if node != "variable":
             if self._kind(given) == "structure" and not given.pointers:
                 return _UNKNOWN
-            return _SAME if reference == "&&" else _IMPOSSIBLE
-        if reference == "&&" or given.outer - target.outer:
-            return _IMPOSSIBLE
-        return _SAME if target == given else _UNKNOWN
+            return _SAME if takes_values else _IMPOSSIBLE
+        return _IMPOSSIBLE if reference == "&&" or lost else _SAME
 
     def _pointer_rank(self, target, given, node):
         if not target.pointers:

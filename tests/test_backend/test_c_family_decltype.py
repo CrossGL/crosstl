@@ -1086,6 +1086,36 @@ CHOICES = [
     ("bool x|int* const& x", "held", 1),
     ("bool x|void*&& x", "o", 1),
     ("int x|const E&& x", "A", 1),
+    # A reference to an object keeps each qualifier of it, and one to a value is ``T&&`` or ``const T&``.
+    ("int* x|const volatile std::nullptr_t& x", "nullptr", 0),
+    ("int* x|const std::nullptr_t& x", "nullptr", 1),
+    ("int* x|volatile std::nullptr_t& x", "nullptr", 0),
+    ("int* x|const volatile std::nullptr_t&& x", "nullptr", 1),
+    ("int* x|const std::nullptr_t& x", "shaky", 0),
+    ("int* x|const volatile std::nullptr_t& x", "shaky", 1),
+    ("int* x|volatile std::nullptr_t& x", "shaky", 1),
+    ("int* x|std::nullptr_t& x", "shaky", 0),
+    ("int* x|const volatile std::nullptr_t& x", "null", 1),
+    ("long x|const int& x", "loose", 0),
+    ("long x|int& x", "loose", 0),
+    ("long x|const volatile int& x", "loose", 1),
+    ("long x|volatile int& x", "loose", 1),
+    ("long x|volatile int& x", "n", 1),
+    ("long x|const volatile int& x", "n", 1),
+    ("long x|const volatile int& x", "n + 1", 0),
+    ("long x|const volatile int& x", "7", 0),
+    ("long x|const volatile int&& x", "7", 1),
+    ("float x|const volatile long& x", "n", 0),
+    ("const volatile int& x|const int& x", "n", 1),
+    ("const volatile int& x|volatile int& x", "loose", 1),
+    ("long x|int x", "loose", 1),
+    ("bool x|int* const& x", "drift", 0),
+    ("bool x|int* const volatile& x", "drift", 1),
+    ("bool x|int* const& x", "far", 0),
+    ("bool x|int*& x", "far", 0),
+    ("bool x|const int* const& x", "far", 1),
+    ("bool x|int* x", "far", 0),
+    ("bool x|const int* x", "far", 1),
     # The fixed type of an enumeration comes before the one that it is promoted to.
     ("int x|unsigned char x", "B", 1),
     ("unsigned char x|int x|unsigned x", "u", 0),
@@ -1118,7 +1148,8 @@ def test_a_call_uses_the_overload_that_it_means(
             f"using Byte = unsigned char; enum W : Byte {{ C = 7 }}; {functions}\n"
             'extern "C" __global__ void k(int* o) { short s = 1; int n = 1; float f = 1; char c = 1; V v; '
             f"const V w = {{1}}; v.v = 1; U u = B; auto null = nullptr; "
-            f"const auto none = nullptr; int* const held = &n; o[0] = pick({arguments}); }}",
+            f"const auto none = nullptr; int* const held = &n; volatile auto shaky = nullptr; "
+            f"volatile int loose = 1; int* volatile drift = &n; const int* far = &n; o[0] = pick({arguments}); }}",
             encoding="utf-8",
         )
         if number == taken:
