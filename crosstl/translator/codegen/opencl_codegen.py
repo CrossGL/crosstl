@@ -183,12 +183,12 @@ class OpenCLCodeGen(
         self.constant_array_parameters = constant_array_parameters(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
-            return self._assemble(
-                [self._unit(ast, stages[0] if stages else None, entries)]
-            )
+            stage = stages[0] if stages else None
+            unit = self._unit(ast, stage, entries, infer_spaces=True)
+            return self._assemble([unit])
         return self._assemble([self._unit(ast, stage, ()) for stage in stages])
 
-    def _unit(self, ast, stage, entries):
+    def _unit(self, ast, stage, entries, *, infer_spaces=False):
         """The declarations one compute stage (or the function-form entries) needs, and its kernels."""
         self._reset(ast)
         self._collect_structs(ast, stage)
@@ -204,14 +204,19 @@ class OpenCLCodeGen(
             self._place_entry_parameters(entry)
         structs = self._struct_lines()
         constants = self._constant_lines() + self._device_lines()
-        functions = [
-            (cl_name(name), self._prototype(name) + ";", self._function_text(name))
-            for name in self.function_order
-        ]
+        bodies = [(name, self._function_text(name)) for name in self.function_order]
         if stage is not None:
             kernels = [self._kernel_text(stage)]
         else:
             kernels = [self._function_kernel_text(entry) for entry in entries]
+        # Only a unit covering the whole executable sees every call to a shared
+        # helper. Keep generic parameters for libraries and separate stage units.
+        if infer_spaces and kernels:
+            self.reference_spaces.update(self.inferred_reference_spaces)
+        functions = []
+        for name, body in bodies:
+            prototype = self._prototype(name)
+            functions.append((cl_name(name), prototype + ";", prototype + " " + body))
         return _Unit(
             structs=structs,
             constants=constants,
@@ -296,6 +301,7 @@ class OpenCLCodeGen(
         self.unplaced_fields = {}
         # The memory an ``inout`` parameter refers to, by function and parameter name, where it is not private.
         self.reference_spaces = {}
+        self.inferred_reference_spaces = {}
         self.temporaries = {}
         self.uses_mipmaps = False
         self.uses_multisampling = False
@@ -1126,6 +1132,7 @@ class OpenCLCodeGen(
         return f"{spell(return_type)} {cl_name(name)}({', '.join(texts) or 'void'})"
 
     def _function_text(self, name):
+        """Emit the body first, so the prototype can reflect the spaces seen at all calls."""
         node = self.functions[name]
         return_type, parameters = self.signatures[name]
         self.current_function = name
@@ -1160,7 +1167,7 @@ class OpenCLCodeGen(
         copies += self.temporary_lines(_INDENT)
         self.pop_scope()
         self.current_function = None
-        return "\n".join([self._prototype(name) + " {", *copies, *lines, "}"])
+        return "\n".join(["{", *copies, *lines, "}"])
 
     # Kernel -------------------------------------------------------------------------------------------------------
     def _kernel_text(self, stage):
