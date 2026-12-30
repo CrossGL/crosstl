@@ -1,6 +1,7 @@
 """Lambdas, unique pointers, new and delete, type aliases, atomics, synchronization, inline assembly, built-ins, member and array access, initializers and control-flow statements in the CUDA to CrossGL converter."""
 
 import re
+from contextlib import contextmanager
 
 from ...assignment_operands import grouped_operand
 from ...pointer_elements import pointed_element
@@ -285,19 +286,34 @@ class CudaImportStatementMixin:
         value = self.visit(node.value)
         return f"{''.join(designators)} = {value}"
 
+    @contextmanager
+    def body_scope(self):
+        """The names declared inside end with it: variables, constants, enumerators and type aliases."""
+        self.push_variable_type_scope()
+        self.push_identifier_name_scope()
+        self.push_type_alias_scope()
+        self.push_vector1_name_scope()
+        try:
+            yield
+        finally:
+            self.pop_vector1_name_scope()
+            self.pop_type_alias_scope()
+            self.pop_identifier_name_scope()
+            self.pop_variable_type_scope()
+
+    def emit_scoped_body(self, body):
+        """Write the statements of a block, a branch or a loop."""
+        self.indent_level += 1
+        try:
+            with self.body_scope():
+                self.emit_statement(body)
+        finally:
+            self.indent_level -= 1
+
     def visit_BlockNode(self, node):
         """A nested ``{ ... }`` stays a CrossGL block, with its own variable and name scopes."""
         self.emit("{")
-        self.indent_level += 1
-        self.push_variable_type_scope()
-        self.push_identifier_name_scope()
-        try:
-            for stmt in node.statements:
-                self.emit_statement(stmt)
-        finally:
-            self.pop_identifier_name_scope()
-            self.pop_variable_type_scope()
-            self.indent_level -= 1
+        self.emit_scoped_body(node.statements)
         self.emit("}")
         return ""
 
@@ -305,27 +321,19 @@ class CudaImportStatementMixin:
         condition = self.visit(node.condition)
         self.emit(f"if ({condition}) {{")
 
-        self.indent_level += 1
-        if isinstance(node.if_body, list):
-            for stmt in node.if_body:
-                self.emit_statement(stmt)
-        else:
-            self.emit_statement(node.if_body)
-        self.indent_level -= 1
+        self.emit_scoped_body(node.if_body)
 
         if node.else_body:
             self.emit("} else {")
-            self.indent_level += 1
-            if isinstance(node.else_body, list):
-                for stmt in node.else_body:
-                    self.emit_statement(stmt)
-            else:
-                self.emit_statement(node.else_body)
-            self.indent_level -= 1
+            self.emit_scoped_body(node.else_body)
 
         self.emit("}")
 
     def visit_ForNode(self, node):
+        with self.body_scope():
+            self.emit_for(node)
+
+    def emit_for(self, node):
         scoped_init = isinstance(node.init, list)
         if scoped_init:
             self.emit("{")
@@ -340,13 +348,7 @@ class CudaImportStatementMixin:
 
         self.emit(f"{node.loop_attribute}for ({init}; {condition}; {update}) {{")
 
-        self.indent_level += 1
-        if isinstance(node.body, list):
-            for stmt in node.body:
-                self.emit_statement(stmt)
-        else:
-            self.emit_statement(node.body)
-        self.indent_level -= 1
+        self.emit_scoped_body(node.body)
 
         self.emit("}")
         if scoped_init:
@@ -355,15 +357,11 @@ class CudaImportStatementMixin:
 
     def visit_RangeForNode(self, node):
         iterable = self.visit(node.iterable)
-        self.emit(f"{node.loop_attribute}for {node.name} in {iterable} {{")
-
-        self.indent_level += 1
-        if isinstance(node.body, list):
-            for stmt in node.body:
-                self.emit_statement(stmt)
-        else:
-            self.emit_statement(node.body)
-        self.indent_level -= 1
+        with self.body_scope():
+            name = self.register_identifier_name(node.name)
+            self.integer_constants.declare(node.name)
+            self.emit(f"{node.loop_attribute}for {name} in {iterable} {{")
+            self.emit_scoped_body(node.body)
 
         self.emit("}")
 
@@ -371,13 +369,7 @@ class CudaImportStatementMixin:
         condition = self.visit(node.condition)
         self.emit(f"{node.loop_attribute}while ({condition}) {{")
 
-        self.indent_level += 1
-        if isinstance(node.body, list):
-            for stmt in node.body:
-                self.emit_statement(stmt)
-        else:
-            self.emit_statement(node.body)
-        self.indent_level -= 1
+        self.emit_scoped_body(node.body)
 
         self.emit("}")
 
@@ -385,17 +377,15 @@ class CudaImportStatementMixin:
         condition = self.visit(node.condition)
         self.emit(f"{node.loop_attribute}do {{")
 
-        self.indent_level += 1
-        if isinstance(node.body, list):
-            for stmt in node.body:
-                self.emit_statement(stmt)
-        else:
-            self.emit_statement(node.body)
-        self.indent_level -= 1
+        self.emit_scoped_body(node.body)
 
         self.emit(f"}} while ({condition});")
 
     def visit_SwitchNode(self, node):
+        with self.body_scope():
+            self.emit_switch(node)
+
+    def emit_switch(self, node):
         expression = self.visit(node.expression)
         self.emit(f"switch ({expression}) {{")
 
