@@ -305,6 +305,28 @@ def _compare(label: str, wanted: tuple, found: tuple) -> list[str]:
     return [f"{label} {' and '.join(parts)}"]
 
 
+def _without_clip_varyings(wanted: tuple, found: tuple) -> tuple:
+    """``found`` without the ``[[user(clip0)]]`` results that repeat a clip distance and are not in ``wanted``.
+
+    A fragment function can't read ``[[clip_distance]]``. CrossTL's vertex function on its own therefore passes the
+    distances on, under the names that SPIRV-Cross uses, as its fragment function may be in another file. A pipeline
+    links the inputs of the fragment function and ignores other results, so a host sees no difference.
+    """
+    if not any(item[:1] == ("air.clip_distance",) for item in found):
+        return found
+    return tuple(
+        item
+        for item in found
+        if item in wanted
+        or not any(
+            isinstance(value, tuple)
+            and value[:1] == ("location",)
+            and re.fullmatch(r"user\(clip\d+\)", value[1])
+            for value in item
+        )
+    )
+
+
 def differences(expected: str, translated: str) -> list[str]:
     """How the interfaces of the textual AIR ``translated`` differ from those of ``expected``; empty when every entry
     point of each has one of the same kind and interface in the other."""
@@ -326,7 +348,9 @@ def differences(expected: str, translated: str) -> list[str]:
             # With one entry of the kind, say what differs; with several, pair them in order.
             other = remaining.pop(0)
             problems += _compare(
-                f"the {kind} entry's results", entry.results, other.results
+                f"the {kind} entry's results",
+                entry.results,
+                _without_clip_varyings(entry.results, other.results),
             )
             problems += _compare(
                 f"the {kind} entry's arguments", entry.arguments, other.arguments
