@@ -30,7 +30,11 @@ from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .builtin_input_reads import stage_entries
 from .double_literals import type_double_literals
 from .double_matrices import hold_double_matrices
-from .function_name_collisions import rename_functions, user_function_names
+from .function_name_collisions import (
+    _rename_call,
+    rename_functions,
+    user_function_names,
+)
 from .helpers import is_helper
 from .hub_types import (
     BOOL,
@@ -49,6 +53,7 @@ from .resource_shadows import rename_shadows
 from .rewrite import call, clone, is_pure, iter_subtree_nodes, set_child
 from .scoped_walk import parameter_type
 from .small_float_conversions import write_small_float_conversions
+from .static_locals import _declared_names, _fresh_name
 from .type_aliases import resolve_type_aliases
 from .type_legalizer import BUFFER_CALLS, TypeLegalizer, mentions, nested_type
 
@@ -232,6 +237,7 @@ class _SoftwareDoubles(TypeLegalizer):
         self.source = source
         self.contract = False
         self.renamed = {}
+        self.reserved = set()
         # The constants and variables of the program whose values only a function computes.
         self.computed = []
 
@@ -278,9 +284,25 @@ class _SoftwareDoubles(TypeLegalizer):
                 function.name = self.renamed.get(id(function), function.name)
         self.retype()
         _compute_in_functions(self.program, self.computed, self.target)
-        self.program.functions[0:0] = [
-            H.helper_function(key) for key in H.closure(self.required)
-        ]
+        helpers = [H.helper_function(key) for key in H.closure(self.required)]
+        self.program.functions[0:0] = helpers
+        if self.reserved:
+            self.name_helpers(helpers)
+
+    def name_helpers(self, helpers):
+        """Keep user variables and buffer bindings, including ones with a helper's name."""
+        renamed = {}
+        for function in helpers:
+            name = function.name
+            if name in self.reserved:
+                function.name = _fresh_name(f"{name}_fn", self.reserved)
+                renamed[name] = function.name
+        if renamed:
+            for node in self.program.walk():
+                if isinstance(node, A.FunctionCallNode):
+                    name = call_name(node)
+                    if name in renamed:
+                        _rename_call(node, name, renamed[name])
 
     def function(self, function):
         # CUDA and HIP contract a product and sum in the same expression
@@ -299,23 +321,36 @@ class _SoftwareDoubles(TypeLegalizer):
 
     def name_overloads(self):
         """``f(double)`` and ``f(ulong)`` have one signature once both take 64 bits."""
+        taken = None
         for name, overloads in self.functions.items():
-            seen = {}
+            if len(overloads) < 2:
+                continue
+            groups = {}
             for function in overloads:
                 types = [parameter_type(p) for p in function.parameters or []]
-                new = [_replaced(node) or node for node in types]
-                seen.setdefault(repr([_plain(node) for node in new]), set()).add(
-                    repr(types)
-                )
-                if any(_replaced(node) is not None for node in types):
-                    self.renamed[id(function)] = f"{name}_f64"
-            if all(len(originals) == 1 for originals in seen.values()):
-                for function in overloads:
-                    self.renamed.pop(id(function), None)
+                original = tuple(_plain(t) for t in types)
+                lowered = tuple(_plain(_replaced(t) or t) for t in types)
+                groups.setdefault(lowered, {}).setdefault(original, []).append(function)
+            for lowered, signatures in groups.items():
+                if len(signatures) < 2:
+                    continue
+                # A prototype and its body need the same spelling. Different
+                # placements of double can all become the same word signature.
+                if taken is None:
+                    taken = _declared_names(self.program)
+                for original, functions in signatures.items():
+                    if original != lowered:
+                        fresh = _fresh_name(f"{name}_f64", taken)
+                        for function in functions:
+                            self.renamed[id(function)] = fresh
 
     def retype(self):
         super().retype()
         for node in self.program.walk():
+            if not isinstance(node, (A.IdentifierNode, A.FunctionCallNode)):
+                name = getattr(node, "name", None)
+                if isinstance(name, str) and name.startswith(H.PREFIX):
+                    self.reserved.add(name)
             known = node.annotations.get(_CARRIED)
             if _is_double(known):
                 node.annotations[_CARRIED] = HubType("u", 64, known.lanes)
