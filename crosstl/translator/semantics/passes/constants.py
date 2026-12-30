@@ -21,6 +21,7 @@ from ..host_constants import lower_host_constants, lower_uniform_initializers
 from ..integer_dot_products import lower_integer_dot_products
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
+from ..lane_bit_casts import lower_lane_bit_casts
 from ..local_extents import fold_local_extents
 from ..metal_math_spellings import SQUARED_LENGTHS, write_squared_lengths
 from ..predefined_constants import PREDEFINED_CONSTANT_NAMES, lower_predefined_constants
@@ -63,7 +64,9 @@ def run(program, report, entry_point=None) -> None:
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
     # The definitions of library functions depend on the types of their operands.
-    resolve_type_aliases(program, report.target)
+    if resolve_type_aliases(program, report.target):
+        # The sizes of operands with a named type are known now.
+        lower_lane_bit_casts(program, report.target)
     if report.may_use(SQUARED_LENGTHS):
         write_squared_lengths(program, report.target)
     lower_integer_dot_products(program, report.target)

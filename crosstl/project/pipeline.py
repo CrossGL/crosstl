@@ -23701,10 +23701,12 @@ def _project_template_materialization_for_artifact(
     qualified_call_names = _template_names_with_qualified_calls(
         preprocessor, materialized, remaining_templates
     )
+    # A template that a call still names, for want of the type of an argument such as `p.radius`, stays for the passes
+    # after member lowering.
     explicitly_materialized_names = {
         *explicit_template_names,
         *inferred_plain_template_names,
-    } - qualified_call_names
+    } - (qualified_call_names | reachable_template_names)
     structure_call_names = templates_called_by_structures(
         preprocessor, materialized, remaining_templates
     )

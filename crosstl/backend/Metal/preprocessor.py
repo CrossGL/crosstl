@@ -147,6 +147,7 @@ from .nested_namespace_names import (
     qualified_names,
     with_plain_structure_names,
 )
+from .number_typedefs import expand_number_typedefs
 from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
@@ -524,6 +525,7 @@ class MetalPreprocessor(
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = expand_number_typedefs(self, code)
         code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))

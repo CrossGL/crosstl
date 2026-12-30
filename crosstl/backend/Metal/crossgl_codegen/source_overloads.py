@@ -153,7 +153,9 @@ class MetalSourceOverloadMixin:
             )
         ):
             return f"as_type<{mapped_type}>"
-        return f"as_type<{target_type}>" if packed else name
+        return (
+            f"as_type<{target_type}>" if packed or target_type != target_name else name
+        )
 
     def metal_numeric_limits_expression(self, name, args=None):
         """Lower a concrete Metal numeric_limits call to an exact CrossGL value."""
