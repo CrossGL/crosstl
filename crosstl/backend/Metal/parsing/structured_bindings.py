@@ -111,7 +111,7 @@ class MetalStructuredBindingMixin:
         declarations = []
         for index, name in enumerate(names):
             declared = VariableNode(
-                f"auto{reference}", name, qualifiers=list(qualifiers)
+                f"auto{reference}", name, qualifiers=list(qualifiers), array_sizes=[]
             )
             if {"const", "constexpr"} & set(qualifiers):
                 declared.is_const = True

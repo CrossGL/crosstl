@@ -4,6 +4,7 @@ import pytest
 
 import crosstl
 from crosstl.backend.Metal.structured_bindings import MetalStructuredBindingError
+from tests.kernel_value_helpers import kernel_values
 from tests.metal_case_helpers import CASE_TARGETS, case_kernel, check_cases
 
 DECLARATIONS = """
@@ -129,3 +130,24 @@ def test_reference_return_is_not_an_independent_copy(tmp_path, qualifier):
     path.write_text(case_kernel(DECLARATIONS, {"alias": (body, [9])}))
     with pytest.raises(MetalStructuredBindingError, match="return a reference"):
         crosstl.translate(str(path), backend="vulkan")
+
+
+@pytest.mark.parametrize("target", CASE_TARGETS)
+def test_device_structured_references_alias_the_buffer(tmp_path, target):
+    source = """#include <metal_stdlib>
+    using namespace metal;
+    struct Pair { int a; int b; };
+    kernel void run(device Pair* pairs [[buffer(0)]]) {
+        uint i = 0;
+        device auto& [x, y] = pairs[i++];
+        const device auto& [left, right] = pairs[0];
+        x += 7;
+        y += 11;
+        pairs[1].a = left + right;
+        pairs[1].b = i;
+    }
+    """
+    buffers = [("i", [1, 2, 3, 4, -91, 17])]
+    assert kernel_values(tmp_path, source, target, buffers, 1) == [
+        [8, 13, 21, 1, -91, 17]
+    ]
