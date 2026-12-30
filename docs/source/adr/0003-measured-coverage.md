@@ -600,7 +600,7 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 `opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
-The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against
+The original kernel runs on PoCL with fresh buffers. The host checks its 64 results against
 independent definitions of the operators, control flow and types, including lanes left unwritten.
 Scalar function readbacks also check the individual bits of `as_type` transfers, including NaN
 payloads, ties and sign bits for rounding, both outcomes of `step`, and scalar `distance`
@@ -638,6 +638,12 @@ defined components, skip only the fourth padding word of each element and verify
 the eight guard words after the array. Bit transfers retain NaN payloads and signs.
 Rounding probes include exact ties, and `step` includes equal operands. The scalar
 `distance` result uses three-component differences with exactly representable lengths.
+
+The two `cross` probes use different operand widths. Each moves a window over
+integer eighths chosen for exact products, differences and 64 distinct results.
+The ES source has two `vec3` operands and three defined output words per lane.
+OpenCL C reads two `float4` values, ignores both fourth inputs and writes positive
+zero in the fourth component. That direction checks all 256 defined words.
 
 For the unsigned ES atomic AND, OR, XOR and exchange probes, each invocation has a
 distinct preloaded word. The second 64-word region records the complement of the

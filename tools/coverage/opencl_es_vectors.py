@@ -12,7 +12,15 @@ _CASTS = {
     "floatBitsToInt": "as_int",
     "floatBitsToUint": "as_uint",
 }
-FUNCTIONS = _CASTS.keys() | {"ceil", "floor", "roundEven", "trunc", "step", "distance"}
+FUNCTIONS = _CASTS.keys() | {
+    "ceil",
+    "floor",
+    "roundEven",
+    "trunc",
+    "step",
+    "distance",
+    "cross",
+}
 
 
 def accepts(feature):
@@ -83,8 +91,22 @@ def samples(name):
 
     n = execution.THREADS
     operation = _CASTS.get(name, "rint" if name == "roundEven" else name)
-    (values,), _ = scalar.samples(operation)
     lanes = np.arange(n)[:, None] + np.arange(3)
+    if name == "cross":
+        values, result = scalar.cross_samples(3)
+    else:
+        (values,), _ = scalar.samples(operation)
+        result = _result(name, values, lanes)
+    stride = 1 if name == "distance" else 4
+    initial = np.full(
+        n * stride + opencl_compute._GUARD_WORDS, execution._UNWRITTEN, np.uint32
+    )
+    return [values], initial, result.view(np.uint32).ravel()
+
+
+def _result(name, values, lanes):
+    import numpy as np
+
     if name == "distance":
         # Slide a length-three window over these exact component differences.
         # Its length is always 0, 3, 4, 5, 12 or 13, avoiding rounding ambiguity.
@@ -109,11 +131,7 @@ def samples(name):
             "trunc": np.trunc,
         }
         result = rounding[name](values[lanes])
-    stride = 1 if name == "distance" else 4
-    initial = np.full(
-        n * stride + opencl_compute._GUARD_WORDS, execution._UNWRITTEN, np.uint32
-    )
-    return [values], initial, result.view(np.uint32).ravel()
+    return result
 
 
 def components(name, words):

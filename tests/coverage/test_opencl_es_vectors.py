@@ -17,7 +17,7 @@ def _members(name):
     bitcast = "BitsTo" in name
     arg = {"intBitsToFloat": "int", "uintBitsToFloat": "uint"}.get(name, "float")
     result = {"floatBitsToInt": "int", "floatBitsToUint": "uint"}.get(name, "float")
-    arity = 2 if name in ("distance", "step") else 1
+    arity = 2 if name in ("distance", "step", "cross") else 1
     es = Feature(
         "gles",
         "function",
@@ -26,9 +26,23 @@ def _members(name):
             Type(result, () if name == "distance" else (3,)),
             (Param(Type(arg, (3,))),) * arity,
         ),
-        group="geometric-functions" if name == "distance" else "common-functions",
+        group=(
+            "geometric-functions"
+            if name in ("cross", "distance")
+            else "common-functions"
+        ),
         crossgl=name,
     )
+    if name == "cross":
+        v = Type("float", (4,))
+        return es, Feature(
+            "opencl",
+            "function",
+            name,
+            Signature(v, (Param(v), Param(v))),
+            group="geometric",
+            crossgl=name,
+        )
     # The matrix chooses as_float for the four OpBitcast variants.
     cl = Feature(
         "opencl",
@@ -130,3 +144,95 @@ def test_real_vec3_transfers_rounding_and_distance():
     for good, bad in zip(checked[::2], checked[1::2]):
         assert good.outcome == "supported" and good.runtime == host.RUNTIME, good
         assert bad.outcome == "wrong" and execution.DIVERGED in bad.detail, bad
+
+
+def test_cross_uses_native_operand_stride_and_every_defined_component():
+    from tools.coverage import gles_from_opencl as forward
+    from tools.coverage import gles_opencl_functions as functions
+
+    es, cl = _members("cross")
+    assert forward.matches(cl, es)
+    assert not forward.matches(replace(cl, signature=es.signature), es)
+    assert not forward.matches(cl, replace(es, signature=cl.signature))
+    (values,), words = functions.samples("cross")
+    assert forward._count("cross") == len(words) == 256
+    for width, result in ((4, words), (3, vectors.samples("cross")[2])):
+        expected = np.cross(
+            [values[i : i + 3] for i in range(64)],
+            [values[i + width : i + width + 3] for i in range(64)],
+        )
+        assert np.all(expected != 0)
+        assert len(np.unique(expected, axis=0)) == 64
+        assert all(len(set(row)) == 3 for row in expected)
+        data = result.reshape(64, width)
+        np.testing.assert_array_equal(data[:, :3], expected.view(np.uint32))
+        if width == 4:
+            assert not data[:, 3].any()
+            data[-1, 3] = 0x80000000
+            assert not forward._expected(cl, data.ravel())
+
+    kernel = probes.build(cl, "opencl").source
+    assert forward._interface(kernel, "cross") == (("fin",), "vec4")
+    for before, after in (
+        ("float4* outp", "float3* outp"),
+        ("fin[i + 7u]", "fin[i + 8u]"),
+        ("fin[i + 0u]", "++fin[i + 0u]"),
+        ("fin[i + 1u]", "*(&fin[i + 1u])"),
+        ("outp[i]", "outp[i + 1u]"),
+    ):
+        assert before in kernel
+        assert forward._interface(kernel.replace(before, after), "cross") is None
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PoCL and llvmpipe"
+)
+def test_cross_products_on_both_devices():
+    from tools.coverage import validators
+
+    es, cl = _members("cross")
+    rows = []
+    for source, target in ((es, cl), (cl, es)):
+        lang = source.language
+        raw = probes.build(source, lang)
+        assert validators.validate(lang, raw.source, "compute", raw.entry).accepted
+        row = pairs.run_pair(source, lang, target.language, target)
+        assert execution.executable(row) and row.sources[0] == raw.source, row
+        rows.append((row, ""))
+        src, out = row.sources
+        store = "outp[i] = r;" if lang == "opencl" else "b1[i] = r;"
+        assert store in out
+        for index, channel in enumerate("xyzw" if lang == "opencl" else "xyz"):
+            value = "-0.0" if channel == "w" else "0.0"
+            change = out.replace(store, f"r.{channel} = {value}f; " + store)
+            rows.append((replace(row, sources=(src, change)), f"Word {index}:"))
+        rows.append((replace(row, sources=(src, out.replace(store, ""))), "Word 0:"))
+        unknown = out.replace("i + 0u", "i + 72u")
+        assert unknown != out
+        rows.append((replace(row, sources=(src, unknown)), "unverified"))
+        # Both programs compute the opposite cross product. The independent
+        # host reference must reject them even if their results agree.
+        swapped = src.replace("cross(a0, a1)", "cross(a1, a0)")
+        other = out.replace("cross(a0, a1)", "cross(a1, a0)").replace(
+            "cross(a0.xyz, a1.xyz)", "cross(a1.xyz, a0.xyz)"
+        )
+        assert swapped != src and other != out
+        rows.append((replace(row, sources=(src, other)), "Word 0:"))
+        faulty = replace(
+            row, direct=replace(row.direct, source=swapped), sources=(swapped, other)
+        )
+        rows.append((faulty, "native probe diverged"))
+
+    results, used = execution.run([row for row, _ in rows], ",".join(host.DEVICES))
+    assert set(used) == set(host.DEVICES)
+    assert len(results) == len(rows)
+    for (row, message), result in zip(rows, results):
+        if message in {"unverified", "native probe diverged"}:
+            assert not result.runtime and message in result.unrun, result
+            continue
+        devices = host.DEVICES if row.into == "opencl" else host.DEVICES[::-1]
+        assert result.runtime == "-to-".join(devices), result
+        if message:
+            assert result.outcome == "wrong" and message in result.detail, result
+        else:
+            assert result.outcome == "supported", result

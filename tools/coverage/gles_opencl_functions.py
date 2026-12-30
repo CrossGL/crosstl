@@ -1,4 +1,4 @@
-"""Word-exact scalar function probes for OpenCL C and its ES translation."""
+"""Word-exact function probes for OpenCL C and its ES translation."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ _CASTS = {
     "as_uint": "floatBitsToUint",
 }
 _ROUND = {"ceil", "floor", "rint", "trunc"}
-_BINARY = {"step", "distance"}
+_BINARY = {"step", "distance", "cross"}
 FUNCTIONS = _CASTS.keys() | _ROUND | _BINARY
 
 
 def layout(name):
     source = "iin" if name == "as_float" else "fin"
-    result = {"as_int": "int", "as_uint": "uint"}.get(name, "float")
+    result = {"as_int": "int", "as_uint": "uint", "cross": "vec4"}.get(name, "float")
     return (source,), result
 
 
@@ -34,6 +34,13 @@ def _compute(f):
 def accepts(f):
     if not (_compute(f) and f.name in FUNCTIONS):
         return False
+    if f.name == "cross":
+        v = Type("float", (4,))
+        return (
+            f.group == "geometric"
+            and f.crossgl == f.name
+            and f.signature == Signature(v, (Param(v), Param(v)))
+        )
     if f.name in _CASTS:
         return (
             f.crossgl == _CASTS[f.name]
@@ -66,7 +73,11 @@ def matches(f, partner):
 def es_vector(partner):
     if not (_compute(partner) and partner.crossgl == partner.name):
         return False
-    group = "geometric-functions" if partner.name == "distance" else "common-functions"
+    group = (
+        "geometric-functions"
+        if partner.name in {"distance", "cross"}
+        else "common-functions"
+    )
     source = {"intBitsToFloat": "int", "uintBitsToFloat": "uint"}.get(
         partner.name, "float"
     )
@@ -94,6 +105,38 @@ def bounded(body):
     return not re.search(r"\b(?:fin|iin|outp|i)\b|#", rest)
 
 
+def cross_bounded(body, *, kernel=False):
+    # These four-component constructors read overlapping input windows.
+    # Permit only constant offsets and stores to this invocation's vector.
+    kind = r"float4 a[01] = \(float4\)" if kernel else r"vec4 a[01] = vec4"
+    index = r"i \+ [0-7]u" if kernel else r"\(i \+ [0-7]u\)"
+    args = ", ".join([rf"fin\[{index}\]"] * 4)
+    rest = re.sub(rf"^    {kind}\({args}\);$", "", body, flags=re.MULTILINE)
+    rest = re.sub(r"\boutp\[i\]\s*=(?!=)", "", rest)
+    return not re.search(
+        r"\b(?:fin|outp|i|__kernel|barrier|atomic_\w*)\b|#|/\*|//|\\", rest
+    )
+
+
+def cross_samples(width):
+    import numpy as np
+
+    from . import execution
+
+    # Small integer eighths keep both products and the subtraction exact.
+    # Each of the 64 overlapping windows produces a distinct vector.
+    i = np.arange(execution.THREADS + execution.SPAN)
+    nums = i * (i + 1) % 163 - 81
+    idx = i[: execution.THREADS, None] + np.arange(3)
+    a, b = nums[idx], nums[idx + width]
+    j, k = [1, 2, 0], [2, 0, 1]
+    expected = (a[:, j] * b[:, k] - a[:, k] * b[:, j]).astype(np.float32) / 64
+    if width == 4:
+        # OpenCL's float4 cross product ignores both w inputs and writes +0.
+        expected = np.pad(expected, ((0, 0), (0, 1)))
+    return nums.astype(np.float32) / 8, expected
+
+
 def samples(name):
     """Both devices get the same bytes. Check the native results against the host first."""
     import numpy as np
@@ -102,6 +145,9 @@ def samples(name):
 
     n = execution.THREADS
     count = n + execution.SPAN
+    if name == "cross":
+        values, expected = cross_samples(4)
+        return [values], expected.view(np.uint32).ravel()
     if name in _CASTS:
         inputs, _ = opencl_bitcasts.prepare(name, count)
         words = inputs[0].view(np.uint32)

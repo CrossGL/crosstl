@@ -128,6 +128,8 @@ def accepts(row):
             if not original(row) or native.count("__kernel ") != 1:
                 return False
             native = _entry(native)
+    if row.feature.name == "cross":
+        return original(row) and _interface(native, "cross") is not None
     layout = opencl_compute._interface(native)
     if row.feature.category == "function":
         return layout == gles_opencl_functions.layout(
@@ -163,6 +165,18 @@ def _interface(source, name, *, wide=False):
         return ("fin",), "float"
     if name in gles_opencl_atomics.OPERATIONS:
         return ("iin",), "int"
+    if name == "cross":
+        # The scalar host has no float4 output route. Verify this specific
+        # probe before allocating the full four-word destination on ES.
+        kernel = opencl_compute._KERNEL.fullmatch(source)
+        if (
+            not wide
+            and kernel
+            and kernel[2] == "__global float* fin, __global float4* outp"
+            and gles_opencl_functions.cross_bounded(kernel[3], kernel=True)
+        ):
+            return gles_opencl_functions.layout(name)
+        return None
     return opencl_compute._interface(_entry(source))
 
 
@@ -173,6 +187,8 @@ def _count(name):
         return uniforms.UPLOADS * THREADS
     if name in records.GROUPS:
         return THREADS * records.LAYOUTS[name].words
+    if name == "cross":
+        return 4 * THREADS
     return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
 
 
@@ -272,7 +288,10 @@ def reference(queue, source, name, *, wide=False, template=None):
                 return {"unrun": "unverified native OpenCL uniform layout or indexing"}
             result = uniforms.cl_launch(queue, source, name, native=True)
         else:
-            names, _ = _interface(source, name, wide=wide)
+            layout = _interface(source, name, wide=wide)
+            if layout is None:
+                return {"unrun": "unverified native OpenCL storage layout or indexing"}
+            names, _ = layout
             result = opencl_compute._dispatch(
                 queue,
                 source,
@@ -378,6 +397,8 @@ def dispatch(driver, identity, job):
         bounded = check.bounded
     elif job["feature"] in gles_opencl_atomics.OPERATIONS:
         bounded = gles_opencl_atomics.bounded
+    elif name == "cross":
+        bounded = gles_opencl_functions.cross_bounded
     elif job["feature"] in gles_opencl_functions.FUNCTIONS:
         bounded = gles_opencl_functions.bounded
     version_line = "#version 320 es\n" if job.get("native") else "#version 310 es\n"
@@ -530,6 +551,8 @@ def _launch(items, root, *, wide=False):
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
             elif not _expected(row.feature, record["words"], wide=wide):
                 kind = "storage" if row.feature.category == "resource" else "scalar"
+                if row.feature.name == "cross":
+                    kind = "vector"
                 yield i, replace(
                     row,
                     unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the {kind} probe.",
