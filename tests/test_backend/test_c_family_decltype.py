@@ -1056,6 +1056,36 @@ CHOICES = [
     ("int* x|std::nullptr_t x", "nullptr", 1),
     ("int* x|int x", "0", 1),
     ("int* x|bool x", "n", 1),
+    # ``T&&`` takes a value, and nothing of the type ``T`` that has a name.
+    ("int* x|std::nullptr_t&& x", "nullptr", 1),
+    ("int* x|std::nullptr_t&& x", "null", 0),
+    ("int* x|std::nullptr_t&& x", "(null)", 0),
+    ("int* x|std::nullptr_t&& x", "none", 0),
+    ("int* x|const std::nullptr_t&& x", "nullptr", 1),
+    ("int* x|const std::nullptr_t&& x", "null", 0),
+    ("int* x|const std::nullptr_t&& x", "none", 0),
+    ("int* x|std::nullptr_t& x", "nullptr", 0),
+    ("int* x|std::nullptr_t& x", "null", 1),
+    ("int* x|std::nullptr_t& x", "none", 0),
+    ("int* x|const std::nullptr_t& x", "null", 1),
+    ("std::nullptr_t& x|std::nullptr_t&& x", "nullptr", 1),
+    ("std::nullptr_t& x|std::nullptr_t&& x", "null", 0),
+    ("const std::nullptr_t& x|std::nullptr_t&& x", "nullptr", 1),
+    ("const std::nullptr_t& x|std::nullptr_t&& x", "null", 0),
+    ("const std::nullptr_t& x|std::nullptr_t& x", "null", 1),
+    ("bool x|int*&& x", "null", 1),
+    ("bool x|int*&& x", "nullptr", 1),
+    ("long x|const int&& x", "n", 0),
+    ("long x|const int&& x", "n + 1", 1),
+    ("long x|const int&& x", "7", 1),
+    ("const int& x|const int&& x", "n", 0),
+    ("const int& x|const int&& x", "n + 1", 1),
+    ("bool x|int* const&& x", "o", 0),
+    ("bool x|int* const&& x", "&n", 1),
+    ("bool x|int*&& x", "held", 0),
+    ("bool x|int* const& x", "held", 1),
+    ("bool x|void*&& x", "o", 1),
+    ("int x|const E&& x", "A", 1),
     # The fixed type of an enumeration comes before the one that it is promoted to.
     ("int x|unsigned char x", "B", 1),
     ("unsigned char x|int x|unsigned x", "u", 0),
@@ -1087,7 +1117,8 @@ def test_a_call_uses_the_overload_that_it_means(
             "struct V { int v; }; enum E { A = 7 }; enum U : unsigned char { B = 7 }; "
             f"using Byte = unsigned char; enum W : Byte {{ C = 7 }}; {functions}\n"
             'extern "C" __global__ void k(int* o) { short s = 1; int n = 1; float f = 1; char c = 1; V v; '
-            f"const V w = {{1}}; v.v = 1; U u = B; auto null = nullptr; o[0] = pick({arguments}); }}",
+            f"const V w = {{1}}; v.v = 1; U u = B; auto null = nullptr; "
+            f"const auto none = nullptr; int* const held = &n; o[0] = pick({arguments}); }}",
             encoding="utf-8",
         )
         if number == taken:

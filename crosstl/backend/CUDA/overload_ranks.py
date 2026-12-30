@@ -109,11 +109,11 @@ class OverloadRanks:
         if wanted is None:
             return _UNKNOWN
         if node == "null" or given is not None and self._is_null(given.decayed()):
-            return self._null_rank(wanted, node)
+            return self._null_rank(wanted, given, node)
         if given is None:
             return _UNKNOWN
         target = wanted.plain()
-        if wanted.reference and "const" not in target.outer:
+        if wanted.reference == "&&" or wanted.reference and "const" not in target.outer:
             bound = self._bound(wanted.reference, target, given.plain(), node)
             if bound is not _AS_VALUE:
                 return bound
@@ -143,14 +143,18 @@ class OverloadRanks:
     def _is_null(vtype):
         return vtype.name in _NULL_TYPES and not vtype.pointers
 
-    def _null_rank(self, wanted, node):
+    def _null_rank(self, wanted, given, node):
         """The conversion of ``nullptr``, or of an object of its type, which gives a pointer but no ``bool``."""
         target = wanted.plain()
         if wanted.reference and target.extents:
             return _UNKNOWN
-        if wanted.reference == "&" and "const" not in target.outer:
-            is_object = node != "null" and self._is_null(target)
-            return _UNKNOWN if is_object else _IMPOSSIBLE
+        binds = wanted.reference == "&&" or "const" not in target.outer
+        if wanted.reference and binds and self._is_null(target):
+            if node == "null":
+                return _SAME if wanted.reference == "&&" else _IMPOSSIBLE
+            return self._bound(wanted.reference, target, given.plain(), node)
+        if wanted.reference == "&" and binds:
+            return _IMPOSSIBLE
         target = target.decayed()
         if target.pointers:
             return _CONVERTED
@@ -162,12 +166,22 @@ class OverloadRanks:
         return _BY_STRUCTURE if kind == "structure" else _IMPOSSIBLE
 
     def _bound(self, reference, target, given, node):
-        """The rank for a reference to an object that is not ``const``, which a value of another type cannot give."""
-        if not self._same(target, given) or target.pointers != given.pointers:
+        """The rank for ``T&&`` or a ``T&`` that is not ``const``.
+
+        ``T&`` takes no value of another type, and ``T&&`` no object with a name that has the type ``T``.
+        """
+        is_related = self._same(target, given) and (
+            target.with_outer(()).pointers == given.with_outer(()).pointers
+        )
+        if not is_related:
             kinds = self._kind(target), self._kind(given)
             if None in kinds or given.extents or target.extents:
                 return _UNKNOWN
             if reference == "&&":
+                depths = len(target.pointers), len(given.pointers)
+                if depths[0] == depths[1] > 0 and self._same(target, given):
+                    # Whether ``const int*&&`` takes an ``int*`` with a name changed with a defect report (CWG2352).
+                    return _AS_VALUE if node == "value" else _UNKNOWN
                 # It refers to the converted value.
                 return _UNKNOWN if "structure" in kinds else _AS_VALUE
             is_structure = kinds[1] == "structure" and not given.pointers

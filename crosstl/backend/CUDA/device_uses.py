@@ -349,7 +349,8 @@ class _Uses:
                 argument_kind(node.value, self.is_variable, self.is_enumerator)
                 == "null"
             ):
-                text = "std::nullptr_t"
+                declared = str(node.vtype).replace("decltype(auto)", "auto")
+                text = re.sub(r"\bauto\b", "std::nullptr_t", declared)
             else:
                 text = self.types.initializer_type(node, self.function)
         scopes[-1][name] = _Value(_constant(node, self.spelled(text, scopes)))
