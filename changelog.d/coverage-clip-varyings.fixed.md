@@ -1,1 +1,1 @@
-- The coverage check of Metal's stage interfaces accepts the `[[user(clip0)]]` varyings that a vertex function writes beside its clip distances for a fragment function translated on its own.
+- Keep the vertex output of a standalone CrossGL shader or saved Metal shader free of extra clip distance varyings. Separate HLSL and GLSL stages retain their link through saved CrossGL.
