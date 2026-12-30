@@ -20,8 +20,9 @@ emitters lower that form. :func:`lower_geometry_streams` rewrites an HLSL-style 
   max_vertices = N) out`` from ``@maxvertexcount(N)``;
 * each user member of the input vertex structure becomes a per-vertex input array, and ``gl_Position`` and
   ``gl_PointSize`` members are read from ``gl_in[i]``. Reads ``input[i].member`` read those directly; any other use of
-  the input array reads a local copy of it. A primitive of plain values (``line float4 position[2] : POSITION``)
-  is one such member: each vertex is one element of its array;
+  the input array reads a local copy of it. A member that is an array becomes an array of arrays, by vertex first, and
+  :mod:`.vertex_array_structures` has split the members that are structures. A primitive of plain values
+  (``line float4 position[2] : POSITION``) is one such member: each vertex is one element of its array;
 * ``SV_GSInstanceID``, ``SV_PrimitiveID`` and ``SV_ViewID`` parameters become locals initialised from
   ``gl_InvocationID``, ``gl_PrimitiveIDIn`` and ``gl_ViewIndex``;
 * each user member of the stream's vertex structure becomes a stage output; ``stream.Append(v)`` writes every output
@@ -356,6 +357,12 @@ class _GeometryLowering(GeometryEntry):
 
     # Stage interface variables.
 
+    def holds_structure(self, type_node):
+        """Whether ``type_node`` is a structure or an array of them, which has no varying of its own."""
+        while isinstance(type_node, A.ArrayType):
+            type_node = type_node.element_type
+        return _type_name(type_node) in self.structs
+
     def neighbour(self, prefix, struct_name, member, allocated, var_type, direction):
         return neighbour_varying(
             self,
@@ -395,12 +402,9 @@ class _GeometryLowering(GeometryEntry):
                     "geometry lowering does not read yet",
                     "input-system-value",
                 )
-            elif (
-                isinstance(member_type, A.ArrayType)
-                or _type_name(member_type) in self.structs
-            ):
+            elif self.holds_structure(member_type):
                 self.refuse(
-                    f"input vertex member '{member.name}' is an array or structure",
+                    f"input vertex member '{member.name}' is a structure",
                     "input-aggregate",
                 )
             else:
@@ -453,12 +457,9 @@ class _GeometryLowering(GeometryEntry):
                     "geometry lowering does not write yet",
                     "output-system-value",
                 )
-            elif (
-                isinstance(member_type, A.ArrayType)
-                or _type_name(member_type) in self.structs
-            ):
+            elif self.holds_structure(member_type):
                 self.refuse(
-                    f"output vertex member '{member.name}' is an array or structure",
+                    f"output vertex member '{member.name}' is a structure",
                     "output-aggregate",
                 )
             else:
