@@ -105,7 +105,9 @@ the target's native checker, and classified as usable, degraded (accepted but wi
 point), refused (typed diagnostic), invalid, translator error, timeout or worker crash. A file of some hundred
 kernels, such as MLX's `binary.metal`, does not fit the time limit. Its `kernelSamples` in the manifest name a number of
 kernels for each target, and its cell is `sampled` when a fixed, evenly spread sample of that many translates and passes
-the checker; such a cell is never counted as usable. `summary.json` reports the
+the checker. A sample never counts as a usable file. If the selected scoreboard already records a usable
+file for that target, the host continues translating and checking every kernel, including on a timing retry.
+Other targets and profiles can still use the configured sample. `summary.json` reports the
 usable share per (source, target) pair over feasible cells and the p50/p95/max latency per source language.
 The GLSL share includes ray, mesh and task stages checked with glslang's Vulkan 1.2 profile. A typed refusal
 on one of these inputs counts against the share even when it prevents the checker from running. The desktop

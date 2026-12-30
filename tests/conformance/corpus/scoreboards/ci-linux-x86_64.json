@@ -20,20 +20,20 @@
   },
   "ggml-metal": {
    "essl": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
-   "glsl": "UUUUUUUUUUURSUSSSSSUUUUSUUUUUUUUUUUU",
+   "glsl": "UUUUUUUUUUURSUSSSSSUUUUUUUUUUUUUUUUU",
    "hlsl": "UUUUUUUUUUURSUSSSSSUUSUSUUUUUUUUUUUU",
    "spirv": "UUUUUUUUUUURSUSSSSSUUSUSUUUUUUUUUUUU"
   },
   "mlx": {
    "essl": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
    "glsl": "UUSUUSUURSSSUSSUUSSUURSUSUUUUSUUSSSSSUSSSUSSSSSUS",
-   "hlsl": "UUSUUSUURUSSUSSUUSSUURSUSUUUUSUUSSSSSUSSSUSSSSSUU",
+   "hlsl": "UUSUUSUURUSSUSSUUUSUURSUSUUUUSUUSSSSSUSSSUSSSSSUU",
    "spirv": "UUSURSUURSSSUSSUUUSUUSSUSUUUUSUUSSSSSUSSSUSSSSSUU"
   },
   "pytorch-mps": {
    "essl": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
    "glsl": "SUUSSUUUUUUUUUUUUUUUUUUUUUSUUUUUUSUUUUSSUUSSUUSUUU",
-   "hlsl": "SUUSSUUUUSUUUUUUUUUUUUUUUUSUUUUUUSUUUUSUUUSSUUSUUU",
+   "hlsl": "SUUSSUUUUUUUUUUUUUUUUUUUUUSUUUUUUSUUUUSUUUSSUUSUUU",
    "spirv": "SUUSSUUUUUUUUUUUUUUUUUUUUUSUUUUUUSUUUUSUUUSSUUSUUR"
   },
   "sascha-glsl": {
@@ -183,19 +183,19 @@
    "feasible": 237,
    "outcomes": {
     "refused": 21,
-    "sampled": 46,
-    "usable": 170
+    "sampled": 45,
+    "usable": 171
    },
-   "usableShare": 0.7173
+   "usableShare": 0.7215
   },
   "metal->hlsl": {
    "feasible": 240,
    "outcomes": {
     "refused": 25,
-    "sampled": 45,
-    "usable": 170
+    "sampled": 43,
+    "usable": 172
    },
-   "usableShare": 0.7083
+   "usableShare": 0.7167
   },
   "metal->spirv": {
    "feasible": 240,

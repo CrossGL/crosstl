@@ -823,6 +823,78 @@ def test_worker_translates_a_sample_of_a_large_file(tmp_path, backend, target):
     assert empty["status"] == "translator-error" and "No kernels" in empty["message"]
 
 
+@pytest.mark.parametrize(
+    "project,path,target,board",
+    [
+        ("mlx", "mlx/backend/metal/kernels/gemv.metal", "hlsl", "ci-linux-x86_64"),
+        (
+            "ggml-metal",
+            "ggml/src/ggml-metal/kernels/mul_mv_mma.metal",
+            "glsl",
+            "ci-linux-x86_64",
+        ),
+        (
+            "pytorch-mps",
+            "aten/src/ATen/native/mps/kernels/Copy.metal",
+            "hlsl",
+            "ci-linux-x86_64",
+        ),
+        (
+            "mlx",
+            "mlx/backend/metal/kernels/steel/attn/kernels/steel_attention.metal",
+            "metal",
+            "ci-darwin-arm64",
+        ),
+    ],
+)
+def test_full_translation_on_one_host_does_not_replace_another_hosts_sample(
+    project, path, target, board, monkeypatch, tmp_path
+):
+    data = load()
+    group = data["slices"][project]
+    (entry,) = (unit for unit in group["units"] if unit["path"] == path)
+    # The other host's real scoreboard can later graduate to full checks, too.
+    other = "hlsl" if target == "metal" else "metal"
+    source = manifest._unit(
+        project, group, {**entry, "kernelSamples": {target: 8, other: 3}}, tmp_path
+    )
+    cell = f"{source.id}|{target}"
+    sampled = tmp_path / "sampled.json"
+    sampled.write_text(
+        json.dumps(run.scoreboard([{"cell": cell, "outcome": "sampled"}], data))
+    )
+    jobs = []
+
+    def measure(units, *_, entry_workers):
+        (chosen,) = units
+        jobs.append(run.translation_job(chosen, target, tmp_path))
+        assert chosen.kernel_samples[other] == 3
+        return []
+
+    monkeypatch.setattr(run, "rebuild", lambda *_: ([source], []))
+    monkeypatch.setattr(run, "measure", measure)
+    for path_to_board in (run.SCOREBOARDS / f"{board}.json", sampled):
+        assert (
+            run.main(
+                [
+                    "--output",
+                    str(tmp_path / path_to_board.stem),
+                    "--no-gate",
+                    "--scoreboard",
+                    str(path_to_board),
+                    "--targets",
+                    target,
+                ]
+            )
+            == 0
+        )
+    assert [job["kernelSample"] for job in jobs] == [None, 8]
+    assert source.kernel_samples[target] == 8
+    baseline = json.loads((run.SCOREBOARDS / f"{board}.json").read_text())
+    failures, _ = run.compare(baseline, [{"cell": cell, "outcome": "sampled"}], data)
+    assert len(failures) == 1 and cell in failures[0]
+
+
 def test_samples_are_only_for_kernels_of_known_targets():
     samples = [
         (unit, entry["language"])
@@ -874,6 +946,44 @@ def test_entry_artifacts_are_checked_one_stage_at_a_time(tmp_path, monkeypatch):
         str(tmp_path / "u.0.a.glsl"),
         str(tmp_path / "u.1.bad.glsl"),
     ]
+
+
+@pytest.mark.parametrize(
+    "recorded,request_count",
+    [
+        ({"kernelSample": 8, "kernels": 50}, None),
+        ({"kernelSample": 8, "kernels": 50}, 16),
+        ({"kernels": 50}, None),
+        ({}, 8),
+    ],
+)
+def test_resume_requires_the_requested_kernel_sample(
+    tmp_path, monkeypatch, recorded, request_count
+):
+    artifact = tmp_path / "last.metal"
+    artifact.write_text("// earlier translation")
+    journal = tmp_path / "translations.jsonl"
+    journal.write_text(
+        json.dumps({"id": "unit", "status": "translated", **recorded}) + "\n"
+    )
+    job = {
+        "id": "unit",
+        "sourceLanguage": "metal",
+        "artifact": str(artifact),
+        "kernelSample": request_count,
+    }
+    measured = []
+
+    def translate(self, current):
+        measured.append(current["kernelSample"])
+        artifact.write_text("// fresh translation")
+        return {"status": "translated", "seconds": 0.75}
+
+    monkeypatch.setattr(run.Worker, "translate", translate)
+    fresh = run.translate_all([job], 1, 60, journal=journal)
+    assert fresh["unit"]["seconds"] == 0.75
+    assert run.translate_all([job], 1, 60, journal=journal) == fresh
+    assert measured == [request_count]
 
 
 def test_interrupted_translation_resumes_from_its_journal(tmp_path):

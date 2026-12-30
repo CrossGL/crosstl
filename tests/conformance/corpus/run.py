@@ -33,6 +33,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 from ..toolchains import CACHE, profile
@@ -210,13 +211,17 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
     """
     results, lock = load_translations(journal), threading.Lock()
     artifacts = {job["id"]: Path(job["artifact"]) for job in jobs}
-    limits = {job["id"]: job.get("entryWorkers", 1) for job in jobs}
+    requests = {job["id"]: job for job in jobs}
     # A recorded translation counts only while its artifacts are still on disk.
     results = {
         identity: entry
         for identity, entry in results.items()
         if identity in artifacts
-        and entry.get("entryWorkers", 1) == limits[identity]
+        and entry.get("entryWorkers", 1) == requests[identity].get("entryWorkers", 1)
+        # A change of profile can switch the same cell from a sample to the
+        # whole file. Older sampled entries recorded only the total kernel count.
+        and entry.get("kernelSample") == requests[identity].get("kernelSample")
+        and (not entry.get("kernels") or entry.get("kernelSample") is not None)
         and (
             entry.get("status") != "translated"
             or all(
@@ -250,6 +255,8 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
                 result = worker.translate(job)
                 if "entryWorkers" in job:
                     result["entryWorkers"] = job["entryWorkers"]
+                if job.get("kernelSample"):
+                    result["kernelSample"] = job["kernelSample"]
                 with lock:
                     results[job["id"]] = result
                     if handle is not None:
@@ -316,6 +323,18 @@ def classify(translation, verdict, artifact, target):
         "timeout": "validator-timeout",
         "unavailable": "unvalidated",
     }.get(verdict["verdict"], "harness-error")
+
+
+def _keep_full_checks(unit, recorded):
+    """A host that has checked the whole file must keep checking it, including when timing it again."""
+    if not unit.kernel_samples:
+        return unit
+    samples = {
+        target: count
+        for target, count in unit.kernel_samples.items()
+        if recorded.get(cell_id(unit, target)) != CODES["usable"]
+    }
+    return replace(unit, kernel_samples=samples)
 
 
 def translation_job(unit, target, output, *, entry_workers=1):
@@ -723,6 +742,16 @@ def main(argv=None):
         units = [
             u for u in units if kept.update([u.slice]) or kept[u.slice] <= args.limit
         ]
+    previous = (
+        json.loads(args.scoreboard.read_text()) if args.scoreboard.is_file() else None
+    )
+    if previous and previous.get("manifestSHA256") != manifest_digest():
+        previous_cells = None
+    else:
+        previous_cells = previous
+    if previous_cells:
+        recorded = decode(previous_cells["cells"], manifest)
+        units = [_keep_full_checks(unit, recorded) for unit in units]
     args.output.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
 
@@ -771,13 +800,6 @@ def main(argv=None):
         print(
             f"{pair:16s} feasible {data['feasible']:4d} usable {data['usableShare']} p95 {data['p95Seconds']} s"
         )
-    previous = (
-        json.loads(args.scoreboard.read_text()) if args.scoreboard.is_file() else None
-    )
-    if previous and previous.get("manifestSHA256") != manifest_digest():
-        previous_cells = None
-    else:
-        previous_cells = previous
     # The candidate is the committed scoreboard with this run's cells replaced; commit it to record a change.
     board = (
         json.dumps(
