@@ -85,6 +85,30 @@ def test_naga_checks_the_blanked_source_and_tint_the_source_as_written(
         assert ("tint rejected it" in verdict.log) == bool(tint_status)
 
 
+@pytest.mark.parametrize(
+    "source, extension",
+    [
+        ("var x: texture_storage_2d<r32uint, atomic>;", True),
+        ("var x: texture_storage_2d_array < r64uint, read_write >;", True),
+        ("var x: texture_storage_3d<r32sint, /* data */ atomic>;", True),
+        ("const r64uint = 7u;", False),
+        ("var x: texture_storage_2d<r32uint, read_write>;", False),
+        ("// var x: texture_storage_2d<r64uint, atomic>;\n", False),
+        ("/* outer /* inner */ texture_storage_2d<r32uint, atomic> */", False),
+    ],
+)
+def test_only_extension_images_use_naga_alone(monkeypatch, tmp_path, source, extension):
+    commands = {
+        "naga": _recorder(tmp_path, "naga", 0),
+        "tint": _recorder(tmp_path, "tint", 1),
+    }
+    monkeypatch.setattr(validators, "command", lambda name: commands[name])
+    verdict = validators.validate("wgsl", source)
+    assert (tmp_path / "naga.wgsl").read_text() == source
+    assert (tmp_path / "tint.wgsl").exists() is not extension
+    assert verdict.accepted is extension
+
+
 def test_lowering_hands_naga_the_blanked_source(monkeypatch, tmp_path):
     commands = {
         "naga": _recorder(tmp_path, "naga", 1),

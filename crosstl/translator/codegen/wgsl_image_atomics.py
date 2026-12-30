@@ -8,7 +8,7 @@ a pointer to an ``atomic<T>`` in the ``storage`` or ``workgroup`` address space,
 
 naga adds ``textureAtomicAdd`` and its relatives, which return nothing, on textures with the access ``atomic``, for
 devices with wgpu's ``TEXTURE_ATOMIC`` feature. :func:`wgsl_image_atomic_statement` writes them where the program drops
-the result, and an exchange whose result is dropped as a store. Every other use is refused with
+the result. A store cannot implement an exchange, even if the old value is unused. Every other use is refused with
 :class:`WGSLImageAtomicUnsupportedError`.
 """
 
@@ -38,10 +38,15 @@ class WGSLImageAtomicUnsupportedError(TranslationDiagnostic):
         self.function_name = function_name
         self.image = image
         self.missing_capabilities = ("wgsl.storage-texture-atomics",)
+        if function_name == "imageAtomicExchange":
+            reason = "naga has no atomic exchange on a storage texture and a texture store is non-atomic"
+        elif function_name == "imageAtomicCompSwap":
+            reason = "naga has no atomic compare-exchange on a storage texture"
+        else:
+            reason = "naga has no atomic storage-texture operation that returns the old value"
         super().__init__(
-            f"WGSL target cannot lower {function_name}() on {image}: WGSL has no atomic operation on a "
-            "storage-texture texel, and naga's extension has none that returns the old value; keep the values in a "
-            "storage buffer of atomic<u32> or atomic<i32> instead",
+            f"WGSL target cannot lower {function_name}() on {image}: {reason}. "
+            "Keep the values in a storage buffer of atomic<u32> or atomic<i32> instead",
             target="wgsl",
             code=f"{CODE_PREFIX}wgsl-image-atomic-unsupported",
         )
@@ -59,8 +64,7 @@ def wgsl_image_atomic_statement(codegen, node):
     if not isinstance(node, A.FunctionCallNode):
         return None
     name = call_name(node)
-    exchanges = name == "imageAtomicExchange"
-    if (name not in _STATEMENTS and not exchanges) or len(node.arguments) != 3:
+    if name not in _STATEMENTS or len(node.arguments) != 3:
         return None
     if codegen.is_user_function_name(name):
         return None
@@ -72,7 +76,5 @@ def wgsl_image_atomic_statement(codegen, node):
     texel = f"{element}({codegen.generate_expression(value)})"
     if wide:
         texel = wide_texel_value(codegen, codegen.generate_expression(value))
-    function = "textureStore" if exchanges else _STATEMENTS[name]
-    if exchanges:
-        texel = f"vec4<{element}>({texel}, 0, 0, 1)"
+    function = _STATEMENTS[name]
     return f"{function}({codegen.generate_expression(image)}, {place}, {texel})"

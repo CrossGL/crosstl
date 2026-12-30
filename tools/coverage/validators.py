@@ -846,14 +846,40 @@ def naga_source(source: str) -> str:
     return _NAGA_UNIMPLEMENTED.sub("", source)
 
 
-# The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
-# report nothing but the unknown name. naga's view index, its early depth test and its access ``atomic`` of storage
-# textures need no directive.
+# Some wgpu extensions need no enable directive. Match an actual storage
+# texture format or access, since r64uint and atomic can also be identifiers.
 _NAGA_EXTENSION = re.compile(
     r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\("
-    r"|\br64uint\b|\btexture_storage_\w+<\w+, atomic>",
+    r"|\btexture_storage_(?:1d|2d|2d_array|3d)\s*<\s*(?:r64uint\s*,|\w+\s*,\s*atomic\s*>)",
     re.M,
 )
+
+
+def _uses_naga_extension(source: str) -> bool:
+    """Ignore extension examples in line comments and nested WGSL block comments."""
+    if "//" not in source and "/*" not in source:
+        return bool(_NAGA_EXTENSION.search(source))
+    pieces = []
+    start = depth = 0
+    line = False
+    for mark in re.finditer(r"//|/\*|\*/|\n", source):
+        token = mark[0]
+        if line:
+            if token == "\n":
+                line, start = False, mark.start()
+        elif depth:
+            if token == "/*":
+                depth += 1
+            elif token == "*/":
+                depth -= 1
+                start = mark.end()
+        elif token in ("//", "/*"):
+            pieces.append(source[start : mark.start()])
+            line = token == "//"
+            depth = int(not line)
+    if not line and not depth:
+        pieces.append(source[start:])
+    return bool(_NAGA_EXTENSION.search(" ".join(pieces)))
 
 
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
@@ -865,7 +891,7 @@ def _wgsl(name: str, source: str, scratch: str) -> Verdict:
     folder.mkdir()
     folder.joinpath(name).write_text(naga_source(source))
     checked = run([*command("naga"), name], str(folder))
-    if not checked.accepted or not command("tint") or _NAGA_EXTENSION.search(source):
+    if not checked.accepted or not command("tint") or _uses_naga_extension(source):
         return checked
     return run([*command("tint"), name], scratch)
 
