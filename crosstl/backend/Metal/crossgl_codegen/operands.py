@@ -7,6 +7,8 @@ from ....translator.codegen.pointer_reinterpret import (
     scalar_storage_layout,
 )
 from ..aggregate_scalar_conversions import render_condition, render_converted_operand
+from ..array_braces import without_array_braces
+from ..array_members import returned_array, strip_type_qualifiers
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -20,6 +22,7 @@ from ..MetalAst import (
 )
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
+from .support import MetalAddressProvenanceError
 
 
 class MetalOperandMixin:
@@ -165,13 +168,24 @@ class MetalOperandMixin:
         return rendered
 
     def generate_braced_call_arguments(self, function_name, expression, is_main=False):
-        """The brace lists among the arguments of a call that a constructor of the parameter's structure takes."""
+        """The brace lists among the arguments of a call for a parameter that is an array or has a constructor.
+
+        Also the elements of an array that another call returns, ``f(g().data())`` for ``T f(const int a[2])``:
+        CrossGL passes the array.
+        """
         lists = [
             index
             for index, argument in enumerate(expression.args)
             if isinstance(argument, InitializerListNode)
         ]
-        if not lists:
+        returned = {
+            index: call[0]
+            for index, call in enumerate(
+                returned_array(self, argument) for argument in expression.args
+            )
+            if call is not None
+        }
+        if not lists and not returned:
             return {}
         candidates = [
             function.params
@@ -181,11 +195,30 @@ class MetalOperandMixin:
             if len(function.params) == len(expression.args)
         ]
         rendered = {}
+        for index, call in returned.items():
+            if not candidates or not all(
+                getattr(parameters[index], "array_sizes", None)
+                and "const" in (parameters[index].qualifiers or [])
+                for parameters in candidates
+            ):
+                raise MetalAddressProvenanceError(
+                    "returned array",
+                    "only a constant array parameter can take its elements",
+                    getattr(expression, "source_location", None),
+                )
+            rendered[index] = self.generate_expression(call, is_main)
         for index in lists:
             types = {parameters[index].vtype for parameters in candidates}
             if len(types) == 1:
                 (declared,) = types
-                if self.metal_constructor_contract(declared) is not None:
+                expression.args[index] = without_array_braces(
+                    self, expression.args[index], declared
+                )
+                array = self.resolve_type_alias(strip_type_qualifiers(declared))
+                if (
+                    self.metal_constructor_contract(declared) is not None
+                    or self.metal_array_type_parts(array) is not None
+                ):
                     rendered[index] = self.generate_initializer_value(
                         expression.args[index], is_main, declared
                     )

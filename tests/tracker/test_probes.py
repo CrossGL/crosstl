@@ -542,6 +542,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native signed integer conversion differs from the expected binary32 words",
         ),
         (
+            "round",
+            "math",
+            "floor",
+            "native rounded value differs from the expected binary32 word\n"
+            "Native word 66 is 0x00000000, expected 0x3f800000.",
+        ),
+        (
+            "rint",
+            "math",
+            "trunc",
+            "native rounded value differs from the expected binary32 word",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",
@@ -584,6 +597,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "explicit-conversions",
             "convert_float_rte",
             "native binary64 result differs from the expected words",
+        ),
+        (
+            "get_image_dim",
+            "image-read-and-write",
+            "get_image_num_samples",
+            "native image query differs from the host descriptor\n"
+            "Native word 255 is 0x00000004, expected 0x00000005.",
         ),
     ],
 )

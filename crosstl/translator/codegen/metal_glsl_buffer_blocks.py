@@ -32,6 +32,7 @@ from .glsl_buffer_block_arrays import (
     glsl_buffer_array_elements,
     glsl_buffer_block_indexed_access,
     glsl_buffer_matrix_column_access,
+    glsl_buffer_vector_lane_access,
     glsl_buffer_whole_array_reason,
 )
 from .glsl_buffer_layout import (
@@ -1251,7 +1252,9 @@ class MetalGLSLBufferBlockMixin:
         if access is not None:
             return access, access["offset_expr"]
         access = self.glsl_buffer_block_member_access(target)
-        if access is None or access.get("is_array"):
+        if access is None:
+            return glsl_buffer_vector_lane_access(self, target)
+        if access.get("is_array"):
             return None, None
         return access, access["offset"]
 

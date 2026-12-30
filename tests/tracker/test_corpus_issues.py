@@ -201,6 +201,91 @@ def test_unsupported_stages_allow_a_refusal_but_never_a_crash_or_timeout(feasibi
         assert "GLSL ES 3.00" in issue.body
 
 
+def _rejected(name, feasibility="infeasible", destination="float2"):
+    error = f"conversion from vector 'uint3' to '{destination}' changes size"
+    return cell(
+        name,
+        "metal",
+        "invalid",
+        f"/tmp/{name}.metal:91:18: error: {error}",
+        language="glsl",
+        feasibility=feasibility,
+        stages=["ray_callable"],
+        commands=[f"xcrun -sdk macosx metal -c {name}.metal"],
+        errors=[error],
+    )
+
+
+@pytest.mark.parametrize("feasibility", ["partial", "infeasible"])
+def test_an_emitted_shader_must_compile_even_outside_the_scored_stages(feasibility):
+    first = _rejected("callable1.rcall", feasibility)
+    second = _rejected("callable3.rcall", feasibility)
+    third = dict(
+        _rejected("raygen.rgen", feasibility, "int2"), stages=["ray_generation"]
+    )
+    rows = [first, second, third]
+    scan = findings(rows)
+    (issue,) = scan[0].findings
+    assert not issue.structural
+    assert {"bug", "backend:metal", "priority:high"} <= set(issue.labels)
+    assert items_of(issue.body) == {"check/" + row["cell"] for row in rows}
+    assert "float2" in issue.body and "int2" in issue.body
+    assert "--targets metal" in issue.body
+
+    # The same failure keeps its key if the stage later joins the scored set.
+    scored = findings([dict(first, feasibility="feasible"), second, third])
+    (cause,) = (f for f in scored[0].findings if not f.structural)
+    assert cause.key == issue.key
+    assert items_of(cause.body) == items_of(issue.body)
+    old = issued(scan)
+    assert not engine.plan(findings(rows[::-1]), old)[0]
+
+    other = dict(second, message="error: missing overload", errors=["missing overload"])
+    assert len(findings([first, other])[0].findings) == 2
+    passed = [dict(r, outcome="usable", message="", errors=[]) for r in rows]
+    assert not changes(findings(passed[:2]), old, "close")
+    assert changes(findings(passed), old, "close") == {issue.key}
+
+
+def test_the_checker_can_supply_a_structured_error_or_a_diagnostic_line():
+    row = _rejected("callable1.rcall")
+    (issue,) = findings([row])[0].findings
+    for variant in (dict(row, message=""), dict(row, errors=[])):
+        (other,) = findings([variant])[0].findings
+        assert issue.key == other.key
+        assert "float2" in other.body
+        assert "/tmp/" not in other.title
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"outcome": "refused", "diagnosticCode": "project.translate.stage"},
+        {"outcome": "degraded"},
+        {"outcome": "unvalidated"},
+        {"outcome": "validator-timeout"},
+        {"outcome": "harness-error"},
+        {"commands": []},
+        {"commands": "not a command list"},
+        {"commands": [""]},
+        {"commands": [None]},
+        {"message": "", "errors": []},
+        {"diagnosticCode": "project.translate.stage"},
+        {"exception": "RuntimeError"},
+        {"outcome": "usable", "commands": [], "message": "", "errors": []},
+        {"outcome": "usable", "markers": 1, "message": "", "errors": []},
+        {"outcome": "usable"},  # still carries compiler errors
+    ],
+)
+def test_unverified_results_outside_the_scored_stages_do_not_open_or_close(fields):
+    row = _rejected("callable1.rcall")
+    old = issued(findings([row]))
+    assert len(old) == 1
+    missing = findings([row | fields])
+    assert not missing[0].findings
+    assert not changes(missing, old, "close")
+
+
 def test_every_slow_target_is_listed_and_reproduced_in_the_same_bands():
     rows = [
         cell("a.cu", "hlsl", "timeout", seconds=300),

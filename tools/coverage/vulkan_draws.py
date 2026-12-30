@@ -1,4 +1,4 @@
-"""Vulkan vertex and fragment comparisons with a fixed, descriptor-free graphics interface."""
+"""Vulkan vertex, geometry and fragment comparisons with a fixed, descriptor-free graphics interface."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from . import (
     rustgpu,
     validators,
     vulkan_derivatives,
+    vulkan_geometry,
     vulkan_interpolants,
     vulkan_projections,
     vulkan_vertices,
@@ -73,6 +74,8 @@ def _supported(language: str, target: str, name: str) -> bool:
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
         return False
+    if language == "wgsl" and name in vulkan_geometry.TOPOLOGIES:
+        return False
     if name == "cull-distance" and language == "wgsl":
         return False
     if name in ("point-coordinate", "point-size") and language in ("hlsl", "wgsl"):
@@ -97,6 +100,13 @@ def supports(feature: Feature) -> bool:
             or (
                 feature.stage == "vertex"
                 and vulkan_vertices.PROBES.get(feature.name) == feature.category
+            )
+            or (
+                feature.stage == "geometry"
+                and feature.name in vulkan_geometry.TOPOLOGIES
+                and feature.category == (
+                    "stage" if feature.name == "geometry" else "graphics"
+                )
             )
         )
         and feature.signature is None
@@ -195,6 +205,10 @@ def expected(name: str, language: str = ""):
         return np.fromiter(vulkan_derivatives.pixels(language, name), dtype="<f4").view(
             "<u4"
         )
+    if name in vulkan_geometry.TOPOLOGIES:
+        from tests.conformance import vulkan_geometry as geometry
+
+        return np.asarray(geometry.expected(), dtype="<f4").view("<u4")
     if name in vulkan_vertices.PROBES:
         return vulkan_vertices.expected(name)
     if name in _SAMPLES:
@@ -556,6 +570,11 @@ def _supported_module(
         required.add("DrawParameters")
     if name in ("clip-distance", "cull-distance"):
         required.add(vulkan_vertices.EXTRA[name])
+    if name in vulkan_geometry.TOPOLOGIES:
+        # Geometry implies Shader. glslang and DXC can omit the latter.
+        required.add("Geometry")
+        if not profile and "Shader" not in capabilities:
+            required.remove("Shader")
     if name == "primitive-id":
         required.add("Geometry")
     # Slang's SPIR-V 1.5 uses the dedicated capabilities. The vertex
@@ -637,10 +656,28 @@ def _module(
     from tests.conformance.interface import InterfaceChanged
 
     vertex = name in vulkan_vertices.PROBES
-    stage = "vertex" if vertex else "fragment"
+    geometry_probe = name in vulkan_geometry.TOPOLOGIES
+    stage = "geometry" if geometry_probe else "vertex" if vertex else "fragment"
     if language in ("hlsl", "slang"):
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
-    if vertex and language in ("hlsl", "slang"):
+    if geometry_probe and language in ("hlsl", "slang"):
+        # DXC can renumber a single input. Preserve the source array's
+        # semantic, including when it is a member of a structure array.
+        semantic = (
+            "POSITION" if (origin or language) in ("hlsl", "slang") else "TEXCOORD"
+        )
+        semantics = re.findall(
+            r"\bFLOAT4\s+\w+\s*(?:\[\d+\]\s*)?:\s*(\w+)", code.upper()
+        )
+        if [item for item in semantics if not item.startswith("SV_")] not in (
+            [semantic],
+            [semantic + "0"],
+        ):
+            return None, {
+                "outcome": "interface-changed",
+                "message": f"Expected one {semantic}0 geometry input",
+            }
+    elif vertex and language in ("hlsl", "slang"):
         semantics = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
         # Explicit source location zero maps to TEXCOORD0. A named
         # DirectX position or the template's default attribute uses POSITION.
@@ -711,7 +748,9 @@ def _module(
     parameters = False
     retained = True
     try:
-        if vertex:
+        if geometry_probe:
+            symbol = vulkan_geometry.entry(assembly, name, language)
+        elif vertex:
             symbol, block_members, parameters = vulkan_vertices.entry(
                 assembly, name, language, origin
             )
@@ -881,6 +920,7 @@ def _variant(name):
 def run(items, selection, root: Path):
     """Return separate draw records. Only immutable compiled modules may be reused."""
     from tests.conformance import runner, runtimes, vulkan_draw
+    from tests.conformance import vulkan_geometry as point_reader
 
     def unavailable(reason):
         return {}, "", {i: reason for i, _ in items}
@@ -902,6 +942,13 @@ def run(items, selection, root: Path):
 
     @cache
     def fixture(location, variant):
+        if variant == "geometry-reader":
+            return _fixture(root / "point-reader.frag", point_reader.FRAGMENT)
+        if variant in vulkan_geometry.TOPOLOGIES:
+            return _fixture(
+                root / f"{variant}.vert",
+                point_reader.vertex(vulkan_geometry.TOPOLOGIES[variant]),
+            )
         if variant == "capture":
             return _fixture(root / "capture.frag", vulkan_draw.CAPTURE_FRAGMENT)
         if variant == "capture-extra":
@@ -922,6 +969,7 @@ def run(items, selection, root: Path):
     for i, row in items:
         name = row.feature.name
         capture = name in vulkan_vertices.PROBES
+        topology = vulkan_geometry.TOPOLOGIES.get(name)
         source = row.feature.language
         scalar = name in vulkan_interpolants.NAMES and vulkan_interpolants.scalar(
             source, name
@@ -931,12 +979,14 @@ def run(items, selection, root: Path):
             ("native", "translated"), (source, row.into or source), row.sources
         ):
             label = f"{i:05d}-{side}"
-            location = 0 if capture else _uv_location(source, language)
+            location = 0 if capture or topology else _uv_location(source, language)
             profile = row.rust_profile if language == "rust" else ""
             # Naga preserves the original WGSL location in the HLSL semantic.
             # DXC binds that single input at zero after the check in _lower_wgsl_mask.
             fixture_location = 0 if _wgsl_mask(language, name) else location
-            helper, reason = fixture(fixture_location, variant)
+            helper, reason = fixture(fixture_location, name if topology else variant)
+            if helper and topology:
+                reader, reason = fixture(0, "geometry-reader")
             options = {}
             if helper and name in _SAMPLES:
                 options["sample_reader"], reason = fixture(0, "reader")
@@ -949,13 +999,20 @@ def run(items, selection, root: Path):
                 # Validate the target spelling and compiler profile, even when
                 # the source language uses a different name for the operation.
                 operation = vulkan_projections.counterpart(source, name, language)
+                # Only the DirectX semantic distinguishes two geometry
+                # inputs with identical source. Reuse compiled modules,
+                # never a completed draw or its pixel buffer.
+                if topology:
+                    origin = "hlsl" if origin in ("hlsl", "slang") else "crossgl"
+                    if language not in ("hlsl", "slang"):
+                        origin = ""
                 key = (
                     language,
                     text,
                     operation or name,
                     location,
                     profile,
-                    origin if capture else "",
+                    origin if capture or topology else "",
                     scalar,
                 )
                 if key not in modules:
@@ -979,7 +1036,11 @@ def run(items, selection, root: Path):
                     records[f"{i:05d}-translated"] = {"outcome": "unavailable"}
                     break
                 continue
-            if capture:
+            if topology:
+                vertex, fragment = helper, reader
+                options["geometry"] = module.binary
+                route = topology
+            elif capture:
                 vertex, fragment = module.binary, helper
                 route = vulkan_vertices.route(name)
             else:
@@ -993,7 +1054,7 @@ def run(items, selection, root: Path):
                 module.symbol,
                 2 if name == "multiple-render-targets" else 1,
                 vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
-                geometry_shader=module.geometry,
+                geometry_shader=module.geometry and not topology,
                 draw_parameters=module.parameters,
                 depth=name in _DEPTH,
                 point=name == "point-coordinate",

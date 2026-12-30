@@ -72,7 +72,14 @@ class OpenCLCallMixin:
                 space = self.reference_spaces.get((name, source_name), "")
                 texts.append(
                     self._reference_argument(
-                        name, argument, t, mode, space, before, after
+                        name,
+                        argument,
+                        t,
+                        mode,
+                        space,
+                        before,
+                        after,
+                        parameter=source_name,
                     )
                 )
         for resource in self.captures[name]:
@@ -121,7 +128,25 @@ class OpenCLCallMixin:
             )
         return text
 
-    def _reference_argument(self, name, argument, t, mode, space, before, after):
+    def _record_reference_space(self, key, actual):
+        """A parameter keeps its space only if all calls agree."""
+        if self.inferred_reference_spaces.setdefault(key, actual) != actual:
+            self.inferred_reference_spaces[key] = ""
+
+    def _finish_reference_spaces(self, callee_order):
+        # The callers of a helper must agree before it can forward an address.
+        # An uncalled helper still needs a valid definition, so an unknown
+        # address prevents its callee from specializing that parameter.
+        if self.forwarded_references:
+            for caller in reversed(callee_order):
+                for source, target in self.forwarded_references.get(caller, ()):
+                    actual = self.inferred_reference_spaces.get((caller, source), "")
+                    self._record_reference_space(target, actual)
+        self.reference_spaces.update(self.inferred_reference_spaces)
+
+    def _reference_argument(
+        self, name, argument, t, mode, space, before, after, *, parameter=None
+    ):
         """The address passed to an ``out`` or ``inout`` parameter of type ``t``."""
         qualifiers = {}
         text, source, own_space = self.lvalue(argument, qualifiers)
@@ -130,6 +155,28 @@ class OpenCLCallMixin:
         if own_space == "__constant":
             refuse(f"function: a constant passed to the {mode} parameter of '{name}'")
         lane = self._is_vector_lane(argument)
+        if parameter is not None and not space and t.kind == "value":
+            # The callee sees the address of a private temporary for a value
+            # copied in or out, even if the actual argument is a buffer member.
+            copied = source.packed or lane or qualifiers.get("volatile")
+            key = name, parameter
+            if (
+                not copied
+                and not own_space
+                and self.current_function is not None
+                and isinstance(argument, A.IdentifierNode)
+                and self.lookup(argument.name).kind == "out"
+            ):
+                self.forwarded_references.setdefault(self.current_function, set()).add(
+                    (argument.name, key)
+                )
+            else:
+                actual = (
+                    own_space
+                    if not copied and own_space in ("__global", "__local")
+                    else ""
+                )
+                self._record_reference_space(key, actual)
         if source.packed or lane:
             if space:
                 refuse(

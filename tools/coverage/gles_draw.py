@@ -132,7 +132,7 @@ def targets(driver, stack, count):
     return locations
 
 
-def depth_columns(driver, stack):
+def depth_columns(driver, stack, *, writable=False):
     """Prime a binary32 depth image with the exact fragment depth expected at each column."""
     gl = driver._gl
     get = gl("glGetIntegerv", None, _U, _PTR)
@@ -164,9 +164,10 @@ def depth_columns(driver, stack):
             gl("glClearBufferfv", None, _U, _I, _PTR)(0x1801, 0, ctypes.byref(depth))
     finally:
         disable(0x0C11)
-    # The expected depth stays immutable across all four comparisons.
-    depth_mask = gl("glDepthMask", None, ctypes.c_ubyte)
-    depth_mask(0)
-    stack.callback(depth_mask, 1)
+    if not writable:
+        # Keep the expected depth immutable across repeated comparisons.
+        depth_mask = gl("glDepthMask", None, ctypes.c_ubyte)
+        depth_mask(0)
+        stack.callback(depth_mask, 1)
     enable(0x0B71)
     stack.callback(disable, 0x0B71)

@@ -16,6 +16,7 @@ from ..block_words import lay_out_blocks_in_words
 from ..bool_storage import legalize_bool_storage
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
+from ..call_argument_order import order_call_arguments
 from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_buffer_values import wrap_constant_buffer_values
@@ -117,6 +118,7 @@ def run(program, report, entry_point=None) -> None:
     lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)
+    order_call_arguments(program, report.target)
     lower_buffer_arrays(program, report.target)
     settle_std140_blocks(program, report.target)
     split_block_tails(program, report.target)

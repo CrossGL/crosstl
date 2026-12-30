@@ -7,9 +7,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.buffer_block_diagnostics import (
-    BufferBlockUnsupportedError,
-)
+from tests.kernel_value_helpers import kernel_values, run_code
 
 SOURCE = """#version 450
 layout(local_size_x = 1) in;
@@ -46,19 +44,19 @@ def _flat(code):
         ("b.n++;", "b.Store(0,(b.Load(0)+1));"),
         (
             "b.items[b.n++] = vec4(1.0);",
-            "uintstepped_value_0=b.Load(0);b.Store(0,(stepped_value_0+1));b.Store4((80+stepped_value_0*16),",
+            "uintprior_value_0=b.Load(0);b.Store(0,uint((prior_value_0+1u)));b.Store4((80+prior_value_0*16),",
         ),
         (
             "b.cells[i].words[b.cells[i].n++] = 7u;",
-            "uintstepped_value_0=b.Load((80+i*16));",
+            "uintprior_value_0=b.Load((80+i*16));",
         ),
         (
             "uint k = --b.n;",
-            "uintstepped_value_0=(b.Load(0)-1);b.Store(0,stepped_value_0);uintk=stepped_value_0;",
+            "uintstepped_value_0=uint((b.Load(0)-1u));b.Store(0,stepped_value_0);uintk=stepped_value_0;",
         ),
         (
             "if (b.n++ == 3u) { i = 0u; }",
-            "b.Store(0,(stepped_value_0+1));if(stepped_value_0==3u)",
+            "b.Store(0,uint((prior_value_0+1u)));if(prior_value_0==3u)",
         ),
         ("for (; i < 3u; b.n++) { i++; }", "(i<3u);b.Store(0,(b.Load(0)+1)))"),
     ],
@@ -67,22 +65,41 @@ def test_hlsl_loads_and_stores_the_element(tmp_path, statement, expected):
     assert expected in _flat(_translate(tmp_path, statement, "directx"))
 
 
-@pytest.mark.parametrize("target", ["directx", "metal", "slang"])
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "uint k = b.n++ + b.n;",
-        "float x = b.v.x++ + b.v.yx.y;",
-        "uint k = i > 1u ? b.n++ : 0u;",
-        "bool k = i > 1u && b.n++ > 1u;",
-        "while (b.n++ < 3u) { }",
-        "float x = 1.0; x = changes(x) + float(b.n++);",
-    ],
-)
-def test_refuses_a_step_that_cannot_move(tmp_path, statement, target):
-    with pytest.raises(Exception, match="increment") as raised:
-        _translate(tmp_path, statement, target)
-    assert target == "slang" or isinstance(raised.value, BufferBlockUnsupportedError)
+MOVED = [
+    "b.f = float(b.n++ + b.n);",
+    "b.f = b.v.x++ + b.v.yx.y;",
+    "b.f = i < 1u ? float(b.n++) : 7.0; b.v.x = i > 1u ? float(b.n++) : 7.0;",
+    "bool k = i < 1u && b.n++ < 1u; bool l = i > 1u && b.n++ > 1u; b.f = k && !l ? 3.0 : 4.0;",
+    "while (b.n++ < 3u) { b.f += 2.0; }",
+    "float x = 1.0; x = changes(x) + float(b.n++); b.f = x;",
+    "do { b.f += 1.0; if (b.f < 3.0) b.f += 0.5; } while (b.n++ < 3u);",
+    "b.f = float(next() * 10u + b.n++); b.v.x = float(b.n++ * 10u + next());",
+    "b.v.y = b.v.x = 5.0; b.m[1][2] = (b.f = 3.0) + b.f;",
+    "do { if (b.f > 2.0) continue; b.f += 1.0; } while (b.n++ < 6u);",
+    "for (uint k = b.n++; k < 5u; k += b.n++) { if (k == 1u) continue; b.f += float(k); }",
+]
+
+
+@pytest.mark.parametrize("target", ["directx", "slang", "vulkan", "opengl", "wgsl"])
+@pytest.mark.parametrize("statement", MOVED)
+def test_a_step_inside_an_expression_keeps_its_order(tmp_path, statement, target):
+    source = (SOURCE % ("vec4 items[];", statement)).replace(
+        "void main()", "uint next() { b.n += 3u; return b.n; }\nvoid main()"
+    )
+    buffers = [("f", [0.0] * 4 + [1.0, 2.0, 3.0] + [0.0] * 17)]
+    expected = run_code(tmp_path, "glsl", source, buffers, 1)
+    assert expected != [buffers[0][1]]
+    dx_layout = target == "directx"
+    assert (
+        kernel_values(tmp_path, source, target, buffers, 1, ".comp", dx_layout)
+        == expected
+    )
+
+
+@pytest.mark.parametrize("statement", MOVED)
+def test_metal_moves_a_step_out_of_its_expression(tmp_path, statement):
+    code = _flat(_translate(tmp_path, statement.replace("next()", "i"), "metal"))
+    assert "++" not in code and "=(*reinterpret_cast<deviceuint*>(b+0))=" not in code
 
 
 def test_metal_never_steps_a_value_it_only_read(tmp_path):

@@ -1,14 +1,17 @@
 """Prove the native desktop GLSL words before crediting a PoCL translation."""
 
 import os
+import subprocess
+import sys
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from tools.coverage import execution
-from tools.coverage import glsl_to_opencl as host
-from tools.coverage import opencl_compute, pairs, probes, validators
+from tools.coverage import glsl_opencl_desktop as desktop
+from tools.coverage import linking, opencl_compute, pairs, probes, validators
+from tools.coverage import vulkan_to_opencl as host
 from tools.coverage.model import PAIR, DirectCompute, Feature, Result
 
 ARRAY = Feature(
@@ -185,13 +188,123 @@ def test_scalar_words_and_conditional_stores_on_lavapipe_and_pocl(monkeypatch):
         "spirv-val",
         "clang",
     } <= execution.comparison_tools(results)
+    _check_controls(cases, results, host.RUNTIME)
+
+
+def _check_controls(cases, results, runtime):
+    assert len(cases) == len(results)
     for (sent, reason), result in zip(cases, results):
         assert result.sources == sent.sources
         if reason.startswith(("native ", "unverified ")):
             assert not result.runtime and reason in result.unrun, result
             if reason.startswith("native "):
-                assert result.unrun.startswith(f"on {host.RUNTIME},")
+                assert result.unrun.startswith(f"on {runtime},")
         else:
-            assert result.runtime == host.RUNTIME
+            assert result.runtime == runtime
             assert result.outcome == ("wrong" if reason else "supported"), result
             assert reason in result.detail
+
+
+def test_desktop_is_an_explicit_alternative_to_the_default_vulkan_profile():
+    assert desktop.selected([desktop.RUNTIME])
+    assert desktop.selected(desktop.DEVICES)
+    for selection in (
+        ["available"],
+        [host.RUNTIME],
+        [desktop.RUNTIME, host.RUNTIME],
+        [*desktop.DEVICES, *host.DEVICES],
+        [desktop.DEVICES[0]],
+        [desktop.DEVICES[1]],
+        ["opengles-llvmpipe", desktop.DEVICES[1]],
+    ):
+        assert not desktop.selected(selection)
+
+
+def test_an_incomplete_opengl_context_cannot_supply_the_native_probe(monkeypatch):
+    job = {"glsl_pocl": _row().sources[0]}
+    device = desktop.DEVICES[0]
+    versions = {}
+
+    class Driver:
+        glGetString = staticmethod(versions.get)
+
+        def link(self, stage, source):
+            assert stage == linking.SHADER_TYPES["compute"]
+            assert source == job["glsl_pocl"]
+            return {"status": "rejected", "log": "actual compiler diagnostic"}
+
+    driver = Driver()
+    assert "unrun" in desktop.capture(driver, "opengles-llvmpipe", job)
+    for key in ("MESA_GL_VERSION_OVERRIDE", "MESA_GLSL_VERSION_OVERRIDE"):
+        monkeypatch.setenv(key, "460")
+        assert "override" in desktop.capture(driver, device, job)["unrun"]
+        monkeypatch.delenv(key)
+    for gl, glsl in (
+        (b"4.5 (Core Profile)", b"4.60"),
+        (b"4.6", b"4.50"),
+        (b"OpenGL ES 3.2", b"4.60"),
+        (b"4.6", None),
+        (None, b"4.60"),
+        (b"4.6", b"4.60x"),
+    ):
+        versions.update({linking._GL_VERSION: gl, 0x8B8C: glsl})
+        assert "needs OpenGL" in desktop.capture(driver, device, job)["unrun"]
+    versions.update({linking._GL_VERSION: b"4.6 (Core Profile)", 0x8B8C: b"4.60"})
+    assert "actual compiler diagnostic" in desktop.capture(driver, device, job)["unrun"]
+
+
+def test_missing_desktop_context_neither_retries_on_vulkan_nor_runs_pocl(monkeypatch):
+    monkeypatch.setattr(linking, "_link_chunk", lambda *args: ({}, ""))
+    monkeypatch.setattr(host, "run", lambda *args: pytest.fail("retried on Vulkan"))
+    monkeypatch.setattr(
+        opencl_compute, "_batch", lambda *_: pytest.fail("launched without a reference")
+    )
+    for runtime in (desktop.RUNTIME, ",".join(desktop.DEVICES)):
+        (row,), used = execution.run([_row()], runtime)
+        assert not used and not row.runtime and "no native GLSL" in row.unrun
+        assert execution.idle([row], runtimes=runtime) == ["glsl to opencl"]
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires llvmpipe and PoCL"
+)
+def test_original_shader_profile_on_the_installed_desktop_driver():
+    cases = list(_controls())
+    # Establish support in a separate EGL context before invoking the pair host.
+    # A machine with only OpenGL 4.5 must decline the entire original 4.60 batch.
+    direct = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from tools.coverage import linking
+ctx = linking._Context(*linking.CONTEXTS['glsl'])
+print(ctx.identity('opengl'))
+print(ctx.glGetString(linking._GL_VERSION).decode())
+print(ctx.glGetString(0x8B8C).decode())
+print(ctx.link(linking.SHADER_TYPES['compute'], sys.stdin.read())['status'])
+""",
+        ],
+        env={**os.environ, "LIBGL_ALWAYS_SOFTWARE": "1"},
+        input=cases[0][0].sources[0],
+        text=True,
+        timeout=30,
+    )
+    identity, gl, glsl, status = direct.splitlines()
+    assert identity == desktop.DEVICES[0]
+    results, used = execution.run([row for row, _ in cases], desktop.RUNTIME, workers=1)
+    assert not execution.comparison_tools(results)
+    if status != "linked":
+        assert gl.startswith("4.5 ") and glsl == "4.50"
+        assert not used and len(results) == len(cases)
+        for row in results:
+            assert not row.runtime and f"found OpenGL {gl}, GLSL {glsl}" in row.unrun
+        assert execution.idle(results, runtimes=desktop.RUNTIME) == ["glsl to opencl"]
+        return
+    assert set(used) == set(desktop.DEVICES)
+    assert not execution.idle(results, runtimes=desktop.RUNTIME)
+    _check_controls(cases, results, desktop.RUNTIME)
+    for result in results:
+        if result.outcome == "wrong":
+            assert f"OpenGL {gl}, GLSL {glsl}" in result.detail

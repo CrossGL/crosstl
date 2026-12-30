@@ -1,0 +1,221 @@
+"""OpenCL C devices without generic pointers still accept single-space reference calls."""
+
+import subprocess
+
+import pytest
+
+import crosstl
+from tools.coverage import validators
+
+_ES = """#version 320 es
+precision highp float;
+precision highp int;
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer Inputs { int src[]; };
+layout(std430, binding = 1) buffer Outputs { float dst[]; };
+void grow(inout float x, int k) { x = x * 2.0 + float(k); }
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    dst[i] = float(src[i]) * 0.5;
+    grow(dst[i], src[i]);
+    grow(dst[i], 3);
+}
+"""
+
+_PROGRAM = """shader Probe { compute {
+    layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+    buffer uint* words;
+    shared uint localWords[4];
+    volatile buffer uint* v;
+    buffer uvec4* vecs;
+    void bump(inout uint x, out uint y) { x += 1u; y = x; }
+    void main() { uint i = gl_GlobalInvocationID.x; uint s = i; %s }
+} }"""
+
+
+def _opencl(tmp_path, source, language="cgl", saved=False):
+    path = tmp_path / ("test.cgl" if language == "cgl" else "test.comp")
+    path.write_text(source, encoding="utf-8")
+    if saved:
+        hub = crosstl.translate(
+            str(path), backend="cgl", source_backend=language, format_output=False
+        )
+        return _opencl(tmp_path, hub)
+    code = crosstl.translate(
+        str(path), backend="opencl", source_backend=language, format_output=False
+    )
+    if validators.available("opencl"):
+        verdict = validators.validate("opencl", code, "compute")
+        assert verdict.accepted, verdict.log
+    return code
+
+
+def _without_generic_addresses(code):
+    if validators.available("opencl"):
+        # Pipes and device enqueue require the optional generic address space.
+        result = subprocess.run(
+            [
+                *validators.command("clang"),
+                "-x",
+                "cl",
+                f"-cl-std={validators.OPENCL_STANDARD}",
+                "-target",
+                validators.OPENCL_TARGET,
+                "-Xclang",
+                "-finclude-default-header",
+                "-Xclang",
+                "-cl-ext=-__opencl_c_generic_address_space,-__opencl_c_pipes,-__opencl_c_device_enqueue",
+                "-fsyntax-only",
+                "-",
+            ],
+            input=code,
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_buffer_element_reference_is_global_in_both_declarations(tmp_path, saved):
+    code = _opencl(tmp_path, _ES, "glsl-es", saved)
+    assert code.count("void grow(__global float* x, int k)") == 2
+    assert code.count("grow(&outputs[i],") == 2
+    _without_generic_addresses(code)
+
+
+def test_out_and_inout_are_inferred_independently(tmp_path):
+    code = _opencl(tmp_path, _PROGRAM % "bump(words[i++], localWords[0]);")
+    assert code.count("void bump(__global uint* x, __local uint* y)") == 2
+    assert "bump(&words[(i++)], &localWords[0])" in code
+    assert code.count("i++") == 1
+    _without_generic_addresses(code)
+
+
+def test_aliases_still_use_the_original_storage(tmp_path):
+    code = _opencl(tmp_path, _PROGRAM % "bump(words[i], words[i]);")
+    assert code.count("void bump(__global uint* x, __global uint* y)") == 2
+    assert "bump(&words[i], &words[i])" in code
+    assert "restrict" not in code
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("other", ["s", "localWords[0]", "v[i]", "vecs[i].x"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mixed_or_copied_arguments_keep_the_generic_parameter(tmp_path, other, reverse):
+    # Volatile accesses and vector lanes go through a private temporary.
+    calls = ["bump(words[i], words[i]);", f"bump({other}, words[i]);"]
+    if reverse:
+        calls.reverse()
+    code = _opencl(tmp_path, _PROGRAM % " ".join(calls))
+    assert code.count("void bump(uint* x, __global uint* y)") == 2
+    if other in ("v[i]", "vecs[i].x"):
+        assert "bump(&cgl_argument" in code
+
+
+def test_private_temporaries_need_no_generic_address_support(tmp_path):
+    code = _opencl(tmp_path, _PROGRAM % "bump(vecs[i].x, s); bump(v[i], s);")
+    assert code.count("void bump(uint* x, uint* y)") == 2
+    _without_generic_addresses(code)
+
+
+def test_a_library_keeps_its_external_reference_contract(tmp_path):
+    source = """shader Library {
+        void grow(inout uint x) { x += 1u; }
+        void caller(buffer uint* words) { grow(words[0]); }
+    }"""
+    code = _opencl(tmp_path, source)
+    assert code.count("void grow(uint* x)") == 2
+    assert "grow(&words[0]);" in code
+
+
+def test_buffer_elements_remain_read_only_when_used_as_arguments(tmp_path):
+    source = _ES.replace("buffer Outputs", "readonly buffer Outputs").replace(
+        "dst[i] = float(src[i]) * 0.5;", ""
+    )
+    with pytest.raises(ValueError, match="read-only"):
+        _opencl(tmp_path, source, "glsl-es")
+
+
+_CHAIN = _ES.replace("grow(inout", "step1(inout").replace(
+    "void main()",
+    """
+void mid(inout float y, int a) { step1(y, a); }
+void grow(inout float t, int h) { mid(t, h); }
+void main()""",
+)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_two_forwarding_calls_keep_the_buffer_address(tmp_path, saved):
+    code = _opencl(tmp_path, _CHAIN, "glsl-es", saved)
+    for name, parameter in (("grow", "t"), ("mid", "y"), ("step1", "x")):
+        assert code.count(f"void {name}(__global float* {parameter},") == 2
+    assert "mid(&(*t), h)" in code
+    assert "step1(&(*y), a)" in code
+    _without_generic_addresses(code)
+
+
+def test_forwarded_arguments_follow_the_actual_parameter(tmp_path):
+    source = _PROGRAM.replace(
+        "void main()",
+        """
+    void forward(out uint dst, inout uint src) { bump(src, dst); }
+    void main()""",
+    )
+    code = _opencl(tmp_path, source % "forward(localWords[0], words[i++]);")
+    assert code.count("void forward(__local uint* dst, __global uint* src)") == 2
+    assert code.count("void bump(__global uint* x, __local uint* y)") == 2
+    assert code.count("i++") == 1
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("extra", ["grow", "mid", "step1"])
+def test_mixed_reference_stays_generic_downstream_only(tmp_path, extra):
+    source = _CHAIN.replace(
+        "grow(dst[i], 3);", f"float p = dst[i]; {extra}(p, 3); dst[i] = p;"
+    )
+    code = _opencl(tmp_path, source, "glsl-es")
+    space = "__global "
+    for name in ("grow", "mid", "step1"):
+        if name == extra:
+            space = ""
+        assert code.count(f"void {name}({space}float*") == 2
+
+
+def test_private_local_shadowing_a_parameter_does_not_forward_it(tmp_path):
+    source = _CHAIN.replace("mid(t, h);", "if (h > 0) { float t = 1.0; mid(t, h); }")
+    code = _opencl(tmp_path, source, "glsl-es")
+    assert code.count("void grow(__global float* t,") == 2
+    assert code.count("void mid(float* y,") == 2
+    assert code.count("void step1(float* x,") == 2
+    _without_generic_addresses(code)
+
+
+def test_uncalled_forwarder_cannot_promise_a_global_address(tmp_path):
+    # The unused helper's definition must still type check.
+    source = _CHAIN.replace(
+        "void main()", "void unused(inout float z) { step1(z, 5); }\nvoid main()"
+    )
+    code = _opencl(tmp_path, source, "glsl-es")
+    assert code.count("void unused(float* z)") == 2
+    assert code.count("void mid(__global float* y,") == 2
+    assert code.count("void step1(float* x,") == 2
+
+
+@pytest.mark.parametrize("second", ["words[i]", "s", "localWords[1]"])
+def test_all_forwarding_paths_must_agree_before_specializing(tmp_path, second):
+    source = _PROGRAM.replace(
+        "    void bump",
+        """
+    void left(inout uint r) { join2(r); }
+    void join2(inout uint z) { uint sink; bump(z, sink); }
+    void right(inout uint r) { join2(r); }
+    void bump""",
+    )
+    code = _opencl(tmp_path, source % f"left(words[i]); right({second});")
+    space = "__global " if second == "words[i]" else ""
+    assert code.count(f"void join2({space}uint* z)") == 2
+    assert code.count(f"void bump({space}uint* x, uint* y)") == 2
+    if space:
+        _without_generic_addresses(code)

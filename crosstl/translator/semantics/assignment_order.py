@@ -33,23 +33,29 @@ _SOURCE = "cgl_assignment_order_source"
 class AssignmentOrder:
     """``target_first``: the indices of the target are evaluated before the value. ``read_first``: a compound
     assignment reads the old value of the target before the value. ``swizzle_read_first``: it does so for a swizzle.
+    ``last_subscript_first`` and ``rows_first`` are about the subscripts of a place, see :mod:`.subscript_order`.
     """
 
     target_first: bool = False
     read_first: bool = False
     swizzle_read_first: bool = False
+    last_subscript_first: bool = False
+    rows_first: bool = False
 
 
 _VALUE_FIRST = AssignmentOrder()
 _ORDERS = {
+    "directx": AssignmentOrder(last_subscript_first=True, rows_first=True),
     "opengl": AssignmentOrder(target_first=True),
-    "slang": AssignmentOrder(target_first=True, swizzle_read_first=True),
+    "slang": AssignmentOrder(
+        target_first=True, swizzle_read_first=True, rows_first=True
+    ),
     "wgsl": AssignmentOrder(target_first=True, read_first=True),
 }
 
 
 def mark_assignment_order(program, source) -> None:
-    """Record on ``program`` the ``source`` language when its order is not the one of C++."""
+    """Record on ``program`` the ``source`` language when its order is not the one of C++17."""
     if source in _ORDERS:
         program.annotations[_SOURCE] = source
 

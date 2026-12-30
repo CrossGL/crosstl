@@ -555,6 +555,8 @@ class ViewWriter:
 
     def refuse_read_only(self, place):
         """Raise where ``place`` may be in a buffer that shaders only read."""
+        if place.space not in ("global", "entry"):
+            return  # A local variable can have the name of another kernel's buffer.
         for name in place.members or (place.root,):
             memory = self.lowering.globals.get(name)
             if place.space == "entry":

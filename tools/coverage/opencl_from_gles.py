@@ -156,14 +156,28 @@ def _bounded(source, names, name="", *, wide=False, template=None):
 
 def dispatch(queue, job, name, started):
     """Inside the PoCL worker. The reference passed the independent value checks."""
-    import pyopencl as cl
-
-    from . import execution
-
     source, names = job["translation"], job["inputs"]
+    if "named" in job:
+        from . import opencl_named
+
+        if (
+            job.get("wide")
+            or job["named"] not in opencl_named.LANGUAGES
+            or not opencl_named.bounded(source, names, language=job["named"])
+        ):
+            return {"unrun": "unverified OpenCL named arguments or storage indexing"}
+        return _submit(queue, source, names, name, started, wide=False)
     wide = job.get("wide", False)
     if not _bounded(source, names, name, wide=wide, template=job.get("template")):
         return {"unrun": "unverified OpenCL kernel arguments or storage indexing"}
+    return _submit(queue, source, names, name, started, wide=wide)
+
+
+def _submit(queue, source, names, name, started, *, wide):
+    import pyopencl as cl
+
+    from .execution import _BROKEN, REJECTED
+
     check = profile(name)
     if name == "buffer-element-argument" and "void grow(float* x," in source:
         # A generic pointer can name global memory only on devices with
@@ -203,13 +217,13 @@ def dispatch(queue, job, name, started):
             cl.status_code.INVALID_KERNEL_DEFINITION,
         ):
             return {
-                "wrong": execution.REJECTED,
+                "wrong": REJECTED,
                 "version": version,
                 "log": str(error)[:350],
             }
         return {"failure": "runtime-error", "unrun": str(error)[:350]}
     if words is None:
-        return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
+        return {"version": version, "wrong": _BROKEN["memory-corruption"]}
     if check:
         words = check.components(name, words)
     return {"words": words.tolist(), "version": version}
@@ -246,7 +260,7 @@ def _unverified(row, native, *, wide=False, devices=DEVICES):
             count=len(expected) if expected is not None else None,
         )
     ):
-        language = "ES" if devices == DEVICES else "GLSL"
+        language = "ES" if devices == DEVICES else row.feature.language.upper()
         message = (
             native.get("unrun") or native.get("log") or f"no native {language} readback"
         )

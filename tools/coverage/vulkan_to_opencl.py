@@ -1,4 +1,4 @@
-"""Compare unchanged desktop GLSL 4.60 scalar probes on lavapipe with their PoCL translations."""
+"""Compare original scalar probes on lavapipe with their PoCL translations."""
 
 from __future__ import annotations
 
@@ -6,12 +6,13 @@ import re
 from dataclasses import replace
 
 from . import gles_from_opencl as shared
-from . import lowering, opencl_compute, opencl_from_gles, validators
+from . import lowering, opencl_compute, opencl_from_gles, opencl_named, validators
 from .model import PAIR
 
+LANGUAGES = ("glsl", *opencl_named.LANGUAGES)
 DEVICES = ("vulkan-lavapipe", opencl_compute.RUNTIME)
 RUNTIME = "-to-".join(DEVICES)
-NOT_SELECTED = "The GLSL reference and translated PoCL device were not both selected"
+NOT_SELECTED = "The Vulkan reference and translated PoCL device were not both selected"
 
 _HEADER = (
     "#version 460\nlayout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n"
@@ -21,7 +22,7 @@ _TYPES = {"iin": "int", "fin": "float", "outp": "float"}
 
 def matches(feature, partner):
     return (
-        feature.language == "glsl"
+        feature.language in LANGUAGES
         and shared._construct(feature)
         and partner == replace(feature, language="opencl")
     )
@@ -51,16 +52,27 @@ def _layout(source):
     )
 
 
+def _inputs(row):
+    language = row.feature.language
+    if language == "glsl":
+        return opencl_from_gles._inputs(row.sources[0])
+    return opencl_named.inputs(language, row.sources[0])
+
+
 def accepts(row):
     return (
         row.direction == PAIR
-        and row.feature.language == "glsl"
+        and row.feature.language in LANGUAGES
         and row.into == "opencl"
         and not (row.reference or row.partner_target or row.storage_offset)
         and len(row.sources) == 2
         and shared._construct(row.feature)
         and shared.original(row)
-        and _layout(row.sources[0])
+        and (
+            _layout(row.sources[0])
+            if row.feature.language == "glsl"
+            else bool(_inputs(row))
+        )
     )
 
 
@@ -72,20 +84,26 @@ def _case(index, row, root, capture):
     from . import execution
 
     source = row.sources[0]
+    language = row.feature.language
     # Never substitute the OpenGL 4.50 replay, inject host sizes or rename
     # a stage input to make an incompatible native program run on Vulkan.
-    if source != lowering.vulkan_glsl(source) or source != validators.host_sized_glsl(
-        source
+    if language == "glsl" and (
+        source != lowering.vulkan_glsl(source)
+        or source != validators.host_sized_glsl(source)
     ):
         return None, "the native GLSL probe requires a source change"
     diagnostics = []
-    assembly = execution.as_spirv("glsl", source, diagnostics=diagnostics)
+    assembly = execution.as_spirv(language, source, diagnostics=diagnostics)
     if not assembly:
-        return None, "glslang emitted no native SPIR-V: " + "\n".join(diagnostics)[:350]
-    identity = f"glsl-{index}"
+        return (
+            None,
+            f"{validators.TOOLS[language]} emitted no native SPIR-V: "
+            + "\n".join(diagnostics)[:350],
+        )
+    identity = f"{language}-{index}"
     path = root / f"{identity}.spvasm"
     path.write_text(assembly)
-    inputs, initial = shared._inputs(opencl_from_gles._inputs(source), row.feature.name)
+    inputs, initial = shared._inputs(_inputs(row), row.feature.name)
 
     def check(_, words):
         matched = bool(shared._expected(row.feature, words))
@@ -97,7 +115,7 @@ def _case(index, row, root, capture):
             id=identity,
             cls="coverage",
             title=identity,
-            rule="native GLSL scalar result",
+            rule=f"native {language} scalar result",
             inputs=inputs,
             out_dtype=np.uint32,
             out_count=execution.THREADS,
@@ -108,7 +126,7 @@ def _case(index, row, root, capture):
             src=path,
             lang="spirv",
         ),
-        "",
+        execution._assembly_environment("spirv", assembly),
     )
 
 
@@ -126,7 +144,7 @@ def _receipt(record, capture):
         and run.get("device")
     ):
         reason = record.get("outcome", "missing readback")
-        message = f"native GLSL did not run ({reason})"
+        message = f"native shader did not run ({reason})"
         if detail := execution._quoted(record):
             message += "\n" + detail
         return {"unrun": message}
@@ -144,7 +162,7 @@ def _receipt(record, capture):
         and record.get("numericalMatch") is matched
         and record.get("outcome") == ("preserved" if matched else "diverged")
     ):
-        return {"unrun": "incomplete native GLSL readback"}
+        return {"unrun": "incomplete native shader readback"}
     # The common comparator independently checks each word and reports
     # the first differing lane, including a mismatch on the reference.
     return {"version": version, "words": words.tolist(), "matched": matched}
@@ -153,17 +171,24 @@ def _receipt(record, capture):
 def _references(batch, path, selection):
     from tests.conformance import runner
 
-    cases, results, indices, capture = [], {}, {}, {}
+    cases, results, indices, capture = {}, {}, {}, {}
     for index, row in batch:
-        case, reason = _case(index, row, path, capture)
+        case, environment = _case(index, row, path, capture)
         if case is None:
-            results[index] = {"unrun": reason}
+            results[index] = {"unrun": environment}
         else:
-            cases.append(case)
+            cases.setdefault(environment, []).append(case)
             indices[case.id] = index
-    if cases:
+    # Each compiler emits its own SPIR-V interface version.
+    for environment, members in cases.items():
         for record in runner.run_suite(
-            cases, ["spirv"], ["strict"], selection, path, reference=True
+            members,
+            ["spirv"],
+            ["strict"],
+            selection,
+            path,
+            reference=True,
+            environment=environment,
         ):
             results[indices[record["case"]]] = _receipt(record, capture)
     return results
@@ -172,12 +197,24 @@ def _references(batch, path, selection):
 def run(items, root):
     from tests.conformance import runner
 
-    if not lowering.can_lower("glsl"):
-        for index, row in items:
+    available = {
+        lang
+        for lang in {row.feature.language for _, row in items}
+        if lowering.can_lower(lang)
+    }
+    runnable = []
+    for index, row in items:
+        language = row.feature.language
+        if language in available:
+            runnable.append((index, row))
+        else:
+            compiler = validators.TOOLS[language]
             yield index, replace(
-                row, unrun=f"on {DEVICES[0]}, glslang or spirv-dis is unavailable"
+                row, unrun=f"on {DEVICES[0]}, {compiler} or spirv-dis is unavailable"
             )
+    if not runnable:
         return
+    items = runnable
     selection = runner.select_runtimes(DEVICES[0], ["spirv"])
     if not any(provision.available for _, provision in selection["spirv"]):
         for index, row in items:
@@ -188,23 +225,30 @@ def run(items, root):
         path = root / str(start)
         path.mkdir(parents=True)
         native = _references(batch, path, selection)
-        jobs = []
-        for index, row in batch:
-            record = native.get(index, {})
-            if reason := opencl_from_gles._unverified(row, record, devices=DEVICES):
-                yield index, replace(row, unrun=reason)
-            elif record.get("matched") is not True:
-                yield index, replace(
-                    row, unrun=f"on {DEVICES[0]}, native GLSL check did not pass"
-                )
-            else:
-                job = {
-                    "translation": row.sources[1],
-                    "inputs": opencl_from_gles._inputs(row.sources[0]),
-                }
-                jobs.append((index, row.feature.name, "", job))
-        if jobs:
-            replies = opencl_compute._batch((path / "opencl", jobs))
-            rows = dict(batch)
-            for i, *_ in jobs:
-                yield i, shared.judge(rows[i], native[i], replies.get(i, {}), DEVICES)
+        yield from compare(batch, native, path, DEVICES)
+
+
+def compare(batch, native, path, devices):
+    """Only submit translations after independent, guarded native readbacks."""
+    jobs = []
+    for index, row in batch:
+        record = native.get(index, {})
+        if reason := opencl_from_gles._unverified(row, record, devices=devices):
+            yield index, replace(row, unrun=reason)
+        elif record.get("matched") is not True:
+            yield index, replace(
+                row, unrun=f"on {devices[0]}, native shader check did not pass"
+            )
+        else:
+            job = {
+                "translation": row.sources[1],
+                "inputs": _inputs(row),
+            }
+            if row.feature.language in opencl_named.LANGUAGES:
+                job["named"] = row.feature.language
+            jobs.append((index, row.feature.name, "", job))
+    if jobs:
+        replies = opencl_compute._batch((path / "opencl", jobs))
+        rows = dict(batch)
+        for i, *_ in jobs:
+            yield i, shared.judge(rows[i], native[i], replies.get(i, {}), devices)

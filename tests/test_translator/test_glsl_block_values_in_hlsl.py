@@ -102,8 +102,8 @@ void main() {
     text = _translate(tmp_path, source)
     compact = "".join(text.split())
     header = compact.index("for(inti=0;;)")
-    guard = compact.index("if(__crossgl_loop_repeated", header)
-    condition = compact.index("if(!((i<4)))", header)
+    guard = compact.index("if(first_pass_0)", header)
+    condition = compact.index("if(!(i<4))", header)
     assert header < guard < condition < compact.index("continue;", header)
     _compile(tmp_path, text)
 

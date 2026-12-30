@@ -289,6 +289,12 @@ def test_glslang_barriers_round_trip_through_spirv_to_every_target(tmp_path):
             {"mem_device", "mem_threadgroup", "mem_texture"},
             ("deviceMemoryBarrier", "workgroupBarrier", "deviceMemoryBarrier"),
         ),
+        # The payload of an object function is threadgroup memory in CrossGL.
+        (
+            "threadgroup_barrier",
+            {"mem_object_data", "mem_device"},
+            ("memoryBarrierBuffer", "workgroupBarrier", "memoryBarrierBuffer"),
+        ),
         ("simdgroup_barrier", {"mem_none"}, ("subgroupExecutionBarrier",)),
         ("simdgroup_barrier", {"mem_threadgroup"}, ("subgroupBarrier",)),
         ("simdgroup_barrier", {"mem_device", "mem_texture"}, ("subgroupBarrier",)),
@@ -300,7 +306,7 @@ def test_metal_barriers_import_to_covering_crossgl_barriers(name, flags, expecte
 
 @pytest.mark.parametrize(
     "flags",
-    [None, {"mem_threadgroup_imageblock"}, {"mem_object_data", "mem_device"}],
+    [None, {"mem_threadgroup_imageblock"}, {"mem_everything", "mem_device"}],
 )
 def test_metal_barriers_without_crossgl_equivalent_are_refused(flags):
     assert isinstance(metal_barrier_statements("threadgroup_barrier", flags), str)
@@ -397,7 +403,8 @@ def test_metal_imageblock_barrier_is_refused(tmp_path):
     source = """
 #include <metal_stdlib>
 using namespace metal;
-kernel void k(device uint* d [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+struct Pixel { half4 color; };
+kernel void k(imageblock<Pixel> tile, device uint* d [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     d[i] = i;
     threadgroup_barrier(mem_flags::mem_threadgroup_imageblock);
 }

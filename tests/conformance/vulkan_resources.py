@@ -530,7 +530,13 @@ def after_image_update(records: list[dict], count: int, increment: float) -> byt
 
 def seed_sampled_images(records: list[dict], seed: int) -> None:
     """Select another deterministic payload for each sampled image, retaining every slot and ordinal."""
-    images = [record for record in records if record["type"] == SAMPLED]
+    # Combined samplers and uniform texel buffers use the same read-only
+    # payload ordinals as separate textures. Never seed a writable resource.
+    images = [
+        record
+        for record in records
+        if record["type"] in {SAMPLED, COMBINED, UNIFORM_TEXEL}
+    ]
     if (
         type(seed) is not int
         or seed < 0

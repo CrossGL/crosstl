@@ -1,0 +1,2 @@
+- Slang's `OutputVertices<V, N>`, `OutputIndices<uint3, N>` and `OutputPrimitives<P, N>` are read as the output arrays of a mesh shader.
+- GLSL output of a mesh shader that writes one component of an output, such as `v[i].uv.x = 1`, was invalid, and an output that is an array was declared with its dimensions in the wrong order. SPIR-V output refused outputs written by subscript, such as `v[i].m[1][0] = 1`.

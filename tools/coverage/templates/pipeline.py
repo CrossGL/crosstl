@@ -54,12 +54,16 @@ _GLSL_PARTS = {
 }
 
 
+def _glsl_fragment(header: str, varying: str, declarations: str, statement: str) -> str:
+    return (
+        f"{header}{varying} vec2 uv;\nlayout(location = 0) out vec4 color;\n"
+        f"{declarations}void main() {{\n    {statement}\n}}\n"
+    )
+
+
 def _glsl(header: str, varying: str, names) -> dict[str, Template]:
     return {
-        name: Template(
-            program=f"{header}{varying} vec2 uv;\nlayout(location = 0) out vec4 color;\n"
-            f"{_GLSL_PARTS[name][0]}void main() {{\n    {_GLSL_PARTS[name][1]}\n}}\n"
-        )
+        name: Template(program=_glsl_fragment(header, varying, *_GLSL_PARTS[name]))
         for name in names
     }
 
@@ -235,8 +239,10 @@ _CROSSGL_STATEMENTS = {
     "point-coordinate": "output.color = vec4(input.point, input.uv.x, 1.0);",
 }
 _CROSSGL_STAGE = {"early-fragment-tests": "        layout(early_fragment_tests) in;\n"}
-_CROSSGL = {
-    name: (
+
+
+def _crossgl_fragment(name: str, statement: str) -> str:
+    return (
         "shader Probe {\n    struct FragmentInput {\n        vec2 uv;\n"
         f"{_CROSSGL_INPUTS.get(name, '')}    }}\n"
         "    struct FragmentOutput {\n        vec4 color;\n    }\n"
@@ -245,6 +251,39 @@ _CROSSGL = {
         f"            FragmentOutput output;\n            {statement}\n"
         "            return output;\n        }\n    }\n}\n"
     )
+
+
+def gles_pipeline(name: str, language: str) -> str:
+    """Read invisible helper lanes or make early depth writes survive a discard."""
+    from . import gles
+
+    crossgl = language == "crossgl"
+    uv = "input.uv" if crossgl else "uv"
+    color = "output.color" if crossgl else "color"
+    if name == "helper-invocation":
+        flag = "input.helper" if crossgl else "gl_HelperInvocation"
+        first = f"float lane = {flag} ? 1.0 : 0.0;"
+        value = "lane, abs(dFdx(lane)) + 2.0 * abs(dFdy(lane))"
+    elif name == "early-fragment-tests":
+        first = f"if ({uv}.x < 0.5) discard;"
+        value = "0.0, 1.0"
+    else:
+        raise ValueError(name)
+    write = f"{color} = vec4({uv}, {value});"
+    if crossgl:
+        return _crossgl_fragment(name, f"{first}\n            {write}")
+    return gles.program(
+        _glsl_fragment(
+            "#version 460\n",
+            "layout(location = 0) in",
+            _GLSL_PARTS[name][0],
+            f"{first}\n    {write}",
+        )
+    )
+
+
+_CROSSGL = {
+    name: _crossgl_fragment(name, statement)
     for name, statement in _CROSSGL_STATEMENTS.items()
 }
 # The conservative depth output as CrossTL's GLSL importer writes it: a shader-scope output with the depth layout as

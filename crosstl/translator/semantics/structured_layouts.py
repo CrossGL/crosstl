@@ -79,6 +79,7 @@ from .hub_types import (
     iter_structs,
     type_from_node,
 )
+from .lane_atomics import element_name, lane_atomic_elements
 from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import (
     call,
@@ -233,6 +234,8 @@ class _Shape:
     bits: int = 32
     # The least distance in bytes of this value's elements or columns, and of itself in an array: 16 under std140.
     spacing: int = 1
+    # The bytes between the lanes of a column that a row-major matrix holds, and of that matrix's rows; 0 for others.
+    step: int = 0
 
     @property
     def lowerable(self) -> bool:
@@ -245,6 +248,10 @@ class _Shape:
     @property
     def stride(self) -> int:
         """The element stride of an array of this value under its source rules, in bytes."""
+        if self.step and self.form == "vector":
+            return (
+                self.bits // 8
+            )  # The next column of a row-major matrix starts one scalar later.
         size, alignment, _leaves = _layout(self, self.source)
         return _round(_round(size, alignment), self.spacing)
 
@@ -258,7 +265,13 @@ class _Shape:
             source=self.source,
             bits=self.bits,
             spacing=self.spacing,
+            step=self.step,
         )
+
+    @property
+    def lane_stride(self) -> int:
+        """The bytes from one lane of this vector to the next."""
+        return self.step or self.bits // 8
 
     @property
     def words(self) -> int:
@@ -294,7 +307,7 @@ class _Shape:
 
     def key(self) -> str:
         if self.form in ("scalar", "vector", "matrix"):
-            return self.type_text()
+            return self.type_text() + (f"_rows{self.step}" if self.step else "")
         if self.form in ("struct", "union"):
             return self.name
         return f"{self.element.key()}_{self.count}"
@@ -381,6 +394,9 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
         if rules == "rust" and shape.kind != "f":
             rules = "hlsl"  # glam aligns its integer vectors to their component.
         return _vector_layout(scalar, shape.lanes, rules, shape.packed)
+    if shape.form == "matrix" and shape.step:
+        rows = replace(shape, lanes=shape.count, count=shape.lanes, step=0)
+        return _layout(rows, rules)
     if shape.form == "opaque":
         packed = shape.packed and rules == "metal"
         return _opaque_layout(shape.opaque, "hlsl" if packed else rules)
@@ -556,6 +572,10 @@ class _Shapes:
             )
         return self.opaque(type_node, "f", bits, rows, columns)
 
+    def row_major(self, shape):
+        """The shape of a ``@row_major`` member whose shape by columns is ``shape``."""
+        return _row_major_shape(shape)
+
     def value(self, type_node):
         """The shape of a scalar or vector type, or ``None`` for another type."""
         value = buffer_value_type(type_node)
@@ -648,7 +668,7 @@ class _Shapes:
                 member_context = f"{context}, member {member.name}"
                 shape = self.of(member.member_type, member_context)
                 if member_is_row_major(member):
-                    shape = _row_major_shape(shape)
+                    shape = self.row_major(shape)
                 if member_is_packed(member):
                     shape = _packed_shape(shape, member_context)
                 size, alignment, _leaves = _layout(shape, self.source)
@@ -820,7 +840,7 @@ class _Access:
 
 def _component(shape):
     """The shape of one lane of the vector ``shape``."""
-    return replace(shape, form="scalar", lanes=1, packed=False, spacing=1)
+    return replace(shape, form="scalar", lanes=1, packed=False, spacing=1, step=0)
 
 
 def _uint(expression):
@@ -958,6 +978,10 @@ class _Rewriter:
         """The step from one array element of ``shape`` to the next, in the unit offsets count in."""
         return shape.words
 
+    def lane_size(self, vector):
+        """The step from one lane of ``vector`` to the next, in the unit offsets count in."""
+        return self.size(_component(vector))
+
     def step(self, place, step, value):
         shape = place.shape
         if place.swizzle is not None:
@@ -977,7 +1001,7 @@ class _Rewriter:
                 self.refuse(f"{value!r} is not a swizzle of a {shape.type_text()}")
             if len(words) == 1:
                 place.shape = _component(shape)
-                place.offset += words[0] * self.size(place.shape)
+                place.offset += words[0] * self.lane_size(shape)
             else:
                 place.swizzle = tuple(words)
                 place.shape = replace(shape, lanes=len(words), packed=False)
@@ -989,13 +1013,16 @@ class _Rewriter:
                 element = shape.column
             else:
                 element = _component(shape)
+            size = (
+                self.lane_size(shape) if shape.form == "vector" else self.size(element)
+            )
             if (
                 isinstance(value, A.LiteralNode)
                 and str(value.value).rstrip("uU").isdigit()
             ):
-                place.offset += int(str(value.value).rstrip("uU")) * self.size(element)
+                place.offset += int(str(value.value).rstrip("uU")) * size
             else:
-                place.terms.append((value, self.size(element)))
+                place.terms.append((value, size))
             place.shape = element
             return
         self.refuse(
@@ -1879,12 +1906,13 @@ def _word_reason(source, target_rules, oversized):
     return f"is laid out differently by {_RULE_NAMES[source]} and {_RULE_NAMES[target_rules]}"
 
 
-def _plan_buffer(declaration, shapes, target, inline, passed=False):
+def _plan_buffer(declaration, shapes, target, inline, passed=False, split=frozenset()):
     """A :class:`_Buffer` for a declaration whose layout must change, ``False`` when the generator keeps it, or
     ``None`` when the target's buffer rules already have the declared layout.
 
     A global buffer ``passed`` to a function is lowered here even where the generator keeps others, so that the
-    function's buffer parameter and its argument have the same words.
+    function's buffer parameter and its argument have the same words. Buffers of the element types ``split`` are
+    lowered in any case.
     """
     found = _buffer_type(declaration)
     if found is None:
@@ -1895,7 +1923,8 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
         _mark_scalar_elements(declaration, element_type, shapes[source])
     kind = "buffer parameter" if inline else "structured buffer"
     context = f"{kind} {declaration.name}"
-    if source == target_rules and target not in _HLSL_RULE_TARGETS:
+    forced = bool(split) and element_name(element_type) in split
+    if source == target_rules and target not in _HLSL_RULE_TARGETS and not forced:
         return None
     try:
         shape = shapes[source].of(element_type, context)
@@ -1910,7 +1939,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
         keeps = keeps_layout(shape, target) and not (
             target_rules == "std430" and _holds_bool(shape)
         )
-    if keeps and not oversized:
+    if keeps and not oversized and not forced:
         return None
     if target == "slang" and _same_layout(shape, target_rules):
         target_rules = "slang"
@@ -2145,9 +2174,11 @@ def legalize_structured_layouts(program, target) -> int:
             if getattr(function, "body", None) is not None:
                 _passed_names(function.body, names, passed)
 
+    split = lane_atomic_elements(program, target)
+
     def plan_buffer(declaration, inline):
         argument = not inline and getattr(declaration, "name", None) in passed
-        return _plan_buffer(declaration, shapes, target, inline, argument)
+        return _plan_buffer(declaration, shapes, target, inline, argument, split)
 
     if target in WGSL_TARGETS:
         # Planning a declaration changes it, so this plans a copy.
@@ -2172,6 +2203,7 @@ def _rename_hiding_locals(program, function, buffers, fresh):
 
 def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
     """Rewrite the buffers ``plan_buffer`` plans and every access to them; returns how many."""
+    from .buffer_steps import split_buffer_steps
     from .memory_dereferences import index_buffer_dereferences
 
     declared = declared_types(program)
@@ -2200,7 +2232,7 @@ def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
     rewriter = rewriter_type(program, {}, target, parameter_plans)
     rewriter.value_types = stored_value_types(program, declared)
     count = sum(len(group) for group in buffers.values())
-    fresh = None
+    fresh, work = None, []
     for function in list(iter_functions(program)):
         parameters, names, stage = scopes.get(id(function), ({}, set(), None))
         scope = buffers.get(None, {}).copy()
@@ -2223,9 +2255,14 @@ def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
             fresh = _rename_hiding_locals(program, function, kept, fresh)
             _canonicalize_buffer_calls(function.body, kept)
         if scope or rewriter.checks_calls and parameter_plans:
-            rewriter.buffers = scope
-            rewriter.element_arguments.rewrite(function)
-            rewriter.statement(function.body)
+            work.append((function, scope))
+    if split_buffer_steps(program, declared):
+        # The assignments it wrote have values of their own.
+        rewriter.value_types.update(stored_value_types(program, declared))
+    for function, scope in work:
+        rewriter.buffers = scope
+        rewriter.element_arguments.rewrite(function)
+        rewriter.statement(function.body)
     groups = {}
     for name in sorted(rewriter.helpers):
         stage = rewriter.owners.get(name)

@@ -96,19 +96,23 @@ CALL_CONTINUATION_RE = re.compile(r"\s*(?P<next>[({<.\[]|::|->|/[*/])")
 
 CONTAINING_SPAN_CACHE_LIMIT = 64
 LEXICAL_SCOPE_CACHE_LIMIT = 64
+# A declaration starts at an identifier or a global qualifier. Consume each
+# word and each qualified component once. Shortening a word cannot expose
+# another name at a word boundary. The qualifier lists can still give back a
+# whole word that is actually a type or a name.
 METAL_RECEIVER_DECLARATION_RE = re.compile(
-    r"(?<![A-Za-z0-9_:])"
+    r"(?<![A-Za-z0-9_:])(?=[A-Za-z_:])"
     r"(?P<leading>(?:(?:const|volatile|thread|threadgroup|"
-    r"threadgroup_imageblock|device|constant)\s+)*)"
-    # `return op(a, b)` and `else op = x;` are statements, not declarations of `op`.
+    r"threadgroup_imageblock|device|constant)\s++)*)"
+    # The statements 'return op(a, b)' and 'else op = x;' do not declare 'op'.
     r"(?!(?:return|else|case|goto|throw|delete|new|sizeof|do|co_return|co_yield)\b)"
-    r"(?P<type>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*)"
-    r"(?P<trailing>(?:\s+(?:const|volatile|thread|threadgroup|"
+    r"(?P<type>(?:::\s*+)?[A-Za-z_]\w*+(?:\s*+::\s*+[A-Za-z_]\w*+)*+)"
+    r"(?P<trailing>(?:\s++(?:const|volatile|thread|threadgroup|"
     r"threadgroup_imageblock|device|constant))*)\s*"
     r"(?P<indirection>\*+|&&|&)?"
     r"(?P<indirection_qualifiers>"
-    r"(?:\s+(?:const|volatile|restrict|__restrict|__restrict__))*)"
-    r"\s*\b(?P<name>[A-Za-z_]\w*)\b\s*(?=[,;)=\[\{(])"
+    r"(?:\s++(?:const|volatile|restrict|__restrict|__restrict__))*)"
+    r"\s*+\b(?P<name>[A-Za-z_]\w*+)\b\s*+(?=[,;)=\[\{(])"
 )
 # Metal library templates whose member functions the frontend lowers itself,
 # such as ``simdgroup_matrix::thread_elements()`` and ``texture2d::read()``.

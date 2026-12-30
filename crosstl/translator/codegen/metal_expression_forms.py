@@ -526,6 +526,9 @@ class MetalExpressionFormMixin:
             self.generate_expression(expr.true_expr),
             self.generate_expression(expr.false_expr),
         )
+        true_code, false_code = self.metal_array_arguments.conditional_arms(
+            expr, true_code, false_code
+        )
         condition = self.generate_expression(expr.condition)
         # `?:` is right-associative: an unparenthesized conditional
         # condition would regroup as part of the false arm.

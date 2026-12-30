@@ -600,8 +600,8 @@ def _rank(argument, parameter, promotes_unsigned=False):
     if isinstance(argument, HubType) and isinstance(parameter, HubType):
         if argument.lanes != parameter.lanes:
             return None
-        narrow = argument.kind in ("iu" if promotes_unsigned else "i")
-        if narrow and argument.bits < 32 and parameter == INT32:
+        narrow = argument.kind in ("biu" if promotes_unsigned else "bi")
+        if narrow and argument.bits < 32 and parameter.scalar == INT32:
             return _PROMOTED
         return _CONVERTED
     return None
