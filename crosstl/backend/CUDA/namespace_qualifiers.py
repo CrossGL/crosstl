@@ -26,7 +26,7 @@ the same name would declare it twice. :func:`refuse_namespace_member_collisions`
 from __future__ import annotations
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hidden_names import HiddenNames, NamespaceFunction
+from .hidden_names import HiddenNames, NamespaceFunction, NamespaceValue
 
 __all__ = [
     "NamespaceMemberCollisionError",
@@ -199,7 +199,19 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
         [kinds[index] == "IDENTIFIER" for index in significant],
         [values[index] for index in significant],
     )
-    dropped, called = set(), {}
+
+    def declares(kind, path, name):
+        """Whether the namespace ``path``, or one in it, whose members it can have, declares ``name`` as a ``kind``."""
+        places = [
+            (paths[index], offset)
+            for offset, index in enumerate(significant)
+            if values[index] == name and namespace_scope[index]
+        ]
+        own = [offset for place, offset in places if place == path]
+        inner = [offset for place, offset in places if place.startswith(f"{path}::")]
+        return any(map(kind, own or inner))
+
+    dropped, marked = set(), {}
     declarators = {}
     for offset, index in enumerate(significant):
         if index in skipped or index in dropped:
@@ -234,11 +246,21 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
             continue
         name_index = significant[name_offset]
         dropped.update(range(index, name_index))
-        if hidden.hides(offset, name_value):
-            if hidden.calls(name_offset):
-                called[name_index] = NamespaceFunction(name_value)
+        owner = hidden.hides(offset, name_value)
+        if owner is not None and not declares(
+            hidden.declares_type, resolved, name_value
+        ):
+            before_angle = at(name_offset + 1)[1] == "<"
+            template = before_angle and declares(
+                hidden.declares_template, resolved, name_value
+            )
+            if hidden.calls(name_offset, template):
+                marked[name_index] = NamespaceFunction(name_value)
             else:
-                dropped.discard(significant[name_offset - 1])
+                if before_angle and not template:
+                    marked[name_index] = NamespaceValue(name_value)
+                if name_value not in owner.functions:
+                    dropped.discard(significant[name_offset - 1])
         if namespace_scope[index]:
             declarators[name_index] = (resolved, name_value)
 
@@ -251,7 +273,7 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
         {renumbered[index]: entry for index, entry in declarators.items()},
     )
     return [
-        renamed(tokens[index], called[index]) if index in called else tokens[index]
+        renamed(tokens[index], marked[index]) if index in marked else tokens[index]
         for index in kept
     ], scopes
 

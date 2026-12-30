@@ -8,15 +8,13 @@ outside of it, and for the members that it has from its bases.
 
 from __future__ import annotations
 
-__all__ = ["HiddenNames", "NamespaceFunction"]
+__all__ = ["HiddenNames", "NamespaceFunction", "NamespaceValue"]
 
 _RECORDS = frozenset({"struct", "class", "union"})
 # What follows the name in the declaration of a member.
 _AFTER_MEMBER = frozenset({"=", ";", ",", "[", ":", "(", "{"})
-# What stands before the name in the declaration of a function, besides a name.
-_BEFORE_FUNCTION = frozenset(
-    {"*", "&", ">", "void", "bool", "char", "short", "int", "long", "float", "double"}
-) | {"unsigned", "signed", "auto", "size_t"}
+# What follows the name in the declaration of a template.
+_AFTER_DECLARED = frozenset({"(", "=", ";", ":", "{"})
 # These declare types and friends, which hide no value.
 _NO_MEMBERS = frozenset({"typedef", "using", "friend", "template"})
 
@@ -33,10 +31,20 @@ class NamespaceFunction(str):
         return self
 
 
+class NamespaceValue(str):
+    """The name before the ``<`` in ``calc::M < n``, which compares it, since the namespace has no such template."""
+
+    __slots__ = ()
+
+    def __str__(self):
+        return self
+
+
 class _Record:
     def __init__(self, name, bases, outer):
         self.name, self.bases, self.outer = name, bases, outer
-        self.members = set()
+        # The names of all members, and of those that are functions, which no value is mixed up with.
+        self.members, self.functions = set(), set()
 
 
 class HiddenNames:
@@ -51,7 +59,7 @@ class HiddenNames:
         self.scan()
 
     def hides(self, index, name):
-        """Whether ``name``, written at the token ``index``, names a member of a structure."""
+        """The structure that has the member that ``name``, written at the token ``index``, names, or ``None``."""
         found = list(self.around[index])
         for owner in self.owners[index]:
             found += self.records.get(owner, ())
@@ -62,26 +70,40 @@ class HiddenNames:
                 continue
             seen.add(id(record))
             if name in record.members:
-                return True
+                return record
             for base in record.bases:
                 found += self.records.get(base, ())
-        return False
+        return None
 
-    def calls(self, index):
-        """Whether the name at the token ``index`` is called, as in ``f(x)`` and ``f<int>(x)``."""
+    def calls(self, index, is_template):
+        """Whether the name at the token ``index`` is called, as in ``f(x)`` and, with a template, ``f<int>(x)``."""
         if self.text(index + 1) != "<":
             return self.text(index + 1) == "("
+        # ``cfg::M < a && b > (c)`` compares a constant.
         end = self.closing_angle(index + 1)
-        # ``cfg::M < a && b > (c)`` has no template arguments.
-        declared = any(
-            text == self.texts[index]
-            and self.text(at + 1) == "("
-            and at
-            and (self.names[at - 1] or self.texts[at - 1] in _BEFORE_FUNCTION)
-            and self.texts[at - 1] not in ("return", "else")
-            for at, text in enumerate(self.texts)
-        )
-        return declared and end > index + 1 and self.text(end + 1) == "("
+        return is_template and end > index + 1 and self.text(end + 1) == "("
+
+    def declares_type(self, index):
+        """Whether ``index`` is the name in a declaration such as ``struct T {``, ``using T = int;`` or ``typedef int T;``."""
+        if self.text(index - 1) in (*_RECORDS, "enum", "using"):
+            return self.text(index + 1) in ("{", ":", ";", "=")
+        start = index
+        while start > 0 and self.texts[start - 1] not in (";", "{", "}"):
+            start -= 1
+        return self.text(start) == "typedef" and self.text(index + 1) == ";"
+
+    def declares_template(self, index):
+        """Whether ``index`` is the name in a declaration such as ``template <class T> T f(T x);``."""
+        if self.text(index + 1) not in _AFTER_DECLARED:
+            return False
+        start = index
+        while start > 0 and self.texts[start - 1] not in (";", "{", "}"):
+            start -= 1
+        if self.text(start) != "template" or self.text(index - 1) == "::":
+            return False
+        # ``template <class T> constexpr int n = f(1);`` declares another name.
+        header = self.closing_angle(start + 1)
+        return start + 1 < header < index and "=" not in self.texts[header:index]
 
     def text(self, index):
         return self.texts[index] if 0 <= index < len(self.texts) else ""
@@ -135,6 +157,8 @@ class HiddenNames:
         if declares:
             record = records[-1]
             record.members.add(self.texts[index])
+            if stack[-1] is record and self.text(index + 1) == "(":
+                record.functions.add(self.texts[index])
             while record.name is None and record.outer is not None:
                 # The members of an anonymous one are those of the structure around it.
                 record = record.outer

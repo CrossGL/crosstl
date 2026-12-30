@@ -553,8 +553,11 @@ namespace calc {
 __device__ float fminf(float x, float y) { return x * 2.0f + y; }
 template <typename T> __device__ T fmaxf(T x, T y) { return x * 3 + y; }
 constexpr int M = 7;
+struct Inner { __device__ int M(int z) { return z + 1; } };
 }
 struct Base { float fminf = 9; };
+struct Other { __device__ int M(int z) { return z + 1; } };
+template <typename T> struct Third { template <int N, bool B> __device__ T M(T z) { return z + N; } };
 """
 STORES = """
 S s{}; for (int i = 0; i < 3; ++i) {
@@ -586,6 +589,11 @@ QUALIFIED = {
     "comparison": (
         "int a; enum { M = 2 };",
         "(calc::M < i + 5 && 9 > (i)) + 10 * M",
+        [20, 20, 21],
+    ),
+    "comparison with a function of the structure": (
+        "int a; __device__ int M(int z) { return z + 1; }",
+        "(calc::M < i + 5 && 9 > (i)) + 10 * M(1)",
         [20, 20, 21],
     ),
 }
