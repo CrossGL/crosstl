@@ -714,6 +714,11 @@ independent definitions of the operators, control flow and types, including lane
 Scalar function readbacks also check the individual bits of `as_type` transfers, including NaN
 payloads, ties and sign bits for rounding, both outcomes of `step`, and scalar `distance`
 on exact binary fractions. Adjacent inputs are accepted only in read-only initializers.
+The OpenCL C `fma` probe reads three adjacent values. The host forms the exact
+sum in integer units of 2⁻²⁶ and rounds it once to binary32. Two opposite-sign
+cancellations distinguish a fused operation from a separately rounded product
+and sum. A split result on ES counts as a device disagreement even if the
+ES implementation allows it. This requirement comes from the OpenCL source.
 For signed atomic AND, OR, XOR and exchange, each invocation updates its own preloaded slot
 and records the previous word 64 slots later. The host verifies both ranges independently.
 The two legacy spellings and the explicitly relaxed C11 calls test values without contention.
