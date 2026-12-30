@@ -367,8 +367,8 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
         return is_pure(expr.expression, pure_functions)
     if isinstance(expr, A.FunctionCallNode):
         name = call_name(expr)
-        # ``buffer_load(b, i)`` reads an element as ``b[i]`` does.
-        repeatable = is_pure_callee(name) or name == "buffer_load"
+        # ``buffer_load(b, i)`` reads an element as ``b[i]`` does, and the size of a texture never changes.
+        repeatable = is_pure_callee(name) or name in ("buffer_load", "textureSize")
         return (repeatable or name in pure_functions) and all(
             is_pure(argument, pure_functions) for argument in expr.arguments or []
         )

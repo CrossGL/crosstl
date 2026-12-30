@@ -1,11 +1,11 @@
-"""Capture GLSL ES vertex results before clipping on the link worker's real context."""
+"""Capture GLSL ES positions and extra outputs before clipping on the link worker's real context."""
 
 import ctypes
 import re
 import struct
 from contextlib import ExitStack
 
-from . import gles_draw
+from . import gles_draw, gles_geometry, gles_tessellation
 
 PROBES = {
     "vertex": "stage",
@@ -16,11 +16,28 @@ PROBES = {
     "cull-distance": "graphics",
 }
 NATIVE_MISMATCH = "native vertex feedback differs from the expected values"
+STAGES = {
+    "vertex": (PROBES, NATIVE_MISMATCH),
+    "geometry": (gles_geometry.PROBES, gles_geometry.NATIVE_MISMATCH),
+    "tessellation-evaluation": (
+        gles_tessellation.PROBES,
+        gles_tessellation.NATIVE_MISMATCH,
+    ),
+}
 _EXTRA = {
     "point-size": "gl_PointSize",
     "clip-distance": "gl_ClipDistance[0]",
     "cull-distance": "gl_CullDistance[0]",
 }
+_PASS_THROUGH_VERTEX = """#version 320 es
+precision highp float;
+layout(location = 0) in vec4 data;
+layout(location = 0) out vec4 position;
+void main() {
+    position = data;
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+}
+"""
 _POSITIONS = (
     (-0.25, 0.5, -0.75, 1.0),
     (0.25, -0.125, 0.375, 0.5),
@@ -34,17 +51,20 @@ _ARRAY, _POINTS = 0x8892, 0
 
 
 def _shape(text, name):
+    if "gl_Position =" not in text or re.search(
+        r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|for|while|do)\b",
+        text,
+    ):
+        return False
+    if name in gles_tessellation.PROBES:
+        return gles_tessellation.shape(text, name)
+    if name in gles_geometry.PROBES:
+        return gles_geometry.shape(text, name)
     if (
         "layout(location = 0) in vec4 position;" not in text
         or len(re.findall(r"\bin\b", text)) != 1
         or text.splitlines()[0] not in {"#version 300 es", "#version 320 es"}
-        or re.search(
-            r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|for|while|do)\b",
-            text,
-        )
     ):
-        return False
-    if "gl_Position =" not in text:
         return False
     if extra := _EXTRA.get(name):
         return f"{extra} =" in text
@@ -53,12 +73,13 @@ def _shape(text, name):
 
 def accepts(result):
     feature = result.feature
+    probes, _ = STAGES.get(feature.stage, ({}, None))
     return (
         not result.into
         and result.direction in ("input", "output")
         and feature.language == "gles"
-        and feature.stage == "vertex"
-        and PROBES.get(feature.name) == feature.category
+        and feature.name in probes
+        and probes[feature.name] == feature.category
         and not (
             feature.signature
             or feature.counterpart
@@ -69,19 +90,42 @@ def accepts(result):
     )
 
 
-def _expected(name):
-    """Two instances of three vertices and four untouched words beyond the last output."""
+def _vertices(name):
+    """Two instances of three vertices."""
     for instance in range(_INSTANCES):
         for vertex, (x, y, z, w) in enumerate(_POSITIONS):
             offset = {"vertex-index": vertex, "instance-index": instance}.get(name, 0)
             yield from (2 * x + offset, 2 * y, 2 * z, 2 * w)
             if name in _EXTRA:
                 yield 2 if name == "point-size" else x
+
+
+def _expected(name, driver=None):
+    if name in gles_tessellation.PROBES:
+
+        def read(source, words):
+            return _read(driver, source, name, words)
+
+        yield from gles_tessellation.expected(name, read, _GUARD)
+    elif name in gles_geometry.PROBES:
+        yield from gles_geometry.expected(name)
+    else:
+        yield from _vertices(name)
     yield from (_GUARD,) * 4
 
 
-def _read(driver, vertex, name, count):
+def _read(driver, shader, name, count):
     gl = driver._gl
+    geometry = shader if name in gles_geometry.PROBES else None
+    tessellation = None
+    positions = _POSITIONS
+    if name in gles_tessellation.PROBES:
+        tessellation = (gles_tessellation.control(name), shader)
+        positions = gles_tessellation.positions(name)
+    elif geometry:
+        positions = gles_geometry.positions(name)
+    vertex = shader if name in PROBES else _PASS_THROUGH_VERTEX
+    attribute = b"position" if name in PROBES else b"data"
     varyings = [b"gl_Position"]
     if extra := _EXTRA.get(name):
         varyings.append(extra.encode())
@@ -93,12 +137,23 @@ void main() {{ color = vec4(1.0); }}
 """
     with ExitStack() as stack:
         gles_draw.prepare(driver, stack)
-        program = gles_draw.program(driver, stack, vertex, fragment, feedback=varyings)
-        if (
-            gl("glGetAttribLocation", _I, _U, ctypes.c_char_p)(program, b"position")
-            != 0
-        ):
+        program = gles_draw.program(
+            driver,
+            stack,
+            vertex,
+            fragment,
+            feedback=varyings,
+            geometry=geometry,
+            tessellation=tessellation,
+        )
+        if gl("glGetAttribLocation", _I, _U, ctypes.c_char_p)(program, attribute) != 0:
             raise RuntimeError("expected position at attribute 0")
+        if tessellation:
+            mode, capture = gles_tessellation.modes(driver, stack, program, name)
+        elif geometry:
+            mode, capture = gles_geometry.modes(driver, program, name)
+        else:
+            mode, capture = _POINTS, _POINTS
         gles_draw.targets(driver, stack, 1)
         gl("glBindTransformFeedback", None, _U, _U)(
             _FEEDBACK, gles_draw.new(gl, stack, "TransformFeedbacks")
@@ -113,7 +168,7 @@ void main() {{ color = vec4(1.0); }}
             )
             return handle
 
-        buffer(_ARRAY, [x for p in _POSITIONS for x in p])
+        buffer(_ARRAY, [x for p in positions for x in p])
         gl("glEnableVertexAttribArray", None, _U)(0)
         gl("glVertexAttribPointer", None, _U, _I, _U, ctypes.c_ubyte, _I, _PTR)(
             0, 4, 0x1406, 0, 0, None
@@ -125,13 +180,13 @@ void main() {{ color = vec4(1.0); }}
         begin = gl("glBeginTransformFeedback", None, _U)
         draw = gl("glDrawArraysInstanced", None, _U, _I, _I, _I)
         end = gl("glEndTransformFeedback", None)
-        begin(_POINTS)
+        begin(capture)
         try:
-            draw(_POINTS, 0, len(_POSITIONS), _INSTANCES)
+            draw(mode, 0, len(positions), _INSTANCES if name in PROBES else 1)
         finally:
             end()
         if error := gl("glGetError", _U)():
-            raise RuntimeError(f"vertex feedback failed with GL error {error:#x}")
+            raise RuntimeError(f"transform feedback failed with GL error {error:#x}")
         size = count * ctypes.sizeof(ctypes.c_float)
         unmap = gl("glUnmapBuffer", ctypes.c_ubyte, _U)
         mapped = gl("glMapBufferRange", _PTR, _U, _SIZE, _SIZE, _U)(_BUFFER, 0, size, 1)
@@ -144,23 +199,34 @@ void main() {{ color = vec4(1.0); }}
         if not valid:
             raise RuntimeError("the feedback buffer contents became invalid")
     if error := gl("glGetError", _U)():
-        raise RuntimeError(f"vertex cleanup failed with GL error {error:#x}")
+        raise RuntimeError(
+            f"transform feedback cleanup failed with GL error {error:#x}"
+        )
     return data
 
 
 def compare(sources, name, driver):
     from . import execution
 
+    stage = next((key for key, (probes, _) in STAGES.items() if name in probes), None)
+
     if (
         driver is None
         or len(sources) != 2
-        or name not in PROBES
+        or not stage
         or not all(_shape(t, name) for t in sources)
     ):
         return {
-            "unrun": "vertex feedback requires the ES context and position interface"
+            "unrun": f"{stage} feedback requires the ES context and position interface"
         }
-    values = tuple(_expected(name))
+    try:
+        values = tuple(_expected(name, driver))
+    except (RuntimeError, ValueError) as error:
+        return {
+            "unrun": (
+                f"coordinate control did not run (harness-error)\n{str(error)[:400]}"
+            )
+        }
     expected = struct.pack(f"={len(values)}f", *values)
     for index, text in enumerate(sources):
         role = "the translation" if index else "its native probe"
@@ -169,16 +235,16 @@ def compare(sources, name, driver):
         except (RuntimeError, ValueError) as error:
             return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
         if not isinstance(actual, bytes) or len(actual) != len(expected):
-            return {"unrun": f"{role} returned incomplete vertex feedback"}
+            return {"unrun": f"{role} returned incomplete {stage} feedback"}
         if actual == expected:
             continue
         if not index:
-            return {"unrun": NATIVE_MISMATCH}
+            return {"unrun": STAGES[stage][1]}
         word = next(i for i, (a, b) in enumerate(zip(actual, expected)) if a != b) // 4
         result = struct.unpack_from("=f", actual, word * 4)[0]
         return {
             "wrong": (
-                f"{execution.DIVERGED}\nVertex feedback word {word} is {result}, expected {values[word]}."
+                f"{execution.DIVERGED}\n{stage.title()} feedback word {word} is {result}, expected {values[word]}."
             )
         }
     return {"matched": True}

@@ -10,7 +10,11 @@ from .compute_entry_values import _unique
 from .integral_types import INTEGER_REPRESENTATIONS
 from .rewrite import call
 
-__all__ = ["convert_double_words", "conversion_operand"]
+__all__ = ["UNSIGNED64_NAMES", "convert_double_words", "conversion_operand"]
+
+UNSIGNED64_NAMES = frozenset(
+    name for name, layout in INTEGER_REPRESENTATIONS.items() if layout == (64, False)
+)
 
 
 def conversion_operand(scope, node, source_backend):
@@ -208,9 +212,64 @@ def _to_integer(scalar):
     )
 
 
-def convert_double_words(program, conversions, source_backend):
-    """Insert one conversion per proven load and share each helper definition."""
-    if not conversions:
+# The first input is the result of _from_integer("uint64_t"). PTX
+# cvt.rzi.u64.f64 clamps the product and maps NaNs to bit 63. This also
+# covers zero times either infinity. A subnormal scale cannot produce
+# even one after multiplication by any unsigned 64-bit coordinate.
+#
+# Two 53-bit significands give a 105- or 106-bit product. Form both
+# words from 32-bit parts. The middle sum needs at most 54 bits. Bit 105
+# determines the normalization shift. Round the entire product once to
+# nearest, ties even, before truncating. A carry can reach the next
+# integer or overflow the unsigned range, so keep it through the shift.
+# Subtract both exponent biases (2 * 1023). Powers below -2 cannot
+# reach one even after normalization and rounding. The remaining
+# integer shift removes the 52 fraction bits and applies that power.
+_SCALED_INDEX = """
+uint64_t NAME(uint64_t coordinate_bits, uint64_t scale_bits) {
+    uint scale_power = uint(scale_bits >> 52u) & 2047u;
+    uint64_t implicit = uint64_t(1u) << 52u;
+    uint64_t mask = implicit - 1u;
+    if (scale_power == 2047u && ((scale_bits & mask) != 0u || coordinate_bits == 0u)) {
+        return uint64_t(1u) << 63u;
+    }
+    if ((scale_bits >> 63u) != 0u || coordinate_bits == 0u) return uint64_t(0u);
+    int power = int(coordinate_bits >> 52u) + int(scale_power) - 2046;
+    if (power < -2) return uint64_t(0u);
+    if (power >= 64) return uint64_t(0u) - 1u;
+
+    uint64_t x = implicit | (coordinate_bits & mask);
+    uint64_t y = implicit | (scale_bits & mask);
+    uint64_t lo_x = uint64_t(uint(x));
+    uint64_t lo_y = uint64_t(uint(y));
+    uint64_t hi_x = x >> 32u;
+    uint64_t hi_y = y >> 32u;
+    uint64_t bottom = lo_x * lo_y;
+    uint64_t middle = hi_x * lo_y + hi_y * lo_x + (bottom >> 32u);
+    uint64_t low = (middle << 32u) | uint64_t(uint(bottom));
+    uint64_t high = hi_x * hi_y + (middle >> 32u);
+
+    uint extra = uint(high >> 41u);
+    power += int(extra);
+    uint distance = 52u + extra;
+    uint64_t kept = (high << (64u - distance)) | (low >> distance);
+    uint64_t half_ulp = uint64_t(1u) << (distance - 1u);
+    uint64_t tail = low & ((half_ulp << 1u) - 1u);
+    if (tail > half_ulp || (tail == half_ulp && (kept & 1u) != 0u)) {
+        kept += 1u;
+    }
+    if (power >= 64 || (power == 63 && kept == (implicit << 1u))) {
+        return uint64_t(0u) - 1u;
+    }
+    if (power > 52) return kept << uint(power - 52);
+    return kept >> uint(52 - power);
+}
+"""
+
+
+def convert_double_words(program, conversions, source_backend, scaled_indices):
+    """Share each conversion helper across proven loads and scaled indices."""
+    if not conversions and not scaled_indices:
         return
     taken = {
         node.name
@@ -219,7 +278,8 @@ def convert_double_words(program, conversions, source_backend):
     }
     names = {}
     definitions = []
-    for site, conversion in conversions.values():
+
+    def definition(conversion):
         if conversion not in names:
             widen, scalar = conversion
             operation = ("from_" if widen else "to_") + scalar
@@ -232,9 +292,23 @@ def convert_double_words(program, conversions, source_backend):
                 template = _from_integer(scalar) if widen else _to_integer(scalar)
             source = template.replace("NAME", name)
             definitions.append(deepcopy(parsed_function(source)))
+        return names[conversion]
+
+    for site, conversion in conversions.values():
+        helper = definition(conversion)
         if isinstance(site, A.FunctionCallNode):
             # Replace the constructor itself, keeping its argument exactly once.
-            site.function = site.name = A.IdentifierNode(names[conversion])
+            site.function = site.name = A.IdentifierNode(helper)
         else:
-            site.value = call(names[conversion], [site.value])
+            site.value = call(helper, [site.value])
+    if scaled_indices:
+        widen = definition((True, "uint64_t"))
+        name = _unique("cgl_binary64_scaled_index", taken)
+        definitions.append(
+            deepcopy(parsed_function(_SCALED_INDEX.replace("NAME", name)))
+        )
+        for site in scaled_indices.values():
+            product = site.arguments[0]
+            site.function = site.name = A.IdentifierNode(name)
+            site.arguments = site.args = [call(widen, [product.left]), product.right]
     program.functions = definitions + list(program.functions or [])

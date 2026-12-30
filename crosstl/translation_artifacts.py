@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from .entry_workers import check_workers, parallel_entries
+from .entry_workers import Retry, check_workers, parallel_entries
 from .translator.codegen.registry import BACKEND_REGISTRY, normalize_backend_name
 from .translator.entry_discovery import ENTRY_DISCOVERY_AVAILABLE
 from .translator.source_registry import SOURCE_REGISTRY, register_default_sources
@@ -354,11 +354,29 @@ def render_entries(
 
     batch = parallel_entries(generator, target, selected, max_workers)
 
+    # A word-backed import has its own helpers and stage declarations.
+    # Share it between all the pointer retries just like the typed import.
+    retries = [name for name, code in batch.items() if code is Retry.WORD_VIEWS]
+    if retries:
+        try:
+            words = import_target(True)
+            words.index_ranges = index_ranges
+            words.compute_entries = compute_entries(generator, words.program)
+            if len(retries) == 1:
+                name = retries[0]
+                batch[name] = _crosstl._generate_for_target(words, name)[0]
+            else:
+                batch.update(parallel_entries(generator, words, retries, max_workers))
+        except ValueError:
+            # An unsuccessful word import or single retry needs the
+            # original diagnostic. Reproduce it in source order below.
+            pass
+
     def render(name):
         try:
             code = batch.get(name)
             return _crosstl._finish_output(
-                generate_entry(name) if code is None else code,
+                code if isinstance(code, str) else generate_entry(name),
                 target.normalized_backend,
                 format_output,
                 None,

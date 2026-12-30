@@ -101,6 +101,7 @@ from .wgsl_extension_inputs import (
 )
 from .wgsl_float_classification import (
     is_float_classification_call,
+    wgsl_boolean_call_type,
     wgsl_float_classification_call,
 )
 from .wgsl_foreign_types import WGSLForeignTypeMixin
@@ -1373,7 +1374,8 @@ class WGSLCodeGen(
             )
         )
         if size is None:
-            return None
+            # ``T a[COUNT] = {}`` is the zero value; WGSL cannot infer an empty ``array()``.
+            return None if expr.elements else f"{self.type_name_string(target_type)}()"
         if len(expr.elements) > size:
             array_type = self.type_name_string(target_type)
             raise WGSLAggregateInitializerError(
@@ -2286,7 +2288,9 @@ class WGSLCodeGen(
             ) or self.texture_lookup_call_type(function_name, expr.arguments)
             if texture_type is not None:
                 return texture_type
-            math_call_type = self.builtin_math_call_type(function_name, expr.arguments)
+            math_call_type = self.builtin_math_call_type(
+                function_name, expr.arguments
+            ) or wgsl_boolean_call_type(self, expr)
             if math_call_type is not None:
                 return math_call_type
             resolved_function = self.resolve_function_overload(

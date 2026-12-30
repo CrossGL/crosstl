@@ -29,7 +29,9 @@ only value is a sum and that is an equality operand, such as MLX's ``log1p``
 ``xp1``, is declared ``precise`` so ``(1 + x) == 1`` is not rewritten to
 ``x == 0``.
 
-The DirectX backend reads the annotation for sinh and tanh, whose DXIL Hsin
+The DirectX backend also reduces precise tangent in binary32 on WARP. Its
+native tangent loses accuracy near odd multiples of pi/2. The other
+DirectX helpers handle sinh and tanh, whose DXIL Hsin
 and Htan lose the sign of zero on WARP, which also returns NaN for tanh once
 exp(2|x|) overflows and 1 - 2^-24 for tanh(20).  Their helpers return NaN and
 operands below 2^-12 unchanged, saturate tanh at the first binary32 operand
@@ -742,8 +744,25 @@ def test_directx_precise_sinh_and_tanh_use_exact_helpers(tmp_path):
         assert f"__crossgl_{operation}_float(" in body
         assert f"__crossgl_{operation}_float(" in plain
         assert f"__crossgl_precise_{operation}" not in generated
-    for operation in ("tan", "cosh", "log2", "log10"):
+    assert "__crossgl_precise_tan_float(x)" in body
+    assert "__crossgl_precise_tan_float" not in plain
+    assert "tan(x)" in plain
+    for operation in ("cosh", "log2", "log10"):
         assert f"__crossgl_precise_{operation}_float" not in generated
+    _compile(generated, "directx", tmp_path)
+
+
+def test_directx_precise_tan_reserves_names_and_evaluates_vectors_once(tmp_path):
+    source = _kernel("""    float __crossgl_precise_tan_float = fast::tan(x);
+    float2 angle = metal::precise::tan(float2(x++, 1.0f));
+    data[i] = precise::tan(x) + angle.y + __crossgl_precise_tan_float + angle.x + x;
+""")
+    generated = _translate_text(tmp_path, source, "directx", "tangent.metal")
+    body = generated.split("void CSMain(", 1)[1]
+    assert "float __crossgl_precise_tan_float = tan(x);" in body
+    assert "__crossgl_precise_tan_float_(x)" in body
+    assert "__crossgl_precise_tan_float2(float2(x++, 1.0))" in body
+    assert generated.count("x++") == 1
     _compile(generated, "directx", tmp_path)
 
 
@@ -754,9 +773,11 @@ def test_directx_precise_helpers_apply_to_narrow_float_operands(tmp_path):
     half t = precise::sinh(h);
     half2 w = precise::tanh(hv);
     half2 s = precise::sinh(hv);
+    half2 a = precise::tan(hv);
+    bfloat16_t c = metal::precise::tan(b);
     bfloat16_t u = metal::precise::tanh(b);
     bfloat16_t z = metal::precise::sinh(b);
-    data[i] = float(t) + float(w.y) + float(s.x) + float(u) + float(z);
+    data[i] = float(t) + float(w.y) + float(s.x) + float(u) + float(z) + float(a.y) + float(c);
 """)
     generated = _translate_text(tmp_path, source, "directx", "narrow.metal")
     body = generated.split("void CSMain(", 1)[1]
@@ -783,6 +804,12 @@ def test_directx_precise_helpers_apply_to_narrow_float_operands(tmp_path):
     assert "__crossgl_precise_sinh_float16_t2(hv)" in body
     assert "__crossgl_precise_tanh_float(__crossgl_bfloat16_to_float(" in body
     assert "__crossgl_precise_sinh_float(__crossgl_bfloat16_to_float(" in body
+    assert "__crossgl_precise_tan_float16_t2(hv)" in body
+    assert (
+        "__crossgl_round_half1(__crossgl_precise_tan_float((float)value.y))"
+        in generated
+    )
+    assert "__crossgl_precise_tan_float(__crossgl_bfloat16_to_float(" in body
     _compile(generated, "directx", tmp_path)
 
 

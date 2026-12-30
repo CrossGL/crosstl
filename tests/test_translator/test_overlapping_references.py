@@ -255,6 +255,24 @@ void order(thread uchar& a, thread uchar& b) { if (b < a) { uchar t = a; a = b; 
 )
 BYTES_VALUES = [4, -2, 2, 3, 200, 1]
 
+# Elements of arrays of several lengths, for which one function was made.
+LENGTHS = (
+    _HEADER
+    + """
+void add(thread float& a, thread float& b) { a += 1.0f; b += a; }
+"""
+    + _KERNEL
+    + """
+  float two[2] = { 1.0f, 2.0f };
+  float four[4] = { 3.0f, 4.0f, 5.0f, in[i] };
+  add(two[ix[0]], two[ix[1]]);
+  add(four[ix[1] + 2], four[ix[2] + 2]);
+  out[0] = two[0]; out[1] = two[1]; out[2] = four[2]; out[3] = four[3];
+}
+"""
+)
+LENGTHS_VALUES = [1, 6, 5, 12]
+
 CASES = {
     "members": (MEMBERS, MEMBERS_VALUES),
     "methods": (METHODS, METHODS_VALUES),
@@ -263,6 +281,7 @@ CASES = {
     "nested": (NESTED, NESTED_VALUES),
     "spaces": (SPACES, SPACES_VALUES),
     "bytes": (BYTES, BYTES_VALUES),
+    "lengths": (LENGTHS, LENGTHS_VALUES),
 }
 
 

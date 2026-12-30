@@ -1,0 +1,1 @@
+- Metal files with many template kernels are read faster. The names in a preprocessed text are now found once instead of once for every question about it, which takes 30 % off writing out the templates of PyTorch's attention kernels.

@@ -355,3 +355,15 @@ def test_sparse_tables_cover_the_same_reads():
             "textureGradOffsetClampARB": "textureGradOffsetClamp",
         }.get(read, read)
         assert crossgl_read in TEXTURE_RESIDENCY_READS
+
+
+def test_opengl_refuses_the_residency_of_a_one_dimensional_texture(tmp_path):
+    path = tmp_path / "program.hlsl"
+    path.write_text(
+        "Texture1D<float4> t; RWStructuredBuffer<uint> o;\n"
+        "[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+        "    uint status; float4 c = t.Load(int2(id.x, 0), 1, status);\n"
+        "    o[id.x] = CheckAccessFullyMapped(status) ? 1 : uint(c.x);\n}\n"
+    )
+    with pytest.raises(ValueError, match="no functions for one-dimensional textures"):
+        crosstl.translate(str(path), "opengl")

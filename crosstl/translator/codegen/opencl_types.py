@@ -95,6 +95,8 @@ class CLType:
     flat: bool = False
     stored: CLType | None = None
     combined: bool = False
+    # Qualifies the pointee. A derived pointer must still access volatile memory.
+    volatile: bool = False
 
     @property
     def is_value(self) -> bool:
@@ -243,7 +245,7 @@ def lane(text: str, component: str, t: CLType):
 
 
 def _pointer_prefix(t: CLType) -> str:
-    parts = []
+    parts = ["volatile"] if t.volatile else []
     if t.space:
         parts.append(t.space)
     if t.const:

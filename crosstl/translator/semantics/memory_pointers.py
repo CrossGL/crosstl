@@ -1677,14 +1677,19 @@ def _declare_words(lowering):
     owners = [program, *_stages(program)]
     fields = ["global_variables", *["local_variables"] * len(owners[1:])]
     holders = {}
+    declared = set()
     # The writer has registered every helper. Parse each once for both its root and its body.
     helpers = lowering.views.functions()
     accessed = lowering.in_words | {root for root, _ in helpers}
     for owner, field in zip(owners, fields):
         for declaration in getattr(owner, field, None) or []:
-            holders[declaration.name] = owner
-            if (None, declaration.name) not in lowering.viewed:
+            holders.setdefault(declaration.name, []).append(owner)
+            # Kernels that share group memory hold one declaration of it.
+            if (None, declaration.name) not in lowering.viewed or (
+                id(declaration) in declared
+            ):
                 continue
+            declared.add(id(declaration))
             if declaration.name in lowering.wide:
                 if declaration.name in accessed:
                     raise _ViewError(declaration.name)
@@ -1718,8 +1723,8 @@ def _declare_words(lowering):
         if block.members and block.members[0].name in lowering.views.blocks:
             declare_block_words(block, lowering.views)
     for root, function in reversed(helpers):
-        owner = holders.get(root, program)
-        if owner is program:
+        owner, *others = holders.get(root, [program])
+        if owner is program or others:
             program.functions = [function, *(program.functions or [])]
         else:
             owner.local_functions = [function, *(owner.local_functions or [])]
@@ -2076,7 +2081,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
     rename_entry_arguments(
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
-    separate_pointer_names(work)
+    separate_pointer_names(work, passed_arrays=True)
     shared_arrays = None
     if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
         shared_arrays = pass_workgroup_arrays(work)

@@ -120,7 +120,7 @@ def _compile_hlsl(dxc, path, output, entry, config, profile):
     return result
 
 
-def _hlsl(path, output, entry, config, profile):
+def _hlsl(path, output, entry, config, profile, *, dxil_barrier=None):
     missing = _missing("dxc")
     if missing:
         return [missing], {}
@@ -140,14 +140,18 @@ def _hlsl(path, output, entry, config, profile):
         ], {}
     # The buffer definitions open the listing, which a combined log keeps only the end of.
     dump = run([*dxc, "-dumpbin", output], separate_stderr=True)
-    strides = hlsl_reflected_strides(dump.log)
+    reflection = {"strides": hlsl_reflected_strides(dump.log)}
+    # Reuse the complete listing of the exact binary going to the device,
+    # before the diagnostic excerpt is shortened.
+    if dxil_barrier is not None and dump.status == "accepted":
+        reflection["dxilBarrier"] = dxil_barrier(dump.log)
     dump = replace(dump, log=dump.log[-6000:])
     if dump.status != "accepted":
         return [
             result,
             CommandResult(dump.command, "harness-error", dump.returncode, dump.log),
         ], {}
-    return [result, dump], {"strides": strides}
+    return [result, dump], reflection
 
 
 def _metal(path, output, config):
@@ -175,6 +179,7 @@ def validate(
     config="strict",
     environment="vulkan1.1",
     profile=HLSL_PROFILE,
+    dxil_barrier=None,
 ):
     """Run the target's native checker; returns the command results and any reflection data."""
     path, output = Path(path), Path(output)
@@ -194,7 +199,7 @@ def validate(
         # Checks the GLSL rules for OpenGL; the driver compile happens in the OpenGL runtime.
         return [run([*tool("glslangValidator").command, "-S", "comp", path])], {}
     if target == "hlsl":
-        return _hlsl(path, output, entry, config, profile)
+        return _hlsl(path, output, entry, config, profile, dxil_barrier=dxil_barrier)
     missing = _missing("spirv-as") or _missing("spirv-val")
     if missing:
         return [missing], {}

@@ -86,3 +86,22 @@ def test_malformed_byte_dot_is_refused(tmp_path, call):
     """.replace("CALL", call)
     with pytest.raises(OpenCLLoweringRefused, match=call.split("(")[0]):
         translate(tmp_path, shader, "bad.cgl")
+
+
+@pytest.mark.parametrize(
+    "vector, result, suffix", [("char4", "int", "ss"), ("uchar4", "uint", "uu")]
+)
+def test_byte_dot_keeps_the_full_word_for_equal_signedness(
+    tmp_path, vector, result, suffix
+):
+    code = translate(
+        tmp_path,
+        f"""
+        kernel void k(global {result}* outp, {vector} x, {vector} y) {{
+            outp[0] = dot(x, y);
+        }}
+        """,
+        "full.cl",
+    )
+    assert f"{result} cgl_dot_{suffix}({vector} x, {vector} y)" in code
+    assert f"outp[0] = cgl_dot_{suffix}(x, y);" in code

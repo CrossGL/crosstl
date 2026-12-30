@@ -48,6 +48,7 @@ from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
 from .cuda_hip_assignment_values import assignment_with_target_once
 from .cuda_hip_compound_assignments import lowered_compound_assignment
+from .cuda_hip_enum_constants import prepare_enum_constants
 from .cuda_hip_pointee_types import dereferenced_type
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
@@ -357,6 +358,7 @@ class HipCodeGen(
         node = rename_cuda_library_functions(node)
         # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
         node = rename_reserved_program_names(rename_cpp_keyword_names(node))
+        prepare_enum_constants(node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(node)
         # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.

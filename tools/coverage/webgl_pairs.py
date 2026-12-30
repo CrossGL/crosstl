@@ -49,11 +49,7 @@ def measured_name(category, name):
     if category == "resource":
         return name in webgl_uniforms.NAMES
     if category == "function":
-        return (
-            name in webgl_vectors.cases()
-            and name not in webgl_math.NAMES
-            and name not in _DIFFERENT_OVERLOAD
-        )
+        return name in webgl_vectors.cases() and name not in _DIFFERENT_OVERLOAD
     return category in webgl._SCALARS and name in webgl.scalar_results(category)
 
 
@@ -201,6 +197,9 @@ def _translations(items, root):
                 "id": index,
                 "webgl_pair": row.sources[1],
                 "feature": row.feature.name,
+                "original": (
+                    row.sources[0] if row.feature.name in webgl_math.NAMES else None
+                ),
                 "names": webgl._uniform_inputs(row),
                 "samples": webgl._samples(row.feature),
             }

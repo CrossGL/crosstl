@@ -218,7 +218,7 @@ kernel void run(device half* out [[buffer(0)]], uint i [[thread_position_in_grid
 
 
 @pytest.mark.parametrize("backend", ["metal", "cgl"])
-def test_dependent_argument_that_may_match_is_refused(tmp_path, backend):
+def test_dependent_argument_that_may_match_is_instantiated(tmp_path, backend):
     source = POINTER_TRAIT + """
 template <typename P>
 void store_one(P kind, device half* dst, float v) {
@@ -231,13 +231,11 @@ kernel void run(device half* out [[buffer(0)]], uint i [[thread_position_in_grid
 }
 """
 
-    with pytest.raises(MetalStructAliasResolutionError) as error:
-        _translate(tmp_path, source, backend)
+    code = _translate(tmp_path, source, backend)
 
-    assert error.value.project_diagnostic_code == (
-        "project.translate.metal-struct-alias-unresolved"
-    )
-    assert "<device T*> may apply" in str(error.value)
+    assert {"metal": "dst[0] = half(v);", "cgl": "dst[0] = (float16)v;"}[
+        backend
+    ] in code
 
 
 def test_specialization_that_needs_evaluation_is_refused(tmp_path):

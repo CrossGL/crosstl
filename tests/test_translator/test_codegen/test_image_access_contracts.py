@@ -568,7 +568,7 @@ def test_texture_compare_projected_coordinate_error_matches_backend_terms():
     )
     assert (
         texture_compare_projected_coordinate_error("DirectX")
-        == "requires Texture2D vec3/vec4 or Texture2DArray "
+        == "requires Texture1D vec2/vec4, Texture2D vec3/vec4 or Texture2DArray "
         "vec4 projection coordinates"
     )
     assert (
@@ -2493,11 +2493,11 @@ def test_unsupported_texture_compare_helper_builds_backend_expressions():
         unsupported_texture_compare_expression,
         "DirectX",
         "textureCompareProjGradOffset",
-        "requires Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates",
+        "requires Texture1D vec2/vec4, Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates",
         "0.0",
     ) == (
         "0.0",
-        "texture compare: textureCompareProjGradOffset requires Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates",
+        "texture compare: textureCompareProjGradOffset requires Texture1D vec2/vec4, Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates",
     )
     assert shared_refusal(
         unsupported_texture_compare_expression,

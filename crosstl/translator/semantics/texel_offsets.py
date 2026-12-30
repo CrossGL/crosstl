@@ -15,7 +15,7 @@ already determines them:
 - a local integer scalar or vector declared with a constant-expression initializer and never written afterwards
   (assigned, incremented, passed to a callee that may write it, or its address taken), or declared ``const``, holds
   that constant: its reads in a texel lookup's offset are replaced by the constant. So does an element at a constant
-  index of a local array declared and used that way;
+  index of a local array declared and used that way, or of a constant array at module scope;
 - a ``for`` loop whose induction variable reaches a non-constant offset of a lookup other than a gather is unrolled
   when the loop runs a constant number of times, at most :data:`MAX_TRIP_COUNT`: an integer induction variable with
   a constant start, compared with a constant bound (``<``, ``<=``, ``>``, ``>=``, ``!=``), stepped by ``++``, ``--``,
@@ -359,6 +359,7 @@ class _OffsetWalker(ScopedWalker):
                 }
                 if not qualifiers & {"const", "constexpr"}:
                     self.module.pop(name, None)
+                    self.module_elements.pop(name, None)
                     continue
             value = getattr(declaration, value_field, None)
             self.module[name] = (
@@ -372,7 +373,7 @@ class _OffsetWalker(ScopedWalker):
 
     # Scopes ---------------------------------------------------------------------------------------------------
     def run(self, function, stage):
-        saved = dict(self.module)
+        saved = dict(self.module), dict(self.module_elements)
         self.scope.push()
         if stage is not None:
             for variable in getattr(stage, "local_variables", None) or []:
@@ -401,7 +402,7 @@ class _OffsetWalker(ScopedWalker):
         self.frames.pop()
         self.scope.pop()
         self.scope.pop()
-        self.module = saved
+        self.module, self.module_elements = saved
 
     def _push(self):
         self.scope.push()
@@ -540,8 +541,7 @@ class _OffsetWalker(ScopedWalker):
             declared, (A.ArrayType, A.PointerType, A.ReferenceType)
         ):
             return False
-        value_type = type_from_node(declared)
-        if value_type is None or value_type.kind not in ("i", "u"):
+        if not _is_integer(declared):
             return False
         qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", None) or []}
         if not qualifiers <= _VALUE_QUALIFIERS:
@@ -820,6 +820,11 @@ def _array_elements(value):
     if isinstance(value, A.FunctionCallNode) and str(call_name(value)).endswith("]"):
         return value.arguments or []
     return []
+
+
+def _is_integer(declared):
+    value_type = type_from_node(declared)
+    return value_type is not None and value_type.kind in ("i", "u")
 
 
 def _default_cases(node):

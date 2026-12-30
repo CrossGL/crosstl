@@ -89,31 +89,28 @@ def dispatch(host, entry, buffers, count, threads, launch):
     )
     target = host.target
     parameters = {name: dtype for name, dtype, _ in listed}
-    outputs = [name for name, _, direction in listed if direction == 1]
+    outputs = compiled_inputs.output_groups(target, listed)
     values = {
         name: buffer_words(supplied[name], dtype)
         for name, dtype, direction in listed
         if direction == 0
     }
-    # A fresh output is filled with guards, so the readback is never stale.
-    initial = {
-        name: guard_words(parameters[name], supplied[name].count) for name in outputs
-    }
-    tail = {name: guard_words(parameters[name]) for name in outputs}
     physical = compiled_inputs.uploads(target, listed, values)
     packed = compiled_inputs.OFFSETS in physical
     if packed:
         parameters[compiled_inputs.OFFSETS] = "uint32"
     uploads = {
-        **{
-            name: packet(parameters[name], target, words)
-            for name, words in physical.items()
-        },
-        **{
-            name: packet(parameters[name], target, initial[name] + tail[name])
-            for name in outputs
-        },
+        name: packet(parameters[name], target, words)
+        for name, words in physical.items()
     }
+    # Give every logical result a fresh fill and a separate guard. Repeat
+    # that whole region so odd lengths preserve the Boolean guard pattern.
+    for name, names in outputs.items():
+        dtype = parameters[name]
+        initial = guard_words(dtype, supplied[name].count)
+        initial.extend(guard_words(dtype))
+        initial *= len(names)
+        uploads[name] = packet(dtype, target, initial)
     descriptor, directory = host.compiled.get(entry, source)
     inputs, expected, observed, matched = bind(descriptor, parameters, uploads, outputs)
     request = build_native_loader_dispatch_request(
@@ -131,7 +128,7 @@ def dispatch(host, entry, buffers, count, threads, launch):
     }:
         raise RuntimeError("Native compiled kernel did not return its outputs")
     payloads, words_out = {}, {}
-    for name in outputs:
+    for name, names in outputs.items():
         returned = result.outputs[matched[name]]
         if any(
             returned.get(key) != expected[matched[name]].get(key)
@@ -143,12 +140,17 @@ def dispatch(host, entry, buffers, count, threads, launch):
             raise RuntimeError("Native compiled output extent differs")
         words = unpack(parameters[name], target, words)
         size = supplied[name].count
-        if len(words) != size + GUARD_COUNT:
+        stride = size + GUARD_COUNT
+        if len(words) != stride * len(names):
             raise RuntimeError("Native compiled output extent differs")
-        if words[size:] != tail[name]:
-            raise RuntimeError("Native compiled kernel changed its output guard")
-        words_out[name] = words[:size]
-        payloads[name] = bytes((CTYPES[parameters[name]] * size)(*words[:size]))
+        tail = guard_words(parameters[name])
+        for index, logical in enumerate(names):
+            start = index * stride
+            if words[start + size : start + stride] != tail:
+                raise RuntimeError("Native compiled kernel changed its output guard")
+            data = words[start : start + size]
+            words_out[logical] = data
+            payloads[logical] = bytes((CTYPES[parameters[logical]] * size)(*data))
     event = {
         "entry": entry,
         "target": target,

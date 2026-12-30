@@ -1,0 +1,1 @@
+HLSL output of several Metal kernels that share a threadgroup array gives the array all of its memory when they read it through a pointer of another type, and declares the functions that do so for each kernel. The array had half of its size or less before.

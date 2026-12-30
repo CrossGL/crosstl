@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import sys
+from enum import Enum
+
+
+class Retry(Enum):
+    WORD_VIEWS = "word_views"
+
 
 _target = None
 
@@ -21,13 +27,15 @@ def _initialize(target, recursion_limit):
 
 def _render(name):
     from ._crosstl import _generate_for_target
+    from .translator.semantics.word_view_fallback import should_retry_with_words
 
     try:
         return _generate_for_target(_target, name)[0]
-    except ValueError:
-        # Typed refusals have target-specific constructors and some ask for
-        # a word-backed retry. Reproduce them in the original process in
-        # source order, using the normal retry and diagnostic handling.
+    except ValueError as error:
+        # Target-specific exceptions cannot reliably cross the process
+        # boundary. Pass back just the next step when it is known.
+        if should_retry_with_words(_target.program, error):
+            return Retry.WORD_VIEWS
         return None
 
 

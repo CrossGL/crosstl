@@ -475,6 +475,10 @@ class OpenCLToCrossGLConverter(
         r"[hH]$"
     )
 
+    def visit_GotoNode(self, node):
+        # Every function of an OpenCL C program is device code.
+        self.refuse_goto(node)
+
     def __init__(
         self,
         normalize_target_safe_cgl=False,
