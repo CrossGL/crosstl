@@ -625,6 +625,13 @@ A missing reference or a disagreement with the independent calculation
 leaves the pair unmeasured. Signed zero and intentionally unwritten lanes
 remain observable. This profile provides Vulkan evidence for desktop GLSL.
 
+Explicit replay with `--runtimes opengl-llvmpipe-to-opencl-pocl` runs these
+same original shaders on desktop OpenGL instead. The live llvmpipe context
+must expose OpenGL 4.6 and GLSL 4.60 without version overrides. A lower
+version leaves this profile idle. Each profile uses its own reference
+readbacks and the same independent word and guard checks. The default
+remains Vulkan and a failed comparison never retries on the other device.
+
 `opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
 The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against
 independent definitions of the operators, control flow and types, including lanes left unwritten.

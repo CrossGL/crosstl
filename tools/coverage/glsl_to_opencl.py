@@ -188,23 +188,28 @@ def run(items, root):
         path = root / str(start)
         path.mkdir(parents=True)
         native = _references(batch, path, selection)
-        jobs = []
-        for index, row in batch:
-            record = native.get(index, {})
-            if reason := opencl_from_gles._unverified(row, record, devices=DEVICES):
-                yield index, replace(row, unrun=reason)
-            elif record.get("matched") is not True:
-                yield index, replace(
-                    row, unrun=f"on {DEVICES[0]}, native GLSL check did not pass"
-                )
-            else:
-                job = {
-                    "translation": row.sources[1],
-                    "inputs": opencl_from_gles._inputs(row.sources[0]),
-                }
-                jobs.append((index, row.feature.name, "", job))
-        if jobs:
-            replies = opencl_compute._batch((path / "opencl", jobs))
-            rows = dict(batch)
-            for i, *_ in jobs:
-                yield i, shared.judge(rows[i], native[i], replies.get(i, {}), DEVICES)
+        yield from compare(batch, native, path, DEVICES)
+
+
+def compare(batch, native, path, devices):
+    """Only submit translations after independent, guarded native readbacks."""
+    jobs = []
+    for index, row in batch:
+        record = native.get(index, {})
+        if reason := opencl_from_gles._unverified(row, record, devices=devices):
+            yield index, replace(row, unrun=reason)
+        elif record.get("matched") is not True:
+            yield index, replace(
+                row, unrun=f"on {devices[0]}, native GLSL check did not pass"
+            )
+        else:
+            job = {
+                "translation": row.sources[1],
+                "inputs": opencl_from_gles._inputs(row.sources[0]),
+            }
+            jobs.append((index, row.feature.name, "", job))
+    if jobs:
+        replies = opencl_compute._batch((path / "opencl", jobs))
+        rows = dict(batch)
+        for i, *_ in jobs:
+            yield i, shared.judge(rows[i], native[i], replies.get(i, {}), devices)

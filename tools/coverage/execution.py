@@ -114,6 +114,7 @@ from . import (
     gles_compute,
     gles_from_opencl,
     gles_vulkan,
+    glsl_opencl_desktop,
     glsl_to_opencl,
     half_words,
     hlsl_barrier,
@@ -2765,6 +2766,7 @@ def run(
     separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
     separate.update(webgl_pairs.device(t) for t in webgl_pairs.DEVICES)
     separate.update(host.RUNTIME for host in DIRECT_PAIRS.values())
+    separate.add(glsl_opencl_desktop.RUNTIME)
     compute_pairs = {}
     browser_pairs = []
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
@@ -2784,6 +2786,8 @@ def run(
                 )
             continue
         if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
+            if host is glsl_to_opencl and glsl_opencl_desktop.selected(selected):
+                host = glsl_opencl_desktop
             result = replace(
                 result, runtime="", linked="", unrun="", runtime_failures={}
             )
