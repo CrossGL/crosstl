@@ -1,0 +1,85 @@
+"""Statements that call a function with a dereferenced pointer, ``f(*p);``, next to declarations such as ``T (*p);``."""
+
+import pytest
+
+import crosstl
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
+
+DECLARED = """struct S { int v; };
+__device__ int seen = 0;
+__device__ void mark(int x) { seen = seen * 10 + x; }
+namespace ns { __device__ void mark_inner(int x) { seen = seen * 10 + x; } }
+template <class T> __device__ void mark_any(T x) { seen = seen * 10 + (int)x; }
+template <class F> __device__ void apply(F each, int* p) { each(*p); }
+__device__ int* next(int* p, int i) { return p + i; }
+"""
+# The statements of a kernel that gets ``o = {3, 4}``, and what it stores in ``o[0]``.
+CALLS = {
+    "a function": ("mark(*p); o[0] = seen;", 3),
+    "a parameter": ("mark(*o); o[0] = seen;", 3),
+    "two statements": ("mark(*p); mark(*q); o[0] = seen;", 34),
+    "a comma": ("mark(*p), mark(*q); o[0] = seen;", 34),
+    "a function of a namespace": ("ns::mark_inner(*q); o[0] = seen;", 4),
+    "a function of the program": ("::mark(*q); o[0] = seen;", 4),
+    "a template": ("mark_any(*q); o[0] = seen;", 4),
+    "an explicit template argument": ("mark_any<int>(*q); o[0] = seen;", 4),
+    "the pointer of another call": ("mark(*next(p, 1)); o[0] = seen;", 4),
+    "after an if": ("if (o[1] == 4) mark(*q); o[0] = seen;", 4),
+    "after an else": ("if (o[1] == 3) mark(*p); else mark(*q); o[0] = seen;", 4),
+    "in a loop": ("for (int i = 0; i < 2; ++i) mark(*p); o[0] = seen;", 33),
+    "in a do loop": ("do mark(*q); while (o[1] < 0); o[0] = seen;", 4),
+    "in a case": ("switch (o[1]) { case 4: mark(*q); } o[0] = seen;", 4),
+    "a lambda": ("auto store = [=](int x) { o[0] = x; }; store(*q);", 4),
+    "a lambda with capitals": (
+        "auto storeIt = [=](int x) { o[0] = x; }; storeIt(*q);",
+        4,
+    ),
+}
+DECLARATIONS = {
+    "a pointer": ("int (*r) = q; o[0] = *r;", 4),
+    "a pointer without a value": ("int (*r); r = q; o[0] = *r;", 4),
+    "a pointer to a structure": ("S s = {7}; S (*r) = &s; o[0] = r->v;", 7),
+    "a pointer to a structure without a value": (
+        "S s = {7}; S (*r); r = &s; o[0] = r->v;",
+        7,
+    ),
+    "a pointer to an alias": ("using W = int; W (*r); r = q; o[0] = *r;", 4),
+    "a pointer to an array": (
+        "int (*r)[2] = nullptr; o[0] = r == nullptr;",
+        1,
+    ),
+    "a reference to an array": (
+        "int m[2] = {1, 2}; int (&r)[2] = m; r[1] = 5; o[0] = m[1];",
+        5,
+    ),
+}
+PROGRAMS = {**CALLS, **DECLARATIONS}
+
+
+@pytest.mark.parametrize("body, expected", PROGRAMS.values(), ids=PROGRAMS)
+def test_a_statement_is_a_call_unless_it_starts_with_a_type(tmp_path, body, expected):
+    path = tmp_path / "program.cu"
+    path.write_text(
+        f'{DECLARED}extern "C" __global__ void k(int* o) '
+        f"{{ int* p = o; int* q = o + 1; {body} }}",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    code += (
+        "\nfloat* o;\nvoid compute_main() { int v[2] = {3, 4}; k(v); o[0] = v[0]; }\n"
+    )
+    assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [expected]
+
+
+def test_a_functor_parameter_is_called(tmp_path):
+    path = tmp_path / "program.cu"
+    path.write_text(
+        f'{DECLARED}extern "C" __global__ void k(int* o) '
+        "{ apply([=](int x) { o[1] = x; }, o); }",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    code += (
+        "\nfloat* o;\nvoid compute_main() { int v[2] = {3, 4}; k(v); o[0] = v[1]; }\n"
+    )
+    assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [3]
