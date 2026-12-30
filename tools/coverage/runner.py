@@ -415,6 +415,22 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
 def _output_reference(feature: Feature, language: str) -> probes.Probe:
     if language == "wgsl" and (query := wgsl_queries.reference(feature)):
         return query
+    if language == "webgl" and feature == Feature(
+        "webgl", "control-flow", "struct-conditional", None, group=feature.group
+    ):
+        # WebGL rejects ?: with structure operands. The CrossGL source keeps
+        # both selections. Only its native output reference uses branches.
+        from . import webgl
+        from .templates.values import BRANCHED_PAIR
+
+        dialect = probes.DIALECTS[language]
+        source = dialect.kernel(
+            [("float", "fin"), ("int", "iin"), ("float", "outp")],
+            BRANCHED_PAIR.body.splitlines(),
+            declarations=BRANCHED_PAIR.declarations.splitlines(),
+            fragment_color=webgl.projection(feature),
+        )
+        return probes.Probe(language, source, dialect.entry, dialect.suffix)
     return _row_probe(feature, language)
 
 
