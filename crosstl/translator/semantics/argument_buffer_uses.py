@@ -298,6 +298,13 @@ class FunctionRewriter:
         if not isinstance(node, A.ASTNode):
             return
         self._check_write(node)
+        if isinstance(node, A.ArrayAccessNode):
+            outer = self.places.leaf(node.array_expr)
+            if outer and outer.resource.path in outer.origin.offsets:
+                child = self._record(outer, node)
+                set_child(parent, field, key, child)
+                self._visit_children(child)
+                return
         leaf = self.places.leaf(node)
         if leaf is not None:
             resource = self._resource(leaf, node)
@@ -363,9 +370,30 @@ class FunctionRewriter:
             f"the shader writes {written} of argument buffer '{origin.name}'", node
         )
 
+    def _record(self, outer, node):
+        """Turn a selection through a record pointer into one index into the flat child buffer."""
+        origin, path = outer.origin, outer.resource.path
+        if self.helper or len(outer.indices) != 1:
+            self.refuse(
+                f"select records through '{origin.flat[path]}' in the entry point", node
+            )
+        parent = _uniform(outer.indices[0])
+        index = _uniform(node.index_expr)
+        if not is_pure(parent) or not is_pure(index):
+            self.refuse(
+                f"selection through '{origin.flat[path]}' has a changing index", node
+            )
+        start = _index(A.IdentifierNode(origin.offsets[path]), clone(parent))
+        at = A.BinaryOpNode(start, "+", call("uint", [index]))
+        return _index(A.IdentifierNode(origin.flat[path]), at)
+
     def _resource(self, leaf, node):
         """The variable, parameter or element of an array of resources that ``leaf`` is."""
         origin, resource = leaf.origin, leaf.resource
+        if resource.path in origin.offsets:
+            self.refuse(
+                f"pointer '{origin.flat[resource.path]}' must select a record", node
+            )
         if origin.is_parameter(resource):
             return A.IdentifierNode(self.buffer(origin, resource.path))
         array = A.IdentifierNode(origin.flat[resource.path])
