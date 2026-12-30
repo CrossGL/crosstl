@@ -427,8 +427,11 @@ class ReadProbe(_BufferLayout):
 
 
 @dataclass(frozen=True)
-class VulkanESProbe(_BufferLayout):
+class RepeatedProbe(_BufferLayout):
+    """Two independently checked payloads for one shader and binding layout."""
+
     operation: str
+    d3d12_cbv: tuple[int, int] | None = None
 
     threads = out_count = gles_vulkan.THREADS
     writable_inputs: tuple[int, ...] = ()
@@ -489,16 +492,30 @@ class VulkanESProbe(_BufferLayout):
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | VulkanESProbe | SlangWordProbe
+BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | RepeatedProbe | SlangWordProbe
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
     """Use only probes with known operations and layouts on both ends."""
     if via_spirv and gles_vulkan.accepts(result):
-        return VulkanESProbe(result.feature.name)
+        return RepeatedProbe(result.feature.name)
     if via_spirv and rust_runtime_arrays.accepts(result):
         return ReadProbe.indexed(8, result.direction, unsigned=True)
     feature = result.feature
+    if (
+        not via_spirv
+        and feature.language == "hlsl"
+        and feature.category == "resource"
+        and feature.name == "descriptor-set"
+        and feature.group == "Decoration.DescriptorSet"
+        and result.direction in DIRECTIONS
+        and not result.into
+        and not result.reference
+        and not result.storage_offset
+    ):
+        # The layout in templates.bindings is a contract, not a value
+        # to discover from the translated shader.
+        return RepeatedProbe(feature.name, d3d12_cbv=(3, 1))
     if via_spirv and feature.language == "slang":
         if (
             result.direction in DIRECTIONS

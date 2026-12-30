@@ -496,11 +496,14 @@ class DirectXProgramOptionMixin:
             "const_type",
             "constructor_type",
         ):
-            if self.hlsl_type_uses_builtin_option(getattr(node, attr, None)):
+            value = getattr(node, attr, None)
+            if value is not None and self.hlsl_type_uses_builtin_option(value):
                 return True
         return False
 
     def hlsl_type_uses_builtin_option(self, type_value):
+        if isinstance(type_value, str) and "Option" not in type_value:
+            return False
         type_name = self.type_name_string(type_value)
         if not isinstance(type_name, str):
             return False

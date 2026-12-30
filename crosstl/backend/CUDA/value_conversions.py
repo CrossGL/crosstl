@@ -3,6 +3,10 @@
 - ``__float2int_rn``, ``__double2ull_rz`` and the other conversions to an integer round in the direction their name
   gives and convert the result; ``__float_as_uint`` and its kind keep the bits (CUDA Math API, "Type Casting
   Intrinsics").
+- ``__dadd_rn``, ``__ddiv_rn``, ``__fma_rn`` and the others that round a ``double`` to nearest are the plain operations
+  ("Double Precision Intrinsics"), and ``__int2double_rn`` or ``__double2float_rn`` the plain conversions.
+- ``__double2hiint``, ``__double2loint`` and ``__hiloint2double`` take the two words of a ``double`` apart and join
+  them.
 - ``__float2half``, ``__floats2half2_rn``, ``__low2half``, ``__lows2half2`` and the others of ``cuda_fp16.h`` convert
   half values and take pairs of them apart ("Half Precision Conversion And Data Movement").
 """
@@ -31,6 +35,35 @@ _INTEGER_CONVERSIONS = {
     )
     for mode, function in _ROUNDINGS.items()
 }
+# Name -> the types of the parameters, and the operation on them.
+_NEAREST = {
+    "__dadd_rn": (("f64", "f64"), "({} + {})"),
+    "__dsub_rn": (("f64", "f64"), "({} - {})"),
+    "__dmul_rn": (("f64", "f64"), "({} * {})"),
+    "__ddiv_rn": (("f64", "f64"), "({} / {})"),
+    "__drcp_rn": (("f64",), "(f64(1.0) / {})"),
+    "__dsqrt_rn": (("f64",), "sqrt({})"),
+    "__fma_rn": (("f64", "f64", "f64"), "fma({}, {}, {})"),
+    "__double2float_rn": (("f64",), "f32({})"),
+    **{
+        f"__{source}2{result}_rn": ((spelled,), converted + "({})")
+        for source, spelled in (
+            ("int", "i32"),
+            ("uint", "u32"),
+            ("ll", "i64"),
+            ("ull", "u64"),
+        )
+        for result, converted in (("float", "f32"), ("double", "f64"))
+    },
+}
+_WORDS = {
+    "__double2hiint": (("f64",), "i32(doubleBitsToLong({}) >> 32)"),
+    "__double2loint": (("f64",), "i32(doubleBitsToLong({}))"),
+    "__hiloint2double": (
+        ("i64", "u32"),
+        "longBitsToDouble(({} << 32) | i64({}))",
+    ),
+}
 _HALF_CONVERSIONS = frozenset({"__float2half", "__float2half_rn"})
 # Name -> operand count, and the operand and the lane that each lane of the result is.
 _HALF_PAIRS = {
@@ -49,9 +82,20 @@ _HALF_LANES = {
 }
 
 
-def format_conversion_call(name, args):
-    """The CrossGL text of a conversion or reinterpretation, or ``None`` when ``name`` is not one."""
+def format_conversion_call(name, args, declared_type):
+    """The CrossGL text of a conversion or reinterpretation, or ``None`` when ``name`` is not one.
+
+    ``declared_type`` gives the source type of a variable, so that a ``double`` is not converted to ``f64`` again.
+    """
     name = _bare(name)
+    parameters, form = _NEAREST.get(name) or _WORDS.get(name) or ((), "")
+    if parameters and len(args) == len(parameters):
+        return form.format(
+            *(
+                arg if _is_double(kind, declared_type(arg)) else f"{kind}({arg})"
+                for kind, arg in zip(parameters, args)
+            )
+        )
     if len(args) != 1:
         return None
     if name in _REINTERPRETATIONS:
@@ -90,6 +134,12 @@ def format_half_conversion_call(converter, name, args):
     if name in _HALF_PAIRS and _HALF_PAIRS[name][0] == len(args):
         return pair([lane(*source) for source in _HALF_PAIRS[name][1]])
     return None
+
+
+def _is_double(kind, source_type):
+    # The HIP reader keeps the CrossGL name of a variable's type.
+    spelled = str(source_type).replace("const", "").strip()
+    return kind == "f64" and spelled in ("double", "f64")
 
 
 def _bare(name):

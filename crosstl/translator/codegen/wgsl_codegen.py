@@ -2228,6 +2228,8 @@ class WGSLCodeGen(
                     "bitfieldReverse",
                     "bitfieldExtract",
                     "bitfieldInsert",
+                    "frexp",
+                    "modf",
                 }
                 and expr.arguments
                 and not self.is_user_function_name(function_name)

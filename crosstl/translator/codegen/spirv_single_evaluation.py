@@ -16,16 +16,26 @@ runs its side effect twice. A :class:`SubscriptIndexMemo` records the index valu
 first visit and hands each one back, once, to the next visit of the same index node. Indices that
 can neither write nor call are lowered again as before, so their output is unchanged.
 
+The subscripts of one access are evaluated from left to right (C++17 [expr.sub], and what the other
+generators write), so ``a[n++][n]`` reads the second index after the step, and ``a[n][n++]`` the first
+one before it. The emitter lowers an access from its last subscript to its base.
+:func:`evaluates_in_order` therefore computes the subscripts of the base first when one of them has an
+effect, and hands their values to every visit of the base until the access is emitted.
+
 A memo is scoped to one declaration or one assignment expression and is pushed on a stack, so a
 nested declaration (for example inside an inlined function body) starts with an empty memo.
 """
 
 from contextlib import contextmanager
+from functools import wraps
 from typing import Dict, Iterator, List, Optional
+
+from ..ast import ArrayAccessNode, MemberAccessNode
 
 __all__ = [
     "SubscriptIndexMemo",
     "evaluate_subscript_index",
+    "evaluates_in_order",
     "recording_subscript_indices",
     "subscript_index_scope",
 ]
@@ -92,8 +102,49 @@ def recording_subscript_indices(generator) -> Iterator[None]:
         memo.recording = previous
 
 
+def _base_subscripts(access) -> List[object]:
+    """The indices of the accesses that ``access`` goes through, the first one first."""
+    found, base = [], access.array
+    while True:
+        if isinstance(base, MemberAccessNode):
+            base = base.object
+        elif isinstance(base, ArrayAccessNode):
+            found.append(base.index)
+            base = base.array
+        else:
+            return found[::-1]
+
+
+def evaluates_in_order(lower):
+    """Let ``lower(generator, access)`` see the values that the subscripts of the base have before its own."""
+
+    @wraps(lower)
+    def ordered(generator, access):
+        if type(access) is not ArrayAccessNode:
+            return lower(generator, access)
+        held = generator.held_subscript_values
+        waiting = [index for index in _base_subscripts(access) if id(index) not in held]
+        if not waiting or all(
+            generator.side_effect_free_call_argument(index)
+            for index in (*waiting, access.index)
+        ):
+            return lower(generator, access)
+        try:
+            for index in waiting:
+                held[id(index)] = evaluate_subscript_index(generator, index)
+            return lower(generator, access)
+        finally:
+            for index in waiting:
+                held.pop(id(index), None)
+
+    return ordered
+
+
 def evaluate_subscript_index(generator, index_expr):
     """Lower ``index_expr``, reusing the value a recorded first visit already computed."""
+    held = generator.held_subscript_values
+    if held and id(index_expr) in held:
+        return held[id(index_expr)]
     memo = _current_memo(generator)
     if memo is None or generator.side_effect_free_call_argument(index_expr):
         return generator.process_expression(index_expr)

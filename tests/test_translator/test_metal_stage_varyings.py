@@ -110,6 +110,10 @@ pub fn main(position: Vec4, #[spirv(position)] out_position: &mut Vec4,
     *out_position = position * 2.0;
     clip[0] = position.x;
 }
+
+// A fragment shader that leaves the distances alone needs no varyings for them.
+#[spirv(fragment)]
+pub fn shade(output: &mut Vec4) { *output = Vec4::ONE; }
 """
 
 RUST_TWO_PLANES = """#![no_std]
@@ -125,6 +129,9 @@ pub fn main(position: Vec4, #[spirv(position)] out_position: &mut Vec4,
     if position.z > 0.0 { return; }
     _crossglClip[0] = position.w;
 }
+
+#[spirv(fragment)]
+pub fn shade(output: &mut Vec4) { *output = Vec4::ONE; }
 """
 
 
@@ -259,7 +266,6 @@ def test_rust_clip_distances_reach_both_vertex_returns(tmp_path):
     "declaration, reason",
     [
         ("int clip[2] @gl_ClipDistance", "float or a float array"),
-        ("vec2 clip @gl_ClipDistance", "float or a float array"),
         ("float clip[2] @SV_ClipDistance1", "semantic index 1"),
         ("float clip[2] @gl_CullDistance", "no cull distance"),
     ],

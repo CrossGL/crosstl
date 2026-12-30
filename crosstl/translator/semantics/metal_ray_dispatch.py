@@ -1,13 +1,19 @@
-"""Ray generation dispatch values and ray flag constants spelled the way the Metal generator reads them.
+"""Ray tracing stages spelled the way the Metal generator reads them.
 
 A Metal ray tracing pipeline has no ray generation stage of its own: the host dispatches a compute kernel over the
 launch grid, and the kernel traces rays with ``intersector<>::intersect`` (Metal Shading Language Specification,
-section 6.18 "Ray-Tracing Functions"). CrossGL's ``ray_generation`` stage therefore becomes a ``kernel``, but the
-generator printed the GLSL launch built-ins (``gl_LaunchIDEXT``, ``gl_LaunchSizeEXT``) and the DXR intrinsics
-(``DispatchRaysIndex()``, ``DispatchRaysDimensions()``) verbatim, which MSL does not declare, and the GLSL ray flag
-constants (``gl_RayFlagsOpaqueEXT``) likewise.
+section 6.18 "Ray-Tracing Functions"). CrossGL's ``ray_generation`` stage therefore becomes a ``kernel``.
 
-:func:`lower_metal_ray_dispatch` rewrites them for the Metal target:
+A program that traces rays through hit and miss shaders, or that is one of those shaders
+(:func:`uses_metal_ray_pipeline`), becomes the functions of a pipeline, which :mod:`..codegen.metal_ray_pipeline`
+writes. For it, :func:`lower_metal_ray_dispatch` gives GLSL's ray interfaces their DXR form, so that the generator
+reads one spelling.
+
+Every other program calls its functions itself: a kernel that only intersects, an intersection stage that returns
+Metal's result, or a program that declares Metal function tables. The generator printed the GLSL launch built-ins
+(``gl_LaunchIDEXT``, ``gl_LaunchSizeEXT``) and the DXR intrinsics (``DispatchRaysIndex()``,
+``DispatchRaysDimensions()``) of such a program verbatim, which MSL does not declare, and the GLSL ray flag constants
+(``gl_RayFlagsOpaqueEXT``) likewise. :func:`lower_metal_ray_dispatch` rewrites them:
 
 * in a ray generation stage, the launch index becomes ``gl_GlobalInvocationID``, which the generator receives as
   the kernel's ``[[thread_position_in_grid]]``, and the launch size becomes ``gl_LaunchSizeEXT``, which it receives
@@ -36,21 +42,32 @@ Refused with :class:`MetalRayDispatchUnsupportedError`:
 
 from __future__ import annotations
 
+import re
+
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .dxr_ray_interfaces import declare_dxr_builtin_structs, defined_function_names
 from .hlsl_ray_interfaces import (
     _CONSTANTS,
+    RayInterfaceUnsupportedError,
     _attribute_names,
+    _functions,
     _literal_int,
     _location,
     _stage_label,
     _stages,
     _transform,
     _walk,
+    lower_glsl_ray_interfaces,
 )
+from .shader_records import is_shader_record_buffer
 
-__all__ = ["MetalRayDispatchUnsupportedError", "lower_metal_ray_dispatch"]
+__all__ = [
+    "MetalRayDispatchUnsupportedError",
+    "lower_metal_ray_dispatch",
+    "returns_nothing",
+    "uses_metal_ray_pipeline",
+]
 
 TARGETS = frozenset({"metal"})
 S = A.ShaderStage
@@ -63,6 +80,16 @@ _RAY_STAGES = frozenset(
         S.RAY_ANY_HIT,
         S.RAY_CALLABLE,
     }
+)
+# Stages that a trace or a call runs. Metal output writes them as functions of a ray tracing pipeline.
+_PIPELINE_STAGES = frozenset(
+    {"ray_closest_hit", "ray_any_hit", "ray_miss", "ray_callable"}
+)
+_METAL_RAY_TYPES = re.compile(
+    r"\b(?:\w+_function_table|primitive_acceleration_structure)\b"
+)
+_TRIANGLE_VERTICES = frozenset(
+    {"gl_HitTriangleVertexPositionsEXT", "gl_HitTriangleVertexPositionsNV"}
 )
 # Launch value spellings -> the name the Metal generator binds to a kernel attribute.
 _LAUNCH_INDEX = "gl_GlobalInvocationID"
@@ -237,12 +264,102 @@ def _refuse_traced_payloads(program, stage, functions):
                 )
 
 
+def _variables(program):
+    """The variables that the program and its stages declare."""
+    yield from getattr(program, "global_variables", None) or []
+    for stage in _stages(program):
+        yield from getattr(stage, "local_variables", None) or []
+
+
+def _uses_metal_ray_forms(program):
+    """Whether the program itself uses what only Metal has.
+
+    That is a function table, an acceleration structure of primitives, or a parameter in the ``ray_data`` space.
+    """
+    declarations = [
+        *_variables(program),
+        *(
+            parameter
+            for function in _functions(program)
+            for parameter in function.parameters or []
+        ),
+    ]
+    return any(
+        _METAL_RAY_TYPES.search(str(getattr(node, "param_type", None) or node.var_type))
+        or "ray_data" in _attribute_names(node)
+        for node in declarations
+        if isinstance(node, (A.VariableNode, A.ParameterNode))
+    )
+
+
+def returns_nothing(function):
+    return_type = getattr(function, "return_type", None)
+    return return_type is None or getattr(return_type, "name", None) == "void"
+
+
+def uses_metal_ray_pipeline(program) -> bool:
+    """Whether Metal output writes ``program`` as stages of a ray tracing pipeline (:mod:`.metal_ray_pipeline`).
+
+    A program that uses what only Metal has (:func:`_uses_metal_ray_forms`) keeps its scheme, and an intersection stage that
+    returns a value is a Metal intersection function already.
+    """
+    from ..codegen.stage_utils import collect_stage_entry_records
+
+    if not isinstance(program, A.ShaderNode):
+        return False
+    entries = collect_stage_entry_records(
+        program, None, _PIPELINE_STAGES | {"ray_intersection", "ray_generation"}
+    )
+    if not entries or _uses_metal_ray_forms(program):
+        return False
+    for _entry_id, stage, entry in entries:
+        if stage in _PIPELINE_STAGES:
+            return True
+        if stage == "ray_intersection" and returns_nothing(entry):
+            return True
+    if all(stage != "ray_generation" for _entry_id, stage, _entry in entries):
+        return False
+    return any(is_shader_record_buffer(node) for node in _variables(program)) or any(
+        isinstance(node, A.RayTracingOpNode)
+        and node.operation in {"TraceRay", "CallShader"}
+        for function in _functions(program)
+        for node in _walk(function)
+    )
+
+
+def _give_one_ray_spelling(program):
+    """Spell a ray tracing pipeline's interfaces as DXR does, which is what the Metal generator writes stages from."""
+    for stage in _stages(program):
+        if any(
+            isinstance(node, A.IdentifierNode) and node.name in _TRIANGLE_VERTICES
+            for node in _walk(stage)
+        ):
+            raise MetalRayDispatchUnsupportedError(
+                _stage_label(stage),
+                "hit-triangle-vertex-positions",
+                "Metal gives a hit shader the primitive's index and barycentric coordinates, not the positions of "
+                "its vertices (gl_HitTriangleVertexPositionsEXT); read them from the vertex buffer",
+            )
+    try:
+        lower_glsl_ray_interfaces(program, {"gl_CullMaskEXT"})
+    except RayInterfaceUnsupportedError as error:
+        raise MetalRayDispatchUnsupportedError(
+            error.stage, error.capability, error.detail
+        ) from error
+    declare_dxr_builtin_structs(program, (_TRIANGLE_ATTRIBUTES,))
+    return sum(
+        1 for stage in _stages(program) if getattr(stage, "stage", None) in _RAY_STAGES
+    )
+
+
 def lower_metal_ray_dispatch(program, target) -> int:
     """Rewrite ``program``'s ray launch values and ray flags for Metal; returns how many ray stages it visited."""
     if str(target or "").lower() not in TARGETS or not isinstance(
         program, A.ShaderNode
     ):
         return 0
+    if uses_metal_ray_pipeline(program):
+        return _give_one_ray_spelling(program)
     visited = 0
     defined = defined_function_names(program)
     for stage in _stages(program):

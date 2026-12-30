@@ -183,7 +183,11 @@ def _float_result(name, w, k, f):
 
 
 def _draw(name, k):
-    f = ((5 * k) % 16) * 0.5 - 3.75
+    return sample(name, k, k, ((5 * k) % 16) * 0.5 - 3.75)
+
+
+def sample(name, k, lane, f):
+    """Pack upload k and evaluate its result for a given input lane."""
     size = _LAYOUTS[name][0]
     w = tuple(((13 * i + 17 * k) % 31 - 15) * 0.25 for i in range(size))
     if name == "uniform-bool":
@@ -220,7 +224,7 @@ def _draw(name, k):
             + (unsigned[1] >> 24)
             - (unsigned[2] >> 24)
         )
-    return struct.pack(f"<{size}f", *w), _float_result(name, w, k, f)
+    return struct.pack(f"<{size}f", *w), _float_result(name, w, lane, f)
 
 
 @lru_cache(maxsize=len(NAMES))

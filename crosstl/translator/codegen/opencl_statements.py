@@ -132,14 +132,19 @@ class OpenCLStatementMixin:
 
     def local_declaration(self, node):
         qualifiers = set(getattr(node, "qualifiers", None) or [])
-        unknown = qualifiers - {"const", "mut", "thread"} - set(ADDRESS_SPACES)
+        unknown = (
+            qualifiers - {"const", "mut", "thread", "precise"} - set(ADDRESS_SPACES)
+        )
         if unknown:
             refuse(
                 f"declaration: the local '{node.name}' is {' '.join(sorted(unknown))}, which OpenCL C has no "
                 "lowering for inside a function"
             )
-        if getattr(node, "attributes", None):
+        attributes = getattr(node, "attributes", None)
+        if attributes and any(a.name != "precise" or a.arguments for a in attributes):
             refuse(f"declaration: the local '{node.name}' has attributes")
+        if attributes or "precise" in qualifiers:
+            self.precise_local = True
         if is_sampler_constructor(node.initial_value):
             t = convert_type(node.var_type, self.structs, self.constant_values)
             self.declare(node.name, Symbol(cl_name(node.name), t))

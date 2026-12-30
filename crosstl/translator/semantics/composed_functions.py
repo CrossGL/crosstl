@@ -20,7 +20,7 @@ import re
 from .. import ast as A
 from .helpers import HELPER_MARK, _parse, is_helper
 from .hub_types import HubType, call_name, iter_functions
-from .rewrite import call, child_slot_list, clone, get_child, set_child
+from .rewrite import call, clone, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["PREFIX", "lower_composed_functions"]
@@ -84,13 +84,8 @@ class _Composed(ScopedWalker):
         self.native = _NATIVE.get(target, frozenset()) | frozenset(self.scope.functions)
         self.needed = {}
 
-    def _walk(self, node):
-        super()._walk(node)
-        if isinstance(node, A.VariableNode):
-            self.visit(node)
-
-    def visit(self, node):
-        for field, key in child_slot_list(node):
+    def visit_slots(self, node, slots):
+        for field, key in slots:
             child = get_child(node, field, key)
             if not isinstance(child, A.FunctionCallNode):
                 continue
@@ -117,6 +112,8 @@ class _Composed(ScopedWalker):
             declared = getattr(self.scope.node_type(arguments[0]), "name", None)
             is_image = re.fullmatch(r"[iu]?image\w+", str(declared))
             return call("imageSamples", arguments) if is_image else None
+        if name not in _BIT_CASTS and name != "asfloat16":
+            return None
         value = self.scope.infer(arguments[0])
         if value is None or value.bits != 16:
             return None

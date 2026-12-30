@@ -194,6 +194,7 @@ def prepare(
                 spec_id_zero=case.spec_id_zero,
                 specialize_group_x=case.specialize_group_x,
                 d3d12_queue=case.d3d12_queue,
+                d3d12_cbv=case.d3d12_cbv,
             )
             if case.specialize_group_x and (
                 case.threads <= 0 or case.threads % abi["group"][0]
@@ -283,6 +284,12 @@ def prepare(
     if target == "hlsl":
         try:
             abi["resources"] = _resources(abi, reflection)
+            if case.d3d12_cbv is not None:
+                slot, space = case.d3d12_cbv
+                if reflection.get("cbvs") != [(f"cb{slot},space{space}", "1")]:
+                    raise InterfaceChanged(
+                        f"Expected DXIL to bind b{slot}, space{space}"
+                    )
             if queue := abi.get("d3d12_queue"):
                 if (
                     any(item["stride"] != 4 for item in abi["resources"])

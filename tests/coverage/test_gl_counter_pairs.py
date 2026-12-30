@@ -8,7 +8,7 @@ from tools.coverage import (
     execution,
     gles_counters,
     linking,
-    opengl_counter_pairs,
+    opengl_pairs,
     probes,
     runner,
 )
@@ -77,8 +77,8 @@ def test_only_matching_single_lane_counter_profiles_use_the_two_apis(language):
         ("atomicCounterIncrement(u0)", "atomicCounter(u0)"),
     ):
         assert not execution.executable(_mutate(row, 0, old, new))
-    assert not opengl_counter_pairs.applies(replace(row, into="spirv"))
-    assert not opengl_counter_pairs.applies(replace(row, direction="input", into=""))
+    assert not opengl_pairs.applies(replace(row, into="spirv"))
+    assert not opengl_pairs.applies(replace(row, direction="input", into=""))
 
 
 def test_neither_api_alone_can_replay_an_atomic_counter_pair(monkeypatch):
@@ -89,7 +89,7 @@ def test_neither_api_alone_can_replay_an_atomic_counter_pair(monkeypatch):
     for selected in (GL, ES, "vulkan-lavapipe", f"{GL}-to-{ES}-other,{ES}"):
         checked, used = execution.run([row], selected)
         assert not used and not checked[0].runtime
-        assert checked[0].unrun == opengl_counter_pairs.NOT_SELECTED
+        assert checked[0].unrun == opengl_pairs.NOT_SELECTED
         assert not execution.idle(checked)
 
 

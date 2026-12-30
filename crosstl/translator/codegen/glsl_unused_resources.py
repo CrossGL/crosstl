@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from copy import copy
 
-from ..ast import IdentifierNode
-from ..semantics.declared_types import dead_function_ids
+from ..ast import StageMap
+from ..semantics.declared_types import _referenced_names, dead_function_ids
 from ..semantics.hub_types import iter_functions
 
 __all__ = ["GENERATED", "without_unused_resources"]
@@ -20,8 +20,25 @@ __all__ = ["GENERATED", "without_unused_resources"]
 GENERATED = "resource_helper"
 
 
-def _names(node):
-    return {found.name for found in node.walk() if isinstance(found, IdentifierNode)}
+def _unused_helpers(program, dead, dropped):
+    """Exclude only unreachable helpers that would refer to a removed resource or helper."""
+    users = {}
+    removed = set()
+    pending = set(dropped)
+    for function in iter_functions(program):
+        if id(function) not in dead:
+            continue
+        if GENERATED in function.annotations:
+            removed.add(id(function))
+            pending.add(function.name)
+        else:
+            for name in _referenced_names(function, ()):
+                users.setdefault(name, []).append(function)
+    while pending:
+        for function in users.pop(pending.pop(), ()):
+            removed.add(id(function))
+            pending.add(function.name)
+    return removed
 
 
 def without_unused_resources(program, is_unsupported):
@@ -38,7 +55,7 @@ def without_unused_resources(program, is_unsupported):
     used = set()
     for function in iter_functions(program):
         if id(function) not in dead:
-            used |= _names(function)
+            used |= _referenced_names(function, ())
     dropped = {variable.name for variable in unsupported if variable.name not in used}
     if not dropped:
         return program
@@ -48,10 +65,18 @@ def without_unused_resources(program, is_unsupported):
         for variable in variables
         if getattr(variable, "name", None) not in dropped
     ]
-    kept.functions = [
-        function
-        for function in program.functions
-        if id(function) not in dead
-        or not (dropped & _names(function) or GENERATED in function.annotations)
-    ]
+    if not dead:
+        return kept
+    removed = _unused_helpers(program, dead, dropped)
+    kept.functions = [f for f in program.functions if id(f) not in removed]
+    # GLSL imports put helpers on the stage. Preserve duplicate stages and
+    # avoid mutating the stage shared with other entry points or targets.
+    kept.stages = StageMap()
+    for key, stage in program.stages.items():
+        if any(id(f) in removed for f in stage.local_functions):
+            stage = copy(stage)
+            stage.local_functions = [
+                f for f in stage.local_functions if id(f) not in removed
+            ]
+        kept.stages.append(key, stage)
     return kept

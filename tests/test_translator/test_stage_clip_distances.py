@@ -2,8 +2,8 @@
 
 HLSL declares each clip or cull distance as its own float or float vector, ``SV_ClipDistanceN``; DXC packs them
 into the one SPIR-V ``ClipDistance`` array in ascending semantic index. CrossGL keeps the index
-(``gl_ClipDistanceN``), and GLSL and SPIR-V write every value to the elements DXC gives it. Metal, which has a
-single ``[[clip_distance]]`` float or float array and no cull distances, refuses what it cannot express.
+(``gl_ClipDistanceN``), and GLSL, SPIR-V and Metal write every value to the elements DXC gives it. A Metal fragment
+function reads them as user varyings. Metal has no cull distances, so those are refused.
 """
 
 import re
@@ -18,6 +18,7 @@ from crosstl.translator.codegen.stage_distance_layout import (
     distance_layout,
     distance_semantic,
 )
+from tests.metal_compiler import compile_where_available
 
 VERTEX_HLSL = """
 struct VSInput { float4 Pos : POSITION0; };
@@ -56,11 +57,11 @@ float4 main(PSInput input) : SV_TARGET
 """
 
 
-def _translate(tmp_path, source, name, backend):
+def _translate(tmp_path, source, name, backend, source_backend="directx"):
     path = tmp_path / name
     path.write_text(source)
     return crosstl.translate(
-        str(path), backend=backend, format_output=False, source_backend="directx"
+        str(path), backend=backend, format_output=False, source_backend=source_backend
     )
 
 
@@ -213,10 +214,9 @@ def test_spirv_fragment_inputs_load_their_elements(tmp_path):
     _spirv_val(tmp_path, code)
 
 
-def test_metal_keeps_a_single_scalar_clip_distance(tmp_path):
-    source = """
+SCALAR_HLSL = """
 struct VSOutput { float4 Pos : SV_POSITION; float Clip : SV_ClipDistance0; };
-VSOutput main(float4 pos : POSITION0)
+VSOutput VSMain(float4 pos : POSITION0)
 {
     VSOutput output;
     output.Pos = pos;
@@ -224,38 +224,124 @@ VSOutput main(float4 pos : POSITION0)
     return output;
 }
 """
-    code = _translate(tmp_path, source, "clip.vert", "metal")
+
+
+def test_metal_keeps_a_distance_that_no_fragment_shader_reads(tmp_path):
+    source = SCALAR_HLSL + "float4 PSMain() : SV_Target { return 1; }"
+    code = _translate(tmp_path, source, "clip.hlsl", "metal")
 
     assert "float Clip [[clip_distance]];" in code
+    assert "user(clip" not in code
+
+
+def _members(code, struct):
+    body = re.search(rf"struct {struct} \{{(.*?)\n\}};", code, re.S).group(1)
+    return [line.strip() for line in body.strip().splitlines()]
+
+
+VARYINGS = [f"float clipDistance{index} [[user(clip{index})]];" for index in range(3)]
+
+
+def test_metal_packs_the_distances_in_the_order_of_their_indices(tmp_path):
+    source = VERTEX_HLSL.replace("float Cull : SV_CullDistance0;", "").replace(
+        "output.Cull = input.Pos.w;", ""
+    )
+    code = _translate(tmp_path, source, "clip.vert.hlsl", "metal")
+
+    # The fragment shader may be in another file, so the values are varyings too.
+    assert _members(code, "VSOutputInterface") == [
+        "float4 Pos [[position]];",
+        "float3 Normal [[user(NORMAL0)]];",
+        "float clipDistances [[clip_distance]][3];",
+        *VARYINGS,
+    ]
+    for index, value in enumerate(("Lower[0]", "Lower[1]", "Upper")):
+        assert f"stage_output.clipDistances[{index}] = output.{value};" in code
+        assert f"stage_output.clipDistance{index} = output.{value};" in code
+    compile_where_available(tmp_path, code)
+
+
+def test_a_metal_fragment_function_reads_varyings(tmp_path):
+    code = _translate(tmp_path, FRAGMENT_HLSL, "clip.frag.hlsl", "metal")
+
+    assert "clip_distance" not in code
+    assert _members(code, "PSInputFragmentInput") == [
+        "float4 Pos [[position]];",
+        "float3 Normal [[user(NORMAL0)]];",
+        *VARYINGS,
+    ]
+    for index, value in enumerate(("Lower[0]", "Lower[1]", "Upper")):
+        assert f"input.{value} = input_interface.clipDistance{index};" in code
+    compile_where_available(tmp_path, code)
+
+
+PARAMETERS_HLSL = """
+float4 VSMain(float4 p : POSITION, out float2 b : SV_ClipDistance1, out float a : SV_ClipDistance0) : SV_Position
+{
+    b = p.xy;
+    a = p.z;
+    if (p.w > 2) return p * 2;
+    return p;
+}
+float4 PSMain(float4 p : SV_Position, float2 b : SV_ClipDistance1, float a : SV_ClipDistance0) : SV_Target
+{
+    return float4(b, a, 1);
+}
+"""
+GLSL_VERTEX = """#version 450
+layout(location = 0) in vec4 p;
+out float gl_ClipDistance[3];
+void main() { gl_Position = p; for (int i = 0; i < 3; i++) gl_ClipDistance[i] = p[i]; }
+"""
+GLSL_FRAGMENT = """#version 450
+in float gl_ClipDistance[3];
+layout(location = 0) out vec4 color;
+void main() { color = vec4(gl_ClipDistance[0], gl_ClipDistance[1], gl_ClipDistance[2], 1); }
+"""
+MESH_HLSL = """
+struct Corner { float4 position : SV_Position; float2 a : SV_ClipDistance0; float b : SV_ClipDistance1; };
+[outputtopology("triangle")] [numthreads(1, 1, 1)]
+void main(out indices uint3 triangles[1], out vertices Corner corners[3]) {
+    SetMeshOutputCounts(3, 1);
+    for (uint i = 0; i < 3; i++) { Corner c; c.position = i; c.a = i; c.b = 1; corners[i] = c; }
+    triangles[0] = uint3(0, 1, 2);
+}
+"""
 
 
 @pytest.mark.parametrize(
-    "source, reason",
+    "name, source, clips, reads",
     [
-        (
-            VERTEX_HLSL.replace("float Upper : SV_ClipDistance1;", "").replace(
-                "output.Upper = input.Pos.z;", ""
-            ),
-            "is a float or a float array, not 'float2'",
-        ),
-        (
-            VERTEX_HLSL.replace("float2 Lower", "float Lower").replace(
-                "float2(input.Pos.x, input.Pos.y)", "input.Pos.x"
-            ),
-            "semantic index 1",
-        ),
-        (
-            VERTEX_HLSL.replace("float2 Lower", "float Lower")
-            .replace("float2(input.Pos.x, input.Pos.y)", "input.Pos.x")
-            .replace("float Upper : SV_ClipDistance1;", "")
-            .replace("output.Upper = input.Pos.z;", ""),
-            "no cull distance attribute",
-        ),
+        ("both.hlsl", PARAMETERS_HLSL, True, True),
+        ("clip.vert", GLSL_VERTEX, True, False),
+        ("clip.frag", GLSL_FRAGMENT, False, True),
+        ("mesh.hlsl", MESH_HLSL, True, False),
     ],
 )
-def test_metal_refuses_distances_it_cannot_express(tmp_path, source, reason):
-    with pytest.raises(MetalVaryingLinkError, match=re.escape(reason)):
-        _translate(tmp_path, source, "clip.vert", "metal")
+def test_metal_stages_of_each_form_agree_on_the_varyings(
+    tmp_path, name, source, clips, reads
+):
+    code = _translate(tmp_path, source, name, "metal", None)
+    assert code.count("[[clip_distance]][3];") == clips
+    for varying in VARYINGS:
+        assert code.count(varying) == clips + reads
+    compile_where_available(tmp_path, code)
+
+
+def test_metal_programs_keep_their_own_form(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Out { float4 position [[position]]; float clip [[clip_distance]] [2]; };
+vertex Out vs(uint i [[vertex_id]]) { Out o; o.position = float(i); o.clip[0] = o.clip[1] = 1; return o; }
+"""
+    code = _translate(tmp_path, source, "clip.metal", "metal", None)
+    assert "float clip [[clip_distance]][2];" in code
+    assert "user(clip" not in code
+
+
+def test_metal_refuses_cull_distances(tmp_path):
+    with pytest.raises(MetalVaryingLinkError, match="no cull distance attribute"):
+        _translate(tmp_path, VERTEX_HLSL, "clip.vert", "metal")
 
 
 CALL_RETURN_HLSL = """
@@ -263,6 +349,29 @@ struct VSOutput { float4 Pos : SV_POSITION; float2 Clip : SV_ClipDistance0; floa
 VSOutput make(float4 p) { VSOutput o; o.Pos = p; o.Clip = p.xy; o.N = p.xyz; return o; }
 VSOutput main(float4 p : POSITION0) { return make(p); }
 """
+
+
+def test_glsl_distance_parameters_fill_and_read_the_arrays(tmp_path):
+    source = PARAMETERS_HLSL.replace(
+        "out float a : SV_ClipDistance0",
+        "out float a : SV_ClipDistance0, out float c : SV_CullDistance",
+    ).replace("a = p.z;", "a = p.z; c = p.w;")
+    vertex, fragment = source.split("float4 PSMain")
+
+    code = _translate(tmp_path, vertex, "parameters.vert.hlsl", "opengl")
+    stores = ("a", "b[0]", "b[1]")
+    for index, value in enumerate(stores):
+        # Both returns write them.
+        assert code.count(f"gl_ClipDistance[{index}] = {value};") == 2
+    assert code.count("gl_CullDistance[0] = c;") == 2
+    _glslang(tmp_path, code, "vert")
+
+    code = _translate(
+        tmp_path, "float4 PSMain" + fragment, "parameters.frag.hlsl", "opengl"
+    )
+    for index, value in enumerate(stores):
+        assert f"{value} = gl_ClipDistance[{index}];" in code
+    _glslang(tmp_path, code, "frag")
 
 
 def test_glsl_entry_returning_a_call_copies_every_output(tmp_path):

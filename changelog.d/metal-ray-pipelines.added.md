@@ -1,0 +1,2 @@
+- Ray tracing pipelines from HLSL, GLSL, SPIR-V and Slang translate to Metal: closest-hit, miss and callable shaders become visible functions, any-hit and intersection shaders intersection functions, and record arrays replace the shader binding table.
+- Shader records (`shaderRecordEXT`, `[[vk::shader_record_ext]]`) translate to Metal.

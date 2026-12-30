@@ -142,6 +142,15 @@ class NativeUnions:
         self.unions[node.name] = union
         return union
 
+    def member_declaration(self, member, declaration):
+        """Keep volatile on the selected view without qualifying the whole union."""
+        if (
+            self.attribute(member, "union_member_layout") is not None
+            and self.attribute(member, "volatile") is not None
+        ):
+            return f"volatile {declaration}"
+        return declaration
+
     def struct_keyword(self, node):
         """``union`` with any ``alignas`` it needs for a union-layout struct, otherwise ``struct``."""
         union = self.union(node)

@@ -172,8 +172,9 @@ def test_shader_record_reaches_glsl_without_a_binding(tmp_path, source):
         assert result.returncode == 0, result.stdout
 
 
-# HLSL declares the record through a local root signature (tests/test_translator/test_hlsl_shader_records.py).
-@pytest.mark.parametrize("backend", ["metal"])
+# HLSL declares the record through a local root signature (tests/test_translator/test_hlsl_shader_records.py), Metal
+# output through a pointer in the record that the host fills (tests/test_translator/test_metal_ray_pipeline.py).
+@pytest.mark.parametrize("backend", ["wgsl"])
 def test_shader_record_is_refused_without_a_shader_binding_table(tmp_path, backend):
     with pytest.raises(ShaderRecordBufferUnsupportedError, match="shaderRecordEXT"):
         crosstl.translate(
