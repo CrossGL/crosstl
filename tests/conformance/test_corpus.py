@@ -983,3 +983,25 @@ def test_mlx_nax_units_declare_the_layout_they_assume(tmp_path):
     )
     assert result["status"] == "translated"
     assert seen["source_options"] == {"cooperative_tensor_layout": "fragments_16x16"}
+
+
+@pytest.mark.parametrize("returned", [(), ("k0",), ("k0", "k1"), ("k0", "k2", "k1")])
+def test_a_sample_requires_the_exact_selected_entries(monkeypatch, returned):
+    import crosstl
+    from crosstl import translation_artifacts
+
+    from .corpus.kernel_samples import translate_sample
+
+    def discover(*args, **kwargs):
+        return [("compute", name) for name in ("k0", "k1", "k2")]
+
+    def translate(source, backend, names, **kwargs):
+        assert names == ["k0", "k2"]
+        return dict.fromkeys(returned, "void main() {}")
+
+    monkeypatch.setattr(
+        translation_artifacts, "discovered_repeated_stage_entries", discover
+    )
+    monkeypatch.setattr(crosstl, "translate_entries", translate)
+    with pytest.raises(ValueError, match="selected kernels"):
+        translate_sample("many.metal", "opengl", 2)

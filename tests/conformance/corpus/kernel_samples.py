@@ -39,6 +39,10 @@ def translate_sample(source, backend, count, format_output=False, **options):
     artifacts = translate_entries(
         source, backend, names, format_output=format_output, **options
     )
+    if artifacts.keys() != set(names):
+        raise ValueError(
+            f"Translation did not return exactly the selected kernels of {source}"
+        )
     return (
         tuple(
             TranslationArtifact(code, name, stages[name])
