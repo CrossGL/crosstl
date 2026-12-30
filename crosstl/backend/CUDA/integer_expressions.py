@@ -21,6 +21,7 @@ from ..common_ast import (
 )
 from .arithmetic_types import arithmetic_type, literal_type, promoted_type
 from .array_extents import IntegerConstants, fold_integer_constant
+from .parameter_defaults import parameter_default
 from .record_types import parameter_name, parameter_type
 
 __all__ = [
@@ -328,14 +329,24 @@ class _Evaluator:
             return folded[0], UNSIGNED_LONG
         known = self.function(name)
         if known is not None:
-            return self.returned(*known, [self.value(item) for item in arguments])
+            written = arguments[
+                : len(arguments) - getattr(node, "defaulted", 0)
+            ]  # without the defaults that the importer has added
+            return self.returned(*known, [self.value(item) for item in written])
         return self.cast(self.converted_type(node), arguments[0])
 
     def returned(self, function, lookup, functions, arguments):
         """The value that a ``constexpr`` function returns ([dcl.constexpr]), whose names are those of its own place."""
         parameters = function.params or []
-        if len(parameters) != len(arguments) or function.body is None:
+        if len(parameters) < len(arguments) or function.body is None:
             raise _Unknown
+        # A default argument is evaluated where the function is declared ([dcl.fct.default]p5).
+        declared = _Evaluator(lookup, functions, self.depth + 1)
+        for parameter in parameters[len(arguments) :]:
+            default = parameter_default(parameter)
+            if default is None:
+                raise _Unknown
+            arguments.append(declared.value(default))
         names = {}
         for parameter, (number, _) in zip(parameters, arguments):
             vtype = parameter_type(parameter)

@@ -378,6 +378,109 @@ HIP_CASES = {
         [15, 0],
     ),
 }
+# A structure with a member ``M``, and constants ``M`` and functions of the program that its members read.
+SPACE = (
+    "namespace oo { constexpr int M = 7; namespace in { constexpr int K = 9; } "
+    "constexpr int two(int i) { return i * 2; } } "
+)
+READ = (
+    "constexpr int M = 6; constexpr int read(int i, int j = M) { return i + j; } "
+    "constexpr int nested(int i, int j = read(1)) { return i * j; } "
+    "constexpr int through(int M) { return read(M); } "
+)
+BOTH = "S s{}; o[0] = s.f(); o[1] = S::C;"
+
+
+def reader(members, result="C"):
+    return "struct S {{ int a = 1; {} __device__ int f() {{ return {}; }} }};".format(
+        members,
+        result,
+    )
+
+
+CASES |= {
+    name: (before, BOTH, expected)
+    for name, before, expected in (
+        ("a qualified name", SPACE + reader("enum { M = 3, C = oo::M };"), [7, 7]),
+        (
+            "a name from the outermost scope",
+            SPACE + reader("enum { M = 3, C = ::oo::M * 10 + M };"),
+            [73, 73],
+        ),
+        (
+            "a name of a nested namespace",
+            SPACE + reader("enum { K = 3, C = oo::in::K };"),
+            [9, 9],
+        ),
+        (
+            "a name of a namespace alias",
+            SPACE + "namespace q = oo; " + reader("enum { M = 3, C = q::M };"),
+            [7, 7],
+        ),
+        (
+            "a qualified function",
+            SPACE + reader("enum { two = 3, C = oo::two(two) };"),
+            [6, 6],
+        ),
+        (
+            "a qualified name before the member",
+            SPACE + reader("enum { C = oo::M }; enum { M = 3 };"),
+            [7, 7],
+        ),
+        (
+            "a qualified name and a static member",
+            SPACE + reader("static constexpr int M = 3; enum { C = oo::M };"),
+            [7, 7],
+        ),
+        (
+            "a qualified name and an inherited member",
+            SPACE
+            + "struct B { enum { M = 3 }; }; struct T : B { enum { C = oo::M }; int a; }; "
+            + reader("enum { C = T::C };"),
+            [7, 7],
+        ),
+        (
+            "a qualified name in a member function",
+            SPACE + reader("enum { M = 3, C = 1 };", "oo::M * 10 + M"),
+            [73, 1],
+        ),
+        (
+            "a qualified name in a function defined outside",
+            SPACE
+            + "struct S { int a = 1; enum { M = 3, C = oo::M }; __device__ int f(); }; "
+            "__device__ int S::f() { return oo::M * 10 + M; }",
+            [73, 7],
+        ),
+        (
+            "a qualified name and members of other structures",
+            SPACE
+            + "struct Z { enum { M = 3 }; }; "
+            + reader("enum class E { M = 4 }; enum { C = oo::M };", "oo::M"),
+            [7, 7],
+        ),
+        ("a default argument", READ + reader("enum { M = 3, C = read(M) };"), [9, 9]),
+        (
+            "an argument in place of the default",
+            READ + reader("enum { M = 3, C = read(M, M) };"),
+            [6, 6],
+        ),
+        (
+            "a default argument that calls a function",
+            READ + reader("enum { M = 3, C = nested(M) };"),
+            [21, 21],
+        ),
+        (
+            "a default argument in a called function",
+            READ + reader("enum { M = 3, C = through(M) };"),
+            [9, 9],
+        ),
+        (
+            "a default argument in a member function",
+            READ + reader("enum { M = 3, C = 1 };", "read(M)"),
+            [9, 1],
+        ),
+    )
+}
 # Enumerations that cannot be read, and what the message says about them.
 REFUSED = {
     "value": (
@@ -420,6 +523,15 @@ def test_an_enumeration_that_cannot_be_read_is_refused(
     path = tmp_path / f"program.{extension}"
     path.write_text(KERNEL % (before, body), encoding="utf-8")
     with pytest.raises(ValueError, match=message):
+        crosstl.translate(str(path), backend="cuda")
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+def test_a_qualified_name_does_not_read_the_field_that_hides_it(tmp_path, extension):
+    path = tmp_path / f"program.{extension}"
+    before = SPACE + reader("int M = 3; enum { C = 1 };", "oo::M")
+    path.write_text(KERNEL % (before, BOTH), encoding="utf-8")
+    with pytest.raises(SyntaxError, match="'::'"):
         crosstl.translate(str(path), backend="cuda")
 
 

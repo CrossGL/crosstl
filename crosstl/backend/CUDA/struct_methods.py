@@ -282,10 +282,11 @@ class _MemberContext:
         }
         # A parameter hides a data member of the same name throughout the body ([basic.scope.param]); the member
         # stays reachable through ``this->``.
-        self.fields = set(fields) - params
-        self.static_fields = lowering.static_fields.get(self.owner, set()) - params
+        gone = params | lowering.folded_fields.get(self.owner, set())
+        self.fields = set(fields) - gone
+        self.static_fields = lowering.static_fields.get(self.owner, set()) - gone
         self.hidden_methods = params & set(own_methods)
-        hidden = sorted(locals_ & (set(fields) | set(own_methods)))
+        hidden = sorted(locals_ & ((set(fields) - gone) | set(own_methods)))
         if hidden:
             self.refuse(
                 f"declares a local that hides member '{hidden[0]}'; CrossGL names the "
@@ -407,6 +408,15 @@ class _StructMethodLowering:
         }
         for name, fields in self.fields.items():
             self.fields[name] = record_types.with_anonymous_members(fields, self.fields)
+        # The member functions have the numbers of these already.
+        self.folded_fields = {
+            name: {
+                str(member.name)
+                for member in getattr(struct, "members", None) or []
+                if getattr(member, "folded", False)
+            }
+            for name, struct in self.records.items()
+        }
         self.static_fields = {
             name: {
                 str(member.name)

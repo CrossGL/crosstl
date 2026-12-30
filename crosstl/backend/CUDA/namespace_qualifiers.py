@@ -14,6 +14,8 @@ qualifier stays when it names a namespace the program does not declare (``std::`
 the name after it is not mentioned in any block of that namespace (a library member of a reopened ``std``), and in
 ``using`` declarations and namespace alias definitions, which the parsers read themselves.
 
+Where a structure has a member with the name, ``cfg::KM`` becomes ``::KM``, which still names the one in the program.
+
 Because the members share one program scope, two namespaces, or a namespace and the global namespace, that declare
 the same name would declare it twice. :func:`refuse_namespace_member_collisions` refuses that program with
 :class:`NamespaceMemberCollisionError` instead of writing both declarations.
@@ -22,6 +24,7 @@ the same name would declare it twice. :func:`refuse_namespace_member_collisions`
 from __future__ import annotations
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .hidden_names import HiddenNames
 
 __all__ = [
     "NamespaceMemberCollisionError",
@@ -189,6 +192,10 @@ def strip_namespace_qualifiers(tokens, kind, value):
         return list(tokens), NamespaceScopes(paths)
 
     # Pass 2: drop each qualifier that names a user namespace.
+    hidden = HiddenNames(
+        [kinds[index] == "IDENTIFIER" for index in significant],
+        [values[index] for index in significant],
+    )
     dropped = set()
     declarators = {}
     for offset, index in enumerate(significant):
@@ -224,6 +231,8 @@ def strip_namespace_qualifiers(tokens, kind, value):
             continue
         name_index = significant[name_offset]
         dropped.update(range(index, name_index))
+        if hidden.hides(offset, name_value):
+            dropped.discard(significant[name_offset - 1])
         if namespace_scope[index]:
             declarators[name_index] = (resolved, name_value)
 
