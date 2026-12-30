@@ -1,0 +1,157 @@
+"""Check the original one-output fragment and an independent image with UV gradients."""
+
+from __future__ import annotations
+
+import ctypes
+import re
+from contextlib import ExitStack
+
+from . import gles_draw
+from . import gles_fragment_textures as texture
+from . import gles_fragments
+
+_LAYOUT = "sampler2D at unit 8 with five RGBA32F levels"
+LAYOUT = f"{_LAYOUT}, one fragment writing storage slot 1 from slot 0, and a separate guarded 4x4 gradient draw"
+_U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
+_SIZE, _PTR = ctypes.c_ssize_t, ctypes.c_void_p
+_STORAGE = 0x90D2
+_SIDE = gles_draw.SIDE
+
+
+def supports(feature):
+    return feature.group == "texture-functions" and texture.accepts(feature, pair=True)
+
+
+def _shape(text, *, gradient):
+    """Only these two layouts have slots, extents and invocation counts known to the host."""
+    text = text.replace("precision highp sampler2D;", "", 1)
+    text, count = re.subn(
+        r"layout\(binding = 8\) uniform (?:highp )?sampler2D u0;", "", text, count=1
+    )
+    if not count or len(re.findall(r"layout\(location = 0\) out vec4 \w+;", text)) != 1:
+        return False
+    text = text.replace("uint i = 0u;", "", 1)
+    if gradient:
+        declaration = "layout(location = 0) in vec2 uv;"
+        if declaration not in text:
+            return False
+        text = text.replace(declaration, "", 1)
+    else:
+        for slot, field in enumerate(("float fin", "vec4 outp")):
+            block = rf"layout\(std430, binding = {slot}\) buffer B{slot} {{\s*{field}\[\];\s*}}(?: b{slot})?;"
+            text, count = re.subn(block, "", text, count=1)
+            if not count:
+                return False
+        # The original always addresses the first vector. Leave enough space for
+        # adjacent-write controls and never run an unbounded subscript.
+        text = re.sub(r"\[(?:\(?i(?: \+ [012]u)?\)?)\]", "", text)
+    return len(re.findall(r"\bout\b", text)) == 1 and not re.search(
+        r"\[|\b(?:i|uniform|buffer|in|inout|shared|atomic\w*|sampler\w*|image\w*|gl_SampleMask|for|while|do)\b",
+        text,
+    )
+
+
+def _contents(gl, buffer, size):
+    gl("glBindBuffer", None, _U, _U)(_STORAGE, buffer)
+    pointer = gl("glMapBufferRange", _PTR, _U, _SIZE, _SIZE, _U)(_STORAGE, 0, size, 1)
+    if not pointer:
+        raise RuntimeError("unable to read fragment storage")
+    try:
+        return ctypes.string_at(pointer, size)
+    finally:
+        if not gl("glUnmapBuffer", ctypes.c_ubyte, _U)(_STORAGE):
+            raise RuntimeError("fragment storage mapping failed")
+
+
+def _original(driver, source, name):
+    """One triangle over a single-sample 1x1 viewport has just one writer for outp[0]."""
+    import numpy as np
+
+    from . import execution
+
+    gl = driver._gl
+    with ExitStack() as stack:
+        gles_draw.prepare(driver, stack)
+        program, reverse = gles_fragments._program(driver, stack, source, name)
+        texture.bind(driver, stack, program, False)
+        locations = gles_draw.targets(driver, stack, 1)
+        gl("glViewport", None, _I, _I, _I, _I)(2, 3, 1, 1)
+        bind = gl("glBindBuffer", None, _U, _U)
+        assign = gl("glBindBufferBase", None, _U, _U, _U)
+        allocate = gl("glBufferData", None, _U, _SIZE, _PTR, _U)
+        # Deleting the temporary buffers restores empty generic and indexed bindings.
+        state = _I()
+        gl("glGetIntegerv", None, _U, _PTR)(0x90D3, ctypes.byref(state))
+        if state.value:
+            raise RuntimeError("fragment storage requires an idle buffer binding")
+        for slot in (0, 1):
+            gl("glGetIntegeri_v", None, _U, _U, _PTR)(0x90D3, slot, ctypes.byref(state))
+            if state.value:
+                raise RuntimeError(f"fragment storage binding {slot} is busy")
+        buffers = [gles_draw.new(gl, stack, "Buffers") for _ in range(2)]
+        for frame, (x, y, q) in enumerate(((5.5, 12.5, 2.0), (13.5, 3.5, 4.0))):
+            texture.upload(driver, frame)
+            coords = np.full(64, -33.0, np.float32)
+            coords[:3] = (x / 16, y / 16, q)
+            output = np.full(64, -431.0, np.float32)
+            for slot, data in enumerate((coords, output)):
+                bind(_STORAGE, buffers[slot])
+                allocate(_STORAGE, data.nbytes, data.ctypes.data, 0x88E8)
+                assign(_STORAGE, slot, buffers[slot])
+            clear = (-8.0, -7.0, -6.0, -5.0)
+            gl("glClearBufferfv", None, _U, _I, _PTR)(0x1800, 0, (_F * 4)(*clear))
+            gl("glUniform1i", None, _I, _I)(reverse, frame)
+            gl("glDrawArrays", None, _U, _I, _I)(4, 0, 3)
+            # Make shader stores visible to the host mapping before reusing either buffer.
+            gl("glMemoryBarrier", None, _U)(0x200 | 0x2000)
+            pixels = np.full((_SIDE, _SIDE, 4), np.nan, np.float32)
+            gl("glReadBuffer", None, _U)(locations[0])
+            gl("glReadPixels", None, _I, _I, _I, _I, _U, _U, _PTR)(
+                0, 0, _SIDE, _SIDE, 0x1908, 0x1406, pixels.ctypes.data
+            )
+            expected = np.full_like(pixels, clear)
+            expected[3, 2] = 0.0
+            # Constant UVs select the base level. The original uses a zero offset.
+            divisor = q if "Proj" in name else 1.0
+            texel = int(y / divisor) * 16 + int(x / divisor)
+            output[:4] = frame * 8192 + 4 * texel + np.arange(1, 5)
+            read = _contents(gl, buffers[0], coords.nbytes)
+            written = _contents(gl, buffers[1], output.nbytes)
+            if error := gl("glGetError", _U)():
+                raise RuntimeError(hex(error))
+            if read != coords.tobytes() or written[16:] != output[4:].tobytes():
+                return execution._BROKEN["memory-corruption"]
+            if (
+                written[:16] != output[:4].tobytes()
+                or pixels.tobytes() != expected.tobytes()
+            ):
+                return f"{execution.DIVERGED}\nThe single fragment or its stored sample differs on draw {frame}."
+    return ""
+
+
+def compare(driver, source, gradient, name):
+    from . import execution
+
+    if not _shape(source, gradient=False) or not _shape(gradient, gradient=True):
+        return {"unrun": "unexpected fragment sampler layout"}
+    try:
+        import numpy as np
+
+        wrong = _original(driver, source, name)
+        if error := driver._gl("glGetError", _U)():
+            raise RuntimeError(hex(error))
+        if wrong:
+            return {"wrong": wrong}
+        actual = gles_fragments._read(driver, gradient, name)
+        expected = gles_fragments._expected(name)
+    except (ImportError, ValueError, RuntimeError) as error:
+        return {"unrun": f"sampler draw failed\n{str(error)[:400]}"}
+    different = actual.view(np.uint32) != expected.view(np.uint32)
+    if different.any():
+        frame, _, y, x, lane = np.argwhere(different)[0]
+        return {
+            "wrong": (
+                f"{execution.DIVERGED}\nGradient draw {frame}, pixel ({x}, {y}), channel {lane} differs."
+            )
+        }
+    return {"matched": True, "gradient": True}

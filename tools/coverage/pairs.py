@@ -744,6 +744,45 @@ def _direct_compute(row, probe):
     )
 
 
+def _sampler_pair(row: Result, probe: probes.Probe, translated: str) -> Result:
+    """Keep the validated storage probe. A second translation tests nonzero offsets and implicit LOD."""
+    from . import gles_fragment_textures
+
+    f, target = row.feature, row.into
+    row = replace(row, sources=(probe.source, translated))
+    source = f.language
+    if not validators.available(source):
+        return replace(row, unrun=f"missing {source} fragment validator")
+    dialect = probes.DIALECTS[source]
+    companion = gles_fragment_textures.source(f.name, dialect)
+    folder = f"to-{target}"
+    runner._keep(f, folder, source, "gradient.frag", companion)
+    for label, text in (("original", probe.source), ("gradient", companion)):
+        verdict = runner._validated(source, text, "fragment", probe.entry)
+        if not verdict.accepted:
+            return replace(
+                row,
+                unrun=f"the native {label} fragment failed validation\n{verdict.log}",
+            )
+    try:
+        other = runner.translate(
+            companion,
+            probe.suffix,
+            runner.OUTPUT_BACKENDS[target],
+            runner.INPUT_BACKENDS[source],
+            **runner.probe_options(f),
+        )
+    except (runner.Broken, runner.Refused) as error:
+        return replace(row, unrun=f"the gradient probe did not translate\n{error}")
+    runner._keep(f, folder, source, "translated-gradient.frag", other)
+    verdict = runner._validated(target, other, "fragment")
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"the translated gradient failed validation\n{verdict.log}"
+        )
+    return replace(row, sampler_colors=(companion, other))
+
+
 def run_pair(
     feature: Feature,
     source: str,
@@ -879,6 +918,20 @@ def run_pair(
         ignored = spirv_input.ignores_nan(partner, translated)
         if ignored:
             return result("wrong", ignored)
+    if (
+        stage == "fragment"
+        and feature.language == source
+        and {source, target} == {"gles", "glsl"}
+    ):
+        from . import opengl_sampler_pairs
+
+        if (
+            partner.language == target
+            and feature.name == partner.name
+            and opengl_sampler_pairs.supports(feature)
+            and opengl_sampler_pairs.supports(partner)
+        ):
+            return _sampler_pair(result("supported"), probe, translated)
     if stage != "compute":
         checked = result("supported")
         if (

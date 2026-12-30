@@ -414,6 +414,10 @@ class Result:
     # In matrix comparisons with a target-language reference, kernel-scope buffer parameters
     # follow the source's program-scope constant bindings. The reference keeps its own slots.
     storage_offset: int = 0
+    # The independently translated UV-gradient draw complements the original storage probe.
+    sampler_colors: tuple[str, str] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # A failed matrix validation can outlive the exact shader the compiler rejected.
     rejected: dict[str, str] | None = field(default=None, repr=False)
     # A matrix translation must run with the compiler target of its output partner.

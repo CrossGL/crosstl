@@ -515,6 +515,13 @@ worker. Both must pass the same counter and guard checks. Only a valid reference
 establish a translation error. The detail records both contexts and any desktop replay
 at a lower shader version. Original compiler validation still uses the published sources.
 
+Pairs for `texture`, `textureOffset`, `textureProj` and `textureProjOffset` keep the original
+buffer-based fragment programs. One triangle over a single-sample, one-pixel viewport gives
+the output slot one writer. The worker checks the stored sample, the colour attachment,
+guards and the unchanged input buffer. A separate translation of a four-pixel-wide UV gradient
+checks mip selection, projected coordinates and signed offsets. Both programs must run on each
+API before the pair can pass. Each feature still counts once.
+
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
 the uploaded data, every returned word and all image contents after the dispatch. A write to a
