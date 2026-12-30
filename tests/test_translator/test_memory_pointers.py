@@ -153,6 +153,29 @@ def test_a_pointer_to_a_buffer_element_is_its_offset(tmp_path):
     _compile(tmp_path, code)
 
 
+def test_pointer_definition_does_not_resolve_the_address_twice(tmp_path, monkeypatch):
+    from unittest.mock import call, patch
+
+    from crosstl.translator.semantics.memory_pointers import PointerLowering
+
+    resolutions = []
+    defined = PointerLowering.defined
+
+    def track(self, instance, name, value):
+        # Both settling and rewriting a definition need its address. Neither
+        # should walk the initializer again just to find out if it is null.
+        with patch.object(self, "pointer", wraps=self.pointer) as pointer:
+            place = defined(self, instance, name, value)
+        if name == "p":
+            resolutions.append(pointer.call_args_list.count(call(instance, value)))
+        return place
+
+    monkeypatch.setattr(PointerLowering, "defined", track)
+    code = _translate(tmp_path, LOCAL)
+    assert "int p = int(i);" in _lines(code)
+    assert resolutions and set(resolutions) == {1}
+
+
 def test_pointer_arithmetic_moves_the_offset(tmp_path):
     code = _translate(tmp_path, ARITHMETIC)
     lines = _lines(code)
