@@ -169,7 +169,8 @@ def test_storage_contract_records_every_buffer_of_a_many_kernel_module(tmp_path)
 def test_storage_contract_over_the_header_limit_is_a_typed_refusal():
     storage = HLSLHalfStorage(generator=None)
     storage.resources = {
-        f"values_{index:04}_" + "x" * 64: dict(BINARY16_STORAGE) for index in range(600)
+        f"values_{index:04}_" + "x" * 2048: dict(BINARY16_STORAGE)
+        for index in range(600)
     }
     with pytest.raises(DirectXHalfStorageError, match="600 buffers") as caught:
         storage.header()
