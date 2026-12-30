@@ -70,11 +70,16 @@ template <class R> R vector_of(packed_float3 packed) { return R{packed.x, packed
 
 struct float4x3 {
     float3 columns[4];
+    float4x3() = default;
+    float4x3(float3 a, float3 b, float3 c, float3 d) : columns{a, b, c, d} {}
 };
 struct float3x4 {
     float4 columns[3];
 };
 
+inline bool all(int3 v) { return v.x && v.y && v.z; }
+inline float abs(float a) { return std::fabs(a); }
+inline float3 abs(float3 a) { return float3{std::fabs(a.x), std::fabs(a.y), std::fabs(a.z)}; }
 inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
 inline float3 cross(float3 a, float3 b) { return a.yzx * b.zxy - a.zxy * b.yzx; }

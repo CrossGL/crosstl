@@ -4,7 +4,8 @@ CrossGL spells the hit object of HLSL Shader Model 6.9 (DirectX Raytracing 1.2, 
 way HLSL does, ``dx::HitObject``, and the DirectX generator writes the type and its static methods
 (``dx::HitObject::MakeNop()``) back unchanged. Generators that do not lower them copied the HLSL spelling into
 the target verbatim, which no other target compiler accepts. Slang has the type under another name
-(:mod:`..codegen.slang_hit_objects`), GLSL and SPIR-V have ``hitObjectEXT`` (:mod:`.glsl_hit_objects`).
+(:mod:`..codegen.slang_hit_objects`), GLSL and SPIR-V have ``hitObjectEXT`` (:mod:`.glsl_hit_objects`), and Metal
+output declares a structure (:mod:`..codegen.metal_hit_objects`).
 :func:`refuse_hit_objects` refuses the other targets with
 :class:`HitObjectUnsupportedError` before generation.
 """
@@ -20,6 +21,7 @@ __all__ = [
     "HitObjectUnsupportedError",
     "declare_hit_objects_locally",
     "hit_object_transform_type",
+    "makes_hit_objects",
     "refuse_hit_objects",
 ]
 
@@ -27,6 +29,7 @@ HIT_OBJECT_TYPE = "dx::HitObject"
 # Targets that have hit objects: the Direct3D generators, CrossGL itself and those with a lowering of their own.
 HIT_OBJECT_TARGETS = frozenset(
     {
+        "metal",
         "slang",
         "vulkan",
         "opengl",
@@ -68,6 +71,13 @@ def _names_hit_object(node):
     if isinstance(node, A.FunctionCallNode):
         return call_name(node).startswith(f"{HIT_OBJECT_TYPE}::")
     return False
+
+
+def makes_hit_objects(node) -> bool:
+    """Whether ``node`` calls a static function of ``dx::HitObject``."""
+    return isinstance(node, A.FunctionCallNode) and str(call_name(node)).startswith(
+        f"{HIT_OBJECT_TYPE}::"
+    )
 
 
 def hit_object_transform_type(node):
