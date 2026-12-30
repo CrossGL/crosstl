@@ -35,7 +35,7 @@ from .metal_array_copies import (
 )
 from .metal_buffer_scalars import is_metal_buffer_scalar_type_name
 from .metal_colour_attachment_inputs import is_metal_colour_attachment_input_parameter
-from .metal_narrow_storage_views import narrow_vector_storage_type
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_restrict import metal_restrict_suffix
 from .metal_texel_buffers import TEXEL_BUFFER_TYPES
 from .metal_threadgroup_parameters import metal_threadgroup_parameter_attribute
@@ -215,7 +215,7 @@ class MetalCallLoweringMixin:
         if (
             len(mapped_type) < 2
             or mapped_type[-1] not in {"2", "3", "4"}
-            or mapped_type[:-1] not in {"bool", "int", "uint"}
+            or mapped_type[:-1] not in {"bool", "int", "uint"} | NARROW_COMPONENTS
         ):
             return None
         return int(mapped_type[-1])
@@ -411,25 +411,23 @@ class MetalCallLoweringMixin:
         if func_name == "buffer_store" and len(args) >= 3:
             buffer = self.generate_expression(args[0])
             index = self.generate_expression(args[1])
-            value = self.generate_expression(args[2])
-            stored = narrow_vector_storage_type(self, ArrayAccessNode(args[0], args[1]))
-            if stored is not None:
-                value = f"{stored}({value})"
+            value = self.generate_expression_with_expected(
+                args[2],
+                self.expression_result_type(ArrayAccessNode(args[0], args[1])),
+            )
             return f"{buffer}[{index}] = {value}"
         if func_name == "buffer_append" and len(args) >= 2:
             buffer = self.generate_expression(args[0])
-            value = self.generate_expression(args[1])
+            element = ArrayAccessNode(args[0], LiteralNode(0, PrimitiveType("int")))
+            value = self.generate_expression_with_expected(
+                args[1], self.expression_result_type(element)
+            )
             counter = self.structured_buffer_counter_reference(args[0])
             if counter is None:
                 return self.refuse_lowering(
                     "buffer append: requires append/consume counter buffer", "(void)0"
                 )
             index = f"atomic_fetch_add_explicit({counter}, 1u, memory_order_relaxed)"
-            stored = narrow_vector_storage_type(
-                self, ArrayAccessNode(args[0], LiteralNode(0, PrimitiveType("int")))
-            )
-            if stored is not None:
-                value = f"{stored}({value})"
             return f"{buffer}[{index}] = {value}"
         if func_name == "buffer_consume" and args:
             buffer = self.generate_expression(args[0])
@@ -583,9 +581,7 @@ class MetalCallLoweringMixin:
         if "<" not in type_name or not type_name.endswith(">"):
             return "uint"
         element_type_name = type_name.split("<", 1)[1][:-1].strip()
-        return self.metal_native_narrow_bitcast_storage_type(
-            element_type_name
-        ) or self.map_type(element_type_name)
+        return self.map_type(element_type_name)
 
     def structured_buffer_load_source(self, expr):
         if not isinstance(expr, FunctionCallNode):
@@ -660,9 +656,7 @@ class MetalCallLoweringMixin:
         ):
             return None
 
-        pointee_type = self.metal_native_narrow_bitcast_storage_type(
-            pointer_type.pointee_type
-        ) or self.map_type(pointer_type.pointee_type)
+        pointee_type = self.map_type(pointer_type.pointee_type)
         if pointee_type != self.structured_buffer_element_type(declared_type):
             return None
         return pointer_type
@@ -825,9 +819,7 @@ class MetalCallLoweringMixin:
 
     def format_metal_pointer_return_type(self, pointer_type):
         address_space = self.normalized_address_space(pointer_type.address_space)
-        pointee_type = self.metal_native_narrow_bitcast_storage_type(
-            pointer_type.pointee_type
-        ) or self.map_type(pointer_type.pointee_type)
+        pointee_type = self.map_type(pointer_type.pointee_type)
         const_prefix = "" if pointer_type.is_mutable else "const "
         return f"{const_prefix}{address_space} {pointee_type}*"
 

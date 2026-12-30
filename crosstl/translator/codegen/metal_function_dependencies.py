@@ -42,7 +42,6 @@ from .metal_buffer_resource_types import (
     metal_buffer_resource_is_readonly,
     metal_buffer_resource_scope_type,
 )
-from .metal_reference_parameters import binds_buffer_reference, is_program_scope_object
 from .metal_render_walks import (
     names_identifier_class,
     names_resource_reference_class,
@@ -1110,45 +1109,9 @@ class MetalFunctionDependencyMixin:
                     )
                 )
                 continue
-            native_type = self.metal_native_narrow_bitcast_storage_type(param_type)
-            parameters = self.function_parameter_nodes.get(func_name, [])
-            qualifiers = (
-                set(getattr(parameters[index], "qualifiers", []) or [])
-                if index < len(parameters)
-                else set()
+            rendered = self.generate_function_value_argument(
+                func_name, index, arg, param_type
             )
-            if native_type is not None and binds_buffer_reference(
-                self, func_name, index
-            ):
-                # A `constant uchar&` parameter binds the stored object itself.
-                rendered = (
-                    self.refuse_lowering(
-                        f"argument {index + 1} of '{func_name}' is a program-scope "
-                        f"{native_type} object in the widened representation, which "
-                        f"cannot bind to the {native_type}& buffer reference parameter"
-                    )
-                    if is_program_scope_object(self, arg)
-                    else self.generate_expression(arg)
-                )
-            elif (
-                native_type is not None
-                and not qualifiers.intersection({"out", "inout"})
-                and len(self.function_overloads_by_name.get(func_name, [])) <= 1
-            ):
-                rendered = self.generate_expression(arg)
-                # Native aggregate vectors need an explicit value conversion
-                # when the callee uses the widened arithmetic representation.
-                converted = self.metal_narrow_integer_conversion_expression(
-                    rendered, param_type
-                )
-                if converted is not None:
-                    rendered = converted
-                elif native_type[-1:] in {"2", "3", "4"}:
-                    rendered = f"{self.map_type(param_type)}({rendered})"
-            else:
-                rendered = self.generate_function_value_argument(
-                    func_name, index, arg, param_type
-                )
             args.append(rendered)
             if self.structured_buffer_parameter_requires_length(func_name, param_name):
                 length = self.structured_buffer_length_data_argument(arg)

@@ -571,31 +571,17 @@ def test_metal_explicit_as_type_preserves_native_narrow_vector_widths():
         "compute",
     )
 
+    assert "ushort4 unsignedWords = as_type<ushort4>(signedWords);" in generated
+    assert "uchar4 unsignedBytes = as_type<uchar4>(signedBytes);" in generated
     assert (
-        "uint4 unsignedWords = "
-        "uint4(ushort4(uint4(as_type<ushort4>(short3(signedWords)))));" in generated
+        "uchar4 unsignedByteAliases = as_type<uchar4>(signedByteAliases);" in generated
     )
     assert (
-        "uint4 unsignedBytes = uint4(uchar4(uint4(as_type<uchar4>(char3(signedBytes)))));"
-        in generated
+        "ushort4 unsignedWordAliases = "
+        "as_type<ushort4>(signedWordAliases);" in generated
     )
-    assert (
-        "uint4 unsignedByteAliases = "
-        "uint4(uchar4(uint4(as_type<uchar4>(char3(signedByteAliases)))));" in generated
-    )
-    assert (
-        "uint4 unsignedWordAliases = "
-        "uint4(ushort4(uint4(as_type<ushort4>(short3(signedWordAliases)))));"
-        in generated
-    )
-    assert (
-        "uint4 halfAliasBits = uint4(ushort4(uint4(as_type<ushort4>(halfAliases))));"
-        in generated
-    )
-    assert (
-        "uint4 bfloatAliasBits = uint4(ushort4(uint4(as_type<ushort4>(bfloatAliases))));"
-        in generated
-    )
+    assert "ushort4 halfAliasBits = as_type<ushort4>(halfAliases);" in generated
+    assert "ushort4 bfloatAliasBits = as_type<ushort4>(bfloatAliases);" in generated
     assert "int8_t3" not in generated
     assert "uint8_t4" not in generated
     assert "int16_t3" not in generated
@@ -645,10 +631,10 @@ def test_metal_explicit_as_type_preserves_native_narrow_vector_widths():
 @pytest.mark.parametrize(
     ("source_type", "expected_type"),
     (
-        ("int8_t2", "int2"),
-        ("uint8_t4", "uint4"),
-        ("int16_t3", "int3"),
-        ("uint16_t4", "uint4"),
+        ("int8_t2", "char2"),
+        ("uint8_t4", "uchar4"),
+        ("int16_t3", "short3"),
+        ("uint16_t4", "ushort4"),
         ("int32_t2", "int2"),
         ("uint32_t3", "uint3"),
         ("int64_t3", "long3"),
@@ -3785,7 +3771,9 @@ def test_metal_subgroup_index_and_count_builtins_use_compute_parameters():
         ("gl_NumSubgroups", "simdgroups_per_threadgroup"),
     ),
 )
-def test_metal_subgroup_index_and_count_require_uint(semantic, metal_semantic):
+def test_metal_subgroup_index_and_count_require_unsigned_integers(
+    semantic, metal_semantic
+):
     shader = f"""
     shader MetalInvalidSubgroupBuiltin {{
         compute {{
@@ -3798,7 +3786,7 @@ def test_metal_subgroup_index_and_count_require_uint(semantic, metal_semantic):
         ValueError,
         match=(
             rf"Metal compute semantic '{semantic}'.*'{metal_semantic}'.*"
-            r"type uint, got float"
+            r"type one of uint, ushort, got float"
         ),
     ):
         generate_code(parse_code(tokenize_code(shader)))
@@ -4784,8 +4772,8 @@ kernel void native_width_probe() {
     compile_with_metal_if_available(generated_code)
 
 
-def test_metal_private_fixed_array_matches_widened_array_parameter(tmp_path):
-    shader_path = tmp_path / "private-widened-array-parameter.metal"
+def test_metal_private_fixed_array_matches_narrow_array_parameter(tmp_path):
+    shader_path = tmp_path / "private-narrow-array-parameter.metal"
     shader_path.write_text(
         """
 #include <metal_stdlib>
@@ -4795,7 +4783,7 @@ void consume_array(thread int8_t values[4]) {
   values[0] = int8_t(1);
 }
 
-kernel void widened_array_parameter_probe() {
+kernel void narrow_array_parameter_probe() {
   int8_t values[4];
   consume_array(values);
 }
@@ -4809,9 +4797,8 @@ kernel void widened_array_parameter_probe() {
         format_output=False,
     )
 
-    assert "void consume_array(thread int values[4])" in generated_code
-    assert "\n    int values[4];" in generated_code
-    assert "\n    char values[4];" not in generated_code
+    assert "void consume_array(thread char values[4])" in generated_code
+    assert "\n    char values[4];" in generated_code
     compile_with_metal_if_available(generated_code)
 
 
@@ -6203,24 +6190,23 @@ def test_metal_narrow_integer_aliases_map_to_valid_metal_integer_types():
 
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
-    assert "int signedScalar(int input)" in generated_code
-    assert "int one = int(char(int(1)));" in generated_code
-    assert "uint unsignedScalar(uint input)" in generated_code
-    assert "uint one = uint(uchar(uint(1u)));" in generated_code
-    assert "int2 signedPair(int2 input)" in generated_code
-    assert "int2 inc = int2(char2(int2(1, 2)));" in generated_code
-    assert "uint3 unsignedTriple(uint3 input)" in generated_code
-    assert "uint3 inc = uint3(uchar3(uint3(1u, 2u, 3u)));" in generated_code
-    assert "int2 signedShort(int2 input)" in generated_code
-    assert "int2 inc = int2(short2(int2(1, 2)));" in generated_code
-    assert "return int2(short2(input + inc));" in generated_code
-    assert "uint3 unsignedShort(uint3 input)" in generated_code
-    assert "uint3 inc = uint3(ushort3(uint3(1u, 2u, 3u)));" in generated_code
-    assert "return uint3(ushort3(input + inc));" in generated_code
-    assert "int4 signedChar(int4 input)" in generated_code
-    assert "int4 inc = int4(char4(int4(1, 2, 3, 4)));" in generated_code
-    assert "uint2 unsignedChar(uint2 input)" in generated_code
-    assert "uint2 inc = uint2(uchar2(uint2(1u, 2u)));" in generated_code
+    assert "char signedScalar(char input)" in generated_code
+    assert "char one = char(1);" in generated_code
+    assert "uchar unsignedScalar(uchar input)" in generated_code
+    assert "uchar one = uchar(1u);" in generated_code
+    assert "char2 signedPair(char2 input)" in generated_code
+    assert "char2 inc = char2(1, 2);" in generated_code
+    assert "uchar3 unsignedTriple(uchar3 input)" in generated_code
+    assert "uchar3 inc = uchar3(1u, 2u, 3u);" in generated_code
+    assert "short2 signedShort(short2 input)" in generated_code
+    assert "short2 inc = short2(1, 2);" in generated_code
+    assert "return input + inc;" in generated_code
+    assert "ushort3 unsignedShort(ushort3 input)" in generated_code
+    assert "ushort3 inc = ushort3(1u, 2u, 3u);" in generated_code
+    assert "char4 signedChar(char4 input)" in generated_code
+    assert "char4 inc = char4(1, 2, 3, 4);" in generated_code
+    assert "uchar2 unsignedChar(uchar2 input)" in generated_code
+    assert "uchar2 inc = uchar2(1u, 2u);" in generated_code
     for invalid_token in (
         "int8",
         "uint8",
@@ -6296,16 +6282,15 @@ def test_metal_generic_vector_constructors_emit_metal_names():
 
     assert "half2 halfPair(half2 input)" in generated_code
     assert "half2 inc = half2(1.0, 2.0);" in generated_code
-    assert "int2 signedBytes(int2 input)" in generated_code
-    assert "int2 inc = int2(char2(int2(1, 2)));" in generated_code
-    assert "uint4 unsignedBytes(uint4 input)" in generated_code
-    assert "uint4 inc = uint4(uchar4(uint4(1u, 2u, 3u, 4u)));" in generated_code
-    assert "int3 signedShorts(int3 input)" in generated_code
-    assert "int3 inc = int3(short3(int3(1, 2, 3)));" in generated_code
-    assert "return int3(short3(input + inc));" in generated_code
-    assert "uint2 unsignedShorts(uint2 input)" in generated_code
-    assert "uint2 inc = uint2(ushort2(uint2(1u, 2u)));" in generated_code
-    assert "return uint2(ushort2(input + inc));" in generated_code
+    assert "char2 signedBytes(char2 input)" in generated_code
+    assert "char2 inc = char2(1, 2);" in generated_code
+    assert "uchar4 unsignedBytes(uchar4 input)" in generated_code
+    assert "uchar4 inc = uchar4(1u, 2u, 3u, 4u);" in generated_code
+    assert "short3 signedShorts(short3 input)" in generated_code
+    assert "short3 inc = short3(1, 2, 3);" in generated_code
+    assert "return input + inc;" in generated_code
+    assert "ushort2 unsignedShorts(ushort2 input)" in generated_code
+    assert "ushort2 inc = ushort2(1u, 2u);" in generated_code
     assert "int3 signedInts(int3 input)" in generated_code
     assert "int3 inc = int3(1, 2, 3);" in generated_code
     assert "uint4 unsignedInts(uint4 input)" in generated_code
@@ -6597,10 +6582,10 @@ def test_metal_fixed_width_scalar_aliases_map_to_valid_metal_scalars():
 
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
-    assert "int signedByte(int input)" in generated_code
-    assert "uint unsignedByte(uint input)" in generated_code
-    assert "int signedShortScalar(int input)" in generated_code
-    assert "uint unsignedShortScalar(uint input)" in generated_code
+    assert "char signedByte(char input)" in generated_code
+    assert "uchar unsignedByte(uchar input)" in generated_code
+    assert "short signedShortScalar(short input)" in generated_code
+    assert "ushort unsignedShortScalar(ushort input)" in generated_code
     assert "int signedWord(int input)" in generated_code
     assert "uint unsignedWord(uint input)" in generated_code
     assert "int64_t signedLong(int64_t input)" in generated_code
@@ -6740,7 +6725,7 @@ def test_metal_fixed_width_scalar_array_aliases_map_in_aggregate_declarations():
     assert "ushort words[3];" in generated_code
     assert "int64_t signedValue;" in generated_code
     assert "uint64_t offsets[2];" in generated_code
-    assert "constant int globalBytes[2] = {};" in generated_code
+    assert "constant char globalBytes[2] = {};" in generated_code
     assert "constant uint64_t globalCounters[2] = {};" in generated_code
     # The unmarked cbuffer takes std140: each array element fills a 16-byte slot.
     assert "array<short4, 2> smalls[2];" in generated_code
@@ -6832,9 +6817,9 @@ def test_metal_fixed_width_nested_array_aliases_map_to_valid_metal_types():
 
     assert "char bytes[2][3];" in generated_code
     assert "uint64_t offsets[2][3];" in generated_code
-    assert "uint bumpNested(uint values[2][3], int row, int col)" in generated_code
-    assert "uint grid[2][3];" in generated_code
-    assert "uint(1u)" in generated_code
+    assert "ushort bumpNested(ushort values[2][3], int row, int col)" in generated_code
+    assert "ushort grid[2][3];" in generated_code
+    assert "ushort(1u)" in generated_code
     assert (
         "int64_t readPayload(AliasGridPayload payload, int row, int col)"
         in generated_code
@@ -7005,8 +6990,8 @@ def test_metal_structured_buffer_fixed_width_aliases_map_to_device_pointers():
     assert "device ushort* counts" in generated_code
     assert "const device int64_t* signedValues" in generated_code
     assert "device uint64_t* offsets" in generated_code
-    assert "uint count = uint(ushort(counts[index]));" in generated_code
-    assert "counts[index] = count + uint(ushort(uint(1u)));" in generated_code
+    assert "ushort count = counts[index];" in generated_code
+    assert "counts[index] = ushort(count + ushort(1u));" in generated_code
     assert "uint16_t" not in generated_code
     assert "size_t" not in generated_code
 
@@ -7037,7 +7022,7 @@ def test_metal_structured_buffer_alias_arrays_infer_helper_parameter_sizes():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert (
-        "uint readCount(array<device ushort*, 2> localCounts, uint which, uint index)"
+        "ushort readCount(array<device ushort*, 2> localCounts, uint which, uint index)"
         in generated_code
     )
     assert (
@@ -7048,8 +7033,8 @@ def test_metal_structured_buffer_alias_arrays_infer_helper_parameter_sizes():
         "uint64_t combine(uint which, uint index, array<device ushort*, 2> counts, array<const device uint64_t*, 2> offsets)"
         in generated_code
     )
-    assert "return uint(ushort(localCounts[which][index]));" in generated_code
-    assert "counts[which][index] = count + uint(ushort(uint(1u)));" in generated_code
+    assert "return localCounts[which][index];" in generated_code
+    assert "counts[which][index] = ushort(count + ushort(1u));" in generated_code
     assert "device ushort* localCounts" not in generated_code
     assert "uint16_t" not in generated_code
     assert "size_t" not in generated_code
@@ -7084,16 +7069,16 @@ def test_metal_unsized_structured_buffer_arrays_infer_helper_size():
     assert "device ushort* afterCounts" in generated_code
     assert "array<const device uint64_t*, 2> offsets" in generated_code
     assert (
-        "uint readCount(array<device ushort*, 3> localCounts, uint index)"
+        "ushort readCount(array<device ushort*, 3> localCounts, uint index)"
         in generated_code
     )
     assert (
         "uint64_t readOffset(array<const device uint64_t*, 2> localOffsets, uint index)"
         in generated_code
     )
-    assert "return uint(ushort(localCounts[2][index]));" in generated_code
+    assert "return localCounts[2][index];" in generated_code
     assert "return localOffsets[1][index];" in generated_code
-    assert "uint count = uint(ushort(readCount(counts, index)));" in generated_code
+    assert "ushort count = readCount(counts, index);" in generated_code
     assert "uint64_t offset = readOffset(offsets, index);" in generated_code
     assert "uint16_t" not in generated_code
     assert "size_t" not in generated_code
@@ -7201,17 +7186,17 @@ def test_metal_structured_buffer_array_helpers_propagate_nested_fixed_sizes():
     assert "array<device ushort*, 3> counts" in generated_code
     assert "device ushort* afterCounts" in generated_code
     assert (
-        "uint readLeaf(array<device ushort*, 3> leafCounts, uint index)"
+        "ushort readLeaf(array<device ushort*, 3> leafCounts, uint index)"
         in generated_code
     )
     assert (
-        "uint readMid(array<device ushort*, 3> midCounts, uint index)" in generated_code
-    )
-    assert "return uint(ushort(leafCounts[2][index]));" in generated_code
-    assert "return uint(ushort(readLeaf(midCounts, index)));" in generated_code
-    assert (
-        "return uint(ushort(readMid(counts, index) + afterCounts[index]));"
+        "ushort readMid(array<device ushort*, 3> midCounts, uint index)"
         in generated_code
+    )
+    assert "return leafCounts[2][index];" in generated_code
+    assert "return readLeaf(midCounts, index);" in generated_code
+    assert (
+        "return ushort(readMid(counts, index) + afterCounts[index]);" in generated_code
     )
     assert "array<device ushort*, 1> counts" not in generated_code
     assert "uint16_t" not in generated_code
@@ -7270,24 +7255,23 @@ def test_metal_glsl_buffer_block_fixed_width_aliases_lower_to_pointer_offsets():
 
     assert "device uchar* aliasBlock" in generated_code
     assert (
-        "uint word = uint(ushort((*reinterpret_cast<const device ushort*>(aliasBlock + 2))));"
+        "ushort word = (*reinterpret_cast<const device ushort*>(aliasBlock + 2));"
         in generated_code
     )
     assert (
         "uint64_t((*reinterpret_cast<const device uint*>(aliasBlock + (4 + index * 4))))"
         in generated_code
     )
-    assert "void writeAlias(uint index, uint word, uint64_t offset" in generated_code
+    assert "void writeAlias(uint index, ushort word, uint64_t offset" in generated_code
     assert (
-        "(*reinterpret_cast<device ushort*>(aliasBlock + 2)) = uint(ushort(word));"
-        in generated_code
+        "(*reinterpret_cast<device ushort*>(aliasBlock + 2)) = word;" in generated_code
     )
     assert (
         "(*reinterpret_cast<device uint*>(aliasBlock + (4 + index * 4))) = uint(offset);"
         in generated_code
     )
     assert (
-        "(*reinterpret_cast<device ushort*>(aliasBlock + 0)) = ((*reinterpret_cast<const device ushort*>(aliasBlock + 0)) + uint(ushort(uint(1u))));"
+        "(*reinterpret_cast<device ushort*>(aliasBlock + 0)) = ((*reinterpret_cast<const device ushort*>(aliasBlock + 0)) + ushort(1u));"
         in generated_code
     )
     assert "unsupported Metal GLSL buffer block" not in generated_code

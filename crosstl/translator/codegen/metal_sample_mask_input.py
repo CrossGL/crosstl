@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 
+from .metal_narrow_vectors import NARROW_COMPONENTS
+
 __all__ = ["METAL_SAMPLE_MASK_INPUT_NAME", "metal_sample_mask_input_declaration"]
 
 # The base of the name the ``uint [[sample_mask]]`` entry parameter takes.
@@ -33,8 +35,8 @@ def metal_sample_mask_input_declaration(
     if stage_name != "fragment" or metal_semantic != "sample_mask":
         return None
     mapped_type = str(mapped_type or "").strip()
-    if mapped_type == "int":
-        return f"int {name} = int({source});"
+    if mapped_type == "int" or mapped_type in NARROW_COMPONENTS:
+        return f"{mapped_type} {name} = {mapped_type}({source});"
     array = _ONE_WORD_ARRAY.fullmatch(mapped_type)
     if array is None:
         return None

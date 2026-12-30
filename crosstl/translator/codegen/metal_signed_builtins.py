@@ -22,9 +22,13 @@ from __future__ import annotations
 
 import re
 
+from .metal_narrow_vectors import NARROW_COMPONENTS
+
 __all__ = [
     "METAL_SIGNED_BUILTIN_PARAMETER_NAMES",
     "collect_metal_signed_builtin_members",
+    "metal_builtin_takes_type",
+    "metal_reads_partner_index",
     "metal_signed_builtin_member_attribute",
     "metal_signed_builtin_parameter_name",
     "metal_signed_member_assignment",
@@ -71,9 +75,56 @@ _BITWISE_EQUAL_OPERATORS = frozenset({"=", "+=", "-=", "*=", "&=", "|=", "^=", "
 _SIGNED_OPERATORS = frozenset({"/=", "%=", ">>="})
 
 
-def metal_signed_builtin_parameter_name(stage_name, metal_semantic, mapped_type):
-    """The base name of the ``uint`` parameter an ``int`` built-in parameter is read through, or ``None``."""
-    if mapped_type != "int":
+# The attributes whose parameter may be declared with fewer bits than ``uint`` (MSL 4.1 sections 5.2.3.2 and 5.2.3.4).
+_NARROW_ATTRIBUTE_TYPES = {
+    **dict.fromkeys(
+        (
+            "vertex_id",
+            "instance_id",
+            "base_vertex",
+            "base_instance",
+            "amplification_id",
+        ),
+        ("ushort",),
+    ),
+    "render_target_array_index": ("ushort", "uchar"),
+}
+# An index and the first index of its draw need one type; with the names that a body reads the other one by.
+_INDEX_PARTNERS = {
+    "vertex_id": ("base_vertex", "gl_BaseVertex"),
+    "base_vertex": ("vertex_id", "gl_VertexID"),
+    "instance_id": ("base_instance", "gl_BaseInstance"),
+    "base_instance": ("instance_id", "gl_InstanceID"),
+}
+
+
+def metal_builtin_takes_type(metal_semantic, mapped_type):
+    """Whether a parameter with the attribute may have the 8- or 16-bit type ``mapped_type``."""
+    return mapped_type in _NARROW_ATTRIBUTE_TYPES.get(metal_semantic, ())
+
+
+def metal_reads_partner_index(codegen, function, metal_semantic):
+    """Whether ``function`` also takes the index that must have the type of the one with ``metal_semantic``."""
+    partner, builtin = _INDEX_PARTNERS.get(metal_semantic, (None, None))
+    if partner is None or function is None:
+        return False
+    return codegen.node_uses_identifier(
+        getattr(function, "body", None), builtin
+    ) or any(
+        codegen.canonical_metal_semantic(codegen.semantic_from_node(parameter))
+        == partner
+        for parameter in getattr(function, "parameters", None) or []
+    )
+
+
+def metal_signed_builtin_parameter_name(
+    stage_name, metal_semantic, mapped_type, has_partner=False
+):
+    """The base name of the ``uint`` parameter that a built-in of another integer type is read through, or ``None``."""
+    if mapped_type != "int" and (
+        mapped_type not in NARROW_COMPONENTS
+        or (not has_partner and metal_builtin_takes_type(metal_semantic, mapped_type))
+    ):
         return None
     return METAL_SIGNED_BUILTIN_PARAMETER_NAMES.get(stage_name, {}).get(metal_semantic)
 

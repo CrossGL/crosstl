@@ -131,20 +131,6 @@ METAL_SCALAR_MEMBER_TYPES = {
     "int8": "char",
     "uint8": "uchar",
 }
-# The types that values of the stored types above have in expressions: Metal output computes with 32-bit integers.
-_COMPUTED = {"short": "int", "ushort": "uint", "char": "int", "uchar": "uint"}
-
-
-def _value_type(storage):
-    """The type that a scalar stored as ``storage`` has in expressions."""
-    return _COMPUTED[storage] if storage in _COMPUTED else storage
-
-
-def _computed(storage, width):
-    """The conversion that reads ``width`` components stored as ``storage``, or ``None`` when they stay as they are."""
-    if storage not in _COMPUTED:
-        return None
-    return _COMPUTED[storage] + ("" if width == 1 else str(width))
 
 
 @dataclass
@@ -492,16 +478,15 @@ class MetalHlslBufferLayouts:
         if kind == "scalar":
             _, size = METAL_SCALAR_STORAGE[layout_type.scalar]
             storage = METAL_SCALAR_MEMBER_TYPES[layout_type.scalar]
-            read = "bool" if layout_type.scalar == "bool" else _COMPUTED.get(storage)
-            write = storage if storage in _COMPUTED else None
-            return storage, size, size, read, write, None
+            read = "bool" if layout_type.scalar == "bool" else None
+            return storage, size, size, read, None, None
         if kind == "vector":
             storage, size = METAL_SCALAR_STORAGE[layout_type.scalar]
             width = layout_type.components
             # A packed vector converts to its natural type when read: matrix
             # products and the vector built-ins take no packed operands.
-            read = f"{_value_type(storage)}{width}"
-            write = f"{storage}{width}" if storage in _COMPUTED else None
+            read = f"{storage}{width}"
+            write = None
             if layout_type.scalar == "bool":
                 read = f"bool{width}"
                 write = f"uint{width}"
@@ -556,7 +541,6 @@ class MetalHlslBufferLayouts:
                     array_count=count,
                     size=16 * count,
                     alignment=4 * size,
-                    read_conversion=_computed(storage, width),
                     element_suffix=f"[0]{METAL_ELEMENT_SUFFIXES[width]}",
                 )
             read = None
@@ -735,10 +719,8 @@ class MetalHlslBufferLayouts:
         if element.kind == "vector" and element.components == 3:
             scalar, size = METAL_SCALAR_STORAGE[element.scalar]
             if 4 * size == stride and size <= 4:
-                read = "bool3" if element.scalar == "bool" else _computed(scalar, 3)
+                read = "bool3" if element.scalar == "bool" else None
                 write = "uint3" if element.scalar == "bool" else None
-                if size < 4 and read is not None:
-                    write = f"{scalar}3"
                 return f"{scalar}3", stride, stride, read, write, None
         raise HlslLayoutError(
             f"{LAYOUT_LABELS[layout]} arrays of {element.scalar} values with a "
@@ -896,7 +878,7 @@ def metal_matrix_storage_definition(
 def metal_trimmed_array_storage_definition(name, scalar, width, words):
     """A register-word struct for a constant-buffer array of ``width``-component values and its element helper."""
     word, size = METAL_SCALAR_STORAGE[scalar]
-    logical = scalar if scalar == "bool" else _value_type(word)
+    logical = scalar if scalar == "bool" else word
     logical += "" if width == 1 else str(width)
     step = 16 // size
     values = ", ".join(

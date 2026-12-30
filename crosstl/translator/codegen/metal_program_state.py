@@ -71,6 +71,7 @@ from .metal_threadgroup_forwarding import (
     METAL_GROUPSHARED_ENTRY_STAGES,
     collect_metal_forwarded_threadgroup_storage,
 )
+from .specialization_constants import declares_specialization_id
 from .stage_utils import (
     collect_stage_local_structs,
     collect_stage_local_variables,
@@ -110,7 +111,6 @@ class MetalProgramStateMixin:
         self.metal_hlsl_register_bindings_by_id = {}
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_groupshared_globals = set()
-        self.metal_native_width_globals = set()
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
         self.metal_lowered_program_scope_groupshared_global_ids = set()
         self.metal_forwarded_thread_private_globals = {}
@@ -299,7 +299,13 @@ class MetalProgramStateMixin:
             node.name: self.type_name_string(
                 getattr(node, "const_type", getattr(node, "vtype", None))
             )
-            for node in getattr(ast, "constants", []) or []
+            for node in [
+                *(getattr(ast, "constants", None) or []),
+                *filter(
+                    declares_specialization_id,
+                    getattr(ast, "global_variables", None) or [],
+                ),
+            ]
             if getattr(node, "name", None)
         }
         structs = deduplicate_named_declarations(
@@ -541,8 +547,6 @@ class MetalProgramStateMixin:
         self.required_metal_ray_desc_runtime = False
         self.required_metal_ray_query_helpers = set()
         self.local_variable_types = {}
-        self.current_metal_native_width_local_array_declaration_ids = set()
-        self.current_metal_native_width_names = set()
         self.current_metal_graphics_builtin_parameter_names = {}
 
     def collect_metal_buffer_block_layouts(

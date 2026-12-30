@@ -204,7 +204,7 @@ class MetalHlslResourceMixin:
                 and member.name not in static_members
             ]
             return ("struct", name, members)
-        return self.metal_struct_storage_type(name)
+        return self.map_type(name)
 
     def collect_metal_hlsl_buffer_layouts(self, ast):
         """Plan Metal storage that reproduces the HLSL buffer layouts of a program.

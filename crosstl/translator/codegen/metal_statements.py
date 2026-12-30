@@ -49,7 +49,7 @@ from .matrix_compound_assignment import matrix_product_assignment
 from .mentioned_words import mentioned_words
 from .metal_array_copies import generate_metal_array_copy
 from .metal_debug_printf import metal_debug_printf_statement
-from .metal_narrow_storage_views import narrow_vector_storage_type
+from .metal_narrow_vectors import metal_wrapped_by
 from .metal_safe_math import precise_namespace_eligible
 
 
@@ -263,46 +263,41 @@ class MetalStatementMixin:
         )
         if self.map_type(expected_type_name) == "bfloat" and not is_bfloat_constructor:
             return f"bfloat({rendered})"
+        if self.metal_expression_has_narrow_type(expr, expected_type):
+            return rendered
         return (
             self.metal_narrow_integer_conversion_expression(rendered, expected_type)
             or rendered
         )
 
     def metal_narrow_integer_conversion_expression(self, rendered, value_type):
-        native = self.metal_native_narrow_bitcast_storage_type(value_type)
-        if native is None or not re.fullmatch(r"u?(?:char|short)[234]?", native):
+        native = self.metal_narrow_integer_type(value_type)
+        if native is None:
             return None
-        carrier = self.map_type(value_type)
-        if self.metal_narrow_is_normalized(rendered, carrier, native):
-            # Narrow vector arithmetic already wrapped the value.
-            return rendered
-        # Keep arithmetic carriers widened, but preserve the source conversion.
-        return f"{carrier}({native}({rendered}))"
+        return (
+            rendered if metal_wrapped_by(rendered, native) else f"{native}({rendered})"
+        )
 
     def metal_direct_narrow_float_conversion(self, constructor, arguments, rendered):
         """``uchar(f)`` of a floating ``f``: converted directly, which keeps its result (MSL 4.1 section 8.6).
 
-        Converting through the 32-bit carrier first, ``uchar(uint(f))``, would wrap a value the direct conversion
-        saturates on Apple GPUs.
+        Converting through 32 bits first, ``uchar(uint(f))``, would wrap a value the direct conversion saturates on
+        Apple GPUs.
         """
-        native = self.metal_native_narrow_bitcast_storage_type(constructor)
-        if (
-            native is None
-            or len(arguments) != 1
-            or not re.fullmatch(r"u?(?:char|short)[234]?", native)
-        ):
+        native = self.metal_narrow_integer_type(constructor)
+        if native is None or len(arguments) != 1:
             return None
         operand = self.map_type(
             self.type_name_string(self.expression_result_type(arguments[0])) or ""
         )
         if not re.fullmatch(r"(?:float|half|bfloat)[234]?", str(operand or "")):
             return None
-        return f"{self.map_type(constructor)}({native}({rendered}))"
+        return f"{native}({rendered})"
 
     def metal_narrow_update_repeatable_lvalue(self, target):
         """Return whether ``target`` can be read and written by repeating it.
 
-        The widened update renders the lvalue twice, so every subexpression
+        An update that is written out renders the lvalue twice, so every subexpression
         must name the same storage on both evaluations: variables, fields and
         array elements whose indices are side-effect-free.
         """
@@ -372,6 +367,10 @@ class MetalStatementMixin:
             "half",
             "bfloat",
             "double",
+            "char",
+            "uchar",
+            "short",
+            "ushort",
             "int",
             "uint",
             "long",
@@ -398,6 +397,18 @@ class MetalStatementMixin:
             "double2",
             "double3",
             "double4",
+            "char2",
+            "char3",
+            "char4",
+            "uchar2",
+            "uchar3",
+            "uchar4",
+            "short2",
+            "short3",
+            "short4",
+            "ushort2",
+            "ushort3",
+            "ushort4",
             "int2",
             "int3",
             "int4",
@@ -454,6 +465,9 @@ class MetalStatementMixin:
             return "uint"
         if mapped_type.startswith("int"):
             return "int"
+        narrow = re.fullmatch(r"(u?(?:char|short))[234]?", mapped_type)
+        if narrow is not None:
+            return narrow.group(1)
         if mapped_type in {"ulong2", "ulong3", "ulong4"}:
             return "ulong"
         if mapped_type in {"long2", "long3", "long4"}:
@@ -705,10 +719,6 @@ class MetalStatementMixin:
         if isinstance(target, TernaryOpNode):
             # C++ reads ``c ? p : q = 4`` as ``c ? p : (q = 4)``.
             lhs = f"({lhs})"
-        stored_vector = narrow_vector_storage_type(self, target)
-        if op == "=" and stored_vector is not None:
-            # Memory keeps narrow vectors; arithmetic values do not.
-            rhs = f"{stored_vector}({rhs})"
         if op == "=" and self.pointer_assignment_needs_address(target, value):
             rhs = f"&{rhs}"
         matrix_update = self.metal_matrix_compound_assignment(
@@ -1316,9 +1326,7 @@ class MetalStatementMixin:
         packed_target = self.metal_explicit_packed_vector_type(target_type)
         if packed_target is not None:
             return packed_target
-        return self.metal_native_narrow_bitcast_storage_type(
-            target_type
-        ) or self.map_type(target_type)
+        return self.map_type(target_type)
 
     def metal_explicit_packed_vector_type(self, value_type):
         """Return an exact packed-vector identity that cannot be normalized."""
@@ -1343,9 +1351,7 @@ class MetalStatementMixin:
         raw_type = self.resolve_metal_type_alias(source_name)
         if not raw_type or self.metal_explicit_packed_vector_type(raw_type) is not None:
             return None
-        mapped_type = self.metal_native_narrow_bitcast_storage_type(
-            raw_type
-        ) or self.map_type(raw_type)
+        mapped_type = self.map_type(raw_type)
         normalized = re.sub(r"^(?:metal::)+", "", str(mapped_type or "").strip())
         scalar_widths = {
             "char": 8,

@@ -23,6 +23,7 @@ from .metal_entry_return import (
 )
 from .metal_imageblocks import metal_raster_order_group_suffix
 from .metal_invariant_position import metal_invariant_attribute_suffix
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_post_tessellation import (
     MetalPostTessellationError,
     post_tessellation_plan,
@@ -55,16 +56,16 @@ def _fragment_word_output(semantic, mapped_type):
         return {}
     base, suffix = split_array_type_suffix(mapped_type)
     base, suffix = base.strip(), suffix.replace(" ", "")
-    if base not in {"int", "uint"} or (
+    if base not in {"int", "uint"} | NARROW_COMPONENTS or (
         suffix and (semantic != "sample_mask" or suffix != "[1]")
     ):
         raise MetalRefusal(
-            f"Metal fragment output [[{semantic}]] requires one 32-bit integer word, got {mapped_type}"
+            f"Metal fragment output [[{semantic}]] requires one integer, got {mapped_type}"
         )
     return {
         "field_type": "uint",
         "mask_array": bool(suffix),
-        "unsigned_cast": base == "int",
+        "unsigned_cast": base != "uint",
     }
 
 
@@ -132,10 +133,6 @@ class MetalFunctionPartsMixin:
         )
         self.current_metal_value_array_names = set()
         self.current_address_space_variables = {}
-        self.current_metal_native_width_names = set()
-        self.current_metal_native_width_local_array_declaration_ids = (
-            self.metal_native_width_local_array_declaration_ids(func)
-        )
         if shader_type in {"vertex", "fragment"}:
             for interface in self.spirv_stage_input_layouts(shader_type):
                 name = getattr(interface, "variable_name", None)
@@ -375,6 +372,7 @@ class MetalFunctionPartsMixin:
                 reserved_parameter_names
                 | set(params)
                 | self.metal_function_local_variable_names(func),
+                func,
             )
             if builtin_lowering is not None:
                 params.append(

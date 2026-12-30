@@ -25,6 +25,7 @@ from .metal_hlsl_matrix import (
     hlsl_emulated_matrix_shape,
 )
 from .metal_narrow_builtin_arguments import metal_fixed_width_types
+from .metal_narrow_vectors import NARROW_COMPONENTS
 
 
 class MetalCallResultTypeMixin:
@@ -184,7 +185,9 @@ class MetalCallResultTypeMixin:
             and func_name not in self.user_function_names
         ):
             argument_type = self.map_type(self.expression_result_type(args[0]))
-            if self.vector_component_type(argument_type) in {"int", "uint"}:
+            if self.vector_component_type(argument_type) in (
+                {"int", "uint"} | NARROW_COMPONENTS
+            ):
                 width = self.vector_value_width(argument_type)
                 return f"float{width or ''}"
             return self.expression_result_type(args[0])
