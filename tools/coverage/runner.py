@@ -376,6 +376,14 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
                 source=gles_emission(feature.name, language),
             )
 
+        if gles_fragments.pipeline(feature):
+            from .templates.pipeline import gles_pipeline
+
+            return replace(
+                probes.build(feature, language),
+                source=gles_pipeline(feature.name, language),
+            )
+
         if gles_control.accepts(feature):
             from .templates.tessellation import gles_control as control_source
 
