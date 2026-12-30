@@ -48,6 +48,7 @@ from .atomic_handle_parameters import (
 from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
+from .chained_self_methods import separate_chained_calls
 from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .computed_constants import finish_computed_calls, fold_computed_calls
 from .concrete_free_operators import operator_helper_calls_members
@@ -264,6 +265,7 @@ from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
 )
+from .trailing_result_types import leading_result_types
 from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
 from .unnamed_array_parameters import name_array_parameters
@@ -510,6 +512,7 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = leading_result_types(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
@@ -518,7 +521,7 @@ class MetalPreprocessor(
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)
-        code = declare_inherited_values(code)
+        code = declare_inherited_values(separate_chained_calls(self, code))
         return unqualified_enumerations(code)
 
     def name_function_specializations(self, code: str) -> str:
