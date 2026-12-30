@@ -14,6 +14,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.semantics.bit_functions import BitFunctionArgumentUntypedError
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 NARROW_PROGRAM = """
 shader NarrowBits {
@@ -249,6 +250,43 @@ shader UserBits {
     glsl = _translate(source, "opengl", tmp_path)
 
     assert "bitCount" not in glsl
+
+
+ATOMIC_BIT_PROGRAM = """
+shader AtomicBits {
+    RWStructuredBuffer<uint> counter;
+    RWStructuredBuffer<uint> output;
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            output[i] = firstbithigh(atomicAdd(counter[i], 1u));
+        }
+    }
+}
+"""
+
+
+def test_firstbithigh_uses_the_unsigned_result_of_atomic_add(tmp_path):
+    code = _translate(ATOMIC_BIT_PROGRAM, "opengl", tmp_path)
+    assert "findMSB(" in code
+    assert code.count("atomicAdd(") == 1
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_firstbithigh_reads_the_counter_before_the_increment(tmp_path, target):
+    # Seven crosses a bit boundary. Zero and the largest uint exercise the
+    # unsigned sentinel and distinguish the old and new values across wrap.
+    counters, result = kernel_values(
+        tmp_path,
+        ATOMIC_BIT_PROGRAM,
+        target,
+        [("I", [7, 0, 0xFFFFFFFF]), ("I", [42, 42, 42])],
+        3,
+        suffix=".cgl",
+    )
+    assert counters == [8, 1, 0]
+    assert result == [2, 0xFFFFFFFF, 31]
 
 
 def test_untyped_hlsl_bit_function_argument_is_refused(tmp_path):
