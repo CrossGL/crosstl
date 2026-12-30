@@ -137,7 +137,12 @@ class FunctionStatementMixin:
         self.current_identifier_renames = self.function_parameter_renames(
             emitted_params
         )
-        for param in emitted_params:
+        # The body still names the structures whose members became parameters: ``o.frame[0].z`` is a matrix's row.
+        kept = {id(param) for param in emitted_params}
+        for param in [
+            *(param for param in func.params or [] if id(param) not in kept),
+            *emitted_params,
+        ]:
             self.record_variable_type(param)
         params = ", ".join(
             self.format_parameter(p, qualifier, index)

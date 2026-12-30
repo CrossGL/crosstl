@@ -63,7 +63,6 @@ from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
-from ..metal_varying_links import link_metal_varyings
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
@@ -88,6 +87,7 @@ from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
+from ..stage_varying_links import link_stage_varyings
 from ..static_members import drop_static_members
 from ..storage_buffer_objects import (
     BUFFER_COUNTER_WORDS,
@@ -126,7 +126,7 @@ def run(program, report, entry_point=None) -> None:
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)
-    link_metal_varyings(program, report.source, report.target)
+    link_stage_varyings(program, report.source, report.target)
     pack_shared_locations(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     widen_fragment_positions(program, report.target)
