@@ -9,7 +9,7 @@ import re
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import RuleInexpressibleError
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 
 GLSL = """#version 450
@@ -49,9 +49,9 @@ def translate(tmp_path, source, statement, name, backend):
 
 
 def body(code):
-    """The lines of ``main`` from the first local, an index or a value, to the assignment."""
+    """The lines of ``main`` from the local for the index to the assignment."""
     lines = [line.strip() for line in code.splitlines()]
-    named = [index for index, line in enumerate(lines) if "cgl_compound_" in line]
+    named = [index for index, line in enumerate(lines) if "index_0" in line]
     return lines[named[0] : named[-1] + 1]
 
 
@@ -72,7 +72,7 @@ def body(code):
 def test_index_is_evaluated_once(tmp_path, statement, name, backend, call, access):
     code = translate(tmp_path, GLSL, statement, name, backend)
     declaration, assignment = body(code)
-    local = "cgl_compound_index_0"
+    local = "index_0"
     assert re.fullmatch(rf"(int|var) {local}(: Int32)? = {call};?", declaration)
     element = access.format(local)
     assert assignment.startswith(f"{element} = ") and assignment.count(element) == 2
@@ -81,7 +81,7 @@ def test_index_is_evaluated_once(tmp_path, statement, name, backend, call, acces
 @pytest.mark.parametrize("name", NAMES)
 def test_spirv_evaluates_the_index_once(tmp_path, name):
     code = translate(tmp_path, GLSL, "n[NAME(i)] += 5;", name, "vulkan")
-    assert len(re.findall(r'OpName %\d+ "cgl_compound_index_\d+"', code)) == 1
+    assert len(re.findall(r'OpName %\d+ "index_\d+"', code)) == 1
 
 
 @pytest.mark.parametrize("source, index_first", [(GLSL, True), (HLSL, False)])
@@ -104,33 +104,24 @@ def test_indices_before_the_one_with_side_effects_are_read_first(tmp_path):
 
 
 @pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("backend", ["slang", "cuda", "hip"])
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "m[i][NAME(i)]++;",
-        "m[NAME(i)][NAME(i)]++;",
-        "m[i][i++]++;",
-    ],
-)
-def test_steps_of_hlsl_subscripts_that_change_each_other_are_refused(
-    tmp_path, statement, name, backend
-):
-    # DXC evaluates the last subscript of an array first.
-    with pytest.raises(RuleInexpressibleError, match="lvalue with side effects"):
-        translate(tmp_path, HLSL, statement, name, backend)
-
-
-@pytest.mark.parametrize("name", NAMES)
 @pytest.mark.parametrize("backend", ["slang", "cuda", "hip", "metal", "directx"])
 def test_hlsl_subscripts_that_change_each_other_are_evaluated_from_the_last(
     tmp_path, name, backend
 ):
+    # DXC evaluates the last subscript of an array first.
     code = translate(tmp_path, HLSL, "m[i][NAME(i)] -= 3;", name, backend)
     last = re.search(rf"int (\w+) = [^;]*{name}\w*\(i\)[^;]*;", code)
     first = re.search(r"int (\w+) = i;", code[last.end() :])
     assert len(re.findall(rf"{name}\w*\(i\)", code)) == 1
     assert f"m[{first.group(1)}][{last.group(1)}] = " in code[last.end() :]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("backend", ["slang", "cuda", "hip", "metal", "directx"])
+def test_hlsl_steps_evaluate_the_last_subscript_first(tmp_path, name, backend):
+    code = translate(tmp_path, HLSL, "m[i][NAME(i)]++;", name, backend)
+    last = re.search(rf"int (\w+) = [^;]*{name}\w*\(i\)[^;]*;", code)
+    assert f"m[i][{last.group(1)}] = " in code[last.end() :]
 
 
 def test_hlsl_subscripts_that_do_not_change_each_other_are_kept(tmp_path):
@@ -139,15 +130,21 @@ def test_hlsl_subscripts_that_do_not_change_each_other_are_kept(tmp_path):
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_step_in_a_loop_header_is_refused(tmp_path, name):
+def test_step_in_a_loop_header_evaluates_the_index_once(tmp_path, name):
     statement = "for (int k = 0; k < 2; n[NAME(i)]++) k++;"
-    with pytest.raises(RuleInexpressibleError, match="lvalue with side effects"):
-        translate(tmp_path, GLSL, statement, name, "metal")
+    code = translate(tmp_path, GLSL, statement, name, "metal")
+    assert len(re.findall(rf"int index_0 = {name}\w*\(i\);", code)) == 1
+    source = GLSL.replace("STATEMENT", statement).replace("NAME", name)
+    for target in ("vulkan", "directx", "opengl", "wgsl", "slang"):
+        values = kernel_values(
+            tmp_path, source, target, [("i", [0] * 3)], 1, suffix=".comp"
+        )
+        assert values == [[3, 12, 2]], target
 
 
 def test_index_without_side_effects_stays_in_place(tmp_path):
     code = translate(tmp_path, GLSL, "n[t + 1] += 5;", "select", "directx")
-    assert "cgl_compound_index" not in code
+    assert not re.search(r"\bindex_\d", code)
 
 
 CUDA_HIP = """RWStructuredBuffer<float> o : register(u0);

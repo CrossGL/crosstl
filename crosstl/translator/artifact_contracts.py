@@ -29,6 +29,8 @@ ARTIFACT_CONTRACT_PREFIXES = (
     POINT_SPRITE_PREFIX,
 )
 MAX_ARTIFACT_CONTRACT_HEADER_BYTES = 65536
+# Only the storage record can list more than a thousand binary16 buffers in a kernel library.
+MAX_RESOURCE_STORAGE_HEADER_BYTES = 1 << 20
 
 
 _GLSL_ES_VERSION = re.compile(r"#version[ \t]+\d+[ \t]+es[ \t]*(?:\r?\n|\Z)")
@@ -60,7 +62,12 @@ def _split_contracts(source: str) -> tuple[dict[str, str], str]:
         line, _, remaining = remaining.partition("\n")
         if prefix in headers:
             raise MetadataContractError("Each artifact contract must be declared once.")
-        if len(line.encode("utf-8")) > MAX_ARTIFACT_CONTRACT_HEADER_BYTES:
+        limit = (
+            MAX_RESOURCE_STORAGE_HEADER_BYTES
+            if prefix == RESOURCE_STORAGE_PREFIX
+            else MAX_ARTIFACT_CONTRACT_HEADER_BYTES
+        )
+        if len(line.encode("utf-8")) > limit:
             raise MetadataContractError(
                 "Artifact contract header exceeds the byte limit."
             )

@@ -4,7 +4,7 @@ A CrossGL ``m[c][r]`` is ``m[r][c]`` in HLSL and Slang, so the generator evaluat
 order. It refuses that when neither subscript can be evaluated again safely. The Slang generator counted only names,
 literals, members and elements as repeatable, so ``m[i % 2u][(i / 4u) % 2u][i % 3u]`` was refused although its
 subscripts write nothing. Operators, conditionals and scalar conversions of repeatable operands now count too, as
-they do in the HLSL generator; increments still do not.
+they do in the HLSL generator. The indices in front of an increment are evaluated into locals.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import kernel_values
 
 SOURCE = """#version 450
 layout(local_size_x = 64) in;
@@ -39,13 +40,20 @@ def test_operator_subscripts_are_reordered(tmp_path):
     assert "m[(i % 2u)][(i < 3u ? i : uint(float(i) * 0.0))][i / 4u % 2u]" in code, code
 
 
-def test_increment_subscripts_are_still_refused(tmp_path):
-    source = SOURCE.replace(
-        "params.m[i % 2u][(i / 4u) % 2u][i < 3u ? i : uint(float(i) * 0.0)]",
-        "params.m[0][i++ % 2u][i++ % 3u]",
-    )
-    with pytest.raises(Exception, match="cannot reorder the column and row subscripts"):
-        _slang(tmp_path, source)
+def test_increment_subscripts_keep_their_order(tmp_path):
+    source = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Outp { float o[]; };
+void main() {
+    mat3 q = mat3(1.0); int k = 1;
+    q[k++][k] += 2.0; q[k][k--] = 5.0; q[k--] = vec3(7.0, 8.0, float(k)); q[++k][k++]++;
+    for (int i = 0; i < 9; i++) o[i] = q[i / 3][i % 3];
+    o[9] = float(k);
+}
+"""
+    buffers = [("f", [0.0] * 10)]
+    (found,) = kernel_values(tmp_path, source, "slang", buffers, 1, suffix=".comp")
+    assert found == [1.0, 0.0, 0.0, 7.0, 9.0, 0.0, 0.0, 0.0, 5.0, 2.0]
 
 
 def test_slangc_compiles_the_reordered_subscripts(tmp_path):

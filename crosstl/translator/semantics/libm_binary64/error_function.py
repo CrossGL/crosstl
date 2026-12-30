@@ -28,6 +28,9 @@ _NEAR_ONE = PREFIX + "erf_near_one"
 _TAIL = PREFIX + "erfc_tail"
 
 _CONSTANTS = {
+    # First binary64 x with erfc(x) below 2^-1075. Rounding the two
+    # exponentials before dividing can otherwise leave one subnormal ulp.
+    "ERFC_ZERO": (0x403B39DC, 0x41E48BFD),
     "ERX": (0x3FEB0AC1, 0x60000000),
     "EFX8": (0x3FF06EBA, 0x8214DB69),
     "PP0": (0x3FC06EBA, 0x8214DB68),
@@ -184,7 +187,7 @@ double {ERFC}(double x) {{
     if (negative) {{
         return ax >= 0x40180000u ? 2.0 : 2.0 - {_TAIL}(x);
     }}
-    return ax < 0x403C0000u ? {_TAIL}(x) : 0.0;
+    return x < $ERFC_ZERO ? {_TAIL}(x) : 0.0;
 }}"""
 
 

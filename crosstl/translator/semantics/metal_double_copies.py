@@ -14,6 +14,7 @@ from math import copysign
 
 from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
+from .metal_double_addition import add_double_words
 from .metal_double_calls import drop_unused_double_overloads
 from .metal_double_comparisons import COMPARISONS, compare_double_words
 from .metal_double_conversions import (
@@ -29,6 +30,7 @@ __all__ = ["copy_double_words"]
 _VALUE = "value"
 _BUFFER = "buffer"
 _STORE = "store"
+_SUM = "sum"
 _INDEX_PRODUCT = "index_product"
 _FLOAT_CASTS = {"float", "f32"}
 _WIDENING_BUILTINS = {"findMSB", "clz", "crosstl_findMSB_uint"}
@@ -89,6 +91,7 @@ class _Copies(ScopedWalker):
         self.types = set()
         self.stores = 0
         self.comparisons = {}
+        self.sums = {}
         self.extrema = {}
         self.seed_types = {}
         self.updated = {}
@@ -245,6 +248,18 @@ class _Copies(ScopedWalker):
                 ):
                     self.kinds[id(node)] = _INDEX_PRODUCT
                     return
+            if (
+                node.operator in {"+", "-"}
+                and left == right == _VALUE
+                and isinstance(node.left, A.IdentifierNode)
+                and isinstance(node.right, A.IdentifierNode)
+                and self.function_names.isdisjoint(_WIDENING_BUILTINS)
+            ):
+                # Both operands are already materialized. Only a direct store
+                # may consume this result, so no conversion or surrounding
+                # expression can change its rounding or fuse it with a product.
+                self.kinds[id(node)] = _SUM
+                return
             if node.operator in COMPARISONS and left == right == _VALUE:
                 self.comparisons[id(node)] = node
                 return
@@ -274,6 +289,8 @@ class _Copies(ScopedWalker):
                 self.accumulate(node.target, node.value)
             elif not isinstance(node.target, A.ArrayAccessNode):
                 raise _NotACopy
+            elif target == _VALUE and source == _SUM:
+                self.sums[id(node)] = node
             elif target == _VALUE and self.is_scalar_call(
                 node.value, {"double", "f64"}
             ):
@@ -418,6 +435,7 @@ def copy_double_words(program, source_backend):
         return
     if check.stores or check.comparisons or check.conversions or check.scaled_indices:
         check.rewrite()
+        add_double_words(program, check.sums)
         compare_double_words(program, check.comparisons)
         select_double_words(program, check.extrema)
         convert_double_words(

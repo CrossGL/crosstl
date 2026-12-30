@@ -87,7 +87,8 @@ def test_only_known_gles_fragment_rows_have_a_host_oracle(name):
 
 def test_compute_and_glsl_es_draws_keep_their_results_on_one_link_worker():
     cases = [_compute()]
-    for name in sorted(gles_fragments.PROBES):
+    # The extension and compiler checks for conservative-depth run in test_gles_qualifiers.
+    for name in sorted(gles_fragments.PROBES.keys() - {"conservative-depth"}):
         cases.extend([_row(name, "input"), _compute(), _row(name, "output")])
     cases.append(_compute())
     results = _run(cases)
@@ -143,6 +144,78 @@ def test_fragment_compares_coordinates_discards_flat_values_and_each_attachment(
             and not failed.runtime
             and gles_fragments.NATIVE_MISMATCH in failed.unrun
         ), failed
+
+
+def test_only_direct_helper_probes_use_the_active_quad_to_read_helper_lanes():
+    feature = _row("helper-invocation").feature
+    for language, flag in (
+        ("gles", "gl_HelperInvocation"),
+        ("crossgl", "input.helper"),
+    ):
+        plain = probes.build(feature, language)
+        row = runner._row_probe(feature, language)
+        assert replace(row, source=plain.source) == plain
+        assert flag in plain.source and "dFdx" not in plain.source
+        assert (
+            flag in row.source
+            and "dFdx(lane)" in row.source
+            and "dFdy(lane)" in row.source
+        )
+        for fields in (
+            dict(crossgl="unused"),
+            dict(spelling="unknown"),
+            dict(stage="vertex"),
+        ):
+            assert not gles_fragments.pipeline(replace(feature, **fields))
+
+
+def test_helper_flag_and_each_quad_axis_are_observable():
+    cases = []
+    for direction in ("input", "output"):
+        row = _row("helper-invocation", direction)
+        native, translated = row.sources
+        for before, after in (
+            ("gl_HelperInvocation", "false"),
+            ("gl_HelperInvocation", "!gl_HelperInvocation"),
+            ("dFdx(lane)", "dFdy(lane)"),
+            ("dFdy(lane)", "0.0"),
+            ("vec4(uv, lane,", "vec4(uv.yx, lane,"),
+        ):
+            target = translated.replace(before, after)
+            reference = native.replace(before, after)
+            assert target != translated and reference != native
+            cases.append(replace(row, sources=(native, target)))
+            cases.append(replace(row, sources=(reference, translated)))
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for wrong, failed in zip(results[::2], results[1::2]):
+        assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail, wrong
+        assert not failed.runtime and gles_fragments.NATIVE_MISMATCH in failed.unrun
+    # The second draw transposes the triangle and only its y derivative is nonzero.
+    assert "Draw 1" in results[6].detail
+
+
+def test_early_depth_writes_survive_discard_and_affect_the_second_draw():
+    cases = []
+    for direction in ("input", "output"):
+        row = _row("early-fragment-tests", direction)
+        native, translated = row.sources
+        mode = "layout(early_fragment_tests) in;"
+        for language in ("gles", "crossgl"):
+            baseline = probes.build(row.feature, language).source
+            assert mode in baseline and "discard" not in baseline
+        for before, after in ((mode, ""), ("discard;", ";"), ("uv.x <", "uv.y <")):
+            bad_target = translated.replace(before, after)
+            bad_native = native.replace(before, after)
+            assert bad_target != translated and bad_native != native
+            cases.append(replace(row, sources=(native, bad_target)))
+            cases.append(replace(row, sources=(bad_native, translated)))
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for index, (wrong, failed) in enumerate(zip(results[::2], results[1::2])):
+        assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail, wrong
+        assert ("Draw 1" if index % 3 == 0 else "Draw 0") in wrong.detail
+        assert not failed.runtime and gles_fragments.NATIVE_MISMATCH in failed.unrun
 
 
 def test_depth_is_exact_on_both_windings_and_rejects_a_lost_depth_write():

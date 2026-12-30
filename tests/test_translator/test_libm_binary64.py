@@ -105,6 +105,20 @@ def test_hyperbolic_helpers_round_once():
         assert worst < 0.6, (function, worst, where)
 
 
+def test_erfc_rounds_to_positive_zero_at_the_first_underflow_input():
+    # Adjacent binary64 inputs bracket half the smallest subnormal.
+    first_zero = 0x403B39DC41E48BFD
+    words = [first_zero - 1, first_zero, first_zero + 1]
+    x = np.array(words, np.uint64).view(np.float64)
+    reference = [float(libm64_accuracy.reference("erfc", float(v))) for v in x]
+    assert _bits(reference).tolist() == [1, 0, 0]
+    assert _bits(libm64_accuracy.evaluate("erfc", x)).tolist() == [1, 0, 0]
+    assert (
+        _bits(libm64_accuracy.evaluate("erfc", -x)).tolist()
+        == _bits([2.0] * 3).tolist()
+    )
+
+
 def test_exact_cases_are_exact():
     integers = np.arange(-1074, 1024, dtype=np.float64)
     assert np.array_equal(
@@ -568,6 +582,20 @@ def test_trigonometric_tables_are_pi():
 def _words(value):
     raw = int(np.float64(value).view(np.uint64))
     return (raw >> 32, raw & 0xFFFFFFFF)
+
+
+def test_trigonometric_reduction_uses_integer_chunk_indices(tmp_path):
+    code = crossgl(tmp_path, "data[i] = sin(x) + cos(x);", "vulkan")
+    assert "OpUDiv" in code and "OpFDiv" not in code
+
+    # e0 is the unbiased exponent minus 23. Probe both sides of the
+    # initial e0 > 3 guard and every 24-bit step through the 2/pi table.
+    boundaries = np.ldexp(1.0, [27, *range(50, 1024, 24)])
+    values = libm64_accuracy._neighbours(boundaries, count=1)
+    operands = np.concatenate([values, -values])
+    for function in ("sin", "cos", "tan"):
+        worst, where = libm64_accuracy.max_error(function, operands)
+        assert worst < 1.0, (function, worst, where)
 
 
 def test_trigonometric_reduction_keeps_the_hardest_cancellations():

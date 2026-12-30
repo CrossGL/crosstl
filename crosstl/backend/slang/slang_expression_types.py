@@ -15,6 +15,7 @@ from .slang_pointers import pointee
 from .slang_type_names import (
     array_element,
     literal_type,
+    matrix_parts,
     split_generic,
     vector_parts,
 )
@@ -33,7 +34,12 @@ from .SlangAst import (
     VectorConstructorNode,
 )
 
-__all__ = ["ExpressionTypes", "matrix_parts"]
+__all__ = [
+    "ExpressionTypes",
+    "OTHER_SCALAR_FUNCTIONS",
+    "SAME_TYPE_FUNCTIONS",
+    "matrix_parts",
+]
 
 _COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 _BUFFER = re.compile(r"\w*StructuredBuffer|(?:RW|RasterizerOrdered)?Buffer")
@@ -42,15 +48,16 @@ _CONSTRUCTIBLE = re.compile(
     r"(?:bool|half|float|double|int|uint|(?:u?int|float)(?:8|16|32|64)_t)(?:[1-4](?:x[1-4])?)?"
 )
 # Built-in functions whose result has the type of their first argument.
-_SAME_TYPE = frozenset(
+SAME_TYPE_FUNCTIONS = frozenset(
     "abs acos asin atan atan2 ceil clamp cos cosh cross exp exp2 floor fmod frac lerp log log2 log10 mad max min "
     "normalize pow radians rcp degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
-    "ddx ddy fwidth sign reversebits WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
+    "ddx ddx_coarse ddx_fine ddy ddy_coarse ddy_fine fwidth fwidth_coarse fwidth_fine faceforward fma ldexp "
+    "NonUniformResourceIndex sign reversebits WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
     "WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor WavePrefixSum "
     "WavePrefixProduct QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal QuadReadLaneAt".split()
 )
 # Built-in functions whose result has another scalar type and as many components.
-_OTHER_SCALAR = {
+OTHER_SCALAR_FUNCTIONS = {
     "asuint": "uint",
     "asint": "int",
     "asfloat": "float",
@@ -61,6 +68,10 @@ _OTHER_SCALAR = {
     "f16tof32": "float",
     "isnan": "bool",
     "isinf": "bool",
+    "isfinite": "bool",
+    "asfloat16": "float16_t",
+    "asint16": "int16_t",
+    "asuint16": "uint16_t",
 }
 # The untyped reads of a byte-address buffer.
 _BYTE_LOADS = {"Load": "uint", "Load2": "uint2", "Load3": "uint3", "Load4": "uint4"}
@@ -73,16 +84,7 @@ _FIXED = {
     "WavePrefixCountBits": "uint",
     "WaveIsFirstLane": "bool",
 }
-_MATRIX = re.compile(
-    r"((?:u?int|float)(?:8|16|32|64)_t|half|float|double|int|uint|bool)([1-4])x([1-4])"
-)
 _RANKS = {"bool": 0, "int": 1, "uint": 2, "half": 3, "float": 4, "double": 5}
-
-
-def matrix_parts(kind):
-    """``("float", "3", "4")`` for ``float3x4``."""
-    match = _MATRIX.fullmatch(str(kind or ""))
-    return match.groups() if match else None
 
 
 def product_type(left, right):
@@ -286,7 +288,7 @@ class ExpressionTypes:
         if variable is not None:
             return self._called_type(self.struct_of(variable), "operator()", node.args)
         head, _, method = name.rpartition("::")
-        if head == "hlsl" and method in _OTHER_SCALAR and len(node.args) == 1:
+        if head == "hlsl" and method in OTHER_SCALAR_FUNCTIONS and len(node.args) == 1:
             return self._other_scalar_type(method, node.args[0])
         if head:
             return self._called_type(self.struct_of(head), method, node.args)
@@ -301,11 +303,11 @@ class ExpressionTypes:
             values = self.call_values(function, explicit, types)
             if values is not None:
                 return self.resolved(concrete_type(function.return_type, values))
-        if base in _SAME_TYPE and node.args:
+        if base in SAME_TYPE_FUNCTIONS and node.args:
             return self.type_of(node.args[0])
         if base in _FIXED:
             return _FIXED[base]
-        if base in _OTHER_SCALAR and len(node.args) == 1:
+        if base in OTHER_SCALAR_FUNCTIONS and len(node.args) == 1:
             return self._other_scalar_type(base, node.args[0])
         if base == "select" and len(node.args) == 3:
             return self.type_of(node.args[1])
@@ -325,7 +327,7 @@ class ExpressionTypes:
     def _other_scalar_type(self, name, operand):
         kind = self.type_of(operand)
         parts = vector_parts(kind) or (kind, "")
-        return kind and f"{_OTHER_SCALAR[name]}{parts[1]}"
+        return kind and f"{OTHER_SCALAR_FUNCTIONS[name]}{parts[1]}"
 
     def _result(self, functions, arguments):
         fitting = [

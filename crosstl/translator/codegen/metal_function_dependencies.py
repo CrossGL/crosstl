@@ -424,6 +424,10 @@ class MetalFunctionDependencyMixin:
         }
 
     def direct_stage_output_dependency(self, func):
+        # An explicit resource named output already travels through the helper
+        # call chain. Its uses do not refer to the stage's return value.
+        if "output" in self.function_global_resource_dependencies.get(func.name, ()):
+            return False
         parameter_names = {
             getattr(param, "name", None)
             for param in getattr(func, "parameters", getattr(func, "params", [])) or []

@@ -8,6 +8,7 @@ from typing import (
 
 from .generic_function_utils import generic_function_parameters
 from .spirv_matrix_constructors import matrix_array_element_from_scalar
+from .spirv_placed_blocks import matrix_from_column_array
 from .spirv_sample_masks import load_sample_mask_value
 from .spirv_specialization_conversions import specialization_constituent
 from .spirv_tessellation_levels import load_tessellation_level_value
@@ -257,6 +258,9 @@ class SpirvAccessChainMixin:
             return value_id
 
         if source_type is not None:
+            if source_type.id in self.matrix_column_arrays:
+                matrix = matrix_from_column_array(self, value_id, source_type)
+                return self.convert_value_to_type(matrix, target_type)
             aggregate_value = self.convert_aggregate_value_to_type(
                 value_id, source_type, target_type
             )
@@ -347,6 +351,7 @@ class SpirvAccessChainMixin:
         if source_type is not None:
             return ("struct", source_type.id)
 
+        type_id = self.matrix_column_arrays.get(type_id.id, type_id)
         array_info = self.array_type_info_from_type(type_id)
         if array_info is not None:
             element_type, size = array_info
@@ -719,7 +724,49 @@ class SpirvAccessChainMixin:
         ):
             self.mark_non_uniform_result(spirv_id)
             require_non_uniform_block_array_indexing(self, base_id, indices)
+            if indices and self.is_non_uniform_value(indices[0]):
+                self.require_non_uniform_descriptor_capability(base_id)
         return spirv_id
+
+    def require_non_uniform_descriptor_capability(self, base_id: SpirvId) -> None:
+        """Declare the capability for the descriptor selected by the first index."""
+        # A non-uniform element of a previously selected buffer is not a
+        # non-uniform descriptor selection, even if it inherits buffer metadata.
+        if base_id.id in self.access_chain_ids:
+            return
+        array = self.array_type_info_from_type(
+            self.variable_value_types.get(base_id.id)
+        )
+        if array is None or array[0] is None:
+            return
+
+        storage_class = base_id.type.storage_class
+        if storage_class in ("Uniform", "StorageBuffer"):
+            if (
+                base_id.id in self.structured_buffer_metadata
+                or base_id.id in self.storage_buffer_access_metadata
+            ):
+                self.require_capability("StorageBufferArrayNonUniformIndexing")
+            return
+        if storage_class != "UniformConstant":
+            return
+        info = self.resource_type_info(array[0].type.base_type)
+        if not info:
+            return
+        kind = info["kind"]
+        if kind == "input_attachment":
+            descriptor = "InputAttachment"
+        elif kind == "storage_image":
+            descriptor = (
+                "StorageTexelBuffer" if info["dim"] == "Buffer" else "StorageImage"
+            )
+        elif kind in ("texture", "sampled_image"):
+            descriptor = (
+                "UniformTexelBuffer" if info["dim"] == "Buffer" else "SampledImage"
+            )
+        else:
+            return
+        self.require_capability(f"{descriptor}ArrayNonUniformIndexing")
 
     def access_chain_result_pointer_type(
         self, base_id: SpirvId, indices: List[SpirvId], fallback_type: SpirvId

@@ -296,6 +296,54 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    "stage,profile,flags",
+    [
+        ("geometry", rustgpu.GEOMETRY_CORE, ["-Ctarget-feature=+Geometry"]),
+        (
+            "tessellation-evaluation",
+            rustgpu.EVALUATION_CORE,
+            [
+                "-Ctarget-feature=+Tessellation",
+                "-Copt-level=1",
+                "-Clto=off",
+                "-Ccodegen-units=1",
+            ],
+        ),
+    ],
+)
+def test_graphics_profiles_check_the_exact_compiler_output(
+    monkeypatch, stage, profile, flags
+):
+    calls = []
+
+    def run(command, scratch):
+        calls.append(command)
+        return validators.Verdict(command[0] != "spirv-val", "rejected module")
+
+    monkeypatch.setattr(
+        rustgpu, "command", lambda target: (target, "-Ctarget-feature=+Unused")
+    )
+    monkeypatch.setattr(validators, "command", lambda name: (name,))
+    monkeypatch.setattr(validators, "run", run)
+    for other in (
+        "vertex",
+        "compute",
+        "fragment",
+        "tessellation-control",
+        "geometry",
+        "tessellation-evaluation",
+    ):
+        if other != stage:
+            assert not validators.compile_rust(other, profile, [], ".").accepted
+    result = validators.compile_rust(stage, profile, ["input.rs"], ".")
+    assert calls == [
+        [rustgpu.TARGET, *flags, "input.rs"],
+        ["spirv-val", "--target-env", "vulkan1.1", "probe.spv"],
+    ]
+    assert not result.accepted and result.log == "rejected module"
+
+
 def test_rust_gpu_is_unavailable_without_a_build(monkeypatch, tmp_path):
     monkeypatch.setenv("CROSSTL_COVERAGE_RUST_GPU", str(tmp_path))
     rustgpu.command.cache_clear()

@@ -37,6 +37,30 @@ The backend focuses on Vulkan shader module structure:
 * storage buffers whose 8- and 16-bit values take 32 bits, or keep the source's bytes
   with ``narrow_buffer_layout="source"`` (see :doc:`glsl`)
 
+Binding Nested Metal Argument Buffers
+-------------------------------------
+
+A read-only pointer in one element of a Metal argument-buffer array can
+select a second array of records that contain resources. For example, a
+kernel might read ``meshes[i].parts[j].image`` where each mesh has a different
+number of parts. To bind this kernel in Vulkan, concatenate the parts and
+use the bindings of the generated SPIR-V module.
+
+* Put one 32-bit unsigned starting index per mesh in the storage buffer
+  ``meshes_parts_offsets``. Count records from the start of the parts array.
+  For meshes with two, three and one parts, the offsets are ``[0, 2, 5]``.
+* Bind each part's data fields in ``meshes_parts`` if the record has data.
+  Bind its image at the same index in the descriptor array
+  ``meshes_parts_image``. For example, part 1 of mesh 1 uses index 3 for both.
+* Repeat this layout for each nested pointer. Keep every resulting record
+  index in range and representable as a 32-bit unsigned integer. Use the
+  actual binding numbers and names from the module, since a name can gain a
+  suffix to avoid a collision. Device support for nonuniform indexing is
+  required when threads select different descriptors.
+
+Select a record in the entry point before using its members. Recursive
+pointer chains and writes to a record pointer cannot use this layout.
+
 Reading Colour Attachments
 --------------------------
 

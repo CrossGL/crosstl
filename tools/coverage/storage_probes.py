@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from . import gles_vulkan, rust_runtime_arrays
+from . import gles_vulkan, rust_runtime_arrays, slang_heaps
 from .model import DIRECTIONS, PAIR, Result
 from .slang_aligned import aligned_word
 
@@ -437,6 +437,26 @@ class RepeatedProbe(_BufferLayout):
     writable_inputs: tuple[int, ...] = ()
     rotated: bool = False
 
+    def binding(self, translated: bool) -> tuple[int, int] | str | None:
+        """The Vulkan attributes in the original HLSL do not assign a DXIL
+        register. The generated DirectX fallback explicitly binds b2."""
+        if not translated and self.d3d12_cbv == (2, 0):
+            return self.operation
+        return self.d3d12_cbv
+
+    def upload(self, data: bytes | None, translated: bool) -> bytes | None:
+        # For the original DXIL only, scale/bias start at byte zero even with
+        # vk::offset(16). Rotate the payload so a read at the wrong offset
+        # returns different values. Never derive positions from a translation.
+        if (
+            data is not None
+            and not translated
+            and self.d3d12_cbv == (2, 0)
+            and self.operation == "push-constant-offset"
+        ):
+            return data[16:] + data[:16]
+        return data
+
     @property
     def description(self):
         if self.operation in gles_vulkan.SPECIALIZATIONS:
@@ -492,7 +512,14 @@ class RepeatedProbe(_BufferLayout):
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | RepeatedProbe | SlangWordProbe
+BufferProbe = (
+    CounterProbe
+    | ByteWriteProbe
+    | ReadProbe
+    | RepeatedProbe
+    | SlangWordProbe
+    | slang_heaps.SlangHeapProbe
+)
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
@@ -506,8 +533,9 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
         not via_spirv
         and feature.language == "hlsl"
         and feature.category == "resource"
-        and feature.name == "descriptor-set"
-        and feature.group == "Decoration.DescriptorSet"
+        and feature.stage == "compute"
+        and not feature.target
+        and not feature.extension
         and result.direction in DIRECTIONS
         and not result.into
         and not result.reference
@@ -515,16 +543,29 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     ):
         # The layout in templates.bindings is a contract, not a value
         # to discover from the translated shader.
-        return RepeatedProbe(feature.name, d3d12_cbv=(3, 1))
+        if (
+            feature.name == "descriptor-set"
+            and feature.group == "Decoration.DescriptorSet"
+        ):
+            return RepeatedProbe(feature.name, d3d12_cbv=(3, 1))
+        if (feature.name, feature.group) in {
+            ("push-constant", "StorageClass.PushConstant"),
+            ("push-constant-offset", "StorageClass.PushConstant Decoration.Offset"),
+        }:
+            return RepeatedProbe(feature.name, d3d12_cbv=(2, 0))
     if via_spirv and feature.language == "slang":
         if (
             result.direction in DIRECTIONS
             and not result.into
             and not result.reference
             and not result.storage_offset
-            and aligned_word(feature)
         ):
-            return SlangWordProbe(feature.name.removesuffix("Aligned"))
+            if aligned_word(feature):
+                return SlangWordProbe(feature.name.removesuffix("Aligned"))
+            if slang_heaps.accepts(feature):
+                return slang_heaps.SlangHeapProbe(
+                    feature.name, result.direction == "output"
+                )
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None
     name = feature.name

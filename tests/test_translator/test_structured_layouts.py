@@ -157,12 +157,6 @@ def test_elements_with_the_same_layout_are_unchanged(tmp_path, element):
             "b[next()].x += 1.0;",
             "index has side effects",
         ),
-        (
-            "float3",
-            "bool bump(inout float x) { x += 1.0; return x < 4.0; }",
-            "while (bump(b[id.x].y)) {}",
-            "out parameter of bump",
-        ),
     ),
 )
 def test_unsupported_layouts_and_accesses_are_refused(

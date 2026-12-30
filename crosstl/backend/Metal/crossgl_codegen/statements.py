@@ -14,6 +14,7 @@ from ..aggregate_scalar_conversions import (
     refuse_structure_operator,
     render_aggregate_scalar_conversion,
 )
+from ..array_braces import without_array_braces
 from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
@@ -843,6 +844,8 @@ class MetalStatementMixin:
                         allow_explicit=False,
                     )
         if isinstance(expr, InitializerListNode):
+            if not expected_array:
+                expr = without_array_braces(self, expr, expected_type)
             if (
                 not expected_array
                 and not expr.elements
@@ -979,6 +982,8 @@ class MetalStatementMixin:
     def generate_initializer_list(
         self, node, is_main=False, expected_type=None, expected_array=False
     ):
+        if not expected_array:
+            node = without_array_braces(self, node, expected_type)
         wide_vector = self.wide_vector_type_info(
             expected_type, getattr(node, "source_location", None)
         )

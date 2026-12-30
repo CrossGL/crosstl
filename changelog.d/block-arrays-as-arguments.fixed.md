@@ -1,0 +1,1 @@
+A whole array of a GLSL buffer block can be an `out` or `inout` argument, the target of a function's array result, a function's result or a branch of `?:` in HLSL and Metal output. HLSL output was invalid and Metal output refused it.

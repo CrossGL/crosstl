@@ -37,7 +37,12 @@ from ...translator.codegen.texture_residency import (
     TEXTURE_RESIDENCY_READS,
     TEXTURE_RESIDENT_OPERATION,
 )
-from .DirectxAst import ArrayAccessNode, FunctionCallNode, MemberAccessNode
+from .DirectxAst import (
+    ArrayAccessNode,
+    FunctionCallNode,
+    MemberAccessNode,
+    VariableNode,
+)
 
 __all__ = [
     "STATUS_TEXEL_PREFIX",
@@ -152,6 +157,77 @@ def _is_lvalue(expr):
     return False
 
 
+def _unread_status_locals(codegen):
+    """Find plain local uint outputs whose only uses are texture Status arguments.
+
+    Perform one walk on the first such read in a function. A Status may be
+    reused by several reads. Its writes are observable if any path reads it,
+    or if the destination has a qualifier, an alias or an index expression.
+    """
+    function = getattr(codegen, "current_source_function", None)
+    if function is None:
+        return set()
+    declared = set()
+    used = set()
+    writes = {}
+    locals_in_scope = set()
+
+    def visit(node):
+        if isinstance(node, str):
+            used.add(node)
+            return
+        if isinstance(node, list):
+            introduced = []
+            for item in node:
+                if isinstance(item, VariableNode):
+                    if item.name in declared:
+                        used.add(item.name)
+                    elif (
+                        item.vtype == "uint"
+                        and not item.qualifiers
+                        and not item.is_const
+                        and not item.array_sizes
+                    ):
+                        declared.add(item.name)
+                        visit(item.value)
+                        introduced.append(item.name)
+                        locals_in_scope.add(item.name)
+                        continue
+                visit(item)
+            locals_in_scope.difference_update(introduced)
+            return
+        if isinstance(node, VariableNode):
+            declared.add(node.name)
+        if (
+            isinstance(node, FunctionCallNode)
+            and isinstance(node.name, MemberAccessNode)
+            and isinstance(node.name.object, str)
+            and node.args
+            and isinstance(node.args[-1], str)
+            and node.args[-1] in locals_in_scope
+        ):
+            receiver = node.name.object
+            resource = _resource_base(codegen, codegen.expression_raw_type(receiver))
+            method = codegen.templated_method_base(node.name.member)
+            if len(node.args) in status_operand_count(method, resource):
+                writes.setdefault(node.args[-1], set()).add(receiver)
+                visit(node.name)
+                for arg in node.args[:-1]:
+                    visit(arg)
+                return
+        for child in codegen.iter_ast_children(node):
+            visit(child)
+
+    visit(function.body)
+    # Only use a resource type that is stable throughout the function. A
+    # shadowing local could turn a different overload into a value use.
+    return {
+        name
+        for name, receivers in writes.items()
+        if name not in used and receivers.isdisjoint(declared)
+    }
+
+
 def _texel_type(codegen, callee, resource_type):
     """The CrossGL type of ``callee``'s whole texel: ``float`` for a depth compare, a four-vector otherwise."""
     if callee.startswith("textureCompare"):
@@ -187,6 +263,13 @@ def status_read_expression(
     read.args = arguments[:-1]
     codegen.read_raw_texel_method_result = raw_texel
     text = codegen.generate_expression(read, is_main)
+    # Load and SampleLevel have direct forms without Status. Keep the
+    # residency contract of comparison, gather and LOD-clamped operations.
+    if member in {"Load", "SampleLevel"} and isinstance(status, str):
+        if getattr(codegen, "_unread_status_locals", None) is None:
+            codegen._unread_status_locals = _unread_status_locals(codegen)
+        if status in codegen._unread_status_locals:
+            return text
     # A refused read keeps the read without its Status in its place, so generation reaches the other refusals.
     if not _is_lvalue(status):
         return codegen.refuse_import(
@@ -245,14 +328,20 @@ def begin_status_texel_function(codegen):
     previous = (
         getattr(codegen, "_status_texel_scopes", None),
         getattr(codegen, "_status_texel_count", 0),
+        getattr(codegen, "_unread_status_locals", None),
     )
     codegen._status_texel_scopes = []
     codegen._status_texel_count = 0
+    codegen._unread_status_locals = None
     return previous
 
 
 def end_status_texel_function(codegen, previous):
-    codegen._status_texel_scopes, codegen._status_texel_count = previous
+    (
+        codegen._status_texel_scopes,
+        codegen._status_texel_count,
+        codegen._unread_status_locals,
+    ) = previous
 
 
 def open_status_texel_scope(codegen):

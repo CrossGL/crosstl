@@ -92,7 +92,7 @@ def test_a_list_without_braces_for_an_array_in_the_union_is_refused(tmp_path):
 
 @pytest.mark.parametrize("target", ["vulkan", "mojo", "rust"])
 def test_a_union_that_no_kernel_uses_refuses_nothing(tmp_path, target):
-    unused = "struct Wide { union { double2 v; float f[4]; }; };"
+    unused = "struct Pair { short a; double b; }; struct Wide { union { Pair p[2]; float f[3]; }; };"
     kernel = "__global__ void k(float* o) { o[0] = 1.0f; }"
     assert "Wide" not in _translate(tmp_path, unused + kernel, target)
     with pytest.raises(Exception, match="union"):

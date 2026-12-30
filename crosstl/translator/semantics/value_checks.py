@@ -1,4 +1,4 @@
-"""Check vector conversions and matrix operands in CrossGL source.
+"""Check function arguments, vector conversions and matrix operands in CrossGL source.
 
 A scalar can be splatted. Constructors can select components explicitly.
 An implicit change in the width of a vector has no common meaning across
@@ -23,6 +23,7 @@ from .hub_types import (
 from .initializer_shapes import (
     ShapeWalker,
     arithmetic_result_shape,
+    declared_shape,
     refuse_initializer_shape_mismatches,
 )
 from .lane_reads import type_spelling
@@ -57,6 +58,38 @@ _MATCHED_VECTOR_ARITIES = {
     "nextafter": 2,
     "fma": 3,
     "mad": 3,
+}
+
+# Only plain calls with known library signatures. The two-argument atan
+# also checks vector widths. Its single-argument form has no second width.
+_MATH_COUNTS = {
+    **{name: (count,) for name, count in _MATCHED_VECTOR_ARITIES.items()},
+    **{
+        name: (1,)
+        for name in (
+            "abs",
+            "acos",
+            "asin",
+            "ceil",
+            "cos",
+            "exp",
+            "exp2",
+            "floor",
+            "inversesqrt",
+            "length",
+            "log",
+            "log2",
+            "normalize",
+            "round",
+            "rsqrt",
+            "sign",
+            "sin",
+            "sqrt",
+            "tan",
+            "trunc",
+        )
+    },
+    "atan": (1, 2),
 }
 
 
@@ -100,8 +133,101 @@ class MatrixOperandError(TranslationDiagnostic):
         )
 
 
+class ArgumentCountError(TranslationDiagnostic):
+    """The supplied argument count fits none of the function's declarations."""
+
+    code = CODE_PREFIX + "crossgl-argument-count"
+
+    def __init__(self, call, name, accepted, target):
+        self.source_location = getattr(call, "source_location", None)
+        self.function_name = name
+        self.argument_count = len(call.arguments or ())
+        self.accepted_counts = tuple(sorted(accepted))
+        counts = [str(count) for count in self.accepted_counts]
+        expected = (
+            counts[0]
+            if len(counts) == 1
+            else f"{', '.join(counts[:-1])} or {counts[-1]}"
+        )
+        noun = "argument" if self.accepted_counts == (1,) else "arguments"
+        super().__init__(
+            f"'{name}' expects {expected} {noun}, got {self.argument_count}",
+            target=target,
+        )
+
+
+def _argument_count_error(call, name, accepted, target):
+    # Keep the public CUDA and HIP reflection diagnostics even when a call
+    # is rejected before the generator runs.
+    if target in {"cuda", "hip"}:
+        from ..codegen.vector_arithmetic import reflection_argument_count_reason
+
+        reason = reflection_argument_count_reason(name, len(call.arguments or ()))
+        if reason:
+            if target == "cuda":
+                from ..codegen.cuda_refusals import CudaLoweringRefused
+
+                return CudaLoweringRefused([reason])
+            from ..codegen.hip_refusals import HipLoweringRefused
+
+            return HipLoweringRefused([reason])
+    return ArgumentCountError(call, name, accepted, target)
+
+
+def _storage_buffer(type_):
+    if isinstance(type_, A.ReferenceType):
+        type_ = type_.referenced_type
+    return isinstance(type_, A.PointerType) or (
+        isinstance(type_, A.NamedType)
+        and type_.name in {
+            "StructuredBuffer",
+            "RWStructuredBuffer",
+            "AppendStructuredBuffer",
+            "ConsumeStructuredBuffer",
+            "ByteAddressBuffer",
+            "RWByteAddressBuffer",
+        }
+    )
+
+
+def _may_pass_buffer_scratch(scope, parameters, arguments):
+    """Leave storage-buffer argument alignment to Vulkan only when it can apply."""
+    from .structured_buffer_counters import argument_has_side_effects
+
+    needed = sum(_storage_buffer(parameter_type(p)) for p in parameters)
+    if not needed:
+        return False
+    # The inliner can skip scratch locals and evaluates unbound side
+    # effects in source order. A buffer is still needed for each binding.
+    buffers = extras = 0
+    for arg in arguments:
+        if _storage_buffer(scope.node_type(arg)):
+            buffers += 1
+        elif isinstance(arg, A.IdentifierNode):
+            extras += scope.is_declared(arg.name)
+        elif argument_has_side_effects(arg):
+            extras += 1
+    return buffers >= needed and extras >= len(arguments) - len(parameters)
+
+
+def _accepted_counts(overloads):
+    """All positional lengths allowed by trailing defaults, when known."""
+    counts = set()
+    for function in overloads:
+        if function.generic_params:
+            # Specialization checks calls of templates and parameter packs.
+            return None
+        params = function.parameters or []
+        counts.add(len(params))
+        for index in reversed(range(len(params))):
+            if getattr(params[index], "default_value", None) is None:
+                break
+            counts.add(index)
+    return counts
+
+
 class InvalidArgumentError(TranslationDiagnostic):
-    """No overload accepts the vector shape of the supplied argument."""
+    """No overload accepts the shape of the supplied argument."""
 
     code = CODE_PREFIX + "crossgl-invalid-argument"
 
@@ -109,7 +235,7 @@ class InvalidArgumentError(TranslationDiagnostic):
         self.source_location = getattr(call, "source_location", None)
         self.function_name = name
         self.argument_position = position
-        self.source_type = _type_name(value)
+        self.source_type = value if isinstance(value, str) else _type_name(value)
         message = f"no matching overload of '{name}' accepts '{self.source_type}' for argument {position}"
         if expected_lanes is not None:
             expected = (
@@ -309,32 +435,53 @@ class _CheckedValues(ShapeWalker):
                 )
             previous = value
 
+    def _argument_shape(self, argument):
+        """Known dimensions and a type for diagnostics. A matrix has a spelling in place of a HubType."""
+        value = self._operand(argument)
+        if value is not None:
+            return ("vector" if value.lanes > 1 else "scalar", value.lanes, value)
+        shape = self.matrix_results.get(argument) or self.value_shape(argument)
+        return shape if shape and shape[0] == "matrix" else None
+
     def _check_arguments(self, call):
         name = call_name(call)
-        if name in _MATCHED_VECTOR_ARITIES:
+        accepted = _MATH_COUNTS.get(name)
+        if accepted:
             if (
-                len(call.arguments or ()) == _MATCHED_VECTOR_ARITIES[name]
-                and name not in self.scope.functions
+                name not in self.scope.functions
                 and name not in self.scope.structs
                 and not self.scope.is_declared(name)
                 and not call.generic_args
             ):
-                self._check_vector_widths(call, name)
+                count = len(call.arguments or ())
+                if count not in accepted:
+                    raise _argument_count_error(call, name, accepted, self.target)
+                if count == _MATCHED_VECTOR_ARITIES.get(name):
+                    self._check_vector_widths(call, name)
             return
         overloads = self.signatures.get(name)
         if (
             not overloads
-            or not call.arguments
+            or name in self.scope.structs
             or self.scope.is_declared(name)
             or call.generic_args
         ):
             return
         # Only compare overloads which can take the supplied arguments. A generic
         # or an unresolved parameter may still accept the call.
-        count = len(call.arguments)
+        count = len(call.arguments or ())
         candidates = []
         for function in overloads:
             params = function.parameters or []
+            # Vulkan storage-buffer inlining aligns the parameters with a
+            # subsequence of the arguments. A generated call may also pass
+            # scratch locals that have no parameter of their own.
+            if (
+                count > len(params)
+                and self.target == "vulkan"
+                and _may_pass_buffer_scratch(self.scope, params, call.arguments)
+            ):
+                return
             if count <= len(params) and all(
                 getattr(p, "default_value", None) is not None for p in params[count:]
             ):
@@ -342,16 +489,30 @@ class _CheckedValues(ShapeWalker):
                     return
                 candidates.append(params)
         if not candidates:
+            accepted = _accepted_counts(overloads)
+            if accepted is not None:
+                raise ArgumentCountError(call, name, accepted, self.target)
             return
-        for index, argument in enumerate(call.arguments):
-            value = self._vector(argument)
-            if value is None:
+        for index, argument in enumerate(call.arguments or ()):
+            shape = self._argument_shape(argument)
+            if shape is None:
                 continue
             remaining = []
             for params in candidates:
-                wanted = type_from_node(parameter_type(params[index]))
-                if wanted is None or wanted.lanes == value.lanes:
+                declared = parameter_type(params[index])
+                if isinstance(declared, A.ReferenceType):
+                    declared = declared.referenced_type
+                wanted = declared_shape(declared)
+                # Scalars can broadcast to a vector. Matrix parameters still
+                # require a matching shape or an explicit constructor.
+                if (
+                    wanted is None
+                    or wanted[:-1] == shape[:-1]
+                    or (shape[0] == "scalar" and wanted[0] == "vector")
+                ):
                     remaining.append(params)
             if not remaining:
-                raise InvalidArgumentError(call, name, value, index + 1, self.target)
+                raise InvalidArgumentError(
+                    call, name, shape[-1], index + 1, self.target
+                )
             candidates = remaining

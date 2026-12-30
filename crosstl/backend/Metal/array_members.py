@@ -17,9 +17,14 @@ A call on an array whose extent is not a constant the importer can evaluate is r
 
 from __future__ import annotations
 
-from ..common_ast import ArrayAccessNode, UnaryOpNode
+from ..common_ast import ArrayAccessNode, FunctionCallNode, UnaryOpNode
 
-__all__ = ["array_data_pointer", "import_array_member_call"]
+__all__ = [
+    "array_data_pointer",
+    "import_array_member_call",
+    "returned_array",
+    "strip_type_qualifiers",
+]
 
 _CONSTANT_MEMBERS = frozenset({"size", "max_size", "empty"})
 _ELEMENT_MEMBERS = frozenset({"front", "back"})
@@ -27,7 +32,8 @@ _MEMBERS = _CONSTANT_MEMBERS | _ELEMENT_MEMBERS | {"data"}
 _QUALIFIERS = ("const ", "constant ", "device ", "thread ", "threadgroup ")
 
 
-def _strip_type(metal_type):
+def strip_type_qualifiers(metal_type):
+    """``metal_type`` without its address space, ``const`` and reference."""
     text = str(metal_type or "").strip()
     changed = True
     while changed:
@@ -47,7 +53,7 @@ def _strip_type(metal_type):
 
 def _array_type_parts(codegen, expr):
     """The element type and extent of the ``array<T, N>`` whose member ``expr`` calls, and its type; or ``None``."""
-    metal_type = _strip_type(codegen.expression_metal_type(expr.object))
+    metal_type = strip_type_qualifiers(codegen.expression_metal_type(expr.object))
     parts = codegen.metal_array_type_parts(codegen.resolve_type_alias(metal_type))
     return None if parts is None else (*parts, metal_type)
 
@@ -59,6 +65,19 @@ def array_data_pointer(codegen, expr):
     if _array_type_parts(codegen, expr) is None:
         return None
     return UnaryOpNode("&", ArrayAccessNode(expr.object, "0"))
+
+
+def returned_array(codegen, expr):
+    """The call ``f()`` of ``f().data()`` and the type of the pointer, where ``f`` returns an ``array<T, N>``, or None.
+
+    The elements live until the end of the expression, so the pointer is only good as an argument.
+    """
+    if getattr(expr, "method", None) != "data" or getattr(expr, "args", None):
+        return None
+    if not isinstance(expr.object, FunctionCallNode):
+        return None
+    parts = _array_type_parts(codegen, expr)
+    return None if parts is None else (expr.object, f"thread {parts[0]}*")
 
 
 def import_array_member_call(codegen, expr, is_main=False):

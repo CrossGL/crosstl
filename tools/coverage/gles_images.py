@@ -251,18 +251,18 @@ def difference(context, driver, source, feature, *, output=False):
     return _check(context, driver, source, feature, output, case)
 
 
-def _check(context, driver, source, feature, output, case):
+def _readbacks(context, driver, source, feature, case, slot):
+    """Collect the scalar output and every texel for either direct or mixed checks."""
     import numpy as np
 
     from . import execution, gles_compute
 
-    dimension, fmt, images, expected, inputs, words = case
+    dimension, fmt, images, _, inputs, words = case
     count = len(images)
     initial = np.full(
         words.size + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
     )
     layout = _FORMATS[fmt]
-    slot = 0 if output else (4 if feature in STORAGE else 8)
     name = "img" if feature in STORAGE else "u0"
     uniform = gles_layered.TYPES[dimension][1] if feature in LAYERED else layout.uniform
     spelling = _type(fmt, dimension)
@@ -299,8 +299,22 @@ def _check(context, driver, source, feature, output, case):
         )
         observed = [read() for read in readers]
     if touched or result[words.nbytes :] != initial[words.size :].tobytes():
+        return None
+    return result[: words.nbytes], observed
+
+
+def _check(context, driver, source, feature, output, case):
+    import numpy as np
+
+    from . import execution
+
+    slot = 0 if output else (4 if feature in STORAGE else 8)
+    readbacks = _readbacks(context, driver, source, feature, case, slot)
+    if readbacks is None:
         return execution._BROKEN["memory-corruption"]
-    if result[: words.nbytes] != words.tobytes():
+    result, observed = readbacks
+    _, _, _, expected, _, words = case
+    if result != words.tobytes():
         message = (
             "The returned words differ from the previous image contents."
             if feature in OPERATIONS

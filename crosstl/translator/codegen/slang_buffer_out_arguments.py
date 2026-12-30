@@ -5,12 +5,15 @@ The Slang generator writes a GLSL buffer block whose layout a structured buffer 
 column ``m[i]`` at a dynamic index is ``transpose(m)[i]``, since Slang's ``m[i]`` is a row. None of these is an
 l-value, and slangc refuses one as the argument of an ``out`` or ``inout`` parameter ("argument must be l-value",
 E30047). GLSL passes such an argument by copy-in, copy-out (GLSL 4.60 section 6.1.1, "Function Calling
-Conventions"), so a call statement is written that way: a local receives the element, the call writes the local, and
-the local is stored back after the call. A call in a larger expression, or one whose index has a side effect that the
-copy-out would repeat, is refused.
+Conventions"), so a call statement, a declaration initialized by a call and the assignment of a call's result to a
+local are written that way: a local receives the element, the call writes the local, and the local is stored back after
+the call. A call in a larger expression, or one whose index has a side effect that the copy-out would repeat, is refused;
+:mod:`crosstl.translator.semantics.value_steps` moves most such calls to declarations first.
 """
 
 from __future__ import annotations
+
+import copy
 
 from ..ast import (
     AssignmentNode,
@@ -57,7 +60,24 @@ def _writes(parameter):
 
 
 def _is_no_lvalue(codegen, argument):
-    """Whether Slang writes ``argument`` as a value: a buffer-block element or a matrix column at a dynamic index."""
+    """Whether Slang writes ``argument`` as a value: a buffer-block element, a part of one, or a matrix column at a
+    dynamic index."""
+    while argument is not None:
+        if _is_loaded(codegen, argument):
+            return True
+        # A component of a loaded vector is no l-value either.
+        argument = next(
+            (
+                getattr(argument, field)
+                for field in ("vector_expr", "object_expr", "array_expr")
+                if hasattr(argument, field)
+            ),
+            None,
+        )
+    return False
+
+
+def _is_loaded(codegen, argument):
     if dynamic_matrix_column(codegen, argument) is not None:
         return True
     if codegen.glsl_buffer_block_array_access(argument) is not None:
@@ -116,9 +136,27 @@ def slang_buffer_out_argument_refusal(codegen, call):
     )
 
 
+def _held_call(node):
+    """``(statement, field)`` where the statement ``node`` holds a call whose copies back can follow it."""
+    if isinstance(node, VariableNode):
+        return node, "initial_value"
+    held = node.expression if isinstance(node, ExpressionStatementNode) else node
+    if (
+        isinstance(held, AssignmentNode)
+        and held.operator == "="
+        and isinstance(held.target, IdentifierNode)
+    ):
+        return held, "value"
+    return None, None
+
+
 def slang_buffer_out_argument_statement(codegen, node):
-    """Slang source of a call statement with such writing arguments, or ``None``."""
-    call = node.expression if isinstance(node, ExpressionStatementNode) else node
+    """Slang source of a statement that is or holds a call with such writing arguments, or ``None``."""
+    holder, field = _held_call(node)
+    if holder is not None:
+        call = getattr(holder, field)
+    else:
+        call = node.expression if isinstance(node, ExpressionStatementNode) else node
     if not isinstance(call, FunctionCallNode):
         return None
     found = _buffer_arguments(codegen, call)
@@ -148,5 +186,16 @@ def slang_buffer_out_argument_statement(codegen, node):
         arguments,
         generic_args=call.generic_args if call.generic_suffix_present else None,
     )
-    block = BlockNode(before + [ExpressionStatementNode(rewritten)] + after)
-    return codegen.generate_block_statement(block)
+    if holder is None:
+        made = ExpressionStatementNode(rewritten)
+    elif field == "value":
+        made = AssignmentNode(holder.target, rewritten)
+    else:
+        made = copy.copy(holder)
+        made.initial_value = rewritten
+        # The declaration outlives the copies, so the three share the scope of the statement.
+        statements = [codegen.generate_statement(part) for part in before]
+        statements.append(codegen.generate_statement(made))
+        *rest, last = (codegen.generate_statement(part) for part in after)
+        return codegen.statement_with_prelude([*statements, *rest], last)
+    return codegen.generate_block_statement(BlockNode([*before, made, *after]))

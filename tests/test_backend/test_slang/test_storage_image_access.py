@@ -65,7 +65,7 @@ EXPECTED_STATEMENTS = (
     "imageStore(pairs, id.xy, vec4(p.yx + imageLoad(pairs, id.xy).x, 0.0, 1.0));",
     "vec2 q = imageLoad(pairs, ivec2(id.xy)).xy;",
     "imageStore(pairs, ivec2(id.xy), vec4(vec2(q.x), 0.0, 1.0));",
-    "imageStore(layers, id, ivec4(ivec2(imageLoad(layers, id).xy + ivec2(1, 2)), 0, 1));",
+    "imageStore(layers, id, ivec4(imageLoad(layers, id).xy + ivec2(1, 2), 0, 1));",
     "_texel2.y += 3;",
     "imageStore(counters, id.xy, uvec4(imageLoad(counters, id.xy).x + 1u, 0u, 0u, 1u));",
     "original = imageAtomicAdd(counters, id.xy, 1u);",

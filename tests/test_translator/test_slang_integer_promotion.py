@@ -9,10 +9,7 @@ Vulkan runtime when one is available.
 
 from __future__ import annotations
 
-import pytest
-
 import crosstl
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from tests.test_translator.test_slang_value_resizes import compile_slang, run_compute
 
 PROMOTION = """shader P {
@@ -146,7 +143,7 @@ void main() {
     compile_slang(tmp_path, code)
 
 
-def test_a_narrow_division_assignment_with_side_effects_is_refused(tmp_path):
+def test_a_narrow_division_assignment_evaluates_its_target_once(tmp_path):
     source = """shader P {
     compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
@@ -159,11 +156,18 @@ def test_a_narrow_division_assignment_with_side_effects_is_refused(tmp_path):
             values[0] = v;
             values[1] = v;
             uint k = 0u;
-            values[k++] /= v;
-            outp[i] = int(values[0]);
+            values[k++] /= int8_t(3);
+            outp[i] = int(values[0]) * 1000 + int(values[1]) + int(k) * 1000000;
         }
     }
 }
 """
-    with pytest.raises(SlangLoweringRefused, match="compound assignment /="):
-        translate(tmp_path, source)
+    code = translate(tmp_path, source)
+    assert "uint index_0 = k++;" in code
+    inputs = [7, -7, 127, -128, 0]
+    binary = compile_slang(tmp_path, code)
+    results = run_compute(tmp_path, binary, [("i", inputs), ("i", [0] * 5)])
+    quotients = [2, -2, 42, -42, 0]
+    assert results[1] == [
+        quotient * 1000 + value + 1000000 for quotient, value in zip(quotients, inputs)
+    ]
