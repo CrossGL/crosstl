@@ -199,7 +199,8 @@ DOUBLE_FUNCTIONS = {
         "double",
         "double y",
         "if (!(y > 0.0 && y < 2.0)) return y == 0.0 ? INFINITY : (y == 2.0 ? -INFINITY : NAN); "
-        "if (y < 0.5) return __erfcinv_tail(y); if (y > 1.5) return -__erfcinv_tail(2.0 - y); "
+        "if (y < 0.5 || y > 1.5) { bool right = y > 1.5; "
+        "double r = __erfcinv_tail(right ? 2.0 - y : y); return right ? -r : r; } "
         "return __erfinv_middle(1.0 - y);",
     ),
     "normcdfinv": (

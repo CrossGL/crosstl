@@ -104,11 +104,14 @@ _BOTH = {
     "jn": (
         "{T}",
         "int n, {T} x",
-        "if (n < 0) return NAN; if (n == 0) return j0{S}(x); if (n == 1) return j1{S}(x); {T} ax = fabs{S}(x); "
-        "if (ax == 0.0{S} || isinf(ax)) return 0.0{S}; {T} r; {T} step = 2.0{S} / ax; "
-        "if (ax > ({T})n) {{ {T} before = j0{S}(ax); r = j1{S}(ax); "
+        # Keep one call site per base order. Drivers often inline both orders, including
+        # their argument reductions, even when the caller selects a constant order.
+        "if (n < 0) return NAN; {T} ax = fabs{S}(x); "
+        "if (n > 1 && (ax == 0.0{S} || isinf(ax))) return 0.0{S}; {T} r; "
+        "if (n < 2 || ax > ({T})n) {{ {T} before = 0.0{S}; if (n != 1) before = j0{S}(ax); "
+        "if (n == 0) return before; r = j1{S}(n == 1 ? x : ax); if (n == 1) return r; {T} step = 2.0{S} / ax; "
         "for (int i = 1; i < n; i++) {{ {T} next = ({T})i * step * r - before; before = r; r = next; }} }} "
-        "else {{ int top = 2 * ((n + (int)sqrt{S}({steps} * ({T})n)) / 2); bool odd = false; {T} after = 0.0{S}; "
+        "else {{ {T} step = 2.0{S} / ax; int top = 2 * ((n + (int)sqrt{S}({steps} * ({T})n)) / 2); bool odd = false; {T} after = 0.0{S}; "
         "{T} value = 1.0{S}; {T} sum = 0.0{S}; r = 0.0{S}; "
         "for (int i = top; i > 0; i--) {{ {T} next = ({T})i * step * value - after; after = value; value = next; "
         "if (fabs{S}(value) > 1e10{S}) {{ value *= 1e-10{S}; after *= 1e-10{S}; r *= 1e-10{S}; sum *= 1e-10{S}; }} "
@@ -118,8 +121,9 @@ _BOTH = {
     "yn": (
         "{T}",
         "int n, {T} x",
-        "if (n < 0 || x < 0.0{S}) return NAN; if (n == 0) return y0{S}(x); if (n == 1) return y1{S}(x); "
-        "if (x == 0.0{S}) return -INFINITY; {T} step = 2.0{S} / x; {T} before = y0{S}(x); {T} r = y1{S}(x); "
+        "if (n < 0 || x < 0.0{S}) return NAN; if (x == 0.0{S}) return -INFINITY; "
+        "{T} before = 0.0{S}; if (n != 1) before = y0{S}(x); if (n == 0) return before; "
+        "{T} r = y1{S}(x); if (n == 1) return r; {T} step = 2.0{S} / x; "
         "for (int i = 1; i < n && !isinf(r); i++) {{ {T} next = ({T})i * step * r - before; before = r; r = next; }} "
         "return r;",
     ),

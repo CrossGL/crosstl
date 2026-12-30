@@ -287,3 +287,42 @@ def test_finite_bessel_tails_and_infinite_limits(tmp_path, order):
         ), x
     assert result[-8:-2] == _words([0.0, 0.0, -0.0 if order else 0.0])
     assert math.isnan(values[-1])
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_bessel_base_orders_and_both_directions_of_recurrence(tmp_path, suffix):
+    source = """__global__ void evaluate(const double* x, double* r) {
+        for (int n = 0; n < 7; ++n) {
+            r[n] = jn(n, -x[n]);
+            r[n + 7] = yn(n, x[n]);
+        }
+    }"""
+    inputs = _words([0.75, 1.5, 1.25, 8.0, 13.0, 1.5, 7.0])
+    guard = [0x12345678, 0xCAFEBABE]
+    read, result = _results(
+        tmp_path, "vulkan", source, suffix, [inputs, [0xFFFFFFFF] * 28 + guard]
+    )
+    assert read == inputs
+    assert result[-2:] == guard
+    # J_n(-x) changes sign at odd orders. Y_n uses the same two base
+    # orders without the reflection and always recurs upwards.
+    assert _doubles(result[:-2]) == pytest.approx(
+        (
+            0.8642422751666486,
+            -0.5579365079100996,
+            0.17109113124052347,
+            0.2911322070659523,
+            0.21927648745906775,
+            -0.001799421767360611,
+            0.3391966049831796,
+            -0.1371727693857724,
+            -0.4123086269739113,
+            -1.1931993101785539,
+            0.026542159321058446,
+            0.057589591236021045,
+            -37.190308395498086,
+            -0.19930679029227036,
+        ),
+        abs=0.0,
+        rel=1.5e-14,
+    )
