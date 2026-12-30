@@ -651,13 +651,19 @@ class _Builder:
             ]
         else:
             output, stores = self._kept(result, call)
-            if vector_mask:
-                # X stays at outp[i]. Give each additional component its own
-                # disjoint block of one word per invocation.
-                for index, axis in enumerate("yz"[: result.shape[0] - 1], 1):
-                    value = dialect.to_int(f"r.{axis}")
-                    stores.append(f"outp[i + {index * execution.THREADS}] = {value};")
-        if baseline:
+        if vector_mask:
+            # Keep the same index arithmetic and bounds checks in the baseline.
+            # Reading outp[i] back would add a bounds check of its own in Rust.
+            if baseline:
+                stores = [dialect.store("0")]
+            # ES requires both operands of the index addition to be unsigned.
+            suffix = "u" if dialect.language == "gles" else ""
+            for index, axis in enumerate("yz"[: result.shape[0] - 1], 1):
+                value = "0" if baseline else dialect.to_int(f"r.{axis}")
+                stores.append(
+                    f"outp[i + {index * execution.THREADS}{suffix}] = {value};"
+                )
+        elif baseline:
             keep = dialect.keep(atomic)
             stores = []
             if keep:

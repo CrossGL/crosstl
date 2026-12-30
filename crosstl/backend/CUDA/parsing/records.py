@@ -8,7 +8,7 @@ from ..CudaAst import (
     TypeAliasNode,
     VariableNode,
 )
-from ..static_members import enumerator_constants
+from ..member_enumerations import enumeration_members
 
 
 class CudaRecordMixin:
@@ -405,11 +405,11 @@ class CudaRecordMixin:
                 continue
             if self.current_token[0] == "ENUM":
                 enum = self.parse_enum()
-                members.extend(enumerator_constants(enum))
-                if enum.name:
-                    self.keep_member_types(
-                        TypeAliasNode(enum.underlying_type or "int", enum.name)
-                    )
+                constants, alias = enumeration_members(enum)
+                members.extend(constants)
+                if alias is None and enum.name:
+                    alias = TypeAliasNode(enum.underlying_type or "int", enum.name)
+                self.keep_member_types(alias)
                 continue
             if self.is_struct_method_start():
                 self.parse_or_skip_struct_method()

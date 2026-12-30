@@ -63,6 +63,14 @@ class MetalIdentifierMixin:
         self.identifier_maps.pop()
         self.used_identifier_names.pop()
 
+    def saved_identifier_scope(self):
+        """The names declared so far, for :meth:`restore_identifier_scope` behind a block or a loop."""
+        return dict(self.identifier_maps[-1]), set(self.used_identifier_names[-1])
+
+    def restore_identifier_scope(self, saved):
+        """Forget the names that a block declared: behind it ``COUNT`` is the enumerator again that they hid."""
+        self.identifier_maps[-1], self.used_identifier_names[-1] = saved
+
     def sanitize_identifier(self, name):
         if not name:
             return name

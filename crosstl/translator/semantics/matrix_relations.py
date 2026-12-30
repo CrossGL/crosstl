@@ -90,6 +90,8 @@ class _Relations(MatrixWalker):
             return node  # Its own place decides.
         if isinstance(parent, A.FunctionCallNode) and self.is_reduction(parent):
             return node
+        if isinstance(parent, A.ArrayAccessNode) and field != "index_expr":
+            return self.columns_of(node)
         wanted = self.wanted_type(parent, field, key)
         if _bool_matrix(wanted) is not None:
             return self.by_element(node)
@@ -112,15 +114,30 @@ class _Relations(MatrixWalker):
         return None
 
     def compared(self, node):
-        """The shapes of the operands of a comparison of two matrices, or ``None``."""
+        """The shapes of the operands of a comparison of two matrices, or of a matrix and a number, or ``None``."""
         if not isinstance(node, A.BinaryOpNode) or node.op not in _RELATIONS:
             return None
-        first, second = self.matrix(node.left), self.matrix(node.right)
-        if first is None or second is None:
+        shapes = [self.matrix(node.left), self.matrix(node.right)]
+        if shapes == [None, None]:
             return None
+        if None in shapes:
+            number = shapes.index(None)
+            shapes[number] = self.value(node.right if number else node.left)
+            if shapes[number] is None or shapes[number].rows > 1:
+                return None
+            return shapes if shapes[1 - number].is_native else None
+        first, second = shapes
         if not (first.is_native and second.is_native and first.same_size(second)):
             return None
-        return first, second
+        return shapes
+
+    def relations(self, node, shapes, first="a", second="b"):
+        """The matrix of a comparison's operands and the texts that compare each of its columns."""
+        size = shapes[0] if shapes[0].is_matrix else shapes[1]
+        return size, [
+            f"{self.column(shapes[0], first, index, size)} {node.op} {self.column(shapes[1], second, index, size)}"
+            for index in range(size.columns)
+        ]
 
     def truth(self, node, first_element=False):
         """``node`` as one truth value."""
@@ -133,11 +150,15 @@ class _Relations(MatrixWalker):
         if shapes is None or (node.op not in ("==", "!=") and not first_element):
             return node
         if first_element:
+            first, second = (
+                f"{name}[0].x" if shape.is_matrix else name
+                for name, shape in zip("ab", shapes)
+            )
             return self.helper(
                 f"first_{_RELATIONS[node.op]}",
                 shapes[0].with_kind("b").scalar(),
                 shapes,
-                [f"a[0].x {node.op} b[0].x"],
+                [f"{first} {node.op} {second}"],
                 [node.left, node.right],
             )
         if not self.whole:
@@ -157,14 +178,21 @@ class _Relations(MatrixWalker):
         shapes = self.compared(node)
         if shapes is None:
             return node
-        result = f"bool{shapes[0].rows}x{shapes[0].columns}"
-        columns = [
-            f"cgl_a[{index}] {node.op} cgl_b[{index}]"
-            for index in range(shapes[0].columns)
-        ]
+        size, columns = self.relations(node, shapes, "cgl_a", "cgl_b")
+        result = f"bool{size.rows}x{size.columns}"
         name = f"{PREFIX}{_RELATIONS[node.op]}_{shapes[0].tag}_{shapes[1].tag}"
-        types = [shape.native for shape in shapes]
+        types = [shape.result for shape in shapes]
         return self.define(name, result, types, columns, [node.left, node.right])
+
+    def columns_of(self, node):
+        """A comparison of which one element is read, ``(m < n)[0][1]``."""
+        shapes = self.compared(node)
+        if shapes is None or self.names_matrices:
+            return self.by_element(node)
+        size, columns = self.relations(node, shapes)
+        operands = [node.left, node.right]
+        name = _RELATIONS[node.op]
+        return self.helper(name, size.with_kind("b"), shapes, columns, operands)
 
     def define(self, name, result, types, columns, arguments):
         """A call of the helper that builds a matrix named ``result`` from ``columns``."""
@@ -184,28 +212,30 @@ class _Relations(MatrixWalker):
 
     def reduced(self, node):
         """``all(m < n)`` or ``any(m)`` as a call of one helper."""
-        if not self.reduces or not self.is_reduction(node):
+        if not self.is_reduction(node):
             return node
         name, operand = call_name(node), node.arguments[0]
+        tested = operand.annotations.get("cgl_matrix")
+        if not self.reduces and (tested is None or tested.kind != "b"):
+            return node
         shapes = self.compared(operand)
         if shapes is not None:
             return self.reduction(name, operand, shapes)
         shape = self.matrix(operand)
-        if shape is None or not shape.is_native:
+        if shape is None or not (shape.is_native or shape.kind == "b"):
             return node
-        zero = f"{shape.column}(0.0)"
+        # The columns of ``isnan(m)`` are truth values already.
+        test = f" != {shape.column}(0.0)" if shape.is_native else ""
         text = _JOINED[name].join(
-            f"{name}(a[{index}] != {zero})" for index in range(shape.columns)
+            f"{name}(a[{index}]{test})" for index in range(shape.columns)
         )
         result = shape.with_kind("b").scalar()
         return self.helper(name, result, [shape], [text], [operand])
 
     def reduction(self, name, node, shapes):
-        text = _JOINED[name].join(
-            f"{name}(a[{index}] {node.op} b[{index}])"
-            for index in range(shapes[0].columns)
-        )
-        result = shapes[0].with_kind("b").scalar()
+        size, columns = self.relations(node, shapes)
+        text = _JOINED[name].join(f"{name}({column})" for column in columns)
+        result = size.with_kind("b").scalar()
         helper = f"{name}_{_RELATIONS[node.op]}"
         return self.helper(helper, result, shapes, [text], [node.left, node.right])
 

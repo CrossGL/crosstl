@@ -284,7 +284,7 @@ def _refuse_declaration(generator, node, written):
             "entry-point parameter"
         )
         return
-    if name in written and "const" not in qualifiers:
+    if name in written and not qualifiers & {"const", "constant", "constexpr"}:
         generator.refuse_lowering(
             f"global: '{name}' is written, and rust-gpu has no mutable statics"
         )

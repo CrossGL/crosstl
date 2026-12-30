@@ -1,0 +1,1 @@
+`__shared__` variables declared in CUDA's and HIP's device functions now translate to Metal, OpenCL C, WGSL and Mojo, where only a kernel or the module can declare them. The Metal output declared them in the function, which Metal does not allow, and the other three refused the program.

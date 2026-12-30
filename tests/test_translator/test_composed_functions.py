@@ -100,3 +100,17 @@ void main() {
     slang = crosstl.translate(str(path), backend="slang")
     assert slang.count("WaveActiveAllEqual(") == 4
     assert "cgl_WaveActiveAllEqual" not in slang
+
+
+def test_nested_builtins_in_an_initializer_reuse_the_replaced_operand(tmp_path):
+    path = tmp_path / "narrow.slang"
+    path.write_text(
+        "RWStructuredBuffer<uint> outp;\n"
+        '[shader("compute")] [numthreads(1, 1, 1)] void main() {\n'
+        "    uint16_t first = uint16_t(outp[1]);\n"
+        "    uint16_t second = asuint16(asint16(first));\n"
+        "    outp[0] = uint(second);\n}\n"
+    )
+    output = crosstl.translate(str(path), "opengl", format_output=False)
+    assert "asuint16(" not in output and "asint16(" not in output
+    assert "bitfieldExtract(uint(bitfieldExtract(int(first), 0, 16)), 0, 16)" in output

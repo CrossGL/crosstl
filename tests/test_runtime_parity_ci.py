@@ -81,6 +81,42 @@ def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
     ]
 
 
+def test_rust_matrix_checks_semantic_ids_and_final_column_after_upload():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    rust = workflow["jobs"]["rust"]
+    steps = rust["steps"]
+    check = _step(rust, "Check Rust matrix operations on lavapipe")
+    upload = next(
+        step for step in steps if step.get("with", {}).get("name") == "coverage-rust"
+    )
+    for name in (
+        "Install pinned glslang and SPIRV-Tools",
+        "Install Mesa lavapipe",
+        "Install rust-gpu ${{ env.RUST_GPU_VERSION }}",
+        "Measure coverage",
+    ):
+        assert steps.index(_step(rust, name)) < steps.index(upload)
+    assert steps.index(upload) < steps.index(check)
+    assert (
+        check["if"]
+        == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
+    assert check["timeout-minutes"] == 3
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert not check.get("continue-on-error")
+    assert shlex.split(check["run"]) == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_rust_glam.py::test_only_output_addressing_is_removed_from_matrix_semantics",
+        "tests/coverage/test_rust_glam.py::test_glam_translation_in_the_last_column_reaches_lavapipe",
+    ]
+
+
 def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
     path = WORKFLOW.with_name("coverage.yml")
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
@@ -216,6 +252,9 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
     command = shlex.split(check["run"])
     assert command[:3] == ["python", "-m", "tools.pytest_required"]
     assert {arg for arg in command if arg.startswith("tests/")} == {
+        "tests/test_translator/test_metal_double_minmax.py::test_minmax_on_metal",
+        "tests/test_translator/test_cuda_qualified_float_arguments.py::test_narrowed_bounds_on_metal",
+        "tests/test_translator/test_metal_double_pool.py::test_pool_on_metal",
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_overloads.py::test_metal_selected_overload",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
@@ -394,6 +433,8 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
+        "tests/coverage/test_wgsl_output.py::test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum",
+        "tests/coverage/test_wgsl_output.py::test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word",
         "tests/test_translator/test_private_view_writes.py",
         "tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
         "tests/test_translator/test_union_shared_byte_writes.py",

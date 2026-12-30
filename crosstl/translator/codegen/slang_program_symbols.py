@@ -14,6 +14,7 @@ from ..ast import (
 )
 from ..refusals import SlangRefusal
 from .array_utils import format_c_style_array_declaration
+from .entry_captures import visible_in_helpers
 from .enum_utils import sanitize_type_name
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
@@ -349,6 +350,7 @@ class SlangProgramSymbolsMixin:
                     )
                     if getattr(parameter, "name", None)
                 }
+                stage_parameters = visible_in_helpers(ast, stage, stage_parameters)
                 parameter_nodes.update(stage_parameters)
 
                 stage_functions = list(getattr(stage, "local_functions", []) or [])

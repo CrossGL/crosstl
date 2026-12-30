@@ -42,6 +42,7 @@ from ..lane_matrices import lower_lane_matrices
 from ..launch_sized_memory import pass_launch_sized_memory
 from ..leading_type_arguments import name_leading_type_arguments
 from ..library_type_names import rename_library_type_names
+from ..local_constants import keep_local_constants
 from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
@@ -65,6 +66,7 @@ from ..render_target_samples import (
     lower_render_target_samples,
 )
 from ..resource_shadows import (
+    rename_constant_shadows,
     rename_image_parameters,
     rename_reference_shadows,
     rename_resource_shadows,
@@ -155,6 +157,8 @@ def run(program, report, entry_point=None) -> None:
         lower_metal_half_unpacks(program, report.target)
     if report.may_use(RENDER_TARGET_SAMPLE_CALLS):
         lower_render_target_samples(program, report.target)
+    if report.may_use(("SwitchNode", "ArrayType")):
+        keep_local_constants(program)
     hoist_local_structs(program, report.target)
     if report.may_use(("SwitchNode",)):
         declare_switch_locals_first(program)
@@ -218,6 +222,7 @@ def run(program, report, entry_point=None) -> None:
     lower_cube_images(program, report.target)
     widen_one_dimensional_arrays(program, report.target)
     rename_resource_shadows(program, report.target)
+    rename_constant_shadows(program, report.target)
     rename_image_parameters(program, report.target)
     rename_reference_shadows(program, report.target)
     rename_function_shadows(program, report.target)
@@ -253,7 +258,7 @@ def run(program, report, entry_point=None) -> None:
     pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)
-    rename_overloaded_functions(program, report.target)
+    rename_overloaded_functions(program, report.target, report.source)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

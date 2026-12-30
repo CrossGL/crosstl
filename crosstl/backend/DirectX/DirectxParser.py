@@ -3665,7 +3665,14 @@ class HLSLParser:
                     block_cases,
                     block_default_body,
                 ) = self.parse_switch_scoped_block()
-                body.extend(block_body)
+                holds_labels = block_cases or block_default_body is not None
+                if not holds_labels and any(
+                    isinstance(entry, VariableNode) for entry in block_body
+                ):
+                    # The names it declares end with it: the next case may use an outer variable of the same name.
+                    body.append(ScopedBlockNode(block_body))
+                else:
+                    body.extend(block_body)
                 additional_cases.extend(block_cases)
                 if block_default_body is not None:
                     additional_default_body = block_default_body

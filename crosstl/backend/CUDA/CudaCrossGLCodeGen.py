@@ -50,6 +50,7 @@ from .CudaAst import (
     VariableNode,
 )
 from .deduced_types import DeducedTypes
+from .device_traps import check_kernel_traps
 from .directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -67,6 +68,8 @@ from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
 from .local_memory_spaces import drop_block_scope_externs
+from .local_records import refuse_local_records
+from .member_enumerations import settle_enumerations
 from .memory_calls import lower_memory_calls
 from .minifloats import MINIFLOAT, lower_minifloats
 from .numeric_limits import resolve_numeric_limits
@@ -370,6 +373,7 @@ class CudaToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.functions)
+        settle_enumerations(ast_node)
         name_standard_functions(ast_node)
         separate_local_types(ast_node)
         if "decltype" in source_identifier_names(ast_node):
@@ -378,6 +382,7 @@ class CudaToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
+        check_kernel_traps(ast_node, getattr(self, "whole_program_target", None))
         words = source_identifier_names(ast_node)
         if not words.isdisjoint(ARRAY_WORDS):
             lower_std_arrays(ast_node, TypeReader(ast_node))
@@ -411,6 +416,7 @@ class CudaToCrossGLConverter(
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         matrices = self.collect_generated_matrix_helper_types(ast_node)
+        settle_enumerations(ast_node, self.refuse_import)
         hoist_static_members(ast_node, matrices)
         hoist_static_functions(ast_node, matrices)
         lower_record_operators(
@@ -418,6 +424,10 @@ class CudaToCrossGLConverter(
             self.refuse_import,
             builtin=matrices,
             derived=flatten_base_structures(ast_node, self.refuse_import),
+        )
+        refuse_local_records(
+            [*ast_node.functions, *ast_node.kernels],
+            self.refuse_import,
         )
         lower_struct_methods(ast_node, self.refuse_import)
         drop_unused_static_variants(ast_node)

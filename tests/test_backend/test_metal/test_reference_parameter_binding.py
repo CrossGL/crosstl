@@ -19,6 +19,7 @@ from crosstl.backend.Metal.reference_binding import (
     argument_is_lvalue,
     member_call_result,
 )
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 LVALUE_REFERENCE_OVERLOADS = """
 #include <metal_stdlib>
@@ -261,3 +262,32 @@ def test_argument_binds_parameter(accessors, declared, parameter, argument, expe
         )
         is expected
     )
+
+
+NAMED_LIKE_LIBRARY_FUNCTIONS = """#include <metal_stdlib>
+using namespace metal;
+struct Pair { float a; float b; };
+void mix(device Pair& pair, float value) { pair.a = value; pair.b = pair.a + 1; }
+void step(device float& value, float by, float to) { value += by * to; }
+void step(device Pair& pair, float by) { pair.a -= by; }
+void clamp(thread float& value) { value = value > 6 ? 6 : value; }
+kernel void f(device const float* in [[buffer(0)]], device Pair* pairs [[buffer(1)]],
+              device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    mix(pairs[i], in[i]);
+    step(pairs[i + 1], 2.0f);
+    step(out[i], in[1], 2);
+    float held[2] = {in[0], in[3]};
+    clamp(held[1]);
+    out[1] = held[0] + held[1];
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_functions_named_like_library_functions_take_elements_by_reference(
+    tmp_path, target
+):
+    buffers = [("f", [5, 6, 7, 8]), ("f", [1, 1, 9, 9]), ("f", [1, 0])]
+    values = kernel_values(tmp_path, NAMED_LIKE_LIBRARY_FUNCTIONS, target, buffers, 1)
+    assert values[1] == [5, 6, 7, 9]
+    assert values[2] == [13, 11]

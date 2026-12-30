@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from . import spellings
+from .report import including_device_failures
 
 # Numbers on their own, such as line and column numbers, become N. The digits of a name such as ``float3x4`` stay,
 # and so do a template's arguments, which spell a type such as ``matrix<float,3,4>`` (group 1).
@@ -114,7 +115,14 @@ def grouped(row: dict) -> Causes:
     """The row's wrong results grouped by :func:`causes_of`, the cause shared by most features first."""
     causes = causes_of(row)
     groups: dict[str, list[dict]] = {}
-    for feature in sorted(row["features"], key=lambda f: f["name"]):
+    primary = {f["name"]: f for f in row["features"]}
+    for feature in sorted(including_device_failures(row), key=lambda f: f["name"]):
         if feature["outcome"] == "wrong":
-            groups.setdefault(causes[feature["name"]], []).append(feature)
+            name = feature["name"]
+            text = (
+                causes[name]
+                if feature is primary[name]
+                else cause(feature, row["language"])
+            )
+            groups.setdefault(text, []).append(feature)
     return sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))

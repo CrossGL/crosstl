@@ -233,8 +233,8 @@ class HLSLThinMatrixMixin:
                 return self._thin_component(
                     inner.array,
                     shape,
-                    self.generate_expression(inner.index, is_main),
-                    self.generate_expression(expr.index, is_main),
+                    self.subscript_text(inner.index, is_main),
+                    self.subscript_text(expr.index, is_main),
                     is_main,
                 )
         shape = self.thin_matrix_shape(inner)
@@ -244,7 +244,7 @@ class HLSLThinMatrixMixin:
             # The only row is the whole vector.
             return self.generate_expression(inner, is_main)
         return self._thin_component(
-            inner, shape, self.generate_expression(expr.index, is_main), "0", is_main
+            inner, shape, self.subscript_text(expr.index, is_main), "0", is_main
         )
 
     def thin_matrix_member_expression(self, expr, is_main):

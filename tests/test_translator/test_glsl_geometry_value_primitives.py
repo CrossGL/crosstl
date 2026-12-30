@@ -16,9 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.geometry_streams import (
-    GeometryStreamUnsupportedError,
-)
 
 GLSLANG = shutil.which("glslangValidator")
 SPIRV_TOOLS = shutil.which("spirv-as") and shutil.which("spirv-val")
@@ -202,6 +199,9 @@ def test_vulkan_output_of_a_value_primitive_validates(tmp_path, source):
     _spirv_val(tmp_path, assembly)
 
 
-def test_a_primitive_of_arrays_is_still_refused(tmp_path):
-    with pytest.raises(GeometryStreamUnsupportedError, match="array or structure"):
-        _translate(tmp_path, NESTED_VALUES, "opengl")
+def test_each_vertex_of_a_primitive_may_be_an_array(tmp_path):
+    glsl = _translate(tmp_path, NESTED_VALUES, "opengl")
+    assert re.search(r"layout\(location = 5\) in vec2 in_uv\[1\]\[2\];", glsl)
+    assert "vec4(in_uv[0][0], in_uv[0][1])" in glsl
+    _glslang(tmp_path, glsl)
+    _spirv_val(tmp_path, _translate(tmp_path, NESTED_VALUES, "vulkan"))

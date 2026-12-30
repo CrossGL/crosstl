@@ -161,12 +161,12 @@ def raise_glsl_tessellation_stages(program, target) -> int:
         for stage in _stages(program)
         if _stage_name(stage) in (_CONTROL, _EVALUATION)
     ]
-    raised = [stage for stage in tessellation if _is_glsl_form(stage)]
+    raised = [stage for stage in tessellation if is_glsl_form(stage)]
     if not raised:
         return 0
     # Every stage's modes are read before any rewrite clears them: the hull takes the domain, spacing and winding
     # the evaluation stage declares, and the domain the patch size the hull declares.
-    modes = {id(stage): _stage_modes(stage) for stage in tessellation}
+    modes = {id(stage): stage_modes(stage) for stage in tessellation}
     controls = [stage for stage in raised if _stage_name(stage) == _CONTROL]
     links = [
         _HullRaising(program, stage, target, modes, tessellation).run()
@@ -181,7 +181,7 @@ def raise_glsl_tessellation_stages(program, target) -> int:
     return len(raised)
 
 
-def _is_glsl_form(stage):
+def is_glsl_form(stage):
     entry = getattr(stage, "entry_point", None)
     if entry is None or getattr(entry, "parameters", None):
         return False
@@ -190,7 +190,7 @@ def _is_glsl_form(stage):
     )
 
 
-def _stage_modes(stage):
+def stage_modes(stage):
     """The tessellation modes a stage states, in HLSL's names, and the layout entries this pass does not know."""
     modes = {"unknown": []}
     entry = getattr(stage, "entry_point", None)
@@ -219,6 +219,43 @@ def _stage_modes(stage):
             else:
                 modes["unknown"].append(name)
     return modes
+
+
+def written_domain(uses, count, refuse, levels=None):
+    """The domain whose levels a control stage writes, for a stage translated without its evaluation stage.
+
+    ``uses`` are the :func:`slots` of the stage's functions, ``count`` its output points and ``levels`` the names it
+    has for the level arrays, their own when it is ``None``. A patch of three points is a triangle, whose stage may
+    set the levels that only a quad has as well.
+    """
+    levels = levels or {_OUTER: _OUTER, _INNER: _INNER}
+    highest = {_OUTER: -1, _INNER: -1}
+    for parent, field, _key, node in uses:
+        if not isinstance(node, A.IdentifierNode) or node.name not in levels:
+            continue
+        level = levels[node.name]
+        index = _constant_index(parent, field)
+        if isinstance(parent, A.ArrayAccessNode) and is_invocation_id(
+            parent.index_expr
+        ):
+            # Each invocation writes its own level, the last one the highest.
+            index = count - 1
+        if index is None or not 0 <= index < _LEVEL_SIZES[level]:
+            refuse(
+                f"the control stage uses {level} other than at a constant index, and the program has no "
+                "tessellation evaluation stage to name the domain"
+            )
+        highest[level] = max(highest[level], index)
+    if highest[_INNER] >= 1 or highest[_OUTER] >= 3:
+        return "tri" if count == 3 else "quad"
+    if highest[_INNER] == 0 or highest[_OUTER] == 2:
+        return "tri"
+    if highest[_OUTER] >= 0:
+        return "isoline"
+    refuse(
+        "the control stage writes no tessellation level, and the program has no tessellation evaluation stage to "
+        "name the domain"
+    )
 
 
 class _Raising:
@@ -1115,34 +1152,10 @@ class _HullRaising(_Raising):
         return domain, partitioning, topology
 
     def written_domain(self):
-        """The domain whose levels the stage writes, for a control stage translated without its evaluation stage."""
-        highest = {_OUTER: -1, _INNER: -1}
-        for parent, field, _key, node in self.uses():
-            if not isinstance(node, A.IdentifierNode) or node.name not in highest:
-                continue
-            index = _constant_index(parent, field)
-            if isinstance(parent, A.ArrayAccessNode) and is_invocation_id(
-                parent.index_expr
-            ):
-                # Each invocation writes its own level, the last one the highest.
-                index = self.count - 1
-            if index is None or not 0 <= index < _LEVEL_SIZES[node.name]:
-                self.refuse(
-                    f"the control stage uses {node.name} other than at a constant index, and the program has "
-                    "no tessellation evaluation stage to name the domain HLSL's hull declares",
-                    "domain",
-                )
-            highest[node.name] = max(highest[node.name], index)
-        if highest[_INNER] >= 1 or highest[_OUTER] >= 3:
-            return "quad"
-        if highest[_INNER] == 0 or highest[_OUTER] == 2:
-            return "tri"
-        if highest[_OUTER] >= 0:
-            return "isoline"
-        self.refuse(
-            "the control stage writes no tessellation level, and the program has no tessellation evaluation stage "
-            "to name the domain HLSL's hull declares",
-            "domain",
+        return written_domain(
+            self.uses(),
+            self.count,
+            lambda detail: self.refuse(detail, "domain"),
         )
 
     def input_patch_size(self):

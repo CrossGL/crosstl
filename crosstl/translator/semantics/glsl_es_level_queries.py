@@ -19,11 +19,16 @@ minus infinity, which GLSL ES leaves undefined, and the lower limit gives about 
 
 ``textureQueryLod(t, P).x``, the level after that limit, needs the number of levels of the texture, which no GLSL ES
 version can ask for, so the generator still refuses it.
+
+An HLSL GetDimensions call can also write the mip count, even where the caller needs only the dimensions.
+An unobserved write to a plain local needs no query. A read of the count still needs textureQueryLevels,
+which neither WebGL 2 nor GLSL ES has.
 """
 
 from __future__ import annotations
 
 import functools
+from collections import Counter
 
 from .. import ast as A
 from .declared_types import _nodes
@@ -37,6 +42,7 @@ __all__ = ["cube_texel_derivatives", "lower_es_level_queries"]
 _MARK = "glsl_es_level_queries"
 _NAME = "cgl_query_level"
 _QUERY = "textureQueryLod"
+_LEVEL_COUNT = "textureQueryLevels"
 # Shape of a texture -> the coordinates that select a texel of a layer; a cube map's are a direction.
 _LANES = {"1D": 2, "1DArray": 2, "2D": 2, "2DArray": 2, "3D": 3}
 _CUBES = frozenset({"Cube", "CubeArray"})
@@ -103,14 +109,100 @@ def _shape(type_name):
     return None
 
 
+def _level_count_store(statement, scope):
+    if (
+        not isinstance(statement, A.ExpressionStatementNode)
+        or statement.attributes
+        or statement.is_tail_expression
+    ):
+        return None
+    write = statement.expression
+    if (
+        not isinstance(write, A.AssignmentNode)
+        or write.operator != "="
+        or not isinstance(write.target, A.IdentifierNode)
+    ):
+        return None
+    call = write.value
+    if (
+        isinstance(call, A.FunctionCallNode)
+        and isinstance(call.function, A.IdentifierNode)
+        and not call.generic_suffix_present
+        and call_name(call) == "uint"
+        and "uint" not in scope.functions
+        and len(call.arguments) == 1
+    ):
+        call = call.arguments[0]
+    if (
+        not isinstance(call, A.FunctionCallNode)
+        or not isinstance(call.function, A.IdentifierNode)
+        or call.generic_suffix_present
+        or call_name(call) != _LEVEL_COUNT
+        or len(call.arguments) != 1
+        or not isinstance(call.arguments[0], A.IdentifierNode)
+    ):
+        return None
+    resource = scope.node_type(call.arguments[0])
+    shape = _shape(str(getattr(resource, "name", "") or ""))
+    if shape in _LANES or shape in _CUBES:
+        return write.target.name
+    return None
+
+
+def _omit_unused_counts(block, scope):
+    """Drop only simple local writes of a pure count. Keep all aliased and observable destinations."""
+    declarations = {}
+    candidates = {}
+    for statement in block.statements:
+        if isinstance(statement, A.VariableNode):
+            if (
+                isinstance(statement.var_type, A.PrimitiveType)
+                and statement.var_type.name in ("int", "uint")
+                and statement.initial_value is None
+                and statement.is_mutable
+                and not statement.is_type_alias
+                and not statement.attributes
+                and not statement.qualifiers
+                and not statement.resource_qualifiers
+            ):
+                declarations[statement.name] = statement
+            else:
+                declarations.pop(statement.name, None)
+        elif (name := _level_count_store(statement, scope)) in declarations:
+            candidates[name] = (declarations[name], statement)
+    if not candidates:
+        return
+    # Count whole statements separately even if a caller reused an identifier
+    # node. A read, second store, address taken or use in a helper disqualifies it.
+    refs = Counter(
+        node.name
+        for statement in block.statements
+        for node in _nodes(statement)
+        if isinstance(node, A.IdentifierNode)
+    )
+    dropped = {
+        id(statement)
+        for name, pair in candidates.items()
+        if refs[name] == 1
+        for statement in pair
+    }
+    if dropped:
+        block.statements = [s for s in block.statements if id(s) not in dropped]
+
+
 class _LevelQueries(ScopedWalker):
     def __init__(self, program):
         super().__init__(program)
         self.taken = {str(getattr(node, "name", None)) for node in _nodes(program)}
         self.names = {}
         self.sources = []
+        self.has_counts = (
+            _LEVEL_COUNT in self.taken and _LEVEL_COUNT not in self.scope.functions
+        )
 
     def visit(self, node):
+        if self.has_counts and isinstance(node, A.BlockNode):
+            _omit_unused_counts(node, self.scope)
         for field, key in child_slot_list(node):
             level = self._level(get_child(node, field, key))
             if level is not None:

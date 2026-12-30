@@ -467,14 +467,17 @@ def _crossgl_domain(domain: str, expression: str, extra: bool) -> Template:
     )
 
 
-def _crossgl_hull(partitioning: str, topology: str, extra: bool = False) -> Template:
+def _crossgl_hull(
+    partitioning: str, topology: str, extra: bool = False, *, levels=(1.0,) * 4
+) -> Template:
+    a, b, c, d = levels
     write = "            output.extra = patch[0].position;\n" if extra else ""
     return Template(
         program=_crossgl_patch("triangles", extra) + "    tessellation_control {\n"
         "        PatchConstants constants(InputPatch<ControlPoint, 3> patch) {\n"
-        "            PatchConstants output;\n            output.edges[0] = 1.0;\n"
-        "            output.edges[1] = 1.0;\n            output.edges[2] = 1.0;\n"
-        f"            output.inside = 1.0;\n{write}            return output;\n        }}\n"
+        f"            PatchConstants output;\n            output.edges[0] = {a};\n"
+        f"            output.edges[1] = {b};\n            output.edges[2] = {c};\n"
+        f"            output.inside = {d};\n{write}            return output;\n        }}\n"
         "        ControlPoint main(InputPatch<ControlPoint, 3> patch, uint id @ SV_OutputControlPointID)\n"
         f"            @domain(tri)\n            @partitioning({partitioning})\n"
         f"            @outputtopology({topology})\n            @outputcontrolpoints(3)\n"
@@ -482,6 +485,47 @@ def _crossgl_hull(partitioning: str, topology: str, extra: bool = False) -> Temp
         "            ControlPoint output;\n            output.position = patch[id].position * 2.0;\n"
         "            return output;\n        }\n    }\n}\n"
     )
+
+
+def gles_control(name: str, language: str) -> str:
+    """One control point per invocation and one writer for the patch constants."""
+    patch = name == "tessellation-patch-output"
+    width = name == "tessellation-patch-vertices"
+    # All four levels round up to one, but the evaluation stage observes them separately.
+    levels = (0.875, 0.75, 0.625, 0.5)
+    if language == "crossgl" and not width:
+        return _crossgl_hull("integer", "triangle_cw", patch, levels=levels).program
+
+    a, b, c, d = levels
+    scale = "float(gl_PatchVerticesIn)" if width else "2.0"
+    main = f"""void main() {{
+    outPosition[gl_InvocationID] = position[gl_InvocationID] * {scale};
+    if (gl_InvocationID == 0) {{
+        {'extra = position[0];' if patch else ''}
+        gl_TessLevelOuter[0] = {a};
+        gl_TessLevelOuter[1] = {b};
+        gl_TessLevelOuter[2] = {c};
+        gl_TessLevelInner[0] = {d};
+    }}
+}}
+"""
+    if language == "crossgl":
+        return f"""shader Probe {{
+    in vec4 position[] @location(0);
+    out vec4 outPosition[3] @location(0);
+    tessellation_control {{
+        layout(vertices = 3) out;
+{indent(main,'        ')}    }}
+}}
+"""
+    return f"""#version 320 es
+precision highp float;
+precision highp int;
+layout(vertices = 3) out;
+layout(location = 0) in vec4 position[];
+layout(location = 0) out vec4 outPosition[];
+{'layout(location = 1) patch out vec4 extra;' if patch else ''}
+{main}"""
 
 
 def _crossgl_layout(layout: str) -> Template:

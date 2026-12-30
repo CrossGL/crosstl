@@ -12,7 +12,8 @@ kind of symbol``.
 
 :func:`rename_metal_namespace_names` renames each such user function, with every call one of its overloads accepts,
 each such program-scope constant with every reference to it, and each such structure with every use of its type and
-every constructor call. A function parameter, a local variable or a structure member keeps its name: there it hides
+every constructor call. A constant or structure that has the name of a library function (``all``, ``step``) is
+ambiguous in the same way. A function parameter, a local variable or a structure member keeps its name: there it hides
 the library name, which C++ allows. A structure the Metal library declares itself (:mod:`.metal_library_structs`) is
 the library's and keeps its name.
 
@@ -28,6 +29,8 @@ from copy import deepcopy
 from .. import ast as A
 from ..semantics.function_name_collisions import rename_functions, user_function_names
 from ..semantics.hub_types import call_name
+from .metal_keyword_identifiers import METAL_MACRO_NAMES
+from .metal_library_functions import shadows_msl_library
 from .metal_library_structs import is_metal_library_struct
 
 __all__ = ["METAL_NAMESPACE_NAMES", "rename_metal_namespace_names"]
@@ -277,6 +280,15 @@ def _set_identifier(node, name):
     node.identifier = name
 
 
+def _is_taken(name):
+    """Whether ``<metal_stdlib>`` declares ``name``, as a type, an enumeration, an alias, a function or a macro."""
+    return (
+        name in METAL_NAMESPACE_NAMES
+        or name in METAL_MACRO_NAMES
+        or shadows_msl_library(name)
+    )
+
+
 def rename_metal_namespace_names(ast, in_place=False):
     """``ast``, or a copy whose functions, constants and structures named like ``metal`` names are renamed.
 
@@ -284,12 +296,12 @@ def rename_metal_namespace_names(ast, in_place=False):
     """
     if not isinstance(ast, A.ShaderNode):
         return ast
-    functions = user_function_names(ast) & METAL_NAMESPACE_NAMES
-    values = {value.name for value in _program_constants(ast)} & METAL_NAMESPACE_NAMES
+    functions = user_function_names(ast) & (METAL_NAMESPACE_NAMES | METAL_MACRO_NAMES)
+    values = {value.name for value in _program_constants(ast) if _is_taken(value.name)}
     structs = {
         struct.name
         for struct in getattr(ast, "structs", None) or []
-        if struct.name in METAL_NAMESPACE_NAMES and not is_metal_library_struct(struct)
+        if _is_taken(struct.name) and not is_metal_library_struct(struct)
     }
     if not (functions or values or structs):
         return ast

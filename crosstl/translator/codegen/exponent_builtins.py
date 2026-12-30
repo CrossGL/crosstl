@@ -155,6 +155,45 @@ def _helper_body(name, value_type, part_type, output_type):
     )
 
 
+def _glsl_half_frexp(codegen, args, count):
+    """Split widened half values without passing infinities or NaNs to GLSL frexp.
+
+    GLSL leaves frexp undefined for nonfinite operands. Some drivers return
+    0.5 for infinity. Mask those lanes before the call and restore the input
+    there. The exponent of the zero supplied to frexp is zero.
+    """
+    names = codegen.glsl_half_frexp_names
+    if count not in names:
+        value = _glsl_type("float", count)
+        part = _glsl_type("int", count)
+        used = codegen.glsl_module_used_identifier_names | getattr(
+            codegen, "glsl_numeric_helper_reserved_names", set()
+        )
+        helper = codegen.glsl_unique_identifier(f"crossgl_frexp_half{count}", used)
+        names[count] = helper
+        codegen.glsl_module_used_identifier_names.add(helper)
+        if count == 1:
+            body = (
+                "    if ((floatBitsToUint(x) & 0x7f800000u) == 0x7f800000u) {\n"
+                "        e = 0;\n"
+                "        return x;\n"
+                "    }\n"
+                "    return frexp(x, e);\n"
+            )
+        else:
+            body = (
+                f"    uvec{count} mask = uvec{count}(0x7f800000u);\n"
+                f"    bvec{count} special = equal(floatBitsToUint(x) & mask, mask);\n"
+                f"    {value} m = frexp(mix(x, {value}(0.0), special), e);\n"
+                "    return mix(m, x, special);\n"
+            )
+        codegen.glsl_exponent_helpers[helper] = (
+            f"{value} {helper}({value} x, out {part} e) {{\n" + body + "}\n"
+        )
+    x, part = (codegen.generate_expression(arg) for arg in args)
+    return f"{names[count]}({x}, {part})"
+
+
 def glsl_exponent_call(codegen, name, args):
     """The GLSL spelling of a ``frexp``, ``modf`` or ``ldexp`` call, or ``None`` to emit the call natively."""
     if name not in EXPONENT_FUNCTIONS or name in codegen.function_return_types:
@@ -167,6 +206,15 @@ def glsl_exponent_call(codegen, name, args):
         # GLSL output holds a half in a float.
         value = ("float", value[1]) if value[0] == "half" else value
         return _ldexp(codegen, args, value, second, _glsl_type)
+    if name == "frexp" and second == ("int", value[1]):
+        # A swizzle on a half vector already has GLSL's widened result
+        # type. Check the source as well so v.x behaves like v.
+        half = ("half", value[1])
+        if (
+            value == half
+            or _shape(codegen.glsl_source_expression_type(args[0])) == half
+        ):
+            return _glsl_half_frexp(codegen, args, value[1])
     if value[0] == "half":
         return None
     part = _output_part(name, value)

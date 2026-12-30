@@ -1036,7 +1036,10 @@ class DirectXNumericConversionMixin:
         owner = target
         while isinstance(owner, MemberAccessNode):
             owner = owner.object_expr
-        if not isinstance(owner, (IdentifierNode, VariableNode)):
+        if (
+            not isinstance(owner, (IdentifierNode, VariableNode))
+            or self.glsl_buffer_block_member_access(target) is not None
+        ):
             stored = hlsl_byte_element_update(self, node, target, operator, value)
             if stored is not None:
                 return stored
@@ -1297,6 +1300,14 @@ class DirectXNumericConversionMixin:
         if info is not None:
             info["native_16_bit"] = info["base_type"] == "float16_t"
         return info
+
+    def hlsl_unary_call_type(self, func_name, argument_type):
+        """The type of the componentwise function ``func_name`` of one argument, or ``None`` for one that changes it."""
+        mapped = self.map_type(argument_type) if argument_type is not None else ""
+        if func_name in {"abs", "sign"} and re.fullmatch("u?int[234]?", mapped):
+            return mapped
+        floating = self.hlsl_floating_arithmetic_type_info(argument_type)
+        return mapped if floating is not None else None
 
     def hlsl_mixed_floating_type(self, left_type, right_type):
         """The type of an operation on a floating and an integer operand, or on a ``double`` and a narrower one.

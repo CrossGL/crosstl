@@ -25,6 +25,7 @@ from .glsl_buffer_block_arrays import (
     glsl_buffer_array_elements,
     glsl_buffer_block_indexed_access,
     glsl_buffer_matrix_column_access,
+    glsl_buffer_vector_lane_access,
     glsl_buffer_whole_array_reason,
 )
 from .glsl_buffer_layout import (
@@ -43,6 +44,7 @@ from .hlsl_byteaddress_typed_access import (
     hlsl_byteaddress_typed_load,
     hlsl_byteaddress_typed_store,
     hlsl_byteaddress_wide_column,
+    hlsl_byteaddress_word_value,
     is_stored_value_path,
 )
 from .hlsl_float_atomics import FLOAT_ATOMICS
@@ -1177,6 +1179,7 @@ class DirectXGlslBlockMixin:
                 return self.hlsl_byteaddress_compound_store_diagnostic(op, access)
             current = self.hlsl_byteaddress_load(access["buffer"], offset, access)
             rhs = f"({current} {binary_op} {rhs})"
+        rhs = hlsl_byteaddress_word_value(self, value, rhs, access, op)
 
         if access["component_type"] == "bool" and access["components"] > 1:
             return self.hlsl_byteaddress_bool_vector_store(
@@ -1190,7 +1193,9 @@ class DirectXGlslBlockMixin:
         if access is not None:
             return access, access["offset_expr"]
         access = self.glsl_buffer_block_member_access(target)
-        if access is None or access.get("runtime_array"):
+        if access is None:
+            return glsl_buffer_vector_lane_access(self, target)
+        if access.get("runtime_array"):
             return None, None
         return access, access["offset"]
 
