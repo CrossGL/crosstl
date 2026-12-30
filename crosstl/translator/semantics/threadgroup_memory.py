@@ -18,6 +18,11 @@ A threadgroup variable declared in the kernel's body is workgroup memory too, an
 - WGSL declares workgroup memory at module scope, where the variable needs a name of its own;
 - Mojo declares workgroup memory in the kernel, and only arrays of it, so a module's variables move to the compute
   stages and a single value becomes an array of one element.
+
+CUDA and HIP also declare ``__shared__`` variables in device functions: static ones, one for the block whatever the
+number of calls (CUDA C++ Programming Guide, "Static Variables inside Function"). Metal and OpenCL C allow such a
+declaration only in a kernel, and WGSL and Mojo output refused it. :func:`share_function_memory` moves it to the
+module, where the outputs already know how to give a function a file's ``__shared__`` variable.
 """
 
 from __future__ import annotations
@@ -25,14 +30,22 @@ from __future__ import annotations
 from collections import Counter
 
 from .. import ast as A
+from ..host_workgroup_size import is_compute_function_entry
 from .declaration_scopes import ScopedRenamer
 from .rewrite import child_slots, clone, get_child, set_child
 from .scoped_walk import program_stages
 from .storage_blocks import _walk
 
-__all__ = ["name_group_memory_apart", "place_threadgroup_memory"]
+__all__ = [
+    "name_group_memory_apart",
+    "place_threadgroup_memory",
+    "share_function_memory",
+]
 
 _KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
+# The sources whose functions declare memory of the block, and the targets whose functions cannot.
+_STATIC_SOURCES = frozenset({"cuda", "hip"})
+_KERNEL_DECLARATIONS = frozenset({"metal", "mojo", "opencl", "wgsl"})
 _WORKGROUP = frozenset(
     {"groupshared", "shared", "threadgroup", "thread_group", "workgroup"}
 )
@@ -156,6 +169,30 @@ def _move_to_module(program, names):
         ):
             names.name_apart(function)
             moved += _take_workgroup_variables(function.body)
+    program.global_variables = [*(program.global_variables or []), *moved]
+    return len(moved)
+
+
+def share_function_memory(program, target, source) -> int:
+    """Move the ``__shared__`` variables of the functions that kernels call to the module; returns their number."""
+    if source not in _STATIC_SOURCES or target not in _KERNEL_DECLARATIONS:
+        return 0
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    functions = [
+        function
+        for function in program.functions or []
+        if isinstance(function, A.FunctionNode)
+        and isinstance(function.body, A.BlockNode)
+        and not is_compute_function_entry(function)
+        and any(map(_is_workgroup_variable, _walk(function.body)))
+    ]
+    if not functions:
+        return 0
+    names, moved = _ProgramNames(program), []
+    for function in functions:
+        names.name_apart(function)
+        moved += _take_workgroup_variables(function.body)
     program.global_variables = [*(program.global_variables or []), *moved]
     return len(moved)
 

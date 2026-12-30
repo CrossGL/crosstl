@@ -60,6 +60,7 @@ _FUNCTIONS = {
         "{T2} r; r.x = ({T})(__hisnan(a.x) ? 1.0f : 0.0f); r.y = ({T})(__hisnan(a.y) ? 1.0f : 0.0f); return r;",
     ),
     "__double2half": ("{T}", "double a", "return ({T})cgl_float_of_double(a);"),
+    "__double2half_rn": ("{T}", "double a", "return ({T})cgl_float_of_double(a);"),
     "__half_as_ushort": ("unsigned short", "{T} a", "return float16BitsToUint16(a);"),
     "__half_as_short": ("short", "{T} a", "return (short)float16BitsToUint16(a);"),
     "__ushort_as_half": ("{T}", "unsigned short a", "return uint16BitsToFloat16(a);"),

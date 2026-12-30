@@ -116,6 +116,8 @@ class Case:
     # HLSL structured UAV type and register. The queue and its attached
     # counter are the second and third inputs, both checked after dispatch.
     d3d12_queue: tuple[str, int] | None = None
+    # When specified, require this constant-buffer register and space on both shaders.
+    d3d12_cbv: tuple[int, int] | None = None
 
     @property
     def input_buffers(self):

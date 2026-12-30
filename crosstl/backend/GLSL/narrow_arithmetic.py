@@ -23,12 +23,18 @@ narrow scalar with an operand whose type the importer cannot determine is refuse
 
 from __future__ import annotations
 
-import re
-from functools import reduce
+import functools
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
 from .aggregate_equality import GlslExpressionTypes
+from .explicit_operand_types import (
+    JOINED_CALLS,
+    arithmetic_type,
+    is_narrow_vector,
+    literal_type,
+    with_width_of,
+)
 from .import_exact_lookups import folded_operator
 from .OpenglAst import (
     AssignmentNode,
@@ -37,17 +43,18 @@ from .OpenglAst import (
     FunctionCallNode,
     FunctionNode,
     NumberNode,
-    PostfixOpNode,
     ReturnNode,
-    TernaryOpNode,
     UnaryOpNode,
     VariableNode,
 )
+from .overloaded_calls import convert_overloaded_arguments
 
 __all__ = [
     "NARROW_INTEGER_SCALARS",
     "GlslNarrowArithmeticError",
     "converted_narrow_operands",
+    "converted_narrow_values",
+    "import_call_arguments",
     "import_narrow_binary",
     "import_narrow_unary",
     "narrow_store_targets",
@@ -63,12 +70,14 @@ _RANGE_CHANGING_UNARY = frozenset({"-", "~"})
 _TYPED_BINARY = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
 _COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 _SHIFTS = frozenset({"<<", ">>"})
-_TYPED_UNARY = frozenset({"-", "~", "+"})
-# Built-in functions of the explicit types whose result has the type of their first argument.
-_SAME_TYPE_FUNCTIONS = frozenset({"abs", "sign", "min", "max", "clamp", "mix"})
-# GL_EXT_shader_explicit_arithmetic_types 16-bit literal suffixes.
-_SHORT_LITERAL = re.compile(r"^(?:0[xX][0-9a-fA-F]+|\d+)(?P<unsigned>[uU])?[sS]$")
 _NOT_NARROW = ""
+# Integer types and the floating-point types that they are converted to.
+_FLOATS = {"int": "float", "uint": "float"}
+_FLOATS.update(
+    (f"{prefix}vec{width}", f"vec{width}")
+    for prefix in ("i", "u", "i8", "u8", "i16", "u16", "i32", "u32")
+    for width in (2, 3, 4)
+)
 
 
 class GlslNarrowArithmeticError(TranslationDiagnostic):
@@ -163,72 +172,23 @@ class _NarrowTypes:
         self.typer = GlslExpressionTypes(importer)
 
     def of(self, expr):
-        if isinstance(expr, BinaryOpNode):
-            return self.binary(expr)
-        if isinstance(expr, UnaryOpNode):
-            if _operator(expr.op) in _TYPED_UNARY:
-                return self.of(expr.operand)
-            return _NOT_NARROW
-        if isinstance(expr, PostfixOpNode):
-            return self.of(expr.operand)
-        if isinstance(expr, AssignmentNode):
-            return self.of(getattr(expr, "left", None))
-        if isinstance(expr, TernaryOpNode):
-            return self.common((self.of(expr.true_expr), self.of(expr.false_expr)))
-        if isinstance(expr, NumberNode):
-            short = _SHORT_LITERAL.match(str(expr.value))
-            if short:
-                return "uint16_t" if short.group("unsigned") else "int16_t"
-        if (
-            isinstance(expr, FunctionCallNode)
-            and _call_name(expr) in NARROW_INTEGER_SCALARS
-        ):
-            return _call_name(expr)
-        declared = self.typer.type_of(expr)
-        if (
-            declared is None
-            and isinstance(expr, FunctionCallNode)
-            and _call_name(expr) in _SAME_TYPE_FUNCTIONS
-            and expr.args
-        ):
-            selected = expr.args[:1] if _call_name(expr) == "mix" else expr.args
-            return self.common(self.of(argument) for argument in selected)
-        return self.declared(declared)
-
-    @staticmethod
-    def common(types):
-        types = set(types)
-        if None in types:
-            return None
-        return _NOT_NARROW if _NOT_NARROW in types else reduce(_common_type, types)
-
-    @staticmethod
-    def declared(type_name):
-        declared = _normalized(type_name)
+        declared = _normalized(self.typer.type_of(expr))
         if declared is None:
             return None
         return declared if declared in NARROW_INTEGER_SCALARS else _NOT_NARROW
 
-    def binary(self, expr):
-        op = _operator(expr.op)
-        if op not in _TYPED_BINARY and op not in _SHIFTS:
-            return _NOT_NARROW
-        left = self.of(expr.left)
-        if op in _SHIFTS:
-            # A shift has the type of its left operand (GLSL 4.60 section 5.9).
-            return left
-        right = self.of(expr.right)
-        if left and right:
-            return _common_type(left, right)
-        if (left and right is None) or (right and left is None):
-            raise GlslNarrowArithmeticError(
-                f"cannot determine an operand type of a GLSL {left or right} '{op}'; GLSL computes narrow integer "
-                "arithmetic at its own width while CrossGL promotes it to int",
-                target="crossgl",
-            )
-        if left is None or right is None:
-            return None
-        return _NOT_NARROW
+    def result(self, expr):
+        """The type of the operation ``expr``; one of a narrow operand and an operand without a type is refused."""
+        operator = _operator(expr.op)
+        if isinstance(expr, BinaryOpNode) and operator in _TYPED_BINARY:
+            left, right = self.of(expr.left), self.of(expr.right)
+            if (left and right is None) or (right and left is None):
+                raise GlslNarrowArithmeticError(
+                    f"cannot determine an operand type of a GLSL {left or right} '{operator}'; GLSL computes narrow "
+                    "integer arithmetic at its own width while CrossGL promotes it to int",
+                    target="crossgl",
+                )
+        return self.of(expr)
 
 
 def _converted_type(importer, node, operator, unary):
@@ -236,7 +196,7 @@ def _converted_type(importer, node, operator, unary):
     if operator not in (_RANGE_CHANGING_UNARY if unary else _RANGE_CHANGING_BINARY):
         return None
     types = _NarrowTypes(importer)
-    narrow = types.of(node)
+    narrow = types.result(node)
     if not narrow or not _leaves_range(operator, narrow, unary):
         return None
     stored = (getattr(importer, "glsl_narrow_stores", None) or {}).get(id(node))
@@ -248,19 +208,83 @@ def _converted_type(importer, node, operator, unary):
     return narrow
 
 
+def _short_literal_type(value):
+    """The type of ``2s`` and ``2us``, which CrossGL has no suffix for, or ``None`` for another expression."""
+    declared = literal_type(str(value.value)) if isinstance(value, NumberNode) else None
+    return declared if declared in NARROW_INTEGER_SCALARS else None
+
+
+def _typed_literal(value, rendered):
+    """The ``rendered`` operand ``value``, with the type that a literal such as ``2us`` has in GLSL."""
+    declared = _short_literal_type(value)
+    return f"{declared}({rendered})" if declared else rendered
+
+
 def converted_narrow_operands(importer, node, left, right):
     """The rendered operands, each converted where GLSL first converts it to the other's narrow type."""
     if _operator(node.op) not in _TYPED_BINARY | _COMPARISONS:
         return left, right
-    types = _NarrowTypes(importer)
-    left_type, right_type = types.of(node.left), types.of(node.right)
-    if not left_type or not right_type or left_type == right_type:
-        return left, right
-    common = _common_type(left_type, right_type)
-    return (
-        left if left_type == common else f"{common}({left})",
-        right if right_type == common else f"{common}({right})",
+    return converted_narrow_values(importer, (node.left, node.right), (left, right))
+
+
+def _converted_beside_vector(declared, rendered):
+    """The ``rendered`` operands of the types ``declared``, one a narrow vector, converted to the type they share.
+
+    ``W + 40000`` of an ``i16vec2`` is an ``ivec2`` in GLSL: ``ivec2(W) + 40000``. Elsewhere the literal would take the
+    vector's type.
+    """
+    common = arithmetic_type(*declared)
+    if common is None:
+        return rendered
+    shared = [with_width_of(common, own) for own in declared]
+    return tuple(
+        text if own == target else f"{target}({text})"
+        for own, target, text in zip(declared, shared, rendered)
     )
+
+
+def converted_narrow_values(importer, values, rendered):
+    """The ``rendered`` operands or selected ``values``, converted where they have different narrow types."""
+    rendered = tuple(map(_typed_literal, values, rendered))
+    typer = GlslExpressionTypes(importer)
+    declared = [_normalized(typer.type_of(value)) for value in values]
+    if any(map(is_narrow_vector, declared)):
+        return _converted_beside_vector(declared, rendered)
+    if not NARROW_INTEGER_SCALARS.issuperset(declared):
+        return rendered
+    common = functools.reduce(_common_type, declared)
+    return tuple(
+        text if own == common else f"{common}({text})"
+        for own, text in zip(declared, rendered)
+    )
+
+
+def import_call_arguments(importer, name, arguments):
+    """The rendered ``arguments`` of a call of ``name``.
+
+    ``abs`` and ``sign`` take a narrow unsigned number as ``int``. GLSL's ``dot`` is a function of floating-point
+    vectors (GLSL 4.60 section 8.5), so its integers become ``float``, while CrossGL's has an integer form.
+    """
+    rendered = [importer.generate_expression(argument) for argument in arguments]
+    if name == "dot" and (name, len(rendered)) not in importer.user_function_arities:
+        types = GlslExpressionTypes(importer)
+        return [
+            f"{floating}({text})" if floating else text
+            for text, floating in zip(
+                rendered,
+                (_FLOATS.get(types.type_of(argument)) for argument in arguments),
+            )
+        ]
+    if name in ("abs", "sign") and len(rendered) == 1:
+        declared = (name, 1) in importer.user_function_arities
+        if not declared and (_NarrowTypes(importer).of(arguments[0]) or "")[:1] == "u":
+            return [f"int({rendered[0]})"]
+    if (
+        name in JOINED_CALLS
+        and (name, len(rendered)) not in importer.user_function_arities
+    ):
+        return list(converted_narrow_values(importer, arguments, rendered))
+    return convert_overloaded_arguments(importer, name, arguments, rendered)
 
 
 def import_narrow_binary(importer, node, left, operator, right):
@@ -269,6 +293,10 @@ def import_narrow_binary(importer, node, left, operator, right):
     if narrow is None:
         return f"({left} {operator} {right})"
     if _operator(node.op) in _UNSIGNED_INTERMEDIATE:
+        left, right = (
+            importer.generate_operand(value) if _short_literal_type(value) else text
+            for value, text in ((node.left, left), (node.right, right))
+        )
         shifted = right if _operator(node.op) in _SHIFTS else f"uint({right})"
         return f"{narrow}((uint({left}) {operator} {shifted}))"
     return f"{narrow}(({left} {operator} {right}))"

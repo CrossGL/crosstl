@@ -50,6 +50,7 @@ from ..semantics.derivative_groups import has_formed_derivatives
 from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
+from ..semantics.matrix_functions import MATRIX_FUNCTIONS
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
@@ -251,6 +252,7 @@ from .hlsl_extension_builtins import (
 )
 from .hlsl_function_body_scans import HlslFunctionBodyScans
 from .hlsl_glsl_block_registers import HlslGlslBlockRegisters
+from .hlsl_group_memory_limits import state_group_memory_limits
 from .hlsl_groupshared_atomics import hlsl_groupshared_variable_names
 from .hlsl_groupshared_word_views import lower_groupshared_word_views
 from .hlsl_half_private_storage import lower_half_private_storage
@@ -384,6 +386,9 @@ from .texture_residency import (
 from .type_query_memo import scoped_type_query
 from .uniform_returns import UniformReturnAnalysis, storage_load_call
 from .union_lanes import hlsl_lane_helpers
+
+# Functions whose result has the shape of their matrix operands.
+_MATRIX_CALLS = MATRIX_FUNCTIONS | {"matrixCompMult", "outerProduct"}
 
 
 class HLSLCodeGen(
@@ -1393,9 +1398,10 @@ class HLSLCodeGen(
             value = self.literal_int_value(record["value"], self.literal_int_constants)
             if value is not None:
                 self.literal_int_constants[record["name"]] = value
-        self.literal_int_constants.update(
-            self.referenced_hlsl_glsl_builtin_int_constants(ast)
-        )
+        # The same set of referenced GLSL limits sizes arrays and supplies
+        # their declarations below. Keep it local to this generation attempt.
+        builtin_limits = self.referenced_hlsl_glsl_builtin_int_constants(ast)
+        self.literal_int_constants.update(builtin_limits)
         self.hlsl_texture_offset_global_constants = (
             self.collect_hlsl_texture_offset_global_constants(
                 getattr(ast, "constants", [])
@@ -1711,20 +1717,31 @@ class HLSLCodeGen(
                 for func in generic_function_specializations.values()
             }
         )
-        self.comparison_sampler_parameters = self.collect_comparison_sampler_parameters(
-            ast
-        )
-        self.regular_sampler_parameters = self.collect_regular_sampler_parameters(ast)
-        self.comparison_sampler_struct_members = self.collect_sampler_struct_members(
-            ast,
-            self.comparison_sampler_parameters,
-            self.comparison_texture_function_names(),
-        )
-        self.regular_sampler_struct_members = self.collect_sampler_struct_members(
-            ast,
-            self.regular_sampler_parameters,
-            self.regular_texture_function_names(),
-        )
+        sampling = self.has_sampling_calls(ast)
+        if sampling:
+            self.comparison_sampler_parameters = (
+                self.collect_comparison_sampler_parameters(ast)
+            )
+            self.regular_sampler_parameters = self.collect_regular_sampler_parameters(
+                ast
+            )
+            self.comparison_sampler_struct_members = (
+                self.collect_sampler_struct_members(
+                    ast,
+                    self.comparison_sampler_parameters,
+                    self.comparison_texture_function_names(),
+                )
+            )
+            self.regular_sampler_struct_members = self.collect_sampler_struct_members(
+                ast,
+                self.regular_sampler_parameters,
+                self.regular_texture_function_names(),
+            )
+        else:
+            self.comparison_sampler_parameters = {}
+            self.regular_sampler_parameters = {}
+            self.comparison_sampler_struct_members = set()
+            self.regular_sampler_struct_members = set()
         self.function_parameter_names = collect_function_parameter_names(functions)
         self.function_parameter_types = self.collect_function_parameter_types(functions)
         self.function_overloads = self.collect_function_overloads(functions)
@@ -1812,12 +1829,15 @@ class HLSLCodeGen(
         # After the software subgroup contract, whose recursive-helper diagnostic is more specific.
         validate_hlsl_call_cycles(ast)
         self.validate_global_resource_shadows(ast)
-        self.global_mixed_sampler_names = self.collect_global_mixed_sampler_names(ast)
-        self.global_mixed_sampler_aliases = {
-            name: self.hlsl_comparison_sampler_alias_name(name)
-            for name in self.global_mixed_sampler_names
-        }
-        self.validate_explicit_sampler_role_conflicts(ast)
+        if sampling:
+            self.global_mixed_sampler_names = self.collect_global_mixed_sampler_names(
+                ast
+            )
+            self.global_mixed_sampler_aliases = {
+                name: self.hlsl_comparison_sampler_alias_name(name)
+                for name in self.global_mixed_sampler_names
+            }
+            self.validate_explicit_sampler_role_conflicts(ast)
         self.hlsl_program_functions = None
         code = "\n"
         code += source_license_comments(ast, "directx")
@@ -1844,7 +1864,9 @@ class HLSLCodeGen(
         )
         code += self.generate_constants(ast, leading_constants)
         code += self.generate_directx_specialization_constant_globals()
-        code += self.generate_hlsl_glsl_builtin_constant_declarations(ast)
+        code += self.generate_hlsl_glsl_builtin_constant_declarations(
+            ast, referenced=builtin_limits
+        )
         code += self.generate_hlsl_ordered_struct_declarations(structs)
         storage_helper_offset = len(code)
         code += self.generate_constants(ast, struct_dependent_constants)
@@ -1856,20 +1878,28 @@ class HLSLCodeGen(
 
         self.keep_program_functions(ast)
         self.hlsl_atomic_resources.prepare(ast)
-        self.storage_parameter_texels.prepare(ast)
-        comparison_texture_names, comparison_sampler_names = (
-            self.collect_comparison_resources(ast)
-        )
-        self.implicit_texture_sampler_parameters = (
-            self.collect_implicit_texture_sampler_parameters(ast)
-        )
-        comparison_sampler_names |= self.collect_comparison_sampler_arguments(
-            ast, self.comparison_sampler_parameters
-        )
-        comparison_texture_names |= self.collect_implicit_comparison_texture_arguments(
-            ast, self.implicit_texture_sampler_parameters
-        )
-        sampler_parameter_names = self.collect_sampler_parameter_names(ast)
+        self.storage_parameter_texels.prepare(ast, walk=self.walk_ast)
+        if self.has_sampling_calls(ast):
+            comparison_texture_names, comparison_sampler_names = (
+                self.collect_comparison_resources(ast)
+            )
+            self.implicit_texture_sampler_parameters = (
+                self.collect_implicit_texture_sampler_parameters(ast)
+            )
+            comparison_sampler_names |= self.collect_comparison_sampler_arguments(
+                ast, self.comparison_sampler_parameters
+            )
+            comparison_texture_names |= (
+                self.collect_implicit_comparison_texture_arguments(
+                    ast, self.implicit_texture_sampler_parameters
+                )
+            )
+            sampler_parameter_names = self.collect_sampler_parameter_names(ast)
+        else:
+            comparison_texture_names = set()
+            comparison_sampler_names = set()
+            self.implicit_texture_sampler_parameters = {}
+            sampler_parameter_names = set()
         declared_sampler_names = set()
         explicit_sampler_names = set()
         for node in global_vars:
@@ -2747,7 +2777,10 @@ class HLSLCodeGen(
             + self.generate_hlsl_half_selection_helpers()
             + code[half_helper_offset:]
         )
-        return internal_resource_functions(ast, code)
+        code = internal_resource_functions(ast, code)
+        if self.target_profile in {"dx10", "dx11"}:
+            return code
+        return state_group_memory_limits(code)
 
     def hlsl_software_subgroup_operation_records(self, root):
         records = []
@@ -6168,7 +6201,7 @@ class HLSLCodeGen(
                 return self.hlsl_transpose_result_type(
                     self.expression_result_type(args[0])
                 )
-            if func_name in {"matrixCompMult", "outerProduct"} and func_name not in (
+            if func_name in _MATRIX_CALLS and func_name not in (
                 getattr(self, "function_return_types", {})
             ):
                 matrix_call_type = self.hlsl_matrix_orientation.call_type(
@@ -6304,8 +6337,9 @@ class HLSLCodeGen(
                 and func_name in self.hlsl_componentwise_float_unary_calls
             ):
                 argument_type = self.expression_result_type(args[0])
-                if self.hlsl_floating_arithmetic_type_info(argument_type) is not None:
-                    return self.map_type(argument_type)
+                result_type = self.hlsl_unary_call_type(func_name, argument_type)
+                if result_type is not None:
+                    return result_type
             unsupported_functions = getattr(
                 self, "unsupported_glsl_buffer_block_functions", {}
             )

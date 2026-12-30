@@ -83,8 +83,8 @@ def _is_reference(node):
     )
 
 
-def _root(node):
-    """The variable that the lvalue or pointer ``node`` starts from, or ``None``."""
+def _roots(node):
+    """The variables that the lvalue or pointer ``node`` may start from: a conditional chooses one of two."""
     while node is not None and not isinstance(node, A.IdentifierNode):
         if isinstance(node, A.ArrayAccessNode):
             node = node.array_expr
@@ -96,9 +96,11 @@ def _root(node):
             node = node.vector_expr
         elif isinstance(node, A.UnaryOpNode):
             node = node.operand
+        elif isinstance(node, A.TernaryOpNode):
+            return _roots(node.true_expr) | _roots(node.false_expr)
         else:
-            return None
-    return getattr(node, "name", None)
+            return set()
+    return set() if node is None else {node.name}
 
 
 def _writable_positions(functions):
@@ -121,11 +123,11 @@ def _changed_names(body, writable):
     references = []
     for node in body.walk():
         if _is_reference(node):
-            references.append((node.name, _root(node.initial_value)))
+            references.append((node.name, _roots(node.initial_value)))
         elif isinstance(node, A.AssignmentNode):
-            changed.add(_root(node.target))
+            changed |= _roots(node.target)
         elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&"):
-            changed.add(_root(node.operand))
+            changed |= _roots(node.operand)
         elif isinstance(node, A.FunctionCallNode):
             name = call_name(node)
             if name in ("buffer_load", "buffer_store"):
@@ -134,11 +136,11 @@ def _changed_names(body, writable):
                 if index in writable.get(name, ()) or (
                     name not in writable and not is_pure_callee(name)
                 ):
-                    changed.add(_root(argument))
+                    changed |= _roots(argument)
     # `thread int& step = i; step += 1;` changes `i`. Later references can refer to earlier ones.
     for name, referenced in reversed(references):
         if name in changed:
-            changed.add(referenced)
+            changed |= referenced
     return changed
 
 
@@ -410,13 +412,21 @@ def lower_local_references(program, target) -> int:
     return _replace(program, target, iter_functions(program), is_replaced)
 
 
-def replace_references(program, target, function, nodes) -> None:
-    """Replace the references that ``nodes`` of ``function`` declare, and leave the others."""
+def replace_references(
+    program, target, function, nodes, *, reserved_names=None
+) -> None:
+    """Replace just the references declared by ``nodes`` of ``function``.
+
+    A caller creating several helpers can share its set of all declarations and
+    reads. Names introduced during replacement are reserved there too.
+    """
     wanted = {id(node) for node in nodes}
-    _replace(program, target, [function], lambda node: id(node) in wanted)
+    _replace(
+        program, target, [function], lambda node: id(node) in wanted, reserved_names
+    )
 
 
-def _replace(program, target, chosen, is_replaced):
+def _replace(program, target, chosen, is_replaced, reserved_names=None):
     functions = [
         function
         for function in iter_functions(program)
@@ -432,9 +442,9 @@ def _replace(program, target, chosen, is_replaced):
         if not any(is_replaced(node) for node in references):
             continue
         if renamer is None:
-            renamer = BindingRenamer(
-                read_names(program) | declared_names(program), None
-            )
+            if reserved_names is None:
+                reserved_names = declared_names(program, include_reads=True)
+            renamer = BindingRenamer(reserved_names, None)
             writable = _writable_positions(functions)
             scope = TypeScope(program)
             module = _module_variables(program)

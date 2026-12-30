@@ -38,6 +38,30 @@ EXPRESSIONS = {
     "Quat::to_axis_angle": _AXIS_ANGLE,
 }
 _VEC4 = Type("float", (4,))
+_VEC3 = Param(Type("float", (3,)))
+_QUAT = Param(Type.other("Quat"))
+_UNIT_INPUTS = {
+    "Mat4::from_axis_angle": (_VEC3, Param(Type("float"))),
+    "Mat4::from_quat": (_QUAT,),
+    "Mat4::from_rotation_translation": (_QUAT, _VEC3),
+    "Mat4::from_scale_rotation_translation": (_VEC3, _QUAT, _VEC3),
+}
+
+
+def needs_unit_input(feature: Feature) -> bool:
+    """Identify the Mat4 probes that read a unit axis or quaternion at a sliding offset."""
+    params = _UNIT_INPUTS.get(feature.name)
+    return (
+        params is not None
+        and feature.language == "rust"
+        and feature.group == "mat4"
+        and feature.category == "function"
+        and feature.stage == "compute"
+        and feature.spelling == feature.name
+        and not feature.target
+        and not feature.extension
+        and feature.signature == Signature(Type("float", (4, 4)), params)
+    )
 
 
 def profile(name: str) -> str:
@@ -58,9 +82,19 @@ def counterpart(name: str) -> Signature:
 
 
 def inputs(name: str, data, count: int):
-    """Use signed rotations, exact identity, a quarter turn and both sides of glam's tiny-axis cutoff."""
+    """Use valid signed rotations, including both sides of glam's tiny-axis cutoff."""
     import numpy as np
 
+    if name in _UNIT_INPUTS:
+        # Consecutive invocations share all but one component. Cycle the
+        # magnitudes so every window has unit length, retaining the input signs.
+        axis = name == "Mat4::from_axis_angle"
+        start = 3 if name == "Mat4::from_scale_rotation_translation" else 0
+        values = np.array((2, 3, 6) if axis else (1, 2, 4, 10), np.float32)
+        values /= 7 if axis else 11
+        window = data[start : start + count + len(values) - 1]
+        window[:] = np.copysign(np.resize(values, window.size), window)
+        return data
     if name == BASIS:
         normals = np.random.default_rng(0).normal(size=(count, 3))
         # glam requires unit normals. Include the poles and both signs of zero at the equator.

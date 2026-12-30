@@ -79,6 +79,8 @@ def write_bool_number_conversions(program, target) -> int:
         if target == "slang":
             # slangc compares two ``bool`` values with ``OpULessThan``, which SPIR-V defines for integers only.
             walker.paired = _ARITHMETIC | _RELATIONAL
+            # slangc computes ``!v`` of an integer vector as ``~v``.
+            walker.converts_negated_vectors = True
     else:
         return 0
     walker.run_program()
@@ -109,6 +111,7 @@ class _OperandConversions(ScopedWalker):
         self.paired = _ARITHMETIC
         # The HLSL generator gives ``flag + narrow`` the type of its left side.
         self.converts_mixed = False
+        self.converts_negated_vectors = False
 
     def visit(self, node):
         if isinstance(node, A.ArrayAccessNode):
@@ -125,6 +128,10 @@ class _OperandConversions(ScopedWalker):
                 self._number(node, "right", types[0])
         elif isinstance(node, A.FunctionCallNode):
             self._builtin_arguments(node)
+        elif self.converts_negated_vectors and isinstance(node, A.UnaryOpNode):
+            value = self.scope.infer(node.operand) if node.op == "!" else None
+            if value is not None and value.lanes > 1:
+                self._condition(node, "operand")
 
     def _selector(self, node):
         """``switch (flag) { case true: }`` switches on ``int(flag)`` with ``case 1``."""

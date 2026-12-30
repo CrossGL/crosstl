@@ -14,7 +14,8 @@ conditional into an ``if``/``else`` that evaluates the chosen branch only::
     return c ? bump() : 7;       if (c) { return bump(); } else { return 7; }
     c ? bump() : reset();        if (c) { bump(); } else { reset(); }
 
-A conditional in a branch is lowered again as that branch's statement. Inside a larger expression, such as ``1 + (c ?
+So is a conditional whose condition changes what a branch reads, ``next() > 5 ? 1 : count``, because ``select`` takes
+its condition last. A conditional in a branch is lowered again as that branch's statement. Inside a larger expression, such as ``1 + (c ?
 bump() : 0)``, ``wgsl_conditional_temporaries`` moves it to a temporary. Where no statement can hold it, such as a
 module-scope initializer, :meth:`~WGSLConditionalEffectsMixin.require_unconditional_branches` refuses it with
 ``ValueError`` rather than evaluating both branches.
@@ -196,9 +197,22 @@ class WGSLConditionalEffectsMixin:
         return False
 
     def effectful_branches(self, expr):
+        """Whether ``select`` would run an effect that the condition skips, or read a branch too early."""
         return isinstance(expr, TernaryOpNode) and (
             self.expression_has_side_effect(expr.true_expr)
             or self.expression_has_side_effect(expr.false_expr)
+            or self._condition_changes_a_branch(expr)
+        )
+
+    def _condition_changes_a_branch(self, expr):
+        """``next() > 5 ? 1 : count``: ``select`` reads ``count`` before it calls ``next``."""
+        if not self.expression_has_side_effect(expr.condition):
+            return False
+        effects = self.expression_effects
+        writes = effects.of(expr.condition)[1]
+        return any(
+            effects.of(branch)[0] & writes
+            for branch in (expr.true_expr, expr.false_expr)
         )
 
     def lower_effectful_ternary(self, stmt):

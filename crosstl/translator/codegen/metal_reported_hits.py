@@ -1,5 +1,9 @@
 """Intersection stages that return nothing, lowered to the result a Metal intersection function returns.
 
+This is for a program that uses Metal's own function tables or acceleration structures of primitives, and so traces
+rays itself. The intersection stage of any other program is part of a pipeline with hit and miss shaders
+(:mod:`.metal_ray_pipeline`), which carries the hit kind and the attributes as well.
+
 A GL_EXT_ray_tracing, SPIR-V or DXR intersection shader returns nothing. It reports each candidate hit with
 ``ReportHit(THit, HitKind, Attributes)`` (``reportIntersectionEXT(hitT, hitKind)``), which accepts the hit and
 returns true when ``THit`` lies in the ray's current interval ``[RayTMin(), RayTCurrent()]``; an accepted hit makes

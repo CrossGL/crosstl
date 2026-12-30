@@ -13,7 +13,7 @@ from ..float_classification import format_float_classification_intrinsic
 from ..function_templates import generic_call_name
 from ..half_intrinsics import format_half_intrinsic
 from ..pointer_math_import import format_pointer_output_call
-from ..sizeof_operands import sizeof_type_operand
+from ..sizeof_operands import sizeof_type_operand, surface_arguments
 from ..value_conversions import format_conversion_call, format_half_conversion_call
 
 
@@ -101,7 +101,10 @@ class CudaImportIntrinsicMixin:
             if pointer_output_call is not None:
                 return pointer_output_call
 
-        args = [self.visit(arg) for arg in node.args]
+        if isinstance(raw_name, str) and raw_name.startswith("surf"):
+            args = surface_arguments(self, node, node.args)
+        else:
+            args = [self.visit(arg) for arg in node.args]
         if holds_at_import(raw_name, node.args, self.integer_constants):
             args[0] = "true"
         # Names with a double underscore are reserved to the implementation (C++ [lex.name]), so these are the
@@ -194,7 +197,9 @@ class CudaImportIntrinsicMixin:
         if fp16_intrinsic is not None:
             return fp16_intrinsic
 
-        type_cast_intrinsic = format_conversion_call(raw_name, args)
+        type_cast_intrinsic = format_conversion_call(
+            raw_name, args, self.lookup_variable_type
+        )
         if type_cast_intrinsic is not None:
             return type_cast_intrinsic
 

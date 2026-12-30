@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from .enum_declarations import split_enum_declarations
 from .friend_functions import place_friend_functions
 from .keyword_renames import (
     name_array_parameters,
@@ -21,6 +22,7 @@ from .keyword_renames import (
     spell_complex_types,
     spell_typeof,
 )
+from .local_records import place_local_records
 from .member_definitions import Tokens, place_member_definitions, split_list
 from .record_declarations import split_record_declarations
 from .statement_expressions import call_statement_expressions
@@ -313,11 +315,19 @@ def place_records(
     tokens = spell_typeof(tokens, value, renamed_token)
     tokens = call_statement_expressions(tokens, value, lexed)
     tokens = split_record_declarations(tokens, value, lexed, plain=plain)
+    tokens = split_enum_declarations(tokens, value, lexed, members=plain)
     tokens = order_memory_spaces(order_integer_words(tokens, value), value)
     tokens = spell_complex_types(tokens, value, lexed)
     tokens = rename_crossgl_types(tokens, value, renamed_type)
     tokens = name_array_parameters(tokens, value, lexed)
     placed = place_member_definitions(tokens, value, renamed_token)
+    placed = place_local_records(
+        placed,
+        value,
+        renamed_type,
+        _record_at,
+        lambda source, tokens, index: _declaration_start(source, tokens, index, value),
+    )
     moved = place_nested_records(placed, value, renamed_type, lexed, chosen)
     if moved is not placed:
         # The member functions of a structure that was inside another one: ``float Tree::Node::key() const { ... }``.
