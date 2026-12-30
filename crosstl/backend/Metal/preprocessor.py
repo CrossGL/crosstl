@@ -76,6 +76,7 @@ from .defaulted_template_arguments import (
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .elaborated_types import name_elaborated_types
 from .elided_static_members import (
     has_dependent_member,
     name_elided_static_members,
@@ -499,9 +500,12 @@ class MetalPreprocessor(
         )
         # The Metal compiler always defines these, and shared host/shader headers test them to hide host-only
         # code (#ifndef __METAL_VERSION__) or choose language features (#if __METAL_VERSION__ >= 230). The
-        # importer reads sources as MSL 3.1 unless the caller defines another version.
+        # importer reads sources as MSL 3.1 for macOS unless the caller defines another version or __METAL_IOS__.
         for name, value in METAL_PREDEFINED_MACROS.items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
+        if "__METAL_IOS__" not in self.macros:
+            name = "__METAL_MACOS__"
+            self.macros.setdefault(name, Macro(name=name, replacement="1"))
         version = self.macros["__METAL_VERSION__"].replacement
         for name, value in language_feature_macros(version).items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
@@ -517,7 +521,8 @@ class MetalPreprocessor(
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
-        code = name_array_parameters(normalize_typedef_declarators(code))
+        code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)

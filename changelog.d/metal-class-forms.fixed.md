@@ -5,3 +5,12 @@
 - A write to the variable that a function chooses, `big(a, b) += 1.5` with `return a > b ? a : b;`, reaches it in every
   target. Where such a call was given to a reference parameter or named by a local reference, GLSL output wrote to a
   copy without a word. A call that cannot be written out, since the function changes something first, is refused.
+- Static constants of a structure, `static constant constexpr int N = 2;`, take no place in a value any more. CUDA, HIP
+  and Mojo output declared a field for each, which moved the other members in a buffer, HLSL output read constant
+  buffers at the wrong bytes, and SPIR-V and OpenCL C output refused such a structure in a constant buffer.
+- Metal input reads a structure specialized for one type that has members of its own, `template <> struct Cell<int> {
+  int value; int extra[2]; };`, and types named with their keyword, `const device struct Ray* rays` or `typedef struct
+  Ray ray_t;`. Random123's Metal kernels translate to every target.
+- A Metal source that stops with `#error` unless the host defines a macro is translated with the macros it is given, and
+  `__METAL_MACOS__` is defined unless the host defines `__METAL_IOS__`.
+- GLSL and Metal output rename a variable with the name of a structure that is used after it.
