@@ -276,7 +276,6 @@ class MetalProgramStateMixin:
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.metal_ray_payload_parameter_types = set()
         self.function_metal_mesh_dispatch_contexts = {}

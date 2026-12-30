@@ -3712,7 +3712,14 @@ class GLSLCodeGen(
                 if node.name in self.generic_struct_definitions:
                     continue
                 if self.is_glsl_interface_block_struct(node):
-                    code += self.generate_glsl_interface_block_declaration(node)
+                    block = self.generate_glsl_interface_block_declaration(node)
+                    if any(
+                        self.struct_member_references_type(node, name)
+                        for name in self.structs_by_name
+                    ):
+                        stage_io_code += block
+                    else:
+                        code += block
                     continue
                 if (
                     node.name in self.glsl_buffer_block_struct_names

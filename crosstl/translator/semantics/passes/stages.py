@@ -65,6 +65,7 @@ from ..local_case_labels import write_local_case_labels
 from ..loose_composite_varyings import gather_composite_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
+from ..mesh_output_values import mesh_parts_linked_apart, store_whole_mesh_values
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_clip_distances import carry_clip_distances
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
@@ -149,6 +150,7 @@ def run(program, report, entry_point=None) -> None:
     apart = link_stage_varyings(program, report.source, report.target)
     gather_composite_varyings(program, report.target)
     pack_shared_locations(program, report.target)
+    apart |= mesh_parts_linked_apart(program, report.target)
     flatten_nested_stage_interfaces(program, report.target, apart)
     carry_clip_distances(program, report.source, report.target)
     widen_fragment_positions(program, report.target)
@@ -257,6 +259,7 @@ def run(program, report, entry_point=None) -> None:
     set_counts_in_every_invocation(program, report.target)
     join_mesh_output_counts(program, report.target)
     join_mesh_dispatches(program, report.target)
+    store_whole_mesh_values(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
     if report.may_use_part("triangle"):
