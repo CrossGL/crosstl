@@ -78,8 +78,8 @@ from ..object_pointers import resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
 from ..packed_components import pack_shared_locations
 from ..partitioned_waves import lower_partitioned_wave_operations
-from ..point_sprites import draw_point_sprites
 from ..per_vertex_inputs import receive_metal_vertex_values
+from ..point_sprites import draw_point_sprites
 from ..pointer_members import split_pointer_members
 from ..pointer_outputs import write_pointer_outputs
 from ..post_depth_coverage import settle_post_depth_coverage
