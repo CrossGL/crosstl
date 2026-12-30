@@ -19,6 +19,7 @@ from ..validation import (
     collect_non_resource_global_resource_shadows,
     expression_debug_name,
 )
+from ..wide_image_types import WIDE_IMAGE_SCALARS, wide_image_kind
 from .array_utils import (
     get_array_size_from_node,
     split_array_type_suffix,
@@ -67,6 +68,9 @@ class OpenGLPrivatePointerLayoutMixin:
             self.expression_result_type(value_arg)
         ):
             return None
+        wide = wide_image_kind(self.resource_base_type(texture_type))
+        if wide is not None:
+            return WIDE_IMAGE_SCALARS[wide]
         if image_format:
             return image_format_component_kind(image_format)
         component_kind = self.glsl_storage_image_component_kind(texture_type)
@@ -75,6 +79,9 @@ class OpenGLPrivatePointerLayoutMixin:
         return None
 
     def image_load_result_type(self, image_arg):
+        wide = wide_image_kind(self.texture_argument_resource_type(image_arg))
+        if wide is not None:
+            return f"{wide}vec4"
         image_format = self.image_resource_format(image_arg)
         if image_format:
             component_kind = image_format_component_kind(image_format)

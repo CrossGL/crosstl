@@ -411,7 +411,7 @@ _SHADOW_GATHER_CALLS = frozenset(
     {"textureGather", "textureGatherOffset", "texelFetch", "texelFetchOffset"}
 )
 _TEXEL_RESOURCE = re.compile(
-    r"([iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
+    r"([iu]64(?=image)|[iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
 )
 _SIZE_QUERIES = frozenset({"textureSize", "imageSize"})
 _RESOURCE_QUERIES = _SIZE_QUERIES | {
@@ -421,10 +421,16 @@ _RESOURCE_QUERIES = _SIZE_QUERIES | {
 }
 RESOURCE_VALUE_CALLS = _TEXEL_READ_CALLS | _RESOURCE_QUERIES
 _RESOURCE_SHAPE = re.compile(
-    r"[iu]?(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
+    r"(?:[iu]64(?=image)|[iu]?)(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
 )
 _SIZE_LANES = {"1D": 1, "Buffer": 1, "2D": 2, "2DRect": 2, "Cube": 2, "3D": 3}
-_TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
+_TEXEL_KINDS = {
+    "": FLOAT32,
+    "i": INT32,
+    "u": UINT32,
+    "i64": HubType("i", 64),
+    "u64": HubType("u", 64),
+}
 
 
 def _constant_block_value(declared):
@@ -1124,6 +1130,15 @@ def iter_functions(program):
         yield from getattr(stage, "local_functions", None) or []
         if getattr(stage, "entry_point", None) is not None:
             yield stage.entry_point
+
+
+def resource_declarations(program):
+    """The global variables of ``program``, those of its stages, and the parameters of its functions."""
+    yield from getattr(program, "global_variables", None) or []
+    for stage in _stages(program):
+        yield from getattr(stage, "local_variables", None) or []
+    for function in iter_functions(program):
+        yield from function.parameters or []
 
 
 def _stages(program):

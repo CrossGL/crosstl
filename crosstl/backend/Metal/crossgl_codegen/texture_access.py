@@ -576,12 +576,14 @@ class MetalTextureAccessMixin:
             if self.is_storage_image_expression(expr.object)
             else "textureSize"
         )
-        multisample = self.is_multisample_resource_type(mapped_type)
+        single_level = self.is_multisample_resource_type(mapped_type) or str(
+            self.resource_classification_type(mapped_type)
+        ).endswith("Buffer")
 
         lod = None
         if (
             query_function == "textureSize"
-            and not multisample
+            and not single_level
             and method != "get_array_size"
         ):
             lod = self.generate_expression(expr.args[0], is_main) if expr.args else "0"
@@ -598,12 +600,12 @@ class MetalTextureAccessMixin:
             "component": components[method],
             "component_count": self.resource_size_component_count(mapped_type),
             "lod": lod,
-            "multisample": multisample,
+            "single_level": single_level,
         }
 
     def resource_size_query_call(self, info, lod=None):
         args = [info["object"]]
-        if info["function"] == "textureSize" and not info["multisample"]:
+        if info["function"] == "textureSize" and not info["single_level"]:
             args.append(lod if lod is not None else info["lod"] or "0")
         return f"{info['function']}({', '.join(args)})"
 
@@ -634,7 +636,7 @@ class MetalTextureAccessMixin:
         if any(
             info["object"] != first["object"]
             or info["function"] != first["function"]
-            or info["multisample"] != first["multisample"]
+            or info["single_level"] != first["single_level"]
             for info in infos
         ):
             return None

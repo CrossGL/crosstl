@@ -29,6 +29,7 @@ WGSL_STORAGE_TEXEL_FORMATS = {
     "r32f": "r32float",
     "r32i": "r32sint",
     "r32ui": "r32uint",
+    "r64ui": "r64uint",
     "rg8": "rg8unorm",
     "rg8_snorm": "rg8snorm",
     "rg8i": "rg8sint",
@@ -68,7 +69,7 @@ def image_component_kind(type_name):
     """``float``, ``int`` or ``uint``: the component kind of a lower-case CrossGL image type name."""
     if type_name.startswith("iimage"):
         return "int"
-    if type_name.startswith("uimage"):
+    if type_name.startswith(("uimage", "u64image")):
         return "uint"
     return "float"
 
@@ -118,6 +119,8 @@ def storage_texel_format(node, type_name, attribute_value_to_string):
     ``node`` is the declaration, or ``None`` for a bare type, which has no format of its own.
     """
     name = getattr(node, "name", None) or "storage texture"
+    if type_name.startswith("u64image"):
+        return "r64uint"
     image_kind = image_component_kind(type_name)
     image_format = explicit_image_format(
         node, attribute_value_to_string, WGSL_STORAGE_TEXEL_FORMATS

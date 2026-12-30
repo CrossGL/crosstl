@@ -7,6 +7,11 @@ from crosstl.translator.entry_names import stage_entry_attribute
 from crosstl.translator.integer_literals import crossgl_legacy_octal
 from crosstl.translator.renames import renamed
 from crosstl.translator.stage_utils import requested_stage_name
+from crosstl.translator.wide_image_types import (
+    WIDE_IMAGE_FORMATS,
+    wide_element_kind,
+    wide_image_type,
+)
 
 from ..bit_field_members import BitFieldRun
 from ..import_refusals import SlangImportRefused
@@ -3320,6 +3325,9 @@ class SlangToCrossGLConverter(
             return None
         image_type = self.type_map.get(base_type)
         element = " ".join(str(storage_image_element_type(slang_type) or "").split())
+        wide = wide_image_type(image_type, element)
+        if wide is not None:
+            return wide
         match = re.fullmatch(
             r"(uint|dword|int)[1-4]?|vector\s*<\s*(uint|dword|int)\s*,\s*[1-4]\s*>",
             element,
@@ -3355,10 +3363,12 @@ class SlangToCrossGLConverter(
         vtype = str(getattr(node, "vtype", "") or "")
         if vtype.split("<", 1)[0].strip() not in self.RUNTIME_FORMAT_STORAGE_TEXTURES:
             return []
+        named = False
         for attribute in getattr(node, "attributes", None) or []:
             name = str(attribute.get("name", "")).lower()
             if name not in IMAGE_FORMAT_ATTRIBUTES:
                 continue
+            named = True
             arguments = attribute.get("arguments", []) or []
             spelled = str(arguments[0]) if arguments else ""
             image_format = crossgl_image_format(spelled) if arguments else None
@@ -3372,7 +3382,10 @@ class SlangToCrossGLConverter(
             if image_format != "unknown":
                 return [f"@format({image_format})"]
             break
-        else:
+        wide = wide_element_kind(storage_image_element_type(vtype))
+        if wide is not None:
+            return [f"@format({WIDE_IMAGE_FORMATS[wide]})"]
+        if not named:
             inferred = slang_inferred_image_format(storage_image_element_type(vtype))
             if inferred is not None:
                 if crossgl_image_format(inferred) is None:

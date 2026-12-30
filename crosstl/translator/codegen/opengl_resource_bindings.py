@@ -9,6 +9,7 @@ from ..ast import (
     ReferenceType,
 )
 from ..refusals import OpenGLRefusal
+from ..wide_image_types import WIDE_IMAGE_FORMATS, WIDE_IMAGE_TYPES, wide_image_kind
 from .array_utils import (
     ZeroExtentArrayUnsupportedError,
     evaluate_literal_int_expression,
@@ -562,6 +563,8 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
         base_type = self.resource_base_type(vtype)
         explicit_format = self.explicit_glsl_image_format(node)
         self.validate_glsl_image_format_target(node, base_type, explicit_format)
+        if base_type in WIDE_IMAGE_TYPES:
+            return base_type
         if explicit_format in {
             "r8",
             "r8_snorm",
@@ -775,7 +778,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
         return self.map_type(vtype)
 
     def is_opaque_resource_type(self, vtype):
-        return vtype in {
+        return vtype in WIDE_IMAGE_TYPES or vtype in {
             "texture1D",
             "texture1DArray",
             "texture2D",
@@ -1370,7 +1373,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             "uimage2DArray",
         }:
             return "r32ui"
-        return None
+        return WIDE_IMAGE_FORMATS.get(wide_image_kind(vtype))
 
     def opaque_resource_layout(self, vtype, binding, node=None):
         image_format = self.image_format_qualifier(vtype, node)

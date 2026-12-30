@@ -165,8 +165,8 @@ def test_texel_buffer_fetches_without_a_slang_form_are_refused(tmp_path, call, r
         translate(tmp_path, source)
 
 
-def test_an_unformatted_atomic_texel_buffer_is_refused(tmp_path):
-    # RWBuffer<uint4> has no element an Interlocked* function can take; CrossGL names no single-channel format.
+def test_an_atomic_texel_buffer_has_scalar_elements(tmp_path):
+    # RWBuffer<uint4> has no element an Interlocked* function can take, and atomics need the format r32ui.
     source = """shader S {
     uimageBuffer counters;
     buffer uint* outp;
@@ -178,7 +178,6 @@ def test_an_unformatted_atomic_texel_buffer_is_refused(tmp_path):
     }
 }
 """
-    with pytest.raises(
-        SlangLoweringRefused, match="imageAtomicAdd requires scalar int or uint"
-    ):
-        translate(tmp_path, source)
+    code = translate(tmp_path, source)
+    assert "RWBuffer<uint> counters" in code
+    assert "InterlockedAdd(counters[" in code
