@@ -742,7 +742,7 @@ def inputs(buffer: str, atomic: bool = False):
 
 
 def direct_inputs(name: str, buffer: str):
-    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    """Inputs for direct readbacks, including comparison ties and conditional writes."""
     import numpy as np
 
     if name == "short-circuit-logic":
@@ -751,7 +751,10 @@ def direct_inputs(name: str, buffer: str):
             return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
         if buffer == "iin":
             return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
-    return inputs(buffer)
+    values = inputs(buffer)
+    if name == "unsigned-comparison" and buffer == "iin":
+        comparison_masks.seed_unsigned(values)
+    return values
 
 
 def short_circuit_writes(kind: str, words) -> bool:

@@ -3,6 +3,8 @@
 import hashlib
 
 NAMES = frozenset({"signed-comparison", "unsigned-comparison", "float-comparison"})
+TIE_LANE = 3
+TIE_INPUT = 8 - (1 << 31)
 
 
 def accepts(feature):
@@ -18,10 +20,9 @@ def accepts(feature):
 
 
 def seed_unsigned(values):
-    # Lanes 3 and 4 ordinarily contain the same value. Subtracting eight
-    # from this replacement gives INT_MIN exactly, then the shader converts
-    # to uint. Both sides of the high-bit comparison also remain present.
-    values[3] = 8 - (1 << 31)
+    # The seeded buffer duplicates lane 3 at 4. On the ordered input ramp
+    # this changes -5 to INT_MIN, preserving every comparison bit.
+    values[TIE_LANE] = TIE_INPUT
 
 
 def value(name, sample):
@@ -71,3 +72,21 @@ def reference(name, inputs, threads, words, unwritten, *, native=None):
             digest.update(data)
         rule += f", reference {digest.hexdigest()}"
     return result, name, threads, rule
+
+
+def mismatch(name, inputs, output, threads):
+    """Only a complete native readback can establish a translated defect."""
+    import numpy as np
+
+    if output.shape != (threads,) or output.dtype != np.uint32:
+        return "unexpected native comparison storage"
+    words = expected(name, inputs, threads)
+    different = np.flatnonzero(output != words)
+    if len(different):
+        i = int(different[0])
+        return (
+            "its native probe diverged from the expected output\n"
+            f"the native {name} wrote {int(output[i]):#010x} at word {i}, "
+            f"expected {int(words[i]):#010x} (comparison mask)"
+        )
+    return ""

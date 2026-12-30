@@ -112,6 +112,12 @@ conformance runtimes, verify the native masks and untouched padding against the 
 before comparing the translated words exactly. A target probe standing in for another
 language still verifies only the target's behavior.
 
+The direct OpenCL C and GLSL ES hosts also check every native comparison word against
+the predicted mask. A bad reference blocks the comparison and identifies the first
+differing word. WebGL 2 and mixed OpenCL C to GLSL ES comparisons use an ordered ramp.
+The unsigned boundary sample replaces a different negative value with the same mask,
+keeping the WebGL uniform array's other elements and all expected pixels unchanged.
+
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
 Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
