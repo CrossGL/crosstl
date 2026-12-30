@@ -18,10 +18,12 @@ from .wgsl_integer_textures import (
 )
 from .wgsl_stage_kinds import EXPLICIT_LEVEL_STAGES, WORKGROUP_STAGES
 from .wgsl_texture_bias import (
+    SAMPLE_BIAS_1D,
     WGSLTextureBiasUnsupportedError,
     has_texture_sample_bias,
 )
 from .wgsl_texture_grad_1d import (
+    is_wgsl_1d_texture,
     refuse_wgsl_1d_texture_offset,
     wgsl_texture_1d_grad_call,
 )
@@ -407,7 +409,8 @@ class WGSLTextureCallMixin:
                 "array with a constant",
             )
         texture_type = self.sampled_texture_type(self.expression_type(texture))
-        if not has_texture_sample_bias(texture_type):
+        one_dimensional = is_wgsl_1d_texture(texture_type) and offset is None
+        if not one_dimensional and not has_texture_sample_bias(texture_type):
             raise WGSLTextureBiasUnsupportedError(
                 function_name,
                 texture_name,
@@ -436,8 +439,10 @@ class WGSLTextureCallMixin:
                 f"the bias is a float scalar, but the {bias_position} argument is "
                 f"{self.raw_type_name_string(bias_type)}",
             )
+        builtin = SAMPLE_BIAS_1D if one_dimensional else "textureSampleBias"
+        self._samples_1d_with_bias |= one_dimensional
         return (
-            f"textureSampleBias({texture_name}, {sampler_name}, "
+            f"{builtin}({texture_name}, {sampler_name}, "
             f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
             f"{self.generate_expression_for_target(bias, 'float')}"
             + (f", {self.generate_expression(offset)})" if offset is not None else ")")

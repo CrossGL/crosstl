@@ -156,6 +156,7 @@ from .wgsl_precise_arithmetic import lower_wgsl_precise_arithmetic
 from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
 from .wgsl_projective_textures import divide_projective_coordinates
+from .wgsl_quad_comparisons import quad_comparison_call
 from .wgsl_rasterizer_ordered import refuse_rasterizer_ordered_resources
 from .wgsl_ray_queries import generate_ray_query_operation, ray_query_operation_type
 from .wgsl_ray_stages import (
@@ -680,6 +681,7 @@ class WGSLCodeGen(
         "texturebias",
         "texturecompare",
         "texturecomparegrad",
+        "texturecomparegradoffset",
         "texturecompareoffset",
         "texturecomparelod",
         "texturecomparelodoffset",
@@ -996,6 +998,8 @@ class WGSLCodeGen(
         self._stage_structure_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
+        self._samples_1d_with_bias = False
+        self._quad_comparisons = {}
         self._uniform_registers = None
         self._half_conversion_helpers = {}
         self._constant_values = {}
@@ -1980,6 +1984,9 @@ class WGSLCodeGen(
         depth_read = wgsl_depth_texture_read(self, node, function_name)
         if depth_read is not None:
             return depth_read
+        quad_comparison = quad_comparison_call(self, function_name, args)
+        if quad_comparison is not None:
+            return quad_comparison
         if normalized_name == "texture":
             return self.generate_texture_sample_call(function_name, args)
         if normalized_name == "texturelod":
