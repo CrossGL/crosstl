@@ -655,7 +655,7 @@ def test_an_unknown_type_is_refused_everywhere(tmp_path, suffix, backend, place)
 def test_an_unknown_type_is_refused_in_opencl(tmp_path):
     path = tmp_path / "program.cl"
     path.write_text(
-        "int f(int a) { return sizeof(typeof(unknown(a))); } __kernel void k(__global int* o) { o[0] = f(1); }",
+        "int f(int a) { typeof(unknown(a)) x = 3; return x; } __kernel void k(__global int* o) { o[0] = f(1); }",
         encoding="utf-8",
     )
     with pytest.raises(
