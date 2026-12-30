@@ -14,6 +14,10 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.glsl_sampler_limits import (
+    _is_vulkan_only_glsl,
+    evaluate_glsl_constant_int,
+)
 from crosstl.translator.refusals import OpenGLRefusal
 
 GLSLANG = shutil.which("glslang") or shutil.which("glslangValidator")
@@ -277,3 +281,309 @@ void main() {
     code = _translate(tmp_path, source, name="vk_only.comp")
     assert "uniform sampler2D textures[225];" in code
     _assert_glslang_accepts(tmp_path, code, stage="comp", vulkan=True)
+
+
+def test_sampler_named_perprimitiveext_is_still_checked(tmp_path):
+    base = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+layout(set = 0, binding = 0) uniform sampler2D perprimitiveEXT[COUNT];
+void main() {
+    color = texture(perprimitiveEXT[0], uv);
+}
+"""
+    ok_code = _translate(tmp_path, base.replace("COUNT", "80"))
+    assert "layout(binding = 0) uniform sampler2D perprimitiveEXT[80];" in ok_code
+    _assert_glslang_accepts(tmp_path, ok_code)
+
+    with pytest.raises(
+        OpenGLRefusal, match=r"perprimitiveEXT.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, base.replace("COUNT", "81"))
+
+
+def test_local_and_struct_identifiers_named_perprimitiveext_are_still_checked(tmp_path):
+    local_base = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {
+    int perprimitiveEXT = 0;
+    color = texture(tex[perprimitiveEXT], uv);
+}
+"""
+    ok_local = _translate(tmp_path, local_base.replace("COUNT", "80"))
+    assert "layout(binding = 0) uniform sampler2D tex[80];" in ok_local
+    _assert_glslang_accepts(tmp_path, ok_local)
+
+    with pytest.raises(OpenGLRefusal, match=r"tex.*gl_MaxCombinedTextureImageUnits"):
+        _translate(tmp_path, local_base.replace("COUNT", "81"))
+
+    struct_base = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+struct S { int perprimitiveEXT; };
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {
+    S s;
+    s.perprimitiveEXT = 0;
+    color = texture(tex[s.perprimitiveEXT], uv);
+}
+"""
+    ok_struct = _translate(tmp_path, struct_base.replace("COUNT", "80"))
+    assert "layout(binding = 0) uniform sampler2D tex[80];" in ok_struct
+    _assert_glslang_accepts(tmp_path, ok_struct)
+
+    with pytest.raises(OpenGLRefusal, match=r"tex.*gl_MaxCombinedTextureImageUnits"):
+        _translate(tmp_path, struct_base.replace("COUNT", "81"))
+
+
+def test_commented_vulkan_extension_does_not_exempt_sampler_limit(tmp_path):
+    source = """#version 460
+// #extension GL_EXT_ray_query : require
+/*
+#extension GL_EXT_mesh_shader : enable
+*/
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+layout(set = 0, binding = 0) uniform sampler2D tex[81];
+void main() {
+    color = texture(tex[0], uv);
+}
+"""
+    with pytest.raises(OpenGLRefusal, match=r"tex.*gl_MaxCombinedTextureImageUnits"):
+        _translate(tmp_path, source)
+
+    class _DummyCodegen:
+        RAY_STAGE_NAMES = frozenset({"raygen"})
+        MESH_STAGE_NAMES = frozenset({"mesh", "task"})
+
+        @staticmethod
+        def glsl_stage_names(_ast, _target_stage):
+            return {"fragment"}
+
+    class _DummyAST:
+        def __init__(self):
+            self.global_variables = ()
+            self.stages = {}
+            self.structs = ()
+
+    codegen = _DummyCodegen()
+    ast = _DummyAST()
+    assert not _is_vulkan_only_glsl(
+        codegen,
+        ast,
+        "fragment",
+        "#version 460\n// #extension GL_EXT_ray_query : require\n"
+        "/*\n#extension GL_EXT_mesh_shader : enable\n*/\n"
+        "#extension GL_EXT_ray_tracing : disable\n"
+        "int GL_EXT_buffer_reference = 0;\n"
+        "uniform sampler2D perprimitiveEXT[81];\n",
+    )
+    assert _is_vulkan_only_glsl(
+        codegen,
+        ast,
+        "fragment",
+        "#version 460\n#extension GL_EXT_ray_query : require\n",
+    )
+
+
+def test_real_perprimitiveext_fragment_input_remains_vulkan_only(tmp_path):
+    source = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 1) perprimitiveEXT flat in uint colour;
+layout(location = 0) out vec4 color;
+layout(set = 0, binding = 0) uniform sampler2D tex[81];
+void main() {
+    color = texture(tex[colour], uv);
+}
+"""
+    code = _translate(tmp_path, source, name="perprim.frag")
+    assert "uniform sampler2D tex[81];" in code
+    _assert_glslang_accepts(tmp_path, code, stage="frag", vulkan=True)
+
+
+def test_float_cast_constant_expression_sampler_array_limit(tmp_path):
+    base = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = int(VALUE);
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {
+    color = texture(tex[0], uv);
+}
+"""
+    ok_code = _translate(tmp_path, base.replace("VALUE", "80.0"))
+    assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in ok_code
+    _assert_glslang_accepts(tmp_path, ok_code)
+
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, base.replace("VALUE", "81.0"))
+
+
+def test_floor_constant_expression_sampler_array_limit(tmp_path):
+    base = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = int(floor(VALUE));
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {
+    color = texture(tex[0], uv);
+}
+"""
+    ok_code = _translate(tmp_path, base.replace("VALUE", "80.5"))
+    assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in ok_code
+    _assert_glslang_accepts(tmp_path, ok_code)
+
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, base.replace("VALUE", "81.5"))
+
+
+@pytest.mark.parametrize(
+    ("ok_decls", "bad_decls", "extent"),
+    [
+        ("const uint COUNT = uint(80.0);", "const uint COUNT = uint(81.0);", "COUNT"),
+        (
+            "const int COUNT = int(ceil(79.1));",
+            "const int COUNT = int(ceil(80.1));",
+            "COUNT",
+        ),
+        (
+            "const int COUNT = int(trunc(80.9));",
+            "const int COUNT = int(trunc(81.9));",
+            "COUNT",
+        ),
+        (
+            "const int COUNT = int(round(80.4));",
+            "const int COUNT = int(round(80.6));",
+            "COUNT",
+        ),
+        (
+            "const float F = 40.0;\nconst int COUNT = int(F * 2.0);",
+            "const float F = 40.5;\nconst int COUNT = int(F * 2.0);",
+            "COUNT",
+        ),
+        (
+            "const int COUNT = (1 << 6) + (16 & 31);",
+            "const int COUNT = (1 << 6) + (17 & 31);",
+            "COUNT",
+        ),
+        ("const int COUNT = -(-80);", "const int COUNT = -(-81);", "COUNT"),
+        ("", "", "int(80.0)"),
+    ],
+    ids=[
+        "uint-float-cast",
+        "ceil",
+        "trunc",
+        "round",
+        "const-float-mul",
+        "shift-bitand",
+        "unary-minus",
+        "inline-int-cast",
+    ],
+)
+def test_constant_expression_builtins_and_operators_sampler_array_limit(
+    tmp_path, ok_decls, bad_decls, extent
+):
+    template = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+{decls}
+layout(set = 0, binding = 0) uniform sampler2D tex[{extent}];
+void main() {{
+    color = texture(tex[0], uv);
+}}
+"""
+    ok_code = _translate(tmp_path, template.format(decls=ok_decls, extent=extent))
+    assert "layout(binding = 0) uniform sampler2D tex[" in ok_code
+    _assert_glslang_accepts(tmp_path, ok_code)
+
+    bad_extent = "int(81.0)" if extent == "int(80.0)" else extent
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, template.format(decls=bad_decls, extent=bad_extent))
+
+
+def test_constant_expression_sampler_array_advances_auto_binding(tmp_path):
+    fits = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = int(40.0);
+layout(binding = 0) uniform sampler2D first[COUNT];
+uniform sampler2D second[40];
+void main() {
+    color = texture(first[0], uv) + texture(second[0], uv);
+}
+"""
+    code = _translate(tmp_path, fits)
+    assert "layout(binding = 40) uniform sampler2D second[40];" in code
+    _assert_glslang_accepts(tmp_path, code)
+
+    overflows = fits.replace("second[40]", "second[41]")
+    with pytest.raises(OpenGLRefusal, match=r"second.*gl_MaxCombinedTextureImageUnits"):
+        _translate(tmp_path, overflows)
+
+
+def test_unresolved_sampler_array_extent_is_refused_not_treated_as_scalar(tmp_path):
+    unresolved = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+layout(set = 0, binding = 0) uniform sampler2D tex[UNKNOWN_COUNT];
+void main() {
+    color = texture(tex[0], uv);
+}
+"""
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*gl_MaxCombinedTextureImageUnits.*UNKNOWN_COUNT"
+    ):
+        _translate(tmp_path, unresolved)
+
+    multidim_unresolved = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+layout(set = 0, binding = 0) uniform sampler2D tex[2][UNKNOWN_COUNT];
+void main() {
+    color = texture(tex[0][0], uv);
+}
+"""
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*gl_MaxCombinedTextureImageUnits.*UNKNOWN_COUNT"
+    ):
+        _translate(tmp_path, multidim_unresolved)
+
+    non_positive = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = int(0.0);
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {
+    color = texture(tex[0], uv);
+}
+"""
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*gl_MaxCombinedTextureImageUnits.*COUNT"
+    ):
+        _translate(tmp_path, non_positive)
+
+    assert evaluate_glsl_constant_int("int(81.0)") == 81
+    assert evaluate_glsl_constant_int("int(floor(81.5))") == 81
+    assert evaluate_glsl_constant_int("2.5 + 1") is None
+
+    unsized_dynamic = """#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+layout(location = 0) in vec2 uv;
+layout(location = 1) flat in uint idx;
+layout(location = 0) out vec4 color;
+layout(set = 0, binding = 0) uniform sampler2D tex[];
+void main() {
+    color = texture(tex[nonuniformEXT(idx)], uv);
+}
+"""
+    unsized_code = _translate(tmp_path, unsized_dynamic)
+    assert "uniform sampler2D tex[gl_MaxTextureImageUnits];" in unsized_code
+    _assert_glslang_accepts(tmp_path, unsized_code)

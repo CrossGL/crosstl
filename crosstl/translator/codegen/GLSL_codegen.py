@@ -158,6 +158,7 @@ from .glsl_ray_queries import (
     glsl_struct_member_types,
 )
 from .glsl_refusals import input_attachment_refusal_reason
+from .glsl_sampler_limits import collect_glsl_constant_values
 from .glsl_software_subgroup_names import source_owned_name_node_ids
 from .glsl_source_directives import (
     glsl_source_directives,
@@ -616,6 +617,7 @@ class GLSLCodeGen(
         self.current_glsl_private_pointer_function_name = None
         self.literal_int_constants = {}
         self.glsl_specialization_default_int_constants = {}
+        self.glsl_constant_expression_values = {}
         self.glsl_constant_types = {}
         self.glsl_specialization_constant_names = set()
         self.glsl_global_specialization_constants = []
@@ -3101,6 +3103,7 @@ class GLSLCodeGen(
             if self.glsl_specialization_constant_names
             else self.literal_int_constants
         )
+        self.glsl_constant_expression_values = collect_glsl_constant_values(ast)
         self.literal_int_vector_constants = (
             self.collect_literal_int_vector_constants_from_variables(
                 getattr(ast, "global_variables", []),

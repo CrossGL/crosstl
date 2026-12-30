@@ -5,19 +5,29 @@ OpenGL assigns each combined sampler uniform one texture image unit, and a fixed
 (GLSL 4.60 section 4.4.6, GLSL ES 3.10/3.20 section 4.4.5). Every bound unit must stay below
 ``gl_MaxCombinedTextureImageUnits`` (80 in desktop GLSL and glslang's default resource limits; 48 in
 GLSL ES 3.10, section 7.3). Vulkan-only GLSL programs (ray tracing, mesh/task stages, buffer references,
-or ``perprimitiveEXT``) bind a sampler array as one descriptor and are checked under Vulkan rules, so
-the OpenGL unit ceiling does not apply to them.
+or ``perprimitiveEXT`` interface qualifiers) bind a sampler array as one descriptor and are checked
+under Vulkan rules, so the OpenGL unit ceiling does not apply to them.
 """
 
 from __future__ import annotations
 
+import ast as py_ast
+import math
 import re
+from typing import Any
 
+from .. import ast as crossgl_ast
 from ..refusals import OpenGLRefusal
+from ..semantics.argument_buffer_data import _type_names
+from ..semantics.hub_types import iter_structs
+from ..semantics.mesh_primitive_inputs import reads_primitive_inputs
+from ..stage_utils import normalize_stage_name
 
 __all__ = [
     "OPENGL_ES_310_MAX_COMBINED_TEXTURE_IMAGE_UNITS",
     "OPENGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS",
+    "collect_glsl_constant_values",
+    "evaluate_glsl_constant_int",
     "opengl_combined_texture_image_units_limit",
     "validate_opengl_sampler_bindings",
 ]
@@ -25,12 +35,759 @@ __all__ = [
 OPENGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS = 80
 OPENGL_ES_310_MAX_COMBINED_TEXTURE_IMAGE_UNITS = 48
 
+_GLSL_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 _VULKAN_ONLY_EXTENSION = re.compile(
-    r"^[ \t]*#[ \t]*extension[ \t]+GL_EXT_(?:ray_query|ray_tracing|mesh_shader|buffer_reference2?)[ \t]*:"
-    r"[ \t]*(?:require|enable)\b",
-    re.M,
+    r"^[ \t]*#[ \t]*extension[ \t]+"
+    r"GL_EXT_(?:ray_query|ray_tracing|mesh_shader|buffer_reference2?)"
+    r"[ \t]*:[ \t]*(?:require|enable)\b",
+    re.MULTILINE,
 )
-_PER_PRIMITIVE = re.compile(r"\bperprimitiveEXT\b")
+_PER_PRIMITIVE_QUALIFIERS = frozenset({"perprimitive", "perprimitiveext"})
+
+_SIGNED_INT_TYPES = frozenset(
+    {
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "char",
+        "short",
+        "int",
+        "long",
+        "int8_t",
+        "int16_t",
+        "int32_t",
+        "int64_t",
+        "signed",
+        "signedchar",
+        "signedshort",
+        "signedint",
+        "signedlong",
+        "signedlonglong",
+    }
+)
+_UNSIGNED_INT_TYPES = frozenset(
+    {
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "uchar",
+        "ushort",
+        "uint",
+        "ulong",
+        "size_t",
+        "uint8_t",
+        "uint16_t",
+        "uint32_t",
+        "uint64_t",
+        "unsigned",
+        "unsignedchar",
+        "unsignedshort",
+        "unsignedint",
+        "unsignedlong",
+        "unsignedlonglong",
+    }
+)
+_FLOAT_TYPES = frozenset(
+    {
+        "half",
+        "float",
+        "double",
+        "f16",
+        "f32",
+        "f64",
+        "float16_t",
+        "float32_t",
+        "float64_t",
+    }
+)
+_BOOL_TYPES = frozenset({"bool"})
+_VECTOR_ELEMENT_TYPES = {
+    "ivec2": "int",
+    "ivec3": "int",
+    "ivec4": "int",
+    "int2": "int",
+    "int3": "int",
+    "int4": "int",
+    "uvec2": "uint",
+    "uvec3": "uint",
+    "uvec4": "uint",
+    "uint2": "uint",
+    "uint3": "uint",
+    "uint4": "uint",
+    "vec2": "float",
+    "vec3": "float",
+    "vec4": "float",
+    "float2": "float",
+    "float3": "float",
+    "float4": "float",
+    "dvec2": "double",
+    "dvec3": "double",
+    "dvec4": "double",
+    "bvec2": "bool",
+    "bvec3": "bool",
+    "bvec4": "bool",
+}
+_SWIZZLE_GROUPS = ("xyzw", "rgba", "stpq")
+_HEX_OR_DEC_UNSIGNED = re.compile(r"\b(0[xX][0-9a-fA-F]+|\d+)[uU]\b")
+_FLOAT_SUFFIX = re.compile(
+    r"(?<![\w.])((?:\d+\.\d*|\.\d+|\d+[eE][+-]?\d+)(?:[eE][+-]?\d+)?)(?:[lL][fF]|[fF])\b"
+)
+
+
+def _strip_glsl_comments(code: str) -> str:
+    def _blank(match: re.Match[str]) -> str:
+        text = match.group(0)
+        newlines = text.count("\n")
+        return "\n" * newlines if newlines else " "
+
+    return _GLSL_COMMENT.sub(_blank, code)
+
+
+def _normalize_qualifier(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    if text.startswith("glsl_"):
+        text = text[len("glsl_") :]
+    return text.replace("-", "_")
+
+
+def _node_has_per_primitive_qualifier(node: Any) -> bool:
+    for qualifier in getattr(node, "qualifiers", None) or ():
+        if _normalize_qualifier(qualifier) in _PER_PRIMITIVE_QUALIFIERS:
+            return True
+    for attr in getattr(node, "attributes", None) or ():
+        if (
+            _normalize_qualifier(getattr(attr, "name", None))
+            in _PER_PRIMITIVE_QUALIFIERS
+        ):
+            return True
+    return False
+
+
+def _has_per_primitive_qualifier(ast: Any, stage_names: set[str]) -> bool:
+    if reads_primitive_inputs(ast, stage_names):
+        return True
+    for var in getattr(ast, "global_variables", None) or ():
+        if _node_has_per_primitive_qualifier(var):
+            return True
+    stages = getattr(ast, "stages", None) or {}
+    active_param_types: set[str] = set()
+    for raw_stage_name, stage in stages.items():
+        normalized = normalize_stage_name(raw_stage_name)
+        if stage_names and normalized not in stage_names:
+            continue
+        for var in getattr(stage, "local_variables", None) or ():
+            if _node_has_per_primitive_qualifier(var):
+                return True
+        entry = getattr(stage, "entry_point", None)
+        for param in getattr(entry, "parameters", None) or ():
+            if _node_has_per_primitive_qualifier(param):
+                return True
+            active_param_types.update(_type_names(getattr(param, "param_type", None)))
+    if active_param_types:
+        structs_by_name = {
+            struct.name: struct
+            for struct in iter_structs(ast)
+            if isinstance(struct, crossgl_ast.StructNode) and struct.name
+        }
+        seen_structs: set[str] = set()
+        pending_structs = list(active_param_types)
+        while pending_structs:
+            struct_name = pending_structs.pop()
+            if struct_name in seen_structs or struct_name not in structs_by_name:
+                continue
+            seen_structs.add(struct_name)
+            struct = structs_by_name[struct_name]
+            for member in getattr(struct, "members", None) or ():
+                if _node_has_per_primitive_qualifier(member):
+                    return True
+                pending_structs.extend(
+                    _type_names(getattr(member, "member_type", None))
+                )
+    return False
+
+
+def _is_exact_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_finite_float(value: Any) -> bool:
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _is_numeric(value: Any) -> bool:
+    return _is_exact_int(value) or _is_finite_float(value)
+
+
+def _type_name(node: Any) -> str | None:
+    if isinstance(node, str):
+        return node
+    if node is None:
+        return None
+    name = getattr(node, "name", None)
+    if isinstance(name, str):
+        return name
+    identifier = getattr(node, "identifier", None)
+    if isinstance(identifier, str):
+        return identifier
+    return None
+
+
+def _normalized_type(type_name: Any) -> str:
+    return "".join(str(_type_name(type_name) or "").split()).lower()
+
+
+def _coerce_constant_value(
+    type_name: Any, value: Any, *, explicit: bool
+) -> int | float | bool | None:
+    if value is None:
+        return None
+    normalized = _normalized_type(type_name)
+    if normalized in _SIGNED_INT_TYPES:
+        if _is_exact_int(value):
+            return int(value)
+        if explicit and isinstance(value, bool):
+            return int(value)
+        if explicit and _is_finite_float(value):
+            truncated = math.trunc(value)
+            return truncated if -0x80000000 <= truncated <= 0x7FFFFFFF else None
+        return None
+    if normalized in _UNSIGNED_INT_TYPES:
+        if _is_exact_int(value):
+            return int(value) if 0 <= value <= 0xFFFFFFFF else None
+        if explicit and isinstance(value, bool):
+            return int(value)
+        if explicit and _is_finite_float(value) and value >= 0.0:
+            truncated = math.trunc(value)
+            return truncated if 0 <= truncated <= 0xFFFFFFFF else None
+        return None
+    if normalized in _FLOAT_TYPES:
+        if _is_finite_float(value):
+            return value
+        if _is_exact_int(value):
+            converted = float(value)
+            return converted if math.isfinite(converted) else None
+        if explicit and isinstance(value, bool):
+            return 1.0 if value else 0.0
+        return None
+    if normalized in _BOOL_TYPES:
+        if isinstance(value, bool):
+            return value
+        if explicit and _is_numeric(value):
+            return bool(value)
+        return None
+    return None
+
+
+def _glsl_int_div(left: int, right: int) -> int | None:
+    if right == 0:
+        return None
+    quotient = abs(left) // abs(right)
+    return -quotient if (left < 0) != (right < 0) else quotient
+
+
+def _glsl_int_mod(left: int, right: int) -> int | None:
+    quotient = _glsl_int_div(left, right)
+    if quotient is None:
+        return None
+    return left - quotient * right
+
+
+def _eval_binary_op(
+    operator: str | None, left: Any, right: Any
+) -> int | float | bool | None:
+    if left is None or right is None or operator is None:
+        return None
+    if operator in {"==", "!="}:
+        if isinstance(left, bool) != isinstance(right, bool):
+            return None
+        return (left == right) if operator == "==" else (left != right)
+    if operator in {"<", "<=", ">", ">="}:
+        if not (_is_numeric(left) and _is_numeric(right)):
+            return None
+        if operator == "<":
+            return left < right
+        if operator == "<=":
+            return left <= right
+        if operator == ">":
+            return left > right
+        return left >= right
+    if operator == "^^":
+        if isinstance(left, bool) and isinstance(right, bool):
+            return left != right
+        return None
+    if operator in {"<<", ">>", "&", "|", "^", "%"}:
+        if not (_is_exact_int(left) and _is_exact_int(right)):
+            return None
+        if operator == "<<":
+            return left << right if 0 <= right < 64 else None
+        if operator == ">>":
+            return left >> right if 0 <= right < 64 else None
+        if operator == "&":
+            return left & right
+        if operator == "|":
+            return left | right
+        if operator == "^":
+            return left ^ right
+        return _glsl_int_mod(left, right)
+    if operator in {"+", "-", "*", "/"}:
+        if not (_is_numeric(left) and _is_numeric(right)):
+            return None
+        if _is_exact_int(left) and _is_exact_int(right):
+            if operator == "+":
+                return left + right
+            if operator == "-":
+                return left - right
+            if operator == "*":
+                return left * right
+            return _glsl_int_div(left, right)
+        fleft, fright = float(left), float(right)
+        try:
+            if operator == "+":
+                result = fleft + fright
+            elif operator == "-":
+                result = fleft - fright
+            elif operator == "*":
+                result = fleft * fright
+            else:
+                if fright == 0.0:
+                    return None
+                result = fleft / fright
+        except OverflowError:
+            return None
+        return result if math.isfinite(result) else None
+    return None
+
+
+def _eval_builtin_call(
+    func_name: str | None, args: list[Any]
+) -> int | float | bool | None:
+    if not func_name or any(arg is None for arg in args):
+        return None
+    if len(args) == 1:
+        coerced = _coerce_constant_value(func_name, args[0], explicit=True)
+        if coerced is not None or _normalized_type(func_name) in (
+            _SIGNED_INT_TYPES | _UNSIGNED_INT_TYPES | _FLOAT_TYPES | _BOOL_TYPES
+        ):
+            return coerced
+        arg = args[0]
+        if not _is_numeric(arg):
+            return None
+        if func_name == "abs":
+            return abs(arg)
+        if func_name == "sign":
+            if _is_exact_int(arg):
+                return 1 if arg > 0 else (-1 if arg < 0 else 0)
+            return 1.0 if arg > 0.0 else (-1.0 if arg < 0.0 else 0.0)
+        fval = float(arg)
+        try:
+            if func_name == "floor":
+                result = float(math.floor(fval))
+            elif func_name == "ceil":
+                result = float(math.ceil(fval))
+            elif func_name == "trunc":
+                result = float(math.trunc(fval))
+            elif func_name in {"round", "roundEven"}:
+                result = float(round(fval))
+            elif func_name == "fract":
+                result = fval - float(math.floor(fval))
+            elif func_name == "sqrt":
+                result = math.sqrt(fval) if fval >= 0.0 else math.nan
+            elif func_name == "inversesqrt":
+                result = (1.0 / math.sqrt(fval)) if fval > 0.0 else math.nan
+            elif func_name == "exp":
+                result = math.exp(fval)
+            elif func_name == "exp2":
+                result = math.pow(2.0, fval)
+            elif func_name == "log":
+                result = math.log(fval) if fval > 0.0 else math.nan
+            elif func_name == "log2":
+                result = math.log2(fval) if fval > 0.0 else math.nan
+            elif func_name == "sin":
+                result = math.sin(fval)
+            elif func_name == "cos":
+                result = math.cos(fval)
+            elif func_name == "tan":
+                result = math.tan(fval)
+            elif func_name == "radians":
+                result = math.radians(fval)
+            elif func_name == "degrees":
+                result = math.degrees(fval)
+            else:
+                return None
+        except (OverflowError, ValueError):
+            return None
+        return result if math.isfinite(result) else None
+
+    if len(args) == 2:
+        left, right = args
+        if not (_is_numeric(left) and _is_numeric(right)):
+            return None
+        if func_name == "min":
+            if _is_exact_int(left) and _is_exact_int(right):
+                return min(left, right)
+            return min(float(left), float(right))
+        if func_name == "max":
+            if _is_exact_int(left) and _is_exact_int(right):
+                return max(left, right)
+            return max(float(left), float(right))
+        fleft, fright = float(left), float(right)
+        try:
+            if func_name == "mod":
+                if fright == 0.0:
+                    return None
+                result = fleft - fright * math.floor(fleft / fright)
+            elif func_name == "pow":
+                result = math.pow(fleft, fright)
+            elif func_name == "step":
+                result = 0.0 if fright < fleft else 1.0
+            else:
+                return None
+        except (OverflowError, ValueError):
+            return None
+        return result if math.isfinite(result) else None
+
+    if len(args) == 3:
+        first, second, third = args
+        if func_name == "clamp":
+            if not (_is_numeric(first) and _is_numeric(second) and _is_numeric(third)):
+                return None
+            if _is_exact_int(first) and _is_exact_int(second) and _is_exact_int(third):
+                return min(max(first, second), third)
+            return min(max(float(first), float(second)), float(third))
+        if func_name == "mix":
+            if not (_is_numeric(first) and _is_numeric(second)):
+                return None
+            if isinstance(third, bool):
+                return second if third else first
+            if not _is_numeric(third):
+                return None
+            try:
+                result = float(first) * (1.0 - float(third)) + float(second) * float(
+                    third
+                )
+            except OverflowError:
+                return None
+            return result if math.isfinite(result) else None
+        if func_name == "fma":
+            if not (_is_numeric(first) and _is_numeric(second) and _is_numeric(third)):
+                return None
+            try:
+                result = float(first) * float(second) + float(third)
+            except OverflowError:
+                return None
+            return result if math.isfinite(result) else None
+    return None
+
+
+def _swizzle_index(component: Any) -> int | None:
+    if not isinstance(component, str) or len(component) != 1:
+        return None
+    for group in _SWIZZLE_GROUPS:
+        idx = group.find(component)
+        if idx != -1:
+            return idx
+    return None
+
+
+def _eval_swizzle(expr: Any, constants: dict[str, Any]) -> int | float | bool | None:
+    components = getattr(expr, "member", None)
+    vector_expr = getattr(expr, "object_expr", None)
+    if components is None:
+        components = getattr(expr, "components", None)
+        vector_expr = getattr(expr, "vector_expr", None)
+    index = _swizzle_index(components)
+    if index is None or vector_expr is None:
+        return None
+    class_name = vector_expr.__class__.__name__
+    if "FunctionCall" in class_name:
+        vec_type = _type_name(
+            getattr(vector_expr, "function", getattr(vector_expr, "name", None))
+        )
+        args = list(
+            getattr(vector_expr, "arguments", getattr(vector_expr, "args", [])) or ()
+        )
+    elif "Constructor" in class_name:
+        vec_type = _type_name(getattr(vector_expr, "constructor_type", None))
+        args = list(getattr(vector_expr, "arguments", ()) or ())
+    else:
+        return None
+    element_type = _VECTOR_ELEMENT_TYPES.get(vec_type or "")
+    if element_type is None or not args:
+        return None
+    arg = args[0] if len(args) == 1 else (args[index] if index < len(args) else None)
+    if arg is None:
+        return None
+    return _coerce_constant_value(
+        element_type, _eval_constant_value(arg, constants), explicit=True
+    )
+
+
+def _eval_text_constant(
+    text: str, constants: dict[str, Any]
+) -> int | float | bool | None:
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if stripped == "true":
+        return True
+    if stripped == "false":
+        return False
+    if stripped in constants:
+        return constants[stripped]
+    normalized = _FLOAT_SUFFIX.sub(r"\1", stripped)
+    normalized = _HEX_OR_DEC_UNSIGNED.sub(r"\1", normalized)
+    try:
+        root = py_ast.parse(normalized, mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+
+    def _eval_py(node: py_ast.AST) -> int | float | bool | None:
+        if isinstance(node, py_ast.Constant):
+            value = node.value
+            if isinstance(value, bool):
+                return value
+            if _is_exact_int(value) or _is_finite_float(value):
+                return value
+            return None
+        if isinstance(node, py_ast.Name):
+            if node.id == "true":
+                return True
+            if node.id == "false":
+                return False
+            return constants.get(node.id)
+        if isinstance(node, py_ast.UnaryOp):
+            operand = _eval_py(node.operand)
+            if operand is None:
+                return None
+            if isinstance(node.op, py_ast.UAdd) and _is_numeric(operand):
+                return operand
+            if isinstance(node.op, py_ast.USub) and _is_numeric(operand):
+                return -operand
+            if isinstance(node.op, py_ast.Invert) and _is_exact_int(operand):
+                return ~operand
+            if isinstance(node.op, py_ast.Not) and isinstance(operand, bool):
+                return not operand
+            return None
+        if isinstance(node, py_ast.BinOp):
+            left = _eval_py(node.left)
+            right = _eval_py(node.right)
+            op_map = {
+                py_ast.Add: "+",
+                py_ast.Sub: "-",
+                py_ast.Mult: "*",
+                py_ast.Div: "/",
+                py_ast.FloorDiv: "/",
+                py_ast.Mod: "%",
+                py_ast.LShift: "<<",
+                py_ast.RShift: ">>",
+                py_ast.BitAnd: "&",
+                py_ast.BitOr: "|",
+                py_ast.BitXor: "^",
+            }
+            return _eval_binary_op(op_map.get(type(node.op)), left, right)
+        if isinstance(node, py_ast.Compare) and len(node.ops) == 1:
+            left = _eval_py(node.left)
+            right = _eval_py(node.comparators[0])
+            cmp_map = {
+                py_ast.Eq: "==",
+                py_ast.NotEq: "!=",
+                py_ast.Lt: "<",
+                py_ast.LtE: "<=",
+                py_ast.Gt: ">",
+                py_ast.GtE: ">=",
+            }
+            return _eval_binary_op(cmp_map.get(type(node.ops[0])), left, right)
+        if isinstance(node, py_ast.IfExp):
+            cond = _eval_py(node.test)
+            if not isinstance(cond, bool) and not _is_exact_int(cond):
+                return None
+            return _eval_py(node.body if cond else node.orelse)
+        if isinstance(node, py_ast.Call) and isinstance(node.func, py_ast.Name):
+            if node.keywords:
+                return None
+            evaluated_args = [_eval_py(arg) for arg in node.args]
+            return _eval_builtin_call(node.func.id, evaluated_args)
+        return None
+
+    return _eval_py(root)
+
+
+def _eval_constant_value(
+    expr: Any, constants: dict[str, Any]
+) -> int | float | bool | None:
+    if expr is None:
+        return None
+    if isinstance(expr, bool):
+        return expr
+    if _is_exact_int(expr):
+        return int(expr)
+    if _is_finite_float(expr):
+        return expr
+    if isinstance(expr, str):
+        return _eval_text_constant(expr, constants)
+
+    class_name = expr.__class__.__name__
+    if "Assignment" in class_name:
+        return None
+    if ("Literal" in class_name or "Number" in class_name) and hasattr(expr, "value"):
+        parsed = _eval_constant_value(expr.value, constants)
+        if parsed is None:
+            return None
+        literal_type = _type_name(getattr(expr, "literal_type", None))
+        if literal_type is not None:
+            coerced = _coerce_constant_value(literal_type, parsed, explicit=True)
+            if coerced is not None:
+                return coerced
+        return parsed
+
+    name = getattr(expr, "name", None)
+    if isinstance(name, str) and (
+        "Identifier" in class_name or not hasattr(expr, "arguments")
+    ):
+        if name == "true":
+            return True
+        if name == "false":
+            return False
+        if name in constants:
+            return constants[name]
+
+    if "UnaryOp" in class_name:
+        operand = _eval_constant_value(getattr(expr, "operand", None), constants)
+        if operand is None:
+            return None
+        operator = getattr(expr, "operator", getattr(expr, "op", None))
+        if operator == "+" and _is_numeric(operand):
+            return operand
+        if operator == "-" and _is_numeric(operand):
+            return -operand
+        if operator == "~" and _is_exact_int(operand):
+            return ~operand
+        if operator == "!" and isinstance(operand, bool):
+            return not operand
+        return None
+
+    if "TernaryOp" in class_name:
+        cond = _eval_constant_value(getattr(expr, "condition", None), constants)
+        if not isinstance(cond, bool) and not _is_exact_int(cond):
+            return None
+        branch = (
+            getattr(expr, "true_expr", None)
+            if cond
+            else getattr(expr, "false_expr", None)
+        )
+        return _eval_constant_value(branch, constants)
+
+    if "BinaryOp" in class_name:
+        operator = getattr(expr, "operator", getattr(expr, "op", None))
+        left = _eval_constant_value(getattr(expr, "left", None), constants)
+        if left is None:
+            return None
+        if operator in {"&&", "and"}:
+            if not isinstance(left, bool):
+                return None
+            if not left:
+                return False
+            right = _eval_constant_value(getattr(expr, "right", None), constants)
+            return right if isinstance(right, bool) else None
+        if operator in {"||", "or"}:
+            if not isinstance(left, bool):
+                return None
+            if left:
+                return True
+            right = _eval_constant_value(getattr(expr, "right", None), constants)
+            return right if isinstance(right, bool) else None
+        right = _eval_constant_value(getattr(expr, "right", None), constants)
+        return _eval_binary_op(operator, left, right)
+
+    if "Cast" in class_name:
+        target_type = getattr(expr, "target_type", None)
+        value = _eval_constant_value(getattr(expr, "expression", None), constants)
+        return _coerce_constant_value(target_type, value, explicit=True)
+
+    if "Constructor" in class_name:
+        ctor_name = _type_name(getattr(expr, "constructor_type", None))
+        args = [
+            _eval_constant_value(arg, constants)
+            for arg in getattr(expr, "arguments", ()) or ()
+        ]
+        return _eval_builtin_call(ctor_name, args)
+
+    if "FunctionCall" in class_name:
+        func_name = _type_name(getattr(expr, "function", getattr(expr, "name", None)))
+        args = [
+            _eval_constant_value(arg, constants)
+            for arg in getattr(expr, "arguments", getattr(expr, "args", ())) or ()
+        ]
+        return _eval_builtin_call(func_name, args)
+
+    if "MemberAccess" in class_name or "Swizzle" in class_name:
+        return _eval_swizzle(expr, constants)
+
+    return None
+
+
+def collect_glsl_constant_values(ast: Any) -> dict[str, int | float | bool]:
+    """Collect compile-time scalar constants from ``ast`` (including float/bool chains and math built-ins).
+
+    Specialization constants contribute their default values because OpenGL GLSL compiles the ``#else``
+    branch with those defaults; specialization constants without a default stay unresolved.
+    """
+    declarations: list[tuple[str, Any, Any]] = []
+    for const in getattr(ast, "constants", None) or ():
+        name = getattr(const, "name", None)
+        if name:
+            declarations.append(
+                (
+                    name,
+                    getattr(const, "const_type", None),
+                    getattr(const, "value", None),
+                )
+            )
+    for var in getattr(ast, "global_variables", None) or ():
+        qualifiers = {str(q).lower() for q in getattr(var, "qualifiers", None) or ()}
+        name = getattr(var, "name", None)
+        if name and "const" in qualifiers:
+            declarations.append(
+                (
+                    name,
+                    getattr(var, "var_type", None),
+                    getattr(var, "initial_value", None),
+                )
+            )
+
+    resolved: dict[str, int | float | bool] = {}
+    pending = declarations
+    changed = True
+    while changed:
+        changed = False
+        remaining: list[tuple[str, Any, Any]] = []
+        for name, const_type, value_expr in pending:
+            if name in resolved or value_expr is None:
+                continue
+            evaluated = _eval_constant_value(value_expr, resolved)
+            if evaluated is None:
+                remaining.append((name, const_type, value_expr))
+                continue
+            type_str = _type_name(const_type)
+            if type_str is not None:
+                coerced = _coerce_constant_value(type_str, evaluated, explicit=False)
+                if coerced is None:
+                    continue
+                evaluated = coerced
+            resolved[name] = evaluated
+            changed = True
+        pending = remaining
+    return resolved
+
+
+def evaluate_glsl_constant_int(
+    expr: Any, constants: dict[str, Any] | None = None
+) -> int | None:
+    """Evaluate a GLSL compile-time constant expression to an exact ``int``, or ``None``."""
+    value = _eval_constant_value(expr, constants or {})
+    return value if _is_exact_int(value) else None
 
 
 def opengl_combined_texture_image_units_limit(codegen) -> int:
@@ -45,11 +802,13 @@ def opengl_combined_texture_image_units_limit(codegen) -> int:
 
 
 def _is_vulkan_only_glsl(codegen, ast, target_stage, code: str) -> bool:
-    if _VULKAN_ONLY_EXTENSION.search(code) or _PER_PRIMITIVE.search(code):
+    if _VULKAN_ONLY_EXTENSION.search(_strip_glsl_comments(code)):
         return True
     stage_names = codegen.glsl_stage_names(ast, target_stage)
     vulkan_only_stages = codegen.RAY_STAGE_NAMES | codegen.MESH_STAGE_NAMES
-    return bool(stage_names and stage_names <= vulkan_only_stages)
+    if stage_names and stage_names <= vulkan_only_stages:
+        return True
+    return _has_per_primitive_qualifier(ast, stage_names)
 
 
 def validate_opengl_sampler_bindings(codegen, ast, target_stage, code: str) -> None:
@@ -59,15 +818,26 @@ def validate_opengl_sampler_bindings(codegen, ast, target_stage, code: str) -> N
     if _is_vulkan_only_glsl(codegen, ast, target_stage, code):
         return
     limit = opengl_combined_texture_image_units_limit(codegen)
+    unresolved_key = getattr(codegen, "GLSL_UNRESOLVED_EXTENT_KEY", "_unresolvedExtent")
     for record in getattr(codegen, "glsl_resource_binding_records", None) or ():
         if record.get("namespace") != "texture":
             continue
         binding = int(record["binding"])
+        name = record.get("name") or record.get("glslName") or "<unnamed>"
+        unresolved_extent = record.get(unresolved_key)
+        if unresolved_extent is not None:
+            raise OpenGLRefusal(
+                f"OpenGL GLSL cannot verify sampler array '{name}' at texture "
+                f"binding {binding} against gl_MaxCombinedTextureImageUnits "
+                f"({limit}): array extent '{unresolved_extent}' does not "
+                "evaluate to a positive compile-time integer; use a "
+                f"compile-time integer extent whose bindings stay below "
+                f"{limit}, or target Vulkan SPIR-V"
+            )
         count = max(int(record.get("count") or 1), 1)
         end = binding + count
         if end <= limit:
             continue
-        name = record.get("name") or record.get("glslName") or "<unnamed>"
         if count > 1:
             raise OpenGLRefusal(
                 f"OpenGL GLSL cannot place sampler array '{name}' at texture "
