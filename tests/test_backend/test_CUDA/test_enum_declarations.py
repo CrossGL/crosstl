@@ -147,6 +147,35 @@ HIDDEN = {
         MODE + KERNEL % "int Mode = 11; enum Mode m = On; o[0] = (int)m + Mode;",
         16,
     ),
+    "after a comparison": (
+        MODE
+        + KERNEL % "int a = 1 < 3, Mode = 11; enum Mode m = On; o[0] = a + m + Mode;",
+        17,
+    ),
+    "after a conditional": (
+        MODE
+        + KERNEL
+        % "int n = 4; int a = n ? 2 : 3, Mode = 11; enum Mode m = On; o[0] = a + m + Mode;",
+        18,
+    ),
+    "after nested conditionals": (
+        MODE
+        + KERNEL
+        % "int n = 4; int a = n < 9 ? n > 5 ? 1 : 2 : 3, Mode(n > 3), b = n > 2; enum Mode m = On; o[0] = a + b + m + Mode;",
+        9,
+    ),
+    "between comparisons": (
+        MODE
+        + KERNEL
+        % "int n = 4; int a = n < 3, Mode = n > 2; enum Mode m = On; o[0] = a + m + Mode;",
+        6,
+    ),
+    "after a conditional label": (
+        MODE
+        + KERNEL
+        % "int n = 1; switch (n) { case 1 ? 1 : 2: int a, Mode; a = 1; Mode = 11; enum Mode m = On; o[0] = a + m + Mode; }",
+        17,
+    ),
     "second local": (
         MODE + KERNEL % "int a = 1, Mode = 2; enum Mode m = On; o[0] = a + Mode + m;",
         8,

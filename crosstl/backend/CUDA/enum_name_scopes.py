@@ -313,16 +313,61 @@ class EnumNameScopes:
                 if text[at - 1] not in _CONTROL:
                     return False
                 break
-            elif word in ("[", "<"):
+            elif word == "[" or word == "<" and self._is_list(at, index):
                 return False
             elif word == "{":
                 if not self._is_block(at):
                     return False
                 break
-            elif word in (";", ":") or word.startswith("#"):
+            elif (
+                word == ";"
+                or word.startswith("#")
+                or word == ":"
+                and not self._is_conditional(at)
+            ):
                 break
             at -= 1
         return self._is_declaration(at + 1)
+
+    def _is_list(self, opened, index) -> bool:
+        """Whether the ``<`` at ``opened`` starts a template list around ``index``, and is no comparison.
+
+        In ``int less = n < 3, Mode = n > 4;`` a ``=`` lies between the two, which only a template's own parameters
+        may have.
+        """
+        text = self.text
+        if text[opened - 1] == "template":
+            return True
+        closed = self.source.closing_angle(opened)
+        if closed is None or closed <= index or not _WORD.fullmatch(text[opened - 1]):
+            return False
+        at = opened + 1
+        while at < closed:
+            if text[at] == "=":
+                return False
+            at = self.source.closing(at) if text[at] in ("(", "[", "{") else at + 1
+            if at is None:
+                return False
+        return True
+
+    def _is_conditional(self, colon) -> bool:
+        """Whether the ``:`` at ``colon`` belongs to ``test ? first : second``, and not to a label."""
+        at, open_colons = colon - 1, 1
+        while at >= 0:
+            word = self.text[at]
+            if word in (")", "]", "}"):
+                opened = self._opening(at)
+                if word == "}" and self._is_block(opened):
+                    return False
+                at = opened
+            elif word in ("(", "[", "{", ";") or word.startswith("#"):
+                return False
+            elif word in (":", "?"):
+                open_colons += 1 if word == ":" else -1
+                if open_colons == 0:
+                    return True
+            at -= 1
+        return False
 
     def _is_declaration(self, at) -> bool:
         """Whether the statement at ``at`` starts with a type and a name: ``int first`` and not ``first = 1``."""
