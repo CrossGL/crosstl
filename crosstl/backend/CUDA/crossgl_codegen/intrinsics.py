@@ -2,6 +2,7 @@
 
 import re
 
+from ...assignment_operands import grouped_operand
 from ...bfloat16_conversions import format_bfloat16_conversion
 from ...thread_hierarchy import global_invocation_axis
 from ..array_extents import holds_at_import
@@ -12,7 +13,7 @@ from ..float_classification import format_float_classification_intrinsic
 from ..function_templates import generic_call_name
 from ..half_intrinsics import format_half_intrinsic
 from ..pointer_math_import import format_pointer_output_call
-from ..sizeof_operands import operator_operand, sizeof_type_operand, surface_arguments
+from ..sizeof_operands import sizeof_type_operand, surface_arguments
 from ..value_conversions import format_conversion_call, format_half_conversion_call
 
 
@@ -53,8 +54,8 @@ class CudaImportIntrinsicMixin:
         axis = global_invocation_axis(node)
         if axis is not None:
             return f"gl_GlobalInvocationID.{axis}"
-        left = operator_operand(self, node.left)
-        right = operator_operand(self, node.right)
+        left = grouped_operand(self, node.left, size_t=self.in_device_code)
+        right = grouped_operand(self, node.right, size_t=self.in_device_code)
         if node.op == "*" and self.products is not None:
             product = self.products.expression(node, left, right)
             if product is not None:
@@ -62,7 +63,7 @@ class CudaImportIntrinsicMixin:
         return f"({left} {node.op} {right})"
 
     def visit_UnaryOpNode(self, node):
-        operand = operator_operand(self, node.operand)
+        operand = grouped_operand(self, node.operand, size_t=self.in_device_code)
         if node.op.startswith("post"):
             return f"({operand}{node.op[4:]})"
         else:

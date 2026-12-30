@@ -4,8 +4,8 @@ import re
 
 from crosstl.translator.refusals import HipSourceRefusal
 
+from ...assignment_operands import grouped_operand
 from ...CUDA.buffer_layout_import import RecordAttributes
-from ...CUDA.sizeof_operands import operator_operand
 from ...thread_hierarchy import global_invocation_axis
 from ..HipAst import (
     ArrayAccessNode,
@@ -56,8 +56,8 @@ class HipRecordSemanticMixin:
         axis = global_invocation_axis(node)
         if axis is not None:
             return f"gl_GlobalInvocationID.{axis}"
-        left = operator_operand(self, node.left)
-        right = operator_operand(self, node.right)
+        left = grouped_operand(self, node.left, size_t=self.in_device_code)
+        right = grouped_operand(self, node.right, size_t=self.in_device_code)
         if node.op == "*" and self.products is not None:
             product = self.products.expression(node, left, right)
             if product is not None:
@@ -72,7 +72,7 @@ class HipRecordSemanticMixin:
         if node.op == "&" or mutates_operand:
             operand = self.visit_lvalue_expression(node.operand)
         else:
-            operand = operator_operand(self, node.operand)
+            operand = grouped_operand(self, node.operand, size_t=self.in_device_code)
         if mutates_operand:
             self.clear_lvalue_metadata_source(node.operand)
         if isinstance(node.op, str) and node.op.endswith("_POST"):

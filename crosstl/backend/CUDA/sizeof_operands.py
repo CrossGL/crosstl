@@ -15,9 +15,9 @@ from ...translator.semantics.sizeof_values import (
     sizeof_type_bytes,
 )
 from ..assignment_operands import grouped_operand
-from ..common_ast import BinaryOpNode, FunctionCallNode
+from ..common_ast import BinaryOpNode
 
-__all__ = ["operator_operand", "sizeof_type_operand", "surface_arguments"]
+__all__ = ["sizeof_type_operand", "surface_arguments"]
 
 # Built-in arithmetic type spellings of CUDA C++ and HIP: C keywords, <cstdint> names and the vector types.
 _BUILTIN_TYPE = re.compile(
@@ -43,23 +43,6 @@ def sizeof_type_operand(operand, convert_type):
         pass
     converted = convert_type(text)
     return converted if converted and converted != text else None
-
-
-def operator_operand(visitor, node):
-    """Keep the type of a byte count used as an operand, including through a saved CrossGL file.
-
-    CUDA and HIP give sizeof the unsigned 64-bit type size_t. A plain folded byte count
-    suffices for an ordinary assignment, but in an expression it can change the type of
-    the other operand, the result and every following operation.
-    """
-    text = grouped_operand(visitor, node)
-    if (
-        visitor.in_device_code
-        and isinstance(node, FunctionCallNode)
-        and node.name == "sizeof"
-    ):
-        return f"u64({text})"
-    return text
 
 
 def surface_arguments(visitor, call, arguments):
