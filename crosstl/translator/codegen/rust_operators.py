@@ -4,6 +4,7 @@ from ..ast import (
     ArrayAccessNode,
     BinaryOpNode,
     BlockNode,
+    IdentifierNode,
     LiteralNode,
     MatchNode,
     MemberAccessNode,
@@ -112,8 +113,8 @@ class RustOperatorMixin:
             right_type,
             mapped_op,
         )
-        left = self.generate_expression(left_expr)
-        right = self.generate_expression(right_expr)
+        left = self._scalar_operand(left_expr)
+        right = self._scalar_operand(right_expr)
         if operand_type is not None:
             left = self.normalize_binary_scalar_operand(
                 left_expr,
@@ -139,6 +140,41 @@ class RustOperatorMixin:
                 }[mapped_op]
                 return f"{operand_type}::{method}({left}, {right})"
         return f"({left} {mapped_op} {right})"
+
+    def _scalar_operand(self, expr):
+        """Read a small table at a masked index without a panicking bounds check.
+
+        rust-gpu inlines every function that could panic into every caller.
+        A chain of methods with four calls per level then grows as 4 ** depth.
+        A match evaluates the index once. Only select values here, never a
+        place being assigned or passed by reference.
+        """
+        if isinstance(expr, ArrayAccessNode):
+            index = expr.index_expr
+            if isinstance(index, BinaryOpNode) and index.operator == "&":
+                for operand in (index.right, index.left):
+                    if self.is_integer_literal_expression(operand):
+                        mask = getattr(operand, "value", operand)
+                        if mask in (1, 3, 7):
+                            read = self._masked_table_read(expr.array_expr, index, mask)
+                            if read is not None:
+                                return read
+        return self.generate_expression(expr)
+
+    def _masked_table_read(self, table, index, mask):
+        # Reordering an effectful table expression with the index is observable.
+        root = table
+        while isinstance(root, MemberAccessNode):
+            root = root.object
+        if not isinstance(root, IdentifierNode):
+            return None
+        _, sizes = self.c_array_type_parts(self.expression_result_type(table))
+        if len(sizes) != 1 or not isinstance(sizes[0], int) or mask >= sizes[0]:
+            return None
+        name = self.generate_expression(table)
+        value = self.generate_array_index_expression(index)
+        arms = ", ".join(f"{i} => {name}[{i}]" for i in range(mask))
+        return f"(match {value} {{ {arms}, _ => {name}[{mask}] }})"
 
     def _fixed_element(self, expr):
         if not isinstance(
