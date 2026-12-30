@@ -21,9 +21,9 @@ conversion, 32-bit integer arithmetic and the exact word access of ``packDouble2
 error bound assumes correctly rounded binary64 operations with subnormals.
 
 OpenCL C uses the helpers only for sine and cosine carrying a stricter source accuracy contract.
-Targets with native binary64 math (CUDA, HIP, OpenCL C, Mojo) otherwise keep the call. Targets
-without ``double`` (Metal, WGSL, WebGL) refuse the program elsewhere. A call of a function the program defines
-itself under one of these names is left alone, and a program that defines a function with a helper's reserved name
+Targets with native binary64 math (CUDA, HIP, OpenCL C, Mojo) otherwise keep the call. For targets
+without ``double`` (Metal, WGSL, GLSL ES) :mod:`..software_doubles` calls :func:`lower_binary64_math` and then computes
+the helpers in integers. A call of a function the program defines itself under one of these names is left alone, and a program that defines a function with a helper's reserved name
 is refused with :class:`Binary64MathError`.
 """
 
@@ -57,6 +57,7 @@ __all__ = [
     "BINARY64_TARGETS",
     "Binary64MathError",
     "FUNCTIONS",
+    "SOFTWARE_TARGETS",
     "TARGET_FUNCTIONS",
     "helper_program_source",
     "lower_binary64_math",
@@ -65,6 +66,9 @@ __all__ = [
 # Targets whose built-in exponential, logarithmic, inverse trigonometric and hyperbolic functions take binary32
 # operands at most.
 BINARY64_TARGETS = frozenset({"opengl", "vulkan", "directx", "slang", "rust"})
+
+# Targets without ``double``, for which :mod:`..software_doubles` writes the arithmetic of the helpers with integers.
+SOFTWARE_TARGETS = frozenset({"metal", "wgsl", "gles", "webgl"})
 
 # CrossGL built-in -> (helper, arity).
 FUNCTIONS = {
@@ -223,7 +227,8 @@ class _Calls(ScopedWalker):
         super().__init__(program)
         self.target = target
         self.user_names = user_names
-        self.functions = dict(FUNCTIONS) if target in BINARY64_TARGETS else {}
+        binary32_only = target in BINARY64_TARGETS or target in SOFTWARE_TARGETS
+        self.functions = dict(FUNCTIONS) if binary32_only else {}
         if not (target == "directx" and source in ("directx", "hlsl")):
             # A program's own ``sqrt(d)`` in HLSL computes in ``float``.
             self.functions.update(TARGET_FUNCTIONS.get(target, {}))
@@ -299,7 +304,7 @@ def _order_key(key, order):
 def lower_binary64_math(program, target, source=None, *, families=()) -> int:
     """Rewrite the binary64 calls of the FUNCTIONS built-ins for ``target``; returns their count."""
     target = str(target or "").lower()
-    if target not in BINARY64_TARGETS and target not in TARGET_FUNCTIONS:
+    if target not in {*BINARY64_TARGETS, *SOFTWARE_TARGETS, *TARGET_FUNCTIONS}:
         return 0
     functions = list(iter_functions(program))
     existing = {function.name: function for function in functions}

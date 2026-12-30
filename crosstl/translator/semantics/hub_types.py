@@ -225,10 +225,11 @@ SAME_AS_ARGUMENTS = frozenset(
     }
 )
 # Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
-# the vector functions, the bit fields and the derivatives.
+# the vector functions, the bit fields, the derivatives and WGSL's read behind a barrier.
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {"workgroupUniformLoad"}
     | {
         f"{name}{detail}"
         for name in ("dFdx", "dFdy", "fwidth")

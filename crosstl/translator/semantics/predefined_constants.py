@@ -76,8 +76,6 @@ def _value(name, target):
         kind = constant.scalar_type
         if target not in _VALUE_TARGETS[kind]:
             return None
-        # WGSL has no ``double``. Its literals without a suffix have the precision of one (section 6.2.1).
-        kind = "float" if target == "wgsl" else kind
         return _literal(float(constant.decimal), kind)
     if target not in _LIMIT_TARGETS:
         return None

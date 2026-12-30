@@ -9,7 +9,7 @@ import re
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
+from tests.test_translator.double_values import assert_same_values, has_no_double
 from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 from tools.coverage import validators
 
@@ -85,10 +85,12 @@ def test_an_argument_is_a_float(tmp_path, call):
     "statement",
     ["double turn = 2 * M_PI; o[0] = turn;", "o[0] = (double)o[1] * M_PI;"],
 )
-def test_double_arithmetic_stays_refused(tmp_path, statement):
+def test_double_arithmetic_is_computed_in_integers(tmp_path, statement):
     source = "__global__ void probe(float* o) { %s }" % statement
-    with pytest.raises(MetalLoweringRefused, match="Metal has no double type"):
-        translate(tmp_path, source)
+    output = translate(tmp_path, source)
+    assert has_no_double(output)
+    accept(output)
+    assert_same_values(tmp_path, source, [("f", [9.0, 1.1])], 1)
 
 
 def test_a_name_the_program_declares_keeps_its_meaning(tmp_path):

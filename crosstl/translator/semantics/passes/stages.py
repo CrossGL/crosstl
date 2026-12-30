@@ -122,6 +122,8 @@ from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
+from ..wide_lane_moves import move_wide_lanes_as_words
+from ..wide_wave_reductions import lower_wide_waves
 from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = ["run"]
@@ -159,11 +161,13 @@ def run(program, report, entry_point=None) -> None:
             report.add_names({GROUP_SHUFFLE})
     if report.may_use_part(*WAVE_WORDS):
         lower_metal_lane_functions(program, report.target)
+        lower_wide_waves(program, report.target)
         lower_missing_wave_operations(program, report.target)
         if report.target == "wgsl":
             # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
             lower_partitioned_wave_operations(program, report.target)
             lower_wave_rotations(program, report.target)
+            move_wide_lanes_as_words(program, report.target)
     pass_builtin_inputs(
         program,
         report.target,

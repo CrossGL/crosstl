@@ -159,10 +159,10 @@ class _Shape:
         )
 
     def with_kind(self, kind):
-        return _Shape(kind, self.rows, self.columns)
+        return type(self)(kind, self.rows, self.columns)
 
     def scalar(self):
-        return _Shape(self.kind)
+        return type(self)(self.kind)
 
     def same_size(self, other):
         return (self.rows, self.columns) == (other.rows, other.columns)
@@ -182,9 +182,13 @@ class _Shape:
             return self.native
         return self.column + (f"[{self.columns}]" if self.is_matrix else "")
 
+    def at(self, name, column):
+        """The text of one column of the matrix ``name``."""
+        return f"{name}[{column}]"
+
     def element(self, name, column, row):
         """The text of one element of the parameter ``name``."""
-        text = f"{name}[{column}]" if self.is_matrix else name
+        text = self.at(name, column) if self.is_matrix else name
         return f"{text}.{'xyzw'[row]}" if self.rows > 1 else text
 
     def type_node(self):
@@ -301,6 +305,10 @@ class MatrixWalker(ScopedWalker):
     """Walks functions with the shapes of their matrices and writes helper functions for operations on them."""
 
     infers_locals = True
+    #: The class of the shapes, which says how the target holds a matrix.
+    Shape = _Shape
+    #: The kinds of matrices for which the target has operators.
+    native_kinds = "fd"
 
     def __init__(self, program, target):
         super().__init__(program)
@@ -316,7 +324,7 @@ class MatrixWalker(ScopedWalker):
 
     # Walking ----------------------------------------------------------------------------------------------------
     def run(self, function, stage):
-        self.returned = _type_shape(getattr(function, "return_type", None))
+        self.returned = self.type_shape(getattr(function, "return_type", None))
         super().run(function, stage)
 
     def _walk(self, node):
@@ -352,7 +360,7 @@ class MatrixWalker(ScopedWalker):
         return node
 
     def declare(self, node):
-        wanted = _type_shape(node.var_type)
+        wanted = self.type_shape(node.var_type)
         if wanted is not None and node.initial_value is not None:
             value = self.converted(node.initial_value, wanted)
             if value is not node.initial_value:
@@ -373,12 +381,20 @@ class MatrixWalker(ScopedWalker):
             return
         self._walk(value)
         value = self.rewritten(value)
-        wanted = _type_shape(getattr(declaration, type_field, None))
+        wanted = self.type_shape(getattr(declaration, type_field, None))
         if wanted is not None:
             value = self.converted(value, wanted)
         set_child(declaration, value_field, None, value)
 
     # Shapes -----------------------------------------------------------------------------------------------------
+    def type_shape(self, node):
+        """The shape of a matrix type, or ``None``."""
+        return _type_shape(node)
+
+    def named_shape(self, name):
+        """The shape of the matrix that a constructor called ``name`` makes and the target lacks, or ``None``."""
+        return _named_shape(name, self.integers)
+
     def matrix(self, node):
         """The shape of ``node`` where it is a matrix, or ``None``."""
         if not isinstance(node, A.ASTNode):
@@ -386,20 +402,20 @@ class MatrixWalker(ScopedWalker):
         shape = node.annotations.get(_SHAPE)
         if shape is not None:
             return shape
-        shape = _type_shape(self.scope.node_type(node))
+        shape = self.type_shape(self.scope.node_type(node))
         if shape is not None:
             return shape
         if isinstance(node, A.FunctionCallNode):
             name = call_name(node)
             if name in self.scope.functions:
-                return _type_shape(self.scope.functions[name])
+                return self.type_shape(self.scope.functions[name])
             shape = native_matrix_shape(name)
             if shape is not None:
                 return shape
             operands = [self.matrix(argument) for argument in node.arguments or []]
             if name in ("transpose", "inverse") and operands and operands[0]:
                 first = operands[0]
-                return _Shape(first.kind, first.columns, first.rows)
+                return self.Shape(first.kind, first.columns, first.rows)
             return operands[0] if name == "matrixCompMult" and operands else None
         if isinstance(node, A.UnaryOpNode) and node.op in ("-", "+"):
             return self.matrix(node.operand)
@@ -413,7 +429,7 @@ class MatrixWalker(ScopedWalker):
                     return None
                 return shape
             if node.op == "*":
-                return _Shape(left.kind, left.rows, right.columns)
+                return self.Shape(left.kind, left.rows, right.columns)
             return left
         return None
 
@@ -430,12 +446,14 @@ class MatrixWalker(ScopedWalker):
     def value(self, node):
         """The shape of a scalar or vector, or ``None``."""
         shape = _value_shape(self.scope.infer(node))
-        if shape is not None or not isinstance(node, A.ASTNode):
-            return shape
+        if shape is not None:
+            return self.Shape(shape.kind, shape.rows)
+        if not isinstance(node, A.ASTNode):
+            return None
         held = node.annotations.get(_BFLOAT_VALUE) or bfloat16_type(
             self.scope.node_type(node)
         )
-        return _Shape("h", held.lanes) if held is not None else None
+        return self.Shape("h", held.lanes) if held is not None else None
 
     def refuse(self, reason):
         raise IntegerMatrixError(
@@ -444,25 +462,30 @@ class MatrixWalker(ScopedWalker):
         )
 
     # Helpers ----------------------------------------------------------------------------------------------------
-    def helper(self, name, result, shapes, columns, arguments):
-        """A call of the helper that returns ``columns``, the texts of its columns over the parameters a, b, ..."""
+    def helper(self, name, result, shapes, columns, arguments, steps=()):
+        """A call of the helper that returns ``columns``, the texts of its columns over the parameters a, b, ...
+
+        ``steps`` are the statements in front of them.
+        """
         name = PREFIX + "_".join([name, *(shape.tag for shape in shapes)])
         if name not in self.definitions:
             parameters = ", ".join(
                 shape.parameter("abcdefghijklmnop"[index])
                 for index, shape in enumerate(shapes)
             )
+            steps = [f"    {step}" for step in steps]
             if result.is_native:
-                body = f"    return {result.native}({', '.join(columns)});"
+                value = f"{result.native}({', '.join(columns)})"
+                body = "\n".join([*steps, f"    return {value};"])
             elif result.is_matrix:
                 lines = [
-                    f"    r[{index}] = {text};" for index, text in enumerate(columns)
+                    f"    {result.at('r', index)} = {text};"
+                    for index, text in enumerate(columns)
                 ]
-                body = "\n".join(
-                    [f"    {result.parameter('r')};", *lines, "    return r;"]
-                )
+                held = f"    {result.parameter('r')};"
+                body = "\n".join([*steps, held, *lines, "    return r;"])
             else:
-                body = f"    return {columns[0]};"
+                body = "\n".join([*steps, f"    return {columns[0]};"])
             text = f"{result.result} {name}({parameters}) {{\n{body}\n}}"
             # Names of the program must not meet those of the parameters in a generator's tables.
             self.definitions[name] = _LOCAL.sub(r"cgl_\1", text)
@@ -485,7 +508,7 @@ class MatrixWalker(ScopedWalker):
     @staticmethod
     def column(shape, name, index, wanted):
         """Column ``index`` of the parameter ``name`` as a ``wanted`` column; a scalar fills it."""
-        text = f"{name}[{index}]" if shape.is_matrix else name
+        text = shape.at(name, index) if shape.is_matrix else name
         if shape.kind == wanted.kind and shape.rows == wanted.rows:
             return text
         return f"{wanted.column}({text})"
@@ -516,7 +539,7 @@ class MatrixWalker(ScopedWalker):
             self.refuse(f"a {shape.tag} matrix does not convert to a {wanted.tag} one")
         columns = []
         for index in range(wanted.columns):
-            text = f"a[{index}]" if shape.is_matrix else "a"
+            text = shape.at("a", index) if shape.is_matrix else "a"
             if shape.is_matrix and shape.rows > wanted.rows:
                 text += "." + "xyzw"[: wanted.rows]
             columns.append(f"{wanted.column}({text})")
@@ -527,7 +550,7 @@ class MatrixWalker(ScopedWalker):
         if isinstance(node, A.FunctionCallNode):
             return self.call(node)
         if isinstance(node, A.CastNode):
-            wanted = _type_shape(node.target_type)
+            wanted = self.type_shape(node.target_type)
             if wanted is None:
                 return node
             return self.converted(node.expression, wanted) or node
@@ -559,7 +582,7 @@ class MatrixWalker(ScopedWalker):
         first, second = self.shape(left, op), self.shape(right, op)
         kind = max(first.kind, second.kind, key=_RANK.index)
         if op in _ARITHMETIC:
-            if kind in "fd":
+            if kind in self.native_kinds:
                 # HLSL converts the integer operand; the target's own matrices do the rest.
                 left, right = (
                     (
@@ -637,7 +660,7 @@ class MatrixWalker(ScopedWalker):
         rows = first.rows if first.is_matrix else 1
         columns = []
         if first.is_matrix:
-            wanted = _Shape(kind, rows)
+            wanted = self.Shape(kind, rows)
             for index in range(second.columns):
                 columns.append(
                     " + ".join(
@@ -646,7 +669,7 @@ class MatrixWalker(ScopedWalker):
                         for k in range(inner)
                     )
                 )
-            result = _Shape(kind, rows, second.columns)
+            result = self.Shape(kind, rows, second.columns)
         else:
             sums = [
                 " + ".join(
@@ -656,7 +679,7 @@ class MatrixWalker(ScopedWalker):
                 )
                 for index in range(second.columns)
             ]
-            result = _Shape(kind, second.columns)
+            result = self.Shape(kind, second.columns)
             columns = [f"{result.column}({', '.join(sums)})"]
         return self.helper("mul", result, [first, second], columns, [left, right])
 
@@ -752,7 +775,7 @@ class MatrixWalker(ScopedWalker):
         if name in self.scope.functions:
             self.convert_arguments(node, name)
             return node
-        shape = _named_shape(name, self.integers)
+        shape = self.named_shape(name)
         if shape is not None:
             return self.constructed(shape, arguments)
         ordered = name in _NATIVE_COMPARISONS and any(map(self.matrix, arguments))
@@ -769,12 +792,12 @@ class MatrixWalker(ScopedWalker):
                 f"{name}({self.column(shape, 'a', index, test)})"
                 for index in range(shape.columns)
             )
-            return self.helper(name, _Shape("b"), shapes, [text], arguments)
+            return self.helper(name, self.Shape("b"), shapes, [text], arguments)
         if name == "transpose" and len(arguments) == 1:
             (shape,) = shapes
-            result = _Shape(shape.kind, shape.columns, shape.rows)
+            result = self.Shape(shape.kind, shape.columns, shape.rows)
             columns = [
-                f"{result.column}({', '.join(f'a[{k}].' + 'xyzw'[row] for k in range(shape.columns))})"
+                f"{result.column}({', '.join(shape.element('a', k, row) for k in range(shape.columns))})"
                 for row in range(shape.rows)
             ]
             return self.helper(name, result, shapes, columns, arguments)
@@ -813,9 +836,9 @@ class MatrixWalker(ScopedWalker):
         columns = []
         for index in range(shape.columns):
             if "f" in (shape.kind, result.kind) and shape.kind != result.kind:
-                columns.append(f"{source}BitsTo{wanted}(a[{index}])")
+                columns.append(f"{source}BitsTo{wanted}({shape.at('a', index)})")
             else:
-                columns.append(f"{result.column}(a[{index}])")
+                columns.append(f"{result.column}({shape.at('a', index)})")
         return self.helper(name, result, [shape], columns, arguments)
 
     def convert_arguments(self, node, name):
@@ -823,7 +846,7 @@ class MatrixWalker(ScopedWalker):
         if not parameters:
             return
         for index, (parameter, argument) in enumerate(zip(parameters, node.arguments)):
-            wanted = _type_shape(parameter_type(parameter))
+            wanted = self.type_shape(parameter_type(parameter))
             qualifiers = {str(q).lower() for q in getattr(parameter, "qualifiers", [])}
             if wanted is None or qualifiers & {"out", "inout"}:
                 continue

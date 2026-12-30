@@ -8,8 +8,8 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_conversions import _translate
@@ -38,6 +38,16 @@ COUNTED = (
 )
 
 
+def _same(tmp_path, suffix, source):
+    """The program has the values that a device with doubles gives."""
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    # Mesa takes the ``float`` of a ``double`` for the ``double``, so every value here is a ``float``.
+    a = [-1.0, 0.5, 2.0**100, -(2.0**-100), 3.0, 7.25, float("inf"), 4.0]
+    b = [2.0, -0.25, 1.0, 2.0**-120, 3.5, -7.5, 1.0, 4.0]
+    buffers = [("d", a), ("d", b), ("d", [9.0] * 73)]
+    assert_same_values(tmp_path, source, buffers, 8, "." + suffix)
+
+
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_minmax_uses_the_original_buffer_slots(tmp_path, suffix):
     code = _translate(tmp_path, suffix, SOURCE)
@@ -58,16 +68,18 @@ def test_minmax_uses_the_original_buffer_slots(tmp_path, suffix):
         "fmin(x + x, b[i])",
     ],
 )
-def test_mixed_arguments_and_other_operations_still_refuse(tmp_path, suffix, value):
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, SOURCE.replace("fmin(x, b[i])", value))
+def test_mixed_arguments_and_other_operations_compute_in_integers(
+    tmp_path, suffix, value
+):
+    _same(tmp_path, suffix, SOURCE.replace("fmin(x, b[i])", value))
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_user_function_with_a_builtin_spelling_is_not_replaced(tmp_path, suffix):
     user = "__device__ double fmin(double x, double y) { return x; }\n"
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, user + SOURCE)
+    code = _translate(tmp_path, suffix, user + SOURCE)
+    assert has_no_double(code) and "cgl_binary64_fmin" not in code
+    _same(tmp_path, suffix, user + SOURCE)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -77,8 +89,7 @@ def test_an_exact_forwarder_can_survive_entry_selection(tmp_path, suffix):
     code = _translate(tmp_path, suffix, source, "bounds")
     assert "uint64_t upper(" in code and "float upper(" not in code
     assert "return cgl_binary64_fmax(lhs, rhs);" in code
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, source, "sum")
+    assert "cgl_double_add(" in _translate(tmp_path, suffix, source, "sum")
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -87,21 +98,13 @@ def test_an_exact_forwarder_can_survive_entry_selection(tmp_path, suffix):
     ["lhs + rhs", "max(lhs, rhs)", "fmax(lhs, 1.0)", "fmax(lhs, lhs)"],
 )
 def test_forwarding_requires_the_complete_signature(tmp_path, suffix, replacement):
-    source = FORWARDED.replace("fmax(lhs, rhs)", replacement)
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, source)
+    _same(tmp_path, suffix, FORWARDED.replace("fmax(lhs, rhs)", replacement))
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
-def test_taking_the_address_of_a_single_helper_still_refuses(tmp_path, suffix):
+def test_a_single_helper_takes_the_words(tmp_path, suffix):
     source = FORWARDED.replace(OVERLOADS, HELPER)
     assert "uint64_t upper(" in _translate(tmp_path, suffix, source)
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(
-            tmp_path,
-            suffix,
-            source.replace("double x =", "auto fn = &upper; double x ="),
-        )
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])

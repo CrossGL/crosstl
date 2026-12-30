@@ -151,8 +151,8 @@ def _become_one(group, numbers):
 
 
 def rename_wide_overloads(program, target) -> int:
-    """Give overloads their own names where a 64-bit integer's sign tells them apart, which WGSL's pairs do not have."""
-    if target != "wgsl" or not isinstance(program, A.ShaderNode):
+    """Give overloads their own names where a 64-bit integer's sign tells them apart, which a pair of words lacks."""
+    if target not in {"gles", "wgsl"} or not isinstance(program, A.ShaderNode):
         return 0
     return _rename_overloads(program, target, wanted=_differs_in_wide_sign)
 

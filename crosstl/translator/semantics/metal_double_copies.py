@@ -23,6 +23,7 @@ from .metal_double_conversions import (
     convert_double_words,
 )
 from .metal_double_minmax import EXTREMA, select_double_words
+from .rewrite import set_child
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["copy_double_words"]
@@ -395,7 +396,8 @@ class _Copies(ScopedWalker):
 
     def rewrite(self):
         for store, bits in self.zero_stores.values():
-            store.value = A.LiteralNode(bits, A.PrimitiveType("uint64_t"))
+            zero = A.LiteralNode(bits, A.PrimitiveType("uint64_t"))
+            set_child(store, "value", None, zero)
         for node, field, declared in self.declarations:
             word = A.PrimitiveType("uint64_t")
             if _kind(declared) == _BUFFER:

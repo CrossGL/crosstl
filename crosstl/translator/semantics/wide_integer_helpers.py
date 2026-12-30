@@ -414,16 +414,17 @@ uvec2 cgl_wide_rounded(float value) {
 @functools.lru_cache(maxsize=None)
 def _parsed(name):
     from ..source_registry import SOURCE_REGISTRY, register_default_sources
-    from .wide_integer_vectors import lane_source, structure_source
+    from .wide_integer_vectors import SLOT, lane_source, structure_source
 
     register_default_sources()
-    if isinstance(name, int):
+    structure = isinstance(name, int) or name == SLOT
+    if structure:
         source = structure_source(name)
     else:
         source = HELPERS[name][1] if isinstance(name, str) else lane_source(name)
     text = "shader __cgl_wide_helpers {\n" + source + "\n}\n"
     program = SOURCE_REGISTRY.get("cgl").parse(text)
-    (parsed,) = program.structs if isinstance(name, int) else program.functions
+    (parsed,) = program.structs if structure else program.functions
     return parsed
 
 
@@ -433,7 +434,7 @@ def helper_function(name):
 
 
 def vector_structure(lanes):
-    """A fresh copy of the structure that holds a vector of ``lanes`` 64-bit integers."""
+    """A fresh copy of the structure that holds a vector of ``lanes`` 64-bit integers, or of ``SLOT``."""
     return clone(_parsed(lanes))
 
 

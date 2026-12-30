@@ -20,10 +20,18 @@ from ..semantics.glsl_es_level_clamps import lower_es_level_clamps
 from ..semantics.glsl_es_level_queries import lower_es_level_queries
 from ..semantics.glsl_es_shadow_offsets import lower_es_shadow_offsets
 from ..semantics.glsl_es_stage_arrays import flatten_stage_arrays
+from ..semantics.math_constants import lower_double_math_constants
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
+from ..semantics.overloaded_functions import rename_wide_overloads
 from ..semantics.resource_shadows import rename_resource_shadows
+from ..semantics.software_doubles import compute_doubles_in_integers
+from ..semantics.typed_template_calls import (
+    instantiate_typed_calls,
+    names_doubles,
+)
 from ..semantics.webgl_interface_blocks import split_es_structure_varyings
 from ..semantics.wide_integers import legalize_wide_integers
+from ..semantics.wide_wave_reductions import lower_wide_waves
 from .GLSL_codegen import GLSLCodeGen
 from .glsl_es_expression_forms import GLSLESExpressionFormsMixin
 from .glsl_es_varying_links import program_identifier_names
@@ -97,6 +105,12 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         select_block_array_elements(ast, "gles")
         split_es_structure_varyings(ast)
         flatten_stage_arrays(ast, "gles")
+        rename_wide_overloads(ast, "gles")
+        if names_doubles(ast):
+            instantiate_typed_calls(ast, "", "gles")
+        lower_double_math_constants(ast, "gles")
+        lower_wide_waves(ast, "gles")
+        compute_doubles_in_integers(ast, "gles")
         if legalize_wide_integers(ast, "gles"):
             rename_resource_shadows(ast, "gles")
         ast = without_unused_resources(ast, self.lacks_glsl_es_type)

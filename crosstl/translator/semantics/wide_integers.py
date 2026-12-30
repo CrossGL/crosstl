@@ -13,46 +13,56 @@ A vector of 64-bit integers becomes a structure of pairs, and its operations cal
 functions (:mod:`.wide_integer_vectors`).
 
 What the pass cannot rewrite is refused with :class:`WideIntegerUnsupportedError`: atomics on 64-bit integers, vectors
-of them as members of a structure, whose alignment WGSL cannot give them, a buffer whose pairs would not keep the bytes
+of them as members of a structure in a buffer, whose alignment WGSL cannot give them, a buffer whose pairs would not keep the bytes
 that HLSL gives the integers (:mod:`.wide_integer_places`), and a call or an operand whose type is not known.
 """
 
 from __future__ import annotations
 
-import copy
-
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import wide_integer_helpers as H
+from .converted_reference_arguments import copy_vector_parts
 from .declared_types import _nodes
+from .function_name_collisions import rename_functions, user_function_names
 from .hub_types import (
     BOOL,
     FLOAT32,
     INT32,
     UINT32,
     HubType,
-    TypeScope,
     arithmetic_result,
     call_name,
     element_type_node,
-    iter_functions,
     iter_structs,
     type_from_name,
     type_from_node,
 )
-from .overloaded_functions import fitting_overloads
 from .rewrite import (
     call,
     child_slots,
     clone,
-    field_slots,
     get_child,
     is_pure,
+    iter_subtree_nodes,
     set_child,
 )
+from .scoped_walk import parameter_type
 from .type_aliases import resolve_type_aliases
-from .wide_integer_places import keep_places, placed_words
-from .wide_integer_vectors import LANES, STRUCTURE
+from .type_legalizer import (
+    BUFFER_CALLS,
+    LegalizedScope,
+    TypeLegalizer,
+    mentions,
+    nested_type,
+)
+from .wide_integer_places import (
+    interface_structures,
+    keep_places,
+    placed_words,
+)
+from .wide_integer_vectors import LANES, SLOT, STRUCTURE
+from .wide_vector_places import pad_wide_vectors
 
 __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
 
@@ -65,17 +75,6 @@ WIDE_TARGETS = {
 _MASK = (1 << 64) - 1
 _SIGNED, _UNSIGNED = HubType("i", 64), HubType("u", 64)
 
-_TYPE_FIELDS = (
-    "var_type",
-    "param_type",
-    "return_type",
-    "member_type",
-    "const_type",
-    "target_type",
-    "constructor_type",
-)
-_ALIASES = {"var_type": "vtype", "param_type": "vtype", "member_type": "vtype"}
-_NESTED_TYPES = ("element_type", "pointee_type", "referenced_type")
 _COMPARISONS = frozenset({"<", "<=", ">", ">=", "==", "!="})
 _ARITHMETIC = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem"}
 _BITWISE_NAMES = {"&": "and", "|": "or", "^": "xor"}
@@ -83,20 +82,6 @@ _BITWISE = frozenset(_BITWISE_NAMES)
 _SHIFTS = frozenset({"<<", ">>"})
 _LOGICAL = frozenset({"&&", "||", "^^"})
 _STEPS = {"++": "+", "--": "-"}
-_STATEMENT_FIELDS = frozenset(
-    {
-        "statements",
-        "body",
-        "then_branch",
-        "else_branch",
-        "if_body",
-        "else_body",
-        "else_if_bodies",
-    }
-)
-_CONDITION_FIELDS = frozenset({"condition", "if_condition", "else_if_conditions"})
-# Memory intrinsics: the position of the index and of the stored value.
-_BUFFER_CALLS = {"buffer_load": (1, None), "buffer_store": (1, 2)}
 _BIT_POSITIONS = {"findLSB": "lowest_bit", "findMSB": "highest_bit"}
 _INT_RESULTS = frozenset({*_BIT_POSITIONS, "bitCount", "countbits", "popcount"})
 _SAME_BITS = frozenset({"packUint2x32", "packInt2x32"})
@@ -161,24 +146,20 @@ def _paired(node):
         return None
     if _is_wide(type_from_node(node)) and not isinstance(node, A.ReferenceType):
         return _paired_value(type_from_node(node))
-    changed = {}
-    for field in _NESTED_TYPES:
-        inner = _paired(getattr(node, field, None))
-        if inner is not None:
-            changed[field] = inner
-    arguments = getattr(node, "generic_args", None)
-    if arguments:
-        inner = [_paired(argument) for argument in arguments]
-        if any(item is not None for item in inner):
-            changed["generic_args"] = [
-                old if new is None else new for old, new in zip(arguments, inner)
-            ]
-    if not changed:
-        return None
-    duplicate = copy.copy(node)
-    for field, value in changed.items():
-        setattr(duplicate, field, value)
-    return duplicate
+    elements = isinstance(node, A.ArrayType) or getattr(node, "generic_args", None)
+    return nested_type(node, _paired_element if elements else _paired)
+
+
+def _is_slot(node):
+    """Whether an array or a buffer keeps its elements of type ``node`` in structures of four pairs."""
+    if not isinstance(node, A.TypeNode) or isinstance(node, A.ArrayType):
+        return False
+    value = type_from_node(node)
+    return _is_wide(value) and value.lanes == 3
+
+
+def _paired_element(node):
+    return A.NamedType(SLOT) if _is_slot(node) else _paired(node)
 
 
 def _signed(value):
@@ -201,6 +182,19 @@ def _vector_name(value):
     return scalar if value.lanes == 1 else f"{vector}{value.lanes}"
 
 
+# The structures for vectors, in the order of their declarations.
+_STRUCTURES = (2, 3, SLOT, 4)
+
+
+def _structure_name(size):
+    return size if size == SLOT else f"{STRUCTURE}{size}"
+
+
+def _slot(value):
+    """The array element that holds the vector ``value``."""
+    return call(SLOT, [value, _pair(0)])
+
+
 def _uint_literal(value):
     return A.LiteralNode(value, A.PrimitiveType("uint"))
 
@@ -212,6 +206,14 @@ def _pair(value):
     )
     result.annotations["cgl_wide"] = value
     return result
+
+
+def _has_unsigned_literal(expr):
+    """Whether an operand of ``expr`` is an unsigned literal, which makes ``-1u`` and ``3u - 5u`` positive."""
+    types = [getattr(node, "literal_type", None) for node in iter_subtree_nodes(expr)]
+    return any(
+        value is not None and value.kind == "u" for value in map(type_from_node, types)
+    )
 
 
 def _literal_value(expr):
@@ -229,10 +231,12 @@ def _literal_value(expr):
             "/": quotient,
             "%": rest,
         }[expr.op]
-        return value if max(abs(left), abs(right), abs(value)) < 1 << 31 else None
+        if max(abs(left), abs(right), abs(value)) >= 1 << 31:
+            return None
+        return None if value < 0 and _has_unsigned_literal(expr) else value
     if isinstance(expr, A.UnaryOpNode) and expr.op == "-":
         value = _literal_value(expr.operand)
-        return None if value is None else -value
+        return None if value is None or _has_unsigned_literal(expr) else -value
     if (
         isinstance(expr, A.LiteralNode) and type(expr.value) is int
     ):  # noqa: E721 - not bool
@@ -272,35 +276,8 @@ def _component(name):
     return None
 
 
-class _WideScope(TypeScope):
-    """Expression types that know the functions on 64-bit integers and the structures that expressions give."""
-
-    def node_type(self, expr):
-        known = super().node_type(expr)
-        if known is not None:
-            return known
-        if isinstance(expr, A.FunctionCallNode):
-            # ``s.Load<Item>(16).key >> 32`` reads a member of the structure that a function returns.
-            return self._returned(expr)
-        if isinstance(expr, A.TernaryOpNode):
-            return self.node_type(expr.true_expr) or self.node_type(expr.false_expr)
-        if isinstance(expr, A.AssignmentNode):
-            return self.node_type(expr.target)
-        if isinstance(expr, A.CommaExpressionNode):
-            return self.node_type(expr.expressions[-1])
-        return None
-
-    def _returned(self, expr):
-        name = call_name(expr)
-        if name not in self.functions:
-            return None
-        if name not in self.overloads:
-            return self.functions[name]
-        types = {
-            repr(function.return_type): function.return_type
-            for function in fitting_overloads(self.overloads[name], expr, self)
-        }
-        return next(iter(types.values())) if len(types) == 1 else None
+class _WideScope(LegalizedScope):
+    """Expression types that know the functions on 64-bit integers."""
 
     def _infer_call(self, expr):
         name = call_name(expr)
@@ -313,27 +290,42 @@ class _WideScope(TypeScope):
         return super()._infer_call(expr)
 
 
-class WideLegalizer:
+class WideLegalizer(TypeLegalizer):
     """Rewrites the 64-bit integers of one program."""
 
-    def __init__(self, program, target):
-        self.program = program
-        self.target = target
-        self.scope = _WideScope(program)
-        self.functions = {}
-        for function in iter_functions(program):
-            if isinstance(function, A.FunctionNode):
-                self.functions.setdefault(function.name, []).append(function)
-        self.return_type = None
-        self.required = set()
-        # The known 64-bit values of program variables, which the initializers of later ones may read.
-        self.initial_values = {}
-        self.at_program_scope = False
+    scope_type = _WideScope
+    noun = "64-bit integer"
+
+    def __init__(self, program, target, paddings):
+        super().__init__(program, target)
+        self.paddings = paddings
+
+    def replaces(self, value):
+        return _is_wide(value)
+
+    def replaced(self, node):
+        return _paired(node)
+
+    def spelling(self, value):
+        return "int64" if value.kind == "i" else "uint64"
 
     def refuse(self, what, node=None):
         raise WideIntegerUnsupportedError(
             self.target, what, getattr(node, "source_location", None)
         )
+
+    def known_value(self, expr):
+        return _constant(expr)
+
+    def constant(self, value):
+        return _pair(value)
+
+    def from_literal(self, expr, wanted):
+        value = _literal_value(expr)
+        return None if value is None else self.splat(_pair(value), wanted.lanes)
+
+    def computes(self, name):
+        return name.startswith(H.PREFIX) and not name.startswith((STRUCTURE, SLOT))
 
     def helper(self, name, *arguments, lanes=1, components=()):
         if lanes == 1:
@@ -345,30 +337,7 @@ class WideLegalizer:
 
     # The program ------------------------------------------------------------------------------------------------
     def run(self):
-        program, scope = self.program, self.scope
-        self.refuse_vector_members()
-        for constant in getattr(program, "constants", None) or []:
-            scope.declare(constant.name, constant.const_type)
-            self.initializer(constant, "const_type", "value", constant=True)
-        self.variables(getattr(program, "global_variables", None), constant=True)
-        for cbuffer in getattr(program, "cbuffers", None) or []:
-            scope.declare_cbuffer(cbuffer)
-        for struct in iter_structs(program):
-            for member in getattr(struct, "members", None) or []:
-                if isinstance(member, A.StructMemberNode):
-                    self.initializer(member, "member_type", "default_value")
-        for function in getattr(program, "functions", None) or []:
-            self.function(function)
-        stages = getattr(program, "stages", None) or {}
-        for stage in stages.values() if isinstance(stages, dict) else stages:
-            scope.push()
-            self.variables(getattr(stage, "local_variables", None), constant=True)
-            for cbuffer in getattr(stage, "local_cbuffers", None) or []:
-                scope.declare_cbuffer(cbuffer)
-            for function in getattr(stage, "local_functions", None) or []:
-                self.function(function)
-            self.function(getattr(stage, "entry_point", None))
-            scope.pop()
+        self.rewrite_program()
         self.refuse_equal_signatures()
         self.retype()
         self.program.functions[0:0] = [
@@ -376,56 +345,26 @@ class WideLegalizer:
         ]
         self.declare_vectors()
 
-    def refuse_vector_members(self):
-        for node in self.program.walk():
-            declared = getattr(node, "member_type", None)
-            while isinstance(declared, A.ArrayType):
-                declared = declared.element_type
-            value = type_from_node(declared) if declared is not None else None
-            if _is_wide(value) and value.lanes > 1:
-                self.refuse(
-                    f"the member '{node.name}', a vector of 64-bit integers in a structure",
-                    node,
-                )
-
     def declare_vectors(self):
         """Declare the structure of each vector size the rewritten program names."""
-        used = set()
+        names = set()
         for node in self.program.walk():
             name = getattr(node, "name", None)
             if isinstance(node, A.FunctionCallNode):
                 name = call_name(node)
-            for lanes in (2, 3, 4):
-                if name == f"{STRUCTURE}{lanes}":
-                    used.add(lanes)
-        self.program.structs[0:0] = [H.vector_structure(n) for n in sorted(used)]
-
-    def variables(self, variables, constant=False):
-        for variable in variables or []:
-            self.scope.declare(variable.name, variable.var_type)
-            self.scope.declare_block_members(variable)
-            self.initializer(variable, "var_type", "initial_value", constant=constant)
-
-    def function(self, function):
-        if not isinstance(function, A.FunctionNode) or function.body is None:
-            return
-        self.scope.push()
-        for parameter in function.parameters or []:
-            self.scope.declare(parameter.name, _parameter_type(parameter))
-        previous, self.return_type = self.return_type, function.return_type
-        if isinstance(function.body, list):
-            function.body[:] = [self.statement(item) for item in function.body]
-        else:
-            self.visit(function.body)
-        self.return_type = previous
-        self.scope.pop()
+            if isinstance(name, str):
+                names.add(name)
+        if SLOT in names:
+            names.add(f"{STRUCTURE}3")
+        used = [size for size in _STRUCTURES if _structure_name(size) in names]
+        self.program.structs[0:0] = [H.vector_structure(size) for size in used]
 
     def refuse_equal_signatures(self):
         """``f(long)`` and ``f(ulong)`` have one signature once both take a pair."""
         for name, overloads in self.functions.items():
             seen = {}
             for function in overloads:
-                types = [_parameter_type(p) for p in function.parameters or []]
+                types = [parameter_type(p) for p in function.parameters or []]
                 key = repr([_paired(node) or node for node in types])
                 if key in seen and seen[key] != repr(types):
                     self.refuse(
@@ -434,201 +373,57 @@ class WideLegalizer:
                     )
                 seen[key] = repr(types)
 
-    def retype(self):
-        for node in self.program.walk():
-            for field in _TYPE_FIELDS:
-                old = getattr(node, field, None)
-                new = _paired(old)
-                if new is None:
-                    continue
-                alias = _ALIASES.get(field)
-                if alias and getattr(node, alias, None) is old:
-                    setattr(node, alias, new)
-                setattr(node, field, new)
+    def assignment(self, node):
+        """``v.zw = x`` and ``v[i] = x`` set members of a structure, so a helper makes the whole vector."""
+        target = node.target
+        if isinstance(target, A.ArrayAccessNode):
+            known = self.scope.infer(target.array_expr)
+            if _is_wide(known) and known.lanes > 1:
+                if _literal_value(target.index_expr) is None:
+                    return self.lanes_assignment(node, target.array_expr, known, None)
+            return super().assignment(node)
+        swizzle = isinstance(target, A.SwizzleNode)
+        if swizzle or isinstance(target, A.MemberAccessNode):
+            base = target.vector_expr if swizzle else target.object_expr
+            known = self.scope.infer(base)
+            if _is_wide(known) and known.lanes > 1:
+                lanes = _component(target.components if swizzle else target.member)
+                if lanes is not None and len(lanes) > 1:
+                    return self.lanes_assignment(node, base, known, lanes)
+        return super().assignment(node)
 
-    # Statements -------------------------------------------------------------------------------------------------
-    def statement(self, node):
-        """A statement; ``x++`` on its own becomes ``x = x + 1``."""
-        inner = node.expression if isinstance(node, A.ExpressionStatementNode) else node
-        if isinstance(inner, A.UnaryOpNode) and inner.op in _STEPS:
-            if _is_wide(self.scope.infer(inner.operand)):
-                one = A.LiteralNode(1, A.PrimitiveType("int"))
-                step = A.AssignmentNode(inner.operand, one, _STEPS[inner.op] + "=")
-                step.source_location = inner.source_location
-                replacement = self.assignment(step)
-                if inner is node:
-                    return replacement
-                set_child(node, "expression", None, replacement)
-                return node
-        return self.visit(node)
-
-    def initializer(self, node, type_field, value_field, constant=False):
-        value = getattr(node, value_field, None)
-        if value is None:
-            return
-        declared = getattr(node, type_field, None)
-        self.at_program_scope = constant
-        if isinstance(value, A.ArrayLiteralNode):
-            self.elements(value, declared)
-            replacement = value
-        else:
-            replacement = self.take(value, type_from_node(declared))
-        self.at_program_scope = False
-        if constant and _constant(replacement) is not None:
-            self.initial_values[node.name] = _constant(replacement)
-        if replacement is not value:
-            set_child(node, value_field, None, replacement)
-        if constant and any(
-            isinstance(part, A.FunctionCallNode)
-            and call_name(part).startswith(H.PREFIX)
-            for part in replacement.walk()
-        ):
+    def lanes_assignment(self, node, base, known, lanes):
+        """The store of ``lanes`` of the vector ``base``, or of the one that an index picks."""
+        update = node.operator != "="
+        if not is_pure(base) or (update and not is_pure(node.target)):
             self.refuse(
-                f"the value of '{node.name}', which is not a constant of known value",
+                "a store to components of a vector of 64-bit integers whose address has side effects",
                 node,
             )
-
-    def elements(self, literal, declared):
-        element = element_type_node(declared) if declared is not None else None
-        fields = self.scope.structs.get(str(getattr(declared, "name", "")))
-        slots = list(child_slots(literal))
-        fields = list(fields.values()) if fields and len(slots) <= len(fields) else []
-        for place, slot in enumerate(slots):
-            child = get_child(literal, *slot)
-            if fields:
-                element = fields[place]
-            if isinstance(child, A.ArrayLiteralNode):
-                self.elements(child, element)
-                continue
-            set_child(literal, *slot, self.take(child, type_from_node(element)))
-
-    def assignment(self, node):
-        if isinstance(node.value, A.ArrayLiteralNode):
-            self.elements(node.value, self.scope.node_type(node.target))
-            set_child(node, "target", None, self.visit(node.target))
-            return node
-        target_type = self.scope.infer(node.target)
-        value_type = self.scope.infer(node.value)
-        if not _is_wide(target_type) and not _is_wide(value_type):
-            self.children(node)
-            return node
         value = node.value
-        if node.operator != "=":
-            if not is_pure(node.target):
-                self.refuse(
-                    "an update of a 64-bit integer whose address has side effects", node
-                )
+        if update:
             value = A.BinaryOpNode(clone(node.target), node.operator[:-1], value)
-        value = self.take(value, target_type)
-        replacement = A.AssignmentNode(self.visit(node.target), value)
+        value = self.take(value, known.with_lanes(len(lanes) if lanes else 1))
+        size = {"lanes": known.lanes}
+        if lanes:
+            old = self.visit(clone(base))
+            whole = self.helper("put", old, value, components=(lanes,), **size)
+        else:
+            position = self.take_word(node.target.index_expr, UINT32)
+            whole = self.helper("set", self.visit(clone(base)), position, value, **size)
+        replacement = A.AssignmentNode(self.visit(base), whole)
         replacement.source_location = node.source_location
         return replacement
 
     # Expressions ------------------------------------------------------------------------------------------------
-    def visit(self, node):
-        """Rewrite ``node`` and return its replacement; a 64-bit value becomes a pair."""
-        if isinstance(node, (A.FunctionNode, A.StructNode, A.LambdaNode)):
-            return node
-        if isinstance(node, A.IdentifierNode):
-            if self.at_program_scope and node.name in self.initial_values:
-                return _pair(self.initial_values[node.name])
-            return node
-        if isinstance(node, A.BlockNode):
-            self.scope.push()
-            node.statements = [self.statement(item) for item in node.statements or []]
-            self.scope.pop()
-            return node
-        if isinstance(node, A.ForNode):
-            self.scope.push()
-            for field in ("init", "condition", "body", "update"):
-                for slot in list(field_slots(node, field)):
-                    child = get_child(node, *slot)
-                    if field == "condition":
-                        child = self.take(child, BOOL)
-                    elif field == "body":
-                        child = self.visit(child)
-                    else:
-                        child = self.statement(child)
-                    set_child(node, *slot, child)
-            self.scope.pop()
-            return node
-        if isinstance(node, A.VariableNode):
-            known = self.scope.infer(node.initial_value)
-            if getattr(node.var_type, "name", None) == "auto" and _is_wide(known):
-                # ``auto n = ulong(address) % 4``, whose value an earlier pass has written with integers.
-                if known.lanes == 1:
-                    node.var_type = A.NamedType(
-                        "int64" if known.kind == "i" else "uint64"
-                    )
-            self.initializer(node, "var_type", "initial_value")
-            self.scope.declare(node.name, node.var_type)
-            return node
-        if isinstance(node, A.AssignmentNode):
-            return self.assignment(node)
-        if isinstance(node, A.ReturnNode):
-            if isinstance(node.value, A.ArrayLiteralNode):
-                self.elements(node.value, self.return_type)
-            elif node.value is not None:
-                expected = type_from_node(self.return_type)
-                set_child(node, "value", None, self.take(node.value, expected))
-            return node
-        if isinstance(node, A.SwitchNode):
-            # A reader gives a label past the range of an int 64 bits, though the selector is a uint.
-            selected = self.scope.infer(node.expression)
-            for case in node.cases if selected is not None else ():
-                if case.value is not None:
-                    case.value = self.take(case.value, selected)
-        rewrite = {
-            A.LiteralNode: self.literal,
-            A.UnaryOpNode: self.unary,
-            A.BinaryOpNode: self.binary,
-            A.TernaryOpNode: self.ternary,
-            A.CastNode: self.cast,
-            A.ConstructorNode: self.constructor,
-            A.FunctionCallNode: self.function_call,
-            A.ArrayAccessNode: self.index,
-            A.MemberAccessNode: self.component,
-            A.SwizzleNode: self.component,
-        }.get(type(node))
-        if rewrite is not None:
-            return rewrite(node)
-        self.children(node)
-        return node
-
-    def children(self, node):
-        """Rewrite the children of a node that has no 64-bit form of its own."""
-        for field, key in list(child_slots(node)):
-            child = get_child(node, field, key)
-            if field in _STATEMENT_FIELDS:
-                replacement = self.statement(child)
-            elif field in _CONDITION_FIELDS:
-                replacement = self.take(child, BOOL)
-            elif isinstance(node, (A.ExpressionStatementNode, A.CommaExpressionNode)):
-                replacement = self.visit(child)
-            else:
-                replacement = self.take(child, None)
-            if replacement is not child:
-                set_child(node, field, key, replacement)
-
-    def take(self, expr, wanted):
-        """``expr`` rewritten, and converted to ``wanted`` when either of the two is a 64-bit integer."""
-        known = self.scope.infer(expr)
-        literal = _literal_value(expr)
-        if _is_wide(wanted) and literal is not None:
-            return self.splat(_pair(literal), wanted.lanes)
-        replacement = self.visit(expr)
-        if not _is_wide(known) and not _is_wide(wanted):
-            return replacement
-        if known == wanted:
-            return replacement
-        if known is None or wanted is None:
-            self.refuse(
-                "a 64-bit integer where the type of the value is not known", expr
-            )
-        return self.converted(replacement, known, wanted, expr)
-
     def splat(self, expr, lanes):
-        return expr if lanes == 1 else self.helper("splat", expr, lanes=lanes)
+        if lanes == 1:
+            return expr
+        value = _constant(expr)
+        if value is None:
+            return self.helper("splat", expr, lanes=lanes)
+        # A structure of constants is a constant, which a call of a helper is not.
+        return call(f"{STRUCTURE}{lanes}", [_pair(value) for _ in range(lanes)])
 
     def converted(self, expr, known, wanted, node):
         lanes = known.lanes
@@ -692,6 +487,10 @@ class WideLegalizer:
         lanes = known.lanes
         if node.op in _STEPS:
             return self.step_value(node, lanes)
+        if node.op == "&" and self.target != "wgsl":
+            # The GLSL generator reads and writes the variable where the pointer to it is used.
+            set_child(node, "operand", None, self.visit(node.operand))
+            return node
         operand = self.visit(node.operand)
         value = _constant(operand)
         if node.op == "!":
@@ -710,12 +509,25 @@ class WideLegalizer:
             return A.UnaryOpNode("~", operand)
         return self.refuse(f"'{node.op}' on a 64-bit integer", node)
 
+    def offsets(self, node):
+        """Rewrite ``pointer + n``, whose offset is an index like that of ``pointer[n]``; whether ``node`` is one."""
+        for place, offset in (("left", "right"), ("right", "left")):
+            declared = self.scope.node_type(getattr(node, place))
+            if declared is None or element_type_node(declared) is None:
+                continue
+            set_child(node, place, None, self.visit(getattr(node, place)))
+            set_child(node, offset, None, self.index_value(getattr(node, offset)))
+            return True
+        return False
+
     def binary(self, node):
         left, right = self.scope.infer(node.left), self.scope.infer(node.right)
         if not _is_wide(left) and not _is_wide(right):
             self.children(node)
             return node
         op = node.op
+        if op in ("+", "-") and None in (left, right) and self.offsets(node):
+            return node
         if op in _LOGICAL:
             return A.BinaryOpNode(
                 self.take(node.left, BOOL), op, self.take(node.right, BOOL)
@@ -841,14 +653,6 @@ class WideLegalizer:
             set_child(node, field, None, self.take(child, wanted))
         return node
 
-    def cast(self, node):
-        wanted = type_from_node(node.target_type)
-        known = self.scope.infer(node.expression)
-        if not _is_wide(known) and not _is_wide(wanted):
-            self.children(node)
-            return node
-        return self.take(node.expression, wanted)
-
     def component(self, node):
         """``v.x`` or ``v.zyx`` of a vector of 64-bit integers; any other member as it is."""
         swizzle = isinstance(node, A.SwizzleNode)
@@ -874,9 +678,30 @@ class WideLegalizer:
                 return A.MemberAccessNode(value, LANES[position])
             position = self.take_word(node.index_expr, UINT32)
             return self.helper("at", value, position, lanes=known.lanes)
+        slot = _is_slot(element_type_node(self.scope.node_type(node.array_expr)))
         set_child(node, "array_expr", None, self.visit(node.array_expr))
         set_child(node, "index_expr", None, self.index_value(node.index_expr))
-        return node
+        return A.MemberAccessNode(node, "value") if slot else node
+
+    def elements(self, literal, declared):
+        name = getattr(declared, "name", None)
+        if name in self.paddings and isinstance(literal.elements, list):
+            self.paddings[name].fill(literal.elements)
+        super().elements(literal, declared)
+        if isinstance(declared, A.ArrayType) and _is_slot(declared.element_type):
+            for slot in list(child_slots(literal)):
+                set_child(literal, *slot, _slot(get_child(literal, *slot)))
+
+    def buffer_call(self, node, name, arguments):
+        held = element_type_node(self.scope.node_type(arguments[0]))
+        node = super().buffer_call(node, name, arguments)
+        if not _is_slot(held):
+            return node
+        stored = BUFFER_CALLS[name][1]
+        if stored is None:
+            return A.MemberAccessNode(node, "value")
+        arguments[stored] = _slot(arguments[stored])
+        return self.with_arguments(node, arguments)
 
     def index_value(self, expr):
         known = self.scope.infer(expr)
@@ -885,26 +710,6 @@ class WideLegalizer:
         return self.visit(expr)
 
     # Calls ------------------------------------------------------------------------------------------------------
-    def constructor(self, node):
-        name = getattr(node.constructor_type, "name", None)
-        if name in self.scope.structs and not node.named_arguments:
-            node.arguments[:] = self.members(name, node.arguments)
-            return node
-        self.children(node)
-        return node
-
-    def members(self, name, arguments):
-        types = list(self.scope.structs[name].values())
-        result = []
-        for position, argument in enumerate(arguments):
-            declared = types[position] if position < len(types) else None
-            if isinstance(argument, A.ArrayLiteralNode):
-                self.elements(argument, declared)
-                result.append(argument)
-            else:
-                result.append(self.take(argument, type_from_node(declared)))
-        return result
-
     def function_call(self, node):
         name = call_name(node)
         arguments = list(node.arguments or [])
@@ -921,7 +726,7 @@ class WideLegalizer:
             return self.conversion(node, result, arguments, types)
         if name in self.scope.structs:
             return self.with_arguments(node, self.members(name, arguments))
-        if name in _BUFFER_CALLS:
+        if name in BUFFER_CALLS:
             return self.buffer_call(node, name, arguments)
         if name in _SAME_BITS and len(arguments) == 1:
             value = self.visit(arguments[0])
@@ -954,12 +759,6 @@ class WideLegalizer:
         if words.kind == "u":
             return value
         return call("ivec2" if words is result else "uvec2", [value])
-
-    @staticmethod
-    def with_arguments(node, arguments):
-        node.arguments = arguments
-        node.args = arguments
-        return node
 
     def conversion(self, node, result, arguments, types):
         """``ulong(x)``, ``uint(x)`` or ``uvec3(x, y, z)`` where a 64-bit integer goes in or out."""
@@ -997,60 +796,7 @@ class WideLegalizer:
                 ]
         if len(lanes) != result.lanes:
             self.refuse(f"'{call_name(node)}' with {len(lanes)} components", node)
-        if result.lanes == 3:
-            lanes.append(_pair(0))
         return call(f"{STRUCTURE}{result.lanes}", lanes)
-
-    def buffer_call(self, node, name, arguments):
-        index, stored = _BUFFER_CALLS[name]
-        element = element_type_node(self.scope.node_type(arguments[0]))
-        for position, argument in enumerate(arguments):
-            if position == index:
-                arguments[position] = self.index_value(argument)
-            elif position == stored:
-                arguments[position] = self.take(argument, type_from_node(element))
-            else:
-                arguments[position] = self.visit(argument)
-        return self.with_arguments(node, arguments)
-
-    def program_call(self, node, name, arguments):
-        types = [self.scope.infer(argument) for argument in arguments]
-        callee = self.callee(name, types, node)
-        for position, argument in enumerate(arguments):
-            declared = None
-            if callee is not None and position < len(callee.parameters or []):
-                parameter = callee.parameters[position]
-                declared = _parameter_type(parameter)
-                writes = set(getattr(parameter, "qualifiers", None) or []) & {
-                    "out",
-                    "inout",
-                }
-                if writes or isinstance(declared, (A.ReferenceType, A.PointerType)):
-                    arguments[position] = self.visit(argument)
-                    continue
-            arguments[position] = self.take(argument, type_from_node(declared))
-        return self.with_arguments(node, arguments)
-
-    def callee(self, name, types, node):
-        candidates = [
-            function
-            for function in self.functions[name]
-            if len(function.parameters or []) == len(types)
-        ]
-        if len(candidates) <= 1:
-            return candidates[0] if candidates else None
-        signatures = [
-            [type_from_node(_parameter_type(p)) for p in function.parameters]
-            for function in candidates
-        ]
-        if not any(_is_wide(t) for t in [*types, *sum(signatures, [])]):
-            return None
-        exact = [
-            c for c, signature in zip(candidates, signatures) if signature == types
-        ]
-        if len(exact) != 1:
-            self.refuse(f"the call of overloaded '{name}' with a 64-bit integer", node)
-        return exact[0]
 
     def builtin(self, node, name, arguments, types):
         if name.startswith(_ATOMIC_PREFIXES):
@@ -1097,43 +843,48 @@ class WideLegalizer:
         return self.refuse(f"'{name}' on a 64-bit integer", node)
 
 
-def _parameter_type(parameter):
-    declared = getattr(parameter, "param_type", None)
-    return declared if declared is not None else getattr(parameter, "var_type", None)
-
-
-def _mentions(program):
-    """Whether ``program`` has 64-bit integers."""
-    pending = []
-    for node in program.walk():
-        for field in (*_TYPE_FIELDS, "literal_type"):
-            declared = getattr(node, field, None)
-            if declared is not None:
-                pending.append(declared)
-        if isinstance(node, A.FunctionCallNode):
-            pending.append(call_name(node))
-    seen = set()
-    while pending:
-        node = pending.pop()
-        if isinstance(node, A.TypeNode):
-            if id(node) in seen:
-                continue
-            seen.add(id(node))
-            pending.extend(getattr(node, field, None) for field in _NESTED_TYPES)
-            pending.extend(getattr(node, "generic_args", None) or [])
-            known = type_from_node(node)
-        else:
-            known = type_from_name(node) if isinstance(node, str) else None
-        if _is_wide(known):
-            return True
-    return False
-
-
 def _renamed(program, names) -> None:
     for node in _nodes(program):
         name = getattr(node, "name", None)
         if isinstance(name, str) and name in names:
             node.name = names[name]
+
+
+def _is_vector(node):
+    """Whether the member type ``node`` is a vector of 64-bit integers, or an array of them."""
+    while isinstance(node, A.ArrayType):
+        node = node.element_type
+    value = type_from_node(node) if node is not None else None
+    return _is_wide(value) and value.lanes > 1
+
+
+def _pad_vectors(program, target):
+    """Keep the places of vectors in buffers; the target has no form for one that passes between stages."""
+
+    def refuse(what, node):
+        raise WideIntegerUnsupportedError(
+            target, what, getattr(node, "source_location", None)
+        )
+
+    declared = {_structure_name(size): H.vector_structure(size) for size in _STRUCTURES}
+    paddings, reached = pad_wide_vectors(program, _paired, declared, _is_vector, refuse)
+    fixed = interface_structures(program) - reached
+    for struct in iter_structs(program):
+        for member in getattr(struct, "members", None) or []:
+            if struct.name in fixed and _is_vector(
+                getattr(member, "member_type", None)
+            ):
+                refuse(
+                    f"the member '{member.name}', a vector of 64-bit integers that stages pass on",
+                    member,
+                )
+    return paddings
+
+
+# The built-ins that the helpers call.
+_CALLED = frozenset(
+    "abs bitCount bitfieldReverse findLSB findMSB roundEven trunc".split()
+)
 
 
 def legalize_wide_integers(program, target) -> bool:
@@ -1148,12 +899,22 @@ def legalize_wide_integers(program, target) -> bool:
     }
     if hidden:
         _renamed(program, hidden)
-    found = _mentions(program)
+    found = mentions(program, _is_wide)
     if found:
+        hiding = {
+            name
+            for name in user_function_names(program)
+            if name in _CALLED
+            or name.startswith(H.PREFIX)
+            or type_from_name(name) is not None
+        }
+        rename_functions(program, hiding, by_arity=True)
         # The GLSL generators declare aliases themselves, but the scope and the layouts below know only the types.
         resolve_type_aliases(program, target, keep=False)
+        copy_vector_parts(program, _is_wide)
         places = placed_words(program)
-        WideLegalizer(program, target).run()
+        paddings = _pad_vectors(program, target)
+        WideLegalizer(program, target, paddings).run()
         moved = keep_places(program, places)
         if moved is not None:
             raise WideIntegerUnsupportedError(

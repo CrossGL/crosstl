@@ -599,6 +599,9 @@ class _Calls(ScopedWalker):
         for value in types[1:]:
             common = arithmetic_result(common, value)
         supported = self.native.get(name, ())
+        if self.target == "metal" and common and (common.kind, common.bits) == _F64:
+            # Metal has no double: :mod:`.software_doubles` computes with the helper.
+            supported = ()
         if common is None or any(value is None for value in types):
             if (
                 supported is ANY
@@ -609,7 +612,7 @@ class _Calls(ScopedWalker):
                 return
             raise self.error(f"the operand types of {name} cannot be determined")
         scalar = (common.kind, common.bits)
-        if name in self.native and (supported is ANY or scalar in supported):
+        if supported is ANY or scalar in supported:
             if (
                 self.target == "metal"
                 and name == "ilogb"
