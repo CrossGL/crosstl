@@ -193,20 +193,22 @@ __global__ void k(double* o, const double* a) {
     )
     buffers = [("d", [9.0] * 4), ("d", ITEMS)]
     x, y, z = ITEMS[:3]
-    expected = [x + y * z, 20.0, x - y, ITEMS[3] + x]
-    assert values(tmp_path, split, target, buffers, 1, ".cu") == [expected, ITEMS]
+    other = [20.0, x - y, ITEMS[3] + x]
+    split_result = [[x + y * z, *other], ITEMS]
+    fused = float(Fraction(x) + Fraction(y) * Fraction(z))
+    fused_result = [[fused, *other], ITEMS]
+    assert split_result != fused_result
+    assert values(tmp_path, split, target, buffers, 1, ".cu") == split_result
     if target == "opengl":
         # Ordinary OpenGL arithmetic may contract. A user function name
         # must not change the result with either rounding choice.
         renamed = source.replace("f64(", "my_integer(")
         reference = values(tmp_path, renamed, target, buffers, 1, ".cu")
+        assert reference in (split_result, fused_result)
         assert values(tmp_path, source, target, buffers, 1, ".cu") == reference
     else:
         # CUDA rounds the exact sum once, independently of the OpenGL driver.
-        fused = float(Fraction(x) + Fraction(y) * Fraction(z))
-        assert fused != expected[0]
-        expected[0] = fused
-        assert values(tmp_path, source, target, buffers, 1, ".cu") == [expected, ITEMS]
+        assert values(tmp_path, source, target, buffers, 1, ".cu") == fused_result
 
 
 def test_overloads_by_the_type_of_64_bits(tmp_path):
