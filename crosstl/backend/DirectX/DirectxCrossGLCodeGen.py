@@ -1323,6 +1323,14 @@ class HLSLToCrossGLConverter(
             if common is not None:
                 left = self.convert_integer_operand(left, left_type, common)
                 right = self.convert_integer_operand(right, right_type, common)
+            # Assignment binds less tightly than ?: and a conditional
+            # used as the test would otherwise associate to the right.
+            if isinstance(expr.condition, (AssignmentNode, TernaryOpNode)):
+                condition = f"({condition})"
+            if isinstance(expr.true_expr, AssignmentNode):
+                left = f"({left})"
+            if isinstance(expr.false_expr, AssignmentNode):
+                right = f"({right})"
             return f"{condition} ? {left} : {right}"
 
         elif isinstance(expr, VectorConstructorNode):
