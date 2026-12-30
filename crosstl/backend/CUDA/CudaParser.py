@@ -44,6 +44,7 @@ from .parsing.struct_methods import CudaStructMethodMixin
 from .parsing.types import CudaTypeMixin
 from .parsing.variable_declarations import CudaVariableDeclarationMixin
 from .pragma_pack import PragmaPack
+from .template_type_names import TemplateTypeNames
 
 
 class CudaParser(
@@ -427,6 +428,7 @@ class CudaParser(
         self.current_token = tokens[0] if tokens else None
         self.pragma_pack = PragmaPack()
         self.type_aliases = set()
+        self.template_types = TemplateTypeNames([str(token[1]) for token in tokens])
         self.namespace_aliases = {}
         self.wmma_namespaces = set()
         self.struct_names = self.collect_struct_names()

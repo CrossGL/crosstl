@@ -17,6 +17,7 @@ class HipVariableDeclarationMixin:
         var_type = self.parse_variable_declaration_type(qualifiers, attributes)
         self.skip_newlines()
         var_type, name = self.parse_named_declarator(var_type)
+        self.value_names.declare(name)
         attributes.extend(self.skip_declarator_attribute_suffixes())
         self.skip_newlines()
 
@@ -158,6 +159,7 @@ class HipVariableDeclarationMixin:
             )
 
         var_type, name = self.parse_named_declarator(var_type)
+        self.value_names.declare(name)
         attributes.extend(self.skip_declarator_attribute_suffixes())
         self.skip_newlines()
         bitfield_width = self.parse_bitfield_width()
