@@ -13,13 +13,15 @@ _GROUPS = {
     "workgroup-size": "WorkgroupSize",
     "num-workgroups": "NumWorkgroups",
 }
-NAMES = {
+BUILTINS = {
     name + suffix: prefix + "BuiltIn." + group
     for name, group in _GROUPS.items()
     for suffix, prefix in (("", ""), ("-in-helper", "OpFunctionCall "))
 }
-# Eight groups cover 32 by 2 disjoint words. Only the native launch and
-# address change. The translated shaders must compute these addresses too.
+NAMES = BUILTINS | {"swizzle": "OpVectorShuffle"}
+
+# Eight groups cover 32 by 2 disjoint words. The translated shaders
+# must compute the native addresses too.
 GRID = ((32, 2, 1), (4, 2, 1))
 ES_GROUPS = 8
 ES_INDEX = "uint i = gl_GlobalInvocationID.x + 32u * gl_GlobalInvocationID.y;"
@@ -49,6 +51,13 @@ def samples(name, wide):
     import numpy as np
 
     lane = np.arange(64, dtype=np.int32)
+    if name == "swizzle":
+        # The original selects constants 3 and 1. In the second program
+        # every component holds the lane plus 64 times its component index.
+        # Weighting y by four distinguishes all 16 ordered component pairs.
+        values = lane.astype(np.float32)
+        expected = 5 * values + 448 if wide else np.full_like(values, 4)
+        return values, expected.view(np.uint32)
     x, y = lane % 32, lane // 32
     delta = {
         "local-invocation-id": x % 4 if wide else 0,
@@ -68,7 +77,7 @@ def grid(name, wide):
     return ((64,), (2,)) if name in exchanges.GROUPS else GRID
 
 
-def larger_group(probe, language):
+def larger_group(probe, language, *, swizzle=False):
     if language == "gles":
         size = (
             "local_size_x = 1, local_size_y = 1",
@@ -83,7 +92,20 @@ def larger_group(probe, language):
         )
     if probe.source.count(size[0]) != 1 or probe.source.count(index[0]) != 1:
         return ""
-    return probe.source.replace(*size).replace(*index)
+    native = probe.source.replace(*size).replace(*index)
+    if not swizzle:
+        return native
+    suffix = "f" if language == "opencl" else ""
+    # Keep both nested selections. With component spacing 64, even a
+    # different lane cannot accidentally yield the right component pair.
+    constants = ", ".join(f"{x}.0{suffix}" for x in (1, 2, 3))
+    inputs = ", ".join(f"fin[i] + {x}.0{suffix}" for x in (64, 128, 192))
+    select = "v.wzyx.x + v.xy.y"
+    if native.count(constants) != 1 or native.count(select) != 1:
+        return ""
+    return native.replace(constants, inputs).replace(
+        select, f"v.wzyx.x + 4.0{suffix} * v.xy.y"
+    )
 
 
 def _companion(row):

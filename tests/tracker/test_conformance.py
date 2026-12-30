@@ -7,7 +7,7 @@ import pytest
 
 from tests.conformance import scoreboard
 from tools.tracker import __main__ as cli
-from tools.tracker import engine
+from tools.tracker import engine, text
 from tools.tracker.model import items_of
 from tools.tracker.sources import conformance
 
@@ -47,6 +47,80 @@ def scan(*records, board=None, commit=""):
 def created(measured):
     actions, _ = engine.plan([measured], [])
     return engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+
+
+def test_parent_lists_deferred_failures_without_changing_the_filing_budget():
+    failed = result(
+        "driver-rejected",
+        case="g_wave_rotations",
+        language="glsl",
+        target="glsl",
+        runtime="opengl-llvmpipe",
+    )
+    native = dict(failed, route="reference")
+    relaxed = dict(failed, config="relaxed")
+    second = result("diverged", comparison={"reason": "private driver log"})
+    measured = scan(relaxed, failed, native, second)
+    assert measured.findings == scan(second, native, failed, relaxed).findings
+    (parent,), deferred = engine.plan([measured], [], new=0)
+    assert deferred == 2 and parent.key == "conformance"
+    assert "Each failing case is a sub-issue" not in parent.body
+    assert "private driver log" not in parent.body
+    assert "| `x_portable_pi` | CrossGL IR → Metal |" in parent.body
+    assert "| `g_wave_rotations` | GLSL → GLSL |" in parent.body
+    assert (
+        "`opengl-llvmpipe` | `vulkan1.1` | strict | driver-rejected | driver-rejected |"
+        in parent.body
+    )
+    assert (
+        "`opengl-llvmpipe` | `vulkan1.1` | relaxed | driver-rejected | — |"
+        in parent.body
+    )
+    assert len(items_of(parent.body)) == 3
+    assert items_of(parent.body) == set().union(
+        *(items_of(f.body) for f in measured.findings if f.parent)
+    )
+    known = engine.applied([], [(parent, 5410, 1)])
+    assert engine.plan([measured], known, new=0) == ([], 2)
+    actions, deferred = engine.plan([measured], known, new=1)
+    assert deferred == 1 and [a.key for a in actions] == ["conformance/x_portable_pi"]
+
+
+def test_parent_requires_the_measured_inputs_and_keeps_unverified_items():
+    failed = result("invalid")
+    native = dict(failed, route="reference", sourceSHA256="d" * 64)
+    other = result("timeout", target="hlsl", runtime="d3d12-warp")
+    baseline_scan = scan(failed, native, other)
+    parent = baseline_scan.findings[-1]
+    assert "| strict | invalid | — |" in parent.body
+    pending = created(baseline_scan)
+    edits, deferred = engine.plan([scan(failed)], pending)
+    assert not deferred and {e.key for e in edits} == {
+        "conformance",
+        "conformance/x_portable_pi",
+    }
+    for edit in edits:
+        assert edit.kind == "edit"
+        assert items_of(edit.body) == items_of(parent.body)
+        assert "earlier failures still need a result" in edit.body
+        assert "d3d12-warp" in edit.body
+    pending = engine.applied(pending, [(e, e.number, e.number) for e in edits])
+    assert engine.plan([scan(failed)], pending) == ([], 0)
+    assert engine.plan([scan(dict(failed, outcome="preserved"))], pending) == ([], 0)
+    closed, _ = engine.plan(
+        [scan(dict(failed, outcome="preserved"), dict(other, outcome="preserved"))],
+        pending,
+    )
+    assert len(closed) == 2 and all(a.kind == "close" for a in closed)
+
+
+def test_parent_bounds_the_display_without_truncating_recovery_markers():
+    rows = [result("invalid", case=f"case_{i:03d}") for i in range(text.LISTED + 2)]
+    parent = scan(*rows).findings[-1]
+    assert parent.body.count("| `case_") == text.LISTED
+    assert "2 more" in parent.body
+    assert len(items_of(parent.body)) == len(rows)
+    assert len(parent.body) < text.BODY_LIMIT
 
 
 def test_only_a_completed_device_comparison_or_broken_guard_gets_precedence():

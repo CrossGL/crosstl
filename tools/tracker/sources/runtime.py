@@ -6,7 +6,7 @@ import re
 import shlex
 from collections import defaultdict
 
-from tools.coverage import execution
+from tools.coverage import execution, opencl_compute
 from tools.coverage.report import independently_unrun, successful_executions
 
 from .. import coverage_revisions, text
@@ -87,6 +87,57 @@ def _finding(
     )
 
 
+# PoCL reports a raw driver exception after dispatch. These messages come
+# from the worker's preflight checks and incomplete readbacks instead.
+_POCL_CHECKS = (
+    "native ",
+    "its native ",
+    "the native ",
+    "the translation ",
+    "no native ",
+    "no PoCL ",
+    "no result from the OpenCL worker",
+    "cannot verify ",
+    "requires ",
+    "device lacks ",
+    "unverified ",
+    "incomplete ",
+)
+
+
+def _consistent_failure(feature: dict, runtime: str, status: str) -> bool:
+    """A typed failure asserts the reference ran. Its device log must agree."""
+    reasons = feature.get("unrun", [])
+    if (
+        feature.get("validation_timeout")
+        or not isinstance(reasons, list)
+        or not all(isinstance(reason, str) for reason in reasons)
+    ):
+        return False
+    # Keep legacy typed-only records. Never infer a failure from diagnostics,
+    # including quoted output below the first line or another device's reason.
+    prefix = f"on {runtime},"
+    headers = {
+        reason[len(prefix) :].partition("\n")[0].strip()
+        for reason in reasons
+        if reason.startswith(prefix)
+    }
+    if headers <= {status, f"the translation did not run ({status})"}:
+        return True
+    if (
+        status == "runtime-error"
+        and runtime.rsplit("-to-", 1)[-1] == opencl_compute.RUNTIME
+        and len(headers) == 1
+    ):
+        (message,) = headers
+        return bool(
+            message
+            and message not in execution.RUNTIME_FAILURES
+            and not message.startswith(_POCL_CHECKS)
+        )
+    return False
+
+
 def _scans(row: dict, repository: str, commit: str):
     """Observe each direction, runtime and feature independently, including after a partial rerun."""
     if row.get("executes") is not True or type(row.get("executed")) is not int:
@@ -121,8 +172,10 @@ def _scans(row: dict, repository: str, commit: str):
         for runtime, status in errors.items():
             if (
                 runtime not in ran
+                and isinstance(runtime, str)
                 and isinstance(status, str)
                 and status in execution.RUNTIME_FAILURES
+                and _consistent_failure(feature, runtime, status)
             ):
                 observed[runtime].add(item)
                 failed[runtime][item] = (feature, status)
