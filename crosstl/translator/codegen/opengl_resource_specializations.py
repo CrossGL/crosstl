@@ -2,7 +2,7 @@
 
 import re
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 
 from ..ast import (
     ArrayAccessNode,
@@ -27,6 +27,8 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
+from ..semantics.builtin_function_names import GLSL_FUNCTION_NAMES
+from ..semantics.written_stage_inputs import INTRINSIC_OUTPUT_ARGUMENTS
 from .array_utils import (
     evaluate_literal_int_expression,
     split_array_type_suffix,
@@ -386,9 +388,13 @@ class OpenGLResourceSpecializationMixin:
             if signature in seen_signatures:
                 continue
             seen_signatures.add(signature)
-            prototype = deepcopy(function)
-            prototype.name = target_name
+            # Copy the signature without traversing the definition. A parameter's
+            # parent can point back to the function, so redirect that link too.
+            prototype = copy(function)
             prototype.body = None
+            fields = vars(prototype)
+            fields.update(deepcopy(fields, {id(function): prototype}))
+            prototype.name = target_name
             declarations += self.generate_function(
                 prototype,
                 stage_context=stage_context,
@@ -1163,8 +1169,14 @@ class OpenGLResourceSpecializationMixin:
                 "step",
             }
         )
-        return function_name in readonly_names or function_name in (
+        if function_name in readonly_names or function_name in (
             glsl_call_names_resolving_to(self, "fixed-array-readonly", readonly_names)
+        ):
+            return True
+        return function_name.startswith("as_type<") or (
+            function_name in GLSL_FUNCTION_NAMES
+            and function_name not in INTRINSIC_OUTPUT_ARGUMENTS
+            and not function_name.startswith("atomic")
         )
 
     def glsl_fixed_array_mutation_callee(

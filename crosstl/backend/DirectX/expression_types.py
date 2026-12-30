@@ -28,6 +28,7 @@ from .function_templates import split_templated_name
 __all__ = [
     "SCALAR_TYPES",
     "ExpressionTypes",
+    "is_untyped_literal",
     "numeric_shape",
     "numeric_type",
 ]
@@ -151,8 +152,32 @@ def _operand_shape(left, right):
     return tuple(min(pair) for pair in zip(left, right))
 
 
-def _is_plain_literal(node):
-    return type(node) in (int, float)
+# Intrinsics that give literals a literal result: ``max(1, 2)`` has no type of its own either.
+_LITERAL_CALLS = frozenset({"abs", "clamp", "max", "min"})
+
+
+def is_untyped_literal(node, suffixes=False):
+    """Whether ``node`` is made of literals without a suffix, which take the type of the operand beside them.
+
+    With ``suffixes`` the literals can have one, so ``-0.1f`` is one too.
+    """
+    if isinstance(node, UnaryOpNode):
+        return node.op in {"+", "-", "~"} and is_untyped_literal(node.operand, suffixes)
+    if isinstance(node, BinaryOpNode):
+        if node.op in _COMPARISONS or node.op == ",":
+            return False
+        operands = [node.left, node.right]
+    elif isinstance(node, TernaryOpNode):
+        operands = [node.true_expr, node.false_expr]
+    elif isinstance(node, FunctionCallNode):
+        if node.name not in _LITERAL_CALLS:
+            return False
+        operands = node.args
+    else:
+        return type(node) in (int, float) or (
+            suffixes and isinstance(node, (FloatLiteral, IntegerLiteral))
+        )
+    return all(is_untyped_literal(operand, suffixes) for operand in operands)
 
 
 class ExpressionTypes:
@@ -240,10 +265,10 @@ class ExpressionTypes:
             return None
         both_floating = a[0] in _FLOATING and b[0] in _FLOATING
         # An unsuffixed literal takes the type of an operand of its own kind.
-        if _is_plain_literal(left) and (both_floating or a[0] == "int"):
+        if is_untyped_literal(left) and (both_floating or a[0] == "int"):
             if b[0] != "bool":
                 return numeric_type(b[0], dims), ()
-        if _is_plain_literal(right) and (both_floating or b[0] == "int"):
+        if is_untyped_literal(right) and (both_floating or b[0] == "int"):
             if a[0] != "bool":
                 return numeric_type(a[0], dims), ()
         scalar = max(a[0], b[0], key=_CONVERSION_ORDER.index)
@@ -343,7 +368,7 @@ class ExpressionTypes:
             dims = _operand_shape(dims, shape[1])
             if dims is None:
                 return None
-            if _is_plain_literal(argument) and result is not None:
+            if is_untyped_literal(argument) and result is not None:
                 if shape[0] == "int" or result in _FLOATING:
                     continue
             if result is None or _CONVERSION_ORDER.index(

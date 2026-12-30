@@ -68,6 +68,7 @@ from .OpenglAst import (
 from .scoped_atomics import import_scoped_atomic_call
 from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
+from .side_effects import has_side_effects
 from .sparse_textures import import_sparse_texture_call
 from .std140_element_strides import std140_stride_is_std430_stride
 from .subgroup_import import ARB_BALLOT_VARIABLES, import_subgroup_call
@@ -2669,10 +2670,22 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 target = self.generate_expression(lhs)
                 return f"buffer_dimensions({structured_length}, {target})"
 
+            if op != "=" and self.is_structured_buffer_access(lhs):
+                user_functions = {
+                    name for name, _ in self.user_function_reference_parameters
+                }
+                if has_side_effects(lhs, user_functions):
+                    # A load and a store would evaluate the index twice.
+                    self.mark_structured_element_reference(lhs)
+                    left_expr = self.generate_expression(lhs)
+                    return f"{left_expr} {op} {self.generate_expression(rhs)}"
+
             structured_access = self.structured_buffer_access_parts(lhs)
             if structured_access is not None:
                 buffer_expr, index_expr = structured_access
                 value = self.generate_expression(rhs)
+                if op != "=" and isinstance(rhs, AssignmentNode):
+                    value = f"({value})"
                 if op != "=":
                     compound_ops = {
                         "+=": "+",

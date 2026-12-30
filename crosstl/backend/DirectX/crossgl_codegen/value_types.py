@@ -464,7 +464,7 @@ class ValueTypeMixin:
         if operator in {"<", "<=", ">", ">=", "==", "!="}:
             base = "bool"
         elif operator in {"<<", ">>"}:
-            base = self.integer_scalar_raw_type(left[0], max(32, left[1]))
+            base = self.integer_scalar_raw_type(left[0], left[1])
         else:
             # Preserve the native DXC conversion contract, including its unsigned
             # preference across widths, before entering the C-family IR.
@@ -475,12 +475,12 @@ class ValueTypeMixin:
                 )
                 else ArithmeticScalarKind.SIGNED_INTEGER
             )
-            base = self.integer_scalar_raw_type(kind, max(32, left[1], right[1]))
+            base = self.integer_scalar_raw_type(kind, max(left[1], right[1]))
         return base + (str(lanes) if lanes > 1 else "")
 
     def integer_scalar_raw_type(self, kind, bits):
         prefix = "uint" if kind == ArithmeticScalarKind.UNSIGNED_INTEGER else "int"
-        return prefix + ("64_t" if bits == 64 else "")
+        return prefix + (f"{bits}_t" if bits in {16, 64} else "")
 
     def wide_integer_common_type(self, left_type, right_type, operator):
         shapes = [

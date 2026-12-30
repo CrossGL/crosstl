@@ -177,7 +177,7 @@ def _verdict(result: Result) -> dict:
         # out of merged evidence from a separately measured Vulkan row.
         **(
             {"unrun": [result.unrun]}
-            if result.unrun and result.unrun != execution.vulkan_fragments.NOT_SELECTED
+            if result.unrun and result.unrun != execution.vulkan_draws.NOT_SELECTED
             else {}
         ),
         **(
@@ -219,7 +219,7 @@ def _pairs(
                 "validator": validators.TOOLS[target],
                 **_execution(
                     execution.runs_pair(source, target)
-                    or execution.gles_from_opencl.supports(source, target)
+                    or (source, target) in execution.DIRECT_PAIRS
                     or execution.stands_in(source, target)
                     or execution.webgl_pairs.supports(source, target),
                     group,
@@ -324,7 +324,7 @@ def build(
         # HLSL features that need shader model 6.10 are checked by DXC's Shader Model 6.10 preview.
         | ({"dxc-preview"} if "hlsl" in languages else set())
         | ({"spirv-dis"} if set(languages) & set(lowering.SPIRV_COMPILERS) else set())
-        | execution.vulkan_fragments.tools(results)
+        | execution.vulkan_draws.tools(results)
         # GLSL constructs use glslang. The rest use DXC or slangc.
         | (
             {"glslangValidator", "dxc", "slangc", "spirv-dis"}

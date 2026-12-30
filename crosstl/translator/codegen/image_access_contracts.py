@@ -739,15 +739,16 @@ def unsupported_multisample_image_store_expression(backend_name, resource_type):
 
 
 def image_atomic_helper_descriptor_fields(
-    operation, component_type, suffix_family, coord_type
+    operation, component_type, suffix_family, coord_type, exchanges_floats=False
 ):
     """Return shared descriptor fields for backend image atomic helpers."""
-    if component_type not in {"int", "uint"} or not suffix_family or not coord_type:
+    prefixes = {"int": "i", "uint": "u"}
+    if exchanges_floats and operation == "imageAtomicExchange":
+        prefixes["float"] = "f"
+    if component_type not in prefixes or not suffix_family or not coord_type:
         return None
     return {
-        "helper_name": (
-            f"{operation}_{'i' if component_type == 'int' else 'u'}" f"{suffix_family}"
-        ),
+        "helper_name": f"{operation}_{prefixes[component_type]}{suffix_family}",
         "return_type": component_type,
         "coord_type": coord_type,
     }
@@ -1772,7 +1773,7 @@ def texture_compare_projected_coordinate_error(backend_name):
             "vec4 projection coordinates"
         ),
         "DirectX": (
-            "requires Texture2D vec3/vec4 or Texture2DArray "
+            "requires Texture1D vec2/vec4, Texture2D vec3/vec4 or Texture2DArray "
             "vec4 projection coordinates"
         ),
         "Metal": (
@@ -2069,6 +2070,17 @@ def texture_query_lod_zero_value(backend_name):
     if backend_name == "DirectX":
         return "float2(0.0, 0.0)"
     return "float2(0.0)"
+
+
+def query_lod_coordinate_fits(coord_dimension, expected_dimension, swizzle):
+    """Whether a textureQueryLod coordinate has the width that ``texture()`` takes, or that width without the layer.
+
+    GLSL passes no layer (GLSL 4.60 section 8.9.1), and neither do HLSL and MSL. CrossGL accepts it as well.
+    ``swizzle`` is the backend's :func:`texture_query_lod_coordinate_swizzle`, ``None`` for a texture without layers.
+    """
+    return coord_dimension == expected_dimension or (
+        swizzle is not None and coord_dimension == len(swizzle)
+    )
 
 
 def texture_query_lod_coordinate_swizzle(backend_name, texture_type):

@@ -120,7 +120,7 @@ def compile_metal(tmp_path, source):
 def translate(tmp_path, source, name="probe.tese"):
     path = tmp_path / name
     path.write_text(source)
-    return crosstl.translate(str(path), backend="metal")
+    return crosstl.translate(str(path), backend="metal", format_output=False)
 
 
 def test_triangles_become_a_patch_function_of_the_draws_patch_size(tmp_path):
@@ -214,6 +214,16 @@ def test_a_control_stage_fixes_the_patch_size():
             "gl_ClipDistance",
         ),
         (
+            GL_IN.replace("gl_in[0].gl_Position", "vec4(gl_PatchVerticesIn)")
+            .replace("gl_in[1].gl_Position", "vec4(1.0)")
+            .replace("gl_in[2].gl_Position", "vec4(2.0)"),
+            "no control point",
+        ),
+        (
+            TRIANGLES.replace("in vec4 extra", "in vec4 extra[30]"),
+            "take attribute 30, and Metal has 31|claim the same location",
+        ),
+        (
             TRIANGLES.replace("patchIndex = gl_PrimitiveID;", "vec4 all[] = position;"),
             "other than through a subscript",
         ),
@@ -286,3 +296,102 @@ def test_functions_use_the_stage_and_parts_take_attributes(tmp_path):
 def test_the_length_of_the_points_is_glsls_largest_patch(tmp_path):
     source = TRIANGLES.replace("= gl_PrimitiveID;", "= position.length();")
     assert "patchIndex = 32;" in translate(tmp_path, source)
+
+
+HELPERS = """#version 460
+layout(triangles, equal_spacing, ccw) in;
+layout(location = 0) in vec3 color[];
+layout(location = 1) patch in vec4 extra;
+layout(location = 0) out vec4 shade;
+layout(location = 1) out float order;
+vec4 weights(vec4 a, vec4 b, vec4 c) {
+    return gl_TessCoord.x * a + gl_TessCoord.y * b + gl_TessCoord.z * c;
+}
+vec4 place(float lift) {
+    return weights(gl_in[0].gl_Position, gl_in[1].gl_Position, gl_in[2].gl_Position) + extra * lift;
+}
+float scaled(vec4 extra, float shade) { return extra.x * shade; }
+void finish(float value) {
+    shade = vec4(color[0], value);
+    order = float(gl_PrimitiveID + gl_PatchVerticesIn);
+}
+void main() {
+    gl_Position = place(2.0);
+    finish(scaled(vec4(3.0), 4.0));
+}
+"""
+
+
+def test_helpers_take_the_stage_values_they_use(tmp_path):
+    code = translate(tmp_path, HELPERS)
+
+    def parameters(name):
+        return re.search(rf"\b{name}\(([^)]*)\) \{{", code).group(1)
+
+    assert "float3 _crossglTessCoord" in parameters("weights")
+    # What a helper hands on to another one it needs too.
+    for value in ("_crossglTessCoord", "_crossglPoints[32]", "_crossglConstants"):
+        assert value in parameters("place")
+    assert "thread main_TessellationOutput& _crossglOutput" in parameters("finish")
+    assert "int _crossglPatchVertices" in parameters("finish")
+    # A parameter with the name of a stage variable is the helper's own.
+    assert parameters("scaled") == "float4 extra_1, float shade_1"
+    assert "return extra_1.x * shade_1;" in code
+    assert re.search(r"scaled\(float4\(3\.0\), 4\.0\)", code)
+    assert "int _crossglPatchVertices = int(_crossglPatch.points.size());" in code
+    compile_metal(tmp_path, code)
+
+
+SHARED = """
+shader main {
+    vec4 first() { return gl_TessCoord.xyzx; }
+    vertex {
+        vec4 main() @gl_Position { return first(); }
+    }
+    tessellation_evaluation {
+        layout(triangles) in;
+        float4 gl_Position @output @gl_Position;
+        void main() { gl_Position = first(); }
+    }
+}
+"""
+
+
+def test_a_helper_that_two_stages_share_may_not_read_stage_variables():
+    with pytest.raises(MetalPostTessellationError, match="another stage calls it too"):
+        MetalCodeGen().generate(parse(SHARED))
+
+
+PARTS = """#version 460
+layout(triangles, equal_spacing, ccw) in;
+struct Patch { float edge; vec2 inner[2]; };
+layout(location = 0) in vec4 position[];
+layout(location = 1) in Patch corner[];
+layout(location = 4) in mat3 frame[];
+layout(location = 7) patch in vec4 tint[2];
+layout(location = 0) out vec4 shade;
+void main() {
+    shade = tint[1] + vec4(frame[1] * vec3(corner[2].inner[1], corner[0].edge), 1.0);
+    gl_Position = position[0] * gl_TessCoord.x;
+}
+"""
+
+
+def test_structures_arrays_and_matrices_take_an_attribute_for_each_part(tmp_path):
+    code = translate(tmp_path, PARTS)
+
+    for attribute in (
+        "float4 position [[attribute(0)]];",
+        "float corner_edge [[attribute(1)]];",
+        "float2 corner_inner_0 [[attribute(2)]];",
+        "float2 corner_inner_1 [[attribute(3)]];",
+        "float3 frame_0 [[attribute(4)]];",
+        "float3 frame_2 [[attribute(6)]];",
+        "float4 tint_0 [[attribute(7)]];",
+        "float4 tint_1 [[attribute(8)]];",
+    ):
+        assert attribute in code
+    assert re.search(r"\]\.corner\.inner\[1\] = .*\.corner_inner_1;", code)
+    assert re.search(r"\]\.frame\[2\] = .*\.frame_2;", code)
+    assert re.search(r"\.tint\[1\] = _crossglPatch\.tint_1;", code)
+    compile_metal(tmp_path, code)

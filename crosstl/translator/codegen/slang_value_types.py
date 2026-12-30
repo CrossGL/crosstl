@@ -246,6 +246,25 @@ class SlangValueTypesMixin:
                 }
         return None
 
+    def converts_components(self, result_type, expected_type):
+        """Whether Slang converts ``result_type`` to ``expected_type`` by component, and no fraction is lost."""
+        types = []
+        for type_name in (result_type, expected_type):
+            info = self.vector_value_info(type_name)
+            if info is not None:
+                types.append((info["component_type"], info["size"]))
+            elif self.is_scalar_value_type(type_name):
+                types.append((self.convert_type(type_name), 1))
+            else:
+                return False
+        (component, size), (expected, expected_size) = types
+        whole = {"int", "uint"}
+        return (
+            size == expected_size
+            and "bool" not in (component, expected)
+            and (component in whole or expected not in whole)
+        )
+
     def generate_bool_vector_select_expression(
         self, condition_expr, true_expr, false_expr
     ):

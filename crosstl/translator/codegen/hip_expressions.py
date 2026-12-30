@@ -410,7 +410,7 @@ class HipExpressionMixin:
         return f"(({const}{pointee}*)({self.visit(node.expression)}))"
 
     def visit_PointerAccessNode(self, node) -> str:
-        pointer_expr = self.visit(getattr(node, "pointer_expr", None))
+        pointer_expr = postfix_operand(self.visit(node.pointer_expr))
         return f"{pointer_expr}->{node.member}"
 
     def generate_vector_swizzle(self, node, object_expr):

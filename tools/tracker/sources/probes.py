@@ -552,9 +552,12 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     """A linked ES reference failed one of the host's resource-specific checks."""
     name = probe.name
     layout = "its native probe has an invalid layout: "
-    for host in (gles_fragments, gles_feedback):
-        if name in host.PROBES and probe.category == host.PROBES[name]:
-            return message == host.NATIVE_MISMATCH and not detail
+    for probes, mismatch in (
+        (gles_fragments.PROBES, gles_fragments.NATIVE_MISMATCH),
+        *gles_feedback.STAGES.values(),
+    ):
+        if name in probes and probe.category == probes[name]:
+            return message == mismatch and not detail
     if name in gles_atomics.OPERATIONS:
         return probe.category == "function" and message in {
             "native atomic update differs from the expected words",

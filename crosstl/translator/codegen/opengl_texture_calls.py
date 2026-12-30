@@ -54,6 +54,7 @@ from .image_access_contracts import (
     operation_argument_type_error,
     operation_dimension_argument_error,
     projected_texture_extra_argument_count_error,
+    query_lod_coordinate_fits,
     requires_integer_coordinate,
 )
 from .image_access_contracts import (
@@ -639,7 +640,13 @@ class OpenGLTextureCallMixin:
                     self.type_name_string(coord_type),
                 )
             )
-        if coord_dimension == expected_dimension:
+        if query_lod_coordinate_fits(
+            coord_dimension,
+            expected_dimension,
+            texture_query_lod_coordinate_swizzle(
+                "GLSL", self.resource_base_type(texture_type)
+            ),
+        ):
             return
         raise OpenGLRefusal(
             texture_query_lod_coordinate_dimension_error(
@@ -923,9 +930,17 @@ class OpenGLTextureCallMixin:
             return f"{expression}.{component}"
         return f"({expression}).{component}"
 
-    def texture_query_lod_coordinate(self, texture_type, coord):
+    def texture_query_lod_coordinate(self, texture_type, coord, func_name, args):
+        """``coord`` without the layer of an array texture, which the source may have left out."""
         texture_type = self.resource_base_type(texture_type)
         swizzle = texture_query_lod_coordinate_swizzle("GLSL", texture_type)
+        index = texture_query_lod_coordinate_argument_index(
+            func_name, self.texture_call_uses_explicit_sampler(args), len(args)
+        )
+        if swizzle and index is not None:
+            given = self.expression_result_type(args[index])
+            if self.query_lod_coordinate_dimension(given) == len(swizzle):
+                return coord
         if swizzle:
             return self.vector_component(coord, swizzle)
         return coord
@@ -1086,6 +1101,8 @@ class OpenGLTextureCallMixin:
             "usampler2D",
             "usampler3D",
             "usampler2DArray",
+            "sampler1DShadow",
+            "sampler1DArrayShadow",
             "sampler2DShadow",
             "sampler2DArrayShadow",
         }

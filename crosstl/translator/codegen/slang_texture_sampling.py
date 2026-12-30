@@ -1,7 +1,5 @@
 """Texture offsets, projection, gather and comparison in the Slang generator, with their rank and type checks."""
 
-import re
-
 from ..ast import LiteralNode
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -165,15 +163,8 @@ class SlangTextureSamplingMixin:
         ):
             return None
         result_type = self.convert_type(result_type)
-        # Metal's texture2d<half> reads halves, and HLSL adds the integers of a texel to floats: Slang converts
-        # between numeric vectors of one size.
-        numeric = {
-            result_type.replace(kind, other)
-            for kind in ("float", "int", "uint")
-            if re.fullmatch(rf"{kind}[234]?", result_type)
-            for other in ("float", "half", "int", "uint")
-        }
-        if expected_type == result_type or expected_type in numeric:
+        # Metal's texture2d<half> reads halves, and HLSL reads integer texels into floats.
+        if self.converts_components(result_type, expected_type):
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
@@ -388,13 +379,17 @@ class SlangTextureSamplingMixin:
         )
 
     def projected_texture_accepts_resource(self, texture_node):
-        resource_type = self.resource_base_type(self.get_expression_type(texture_node))
+        resource_type = self.sampled_texture_shape_type(
+            self.get_expression_type(texture_node)
+        )
         if resource_type is None:
             return True
         return resource_type in {"sampler1D", "sampler2D", "sampler3D"}
 
     def projected_texture_coord(self, texture_node, coord_node, coord):
-        resource_type = self.resource_base_type(self.get_expression_type(texture_node))
+        resource_type = self.sampled_texture_shape_type(
+            self.get_expression_type(texture_node)
+        )
         coord_type = self.resource_base_type(
             self.get_expression_type(coord_node)
             or self.type_name_string(self.expression_result_type(coord_node))
