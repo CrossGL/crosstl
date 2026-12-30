@@ -2,9 +2,10 @@
 
 NVIDIA's headers declare many small functions on packed integers and half-precision values. The importers write the
 common ones as CrossGL expressions. The definition of each other one is CUDA source (:mod:`.packed_integers`,
-:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`, :mod:`.matrix_instructions`), and :func:`define_library_functions` reads
-it with the program: ``__vsubss4(a, b)`` calls the function ``cgl_vsubss4``, because GLSL and C++ reserve names
-with two underscores. A function that the program defines itself stays the one it calls.
+:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`, :mod:`.matrix_instructions`,
+:mod:`.ptx_instructions`), and :func:`define_library_functions` reads it with the program: ``__vsubss4(a, b)`` calls the
+function ``cgl_vsubss4``, because GLSL and C++ reserve names with two underscores. A function that the program defines
+itself stays the one it calls.
 """
 
 from __future__ import annotations
@@ -16,6 +17,12 @@ from .math_functions import math_definition
 from .matrix_instructions import matrix_instruction_definition
 from .minifloats import _PROGRAM_LISTS, _walk
 from .packed_integers import packed_integer_definition
+from .ptx_instructions import (
+    assign_ptx_result,
+    is_ptx_function,
+    ptx_function_name,
+    ptx_instruction_definition,
+)
 
 __all__ = ["define_library_functions", "drop_inlined_instructions"]
 
@@ -78,6 +85,16 @@ def define_library_functions(program, type_of, parse) -> bool:
         for caller, node in _calls(pending):
             name = node.name.removeprefix("::")
             if name in defined:
+                continue
+            if is_ptx_function(name):
+                # Another type of an operand holds the same bits: a function for each.
+                result, *types = (type_of(item, caller) for item in node.args)
+                key = name, tuple(types)
+                if key not in made:
+                    count = sum(other == name for other, _ in made)
+                    made[key] = ptx_function_name(name, count)
+                    sources.append(ptx_instruction_definition(name, made[key], types))
+                assign_ptx_result(node, name, made[key], result)
                 continue
             matrix = matrix_instruction_definition(name)
             if matrix:

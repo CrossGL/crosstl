@@ -29,6 +29,7 @@ from ..descriptor_heaps import DESCRIPTOR_HEAPS, lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
 from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
+from ..empty_constructors import fill_empty_constructors
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
@@ -130,6 +131,9 @@ def _refuse_kernel_libraries(program, report, entry_point) -> None:
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    # This refusal does not depend on what a pass writes, so it comes before the time that the passes take.
+    if report.may_use(("__trap",)):
+        refuse_device_traps(program, report, entry_point)
     drop_host_functions(program, report.target)
     lower_exported_opencl_math(program, report)
     if report.may_use(INLINE_REQUIREMENT_ATTRIBUTES):
@@ -235,8 +239,6 @@ def run(program, report, entry_point=None) -> None:
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
-        if report.may_use(("__trap",)):
-            refuse_device_traps(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
@@ -247,6 +249,7 @@ def run(program, report, entry_point=None) -> None:
         report.target,
         uses_types=report.may_use_part("half", "f16", "float16", "double", "f64"),
     )
+    fill_empty_constructors(program, report.target)
     pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)

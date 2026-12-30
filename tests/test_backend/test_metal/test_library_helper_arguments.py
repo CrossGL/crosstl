@@ -288,8 +288,8 @@ template [[host_name("a")]] kernel void k<true, float>(device float* o [[buffer(
 template [[host_name("b")]] kernel void k<false, float2>(device float2* o [[buffer(0)]], uint i [[thread_position_in_grid]]);
 """,
     )
-    assert re.search(r"void tile_true_float\w*\(device float\* a", output)
-    assert re.search(r"void tile_false_float2\w*\(.*device float2\*", output)
+    assert re.search(r"void tile_true\w*\(device float\* a", output)
+    assert re.search(r"void tile_false\w*\(.*device float2\*", output)
 
 
 TILES = """

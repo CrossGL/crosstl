@@ -39,6 +39,7 @@ from .hub_types import call_name, is_pure_callee, iter_functions
 from .rewrite import child_values, clone
 from .static_locals import zero_value
 from .uniform_functions import uniform_functions
+from .unwritten_buffers import unwritten_buffers
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
 from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 
@@ -530,8 +531,8 @@ class _Uniformity:
             self._uneven_jump(statement, True) for statement in _statements(loop.body)
         )
 
-    def _uneven_jump(self, statement, same):
-        if isinstance(statement, _JUMPS):
+    def _uneven_jump(self, statement, same, jumps=_JUMPS):
+        if isinstance(statement, jumps):
             return not same
         if isinstance(statement, _LOOPS):
             return False
@@ -540,10 +541,13 @@ class _Uniformity:
                 self.value(condition)
                 for condition in [statement.condition, *statement.else_if_conditions]
             )
-        elif isinstance(statement, (A.SwitchNode, A.MatchNode)):
+        elif isinstance(statement, A.SwitchNode):
+            # A break in it ends its own cases, not a turn of the loop.
+            same, jumps = same and self.value(statement.expression), A.ContinueNode
+        elif isinstance(statement, A.MatchNode):
             same = False
         return any(
-            self._uneven_jump(child, same) for child in self._children(statement)
+            self._uneven_jump(child, same, jumps) for child in self._children(statement)
         )
 
 
@@ -1119,7 +1123,7 @@ def _rewrite_exits(program, target, kernels, facts, functions=None, uniformity=N
 def _uniform_parameters(facts, entry):
     """The parameters of a kernel that hold one value in the workgroup."""
     unwritten = _unwritten_parameters(facts, entry)
-    return {
+    return unwritten_buffers(entry) | {
         parameter.name
         for parameter in entry.parameters or []
         if _uniform_memory(parameter.param_type)

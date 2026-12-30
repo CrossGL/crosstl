@@ -1142,16 +1142,18 @@ class TestCudaParser:
         parser = CudaParser(tokens)
         ast = parser.parse()
 
-        block = ast.structs[0]
+        rows, block = ast.structs[:2]
         assert [member.name for member in block.members] == [
             "col0",
             "col1",
-            "row",
-            "indices",
+            "cgl_union0",
         ]
-        assert block.members[2].vtype == "unsigned char[4]"
-        assert block.members[3].vtype == "unsigned int"
-        assert [struct.name for struct in ast.structs[1:]] == [
+        assert block.members[2].vtype == rows.name == "BlockDXT1_cgl_union0_type"
+        assert [(member.vtype, member.name) for member in rows.members] == [
+            ("unsigned char[4]", "row"),
+            ("unsigned int", "indices"),
+        ]
+        assert [struct.name for struct in ast.structs[2:]] == [
             "Segmentation_Level",
             "Segmentation",
         ]
@@ -3214,14 +3216,17 @@ class TestCudaParser:
         parser = CudaParser(tokens)
         ast = parser.parse()
 
-        payload, packet = ast.structs[:2]
+        payload, number, packet = ast.structs
         assert packet.name == "Packet"
         assert [(member.vtype, member.name) for member in packet.members] == [
             ("int", "header"),
             ("Packet_payload_type", "payload"),
-            ("int", "i"),
-            ("float", "f"),
+            ("Packet_cgl_union0_type", "cgl_union0"),
         ]
+        assert number.name == "Packet_cgl_union0_type"
+        assert number.is_union
+        assert [member.name for member in number.members] == ["i", "f"]
+        assert number.attributes == ["alignas(8)"]
         assert payload.name == "Packet_payload_type"
         assert payload.attributes == ["__align__(16)"]
 
@@ -3882,7 +3887,7 @@ class TestCudaParser:
             asm volatile("bar.sync 0;");
             asm("mov.u32 %0, %%tid.x;" : "=r"(lane));
             asm volatile(
-                "add.u32 %0, %1, 1;"
+                "ld.global.u32 %0, [%1];"
                 : [result] "=r"(lane)
                 : [source] "r"(in)
                 : "memory"

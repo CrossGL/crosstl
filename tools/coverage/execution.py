@@ -1493,7 +1493,9 @@ def _case(
                 _ROUNDING * _LARGEST_DOT,
             )
         if classification is not None:
-            return float_predicates.check_native(classification, output, _UNWRITTEN)
+            return float_predicates.check_native(
+                classification, capture[identity], _UNWRITTEN, THREADS, WORDS
+            )
         if reads_storage:
             if output.shape != (out_count,):
                 return False, {"reason": "the storage probe has an incomplete readback"}

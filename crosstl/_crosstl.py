@@ -11,8 +11,9 @@ import os
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
+from .kept_templates import KEEPING_TARGETS, read_with_templates
 from .output_target import target_for_output
 from .translator.codegen import (
     backend_names,
@@ -330,6 +331,30 @@ def _normalize_import(program, source, target):
     return normalize_opencl_intermediate_for_target(program)
 
 
+class _SourceText(NamedTuple):
+    """A source and what its reader needs."""
+
+    text: str
+    defines: Any
+    source_options: Any
+
+
+def _crossgl_text(source_spec, ast, source, file_path):
+    """The CrossGL program that the CrossGL target returns for ``ast``."""
+    codegen = source_spec.create_reverse_codegen(source.source_options)
+    if codegen is None:
+        raise ValueError(f"Reverse translation not supported for: {file_path}")
+    if source_spec.name == "opencl":
+        codegen.normalize_target_safe_cgl = True
+    lower_default_arguments(ast)
+    generated_code = codegen.generate(ast)
+    pragma = rule_pragma(source_spec.name)
+    if pragma is None:
+        return generated_code
+    # The CrossGL program keeps the rule families of the language it came from (rule_pragmas.py).
+    return f"{pragma}\n{generated_code}"
+
+
 def _target_program(
     file_path,
     backend,
@@ -402,14 +427,10 @@ def _target_program(
         entry_point=entry_point,
     )
 
-    if source_spec.name == "metal" and normalized_backend not in {
-        "cgl",
-        "crossgl",
-        "metal",
-    }:
+    def instantiated(every_template=False):
         from .project.pipeline import materialize_metal_source_for_target
 
-        materialized_source = materialize_metal_source_for_target(
+        return materialize_metal_source_for_target(
             source=shader_code,
             file_path=file_path,
             target=normalized_backend,
@@ -417,19 +438,20 @@ def _target_program(
             defines=defines,
             source_options=source_options,
             entry_points=entry_points or ([entry_point] if entry_point else []),
+            every_template=every_template,
         )
-        if materialized_source is not None:
-            shader_code = materialized_source.text
-            defines = materialized_source.defines
-            source_options = materialized_source.source_options
 
-    def parsed():
+    given = _SourceText(shader_code, defines, source_options)
+    if source_spec.name == "metal":
+        given = instantiated() or given
+
+    def parsed(source=given):
         return source_spec.parse(
-            shader_code,
+            source.text,
             file_path=file_path,
             include_paths=include_paths,
-            defines=defines,
-            source_options=source_options,
+            defines=source.defines,
+            source_options=source.source_options,
         )
 
     target = _TargetProgram(requested_backend, normalized_backend)
@@ -439,60 +461,55 @@ def _target_program(
             target.code = shader_code
             return target
     else:
-        if normalized_backend in ["cgl", "crossgl"]:
-            ast = parsed()
-            codegen = source_spec.create_reverse_codegen(source_options)
-            if codegen is None:
-                raise ValueError(f"Reverse translation not supported for: {file_path}")
-            if source_spec.name == "opencl":
-                codegen.normalize_target_safe_cgl = True
-            lower_default_arguments(ast)
-            generated_code = codegen.generate(ast)
-            pragma = rule_pragma(source_spec.name)
-            if pragma is not None:
-                # The CrossGL program keeps the rule families of the language it came from (rule_pragmas.py).
-                generated_code = f"{pragma}\n{generated_code}"
-            cgl_spec = SOURCE_REGISTRY.get("cgl")
-            if not cgl_spec:
-                raise ValueError("CrossGL parser not available for validation")
-            # An importer's output that CrossGL cannot parse is refused here, as it is on the way to any other
-            # target, instead of being returned as CrossGL.
-            cgl_ast = cgl_spec.parse(
-                generated_code,
-            )
+        to_crossgl = normalized_backend in ["cgl", "crossgl"]
+        cgl_spec = SOURCE_REGISTRY.get("cgl")
+        if not cgl_spec:
+            raise ValueError("CrossGL parser not available for the import")
+
+        def imported(source=given):
+            """The source in CrossGL, as text and as a program."""
+            if to_crossgl:
+                code = _crossgl_text(source_spec, parsed(source), source, file_path)
+            else:
+                # A library imported for linking or a selected entry needs normal name resolution.
+                whole = not (imported_only or linked_sources or entry_points)
+                ast = None
+                if whole and entry_point is None:
+                    ast = check_kernel_stages(
+                        source_spec.name, normalized_backend, lambda: parsed(source)
+                    )
+                # Translate to CrossGL first, then to target backend
+                code = imported_crossgl(
+                    source_spec,
+                    source.text,
+                    ast=ast,
+                    file_path=file_path,
+                    include_paths=include_paths,
+                    defines=source.defines,
+                    source_options=source.source_options,
+                    target=normalized_backend,
+                )
+            if code is None:
+                raise ValueError(
+                    f"Unsupported translation scenario: {file_path} to {backend}"
+                )
+            # An importer's output that CrossGL cannot parse is refused here, also where it is the result.
+            return code, cgl_spec.parse(code)
+
+        if source_spec.name == "metal" and normalized_backend in KEEPING_TARGETS:
+            every_template = functools.partial(instantiated, every_template=True)
+            code, cgl_ast = read_with_templates(imported, every_template)
+        else:
+            code, cgl_ast = imported()
+        if to_crossgl:
             if source_spec.name == "opencl":
                 from .backend.OpenCL.target_lowering import (
                     validate_opencl_intermediate_for_target,
                 )
 
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
-            target.code = generated_code
+            target.code = code
             return target
-        # A library imported for linking or a selected entry needs normal name resolution.
-        ast = None
-        if (
-            not (imported_only or linked_sources or entry_points)
-            and entry_point is None
-        ):
-            ast = check_kernel_stages(source_spec.name, normalized_backend, parsed)
-        intermediate_code = imported_crossgl(
-            source_spec,
-            shader_code,
-            ast=ast,
-            file_path=file_path,
-            include_paths=include_paths,
-            defines=defines,
-            source_options=source_options,
-            target=normalized_backend,
-        )
-        if intermediate_code is None:
-            raise ValueError(
-                f"Unsupported translation scenario: {file_path} to {backend}"
-            )
-        cgl_spec = SOURCE_REGISTRY.get("cgl")
-        if not cgl_spec:
-            raise ValueError("CrossGL parser not available for intermediate step")
-        cgl_ast = cgl_spec.parse(intermediate_code)
         drop_unselected_kernels(cgl_ast, entry_points or entry_point)
         if source_spec.name == "hip":
             copy_written_uniform_arguments(cgl_ast)
