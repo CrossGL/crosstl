@@ -23,6 +23,8 @@
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
 //   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
 //   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
+//   A storage-buffer array binds consecutive elements as separate files, e.g. `1.7[0]:in:a 1.7[1]:in:b`.
+//   Start at [0] and supply every element in order. No array binding can share a job with an address table.
 //   An `addresses` buffer is a storage buffer that holds the 64-bit device address of every buffer, in the order of
 //   the arguments; its file is not read. `uniform-addresses` binds the same table as a uniform buffer.
 //   `spec0:<word>` overrides specialization ID 0 with eight hexadecimal digits (one 32-bit scalar).
@@ -61,7 +63,8 @@
   } while (0)
 
 typedef struct {
-  uint32_t set, binding;
+  uint32_t set, binding, element;
+  int array;
   int mode;  // 1 = in, 2 = out, 3 = inout
   int uniform, addresses;
   char path[1024];
@@ -153,6 +156,26 @@ static int descriptor_index(const char *text, uint32_t *out) {
   }
   *out = (uint32_t)value;
   return 1;
+}
+
+// Parse [set.]binding or [set.]binding[element]. An explicit [0] starts an array.
+static int buffer_binding(char *name, Buf *buf) {
+  char *dot = strchr(name, '.');
+  if (dot) {
+    *dot++ = '\0';
+    if (!descriptor_index(name, &buf->set)) return 0;
+    name = dot;
+  }
+  char *element = strchr(name, '[');
+  if (element) {
+    *element++ = '\0';
+    char *end = strchr(element, ']');
+    if (!end || end[1]) return 0;
+    *end = '\0';
+    if (!descriptor_index(element, &buf->element)) return 0;
+    buf->array = 1;
+  }
+  return descriptor_index(name, &buf->binding);
 }
 
 static Res *read_manifest(const char *path, int *n) {
@@ -857,7 +880,7 @@ int main(int argc, char **argv) {
   Buf *bufs = calloc((size_t)(argc - 6), sizeof(Buf));
   const char *push_path = NULL, *readback = NULL;
   Res *res = NULL;
-  int nr = 0, use_addresses = 0, specialize = 0;
+  int nr = 0, use_addresses = 0, specialize = 0, buffer_arrays = 0;
   uint32_t word = 0;
   for (int a = 6; a < argc; a++) {
     if (!strncmp(argv[a], "spec0:", 6)) {
@@ -902,9 +925,7 @@ int main(int argc, char **argv) {
       return 1;
     }
     Buf *buf = &bufs[nb++];
-    char *dot = strchr(b, '.');
-    if (dot) *dot++ = '\0';
-    if ((dot && !descriptor_index(b, &buf->set)) || !descriptor_index(dot ? dot : b, &buf->binding)) {
+    if (!buffer_binding(b, buf)) {
       printf("error bad descriptor binding in %s\n", argv[a]);
       return 1;
     }
@@ -916,9 +937,20 @@ int main(int argc, char **argv) {
       return 1;
     }
     use_addresses |= buf->addresses;
+    buffer_arrays |= buf->array;
     buf->mode = buf->addresses ? 0 : !strcmp(m, "in") || buf->uniform ? 1 : !strcmp(m, "out") ? 2 : 3;
     strncpy(buf->path, p, sizeof buf->path - 1);
-    buf->size = s ? (VkDeviceSize)atoll(s) : 0;
+    if (buf->array) {
+      uint32_t bytes = 0;
+      if (strtok(NULL, ":") || argv[a][strlen(argv[a]) - 1] == ':' ||
+          (s && (!descriptor_index(s, &bytes) || !bytes)) || (buf->mode == 2 && !s)) {
+        printf("error bad array buffer size\n");
+        return 1;
+      }
+      buf->size = bytes;
+    } else {
+      buf->size = s ? (VkDeviceSize)atoll(s) : 0;
+    }
   }
 
   if (readback && (nr != 1 || res->levels != 1 || res->samples != 1 ||
@@ -927,10 +959,28 @@ int main(int argc, char **argv) {
     printf("error readback needs one single-sample, single-level storage image binding or one texel buffer\n");
     return 1;
   }
-  // Binding numbers may have gaps and repeat in different sets, but each pair must be unique.
+  if (buffer_arrays && use_addresses) {
+    printf("error buffer arrays cannot use address tables\n");
+    return 1;
+  }
+  // Each set and binding names exactly one scalar, one array or one manifest resource.
   for (int i = 0; i < nb + nr; i++) {
     uint32_t set = i < nb ? bufs[i].set : res[i - nb].set;
     uint32_t binding = i < nb ? bufs[i].binding : res[i - nb].binding;
+    if (i < nb && bufs[i].array) {
+      if (bufs[i].uniform) {
+        printf("error only storage buffers can use array elements\n");
+        return 1;
+      }
+      if (bufs[i].element) {
+        if (!i || !bufs[i - 1].array || bufs[i - 1].set != set || bufs[i - 1].binding != binding ||
+            bufs[i - 1].element + 1 != bufs[i].element) {
+          printf("error buffer array %u.%u must start at [0] and use consecutive elements\n", set, binding);
+          return 1;
+        }
+        continue;
+      }
+    }
     for (int j = 0; j < i; j++) {
       if (set == (j < nb ? bufs[j].set : res[j - nb].set) &&
           binding == (j < nb ? bufs[j].binding : res[j - nb].binding)) {
@@ -1109,6 +1159,12 @@ int main(int argc, char **argv) {
     printf("unavailable the device has no buffer device addresses\n");
     return VKRUN_UNAVAILABLE;
   }
+  // The array fixtures use both runtime-sized tables and non-uniform storage-buffer indices.
+  if (buffer_arrays && (!f12.runtimeDescriptorArray || !f12.shaderStorageBufferArrayNonUniformIndexing ||
+                        !features.features.shaderStorageBufferArrayDynamicIndexing)) {
+    printf("unavailable the device lacks storage-buffer array indexing\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (!features.features.shaderStorageImageMultisample) {
     for (int i = 0; i < nr; i++) {
       if (res[i].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && res[i].samples > 1) {
@@ -1175,9 +1231,16 @@ int main(int argc, char **argv) {
   for (int i = 0; i < nb; i++) {
     lb[i].binding = bufs[i].binding;
     lb[i].descriptorType = bufs[i].uniform ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    lb[i].descriptorCount = 1;
+    // A table has one layout entry but still consumes and writes one descriptor per element.
+    lb[i - bufs[i].element].descriptorCount++;
     lb[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pool[lb[i].descriptorType] += 1;
+  }
+  uint32_t storage_count = pool[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER];
+  if (buffer_arrays && (storage_count > props.limits.maxPerStageDescriptorStorageBuffers ||
+                        storage_count > props.limits.maxDescriptorSetStorageBuffers)) {
+    printf("unavailable too many storage-buffer descriptors\n");
+    return VKRUN_UNAVAILABLE;
   }
   for (int j = 0; j < nr; j++) {
     VkDescriptorSetLayoutBinding *l = &lb[nb + j];
@@ -1192,7 +1255,7 @@ int main(int argc, char **argv) {
   for (uint32_t set = 0; set < n_sets; set++) {
     uint32_t count = 0;
     for (int i = 0; i < nb + nr; i++)
-      if ((i < nb ? bufs[i].set : res[i - nb].set) == set) in_set[count++] = lb[i];
+      if (lb[i].descriptorCount && (i < nb ? bufs[i].set : res[i - nb].set) == set) in_set[count++] = lb[i];
     VkDescriptorSetLayoutCreateInfo dslci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, count, in_set};
     CHECK(vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl[set]));
   }
@@ -1225,6 +1288,10 @@ int main(int argc, char **argv) {
       if (!bufs[i].size) bufs[i].size = n;
     }
     if (bufs[i].addresses) bufs[i].size = 8 * (VkDeviceSize)nb;
+    if (bufs[i].array && bufs[i].size > props.limits.maxStorageBufferRange) {
+      printf("unavailable storage-buffer array element exceeds device limit\n");
+      return VKRUN_UNAVAILABLE;
+    }
     if (!bufs[i].size) {
       printf("error buffer %u.%u has no size\n", bufs[i].set, bufs[i].binding);
       return 1;
@@ -1298,6 +1365,7 @@ int main(int argc, char **argv) {
     w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w[i].dstSet = ds[bufs[i].set];
     w[i].dstBinding = bufs[i].binding;
+    w[i].dstArrayElement = bufs[i].element;
     w[i].descriptorCount = 1;
     w[i].descriptorType = lb[i].descriptorType;
     w[i].pBufferInfo = &dbi[i];
