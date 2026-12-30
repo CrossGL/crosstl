@@ -25,6 +25,8 @@ the same name would declare it twice. :func:`refuse_namespace_member_collisions`
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hidden_names import HiddenNames, NamespaceFunction, NamespaceValue
 
@@ -200,16 +202,22 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
         [values[index] for index in significant],
     )
 
+    # (namespace, name) -> the places of the name in the namespace itself, and in the ones in it.
+    own, inner = {}, {}
+    for offset, index in enumerate(significant):
+        path = paths[index]
+        if kinds[index] != "IDENTIFIER" or not namespace_scope[index] or not path:
+            continue
+        own.setdefault((path, values[index]), []).append(offset)
+        while _parent(path):
+            path = _parent(path)
+            inner.setdefault((path, values[index]), []).append(offset)
+
+    @lru_cache(maxsize=None)
     def declares(kind, path, name):
         """Whether the namespace ``path``, or one in it, whose members it can have, declares ``name`` as a ``kind``."""
-        places = [
-            (paths[index], offset)
-            for offset, index in enumerate(significant)
-            if values[index] == name and namespace_scope[index]
-        ]
-        own = [offset for place, offset in places if place == path]
-        inner = [offset for place, offset in places if place.startswith(f"{path}::")]
-        return any(map(kind, own or inner))
+        places = own.get((path, name)) or inner.get((path, name), ())
+        return any(map(kind, places))
 
     dropped, marked = set(), {}
     declarators = {}

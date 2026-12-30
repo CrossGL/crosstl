@@ -56,6 +56,8 @@ class HiddenNames:
         # The records around each token, and the names of those whose member is defined there.
         self.around, self.owners = [], []
         self.heads, self.head_tokens = {}, set()
+        # Where the statement or the member that each token is in starts.
+        self.starts = []
         self.scan()
 
     def hides(self, index, name):
@@ -79,26 +81,24 @@ class HiddenNames:
         """Whether the name at the token ``index`` is called, as in ``f(x)`` and, with a template, ``f<int>(x)``."""
         if self.text(index + 1) != "<":
             return self.text(index + 1) == "("
-        # ``cfg::M < a && b > (c)`` compares a constant.
+        if not is_template:
+            # ``cfg::M < a && b > (c)`` compares a constant.
+            return False
         end = self.closing_angle(index + 1)
-        return is_template and end > index + 1 and self.text(end + 1) == "("
+        return end > index + 1 and self.text(end + 1) == "("
 
     def declares_type(self, index):
         """Whether ``index`` is the name in a declaration such as ``struct T {``, ``using T = int;`` or ``typedef int T;``."""
         if self.text(index - 1) in (*_RECORDS, "enum", "using"):
             return self.text(index + 1) in ("{", ":", ";", "=")
-        start = index
-        while start > 0 and self.texts[start - 1] not in (";", "{", "}"):
-            start -= 1
+        start = self.starts[index]
         return self.text(start) == "typedef" and self.text(index + 1) == ";"
 
     def declares_template(self, index):
         """Whether ``index`` is the name in a declaration such as ``template <class T> T f(T x);``."""
         if self.text(index + 1) not in _AFTER_DECLARED:
             return False
-        start = index
-        while start > 0 and self.texts[start - 1] not in (";", "{", "}"):
-            start -= 1
+        start = self.starts[index]
         if self.text(start) != "template" or self.text(index - 1) == "::":
             return False
         # ``template <class T> constexpr int n = f(1);`` declares another name.
@@ -112,8 +112,11 @@ class HiddenNames:
         # What each open brace belongs to: a record, "enum", "scoped", "namespace" or "block"; and the open parentheses.
         stack, depths = [], [0]
         records, owners = (), ()
-        statement = 0
+        statement = start = 0
         for index, text in enumerate(self.texts):
+            self.starts.append(start)
+            if text in (";", "{", "}"):
+                start = index + 1
             outside = all(item == "namespace" for item in stack)
             if outside and not owners and not depths[-1]:
                 owners = self.owners_of(index)

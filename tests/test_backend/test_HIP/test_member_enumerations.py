@@ -5,6 +5,8 @@ import re
 import pytest
 
 import crosstl
+from crosstl.backend.CUDA.CudaLexer import CudaLexer
+from crosstl.backend.CUDA.namespace_qualifiers import strip_namespace_qualifiers
 from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 
 KERNEL = '%s\nextern "C" __global__ void k(int* o) { %s }'
@@ -621,3 +623,70 @@ def test_a_call_into_a_namespace_is_no_call_of_the_library_or_a_member(
     code = crosstl.translate(str(path), backend=target, format_output=False)
     found = run_on_host(tmp_path, code + FLOATS, {"o": [0] * 9})["o"]
     assert found == [*expected, 1, 2, 2, 9, 11, 13]
+
+
+class CountedText(str):
+    """The text of a token that counts how often it is compared."""
+
+    compared = 0
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        CountedText.compared += 1
+        return str.__eq__(self, other)
+
+
+def comparisons(source):
+    tokens = CudaLexer(source).tokenize()
+    CountedText.compared = 0
+    strip_namespace_qualifiers(
+        tokens,
+        kind=lambda token: token[0],
+        value=lambda token: CountedText(token[1]),
+        renamed=lambda token, text: (token[0], text, *token[2:]),
+    )
+    return CountedText.compared
+
+
+# Programs with ``n`` references to names of namespaces that members of the structure around them hide.
+LARGE_PROGRAMS = {
+    "one name": lambda n: (
+        "namespace calc { constexpr int M = 7; } struct S { enum { M = 2 }; int f(int x) { "
+        + "x += calc::M; " * n
+        + "return x; } };"
+    ),
+    "a name of an inner namespace": lambda n: (
+        "namespace calc { inline namespace v { constexpr int M = 7; } } "
+        "struct S { int M; int f(int x) { " + "x += calc::M; " * n + "return x; } };"
+    ),
+    "comparisons in one statement": lambda n: (
+        "namespace calc { constexpr int M = 7; } struct S { int M; bool f(int x) { return "
+        + "calc::M < x || " * n
+        + "false; } };"
+    ),
+    "calls of a template": lambda n: (
+        "namespace calc { template <class T> T M(T a) { return a; } } struct S { int M; int f(int x) { "
+        + "x += calc::M<int>(x); " * n
+        + "return x; } };"
+    ),
+    "many names in one enumeration": lambda n: (
+        "namespace calc { enum K { "
+        + ", ".join(f"E{i}" for i in range(n))
+        + " }; } struct S { "
+        + " ".join(f"int E{i};" for i in range(n))
+        + " int f(int x) { "
+        + " ".join(f"x += calc::E{i};" for i in range(n))
+        + " return x; } };"
+    ),
+    "many namespaces": lambda n: (
+        " ".join(f"namespace c{i} {{ constexpr int M = {i}; }}" for i in range(n))
+        + " struct S { int M; int f(int x) { "
+        + " ".join(f"x += c{i}::M;" for i in range(n))
+        + " return x; } };"
+    ),
+}
+
+
+@pytest.mark.parametrize("program", LARGE_PROGRAMS.values(), ids=LARGE_PROGRAMS)
+def test_the_work_grows_with_the_program_and_not_with_its_square(program):
+    assert comparisons(program(400)) < 2.5 * comparisons(program(200))
