@@ -1083,6 +1083,15 @@ use bindings 1 and 2. The native result, pointed-to word and guards must match t
 expectations before comparison. A store also writes zero to the result buffer, so comparing
 that buffer alone would miss an incorrect store. Other pointer layouts remain unmeasured.
 
+Slang's `defaultGetDescriptorFromHandle`, `getDescriptorFromDynamicResourceHeap`,
+`getDescriptorFromExplicitHeapIndex` and `nonuniform` rows select one of two
+read-only storage buffers from descriptor set 1. The host verifies the original
+and translated SPIR-V bindings, element types, strides and bounds before dispatch.
+It switches the uniform handle or reverses the alternating indices on a second
+launch. Both native launches must return all 64 expected binary32 words and
+preserve the inputs and guards. A missing launch or unavailable descriptor
+indexing leaves the comparison unmeasured. Each row still counts once.
+
 Rust probes of glam's square matrices store every result column in a separate vector.
 For instance, the first three columns of `Mat4::from_translation` are constant and
 only the fourth observes the input. Each invocation gets a disjoint range of up to

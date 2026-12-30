@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from . import gles_vulkan, rust_runtime_arrays
+from . import gles_vulkan, rust_runtime_arrays, slang_heaps
 from .model import DIRECTIONS, PAIR, Result
 from .slang_aligned import aligned_word
 
@@ -512,7 +512,14 @@ class RepeatedProbe(_BufferLayout):
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | RepeatedProbe | SlangWordProbe
+BufferProbe = (
+    CounterProbe
+    | ByteWriteProbe
+    | ReadProbe
+    | RepeatedProbe
+    | SlangWordProbe
+    | slang_heaps.SlangHeapProbe
+)
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
@@ -552,9 +559,13 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
             and not result.into
             and not result.reference
             and not result.storage_offset
-            and aligned_word(feature)
         ):
-            return SlangWordProbe(feature.name.removesuffix("Aligned"))
+            if aligned_word(feature):
+                return SlangWordProbe(feature.name.removesuffix("Aligned"))
+            if slang_heaps.accepts(feature):
+                return slang_heaps.SlangHeapProbe(
+                    feature.name, result.direction == "output"
+                )
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None
     name = feature.name
