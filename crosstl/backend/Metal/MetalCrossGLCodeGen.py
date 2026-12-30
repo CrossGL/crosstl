@@ -2,6 +2,7 @@
 
 import re
 
+from ...translator.entry_names import stage_entry_attribute
 from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
@@ -652,7 +653,11 @@ class MetalToCrossGLConverter(
         code = ""
         if stage_entry:
             code += "    " * indent
-            code += "@ stage_entry\n"
+            written = self.sanitize_identifier(
+                output_name or self.function_output_name(func)
+            )
+            source = output_name or self.function_host_name(func) or func.name
+            code += f"@ {stage_entry_attribute(source, written)}\n"
         code += self.metal_post_tessellation_function_annotation(func, indent)
         linkage_annotations = []
         if not getattr(func, "qualifier", None):

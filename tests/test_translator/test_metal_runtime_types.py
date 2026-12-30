@@ -83,3 +83,26 @@ def test_uses_through_nested_structures_and_rate_maps_are_found():
     ]
     with pytest.raises(MetalRuntimeTypeUnsupportedError, match="shading rates"):
         apply_rule_carrying(program, "cgl", "directx")
+
+
+@pytest.mark.parametrize(
+    ("declarations", "object_type"),
+    [
+        (
+            "typedef command_buffer Commands; compute { void main() { Commands x; } }",
+            "command_buffer",
+        ),
+        ("compute { void main(metal::compute_command x) { } }", "compute_command"),
+        (
+            "compute { void main() { } } "
+            "fragment { vec4 main() @gl_FragColor { render_command x; return vec4(1.0); } }",
+            "render_command",
+        ),
+    ],
+)
+def test_runtime_objects_reached_through_aliases_parameters_and_later_stages(
+    declarations, object_type
+):
+    program = _program("shader sample { " + declarations + " }")
+    with pytest.raises(MetalRuntimeTypeUnsupportedError, match=object_type):
+        apply_rule_carrying(program, "cgl", "vulkan")

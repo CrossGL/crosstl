@@ -4196,8 +4196,9 @@ def test_preprocessor_selects_full_struct_specialization_by_argument_key():
     """
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Trait<bool, 8> specialized;" in output
-    assert "struct Trait_bool_8 {" not in output
+    # The specialization has its own member, not those of the primary template.
+    assert "Trait_bool_8 specialized;" in output
+    assert re.search(r"struct Trait_bool_8 \{\s*int value;\s*\}", output)
     assert "Trait_float_8 primary;" in output
     assert "struct Trait_float_8" in output
     assert "Tile_4 tile;" in output
@@ -4222,8 +4223,8 @@ def test_preprocessor_matches_full_struct_specialization_across_default_argument
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Trait<bool, float> specialized;" in output
-    assert "struct Trait_bool_float {" not in output
+    assert "Trait_bool_float specialized;" in output
+    assert re.search(r"struct Trait_bool_float \{\s*int value;\s*\}", output)
     assert "Trait_int primary;" in output
     assert "struct Trait_int" in output
 
@@ -4768,8 +4769,8 @@ def test_preprocessor_matches_cv_qualified_full_struct_specialization():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Trait<const float> specialized;" in output
-    assert "struct Trait_const_float {" not in output
+    assert "Trait_const_float specialized;" in output
+    assert re.search(r"struct Trait_const_float \{\s*int value;\s*\}", output)
 
 
 def test_preprocessor_selects_partial_struct_specialization_by_fixed_argument():
@@ -5416,9 +5417,7 @@ def test_preprocessor_lowers_method_with_elaborated_struct_return_type():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert (
-        "struct Result Factory__make(thread Factory& self [[maybe_unused]])" in output
-    )
+    assert "Result Factory__make(thread Factory& self [[maybe_unused]])" in output
     assert "Result result = Factory__make(factory);" in output
     assert "factory.make()" not in output
 

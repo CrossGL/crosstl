@@ -2893,7 +2893,10 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         if is_entry and not any(
             getattr(attr, "name", None) == "stage_entry" for attr in attributes
         ):
-            attributes.append(AttributeNode("stage_entry", []))
+            written = self.map_identifier_name(func.name) != func.name
+            attributes.append(
+                AttributeNode("stage_entry", [f'"{func.name}"'] if written else [])
+            )
         if not attributes:
             return ""
 

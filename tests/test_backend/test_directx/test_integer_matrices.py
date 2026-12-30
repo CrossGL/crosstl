@@ -30,13 +30,13 @@ void main(uint3 id : SV_DispatchThreadID)
 """
 
 CASES = {
-    "int2x2 m = {1, i, 3, 4}; float r = m[0][1];": "transpose(int2x2(1, 3, i, 4))",
+    "int2x2 m = {1, i, 3, 4}; float r = m[0][1];": "int2x2(1, i, 3, 4)",
     "int2x3 m = {1, 2, 3, i, 5, 6}; float r = mul(m, int3(1, 2, 3)).y;": (
-        "transpose(int3x2(1, i, 2, 5, 3, 6))"
+        "int2x3(1, 2, 3, i, 5, 6)"
     ),
-    "float r = pair(i).m[1][0];": "transpose(int3x2(1, i, 2, 5, 3, 6))",
+    "float r = pair(i).m[1][0];": "int2x3(1, 2, 3, i, 5, 6)",
     "bool2x2 b = {x > 1, true, false, x > 2}; float r = b[0][1];": (
-        "transpose(bool2x2((x > 1), false, true, (x > 2)))"
+        "bool2x2((x > 1), true, false, (x > 2))"
     ),
     "int2x2 m = {1, i, 3, 4}; float2x2 f = m; float r = f[0][1];": "float2x2(m)",
     "float2x2 f = {1, x, 3, 4}; int2x2 m = (int2x2)f; float r = m[0][1];": "int2x2(f)",

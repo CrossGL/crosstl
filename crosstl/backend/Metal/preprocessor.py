@@ -48,6 +48,7 @@ from .atomic_handle_parameters import (
 from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
+from .chained_self_methods import separate_chained_calls
 from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .computed_constants import finish_computed_calls, fold_computed_calls
 from .concrete_free_operators import operator_helper_calls_members
@@ -77,6 +78,7 @@ from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
 from .discarded_statements import without_discarded_statements
+from .elaborated_types import name_elaborated_types
 from .elided_static_members import (
     has_dependent_member,
     name_elided_static_members,
@@ -270,6 +272,7 @@ from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
 )
+from .trailing_result_types import leading_result_types
 from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
 from .unnamed_array_parameters import name_array_parameters
@@ -503,9 +506,12 @@ class MetalPreprocessor(
         )
         # The Metal compiler always defines these, and shared host/shader headers test them to hide host-only
         # code (#ifndef __METAL_VERSION__) or choose language features (#if __METAL_VERSION__ >= 230). The
-        # importer reads sources as MSL 3.1 unless the caller defines another version.
+        # importer reads sources as MSL 3.1 for macOS unless the caller defines another version or __METAL_IOS__.
         for name, value in METAL_PREDEFINED_MACROS.items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
+        if "__METAL_IOS__" not in self.macros:
+            name = "__METAL_MACOS__"
+            self.macros.setdefault(name, Macro(name=name, replacement="1"))
         version = self.macros["__METAL_VERSION__"].replacement
         for name, value in language_feature_macros(version).items():
             self.macros.setdefault(name, Macro(name=name, replacement=value))
@@ -516,16 +522,18 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = leading_result_types(code)
         code = literal_template_arguments(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
-        code = name_array_parameters(normalize_typedef_declarators(code))
+        code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)
-        code = declare_inherited_values(code)
+        code = declare_inherited_values(separate_chained_calls(self, code))
         return unqualified_enumerations(code)
 
     def name_function_specializations(self, code: str) -> str:
