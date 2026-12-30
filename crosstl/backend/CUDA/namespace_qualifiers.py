@@ -9,7 +9,7 @@ undeclared identifier 'cfg'`` (#3559).
 :func:`strip_namespace_qualifiers` drops, before parsing, the qualifier of each reference to a namespace the
 translation unit declares. The first name of a qualifier is looked up from the namespace the reference appears in,
 then from each enclosing namespace, as in C++ ([basic.lookup.qual]): ``inner::KM`` inside ``cfg`` names
-``cfg::inner::KM``. A namespace alias of such a namespace (``namespace ci = cfg::inner;``) qualifies the same way. A
+``cfg::inner::KM``. ``using namespace cfg;`` makes ``inner::KM`` name the same. A namespace alias of such a namespace (``namespace ci = cfg::inner;``) qualifies the same way. A
 qualifier stays when it names a namespace the program does not declare (``std::``, ``cooperative_groups::``), when
 the name after it is not mentioned in any block of that namespace (a library member of a reopened ``std``), and in
 ``using`` declarations and namespace alias definitions, which the parsers read themselves.
@@ -105,6 +105,8 @@ def strip_namespace_qualifiers(tokens, kind, value):
 
     namespace_paths = set()
     aliases = {}
+    # Scope -> the namespaces that ``using namespace`` makes visible in it ([namespace.udir]).
+    directives = {}
 
     def resolve_namespace(first, scope, leading_scope):
         """The user namespace path that ``first`` names when looked up from ``scope``, or ``None``."""
@@ -113,6 +115,7 @@ def strip_namespace_qualifiers(tokens, kind, value):
             candidates = []
             while True:
                 candidates.append(_join(scope, first))
+                candidates += [_join(used, first) for used in directives.get(scope, ())]
                 if not scope:
                     break
                 scope = _parent(scope)
@@ -143,6 +146,10 @@ def strip_namespace_qualifiers(tokens, kind, value):
         previous_index = index + 1
         token_kind = kinds[index]
         if token_kind == "NAMESPACE":
+            if at(offset - 1)[1] == "using":
+                used = _directive(offset, path, at, resolve_namespace)
+                if used is not None:
+                    directives.setdefault(path, []).append(used)
             offset = _scan_namespace_head(
                 offset,
                 path,
@@ -229,6 +236,18 @@ def strip_namespace_qualifiers(tokens, kind, value):
         {renumbered[index]: entry for index, entry in declarators.items()},
     )
     return [tokens[index] for index in kept], scopes
+
+
+def _directive(offset, path, at, resolve_namespace):
+    """The user namespace of ``using namespace a::b;``, whose ``namespace`` is at ``offset``, or ``None``."""
+    offset += 1
+    leading_scope = at(offset)[0] == "SCOPE"
+    offset += leading_scope
+    used = resolve_namespace(at(offset)[1], path, leading_scope)
+    while used is not None and at(offset + 1)[0] == "SCOPE":
+        offset += 2
+        used = _join(used, at(offset)[1])
+    return used
 
 
 def _scan_namespace_head(

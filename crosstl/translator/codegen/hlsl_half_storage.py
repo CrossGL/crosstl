@@ -262,6 +262,29 @@ class HLSLHalfStorage:
         logical = binding.get("source_element_type") or binding.get("element_type")
         return logical if self.lowered(logical) else None
 
+    def holds(self, expression):
+        """Whether ``expression`` names a place in a buffer that is read and written through a conversion."""
+        g = self.generator
+        node = expression
+        while True:
+            if isinstance(node, ArrayAccessNode):
+                pointer = node.array
+            elif isinstance(node, MemberAccessNode):
+                pointer = node.object
+            elif isinstance(node, SwizzleNode):
+                pointer = node.vector_expr
+            elif isinstance(node, PointerAccessNode):
+                pointer = node.pointer_expr
+            elif isinstance(node, UnaryOpNode) and node.op == "*":
+                pointer = node.operand
+            else:
+                return False
+            if not isinstance(node, (MemberAccessNode, SwizzleNode)):
+                binding = g.hlsl_resource_pointer_binding(pointer)
+                if self.binding_type(binding) is not None:
+                    return self.lowered(g.hlsl_source_expression_type(expression))
+            node = pointer
+
     def access(self, expression, *, write=False):
         """Return the physical lvalue and its logical type without copying storage."""
         g = self.generator

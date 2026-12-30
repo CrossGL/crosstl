@@ -47,7 +47,11 @@ from ..codegen.hlsl_entry_arguments import (
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
-from ..codegen.union_layout import union_size, valid_union_lane_layout
+from ..codegen.union_layout import (
+    has_word_storage,
+    union_size,
+    valid_union_lane_layout,
+)
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -1479,11 +1483,20 @@ def _write(lowering):
     program.functions = replaced(program.functions)
 
 
+def _is_group_static(needed):
+    """Whether a helper function declares ``needed`` in workgroup memory: one object for every call in a group."""
+    info = needed.info
+    return needed.name in info.workgroup_locals and not getattr(
+        info.function, "generic_params", None
+    )
+
+
 def _declare_globally(lowering, info, name):
-    """Declare the buffer or workgroup variable ``name`` of the entry point ``info`` as a module global."""
+    """Declare the buffer of the entry point ``info`` or its workgroup variable ``name`` as a module global.
+
+    A helper function's workgroup variable is one too.
+    """
     program, function = lowering.program, info.function
-    if not info.entry:
-        raise _Unlowerable(name)
     taken = lowering.module_names | set(lowering.globals)
     declarations, renames = [], {}
     if name in info.workgroup_locals:
@@ -1615,7 +1628,10 @@ def _opened_unions(program):
         if isinstance(struct, A.StructNode)
         and union_size(struct)
         and all(_fits(m.member_type, union_size(struct)) for m in struct.members)
-        and not all(_is_word_value(m.member_type) for m in struct.members)
+        and not (
+            has_word_storage(struct)
+            and all(_is_word_value(m.member_type) for m in struct.members)
+        )
         and all(valid_union_lane_layout(struct, m) for m in struct.members)
     }
     if not unions:
@@ -2038,6 +2054,8 @@ class _Attempts:
             elif needed.info.entry:
                 # Declaring one resource of an entry point globally declares the others.
                 found["global", id(needed.info.function)] = needed
+            elif _is_group_static(needed):
+                found["global", id(needed.info.function), needed.name] = needed
             else:
                 found["global", None] = needed
         return all(self._meet(lowering, needed) for needed in found.values())
@@ -2060,7 +2078,7 @@ class _Attempts:
             _move_locals(self.work, function, [(needed.name, pointer)])
             self._forget(function)
             return True
-        if needed.info.entry:
+        if needed.info.entry or _is_group_static(needed):
             _declare_globally(lowering, needed.info, needed.name)
             self._forget(needed.info.function)
             return True

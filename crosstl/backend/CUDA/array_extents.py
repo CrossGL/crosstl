@@ -20,6 +20,7 @@ it as an identifier that no program declares, which the target compilers rejecte
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 
 from ..common_ast import (
     BinaryOpNode,
@@ -33,6 +34,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .function_templates import template_parameters
 
 __all__ = [
     "IntegerConstants",
@@ -133,6 +135,17 @@ class IntegerConstants:
     def pop(self):
         if len(self.scopes) > 1:
             self.scopes.pop()
+
+    @contextmanager
+    def record(self, node):
+        """The scope of a structure: the value parameters of a template may size its arrays, and hide constants."""
+        self.push()
+        for parameter in template_parameters(node) or ():
+            self.declare(parameter.name)
+        try:
+            yield
+        finally:
+            self.pop()
 
     def declare(self, name, value=None):
         """Record ``name`` in the innermost scope: an ``(int, unsigned)`` value, or ``None`` when it hides one."""

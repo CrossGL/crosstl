@@ -62,6 +62,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .ptx_instructions import is_half_conversion
 from .reference_inlining import inline_reference_call, inline_reference_store
 from .static_local_memory import _declarations_of, _texts
 
@@ -85,7 +86,7 @@ _SHARED_STATE_CALL = re.compile(
 # Statements and expressions through which a callee synchronizes, calls a method or callable value, launches work,
 # allocates, declares block-shared storage or runs inline assembly.
 _SHARED_STATE_NODE = re.compile(
-    r"Sync|Asm|MethodCall|^CallNode$|Launch|^NewNode$|^DeleteNode$|SharedMemory"
+    r"Sync|Asm(?!Operand)|MethodCall|^CallNode$|Launch|^NewNode$|^DeleteNode$|SharedMemory"
 )
 # How many calls of one function are inlined, which ends a chain of functions that call each other.
 _MAX_INLINED_CALLS = 256
@@ -739,7 +740,8 @@ class ReferenceParameters:
         body = getattr(function, "body", None)
         for node in _walk(body):
             if _SHARED_STATE_NODE.search(type(node).__name__):
-                return False
+                if not (hasattr(node, "template") and is_half_conversion(node)):
+                    return False
             if isinstance(node, CastNode) and "*" in str(node.target_type):
                 return False
             if isinstance(node, FunctionCallNode):

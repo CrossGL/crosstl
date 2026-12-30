@@ -20,7 +20,7 @@ __all__ = ["sizeof_type_operand"]
 # Built-in arithmetic type spellings of CUDA C++ and HIP: C keywords, <cstdint> names and the vector types.
 _BUILTIN_TYPE = re.compile(
     r"(?:(?:unsigned|signed|long|short|int|char|float|double|bool)\b\s*)+"
-    r"|size_t|ptrdiff_t|half2?|__half2?|__nv_bfloat162?"
+    r"|size_t|ptrdiff_t|(?:__)?(?:half|hip_bfloat16)2?|__nv_bfloat162?"
     r"|u?int(?:8|16|32|64)_t"
     r"|(?:u?char|u?short|u?int|u?long|u?longlong|float|double|half)[1-4]"
 )

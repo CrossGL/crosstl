@@ -2,6 +2,7 @@
 
 import re
 
+from ...CUDA.sizeof_operands import sizeof_type_operand
 from ..HipAst import (
     ArrayAccessNode,
     CastNode,
@@ -330,7 +331,12 @@ class HipRecordCallMixin:
             type_name = self.canonical_cpp_scalar_type(type_name)
 
         byte_count = self.HIP_FIXED_SCALAR_REPRESENTATION_BYTES.get(type_name)
-        return str(byte_count) if byte_count is not None else None
+        if byte_count is not None:
+            return str(byte_count)
+        if name != "sizeof":
+            return None
+        converted = sizeof_type_operand(type_name, self.convert_hip_type_to_crossgl)
+        return f"sizeof({converted})" if converted else None
 
     def validate_record_constructor_call(self, call):
         if not isinstance(getattr(call, "name", None), str):
