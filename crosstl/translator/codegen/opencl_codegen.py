@@ -88,6 +88,7 @@ from .opencl_types import (
     value,
 )
 from .stage_refusals import StageUnsupportedError
+from .union_layout import UnionLayoutCollector
 
 __all__ = ["OpenCLCodeGen", "OpenCLLoweringRefused"]
 
@@ -146,6 +147,7 @@ class _Unit:
     mipmaps: bool
     multisampling: bool
     double: bool
+    has_unions: bool
 
 
 def _with_pointer_spaces(ast):
@@ -222,6 +224,7 @@ class OpenCLCodeGen(
             mipmaps=self.uses_mipmaps,
             multisampling=self.uses_multisampling,
             double=self.uses_double,
+            has_unions=bool(self.union_layouts),
         )
 
     def _assemble(self, units):
@@ -260,6 +263,10 @@ class OpenCLCodeGen(
             + list(kernels.values())
         )
         parts = [self._header(body)]
+        if any(unit.has_unions for unit in units):
+            parts.append(
+                '#if !__ENDIAN_LITTLE__\n#error "CrossGL unions require little-endian storage"\n#endif'
+            )
         support = [text for _, text in support_types(body)]
         if support:
             parts.append("\n".join(support))
@@ -283,6 +290,8 @@ class OpenCLCodeGen(
         self.struct_order = []
         self.pixel_samplers = set()
         self.struct_fields = {}
+        self.union_layouts = {}
+        self.union_shapes = {}
         self.constant_values = {}
         self.constants = []
         self.fixed_samplers = []
@@ -444,6 +453,9 @@ class OpenCLCodeGen(
                     f"structure: the generic structure '{node.name}' has no OpenCL C lowering"
                 )
             self.structs[node.name] = node
+            layout = UnionLayoutCollector.attribute(node, "union_layout")
+            if layout is not None:
+                self.union_layouts[node.name] = layout
         names = set()
         for node in nodes:
             fields = []
@@ -1435,8 +1447,11 @@ class OpenCLCodeGen(
             if not members:
                 # OpenCL C has no structure without members (section 6.3); nothing reads this one.
                 members = [f"{_INDENT}uchar cgl_empty;"]
+            keyword = (
+                self.union_keyword(name) if name in self.union_layouts else "struct"
+            )
             lines.append(
-                (cl, "\n".join([f"typedef struct {cl} {{", *members, f"}} {cl};"]))
+                (cl, "\n".join([f"typedef {keyword} {cl} {{", *members, f"}} {cl};"]))
             )
         return lines
 
