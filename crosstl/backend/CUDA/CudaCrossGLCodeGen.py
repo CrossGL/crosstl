@@ -67,6 +67,7 @@ from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
+from .local_aliases import name_local_aliases
 from .local_memory_spaces import drop_block_scope_externs
 from .local_records import refuse_local_records
 from .member_enumerations import settle_enumerations
@@ -375,6 +376,7 @@ class CudaToCrossGLConverter(
         drop_generated_matrix_functions(self, ast_node.functions)
         settle_enumerations(ast_node)
         name_standard_functions(ast_node)
+        name_local_aliases(ast_node)
         separate_local_types(ast_node)
         if "decltype" in source_identifier_names(ast_node):
             # A lambda expression takes the types of what it captures along.
