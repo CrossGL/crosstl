@@ -15,6 +15,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering, runner
 
 SOURCE = """#include <metal_stdlib>
@@ -118,7 +119,7 @@ def test_wide_integers_are_read_from_their_bytes(tmp_path, target):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     found = struct.unpack(f"<{len(EXPECTED)}I", results.read_bytes())

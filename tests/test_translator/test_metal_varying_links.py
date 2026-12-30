@@ -13,6 +13,7 @@ import pytest
 
 import crosstl
 from tests.conformance import toolchains
+from tests.kernel_value_helpers import vulkan_environment
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 
 HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -149,7 +150,7 @@ def test_fragments_read_the_members_metal_links(tmp_path, form, fragment, target
     image = tmp_path / "pixels.bin"
     result = subprocess.run(
         [environment["CROSSTL_CONFORMANCE_VKRUN"], "--draw", *modules, "main", image],
-        env=environment,
+        env=vulkan_environment(environment),
         capture_output=True,
         text=True,
     )

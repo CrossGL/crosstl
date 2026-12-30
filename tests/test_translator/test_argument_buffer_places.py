@@ -17,6 +17,7 @@ import crosstl
 from crosstl.translator.semantics.metal_argument_buffers import (
     ArgumentBufferUnsupportedError,
 )
+from tests.kernel_value_helpers import vulkan_environment
 from tests.test_translator.test_memory_views import _vulkan_runtime
 from tools.coverage import execution, lowering
 
@@ -240,7 +241,7 @@ def _run(tmp_path, target, source, buffers, textures):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     results = []

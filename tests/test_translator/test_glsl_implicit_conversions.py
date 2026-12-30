@@ -9,6 +9,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 
 COUNT = 4
 SOURCE = """#version 450
@@ -65,7 +66,7 @@ def _run(tmp_path, assembly, *arrays):
         capture_output=True,
         text=True,
         timeout=120,
-        env=dict(provisioned.env),
+        env=vulkan_environment(dict(provisioned.env)),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return np.frombuffer(paths[0].read_bytes(), arrays[0].dtype)
