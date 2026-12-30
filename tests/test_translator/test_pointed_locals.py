@@ -67,6 +67,24 @@ CASES = {
         [2, 9, 9],
     ),
 }
+BYTES = """#include <metal_stdlib>
+using namespace metal;
+struct Small { uint words[2]; };
+struct Large { uint words[4]; };
+inline uint read_byte(const thread uint8_t* values, int index) { return values[index]; }
+kernel void run(device uint* o [[buffer(0)]]) {
+    thread Small local;
+    local.words[1] = 0x07000000u + o[2];
+    o[0] = read_byte((const thread uint8_t*)&local, 7);
+    {
+        thread Large local;
+        local.words[1] = 0x33000000u;
+        local.words[3] = 0x0f000000u + o[2];
+        o[1] = read_byte((const thread uint8_t*)&local, 15);
+    }
+    o[2] = read_byte((const thread uint8_t*)&local, 7);
+}
+"""
 CUDA = """
 extern "C" __global__ void run(int* o) {
     int a = 1;
@@ -88,6 +106,13 @@ kernel void run(global int* o) {
 @pytest.mark.parametrize("target", [*CASE_TARGETS, "slang"])
 def test_pointers_to_locals(tmp_path, target):
     check_cases(tmp_path, target, DECLARATIONS, CASES)
+
+
+@pytest.mark.parametrize("target", [*CASE_TARGETS, "slang"])
+def test_the_bytes_of_two_structures_of_one_name(tmp_path, target):
+    """Every output refused this kernel: the length of the memory behind ``values`` had two answers."""
+    buffers = [("I", [0, 0, 1])]
+    assert kernel_values(tmp_path, BYTES, target, buffers, 1) == [[7, 15, 7]]
 
 
 @pytest.mark.parametrize("target", CASE_TARGETS)
