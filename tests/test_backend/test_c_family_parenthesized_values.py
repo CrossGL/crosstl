@@ -339,6 +339,10 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
             [False],
         ),
         ("typedef short T ; vector < int > & T ( b ) ; ( T ) - 1 ;", [True]),
+        ("struct X { using T = short ; } ; ( T ) - 1 ;", [None]),
+        ("typedef short T ; [ & T = v ] { ( T ) - 1 ; } ; ( T ) - 1 ;", [True, False]),
+        ("typedef short T ; f ( [ T { v } ] { ( T ) - 1 ; } , ( T ) - 1 ) ;", [1, 0]),
+        ("typedef short T ; if ( int T = 1 ) ; else ( T ) - 1 ; ( T ) - 1 ;", [1, 0]),
     ],
 )
 def test_what_a_name_stands_for(source, answers):
@@ -350,3 +354,162 @@ def test_what_a_name_stands_for(source, answers):
         if declarations.path(index) is not None and words[index] == "("
     ]
     assert found == answers
+
+
+# Values that are declared by a condition, a loop or the captures of a lambda, and what the kernel stores.
+STATEMENTS = {
+    "review else": (
+        "int a = 2, v = 5; if (int abs = 5; abs < 1) o[0] = 0; else o[0] = (abs) - a; o[1] = v;",
+        [3, 5],
+    ),
+    "review lambda": (
+        "int a = 2, v = 5; auto f = [abs=v,a](){return (abs)-a;}; o[0] = f(); o[1] = v;",
+        [3, 5],
+    ),
+    "then": (
+        "int a = 2; if (int abs = 5; abs > 1) o[0] = (abs) - a; else o[0] = 0;",
+        [3, 0],
+    ),
+    "else if": (
+        "int a = 2; if (int abs = 5; abs < 1) o[0] = 0; else if (a > 5) o[0] = 1; else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "braces then else if": (
+        "int a = 2; if (int abs = 5; abs < 1) { o[0] = 0; } else if (a > 5) o[0] = 1; else { o[0] = (abs) - a; }",
+        [3, 0],
+    ),
+    "dangling": (
+        "int a = 2; if (int abs = 5; abs > 1) if (a > 5) o[0] = 1; else o[0] = (abs) - a; o[1] = 4;",
+        [3, 4],
+    ),
+    "two elses": (
+        "int a = 2; if (int abs = 5; abs < 1) if (a > 5) o[0] = 1; else o[0] = 9; else o[0] = (abs) - a; o[1] = 4;",
+        [3, 4],
+    ),
+    "in for": (
+        "int a = 2; if (int abs = 5; abs < 1) for (int i = 0; i < 2; ++i) o[i] = 0; else for (int i = 0; i < 2; ++i) o[i] = (abs) - a;",
+        [3, 3],
+    ),
+    "do in if": (
+        "int a = 2; if (int abs = 5; abs < 1) do o[0] = 0; while (0); else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "do block": (
+        "int a = 2; if (int abs = 5; abs < 1) do { o[0] = 0; } while (0); else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "do cond": (
+        "int a = 2, abs = 5; do o[0] = (abs) - a; while ((abs) - a > 9); o[1] = (abs) - 1;",
+        [3, 4],
+    ),
+    "while": (
+        "int a = 2; if (int abs = 5; abs < 1) while (a < 0) ++a; else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "switch": (
+        "int a = 2; if (int abs = 5; abs < 1) switch (a) { case 1: o[0] = 1; } else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "constexpr": (
+        "int a = 2; if constexpr (constexpr int abs = 5; abs < 1) o[0] = 0; else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "condition var": (
+        "int a = 2; if (int abs = 5) o[0] = (abs) - a; else o[0] = (abs) - 1;",
+        [3, 0],
+    ),
+    "condition var 0": (
+        "int a = 2; if (int abs = a - 2) o[0] = 7; else o[0] = (abs) - a;",
+        [-2, 0],
+    ),
+    "ends": (
+        "typedef short T; int a = 2; if (int T = 5; T < 1) o[0] = 0; else o[0] = (T) - a; o[1] = (T) - a;",
+        [3, -2],
+    ),
+    "ends block": (
+        "typedef short T; int a = 2; if (int T = 5; T < 1) { o[0] = 0; } else { o[0] = (T) - a; } o[1] = (T) - a;",
+        [3, -2],
+    ),
+    "ends for": (
+        "typedef short T; int a = 2; for (int T = 5; T < 6; ++T) o[0] = (T) - a; o[1] = (T) - a;",
+        [3, -2],
+    ),
+    "lambda in then": (
+        "int a = 2; if (int abs = 5; abs < 1) { auto g = [](int x) { return x; }; o[0] = g(1); } else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "capture second": (
+        "int a = 2, v = 5; auto f = [a, abs = v](){ return (abs) - a; }; o[0] = f();",
+        [3, 0],
+    ),
+    "capture default": (
+        "int a = 2, v = 5; auto f = [=, abs = v](){ return (abs) - a; }; o[0] = f();",
+        [3, 0],
+    ),
+    "capture ends": (
+        "typedef short T; int a = 2; auto f = [T = 5, a](int y){ return (T) - a + y; }; o[0] = f(0); o[1] = (T) - a;",
+        [3, -2],
+    ),
+    "capture param": (
+        "int a = 2, v = 5; auto f = [abs = v](int b){ return (abs) - b; }; o[0] = f(a);",
+        [3, 0],
+    ),
+    "lambda param": (
+        "int a = 2; auto f = [a](int abs){ return (abs) - a; }; o[0] = f(5);",
+        [3, 0],
+    ),
+    "nested lambda": (
+        "int a = 2, v = 5; auto f = [abs = v, a](){ auto g = [abs, a](){ return (abs) - a; }; return g() + (abs) - a; }; o[0] = f();",
+        [6, 0],
+    ),
+    "capture call": (
+        "int a = 2; auto f = [abs = larger(3, 5), a](){ return (abs) - a; }; o[0] = f();",
+        [3, 0],
+    ),
+    "lambda arrow": (
+        "int a = 2, v = 5; auto f = [abs = v, a]() -> int { return (abs) - a; }; o[0] = f();",
+        [3, 0],
+    ),
+    "mutable": (
+        "int a = 2, v = 5; auto f = [abs = v, a]() mutable { return (abs) - a; }; o[0] = f();",
+        [3, 0],
+    ),
+    "lambda in if else": (
+        "int a = 2, v = 5; if (int abs = 5; abs < 1) o[0] = 0; else o[0] = [abs, a](){ return (abs) - a; }();",
+        [3, 0],
+    ),
+    "lambda then else": (
+        "int a = 2; if (int abs = 5; abs < 1) o[0] = [](int x){ return x; }(3); else o[0] = (abs) - a;",
+        [3, 0],
+    ),
+    "array": (
+        "int a = 2; int abs[2] = {5, 6}; o[0] = (abs[0]) - a; o[1] = (abs[a - 1]) - a;",
+        [3, 4],
+    ),
+    "local": (
+        "int a = 2, abs = 5; { using abs = short; o[1] = (abs) - a; } o[0] = (abs) - a;",
+        [3, -2],
+    ),
+}
+STATEMENT_KERNEL = """
+struct P { int x, y; };
+__device__ int larger(int m, int n) { return m > n ? m : n; }
+%s
+extern "C" __global__ void compute_main(float* o) { %s }
+%s
+"""
+ALIAS = "struct Other { using abs = short; int x; };"
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("alias_first", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize("body, expected", STATEMENTS.values(), ids=STATEMENTS)
+def test_an_alias_of_another_scope_makes_no_cast(
+    tmp_path, suffix, alias_first, body, expected
+):
+    path = tmp_path / f"program{suffix}"
+    places = (ALIAS, body, "") if alias_first else ("", body, ALIAS)
+    path.write_text(STATEMENT_KERNEL % places, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    found = host.run_on_host(tmp_path, code + KERNEL_CALLER, {"result": [0.0, 0.0]})
+    assert found["result"] == expected

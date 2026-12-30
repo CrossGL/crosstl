@@ -40,6 +40,12 @@ _POINTERS = frozenset({"*", "&", "&&", "const", "volatile", "__restrict__", "res
 _IN_TYPE = frozenset({"decltype", "typeof", "__typeof__", "alignas", "__attribute__"})
 _NOT_NAMED = frozenset({")", "=", "const", "override", "noexcept"})
 _STATEMENTS = frozenset({"for", "if", "while", "switch"})
+# The words before the ``[`` of a lambda expression, and what comes after a lambda that is part of an expression.
+_BEFORE_LAMBDA = frozenset({"return", "else", "do", "case", "throw", "co_return"})
+_AFTER_LAMBDA = frozenset(
+    "( ) ] , ; . -> ? : + - * / % < > <= >= == != && || | ^ << >>".split()
+)
+_CAPTURED = frozenset({"=", "{", "("})
 # Between a value and what follows it, and before the operand of a cast.
 _BOTH = frozenset({"*", "&", "+", "-", "(", "[", "++", "--"})
 # What comes after an expression, but not before the operand of a cast.
@@ -68,8 +74,14 @@ class _Scope:
         self.bases = []
         # Whether the statement here has declared a name, so that a comma may start another declarator.
         self.declaring = False
-        # Whether these are the parentheses of a loop or condition, which can declare variables.
-        self.of_statement = False
+        # The word before the parentheses of a loop or condition, which can declare variables, or ``do``.
+        self.statement = ""
+        # Whether the ``else`` of this ``if`` has begun.
+        self.has_else = False
+
+    @property
+    def of_statement(self):
+        return self.statement in _STATEMENTS
 
     @property
     def holder(self):
@@ -113,10 +125,11 @@ class Declarations:
         scope = self.scopes.get(index, self.root)
         found = self.lookup(path, scope, index)
         if found is None:
-            # Declared in a place that is not read here, such as the base of a template.
+            # Declared in a place that is not read here, such as the base of a template. A type of another scope says
+            # nothing about a value here.
             name = path[-1]
-            if (name in self.values) != (name in self.types):
-                found = name in self.values
+            if name in self.values and name not in self.types:
+                found = True
         return found
 
     def path(self, index):
@@ -217,13 +230,20 @@ class Declarations:
         self.keyword, self.arrow = None, False
         # The places of names that are read already.
         self.done = set()
+        # The names that a lambda declares in its captures, by the place of the ``]``.
+        self.captures = {}
+        self.lambdas = set()
         index = 0
         while index < count:
             word = words[index]
             if word == "(":
                 self.scopes[index] = self.scope
                 self.scope = _Scope("open", self.scope)
-                self.scope.of_statement = index > 0 and words[index - 1] in _STATEMENTS
+                before = index - 1
+                if words[before] == "constexpr" and words[before - 1] == "if":
+                    before -= 1
+                if index and words[before] in _STATEMENTS:
+                    self.scope.statement = words[before]
             elif word == ")":
                 self.close_parenthesis(index)
             elif word == "{":
@@ -233,8 +253,17 @@ class Declarations:
             elif word == ";":
                 if self.scope.holder.kind == "open":
                     self.scope.holder.declaring = False
-                else:
+                elif not self.goes_on(index + 1):
                     self.end_declaration()
+            elif word == "do":
+                self.scope = _Scope("closed", self.scope)
+                self.scope.statement = word
+            elif word == "[" and self.is_lambda(index):
+                self.read_captures(index)
+            elif index in self.captures:
+                self.scope = _Scope("closed", self.scope)
+                for at in self.captures[index]:
+                    self.declare(words[at], at, True, self.scope)
             elif word == "->":
                 self.arrow = True
             elif word == "template" and words[index + 1 : index + 2] == ["<"]:
@@ -254,6 +283,55 @@ class Declarations:
             elif _NAME.fullmatch(word) and index not in self.done:
                 self.read_name(index)
             index += 1
+
+    def goes_on(self, index):
+        """Whether the ``else`` or ``while`` at ``index`` belongs to a statement that has not ended.
+
+        ``if (int n = 5; n < 1) f(); else g(n);`` declares ``n`` for both branches ([stmt.if]).
+        """
+        word, scope = (self.words[index] if index < len(self.words) else ""), self.scope
+        while scope is not None and scope.kind in ("closed", "template"):
+            if word == "else" and scope.statement == "if" and not scope.has_else:
+                scope.has_else = True
+                self.scope = scope
+                break
+            if word == "while" and scope.statement == "do":
+                self.scope = scope.parent
+                break
+            scope = scope.parent
+        else:
+            return False
+        self.scope.holder.declaring = False
+        self.keyword, self.arrow = None, False
+        return True
+
+    def is_lambda(self, index):
+        before = self.words[index - 1] if index else ";"
+        if self.words[index + 1 : index + 2] == ["["] or before == "[":
+            return False
+        if before in ("auto", "&", "&&"):
+            # ``auto [x, y] = pair;``
+            return self.words[_closing(self.words, index) :][:1] not in (["="], [":"])
+        if _NAME.fullmatch(before):
+            return before in _BEFORE_LAMBDA
+        return before not in (")", "]", ">", ">>")
+
+    def read_captures(self, index):
+        """Note the names in ``[n = 5, &m = k]``, which are declared from the ``]`` on ([expr.prim.lambda.capture])."""
+        words, end = self.words, _closing(self.words, index) - 1
+        names, at = [], index + 1
+        while at < end:
+            while words[at] in ("&", "..."):
+                at += 1
+            if _NAME.fullmatch(words[at]) and words[at + 1] in _CAPTURED:
+                names.append(at)
+            while at < end and words[at] != ",":
+                at = _closing(words, at) if words[at] in ("(", "{", "[") else at + 1
+            at += 1
+        self.lambdas.add(end)
+        if names:
+            self.captures[end] = names
+            self.done.update(names)
 
     def read_bindings(self, index):
         """The names of ``auto [x, y] = pair;``."""
@@ -355,8 +433,8 @@ class Declarations:
         if self.scope.kind != "open":
             return
         after = self.words[index + 1 : index + 2]
-        if self.scope.names and (
-            self.scope.of_statement or (after and after[0] in _AFTER_PARAMETERS)
+        if self.scope.of_statement or (
+            self.scope.names and after and after[0] in _AFTER_PARAMETERS
         ):
             # The body of a function or loop sees them too.
             self.scope.kind = "closed"
@@ -373,7 +451,7 @@ class Declarations:
         before = words[index - 1] if index else ";"
         if self.keyword is not None and before not in _NOT_NAMED:
             self.open_named(index)
-        elif before in _BEFORE_BODY or self.arrow:
+        elif before in _BEFORE_BODY or self.arrow or index - 1 in self.lambdas:
             self.scope = _Scope("block", self.scope)
         else:
             self.scope = _Scope("list", self.scope)
@@ -435,8 +513,17 @@ class Declarations:
             return
         kind, self.scope = self.scope.kind, self.scope.parent
         after = self.words[index + 1 : index + 2]
-        if kind == "list" or after == ["else"]:
+        if kind == "list":
             return
+        if kind == "block":
+            while self.scope.kind == "closed" and not self.scope.statement:
+                # The parameters and captures of the function that ends here.
+                self.scope = self.scope.parent
+            if after and after[0] in _AFTER_LAMBDA:
+                self.keyword, self.arrow = None, False
+                return
+            if self.goes_on(index + 1):
+                return
         if kind == "structure" or kind.startswith("enumeration"):
             # ``struct S { } a, b;`` goes on with declarators.
             if after != [";"]:
