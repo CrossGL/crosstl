@@ -480,7 +480,8 @@ class HipStatementMixin:
         return ""
 
     def visit_EnumNode(self, node) -> str:
-        self.add_line(f"enum {node.name}")
+        # The program reads the constants declared before it; ``class`` keeps these names out of its scope.
+        self.add_line(f"enum class {node.name}")
         self.add_line("{")
         self.indent_level += 1
 

@@ -6,14 +6,17 @@ from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.loop_controls import hinted_loop, pragma_loop_attribute
 from crosstl.translator.refusals import HipSyntaxError
 
+from ..CUDA.anonymous_members import name_anonymous_members
+from ..CUDA.block_collectives import block_collective_tokens
 from ..CUDA.comparison_tokens import mark_comparisons
 from ..CUDA.namespace_qualifiers import (
     refuse_namespace_member_collisions,
     step_declarations,
     strip_namespace_qualifiers,
 )
-from ..CUDA.nested_records import place_records
+from ..CUDA.nested_records import name_typedef_records, place_records
 from ..CUDA.pragma_pack import PragmaPack
+from ..CUDA.record_types import ANONYMOUS_PREFIXES
 from .HipAst import ASTNode, BreakNode, ContinueNode
 from .HipLexer import HipLexer, Token
 from .parsing.aliases import HipAliasMixin
@@ -460,18 +463,31 @@ class HipParser(
         file_path: str | None = None,
         source: str | None = None,
     ):
+        tokens = block_collective_tokens(
+            tokens,
+            lambda token: token.value,
+            lambda text: HipLexer(text).tokenize(),
+        )
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token.type, value=lambda token: token.value
         )
         self.source_type_names = {}
+        for name_records in (name_typedef_records, name_anonymous_members):
+            tokens = name_records(
+                tokens,
+                lambda token: token.value,
+                lambda text: HipLexer(text).tokenize(),
+            )
         tokens = place_records(
             tokens,
             lambda token: token.value,
             lambda token, text: Token(token.type, text, token.line, token.column),
             lambda text: HipLexer(text).tokenize(),
             # The importer reads an inner structure without member functions itself.
-            chosen=lambda body: ("{" in body and "(" in body) or ":" in body,
+            chosen=lambda body, name: ("{" in body and "(" in body)
+            or ":" in body
+            or name.startswith(ANONYMOUS_PREFIXES),
             source_names=self.source_type_names,
         )
         tokens = mark_comparisons(

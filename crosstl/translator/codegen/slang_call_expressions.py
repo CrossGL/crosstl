@@ -20,7 +20,6 @@ from .generic_function_utils import (
     generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
-from .image_access_contracts import TEXTURE_COMPARE_INTRINSIC_NAMES
 from .slang_binary64_math import slang_binary64_math_refusal
 from .slang_buffer_lengths import (
     slang_glsl_buffer_block_length,
@@ -245,11 +244,11 @@ class SlangCallExpressionMixin:
             if byte_address_atomic is not None:
                 return byte_address_atomic
             if (
-                callee in TEXTURE_COMPARE_INTRINSIC_NAMES
-                and self.current_expression_expected_type is not None
+                self.current_expression_expected_type is not None
                 and node is not self.slang_expected_value_node
             ):
-                # An operand of a larger expression is one number, whatever the expression's type is.
+                # An operand of a larger expression keeps its own type: ``vec2 c = textureSize(t, 0) / 2`` divides
+                # integers.
                 return self.generate_expression_without_expected(node)
             if is_texture_lod_clamp_operation(callee):
                 return slang_texture_lod_clamp_call(self, callee, node.args, node)

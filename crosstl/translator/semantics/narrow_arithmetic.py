@@ -43,6 +43,8 @@ __all__ = ["PROMOTING_TARGETS", "is_element", "wrap_narrow_arithmetic"]
 PROMOTING_TARGETS = frozenset({"metal", "directx", "cuda", "hip"})
 # Targets whose emitters keep 8-bit vectors in 32-bit carriers that do not wrap.
 _CARRIED_BYTE_VECTOR_TARGETS = frozenset({"directx"})
+# Targets whose ``abs`` of a narrow scalar is the one of C, with an ``int`` result.
+_INT_ABSOLUTE_TARGETS = frozenset({"cuda", "hip"})
 # Operators computed on ``uint`` operands so the 32-bit intermediate wraps.
 _UNSIGNED_INTERMEDIATE = frozenset({"+", "-", "*", "<<"})
 _SHIFTS = frozenset({"<<", ">>"})
@@ -127,12 +129,24 @@ class NarrowArithmeticWrapper(NarrowLegalizer):
             self._replace_stored(node, "value", self.return_type)
         elif isinstance(node, A.FunctionCallNode):
             arguments = list(node.arguments or [])
+            if call_name(node) == "abs" and "abs" not in self.functions:
+                return self.absolute(node, arguments)
             narrow = narrow_from_name(call_name(node))
             if narrow is not None and len(arguments) == 1:
                 unwrapped = self._stored(arguments[0], narrow)
                 if unwrapped is not arguments[0]:
                     set_child(node, "arguments", 0, unwrapped)
         return node
+
+    def absolute(self, node, arguments):
+        """``abs(-32768)`` is -32768 in 16 bits, but C++ computes it in ``int``."""
+        narrow = self.narrow_value(arguments[0]) if len(arguments) == 1 else None
+        if narrow is None or self.promotes:
+            return node
+        node.annotations["cgl_narrow"] = narrow
+        if self.target not in _INT_ABSOLUTE_TARGETS or narrow.lanes > 1:
+            return node
+        return self.converted(node, narrow)
 
     def store(self, node):
         narrow = self.narrow_lvalue(node.target)

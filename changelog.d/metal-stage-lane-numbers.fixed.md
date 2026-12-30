@@ -1,0 +1,1 @@
+- Task and mesh shaders in Metal output read the SIMD-group lane number and size (`gl_SubgroupInvocationID`, `WaveGetLaneIndex()`), also in helper functions and in counts of ballots.

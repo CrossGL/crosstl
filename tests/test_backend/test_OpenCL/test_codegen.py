@@ -1514,7 +1514,9 @@ def test_opencl_nested_record_materialization_handles_named_injected_and_arrays(
     assert "hip_anonymous_union" not in crossgl
     assert "state.named.named_value" in crossgl
     assert "state.injected_value" in crossgl
-    assert "state.selected" in crossgl
+    # Only a member of its own keeps the storage that the two members of the unnamed union share.
+    assert "@union_layout(4, 4, little_endian, opencl)" in crossgl
+    assert "state.cgl_union0.selected" in crossgl
     assert "state.items[1].item_value" in crossgl
 
 

@@ -100,6 +100,7 @@ class DirectXTypedBufferAtomicMixin:
             component_type,
             metadata["suffix_family"],
             metadata["coord_type"],
+            exchanges_floats=True,
         )
         if descriptor is None:
             return None

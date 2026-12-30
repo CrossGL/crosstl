@@ -1,5 +1,6 @@
 """User calls that take scalar arguments from a registered Metal representation."""
 
+import re
 import shutil
 import subprocess
 
@@ -74,7 +75,9 @@ def test_registered_arguments_select_the_scalar_field_once(tmp_path, target):
 )
 def test_other_viable_signatures_prevent_forcing_a_scalar_argument(tmp_path, overload):
     source = SOURCE.replace("float twice(float f)", overload + "\nfloat twice(float f)")
-    assert " + twice(x)" in _translate(tmp_path, "cgl", source)
+    # The template is the better match, and CrossGL output calls its instance by name.
+    call = r" \+ twice(_complex_t_float)?\(x\)"
+    assert re.search(call, _translate(tmp_path, "cgl", source))
 
 
 def test_exact_class_overload_wins(tmp_path):

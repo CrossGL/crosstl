@@ -35,8 +35,14 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
-from .hub_types import call_name, iter_functions
-from .rewrite import child_slots, get_child, is_pure, set_child
+from .hub_types import call_name, iter_functions, type_from_name
+from .rewrite import (
+    child_slots,
+    get_child,
+    is_pure,
+    pure_user_function_names,
+    set_child,
+)
 from .struct_scalar_splats import struct_member_types
 
 __all__ = [
@@ -120,17 +126,18 @@ def array_constructor_shape(expr):
     return shape
 
 
-def array_constructor_dimensions(expr):
+def array_constructor_dimensions(expr, structs=frozenset()):
     """``(element spelling, size)`` of any array constructor call, or ``None``.
 
     The outermost size is the constructor's, so ``float[2][3](...)`` is ``("float[3]", 2)``: two ``float[3]``
     elements. A literal size is an ``int``, an unsized constructor has as many elements as arguments, and a size
-    that names a constant, ``float[N](...)``, is that name.
+    that names a constant, ``float[N](...)``, is that name. ``structs`` names the program's structures, whose
+    arrays of arrays, ``Light[2][3](...)``, look like a call through an indexed value.
     """
     if not isinstance(expr, A.FunctionCallNode):
         return None
     match = _ARRAY_CONSTRUCTOR.fullmatch(
-        call_name(expr) or _indexed_type(expr.function)
+        call_name(expr) or _indexed_type(expr.function, structs)
     )
     if match is None:
         return None
@@ -147,9 +154,9 @@ def _spelled(element, size):
     return re.sub(r"\w+", lambda base: f"{base.group()}[{size}]", element, count=1)
 
 
-def _indexed_type(callee):
-    """``float[2][3]`` for the callee the parser writes for that constructor, a built-in type name indexed with
-    literal or named sizes; ``""`` for any other callee, so a call through an indexed value is not one.
+def _indexed_type(callee, structs):
+    """``float[2][3]`` for the callee the parser writes for that constructor, a built-in type or one of ``structs``
+    indexed with literal or named sizes; ``""`` for any other callee, so a call through an indexed value is not one.
     """
     sizes = []
     while isinstance(callee, A.ArrayAccessNode):
@@ -165,7 +172,11 @@ def _indexed_type(callee):
         return ""
     match = _ARRAY_CONSTRUCTOR.fullmatch(callee.name)
     base = match.group(1) if match else callee.name
-    if not base.isidentifier() or isinstance(type_from_spelling(base), A.NamedType):
+    if not base.isidentifier():
+        return ""
+    # Sized vectors, ``f16vec2``, are named types in CrossGL's tree.
+    known = base in structs or type_from_name(base) is not None
+    if not known and isinstance(type_from_spelling(base), A.NamedType):
         return ""
     return callee.name + "".join(f"[{size}]" for size in reversed(sizes))
 
@@ -230,8 +241,13 @@ class StatementHoister:
         self.count = 0
         self._shader_scope = False
         self.structs = set(struct_member_types(program))
+        self.functions = list(iter_functions(program))
+        self.pure_functions = None
         self.names = _declared_names(program)
         self.constant_sizes = _integer_constants(program)
+
+    def _array_constructor(self, node):
+        return array_constructor_dimensions(node, self.structs)
 
     # Statements ----------------------------------------------------------------------------------------------
     def block(self, statements):
@@ -258,7 +274,7 @@ class StatementHoister:
         ):
             return statement
         sizes, value = [], node.value
-        while (shape := array_constructor_dimensions(value)) is not None:
+        while (shape := self._array_constructor(value)) is not None:
             elements = list(value.arguments or [])
             if len(elements) != shape[1] or any(
                 _constant_text(element) != _constant_text(elements[0])
@@ -353,7 +369,7 @@ class StatementHoister:
     def _declare(self, variable):
         """Make the array constructor that starts ``variable`` its initializer list."""
         value = getattr(variable, "initial_value", None)
-        if array_constructor_dimensions(value) is not None:
+        if self._array_constructor(value) is not None:
             variable.initial_value = A.ArrayLiteralNode(list(value.arguments or []))
 
     def initializer(self, node, field, kind):
@@ -361,7 +377,7 @@ class StatementHoister:
         aggregate become lists, and an indexed constructor becomes the element it selects.
         """
         value = getattr(node, field, None)
-        if array_constructor_dimensions(value) is not None:
+        if self._array_constructor(value) is not None:
             value = A.ArrayLiteralNode(list(value.arguments or []))
             setattr(node, field, value)
             self.count += 1
@@ -399,7 +415,7 @@ class StatementHoister:
         value = owner[field] if isinstance(owner, list) else getattr(owner, field, None)
         if not isinstance(value, A.ASTNode):
             return
-        shape = array_constructor_dimensions(value)
+        shape = self._array_constructor(value)
         before = effects[0]
         self._walk(value, hoisted, slot, effects)
         if shape is not None:
@@ -419,7 +435,7 @@ class StatementHoister:
             # Effects of the constructor's own elements happen when the hoisted local is built, in order.
             before = effects[0]
             self._walk(child, hoisted, child_slot, effects)
-            shape = array_constructor_dimensions(child)
+            shape = self._array_constructor(child)
             if shape is None:
                 continue
             if aggregate:
@@ -430,13 +446,30 @@ class StatementHoister:
                 continue
             name = self._hoist(child, shape, hoisted, child_slot, before)
             set_child(node, field, key, A.IdentifierNode(name))
-        if has_own_effects(node):
+        if self._has_own_effects(node):
             effects[0] = True
+
+    def _has_own_effects(self, node):
+        if isinstance(node, A.AssignmentNode):
+            return True
+        if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+            return True
+        if (
+            not isinstance(node, A.FunctionCallNode)
+            or self._array_constructor(node) is not None
+        ):
+            return False
+        callee = call_name(node)
+        if callee in self.structs:
+            return False
+        if self.pure_functions is None:
+            self.pure_functions = pure_user_function_names(self.functions)
+        return not is_pure(A.FunctionCallNode(node.function, []), self.pure_functions)
 
     def _is_aggregate(self, node):
         if isinstance(node, A.ArrayLiteralNode):
             return True
-        if array_constructor_dimensions(node) is not None:
+        if self._array_constructor(node) is not None:
             return True
         if isinstance(node, A.ConstructorNode):
             # Metal writes a named structure constructor, ``W{m: ..., s: ...}``, as the aggregate initializer

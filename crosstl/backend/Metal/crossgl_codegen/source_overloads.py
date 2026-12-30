@@ -30,6 +30,9 @@ from .support import (
     MetalStructAliasResolutionError,
 )
 
+# Methods that differ in the address space or the qualifiers of their receiver have those in the names of their functions.
+_RECEIVER_MARK = "__metal_receiver_"
+
 
 def names_template_parameter(type_text, function):
     """Whether ``type_text`` depends on a type parameter of the template ``function``."""
@@ -870,31 +873,35 @@ class MetalSourceOverloadMixin:
             return 1
         return None
 
-    def metal_lowered_readonly_scalar_conversion(self, metal_type):
+    def metal_lowered_readonly_scalar_conversion(self, metal_type, value=None):
         """Return one generated readonly aggregate-to-scalar conversion helper.
 
         Struct-member lowering transports a Metal conversion operator into a
         free helper named ``Struct__operator_*``. Once the member is removed,
         built-in expressions must call that helper explicitly. Admit only one
-        exact receiver helper with a readonly thread reference and a native
+        exact receiver helper with a readonly reference and a native
         arithmetic scalar result that needs no cast; ambiguous or mutating
         conversions remain unsupported.
         """
 
         candidates = [
             candidate
-            for candidate in self.metal_lowered_readonly_scalar_conversions(metal_type)
+            for candidate in self.metal_lowered_readonly_scalar_conversions(
+                metal_type, value
+            )
             if not getattr(candidate[0], "is_explicit_conversion", False)
         ]
         return candidates[0] if len(candidates) == 1 else None
 
-    def metal_lowered_readonly_scalar_conversions(self, metal_type):
+    def metal_lowered_readonly_scalar_conversions(self, metal_type, value=None):
         """Return every generated readonly aggregate-to-scalar conversion helper.
 
         Each entry is ``(function, result_type)`` for one lowered
         ``Struct__operator_*`` helper that takes the aggregate by readonly
-        thread reference and returns a native arithmetic scalar, in source
-        declaration order.
+        reference and returns a native arithmetic scalar, in source
+        declaration order. A structure may declare an operator for each
+        address space; the ones for the address space of ``value`` are given,
+        or without any those for values in thread memory.
         """
 
         value_type = self.metal_source_overload_value_type(metal_type)
@@ -905,7 +912,7 @@ class MetalSourceOverloadMixin:
         if resolved_type not in self.struct_member_types:
             return []
         prefix = f"{self.sanitize_identifier(resolved_type)}__operator_"
-        candidates = []
+        by_space = {}
         overloads = self.user_function_overloads_by_name
         for function_name in self.metal_free_operator_helper_names(overloads, prefix):
             for function in overloads[function_name]:
@@ -922,7 +929,8 @@ class MetalSourceOverloadMixin:
                     str(qualifier).lower()
                     for qualifier in getattr(parameter, "qualifiers", []) or []
                 }
-                if "const" not in qualifiers or "thread" not in qualifiers:
+                spaces = qualifiers & self.metal_source_overload_address_spaces
+                if "const" not in qualifiers or not spaces:
                     continue
                 result_type = self.metal_source_overload_value_type(
                     getattr(function, "return_type", None)
@@ -933,6 +941,7 @@ class MetalSourceOverloadMixin:
                 if result_descriptor is None or result_descriptor[0] != "scalar":
                     continue
                 candidate_name = str(getattr(function, "name", function_name))
+                candidate_name = candidate_name.split(_RECEIVER_MARK)[0]
                 conversion_suffix = (
                     candidate_name[len(prefix) :]
                     if candidate_name.startswith(prefix)
@@ -971,8 +980,21 @@ class MetalSourceOverloadMixin:
                         != self.metal_source_overload_type_identity(result_type)
                     ):
                         continue
-                candidates.append((function, result_type))
-        return candidates
+                for space in spaces:
+                    by_space.setdefault(space, []).append((function, result_type))
+        if not by_space:
+            return []
+        own = (
+            set(self.expression_metal_type_qualifiers(value))
+            & self.metal_source_overload_address_spaces
+            if value is not None
+            else set()
+        )
+        for space in (*sorted(own), "thread"):
+            if space in by_space:
+                return by_space[space]
+        # Without a value the question is whether the structure has a conversion.
+        return next(iter(by_space.values())) if value is None else []
 
     def metal_builtin_lowered_conversion_plan(
         self,
@@ -1026,7 +1048,7 @@ class MetalSourceOverloadMixin:
         if scalar_descriptor is None or scalar_descriptor[0] != "scalar":
             return None
         conversion = self.metal_lowered_readonly_scalar_conversion(
-            argument_types[aggregate_index]
+            argument_types[aggregate_index], arguments[aggregate_index]
         )
         if conversion is None:
             return None

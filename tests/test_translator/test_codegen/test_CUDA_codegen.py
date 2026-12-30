@@ -2439,10 +2439,10 @@ class TestCudaCodeGen:
         cuda_code = codegen.generate(ast)
 
         assert "enum Mode {" in cuda_code
-        assert "Off," in cuda_code
-        assert "On = 2" in cuda_code
+        assert "Mode_Off," in cuda_code
+        assert "Mode_On = 2" in cuda_code
         assert "};" in cuda_code
-        assert "Mode mode = On;" in cuda_code
+        assert "Mode mode = Mode_On;" in cuda_code
         assert cuda_code.index("enum Mode {") < cuda_code.index(
             "__global__ void compute_main()"
         )
@@ -20558,9 +20558,9 @@ class TestCudaCodeGen:
 
         assert "enum Mode {" in cuda_code
         assert "int value;" in cuda_code
-        assert "if ((mode == Off))" in cuda_code
+        assert "if ((mode == Mode_Off))" in cuda_code
         assert "value = 0;" in cuda_code
-        assert "else if ((mode == On))" in cuda_code
+        assert "else if ((mode == Mode_On))" in cuda_code
         assert "value = 2;" in cuda_code
         assert "else {" in cuda_code
         assert "value = -1;" in cuda_code

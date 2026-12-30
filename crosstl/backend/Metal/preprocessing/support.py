@@ -90,8 +90,9 @@ SOURCE_ANALYSIS_CACHE_LIMIT = 8
 LOCAL_DATA_MEMBER_MEMO_LIMIT = 65536
 _UNPARSED = object()
 SIMPLE_DECLARATION_EVENT_RE = re.compile(r"[\"'/(){};]")
-# Characters at which a template-reference scanner does more than step past.
-SCAN_STOP_RE = re.compile(r"[\"'/A-Za-z_]|[^\x00-\x7f]")
+METAL_ATTRIBUTE_BLOCK_RE = re.compile(r"\[\[.*?\]\]", re.DOTALL)
+# What follows an identifier that may start a call or a member access, comments included.
+CALL_CONTINUATION_RE = re.compile(r"\s*(?P<next>[({<.\[]|::|->|/[*/])")
 
 CONTAINING_SPAN_CACHE_LIMIT = 64
 LEXICAL_SCOPE_CACHE_LIMIT = 64
@@ -612,7 +613,6 @@ class _MetalContainingSpanLookup:
     boundaries: Optional[List[int]]
     containing_spans: Optional[List[Optional[Tuple[int, int]]]]
     # Every start and end, sorted: ``_containing_span`` is constant between them.
-    all_boundaries: Optional[List[int]] = None
 
 
 @dataclass(frozen=True)

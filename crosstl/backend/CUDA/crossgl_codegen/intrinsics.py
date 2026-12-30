@@ -5,6 +5,7 @@ import re
 from ...assignment_operands import grouped_operand
 from ...bfloat16_conversions import format_bfloat16_conversion
 from ...thread_hierarchy import global_invocation_axis
+from ..array_extents import holds_at_import
 from ..bit_intrinsics import format_bit_intrinsic
 from ..CudaAst import UnaryOpNode
 from ..directed_rounding import directed_rounding_call, refuse_directed_rounding
@@ -103,6 +104,8 @@ class CudaImportIntrinsicMixin:
                 return pointer_output_call
 
         args = [self.visit(arg) for arg in node.args]
+        if holds_at_import(raw_name, node.args, self.integer_constants):
+            args[0] = "true"
         # Names with a double underscore are reserved to the implementation (C++ [lex.name]), so these are the
         # intrinsics even where a program function shares the name.
         bit_intrinsic = format_bit_intrinsic(self, raw_name, node.args, args, "CUDA")

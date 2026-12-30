@@ -7,6 +7,8 @@ from functools import lru_cache
 from . import webgl_encoding, webgl_math
 from .model import Param, Signature, Type
 
+DERIVATIVES = {"dFdx", "dFdy", "fwidth"}
+
 _COMPARE = {
     "equal": operator.eq,
     "notEqual": operator.ne,
@@ -74,9 +76,13 @@ _OVERLOADS = {
 }
 
 
-def projection(feature):
+def projection(feature, *, pair=False):
     if feature.counterpart or feature.name not in _OVERLOADS.get(feature.signature, ()):
         return ""
+    if pair and feature.name in DERIVATIVES:
+        # The compiler may fold a uniform derivative to zero. Keep the
+        # original input observable independently of the derivative.
+        return "vec4(outp[0], a0.x)"
     result = feature.signature.result
     if result in {_I3, _U3}:
         return webgl_encoding.integer_color()
@@ -86,6 +92,10 @@ def projection(feature):
         return "vec4(outp[0], 2.0, 3.0)"
     if result == _B3:
         # The standard function probe only stores the first boolean.
+        if pair:
+            # A conditional here can inject a helper into the translation.
+            # Keep the companion identical apart from its color assignment.
+            return "vec4(float(outp[0]), float(r.y), float(r.z), 3.0)"
         return "vec4(float(outp[0]), r.y ? 1.0 : 0.0, r.z ? 1.0 : 0.0, 3.0)"
     if not result.shape:
         return "vec4(float(outp[0]), 1.0, 2.0, 3.0)"
@@ -143,6 +153,19 @@ def _geometry(k, a, b):
         "reflect": (a + axis, (*reflected, 3)),
         "refract": (incident + axis + (1.5,), (*refracted, 3)),
     }
+
+
+def gradient(argument):
+    return f"{argument} * gl_FragCoord.x + {argument}.yzx * vec3(-2.0, 0.5, 4.0) * gl_FragCoord.y"
+
+
+def derivative_pixels(name, *, uniform):
+    samples, values = cases()[name]
+    pixels = []
+    for i, sample in enumerate(samples):
+        xyz = (0, 0, 0) if uniform else values[4 * i : 4 * i + 3]
+        pixels.extend((*xyz, sample[0]))
+    return pixels
 
 
 def _derivatives(a):

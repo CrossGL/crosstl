@@ -307,7 +307,7 @@ class FunctionStatementMixin:
         if isinstance(stmt, VariableNode):
             code += self.format_matrix_layout_attributes(stmt, indent)
         if isinstance(stmt, UnaryOpNode):
-            stmt = self.matrix_step(stmt) or stmt
+            stmt = self.matrix_step(stmt) or self.texel_statement(stmt) or stmt
         code += "    " * indent
         if isinstance(stmt, VariableNode):
             array_suffix = self.format_array_suffixes(stmt, is_main)
@@ -332,6 +332,9 @@ class FunctionStatementMixin:
                     f"{self.render_identifier(stmt.name)}{array_suffix};\n"
                 )
         elif isinstance(stmt, AssignmentNode):
+            texel_call = self.texel_statement_call(stmt)
+            if texel_call is not None:
+                return f"{code}{texel_call};\n"
             # Storage image updates bypass generate_assignment.
             if (
                 self.binary32_multiplication_profile

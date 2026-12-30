@@ -28,6 +28,7 @@ LANE_ELEMENTS = {
 
 # The CrossGL type that stores a union of each supported size: 32-bit words, or one 16-bit value.
 _STORAGE_TYPES = {2: "uint16", 4: "uint", 8: "uvec2", 16: "uvec4"}
+WORD_STORAGE_SIZES = frozenset(_STORAGE_TYPES)
 
 
 def union_storage_field(node):
@@ -51,6 +52,12 @@ def union_alignment(node):
     arguments = UnionLayoutCollector.attribute(node, "union_layout").arguments
     value = getattr(arguments[1], "value", None) if len(arguments) > 1 else None
     return value or union_size(node)
+
+
+def has_word_storage(node):
+    """Whether targets without unions can declare the union structure ``node`` wherever a program holds one."""
+    size = union_size(node)
+    return size in WORD_STORAGE_SIZES and union_alignment(node) == size
 
 
 def valid_union_lane_layout(node, member):
