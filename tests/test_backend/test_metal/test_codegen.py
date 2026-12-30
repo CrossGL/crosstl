@@ -4545,7 +4545,7 @@ def test_codegen_lowers_msl_bit_builtins_from_apple_spec():
     """
     crossgl = convert(code)
 
-    assert "uvec4 counts = bitCount(mask);" in crossgl
+    assert "uvec4 counts = uvec4(bitCount(mask));" in crossgl
     assert "uint reversed = bitfieldReverse(value);" in crossgl
     assert "popcount" not in crossgl
     assert "reverse_bits" not in crossgl

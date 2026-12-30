@@ -24,6 +24,10 @@ def _row(name, direction="input"):
         feature = replace(
             feature, crossgl=name, signature=Signature(vector, (Param(vector),))
         )
+    if name in gles_fragments.INTERPOLANTS:
+        feature = replace(
+            feature, crossgl=name, signature=gles_fragments.INTERPOLANTS[name]
+        )
     if name in gles_fragment_textures.SIGNATURES:
         feature = replace(
             feature,
@@ -57,12 +61,20 @@ def test_only_known_gles_fragment_rows_have_a_host_oracle(name):
             replace(row, feature=replace(row.feature, **fields))
         )
     native = row.sources[0]
-    for before, after in (
-        (
-            ("location = 0) in", "location = 2) in")
-            if name != "flat-interpolation"
-            else ("flat in", "in")
+    invalid_input = {
+        "flat-interpolation": ("flat in", "in"),
+        "centroid-interpolation": (
+            "location = 0) centroid in",
+            "location = 2) centroid in",
         ),
+        "sample-interpolation": ("location = 0) sample in", "location = 2) sample in"),
+        "noperspective-interpolation": (
+            "location = 0) noperspective in",
+            "location = 2) noperspective in",
+        ),
+    }.get(name, ("location = 0) in", "location = 2) in"))
+    for before, after in (
+        invalid_input,
         ("void main", "uniform int extra;\nvoid main"),
         ("out vec4 color", "out vec3 color"),
         ("void main", "layout(location = 7) in vec4 extra;\nvoid main"),
@@ -172,7 +184,9 @@ def test_depth_comparison_and_point_footprints_have_independent_clear_regions():
 def test_discard_and_border_stay_at_the_sentinel():
     np = pytest.importorskip("numpy")
     for name in gles_fragments.PROBES:
-        pixels = gles_fragments._expected(name)
+        pixels = gles_fragments._expected(
+            name, ((0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875))
+        )
         clear = np.array(gles_fragments._CLEAR)
         assert np.all(pixels[:, :, [0, -1], :] == clear)
         assert np.all(pixels[:, :, :, [0, -1]] == clear)
@@ -257,3 +271,56 @@ def test_gradients_require_the_right_axis_and_each_signed_lane():
         for wrong in (swapped, shuffled):
             assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail
         assert not invalid.runtime and gles_fragments.NATIVE_MISMATCH in invalid.unrun
+
+
+def test_offset_interpolation_preserves_the_scalar_function_and_the_pair_probes():
+    row = _row("interpolateAtOffset")
+    for language in ("gles", "crossgl"):
+        original = probes.build(row.feature, language)
+        direct = runner._row_probe(row.feature, language)
+        assert direct.suffix == original.suffix and direct.entry == original.entry
+        assert "outp[i] = r;" in original.source and "outp[" not in direct.source
+        assert direct.source.count("interpolateAtOffset(") == 2
+    for change in (
+        dict(signature=None),
+        dict(crossgl="interpolateAtSample"),
+        dict(spelling="other"),
+    ):
+        feature = replace(row.feature, **change)
+        assert not gles_fragments.interpolant(feature)
+        assert not execution.executable(replace(row, feature=feature))
+    native, target = row.sources
+    for before, after in (
+        ("in float uv;", "in vec2 uv;"),
+        ("location = 0) in", "location = 2) in"),
+    ):
+        bad = native.replace(before, after)
+        assert bad != native and not execution.executable(
+            replace(row, sources=(bad, target))
+        )
+
+
+def test_lost_nonperspective_qualifier_and_wrong_offsets_change_the_pixels():
+    cases = []
+    for name, before, after in (
+        ("noperspective-interpolation", "noperspective in", "in"),
+        ("interpolateAtOffset", "0.25", "0.375"),
+        ("interpolateAtOffset", "0.375", "0.125"),
+    ):
+        for direction in ("input", "output"):
+            row = _row(name, direction)
+            native, target = row.sources
+            assert before in target and before in native
+            cases.extend(
+                (
+                    replace(row, sources=(native, target.replace(before, after, 1))),
+                    replace(row, sources=(native.replace(before, after, 1), target)),
+                )
+            )
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for bad, failed in zip(results[::2], results[1::2]):
+        assert bad.runtime == gles_compute.RUNTIME and bad.outcome == "wrong", bad
+        assert (
+            not failed.runtime and gles_fragments.NATIVE_MISMATCH in failed.unrun
+        ), failed

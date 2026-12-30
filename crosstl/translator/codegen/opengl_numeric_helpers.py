@@ -693,6 +693,7 @@ class OpenGLNumericHelperMixin:
 
     def reset_glsl_half_helpers(self):
         self.glsl_half_helper_names = {}
+        self.glsl_half_frexp_names = {}
         self.glsl_unpacked_half_helper_name = None
         self.glsl_half_bitcast_helper_names = {}
         self.glsl_bfloat_helper_names = {}

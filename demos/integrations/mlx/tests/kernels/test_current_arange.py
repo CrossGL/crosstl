@@ -25,6 +25,7 @@ from crosstl.project.runtime_value_encoding import (
     FLOAT16_BITS,
     FLOAT32_BITS,
 )
+from demos.integrations.mlx.portable_host.arange_dispatch import packed_constants
 from demos.integrations.mlx.tests.kernels.test_current_arg_reduce import (
     _metal_library,
     _run,
@@ -693,9 +694,22 @@ def _dispatch(descriptor, package, target, entry, dtype, case):
         "step": [step],
         "out_": [GUARDS[dtype]] * (count + GUARD_COUNT),
     }
+    packed = packed_constants(target, entry, descriptor["bindings"], dtype, data)
     inputs, observed, output_name = {}, [], None
     for binding in descriptor["bindings"]:
         if binding.get("provenance", {}).get("kind") == "generated-execution-input":
+            continue
+        if binding["name"] in packed:
+            name, value = packed[binding["name"]]
+            assert value["values"] == [
+                data[name][0]
+                & ((1 << (16 if dtype == "float16" else INTEGER_BITS[dtype])) - 1),
+                0,
+                0,
+                0,
+            ]
+            inputs[binding["name"]] = value
+            observed.append(binding["name"])
             continue
         layout = binding["scalarLayout"]
         # DirectX constant members carry the sanitized entry name as a prefix.

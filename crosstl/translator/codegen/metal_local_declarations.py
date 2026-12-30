@@ -13,6 +13,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.atomic_volatile_memory import is_volatile_number
 from ..semantics.memory_places import is_null_pointer
 from ..validation import collect_duplicate_cbuffer_member_names
 from .array_utils import (
@@ -1152,9 +1153,14 @@ class MetalLocalDeclarationMixin:
             return "threadgroup "
         if self.local_variable_uses_constexpr_qualifier(node, qualifiers):
             return "constexpr "
+        kept = ""
+        if "volatile" in qualifiers and is_volatile_number(
+            node, self.local_variable_type_node(node)
+        ):
+            kept = "volatile "
         if qualifiers & {"const", "constant"}:
-            return "const "
-        return ""
+            return f"{kept}const "
+        return kept
 
     def local_variable_uses_constexpr_qualifier(self, node, qualifiers):
         if "constant" not in qualifiers:

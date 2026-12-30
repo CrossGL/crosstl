@@ -758,8 +758,11 @@ def test_static_const_struct_field_initializer_codegen_from_mlp_training_adam_sa
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "static const NFloat AdamOptimizer_beta1 = 0.9;" in generated_code
-    assert "static const NFloat AdamOptimizer_epsilon = 0.0000001;" in generated_code
+    assert "static const NFloat AdamOptimizer_beta1 = float16(0.9);" in generated_code
+    assert (
+        "static const NFloat AdamOptimizer_epsilon = float16(0.0000001);"
+        in generated_code
+    )
     assert "public" not in generated_code
     cgl_translator.parse(generated_code)
 

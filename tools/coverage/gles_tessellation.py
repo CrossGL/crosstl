@@ -43,7 +43,7 @@ NATIVE_MISMATCH = (
     "native tessellation evaluation feedback differs from the expected values"
 )
 # Disjoint lanes and power-of-two scales keep all products and sums exact.
-_POSITIONS = ((0.5, 0, 0, 2), (0, 0.25, 0, 0), (0, 0, 0.125, 0), (0, 0, 8, 0))
+CONTROL_POINTS = ((0.5, 0, 0, 2), (0, 0.25, 0, 0), (0, 0, 0.125, 0), (0, 0, 8, 0))
 
 
 def shape(text, name):
@@ -61,7 +61,7 @@ def shape(text, name):
 
 
 def positions(name):
-    return _POSITIONS[: _DOMAINS[_LAYOUTS[name].domain][1]]
+    return CONTROL_POINTS[: _DOMAINS[_LAYOUTS[name].domain][1]]
 
 
 def control(name):
@@ -103,7 +103,7 @@ void main() {{
 """
 
 
-def modes(driver, stack, program, name):
+def modes(driver, stack, program, name, *, input_width):
     """Verify the linked control and evaluation modes before drawing this patch."""
     layout = _LAYOUTS[name]
     domain, width = _DOMAINS[layout.domain]
@@ -127,7 +127,7 @@ def modes(driver, stack, program, name):
     )
     patch = driver._gl("glPatchParameteri", None, ctypes.c_uint, ctypes.c_int)
     stack.callback(patch, patch_vertices, value.value)
-    patch(patch_vertices, width)
+    patch(patch_vertices, input_width)
     return _PATCHES, (
         _POINTS
         if layout.points

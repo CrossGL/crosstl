@@ -783,11 +783,11 @@ class DirectXCompileTimeGlobalMixin:
             if name in used_names and name not in declared_names
         }
 
-    def generate_hlsl_glsl_builtin_constant_declarations(self, ast):
+    def generate_hlsl_glsl_builtin_constant_declarations(self, ast, *, referenced=None):
+        if referenced is None:
+            referenced = self.referenced_hlsl_glsl_builtin_int_constants(ast)
         declarations = []
-        for name, value in sorted(
-            self.referenced_hlsl_glsl_builtin_int_constants(ast).items()
-        ):
+        for name, value in sorted(referenced.items()):
             declarations.append(f"static const int {name} = {value};")
         return "\n".join(declarations) + "\n\n" if declarations else ""
 

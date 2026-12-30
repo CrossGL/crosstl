@@ -8,6 +8,7 @@ from ...CUDA.array_extents import (
     extent_identifier,
     undeclared_extent_names,
 )
+from ...CUDA.enumerator_names import is_enumeration_hidden
 from ...CUDA.keyword_renames import unused_identifier_name
 from ..HipAst import ArrayAccessNode, CastNode, MemberAccessNode, UnaryOpNode
 
@@ -168,6 +169,12 @@ class HipNameScopeMixin:
     def output_identifier_name(self, name):
         if self.suppress_identifier_name_rewrite != 0:
             return name
+        if is_enumeration_hidden(self.identifier_name_scopes, name):
+            return self.refuse_import(
+                f"HIP '{name}' is an enumerator of an enumeration that an 'enum class' of the same name hides, and "
+                "CrossGL names an enumerator through its enumeration; give the two different names",
+                name,
+            )
         for scope in reversed(self.identifier_name_scopes):
             if name in scope:
                 return scope[name]

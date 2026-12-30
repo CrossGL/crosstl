@@ -93,6 +93,10 @@ impl Mat4 {
         *self
     }
 
+    pub fn transpose(&self) -> Self {
+        *self
+    }
+
     pub fn try_inverse(&self) -> Option<Self> {
         None
     }
@@ -287,14 +291,46 @@ impl Mat2 {
         pad = f".extend({slot}.w)" if size == 3 else ""
         assert f"{slot} = r.{axis}_axis{pad};" in native.source
         assert f"{slot} = r[{column}];" in crossgl.source
-    for language in ("rust", "crossgl"):
+    for language, probe in (("rust", native), ("crossgl", crossgl)):
         baseline = probes.build(feature, language, baseline=True)
         assert baseline.reads == native.reads
-        assert "outp[i *" not in baseline.source
-        assert "outp[i] = outp[i];" in baseline.source
+        assert "mul_mat" not in baseline.source and "a0 * a1" not in baseline.source
+        for column in range(size):
+            slot = f"outp[i * {size} + {column}]"
+            value = f"{slot}.w" if language == "rust" and size == 3 else "0.0"
+            assert f"{slot}.x = {value};" in baseline.source
+            assert baseline.source.count(slot) == probe.source.count(slot)
     words = size * (4 if size == 3 else size)
     with pytest.raises(probes.ProbeError, match="matrix result exceeds"):
         glam_arrays.matrix_result(feature, words - 1)
+
+
+@pytest.mark.parametrize(
+    "method, operations",
+    [
+        ("Mat4::mul_mat4", {"OpFAdd", "OpFMul"}),
+        ("Mat4::transpose", {"OpCompositeConstruct"}),
+        ("Mat3::from_angle", {"GLSL.std.450:Cos", "GLSL.std.450:Sin", "OpFNegate"}),
+        ("Mat4::from_cols_slice", {"OpArrayLength", "OpULessThan"}),
+    ],
+)
+def test_only_output_addressing_is_removed_from_matrix_semantics(method, operations):
+    from tools.coverage import lowering, semantic
+
+    if not lowering.can_lower("rust"):
+        pytest.skip("requires rust-gpu and spirv-dis")
+    features = parse(Mat3="""
+impl Mat3 {
+    pub fn from_angle(angle: f32) -> Self {
+        Self::IDENTITY
+    }
+}
+""")
+    # Negation is in the second column. The slice length comparison belongs
+    # to the method itself, even though output indexing also checks bounds.
+    key, reason = semantic.lower(features[method])
+    assert not reason
+    assert set(key.split("+")) == operations
 
 
 def test_glam_dmat_results_convert_each_column_to_the_buffer_element_type():
@@ -344,12 +380,22 @@ impl Mat4 {
         )
         for source in (crossgl, wrong)
     ]
+    # If both shaders flip the Z component, comparison alone would pass.
+    flipped = native.replace("fin[i + 2]", "(-fin[i + 2])")
+    assert flipped != native
+    cases.append(
+        Result(feature, "output", "supported", sources=(flipped, cases[1].sources[1]))
+    )
     monkeypatch.setattr(execution, "_kept", lambda _: None)
-    (good, bad), _ = execution.run(cases, host, workers=1)
+    (good, bad, matched_error), _ = execution.run(cases, host, workers=1)
     assert good.runtime == bad.runtime == host
     assert good.outcome == "supported" and bad.outcome == "wrong"
     assert execution.failure(bad.detail) == execution.DIVERGED
     assert "word 14," in bad.detail
+    assert matched_error.outcome == "supported" and not matched_error.runtime
+    assert "native probe diverged from the expected output" in matched_error.unrun
+    assert "the native Mat4::from_translation wrote" in matched_error.unrun
+    assert "word 14," in matched_error.unrun
 
 
 def test_glam_arrays_and_slices_are_read_as_glam_reads_them():

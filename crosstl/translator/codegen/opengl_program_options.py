@@ -501,12 +501,15 @@ class OpenGLProgramOptionMixin:
             "const_type",
             "constructor_type",
         ):
-            if self.glsl_type_uses_builtin_option(getattr(node, attr, None)):
+            value = getattr(node, attr, None)
+            if value is not None and self.glsl_type_uses_builtin_option(value):
                 return True
         return False
 
     def glsl_type_uses_builtin_option(self, type_value):
         type_name = self.type_name_string(type_value)
+        if type(type_name) is str and "Option" not in type_name:
+            return None
         return isinstance(type_name, str) and re.search(
             r"(?:^|::|\b)Option\s*<", type_name
         )

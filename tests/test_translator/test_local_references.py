@@ -6,6 +6,7 @@ to workgroup memory in HLSL and GLSL output, so writes through them were lost.
 
 from __future__ import annotations
 
+import re
 import shutil
 import struct
 
@@ -101,6 +102,10 @@ CASES = {
         "thread float& r = j++ > 1 ? a[0] : a[1]; r = 3; r += j; dst[0] = a[1]; dst[1] = a[0]; dst[2] = r;",
         [5, 1, 5],
     ),
+    "choice that a write changes": (
+        "float x = 3; float y = 4; thread float& r = x > 0 ? x : y; r = 0; r = 8; dst[0] = x; dst[1] = y;",
+        [8, 4],
+    ),
 }
 
 
@@ -141,6 +146,14 @@ def test_cuda_and_hip_write_through_the_reference(tmp_path, target):
     assert "r_index = j;" in code
     assert "a[r_index] = 9;" in code
     assert "float&" not in code.split("run(")[1]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_choice_is_made_once(tmp_path, target):
+    if target == "vulkan":
+        pytest.skip("the assembly has no names to look for")
+    code = _translate(tmp_path, CASES["choice that a write changes"][0], target)
+    assert len(re.findall(r"\bx > ", code)) == 1
 
 
 def test_metal_keeps_its_references(tmp_path):
