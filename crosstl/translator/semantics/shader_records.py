@@ -17,9 +17,10 @@ binds instead of its record. HLSL declares the block as a ``[[vk::shader_record_
 local root signature feeds on Direct3D 12 (:mod:`crosstl.translator.codegen.hlsl_shader_records`), and Slang as a
 ``[[vk::shader_record]]`` constant buffer (:mod:`crosstl.translator.codegen.slang_shader_records`), and rust-gpu
 as a ``#[spirv(shader_record_buffer)]`` entry parameter (:mod:`crosstl.translator.codegen.rust_gpu_ray_stages`).
-:func:`refuse_shader_record_buffers` refuses the targets that have no shader binding table: Metal, WGSL and the
-other compute languages. On SPIR-V, GLSL, Slang and rust-gpu it also refuses an entry point of a stage other than a ray tracing stage
-that reads a record: only ray generation, intersection, any-hit, closest-hit, miss and callable shaders may use the
+Metal has no shader binding table of its own, and the host fills the records of the pipeline that Metal output declares
+(:mod:`crosstl.translator.codegen.metal_ray_pipeline`). :func:`refuse_shader_record_buffers` refuses the targets
+without either: WGSL and the other compute languages. On SPIR-V, GLSL, Slang, rust-gpu and Metal it also refuses an
+entry point of a stage other than a ray tracing stage that reads a record: only ray generation, intersection, any-hit, closest-hit, miss and callable shaders may use the
 ``ShaderRecordBufferKHR`` storage class (VUID-StandaloneSpirv-ShaderRecordBufferKHR-07119), and glslang refuses
 ``shaderRecordEXT`` in other stages. HLSL output checks the same in :mod:`crosstl.translator.codegen.hlsl_shader_records`.
 """
@@ -41,7 +42,7 @@ __all__ = [
 ]
 
 # Targets whose emitters declare a shader record buffer: GLSL (the Vulkan dialect for ray stages), SPIR-V, HLSL,
-# Slang and rust-gpu (an entry parameter in the ShaderRecordBufferKHR storage class).
+# Slang, rust-gpu (an entry parameter in the ShaderRecordBufferKHR storage class) and Metal (a pointer in the record).
 SHADER_RECORD_TARGETS = frozenset(
     {
         "opengl",
@@ -54,11 +55,12 @@ SHADER_RECORD_TARGETS = frozenset(
         "rust",
         "cgl",
         "crossgl",
+        "metal",
     }
 )
 # Targets on which this module refuses a record that a stage without a shader binding table reads.
 _STAGE_CHECKED_TARGETS = frozenset(
-    {"opengl", "glsl", "vulkan", "spirv", "slang", "rust"}
+    {"opengl", "glsl", "vulkan", "spirv", "slang", "rust", "metal"}
 )
 RAY_TRACING_STAGES = frozenset(
     {

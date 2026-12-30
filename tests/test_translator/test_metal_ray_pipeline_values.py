@@ -1,0 +1,266 @@
+"""The values of ray tracing pipelines in Metal output, computed on the CPU.
+
+``tests/fixtures/metal_ray_pipeline`` holds one pipeline as an HLSL library, a C++ stand-in for the part of Metal that
+its translation uses, and a host that fills the pipeline's structures, traces random scenes and compares each pixel with
+a tracer that follows the DirectX Raytracing specification. The GLSL shaders below are the same pipeline, one file for
+each stage, so that shaders translated on their own must fit together.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import crosstl
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "metal_ray_pipeline"
+
+_COMMON = """#version 460
+#extension GL_EXT_ray_tracing : require
+struct Payload { vec3 color; float distance; uint depth; uint any_hits; };
+struct SphereHit { vec3 normal; uint which; };
+struct CallData { vec3 value; uint kind; };
+"""
+_SCENE = "layout(binding = 0) uniform accelerationStructureEXT scene;\n"
+_COLORS = "layout(std430, binding = 3) readonly buffer Colors { vec4 colors[]; };\n"
+
+GLSL_STAGES = {
+    "raygen.rgen": (
+        _SCENE + """layout(std430, binding = 1) buffer Result { vec4 result[]; };
+layout(std140, binding = 4) uniform Camera {
+    vec4 origin; vec4 forward; uint flags; uint mask; uint miss_index; uint record_offset;
+} camera;
+layout(location = 0) rayPayloadEXT Payload p;
+layout(location = 0) callableDataEXT CallData c;
+void main() {
+    uvec3 id = gl_LaunchIDEXT;
+    uvec3 size = gl_LaunchSizeEXT;
+    vec2 uv = (vec2(id.xy) + 0.5) / vec2(size.xy) * 2.0 - 1.0;
+    p = Payload(vec3(0.0), 0.0, 0u, 0u);
+    traceRayEXT(scene, camera.flags, camera.mask, camera.record_offset, 2, camera.miss_index, camera.origin.xyz, 0.001,
+                normalize(camera.forward.xyz + vec3(uv, 0.0)), 1000.0, 0);
+    c = CallData(p.color, 1u);
+    executeCallableEXT(0, 0);
+    result[id.y * size.x + id.x] = vec4(c.value, p.distance + 1000.0 * float(p.any_hits));
+}
+"""
+    ),
+    "sky.rmiss": (
+        """layout(location = 0) rayPayloadInEXT Payload p;
+layout(shaderRecordEXT, std430) readonly buffer SkyRecord { vec3 tint; float scale; } sky;
+void main() {
+    p.color = sky.tint * sky.scale * gl_WorldRayDirectionEXT.z;
+    p.distance = -1.0 - float(p.depth);
+}
+"""
+    ),
+    "nothing.rmiss": (
+        """layout(location = 0) rayPayloadInEXT Payload p;
+void main() {
+    p.color = vec3(1.0);
+    p.distance = gl_RayTmaxEXT;
+}
+"""
+    ),
+    "triangle_hit.rchit": (
+        _SCENE + _COLORS + """layout(location = 0) rayPayloadInEXT Payload p;
+layout(location = 1) rayPayloadEXT Payload q;
+hitAttributeEXT vec2 barycentrics;
+vec3 shade(uint i, vec2 b) { return colors[i].xyz * (1.0 - b.x - b.y); }
+void main() {
+    p.color = shade(gl_PrimitiveID + 10 * gl_InstanceCustomIndexEXT + 100 * gl_GeometryIndexEXT, barycentrics)
+        + vec3(gl_HitKindEXT, gl_InstanceID, gl_RayTminEXT);
+    p.distance = gl_HitTEXT;
+    if (p.depth < 1u) {
+        q = Payload(vec3(0.0), 0.0, p.depth + 1u, 0u);
+        vec3 start = gl_ObjectToWorldEXT * vec4(gl_ObjectRayOriginEXT + gl_ObjectRayDirectionEXT * gl_HitTEXT, 1.0);
+        traceRayEXT(scene, gl_RayFlagsOpaqueEXT, 0xff, 0, 2, 0, start, 0.01,
+                    reflect(gl_WorldRayDirectionEXT, vec3(0.0, 1.0, 0.0)), 50.0, 1);
+        p.color += q.color * 0.125;
+        p.distance += q.distance * 0.0625;
+    }
+}
+"""
+    ),
+    "sphere_hit.rchit": _COLORS + """layout(location = 0) rayPayloadInEXT Payload p;
+hitAttributeEXT SphereHit a;
+void main() {
+    p.color = a.normal * colors[a.which].xyz + gl_WorldToObjectEXT * vec4(gl_WorldRayOriginEXT, 1.0);
+    p.distance = gl_HitTEXT + float(gl_HitKindEXT);
+}
+""",
+    "any_hit.rahit": _COLORS + """layout(location = 0) rayPayloadInEXT Payload p;
+hitAttributeEXT vec2 barycentrics;
+void main() {
+    p.any_hits++;
+    if (barycentrics.x > 0.5)
+        ignoreIntersectionEXT;
+    if (colors[gl_PrimitiveID].w > 0.9)
+        terminateRayEXT;
+}
+""",
+    "intersection.rint": (
+        """layout(std430, binding = 2) readonly buffer Spheres { vec4 spheres[]; };
+hitAttributeEXT SphereHit h;
+void main() {
+    vec4 s = spheres[gl_PrimitiveID];
+    vec3 o = gl_ObjectRayOriginEXT - s.xyz;
+    vec3 d = gl_ObjectRayDirectionEXT;
+    float a = dot(d, d), b = dot(o, d), c = dot(o, o) - s.w * s.w;
+    float discriminant = b * b - a * c;
+    if (discriminant < 0.0)
+        return;
+    float t = (-b - sqrt(discriminant)) / a;
+    h.normal = o + t * d;
+    h.which = gl_PrimitiveID;
+    if (!reportIntersectionEXT(t, 3u)) {
+        t = (-b + sqrt(discriminant)) / a;
+        h.normal = o + t * d;
+        reportIntersectionEXT(t, 5u);
+    }
+}
+"""
+    ),
+    "callable.rcall": (
+        """layout(location = 0) callableDataInEXT CallData c;
+void main() { c.value = c.value / (1.0 + float(c.kind)); }
+"""
+    ),
+}
+ENTRY_POINTS = {
+    "raygen": "kernel_main",
+    "sky": "miss_main",
+    "nothing": "miss_main",
+    "triangle_hit": "closesthit_main",
+    "sphere_hit": "closesthit_main",
+    "any_hit": "anyhit_main",
+    "intersection": "intersection_main",
+    "callable": "callable_main",
+}
+_VECTOR = re.compile(r"\b((?:float|uint|int)[234])\(")
+_FLOAT = re.compile(r"(?<![\w.])(\d+\.\d*(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)(?![\w.])")
+
+
+def _as_cpp(metal):
+    """``metal`` with the spellings that C++ lacks: ``float3(...)`` constructors, and literals that are ``float``."""
+    text = re.sub(r"#include <[^>]*>", "", metal)
+    text = re.sub(r"\[\[[a-z_]+(?:\([^()]*\))?\]\]", "", text)
+    return _VECTOR.sub(r"vector_of<\1>(", _FLOAT.sub(r"\1f", text))
+
+
+def _host_value(name):
+    """What the host binds to the resource ``name``. The translation may give a GLSL block's name a suffix."""
+    name = re.sub(r"_\d+$", "", name)
+    return {
+        "scene": "&scene",
+        "camera": "Buffer{&camera}",
+        "sky": "Buffer{&sky_record}",
+    }.get(name.lower(), f"Buffer{{{name}.data()}}")
+
+
+def _fill_resources(shaders):
+    """Statements that give each stage its ``CrossGLRayResources``, by the names of the members."""
+    lines = []
+    for name, text in shaders.items():
+        structure = re.search(r"struct CrossGLRayResources \{(.*?)\};", text, re.S)
+        if structure is None:
+            lines.append(f"int {name}_resources = 0;")
+            continue
+        lines.append(f"{name}::CrossGLRayResources {name}_resources{{}};")
+        for declaration in structure[1].split(";")[:-1]:
+            member = re.findall(r"\w+", declaration)[-1]
+            lines.append(f"{name}_resources.{member} = {_host_value(member)};")
+    return " ".join(lines)
+
+
+def _dispatch(kernel):
+    """The call of the ray generation kernel for pixel ``x``, ``y``."""
+    arguments = []
+    for parameter in kernel.split("[[")[:-1]:
+        name = re.findall(r"\w+", parameter)[-1]
+        arguments.append(
+            {
+                "thread_position_in_grid": "uint3{x, y, 0}",
+                "threads_per_grid": "uint3{8, 8, 1}",
+                "crossgl_ray_pipeline": "pipeline",
+            }.get(name)
+            or _host_value(name)
+        )
+    return f"raygen::kernel_main({', '.join(arguments)});"
+
+
+def _run(tmp_path, shaders, entry_points):
+    """Compile ``shaders``, namespace -> Metal text, with the host and return what it prints."""
+    compiler = shutil.which("clang++")
+    if compiler is None:
+        pytest.skip("clang++ is not installed")
+    kernel = re.search(
+        r"kernel void\s+kernel_main\((.*?\]\])\)\s*\{", shaders["raygen"], re.S
+    )
+    cpp = {name: _as_cpp(text) for name, text in shaders.items()}
+    parts = ['#include "metal_on_cpu.h"']
+    parts.extend(f"namespace {name} {{\n{text}\n}}" for name, text in cpp.items())
+    parts.extend(
+        f"namespace {name} = raygen;" for name in entry_points if name not in cpp
+    )
+    resources = _fill_resources(
+        {name: cpp.get(name, cpp["raygen"]) for name in entry_points}
+    )
+    parts.append(f"#define FILL_RESOURCES {resources}")
+    parts.append(f"#define DISPATCH {_dispatch(kernel[1])}")
+    parts.extend(
+        f"#define {name.upper()} {name}::{entry}"
+        for name, entry in entry_points.items()
+    )
+    parts.append('#include "host.cpp"')
+    source = tmp_path / "pipeline.cpp"
+    source.write_text("\n".join(parts) + "\n", encoding="utf-8")
+    program = tmp_path / "pipeline"
+    build = subprocess.run(
+        [compiler, "-std=c++17", "-O1", "-w", "-fno-strict-aliasing", f"-I{FIXTURES}"]
+        + [str(source), "-o", str(program)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert build.returncode == 0, build.stderr[:4000]
+    run = subprocess.run([str(program)], capture_output=True, text=True, timeout=120)
+    return run.stdout
+
+
+def _assert_same(report):
+    found = re.search(
+        r"(\d+) of (\d+) pixels differ, (\d+) hits, (\d+) any-hit calls", report
+    )
+    assert found, report
+    wrong, pixels, hits, any_hits = map(int, found.groups())
+    assert wrong == 0, report
+    assert pixels == 12800
+    assert hits > 1000 and any_hits > 100
+
+
+def test_library_traces_what_the_reference_traces(tmp_path):
+    metal = crosstl.translate(
+        str(FIXTURES / "pipeline.hlsl"), backend="metal", format_output=False
+    )
+    entry_points = {
+        **ENTRY_POINTS,
+        "nothing": "miss_main_2",
+        "sphere_hit": "closesthit_main_2",
+    }
+    _assert_same(_run(tmp_path, {"raygen": metal}, entry_points))
+
+
+def test_shaders_translated_one_by_one_fit_together(tmp_path):
+    shaders = {}
+    for file_name, source in GLSL_STAGES.items():
+        path = tmp_path / file_name
+        path.write_text(_COMMON + source, encoding="utf-8")
+        shaders[path.stem] = crosstl.translate(
+            str(path), backend="metal", format_output=False
+        )
+    _assert_same(_run(tmp_path, shaders, ENTRY_POINTS))
