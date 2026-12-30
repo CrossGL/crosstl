@@ -15,6 +15,7 @@ __all__ = ["run_metal_kernel"]
 
 STAND_INS = r"""
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <type_traits>
 #include <vector>
@@ -24,9 +25,13 @@ typedef unsigned char uchar;
 typedef unsigned short ushort;
 #define VECTORS(T) typedef T T##2 __attribute__((ext_vector_type(2))); typedef T T##3 __attribute__((ext_vector_type(3))); \
     typedef T T##4 __attribute__((ext_vector_type(4)));
-typedef long int64_t;
-typedef unsigned long ulong;
-typedef unsigned long uint64_t;
+// Metal's long has 64 bits, that of Windows 32, and int64_t is another type on each system.
+typedef long long long_;
+typedef unsigned long long ulong_;
+#define long long_
+#define ulong ulong_
+#define int64_t long_
+#define uint64_t ulong_
 VECTORS(char) VECTORS(uchar) VECTORS(short) VECTORS(ushort)
 VECTORS(float) VECTORS(uint) VECTORS(int) VECTORS(long) VECTORS(ulong)
 // ``signed char`` and ``char`` are two types, so the vectors of bool have a type of their own.
@@ -94,7 +99,8 @@ template <int C, int R> typename matrix<C, R>::V operator*(matrix<C, R> m, typen
 template <int C, int R> typename matrix<R, C>::V operator*(typename matrix<C, R>::V v, matrix<C, R> m) {
     return transpose(m) * v;
 }
-// The integer functions, whose operands Metal does not convert to one type.
+// The integer functions, whose operands Metal does not convert to one type. Some C libraries declare abs in their way.
+#define abs abs_
 #define FUNCTIONS(T) \
     inline T min(T a, T b) { return b < a ? b : a; } \
     inline T max(T a, T b) { return a < b ? b : a; } \
