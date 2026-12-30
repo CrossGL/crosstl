@@ -539,7 +539,9 @@ class StageInterfaces:
 
         def change(separate, function):
             used = self.used | _declared_names(function)
-            separate(function, structs, self, lambda name: _unique(name, used), copies_of)
+            separate(
+                function, structs, self, lambda name: _unique(name, used), copies_of
+            )
 
         if stage == "geometry":
             for function in [entry, *functions]:
