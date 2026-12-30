@@ -66,5 +66,7 @@ def test_spirv_output_refuses_a_value_that_no_function_computes(tmp_path):
         static float doubled = c * 2;
         export float scaled(float x) { return x * doubled; }
         """)
-    with pytest.raises(ValueError, match="'doubled'.*no constant"):
+    with pytest.raises(
+        ValueError, match="doubled has an initializer that is not a constant"
+    ):
         crosstl.translate(str(path), "vulkan", format_output=False)
