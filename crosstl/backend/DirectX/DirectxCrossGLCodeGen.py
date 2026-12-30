@@ -1193,6 +1193,7 @@ class HLSLToCrossGLConverter(
             right = self.generate_expression(expr.right, is_main)
             left = self.maybe_parenthesize(expr.left, left)
             right = self.maybe_parenthesize(expr.right, right)
+            left, right = self.matched_operands(expr, left, right)
             matrix_product = self.matrix_product_expression(expr, left, right)
             if matrix_product is not None:
                 return matrix_product
@@ -1233,6 +1234,7 @@ class HLSLToCrossGLConverter(
                 return matrix_step
             operand = self.generate_expression(expr.operand, is_main)
             operand = self.maybe_parenthesize(expr.operand, operand)
+            operand = self.promoted_unary_operand(expr, operand)
             if getattr(expr, "is_postfix", False):
                 return f"{operand}{expr.op}"
             if str(expr.op)[-1:] in {"+", "-"} and operand[:1] in {"+", "-"}:
@@ -1261,8 +1263,7 @@ class HLSLToCrossGLConverter(
             ):
                 # A subscript binds tighter than any operator.
                 array = f"({array})"
-            index = self.generate_expression(expr.index, is_main)
-            return f"{array}[{index}]"
+            return f"{array}[{self.subscript_text(expr.index, is_main)}]"
         elif isinstance(expr, CastNode):
             aggregate = self.aggregate_cast_expression(expr, is_main)
             if aggregate is not None:
@@ -1311,6 +1312,9 @@ class HLSLToCrossGLConverter(
 
         elif isinstance(expr, TernaryOpNode):
             condition = self.generate_expression(expr.condition, is_main)
+            choices = self.matrix_choices(expr.true_expr, expr.false_expr, is_main)
+            if choices is not None:
+                return f"{condition} ? {choices[0]} : {choices[1]}"
             left = self.generate_expression(expr.true_expr, is_main)
             right = self.generate_expression(expr.false_expr, is_main)
             left_type = self.expression_value_raw_type(expr.true_expr)
@@ -1319,6 +1323,14 @@ class HLSLToCrossGLConverter(
             if common is not None:
                 left = self.convert_integer_operand(left, left_type, common)
                 right = self.convert_integer_operand(right, right_type, common)
+            # Assignment binds less tightly than ?: and a conditional
+            # used as the test would otherwise associate to the right.
+            if isinstance(expr.condition, (AssignmentNode, TernaryOpNode)):
+                condition = f"({condition})"
+            if isinstance(expr.true_expr, AssignmentNode):
+                left = f"({left})"
+            if isinstance(expr.false_expr, AssignmentNode):
+                right = f"({right})"
             return f"{condition} ? {left} : {right}"
 
         elif isinstance(expr, VectorConstructorNode):
@@ -1348,7 +1360,8 @@ class HLSLToCrossGLConverter(
         elif isinstance(expr, int):
             if isinstance(expr, IntegerLiteral):
                 if "l" in expr.suffix:
-                    return f"{self.map_type(expr.source_type)}({int(expr)})"
+                    suffix = "ul" if int(expr) >= 2**63 else ""
+                    return f"{self.map_type(expr.source_type)}({int(expr)}{suffix})"
                 return f"{int(expr)}u" if "u" in expr.suffix else str(int(expr))
             return str(expr)
         else:

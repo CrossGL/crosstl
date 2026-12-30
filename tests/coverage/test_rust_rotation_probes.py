@@ -1,5 +1,7 @@
 """Complete Euler rotations and the axis-angle tuple in Rust coverage."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -61,6 +63,47 @@ def test_rotation_probes_store_every_result_word(rotations, name):
         assert "fin[" in baseline.source
     translated = runner.translate(cgl.source, cgl.suffix, "rust", "cgl")
     assert "outp:" in translated and "outp[" in translated
+
+
+@pytest.mark.parametrize(
+    "name, params, start, width",
+    (
+        ("from_axis_angle", "axis: Vec3, angle: f32", 0, 3),
+        ("from_quat", "rotation: Quat", 0, 4),
+        ("from_rotation_translation", "rotation: Quat, translation: Vec3", 0, 4),
+        (
+            "from_scale_rotation_translation",
+            "scale: Vec3, rotation: Quat, translation: Vec3",
+            3,
+            4,
+        ),
+    ),
+)
+def test_every_lane_reads_a_unit_axis_or_quaternion(name, params, start, width):
+    sources = {owner: f"impl {owner} {{\n}}\n" for owner in glam.SOURCES}
+    sources["Mat4"] = f"""
+impl Mat4 {{
+    pub fn {name}({params}) -> Self {{ todo!() }}
+}}
+"""
+    feature = next(f for f in glam.parse(sources) if f.name == f"Mat4::{name}")
+    original = execution.inputs("fin")
+    data = execution.probe_inputs(feature, "fin")
+    bound = start + execution.THREADS + width - 1
+    args = np.lib.stride_tricks.sliding_window_view(data[start:bound], width)
+    assert args.shape == (execution.THREADS, width)
+    np.testing.assert_allclose(np.linalg.norm(args, axis=1), 1, atol=1e-7)
+    assert len(np.unique(args, axis=0)) >= 16
+    np.testing.assert_array_equal(np.signbit(data), np.signbit(original))
+    np.testing.assert_array_equal(data[:start], original[:start])
+    np.testing.assert_array_equal(data[bound:], original[bound:])
+    for other in (replace(feature, signature=None), replace(feature, group="vec4")):
+        np.testing.assert_array_equal(execution.probe_inputs(other, "fin"), original)
+    for dialect in ("rust", "crossgl"):
+        source = probes.build(feature, dialect).source
+        suffix = "" if dialect == "rust" else "u"
+        for index in range(start, start + width):
+            assert f"fin[i + {index}{suffix}]" in source
 
 
 def test_rotation_inputs_cover_identity_quarter_turns_and_both_sides_of_the_cutoff(

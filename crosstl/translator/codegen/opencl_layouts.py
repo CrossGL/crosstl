@@ -46,6 +46,7 @@ from .hlsl_buffer_layout import (
 from .opencl_refusals import refuse
 from .opencl_types import CLType, declaration, scalar_name, spell, value
 from .push_constant_blocks import is_push_constant
+from .union_layout import UnionLayoutCollector
 
 __all__ = ["OpenCLLayoutMixin", "pack", "support_types", "unpack"]
 
@@ -208,10 +209,10 @@ class OpenCLLayoutMixin:
             )
         return t.is_value and t.is_bool and t.stored is None
 
-    def shape(self, t):
+    def shape(self, t, *, with_offsets=True):
         """The :class:`_Shape` of a value of type ``t``."""
         if t.stored is not None:
-            return self.shape(t.stored)
+            return self.shape(t.stored, with_offsets=with_offsets)
         if t.flat:
             offsets = tuple(_flat_offsets(t))
             return _Shape(offsets[-1] + 4, 4, offsets)
@@ -220,27 +221,82 @@ class OpenCLLayoutMixin:
         if t.kind == "matrix":
             t = CLType("array", element=t.element, size=t.size)
         if t.kind == "array":
-            element = self.shape(t.element)
+            element = self.shape(t.element, with_offsets=with_offsets)
             if t.slots:
                 element = _Shape(16, 16, element.offsets)
             return _Shape(
                 element.size * t.size,
                 element.align,
-                tuple(
-                    element.size * k + o for k in range(t.size) for o in element.offsets
+                (
+                    tuple(
+                        element.size * k + o
+                        for k in range(t.size)
+                        for o in element.offsets
+                    )
+                    if with_offsets
+                    else ()
                 ),
             )
         if t.kind != "struct":
             refuse(f"layout: a {t.kind} has no bytes in a buffer")
+        if t.name in self.union_layouts:
+            # Declarations are emitted in dependency order. A nested union
+            # already has its final size and alignment.
+            return self.union_shapes[t.name]
         cursor, alignment, offsets = 0, 1, []
         for source, _cl, member in self.struct_fields[t.name]:
-            inner = self.shape(member)
+            inner = self.shape(member, with_offsets=with_offsets)
             cursor = _align(cursor, inner.align)
-            if source is not None:  # Padding holds no value.
+            if with_offsets and source is not None:  # Padding holds no value.
                 offsets += [cursor + o for o in inner.offsets]
             cursor += inner.size
             alignment = max(alignment, inner.align)
         return _Shape(_align(cursor, alignment), alignment, tuple(offsets))
+
+    def _union_layout(self, name):
+        """Check the recorded byte layout against the final OpenCL C member types."""
+        layout = self.union_layouts[name]
+        arguments = layout.arguments or []
+        if len(arguments) != 4:
+            refuse(f"layout: invalid @union_layout on '{name}'")
+        size, alignment = map(self.constant_int, arguments[:2])
+        order = getattr(arguments[2], "name", None) or getattr(
+            arguments[2], "value", None
+        )
+        if order != "little_endian":
+            refuse(f"layout: union '{name}' requires little-endian storage")
+        if not size or not alignment or alignment <= 0 or alignment & (alignment - 1):
+            refuse(f"layout: invalid size or alignment of union '{name}'")
+        fields = self.struct_fields[name]
+        if not fields:
+            refuse(f"layout: union '{name}' has no members")
+        extent, natural = 0, 1
+        for member, (source, _, t) in zip(self.structs[name].members, fields):
+            attr = UnionLayoutCollector.attribute(member, "union_member_layout")
+            shape = self.shape(t, with_offsets=False)
+            if attr is None or tuple(map(self.constant_int, attr.arguments or [])) != (
+                0,
+                shape.size,
+                shape.align,
+            ):
+                refuse(
+                    f"layout: '{name}.{source}' needs @union_member_layout(0, {shape.size}, {shape.align}) in OpenCL C"
+                )
+            extent = max(extent, shape.size)
+            natural = max(natural, shape.align)
+        if alignment < natural or _align(extent, alignment) != size:
+            refuse(
+                f"layout: OpenCL C cannot preserve the size and alignment of union '{name}'"
+            )
+        return _Shape(size, alignment, ()), natural
+
+    def union_keyword(self, name):
+        """An OpenCL C union, increasing its natural alignment only when the source requires it."""
+        shape, natural = self._union_layout(name)
+        self.union_shapes[name] = shape
+        if shape.align > natural:
+            return f"union __attribute__((aligned({shape.align})))"
+        return "union"
 
     # Declared layouts ---------------------------------------------------------------------------------------------
     def _layout_members(self, name):
@@ -294,6 +350,10 @@ class OpenCLLayoutMixin:
 
     def place_struct(self, name, declared, layout, root=False):
         """Give the members of structure ``name`` the types and padding that put them at ``declared``'s offsets."""
+        if name in self.union_layouts:
+            refuse(
+                f"resource: union '{name}' cannot use the sequential layout of a constant block"
+            )
         if any(declared.row_major for _n, declared in declared.members):
             refuse(f"resource: '{name}' holds a row-major matrix")
         placements, size = layout_struct_placements(declared, layout, root)

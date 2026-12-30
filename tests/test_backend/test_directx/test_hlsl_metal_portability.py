@@ -745,4 +745,4 @@ def test_nondecimal_literals_beyond_uint_are_64_bit():
         }
         """)
     assert "int64(4294967296)" in crossgl
-    assert "uint64(18446744073709551615)" in crossgl
+    assert "uint64(18446744073709551615ul)" in crossgl

@@ -189,7 +189,7 @@ def composite_parts(member, attributes):
         (
             index,
             A.StructMemberNode(
-                f"{member.name}_{offset}",
+                "_".join([member.name, *map(str, index)]),
                 clone(kind),
                 attributes=_attributes(whole, offset),
             ),

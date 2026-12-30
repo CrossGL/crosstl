@@ -295,7 +295,9 @@ class HipIntrinsicMixin:
         if complex_intrinsic is not None:
             return complex_intrinsic
 
-        type_cast_intrinsic = format_conversion_call(function_name, args)
+        type_cast_intrinsic = format_conversion_call(
+            function_name, args, self.lookup_variable_type
+        )
         if type_cast_intrinsic is not None:
             return type_cast_intrinsic
 

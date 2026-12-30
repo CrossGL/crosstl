@@ -8,7 +8,10 @@ from dataclasses import replace
 from . import gles_compute
 from . import gles_from_opencl as shared
 from . import gles_opencl_atomics
+from . import gles_opencl_buffers as records
 from . import gles_opencl_ids as ids
+from . import gles_opencl_shared as exchanges
+from . import gles_opencl_uniforms as uniforms
 from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
 from .model import PAIR
 
@@ -75,10 +78,26 @@ def accepts(row):
     )
 
 
-def _bounded(source, names, name="", *, wide=False):
+def _bounded(source, names, name="", *, wide=False, template=None):
     """Only the expected positional arguments, accessed by the unchanged global ID."""
     if not source.startswith(_HEADER):
         return False
+    if name in uniforms.GROUPS:
+        return (
+            not wide
+            and tuple(names) == uniforms.inputs(name)
+            and uniforms.layout.kernel(source, name, native=False)
+        )
+    if name in records.GROUPS:
+        return (
+            not wide
+            and tuple(names) == records.LAYOUTS[name].inputs
+            and records.kernel(source, name, native=False)
+        )
+    if name in exchanges.GROUPS:
+        return names == [exchanges.input_name(name, wide)] and exchanges.safe(
+            source, name, "opencl", wide, template
+        )
     header = _ENTRY.replace(*ids.CL_PROFILE) if wide else _ENTRY
     prefix, entry, kernel = source[len(_HEADER) :].partition(header)
     check = profile(name)
@@ -143,7 +162,7 @@ def dispatch(queue, job, name, started):
 
     source, names = job["translation"], job["inputs"]
     wide = job.get("wide", False)
-    if not _bounded(source, names, name, wide=wide):
+    if not _bounded(source, names, name, wide=wide, template=job.get("template")):
         return {"unrun": "unverified OpenCL kernel arguments or storage indexing"}
     check = profile(name)
     if check is opencl_es_unsigned:
@@ -153,13 +172,20 @@ def dispatch(queue, job, name, started):
             return {
                 "unrun": f"cannot verify the unsigned atomic layout: {str(error)[:350]}"
             }
-    inputs = check.samples(name)[:2] if check else shared._inputs(names, name)
     started()
     version = queue.device.version
     try:
-        words = opencl_compute._dispatch(
-            queue, source, *inputs, grid=ids.GRID if wide else None
-        )
+        if name in uniforms.GROUPS:
+            words = uniforms.cl_launch(queue, source, name, native=False)
+        else:
+            inputs = (
+                check.samples(name)[:2]
+                if check
+                else shared._inputs(names, name, wide=wide, from_es=True)
+            )
+            words = opencl_compute._dispatch(
+                queue, source, *inputs, grid=ids.grid(name, wide)
+            )
     except cl.Error as error:
         if error.code in (
             cl.status_code.BUILD_PROGRAM_FAILURE,
@@ -188,8 +214,14 @@ def _unverified(row, native, *, wide=False):
         return f"on {RUNTIME}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
+    if row.feature.name in uniforms.GROUPS:
+        expected = uniforms.samples(row.feature.name, True)[-1]
+    if row.feature.name in records.GROUPS:
+        expected = records.samples(row.feature.name, from_es=True)[1]
     if row.feature.name in gles_opencl_atomics.CELLS:
         expected = gles_opencl_atomics.cell_samples(row.feature.name)[1]
+    if row.feature.name in exchanges.GROUPS:
+        expected = exchanges.samples(row.feature.name, wide)[1]
     if row.feature.name in ids.NAMES:
         expected = ids.samples(row.feature.name, wide)[1]
     if (
@@ -197,7 +229,9 @@ def _unverified(row, native, *, wide=False):
         or native.get("wrong")
         or not native.get("version")
         or not shared._complete(
-            native, row.feature.name, count=len(expected) if check else None
+            native,
+            row.feature.name,
+            count=len(expected) if expected is not None else None,
         )
     ):
         message = native.get("unrun") or native.get("log") or "no native ES readback"
@@ -223,6 +257,13 @@ def run(items, root):
     yield from ids.run(items, root, _launch)
 
 
+def _output(name):
+    if name in records.GROUPS:
+        return records.LAYOUTS[name].output
+    check = profile(name)
+    return check.layout(name)[1] if check else "float"
+
+
 def _launch(items, root, *, wide=False):
     from . import linking
 
@@ -236,13 +277,10 @@ def _launch(items, root, *, wide=False):
                 "feature": row.feature.name,
                 "native": True,
                 **mode,
+                **exchanges.proof(row, wide, native=True),
                 "opencl_pair": row.sources[0],
                 "inputs": _inputs(row.sources[0]),
-                "output": (
-                    check.layout(row.feature.name)[1]
-                    if (check := profile(row.feature.name))
-                    else "float"
-                ),
+                "output": _output(row.feature.name),
                 "first_binding": 0,
             }
             for i, row in batch
@@ -258,6 +296,7 @@ def _launch(items, root, *, wide=False):
             else:
                 job = {
                     "translation": row.sources[1],
+                    **exchanges.proof(row, wide),
                     "inputs": _inputs(row.sources[0]),
                     **mode,
                 }

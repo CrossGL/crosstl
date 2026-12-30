@@ -1,4 +1,9 @@
-"""Intersection stages that report hits with ReportHit, lowered to Metal bounding-box intersection functions."""
+"""Intersection stages that report hits with ReportHit, lowered to Metal bounding-box intersection functions.
+
+The programs here take a primitive acceleration structure, which only Metal has, so they trace rays themselves and
+their intersection function stands alone. An intersection stage of any other program belongs to a pipeline
+(``test_metal_ray_pipeline.py``).
+"""
 
 from __future__ import annotations
 
@@ -12,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-import crosstl
 from crosstl.translator import parse
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from tests.metal_refusal_helpers import refused_metal
@@ -49,8 +53,17 @@ REPORTS = """shader Probe {
 """
 
 
+def _own_scene(source):
+    """``source`` with a function that takes a primitive acceleration structure."""
+    return source.replace(
+        "shader Probe {",
+        "shader Probe {\n    void trace(primitive_acceleration_structure scene) {}",
+        1,
+    )
+
+
 def _metal(source):
-    return MetalCodeGen().generate(parse(source))
+    return MetalCodeGen().generate(parse(_own_scene(source)))
 
 
 def _entry(generated):
@@ -170,7 +183,7 @@ def test_other_ray_stages_keep_their_signatures():
 
 
 def test_input_program_is_not_modified():
-    program = parse(REPORTS)
+    program = parse(_own_scene(REPORTS))
     before = deepcopy(program)
     MetalCodeGen().generate(program)
     entry = next(iter(program.stages.values())).entry_point
@@ -193,7 +206,7 @@ def test_report_with_side_effecting_attributes_is_refused():
     }
 }
 """
-    refusal = refused_metal(MetalCodeGen().generate, parse(source))
+    refusal = refused_metal(MetalCodeGen().generate, parse(_own_scene(source)))
     assert "ReportHit hit kind or attributes with side effects" in refusal
 
 
@@ -228,7 +241,7 @@ def test_reported_attributes_read_by_a_hit_stage_are_refused():
     }
 }
 """
-    refusal = refused_metal(MetalCodeGen().generate, parse(source))
+    refusal = refused_metal(MetalCodeGen().generate, parse(_own_scene(source)))
     assert "@hit_attribute parameter 'attributes'" in refusal
 
 
@@ -244,7 +257,7 @@ def test_triangle_entry_returning_void_stays_refused():
     }
 }
 """
-    refusal = refused_metal(MetalCodeGen().generate, parse(source))
+    refusal = refused_metal(MetalCodeGen().generate, parse(_own_scene(source)))
     assert "triangle intersection stage" in refusal
 
 
@@ -261,43 +274,8 @@ def test_report_in_a_helper_stays_refused():
     }
 }
 """
-    refusal = refused_metal(MetalCodeGen().generate, parse(source))
+    refusal = refused_metal(MetalCodeGen().generate, parse(_own_scene(source)))
     assert "ReportHit" in refusal
-
-
-@pytest.mark.parametrize(
-    ("suffix", "source"),
-    [
-        (
-            ".hlsl",
-            (
-                "struct Attributes {\n    float3 normal;\n};\n"
-                "RWStructuredBuffer<float> outp : register(u0);\n\n"
-                '[shader("intersection")]\nvoid main() {\n    Attributes attributes;\n'
-                "    attributes.normal = float3(0.0, 0.0, 1.0);\n"
-                "    if (ReportHit(5.5, 0, attributes)) {\n        outp[0] = 1.0;\n    }\n}\n"
-            ),
-        ),
-        (
-            ".rint",
-            (
-                "#version 460\n#extension GL_EXT_ray_tracing : require\n"
-                "struct Attributes {\n    vec3 normal;\n};\nhitAttributeEXT Attributes attributes;\n"
-                "layout(std430, binding = 0) buffer Output {\n    float outp[];\n};\n"
-                "void main() {\n    attributes.normal = vec3(0.0, 0.0, 1.0);\n"
-                "    if (reportIntersectionEXT(5.5, 0u)) {\n        outp[0] = 1.0;\n    }\n}\n"
-            ),
-        ),
-    ],
-)
-def test_imported_intersection_shader_compiles_for_metal(tmp_path, suffix, source):
-    path = tmp_path / f"probe{suffix}"
-    path.write_text(source, encoding="utf-8")
-    generated = crosstl.translate(str(path), backend="metal")
-    entry = _entry(generated)
-    assert "crossgl_report_hit(crossgl_hit, 5.5, crossgl_min_distance)" in entry
-    if shutil.which("xcrun"):
-        _compile(generated, "metal", tmp_path)
 
 
 def test_hit_attribute_variable_becomes_an_entry_local():
@@ -331,7 +309,7 @@ def test_hit_attribute_variable_used_by_a_helper_is_refused():
     }
 }
 """
-    refusal = refused_metal(MetalCodeGen().generate, parse(source))
+    refusal = refused_metal(MetalCodeGen().generate, parse(_own_scene(source)))
     assert "hit attribute variable 'attributes' is used by 'fill'" in refusal
 
 

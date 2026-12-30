@@ -20,13 +20,15 @@ two-dimensional array.
 
 A pointer to three-component vectors that a cast makes from other memory points to rows too (see
 :mod:`.vector_pointers`): with ``q = (device float3*)d``, ``q[i]`` is ``float3(q[i * 4], q[i * 4 + 1], q[i * 4 + 2])``,
-and ``q[i] = v`` stores three elements.
+and ``q[i] = v`` stores three elements. A function that is given such a pointer is copied for it (see
+:mod:`.vector_view_functions`).
 
 What cannot be written this way raises :class:`MetalArrayPointerError`.
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import NamedTuple
 
@@ -51,6 +53,7 @@ from .vector_pointers import (
     pointer_vector,
     scalar_view_names,
 )
+from .vector_view_functions import VectorViewFunctions, scalar_pointers
 
 __all__ = ["MetalArrayPointerError", "lower_array_pointers"]
 
@@ -213,8 +216,21 @@ def _pointed_extents(node, *, parameter=False):
 class _FunctionRows:
     """Rewrites the array pointers of one function."""
 
-    def __init__(self, function, signatures, global_arrays, member_arrays):
+    def __init__(
+        self,
+        function,
+        signatures,
+        global_arrays,
+        member_arrays,
+        copies=None,
+        views=(),
+    ):
         self.function = function
+        self.copies = (
+            copies  # the functions copied for arguments that point to other types
+        )
+        # The parameters and locals that have to point to scalars, whatever they are set to here.
+        self.scalar_names = frozenset(views)
         self.signatures = signatures
         self.global_arrays = global_arrays
         self.member_arrays = member_arrays
@@ -241,6 +257,10 @@ class _FunctionRows:
             if name not in names
         )
         for param in self.function.params or []:
+            if param.name in self.views:
+                vector = self.vectors[param.name]
+                self.declare(param, vector.extents, vector=vector)
+                continue
             extents = _pointed_extents(param, parameter=True)
             if extents is None:
                 self.record_array(param)
@@ -260,7 +280,7 @@ class _FunctionRows:
                 if vector is not None:
                     self.vectors[node.name] = vector
                     self.vector_qualifiers[node.name] = list(node.qualifiers)
-        self.views = scalar_view_names(nodes, self.vectors)
+        self.views = scalar_view_names(nodes, self.vectors, self.scalar_names)
 
     def moved_names(self):
         moved = set()
@@ -580,7 +600,7 @@ class _FunctionRows:
             offset = UnaryOpNode("-", offset)
         return rows.moved(offset, extents, is_array=isinstance(node, ArrayAccessNode))
 
-    def vector_pointer(self, node, vector):
+    def vector_pointer(self, node, vector, qualifiers=None):
         """The scalar pointer for ``node``, a pointer to the vectors of ``vector``."""
         value = self.visit(node)
         if isinstance(value, _Rows):
@@ -590,7 +610,9 @@ class _FunctionRows:
         if str(getattr(value, "name", value)) == "nullptr":
             return value
         return CastNode(
-            f"{vector.scalar}*", value, qualifiers=self.view_qualifiers(node)
+            f"{vector.scalar}*",
+            value,
+            qualifiers=qualifiers or self.view_qualifiers(node),
         )
 
     def view_qualifiers(self, node):
@@ -732,7 +754,11 @@ class _FunctionRows:
             return
         signature = self.signatures.get(str(name), _NO_SIGNATURE)
         row_parameters, array_parameters = signature.rows, signature.arrays
+        scalars, views = self.copies.scalar_parameters(str(name)), {}
         for position, argument in enumerate(node.args or []):
+            if position in scalars:
+                node.args[position] = self.vector_pointer(argument, *scalars[position])
+                continue
             extents = row_parameters.get(position)
             if extents is not None:
                 node.args[position] = self.rows_value(argument, extents)
@@ -743,34 +769,47 @@ class _FunctionRows:
             if position in array_parameters:
                 raise self.refuse(f"it is passed to '{name}' as a whole array")
             if value.vector is not None and not value.is_array:
-                node.args[position] = self.view(value)
+                views[position] = value
+            elif value.vector is not None and position in signature.references:
+                raise self.refuse(f"'{name}' takes a reference to a vector in it")
+        copied = views and self.copies.copy_name(
+            str(name), {position: value.vector for position, value in views.items()}
+        )
+        for position, value in views.items():
+            node.args[position] = value.pointer() if copied else self.view(value)
+        if copied:
+            node.name = copied
 
 
 class _Signature(NamedTuple):
     """What the functions of one name declare: the parameters every overload has as pointers to the same arrays, those
-    that are arrays, and whether all of them only compute a value from values."""
+    that are arrays, those that refer to memory, and whether all of them only compute a value from values.
+    """
 
     rows: dict
     arrays: set
+    references: set
     pure: bool
 
 
-_NO_SIGNATURE = _Signature({}, set(), True)
+_NO_SIGNATURE = _Signature({}, set(), set(), True)
 
 
 def _signature(function):
-    rows, arrays, pure = {}, set(), True
+    rows, arrays, references, pure = {}, set(), set(), True
     for position, param in enumerate(function.params or []):
         extents = _pointed_extents(param, parameter=True)
         if extents is not None:
             rows[position] = extents
         elif getattr(param, "array_sizes", None):
             arrays.add(position)
+        elif "&" in str(param.vtype) and "const" not in (param.qualifiers or ()):
+            references.add(position)
         # MSL has no writable globals: a function changes something only through what it is given.
         pure &= not re.search(
             r"[*&]|texture|imageblock|mesh<|\bout\b", str(param.vtype)
         )
-    return _Signature(rows, arrays, pure)
+    return _Signature(rows, arrays, references, pure)
 
 
 def _signatures(functions):
@@ -786,7 +825,10 @@ def _signatures(functions):
                 and _key(known.rows[position]) == _key(extents)
             }
             found = _Signature(
-                rows, found.arrays | known.arrays, found.pure and known.pure
+                rows,
+                found.arrays | known.arrays,
+                found.references | known.references,
+                found.pure and known.pure,
             )
         signatures[function.name] = found
     return signatures
@@ -844,5 +886,46 @@ def lower_array_pointers(ast):
         for name, sizes in member_sizes.items()
         if len(sizes) == 1 and len(next(iter(sizes))) > 1
     }
-    for function in selected:
-        _FunctionRows(function, signatures, global_arrays, member_arrays).run()
+    scalars = scalar_pointers(functions, _nodes)
+    if scalars:
+        # A use of such a vector that has no form with scalars leaves the buffer as the source declares it.
+        listed = list(ast.functions)
+        chosen = _with_scalars(functions, selected, scalars)
+        sources = [copy.deepcopy(vars(function)) for function in chosen]
+        try:
+            _rewrite(ast, chosen, signatures, global_arrays, member_arrays, scalars)
+            return
+        except MetalArrayPointerError:
+            for function, source in zip(chosen, sources):
+                vars(function).update(source)
+            ast.functions[:] = listed
+    _rewrite(ast, selected, signatures, global_arrays, member_arrays, {})
+
+
+def _with_scalars(functions, selected, scalars):
+    """``selected`` with the functions that have a pointer of ``scalars`` and those that call one that has."""
+    names = {function.name for function in functions if id(function) in scalars}
+    known = {id(function) for function in selected}.union(scalars)
+    return [
+        function
+        for function in functions
+        if id(function) in known
+        or any(
+            isinstance(node, FunctionCallNode)
+            and str(getattr(node.name, "name", node.name)) in names
+            for node in _nodes(function.body)
+        )
+    ]
+
+
+def _rewrite(ast, functions, signatures, global_arrays, member_arrays, scalars):
+    copies = VectorViewFunctions(ast, scalars)
+    if functions and copies.parameters:
+        copies.keep_sources()
+    waiting = [(function, scalars.get(id(function), ())) for function in functions]
+    while waiting:
+        for function, views in waiting:
+            _FunctionRows(
+                function, signatures, global_arrays, member_arrays, copies, views
+            ).run()
+        waiting, copies.waiting = copies.waiting, []

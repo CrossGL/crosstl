@@ -4,11 +4,13 @@ import re
 
 from ..ast import (
     BinaryOpNode,
+    FunctionCallNode,
     IdentifierNode,
     TernaryOpNode,
     UnaryOpNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.hub_types import call_name
 from ..validation import expression_debug_name
 from ..wave_operations import (
     WAVE_EXTENDED_OPERATIONS,
@@ -168,6 +170,14 @@ class MetalWaveOperationMixin:
     )
 
     def metal_integer_bit_result_type(self, func_name, args):
+        operand_type = self.metal_integer_bit_operand_type(func_name, args)
+        if operand_type is None or func_name != "bitCount":
+            return operand_type
+        # ``bitCount`` counts as ``int`` (GLSL 4.60 section 8.8), ``popcount`` in its operand's type.
+        width = operand_type[-1] if operand_type[-1].isdigit() else ""
+        return f"int{width}"
+
+    def metal_integer_bit_operand_type(self, func_name, args):
         if (
             func_name not in self.METAL_INTEGER_BIT_FUNCTION_TARGETS
             or func_name in self.user_function_names
@@ -175,20 +185,19 @@ class MetalWaveOperationMixin:
         ):
             return None
 
-        argument_type = self.expression_result_type(args[0])
-        mapped_argument_type = self.map_type(argument_type)
+        mapped_argument_type = self.map_type(self.expression_result_type(args[0]))
         if not self.METAL_INTEGER_BIT_TYPE_RE.fullmatch(str(mapped_argument_type)):
             return None
 
         return mapped_argument_type
 
     def generate_metal_integer_bit_call(self, func_name, args):
-        argument_type = self.metal_integer_bit_result_type(func_name, args)
+        argument_type = self.metal_integer_bit_operand_type(func_name, args)
         if argument_type is None:
-            return None
+            return self.generate_metal_converted_bit_count(func_name, args)
 
         intrinsic_name = self.METAL_INTEGER_BIT_FUNCTION_TARGETS[func_name]
-        call_name = (
+        callee = (
             f"metal::{intrinsic_name}"
             if self.metal_function_name_is_shadowed(intrinsic_name)
             else intrinsic_name
@@ -197,7 +206,37 @@ class MetalWaveOperationMixin:
         if self.METAL_INTEGER_BIT_TYPE_RE.fullmatch(argument_type).group("narrow"):
             # The operation counts or reverses the bits of the argument's own width.
             arg = f"{argument_type}({arg})"
-        return f"{call_name}({arg})"
+        result_type = self.metal_integer_bit_result_type(func_name, args)
+        if result_type == argument_type:
+            return f"{callee}({arg})"
+        return f"{result_type}({callee}({arg}))"
+
+    def generate_metal_converted_bit_count(self, func_name, args):
+        """``popcount(u)`` for ``uint(bitCount(u))``, and ``int(popcount(u))`` for ``int(bitCount(u))``."""
+        count = args[0] if len(args or []) == 1 else None
+        target_type = self.map_type(func_name)
+        unsigned = self.metal_unsigned_bit_count(count, target_type)
+        if unsigned is not None or not self.is_metal_bit_count(count):
+            return unsigned
+        result_type = self.metal_integer_bit_result_type("bitCount", count.args)
+        if result_type is None or target_type != result_type:
+            return None
+        rendered = self.generate_expression(count)
+        operand_type = self.metal_integer_bit_operand_type("bitCount", count.args)
+        return rendered if operand_type != result_type else f"{target_type}({rendered})"
+
+    def is_metal_bit_count(self, expr):
+        return isinstance(expr, FunctionCallNode) and call_name(expr) == "bitCount"
+
+    def metal_unsigned_bit_count(self, expr, target_type):
+        """``popcount(u)`` where ``expr`` is ``bitCount(u)`` and its count is wanted in the type of ``u``."""
+        if not self.is_metal_bit_count(expr):
+            return None
+        operand_type = self.metal_integer_bit_operand_type("bitCount", expr.args)
+        result_type = self.metal_integer_bit_result_type("bitCount", expr.args)
+        if operand_type in (None, result_type) or operand_type != target_type:
+            return None
+        return self.generate_expression(expr)[len(result_type) + 1 : -1]
 
     def binary_precedence(self, operator):
         return self.BINARY_PRECEDENCE.get(operator, 0)
