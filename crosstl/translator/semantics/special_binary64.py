@@ -11,7 +11,8 @@ that no terms cancel.
   the result does. Both reflect negative operands; ``lgamma`` is accurate in absolute terms near its negative zeros.
 - ``j0``, ``j1``, ``y0`` and ``y1`` are polynomials in ``x * x`` below 2, with ``log(x)`` times the first kind for the
   second. From 2 on they have the form ``(P cos(x - c) - Q sin(x - c) / x) / sqrt(x)``, with ``P`` and ``Q`` smooth in
-  ``1 / (x * x)``. The sum or the difference of the sine and the cosine that cancels comes from ``cos(2x)``.
+  ``1 / (x * x)``. The sum or the difference of the sine and the cosine that cancels comes from ``cos(2x)``
+  when doubling the argument is finite.
 - ``remainder`` subtracts the divisor times the powers of two, which is exact, and rounds the quotient to even at a tie.
   ``remquo`` also gives the sign and the low seven bits of that quotient.
 """
@@ -454,17 +455,15 @@ def _waves(order):
             f"        p = {_horner(f'p{order}_{number}')};\n        q = {_horner(f'q{order}_{number}')};\n    }}"
         )
     if order == 0:
-        waves = (
-            "double c = near + far;\n    double s = far - near;\n    double z = -cos(x + x);\n"
-            "    bool cancels = near * far < 0.0;"
-        )
+        waves = "double c = near + far;\n    double s = far - near;"
+        sign, comparison = "-", "<"
     else:
-        waves = (
-            "double c = far - near;\n    double s = -far - near;\n    double z = cos(x + x);\n"
-            "    bool cancels = near * far > 0.0;"
-        )
+        waves = "double c = far - near;\n    double s = -far - near;"
+        sign, comparison = "", ">"
+    # From 2^512 on, 1/x^2 rounds away when subtracted from the final interval's centre.
+    # Scale the square root by an exact power of two so pi*x cannot overflow.
     return f"""double {{p}}waves{order}(double x, bool second) {{
-    double u = 1.0 / (x * x);
+    double u = x < {constant(2.0**512)} ? 1.0 / (x * x) : 0.0;
     double p;
     double q;
     {' else '.join(pieces)}
@@ -472,12 +471,15 @@ def _waves(order):
     double far = sin(x);
     double near = cos(x);
     {waves}
-    if (cancels) {{
-        c = z / s;
-    }} else {{
-        s = z / c;
+    if (x < {constant(2.0**1023)}) {{
+        double z = {sign}cos(x + x);
+        if (near * far {comparison} 0.0) {{
+            c = z / s;
+        }} else {{
+            s = z / c;
+        }}
     }}
-    return (second ? p * s + q * c : p * c - q * s) / sqrt({_PI} * x);
+    return (second ? p * s + q * c : p * c - q * s) / (2.0 * sqrt({_PI} * (x * 0.25)));
 }}"""
 
 
@@ -596,7 +598,7 @@ def _bessel(order, second):
         result, infinite = "value", "0.0"
     return f"""
     {zero}
-    if (a > {constant(1e300)}) {{
+    if (a == {_INFINITY}) {{
         return {infinite};
     }}
     {body}

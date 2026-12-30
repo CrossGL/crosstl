@@ -246,3 +246,44 @@ def test_signed_zeros_of_bessel_functions_and_underflowed_gamma(
     # The sign of gamma alternates across its negative poles even where the magnitude rounds to zero.
     expected = [first, 0.0, -0.0, 0.0] + limits + [-0.0, 0.0, -0.0, math.inf]
     assert result == _words(expected) + guard
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_finite_bessel_tails_and_infinite_limits(tmp_path, order):
+    # Rounded from 208-bit MPFR at the exact binary64 arguments. At these magnitudes the
+    # first correction to the leading phase is too small to distinguish Y0 from J1 or Y1 from -J0.
+    cases = [
+        (
+            math.nextafter(1e300, math.inf),
+            -7.972957177908853e-151,
+            -3.0648177105631385e-152,
+        ),
+        (1e301, -2.0343300117119372e-151, 1.4925478642656395e-151),
+        (2.0**1023, -1.5665258060609013e-155, 8.268754293370965e-155),
+        (1e308, -2.4706564120790077e-155, 7.586687955241802e-155),
+        (
+            float.fromhex("0x1.fffffffffffffp1023"),
+            -4.186986849585373e-155,
+            4.228745848829995e-155,
+        ),
+    ]
+    operands = [x for x, _, _ in cases] + [math.inf, -math.inf]
+    source = f"""__global__ void run(const double* a, double* r) {{
+        for (int i = 0; i < {len(operands)}; ++i) {{
+            r[2*i] = j{order}(a[i]);
+            r[2*i+1] = y{order}(a[i]);
+        }}
+    }}"""
+    inputs = _words(operands)
+    read, result = _results(
+        tmp_path, "vulkan", source, ".cu", [inputs, [0xFF] * (4 * len(operands))]
+    )
+    assert read == inputs
+    values = _doubles(result)
+    for i, (x, j0, j1) in enumerate(cases):
+        expected = (j1, -j0) if order else (j0, j1)
+        assert values[2 * i : 2 * i + 2] == pytest.approx(
+            expected, rel=1.5e-14, abs=0.0
+        ), x
+    assert result[-8:-2] == _words([0.0, 0.0, -0.0 if order else 0.0])
+    assert math.isnan(values[-1])
