@@ -331,19 +331,20 @@ class Declarations:
     @staticmethod
     def namespace_in(outer, name, parent):
         """The scope of a block of the namespace ``name`` in ``outer``, or in an inline namespace in it."""
-        scope = _Scope("namespace", parent, name)
-        known = outer.inner.get(name)
-        if known is None and name:
-            known = _first(
-                item.inner.get(name)
-                for _, item in outer.used.values()
-                if item.is_inline
-            )
+        within = [outer]
+        for scope in within if name else ():
+            if name in scope.inner:
+                break
+            within += [item for _, item in scope.used.values() if item.is_inline]
+        known = scope.inner.get(name) if name else outer.inner.get(name)
+        if known and scope is not outer:
+            parent = scope
+        block = _Scope("namespace", parent, name)
         if known:
-            scope.share(known[0])
+            block.share(known[0])
         else:
-            outer.inner[name] = [scope]
-        return scope
+            outer.inner[name] = [block]
+        return block
 
     def declare(self, name, place, is_value, scope=None):
         (scope or self.scope.holder).declare(name, place, is_value)
