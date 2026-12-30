@@ -12,7 +12,6 @@ __all__ = [
     "BOOL",
     "INT",
     "IntegerType",
-    "NotConstant",
     "SIZE",
     "UNSIGNED",
     "binary_result",
@@ -26,7 +25,7 @@ __all__ = [
 ]
 
 
-class NotConstant(Exception):
+class _NotConstant(Exception):
     """The expression has no value that is known here."""
 
 
@@ -109,7 +108,7 @@ def converted(value, text):
     """The constant ``value`` as the type that ``text`` names ([conv.integral], [conv.bool])."""
     kind = integer_type(text)
     if kind is None:
-        raise NotConstant
+        raise _NotConstant
     if value is None:
         return None, kind
     if kind == BOOL:
@@ -133,7 +132,7 @@ def literal(value, suffix="", is_decimal=True):
     for kind in kinds:
         if kind.holds(value):
             return value, kind
-    raise NotConstant
+    raise _NotConstant
 
 
 def promoted(kind):
