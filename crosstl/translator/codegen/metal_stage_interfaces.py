@@ -316,16 +316,6 @@ class MetalStageInterfaceMixin:
                 return False
         return True
 
-    def function_uses_metal_fragment_invocation_density(self, func):
-        for node in self.iter_ast_nodes(getattr(func, "body", []) or []):
-            class_name = node.__class__.__name__
-            if "Identifier" not in class_name and class_name != "VariableNode":
-                continue
-            name = getattr(node, "name", "")
-            if name.split(".", 1)[0] == "gl_FragSizeEXT":
-                return True
-        return False
-
     def validate_graphics_builtin_parameter_types(self, parameters, stage_name):
         expected_types = {
             "vertex_id": "uint",

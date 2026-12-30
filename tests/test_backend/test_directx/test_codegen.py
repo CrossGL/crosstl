@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 import textwrap
@@ -1544,6 +1545,30 @@ def test_codegen_hlsl_same_class_register_overlap_is_rejected_for_metal():
         ValueError, match="Conflicting Metal source resource binding for 'second'"
     ):
         MetalCodeGen().generate(parse_crossgl(generate_crossgl(overlapping)))
+
+
+def test_an_array_may_reach_over_later_registers_for_metal():
+    """DXC gives an array one binding in Vulkan, so HLSL for Vulkan puts other resources right after it."""
+    source = textwrap.dedent("""
+        Texture2D textures[26] : register(t7);
+        SamplerState samplers[26] : register(s7);
+        StructuredBuffer<float4> vertices : register(t8);
+        StructuredBuffer<uint> indices : register(t9);
+        RWStructuredBuffer<float4> destination : register(u0);
+
+        [NumThreads(1, 1, 1)]
+        void Execute(uint3 id : SV_DispatchThreadID)
+        {
+            uint n = indices[id.x];
+            destination[n] = vertices[n] + textures[3].SampleLevel(samplers[3], float2(0, 0), 0);
+        }
+    """).strip()
+    codegen = MetalCodeGen()
+    code = codegen.generate(parse_crossgl(generate_crossgl(source)))
+    slots = {r["register"]: r["binding"] for r in codegen.resource_binding_records()}
+    assert slots["t8"] != slots["t9"]
+    for name, register in (("vertices", "t8"), ("indices", "t9")):
+        assert re.search(rf"{name} \[\[buffer\({slots[register]}\)\]\]", code), code
 
 
 def test_metal_explicit_slots_keep_exact_meaning_next_to_hlsl_registers():

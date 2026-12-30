@@ -1,4 +1,4 @@
-"""The hit triangle's corners in HLSL, which Shader Model 6.10 returns as the members of a structure.
+"""The hit triangle's corners in HLSL and Metal, which have no array of them.
 
 GLSL, SPIR-V and Slang have an array of the three corners, in object space (SPV_KHR_ray_tracing_position_fetch)::
 
@@ -12,15 +12,23 @@ GLSL, SPIR-V and Slang have an array of the three corners, in object space (SPV_
 
 An element whose index the shader computes chooses between the three members. :mod:`.triangle_corners` does the
 opposite for HLSL sources.
+
+Metal reports a pointer to the primitive data that the host stores with each triangle, so the corners are read from
+there (:mod:`..codegen.metal_ray_pipeline` tells what the host stores). :func:`write_metal_triangle_corners` leaves only
+elements: ``vec3(gl_HitTriangleVertexPositionsEXT[i])`` in a hit shader, whose array the generator replaces, and
+``q.CommittedTriangleVertexPosition(i)`` for a ray query.
+
+Any other use of the array, such as an argument, reads a local copy of the three corners.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from .hub_types import iter_functions
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .stage_varyings import literal_int, replace_statement
 
-__all__ = ["write_hlsl_triangle_corners"]
+__all__ = ["write_hlsl_triangle_corners", "write_metal_triangle_corners"]
 
 _ARRAY = "gl_HitTriangleVertexPositionsEXT"
 _QUERIES = {
@@ -28,25 +36,66 @@ _QUERIES = {
     "CommittedTriangleVertexPositions": "CommittedTriangleObjectPositions",
 }
 _MEMBERS = ("p0", "p1", "p2")
+_COPY = "crossgl_triangle_corners"
 
 
 def write_hlsl_triangle_corners(program, target) -> None:
-    """Rewrite the reads of the corner arrays in ``program`` in place."""
-    if target != "directx" or not isinstance(program, A.ShaderNode):
-        return
+    """Rewrite the reads of the corner arrays in ``program`` in place for HLSL."""
+    if target == "directx" and isinstance(program, A.ShaderNode):
+        _write_corners(program, _hlsl_corner)
+
+
+def write_metal_triangle_corners(program, target) -> None:
+    """Rewrite the reads of the corner arrays in ``program`` in place for Metal."""
+    if target == "metal" and isinstance(program, A.ShaderNode):
+        _write_corners(program, _metal_corner)
+
+
+def _write_corners(program, corner_of):
+    """Replace each read of a corner with ``corner_of(array, index)``, where that is not ``None``."""
+    for function in iter_functions(program):
+        _copy_whole_array(function)
     for block in [node for node in program.walk() if isinstance(node, A.BlockNode)]:
         for statement in list(block.statements):
-            filled = _filled_array(statement)
+            filled = _filled_array(statement, corner_of)
             if filled is not None:
                 replace_statement(block, statement, filled)
     for node in list(program.walk()):
         for field, key in child_slot_list(node):
             read = get_child(node, field, key)
             if isinstance(read, A.ArrayAccessNode) and _is_corners(read.array_expr):
-                corner = _corner(read.array_expr, read.index_expr)
+                corner = corner_of(read.array_expr, read.index_expr)
                 if corner is not None:
                     corner.source_location = read.source_location
                     set_child(node, field, key, corner)
+
+
+def _copy_whole_array(function):
+    """Let ``function`` read a local copy of the hit triangle's corners where it uses the array as a value."""
+    body = getattr(function, "body", None)
+    if not isinstance(body, A.BlockNode):
+        return
+    whole = []
+    for node in body.walk():
+        if isinstance(node, (A.VariableNode, A.AssignmentNode)):
+            continue
+        for field, key in child_slot_list(node):
+            read = get_child(node, field, key)
+            if isinstance(read, A.IdentifierNode) and read.name == _ARRAY:
+                if not (isinstance(node, A.ArrayAccessNode) and field == "array_expr"):
+                    whole.append((node, field, key))
+    if not whole:
+        return
+    used = {getattr(node, "name", None) for node in function.walk()}
+    name = _COPY
+    while name in used:
+        name += "_"
+    for node, field, key in whole:
+        set_child(node, field, key, A.IdentifierNode(name))
+    vec3 = A.VectorType(A.PrimitiveType("float"), 3)
+    three = A.LiteralNode(3, A.PrimitiveType("int"))
+    copy = A.VariableNode(name, A.ArrayType(vec3, three), A.IdentifierNode(_ARRAY))
+    body.statements.insert(0, copy)
 
 
 def _query(node):
@@ -77,7 +126,21 @@ def _member(corners, name):
     return A.MemberAccessNode(A.FunctionCallNode(function, []), name)
 
 
-def _corner(corners, index):
+def _metal_corner(corners, index):
+    """The corner ``index`` of the array ``corners`` in a hit shader or of a ray query, as Metal output reads it."""
+    if isinstance(corners, A.IdentifierNode):
+        element = A.ArrayAccessNode(A.IdentifierNode(_ARRAY), index)
+        return A.FunctionCallNode(A.IdentifierNode("vec3"), [element])
+    query, _method = _query(corners)
+    method = (
+        corners.operation
+        if isinstance(corners, A.RayQueryOpNode)
+        else corners.function.member
+    )
+    return A.RayQueryOpNode(method[:-1], clone(query), [index])
+
+
+def _hlsl_corner(corners, index):
     """The corner ``index`` of the array ``corners``, or ``None`` for an index that changes something."""
     number = literal_int(index)
     if number is not None:
@@ -92,7 +155,7 @@ def _corner(corners, index):
     return chosen
 
 
-def _filled_array(statement):
+def _filled_array(statement, corner_of):
     """The statements that fill an array with the three corners as ``statement`` does, or ``None``."""
     if isinstance(statement, A.VariableNode):
         if not _is_corners(statement.initial_value):
@@ -111,9 +174,9 @@ def _filled_array(statement):
             return None
         if not is_pure(place):
             return None
-    for number, name in enumerate(_MEMBERS):
+    for number in range(len(_MEMBERS)):
         literal = A.LiteralNode(number, A.PrimitiveType("int"))
         element = A.ArrayAccessNode(clone(place), literal)
-        store = A.AssignmentNode(element, _member(corners, name))
+        store = A.AssignmentNode(element, corner_of(corners, clone(literal)))
         kept.append(A.ExpressionStatementNode(store))
     return kept
