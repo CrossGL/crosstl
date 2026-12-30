@@ -124,8 +124,12 @@ class HipStatementMixin:
     def visit_RangeForNode(self, node):
         iterable = self.visit(node.iterable)
         with self.body_scope():
+            self.register_variable_type(
+                node.name,
+                self.convert_hip_variable_type_to_crossgl(node.vtype, node.name),
+            )
+            self.register_vector1_name(node.name, node.vtype)
             name = self.register_identifier_name(node.name)
-            self.integer_constants.declare(node.name)
             self.emit(f"{node.loop_attribute}for {name} in {iterable} {{")
             self.emit_scoped_body(getattr(node, "body", None))
 

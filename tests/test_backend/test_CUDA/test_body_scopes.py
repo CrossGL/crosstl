@@ -72,6 +72,41 @@ def test_a_variable_hides_an_enumerator_in_its_body(results, target, body, expec
     assert results(body, target) == expected
 
 
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (
+            "if (o[0] == 0) { float3 v = make_float3(1, 2, 3); o[1] += (int)v.x; } "
+            "for (float3 v : wide) o[0] += (int)v.x;",
+            [9, 5],
+        ),
+        ("for (float3& v : wide) { v.y += 1; o[0] += (int)v.y; }", [11, 4]),
+        ("for (auto v : wide) o[0] += (int)v.z;", [11, 4]),
+        ("for (float1 v : narrow) o[0] += (int)v.x;", [12, 4]),
+        (
+            "for (float3 v : wide) { for (float1 v : narrow) o[0] += (int)v.x; o[1] += (int)v.z; }",
+            [12, 11],
+        ),
+    ],
+)
+def test_the_variable_of_a_range_loop_has_its_own_type(results, target, body, expected):
+    body = (
+        "float1 v = make_float1(4); o[1] = (int)v.x; float3 wide[1] = {make_float3(5, 6, 7)}; "
+        f"float1 narrow[2] = {{make_float1(3), make_float1(5)}}; {body} o[0] += (int)v.x;"
+    )
+    assert results(body, target) == expected
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_a_range_loop_can_reuse_the_name_of_a_wide_vector(results, target):
+    body = (
+        "float3 v = make_float3(1, 2, 3); float1 a[2] = {make_float1(5), make_float1(6)}; "
+        "for (float1 v : a) o[0] += (int)v.x; o[1] = (int)v.y;"
+    )
+    assert results(body, target) == [11, 2]
+
+
 @pytest.mark.parametrize("extension", ["cu", "hip"])
 def test_a_scoped_enumeration_reads_its_own_enumerators(tmp_path, extension):
     path = tmp_path / f"program.{extension}"
