@@ -1,5 +1,7 @@
 """Numerical and storage checks for unchanged MLX slice-update operations."""
 
+import operator
+
 from demos.integrations.mlx.portable_host import padding_workloads as copies
 from demos.integrations.mlx.portable_host.binary_workloads import mlx_operand
 from demos.integrations.mlx.portable_host.runtime import (
@@ -25,6 +27,19 @@ LAYOUTS = (
     "rank3",
     "special-storage",
 )
+# A full slice simplifies to a binary expression before the slice hook.
+# Keep the matching proper subregion on the original slice-update path.
+BOOLEAN_LAYOUTS = (
+    "binary",
+    "full",
+    "odd-full",
+    "odd-subregion",
+    "strided-full",
+    "scalar-left-false",
+    "scalar-left-true",
+    "scalar-right-false",
+    "scalar-right-true",
+)
 
 
 def cases():
@@ -36,10 +51,42 @@ def cases():
                 yield {"dtype": dtype, "operation": operation, "layout": layout}
         for layout in ("negative-bounds", "clipped-stop"):
             yield {"dtype": dtype, "operation": "replace", "layout": layout}
+    for operation in METHODS:
+        for layout in BOOLEAN_LAYOUTS:
+            yield {"dtype": "bool_", "operation": operation, "layout": layout}
+
+
+def _boolean_inputs(np, layout):
+    # The first four words are the complete truth table in #2149.
+    a = np.array([0, 1, 0, 1, 1, 0, 0, 1, 0], dtype=np.bool_)
+    b = np.array([0, 0, 1, 1, 0, 1, 1, 0, 1], dtype=np.bool_)
+    if layout in ("binary", "full"):
+        return a[:4], b[:4], (slice(None),)
+    a, b = a.reshape(3, 3), b.reshape(3, 3)
+    full = (slice(None), slice(None))
+    if layout == "odd-subregion":
+        region = (slice(1, 4), slice(1, 4))
+        padded = np.zeros((5, 5), dtype=np.bool_)
+        padded[::2, ::2] = True
+        padded[region] = a
+        return padded, b, region
+    if layout == "strided-full":
+        left = np.zeros((7, 8), dtype=np.bool_)[1::2, 1:7:2]
+        right = np.ones((7, 8), dtype=np.bool_)[5::-2, 7:1:-2]
+        left[:] = a
+        right[:] = b
+        return left, right, full
+    if layout.startswith("scalar-left-"):
+        return np.array(layout.endswith("-true")), b, full
+    if layout.startswith("scalar-right-"):
+        return a, np.array(layout.endswith("-true")), full
+    return a, b, full
 
 
 def inputs(np, case):
     dtype, layout = case["dtype"], case["layout"]
+    if layout in BOOLEAN_LAYOUTS:
+        return _boolean_inputs(np, layout)
     values = np.arange(24) % 9
     if dtype == "bool_":
         values = values % 2 == 0
@@ -111,6 +158,13 @@ def inputs(np, case):
 
 def reference(np, case):
     base, update, region = inputs(np, case)
+    if case["layout"] in BOOLEAN_LAYOUTS:
+        truth = np.logical_or if case["operation"] in ("sum", "max") else np.logical_and
+        if case["layout"] != "odd-subregion":
+            return truth(base, update)
+        result = base.copy()
+        result[region] = truth(base[region], update)
+        return result
     output = np.array(base, copy=True, order="C")
     if case["operation"] == "replace":
         output[region] = update
@@ -142,10 +196,39 @@ def copy_event(np, target, source, output, strides, offset=0, preserve=False):
     }
 
 
+def _binary_trace(np, target, operation, base, update, output):
+    events = []
+    for operand in (base, update):
+        if not operand.flags.c_contiguous:
+            dense = np.ascontiguousarray(operand)
+            strides = [s // dense.itemsize for s in dense.strides]
+            events.append(copy_event(np, target, operand, dense, strides))
+    kernel = "sv_" if base.ndim == 0 else "vs_" if update.ndim == 0 else "vv_"
+    entry = kernel + METHODS[operation].capitalize() + "bool_"
+    events.append(
+        {
+            "entry": entry,
+            "target": target,
+            "dispatchVersion": DISPATCH_VERSION,
+            "threads": output.size,
+            "workgroupSize": [1, 1, 1],
+            "workgroupCount": [output.size, 1, 1],
+            "operandValues": {
+                "a": base.astype(int).reshape(-1).tolist(),
+                "b": update.astype(int).reshape(-1).tolist(),
+            },
+            "outputValues": output.astype(int).reshape(-1).tolist(),
+        }
+    )
+    return events
+
+
 def expected_trace(np, case, target):
     base, update, region = inputs(np, case)
-    initial = np.array(base, copy=True, order="C")
     output = reference(np, case)
+    if case["layout"] in BOOLEAN_LAYOUTS and case["layout"] != "odd-subregion":
+        return _binary_trace(np, target, case["operation"], base, update, output)
+    initial = np.array(base, copy=True, order="C")
     strides = [stride // base.itemsize for stride in initial.strides]
     events = [copy_event(np, target, base, initial, strides)]
     if not update.size:
@@ -218,6 +301,7 @@ def validate(records, trace, *, native):
         raise ValueError("Slice update case coverage is incomplete")
     cursor = 0
     for record, case in zip(records, required):
+        label = f"{case['operation']} {case['dtype']} {case['layout']}"
         base, update, _ = inputs(np, case)
         expected = reference(np, case)
         events = []
@@ -227,7 +311,7 @@ def validate(records, trace, *, native):
                 "opengl",
                 "directx",
             }:
-                raise ValueError("Slice update native trace is incomplete")
+                raise ValueError(f"Slice update native trace is incomplete for {label}")
             events = expected_trace(np, case, trace[cursor]["target"])
         if (
             any(record.get(key) != value for key, value in case.items())
@@ -240,12 +324,22 @@ def validate(records, trace, *, native):
             or type(record.get("dispatchCount")) is not int
             or record["dispatchCount"] != len(events)
         ):
-            raise ValueError("Slice update result, input or dispatch count differs")
+            raise ValueError(
+                f"Slice update result, input or dispatch count differs for {label}"
+            )
         for expected_event, actual in zip(events, trace[cursor:]):
             for key, wanted in expected_event.items():
                 got = actual.get(key)
                 if (
                     got != wanted
+                    or (
+                        key == "operandValues"
+                        and any(
+                            type(word) is not int
+                            for words in got.values()
+                            for word in words
+                        )
+                    )
                     or (
                         key.endswith(("Values", "Words"))
                         and any(type(a) is not type(b) for a, b in zip(got, wanted))
@@ -257,10 +351,12 @@ def validate(records, trace, *, native):
                         != np.asarray(wanted, dtype="float32").tobytes()
                     )
                 ):
-                    raise ValueError(f"Slice update native evidence differs: {key}")
+                    raise ValueError(
+                        f"Slice update native evidence differs: {key} for {label}"
+                    )
         cursor += len(events)
         if cursor > len(trace):
-            raise ValueError("Slice update native trace is incomplete")
+            raise ValueError(f"Slice update native trace is incomplete for {label}")
     if cursor != len(trace):
         raise ValueError("Slice update trace contains unexpected dispatches")
 
@@ -274,7 +370,15 @@ def run(mx, np, host, save):
             operand[:2, :3] if case["layout"] == "alias" else mlx_operand(mx, np, value)
         )
         start = host.dispatch_count if host else 0
-        if case["operation"] == "replace":
+        if case["layout"] == "binary" or case["layout"].startswith("scalar-left-"):
+            fn = {
+                "sum": operator.add,
+                "prod": operator.mul,
+                "min": mx.minimum,
+                "max": mx.maximum,
+            }
+            result = fn[case["operation"]](operand, update)
+        elif case["operation"] == "replace":
             result = mx.array(operand)
             result[region] = update
         else:

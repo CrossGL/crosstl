@@ -257,7 +257,7 @@ def run(program, report, entry_point=None) -> None:
     if report.source == "slang":
         # The pass below chooses as C++ does, which slangc does not.
         convert_overloaded_arguments(program, report.target, report.source)
-    rename_overloaded_functions(program, report.target)
+    rename_overloaded_functions(program, report.target, report.source)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

@@ -1,5 +1,7 @@
 """Statements and control flow in the HIP to CrossGL converter."""
 
+from contextlib import contextmanager
+
 from ...assignment_operands import grouped_operand
 
 
@@ -24,18 +26,38 @@ class HipStatementMixin:
     def visit_ContinueNode(self, node):
         self.emit("continue;")
 
-    def emit_scoped_body(self, body):
-        """Restore the surrounding type aliases at the end of a block, branch or loop body."""
-        self.indent_level += 1
+    @contextmanager
+    def body_scope(self):
+        """The names declared inside end with it: variables, constants, enumerators and type aliases.
+
+        What a statement inside finds out about an outer variable, such as a device property that it no longer
+        holds, still counts behind it.
+        """
+        self.variable_type_scopes.append({})
+        self.integer_constants.push()
+        self.push_vector1_name_scope()
+        self.push_identifier_name_scope()
         self.push_type_alias_scope()
         try:
-            if isinstance(body, list):
-                for stmt in body:
-                    self.emit_statement(stmt)
-            elif body:
-                self.emit_statement(body)
+            yield
         finally:
             self.pop_type_alias_scope()
+            self.pop_identifier_name_scope()
+            self.pop_vector1_name_scope()
+            self.integer_constants.pop()
+            self.variable_type_scopes.pop()
+
+    def emit_scoped_body(self, body):
+        """Write the statements of a block, a branch or a loop."""
+        self.indent_level += 1
+        try:
+            with self.body_scope():
+                if isinstance(body, list):
+                    for stmt in body:
+                        self.emit_statement(stmt)
+                elif body:
+                    self.emit_statement(body)
+        finally:
             self.indent_level -= 1
 
     def visit_BlockNode(self, node):
@@ -65,6 +87,10 @@ class HipStatementMixin:
         self.emit("}")
 
     def visit_ForNode(self, node):
+        with self.body_scope():
+            self.emit_for(node)
+
+    def emit_for(self, node):
         init_node = node.init if hasattr(node, "init") else None
         scoped_init = isinstance(init_node, list)
         if scoped_init:
@@ -97,9 +123,15 @@ class HipStatementMixin:
 
     def visit_RangeForNode(self, node):
         iterable = self.visit(node.iterable)
-        self.emit(f"{node.loop_attribute}for {node.name} in {iterable} {{")
-
-        self.emit_scoped_body(getattr(node, "body", None))
+        with self.body_scope():
+            self.register_variable_type(
+                node.name,
+                self.convert_hip_variable_type_to_crossgl(node.vtype, node.name),
+            )
+            self.register_vector1_name(node.name, node.vtype)
+            name = self.register_identifier_name(node.name)
+            self.emit(f"{node.loop_attribute}for {name} in {iterable} {{")
+            self.emit_scoped_body(getattr(node, "body", None))
 
         self.emit("}")
 
@@ -127,12 +159,9 @@ class HipStatementMixin:
         self.emit(f"switch ({expression}) {{")
 
         self.indent_level += 1
-        self.push_type_alias_scope()
-        try:
+        with self.body_scope():
             self.emit_switch_cases(node)
-        finally:
-            self.pop_type_alias_scope()
-            self.indent_level -= 1
+        self.indent_level -= 1
         self.emit("}")
 
     def emit_switch_cases(self, node):

@@ -267,6 +267,7 @@ from .template_template_parameters import (
 )
 from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
+from .unnamed_array_parameters import name_array_parameters
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
     per_type_template_names,
@@ -515,7 +516,7 @@ class MetalPreprocessor(
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
-        code = normalize_typedef_declarators(code)
+        code = name_array_parameters(normalize_typedef_declarators(code))
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)

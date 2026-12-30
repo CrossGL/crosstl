@@ -207,12 +207,27 @@ def test_identifier_index_matches_a_character_scan(seed):
         start, end = sorted(rng.choices(places, k=2))
         within = list(reference_identifiers(preprocessor, source, spans, start, end))
         assert list(index.outside(spans, start, end)) == within
+        visible = index.outside_ranges(spans)
+        assert list(visible(start, end)) == within
+        assert list(visible(0, len(source))) == list(index.outside(spans))
         names = {"for", "x", "missing"}
         assert index.places(names, start, end) == [
             (place, name)
             for place, name in found
             if name in names and start <= place < end
         ]
+
+
+def test_nested_argument_scans_keep_the_enclosing_exclusion():
+    source = "a b c d e f g h i"
+    index = identifier_index(source)
+    spans = [(6, 7), (2, 12), (4, 5), (14, 16), (2, 8), (8, 8)]
+    visible = index.outside_ranges(spans)
+    assert list(visible(8, 17)) == [(12, "g"), (16, "i")]
+    assert list(visible(1, 12)) == []
+    assert list(visible(0, 2)) == [(0, "a")]
+    assert list(visible(12, 14)) == [(12, "g")]
+    assert list(visible(0, 17)) == list(index.outside(spans))
 
 
 def reference_read_string(text, start):

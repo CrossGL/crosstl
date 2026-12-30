@@ -230,6 +230,15 @@ Both comparisons include every inactive word. HLSL and Slang native probes trunc
 Where one stands in for another language or checks CrossGL's Slang output, feed both shaders values on
 that grid so they square the same numbers. An incorrect reference leaves the translation unmeasured.
 
+On Vulkan lavapipe, run the GLSL and GLSL ES `roundEven`, HLSL and WGSL `round`, Slang `rint`
+and SPIR-V `RoundEven` probes twice. Keep the original inputs. Reuse the same modules with
+positive and negative halfway values, their binary32 neighbors and both signs of zero.
+Each vector component sees ties on either side of an even integer. The host checks every
+native word in the second dispatch, including padding. A module without `SignedZeroInfNanPreserve`
+can return either sign of zero. Retain the raw words for the existing exact row comparisons.
+Both dispatches must complete to credit the single route. Leave GLSL `round` and other
+operations with different or unspecified tie rules on their original inputs.
+
 On Vulkan lavapipe, the floating-point classification probes from GLSL, HLSL, Slang and SPIR-V
 exercise both signs of zero, the smallest and largest normal numbers, infinity and quiet NaN.
 OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes all components
@@ -338,6 +347,14 @@ variants. For a matrix pair, translate the varying shader directly from the sour
 the target. Check the target spelling and compiler profile but keep the source overload's width
 for both pixel comparisons. A language without that derivative mode supplies no reference.
 
+GLSL, Slang and SPIR-V interpolation probes also draw a varying companion. Read all four
+samples separately. Check two explicit sample indices or two signed offsets per fragment,
+including the conversion from Slang's sixteenths of a pixel. Reject dynamic or out-of-range
+positions before dispatch. For centroid calls only one sample is covered on each edge.
+An alternative legal centroid leaves the comparison unmeasured. The pinned DXC Vulkan
+profile passes a temporary where an interpolation instruction requires an input variable,
+so HLSL retains its compiler checks without this draw.
+
 The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
 scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
 For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
@@ -392,8 +409,11 @@ resource probes sample known RGBA32F texels. The browser checks each sampler's
 type, array length and texture unit. Distinct patterns expose changes to the
 selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bounds
 constant for both observable shaders.
-A browser rejection of a native probe (such as a conditional between two structures)
-remains visible as an unrun comparison. The pair matrix keeps its original
+For structure selection the CrossGL input to the output row keeps both ternary
+expressions. Its WebGL reference selects the same whole structures with branches.
+The host checks the selected fields, the updated copy and the unchanged original.
+An input row still draws the original WebGL source. If the browser rejects its
+structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
 probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
@@ -515,6 +535,13 @@ worker. Both must pass the same counter and guard checks. Only a valid reference
 establish a translation error. The detail records both contexts and any desktop replay
 at a lower shader version. Original compiler validation still uses the published sources.
 
+Pairs for `texture`, `textureOffset`, `textureProj` and `textureProjOffset` keep the original
+buffer-based fragment programs. One triangle over a single-sample, one-pixel viewport gives
+the output slot one writer. The worker checks the stored sample, the colour attachment,
+guards and the unchanged input buffer. A separate translation of a four-pixel-wide UV gradient
+checks mip selection, projected coordinates and signed offsets. Both programs must run on each
+API before the pair can pass. Each feature still counts once.
+
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
 the uploaded data, every returned word and all image contents after the dispatch. A write to a
@@ -604,8 +631,19 @@ and version alongside the glslang diagnostic. In the translation matrix, the dri
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
 
+`vulkan-lavapipe-to-opencl-pocl` compares desktop GLSL 4.60 scalar operators,
+control flow and types with the generated OpenCL C kernels. glslang receives the
+original compute shader with the declared workgroup size, storage bindings
+and version intact. The Vulkan conformance worker validates and dispatches
+its SPIR-V on lavapipe. The host checks every result word against an
+independent calculation before dispatching the translation on PoCL with
+the same inputs. Both devices must preserve the inputs and trailing guards.
+A missing reference or a disagreement with the independent calculation
+leaves the pair unmeasured. Signed zero and intentionally unwritten lanes
+remain observable. This profile provides Vulkan evidence for desktop GLSL.
+
 `opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
-The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against
+The original kernel runs on PoCL with fresh buffers. The host checks its 64 results against
 independent definitions of the operators, control flow and types, including lanes left unwritten.
 Scalar function readbacks also check the individual bits of `as_type` transfers, including NaN
 payloads, ties and sign bits for rounding, both outcomes of `step`, and scalar `distance`
@@ -644,6 +682,18 @@ the eight guard words after the array. Bit transfers retain NaN payloads and sig
 Rounding probes include exact ties, and `step` includes equal operands. The scalar
 `distance` result uses three-component differences with exactly representable lengths.
 
+The two `cross` probes use different operand widths. Each moves a window over
+integer eighths chosen for exact products, differences and 64 distinct results.
+The ES source has two `vec3` operands and three defined output words per lane.
+OpenCL C reads two `float4` values, ignores both fourth inputs and writes positive
+zero in the fourth component. That direction checks all 256 defined words.
+
+The scalar and vector `sqrt` probes start with exact binary roots and square
+them to build finite inputs, retaining each sign of zero. The reciprocal-root
+probes use only positive powers of four with exactly representable answers.
+Both directions require every result bit and span inputs from 2⁻¹²⁶ to 2¹²⁶
+without relying on subnormal support or a particular rounding tolerance.
+
 For the unsigned ES atomic AND, OR, XOR and exchange probes, each invocation has a
 distinct preloaded word. The second 64-word region records the complement of the
 returned word. Both regions must match the independent host values. Before a launch
@@ -667,6 +717,15 @@ index from global X in every group. It checks the X dimensions of group size and
 group count as well. Each direct or helper probe needs both readbacks, all 64
 input and output words and eight untouched guards. Failed native checks and
 missing companions leave the existing cell unmeasured.
+
+The OpenCL C and ES compute-stage pair copies 64 distinct words, including
+both signs of zero. The helper pairs read the global invocation ID, pass a
+buffer through nested calls or update an element twice. A separate host
+calculation checks every lane before comparing the unmodified translation.
+The target template bounds the accesses and never supplies a result. A
+translated OpenCL helper that accepts a generic pointer to a global element
+requires the device's optional generic address space support. Without it
+the pair receives no execution credit.
 
 The paired shared-memory probes also retain their original single-invocation
 program. A second translation runs 32 groups of two invocations. Each lane writes
@@ -973,6 +1032,13 @@ The four `Mat4` constructors that require a unit axis or quaternion read
 overlapping inputs. The host cycles component magnitudes and preserves the
 seeded signs so that every lane receives a normalized vector.
 
+For the fourteen `Mat4` methods that only select, rearrange or change the signs
+of words, the Vulkan host also constructs each result directly from the input
+buffer. It checks the native output bit for bit before judging the translation.
+This includes the fourth column of `from_translation` even when both shaders
+agree. Slice constructors use the start of the buffer for every invocation.
+Other constructors and methods use each invocation's own starting offset.
+
 The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
 a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
 the same word as `uint`. Before dispatch the host checks both SPIR-V modules for unsigned
@@ -1003,7 +1069,11 @@ reach 100 %. The "CrossGL IR" row measures that goal. Its universe is the union 
 normalized to semantic features: a feature's id is the set of SPIR-V instructions its native probe lowers to when the
 reference compiler builds it (DXC `-spirv`, glslang, naga, slangc, rust-gpu), minus a baseline probe that reads the
 same arguments without the call. rust-gpu removes unused values, so a Rust baseline branches on each boolean argument
-to keep the comparison that makes it. HLSL `mad`, GLSL `fma` and SPIR-V `Fma` therefore count once. Metal, CUDA, HIP and
+to keep the comparison that makes it. When a glam probe stores its matrix result column by column, the baseline
+addresses the same output slots. This subtracts the stores' index arithmetic and bounds checks while retaining
+operations in later columns and checks performed by the method itself.
+
+Equivalent operations such as HLSL `mad`, GLSL `fma` and SPIR-V `Fma` count once. Metal, CUDA, HIP and
 Mojo have no SPIR-V compiler here, and glam writes its vector methods in plain Rust arithmetic, so those features take
 the id of the GLSL function CrossGL spells the same way. CrossGL spells Metal's SIMD-group and quad-group functions as
 Metal does, so each of those takes the id of the GLSL function that SPIRV-Cross writes it for: Metal `simd_sum` and

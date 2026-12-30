@@ -1,1 +1,1 @@
-Slang output computes `msad4` itself, since slangc sums bytes that Direct3D masks.
+Preserve native `msad4` results in Slang and CrossGL programs targeting Slang while retaining Direct3D byte masks and windows for HLSL input.
