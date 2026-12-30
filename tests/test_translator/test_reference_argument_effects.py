@@ -364,13 +364,16 @@ def test_metal_output_keeps_its_references(tmp_path):
     assert f"o[0] = {call};" in _written(tmp_path, call, "metal")
 
 
-def test_inout_parameters_of_other_languages_copy_at_their_turn(tmp_path):
-    path = tmp_path / "k.comp"
-    path.write_text(
+@pytest.mark.parametrize("target", ["vulkan", "directx", "opengl", "wgsl", "slang"])
+def test_inout_parameters_of_other_languages_copy_at_their_turn(tmp_path, target):
+    source = (
         "#version 450\nlayout(local_size_x = 1) in;\nlayout(std430, binding = 0) buffer B { int o[]; };\n"
         "int bump(inout int n) { n = n * 3 + 1; return 2; }\n"
         "int put(inout int n, int v) { n = n * 10 + v; return n; }\n"
         "void main() { int n = 1; o[0] = put(n, bump(n)); o[1] = n; }\n"
     )
-    code = crosstl.translate(str(path), backend="slang", format_output=False)
-    assert "put(n, bump(n))" in code
+    dx_layout = target == "directx"
+    values = kernel_values(
+        tmp_path, source, target, [("i", [0, 0])], 1, ".comp", dx_layout=dx_layout
+    )
+    assert values == [[12, 12]]

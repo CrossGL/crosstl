@@ -635,6 +635,13 @@ class MetalReferenceAliasMixin:
         return spans
 
     def _mask_comments_and_literals(self, code: str) -> str:
+        """``code`` with a blank for each character of a comment or literal, line ends apart."""
+        analysis = self._source_analysis(code)
+        if analysis.masked is None:
+            analysis.masked = self._blank_comments_and_literals(code)
+        return analysis.masked
+
+    def _blank_comments_and_literals(self, code: str) -> str:
         """Blank each span in runs, preserving source offsets without a list of every character."""
         spans = self._find_comment_and_literal_spans(code)
         if not spans:
@@ -777,9 +784,9 @@ class MetalReferenceAliasMixin:
 
         replacements = {"self": receiver}
         for name, argument in zip(method.parameter_names, raw_arguments):
-            if self._bare_identifier_use_count(
-                expression, name
-            ) != 1 or not self._direct_reference_expression_is_safe(argument):
+            if not self._uses_bare_identifier(
+                expression, name, exactly_once=True
+            ) or not self._direct_reference_expression_is_safe(argument):
                 self._reject_reference_returning_method_call(
                     code, struct, method, arg_open, arg_close
                 )
@@ -818,11 +825,20 @@ class MetalReferenceAliasMixin:
             return False
         return re.fullmatch(r"[A-Za-z0-9_'\s.()+\-*/%&|^<>]+", text) is not None
 
-    def _bare_identifier_use_count(self, text: str, name: str) -> int:
-        return sum(
-            1
+    def _uses_bare_identifier(
+        self, text: str, name: str, *, exactly_once: bool = False
+    ) -> bool:
+        if name not in text:
+            return False
+        uses = (
+            match
             for match in re.finditer(rf"\b{re.escape(name)}\b", text)
             if not self._is_member_identifier_context(text, match.start())
+        )
+        # An accessor must evaluate its argument exactly once. Checking
+        # whether a parameter is still live only needs the first use.
+        return next(uses, None) is not None and (
+            not exactly_once or next(uses, None) is None
         )
 
     def _reference_call_binds_or_escapes(

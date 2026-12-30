@@ -6,10 +6,11 @@ wrote, and so does a ``const`` method of the structure that ``next`` changes::
     uint mix(thread uint& seed, uint value);    mix(seed, next(seed));
     uint peek(uint value) const;                rng.peek(rng.next());
 
-The targets pass values instead: a ``const`` reference as a copy, and the others by value-result in HLSL and GLSL. They
-copy ``seed`` before they evaluate ``next(seed)`` (GLSL 4.60 section 6.1.1), use the old value, and store it over the
-new one when the call returns. :func:`evaluate_writes_before_references` evaluates the arguments up to the last one that
-writes such a variable before the call, in front of the statement where nothing else in it runs earlier::
+So do the references of CUDA and HIP. The targets pass values instead: a ``const`` reference as a copy, and the others by
+value-result in HLSL and GLSL. They copy ``seed`` before they evaluate ``next(seed)`` (GLSL 4.60 section 6.1.1), use the
+old value, and store it over the new one when the call returns. :func:`evaluate_writes_before_references` evaluates the
+arguments up to the last one that writes such a variable before the call, in front of the statement where nothing else in
+it runs earlier::
 
     uint argument_0 = next(seed); x = mix(seed, argument_0);
 
@@ -42,6 +43,8 @@ __all__ = [
 # These have references and pointers of their own: only what they pass as a copy, a ``const`` reference, is at stake.
 _POINTING = frozenset({"cuda", "hip", "opencl", "rust", "rust-gpu", "mojo"})
 _REFERRING = frozenset({"metal"})
+# C++ sources whose references name no address space, ``uint& seed``. The importers read them as ``inout``.
+_REFERENCE_SOURCES = frozenset({"cuda", "hip"})
 _SPACES = frozenset({"thread", "threadgroup", "device", "ray_data", "object_data"})
 _BUFFERS = frozenset({"device", "global", "storage", "constant", "uniform"})
 _WRITTEN = frozenset({"inout", "out"})
@@ -295,9 +298,10 @@ class _Calls(ScopedWalker):
 
     infers_locals = True
 
-    def __init__(self, program, target, functions):
+    def __init__(self, program, target, functions, references=False):
         super().__init__(program)
         self.target = target
+        self.all_references = references
         self.functions = functions
         self.found = (
             {}
@@ -348,7 +352,7 @@ class _Calls(ScopedWalker):
                 self.found[id(node)] = steps
 
     def _is_copied(self, reference):
-        if not reference.names_argument:
+        if not (reference.names_argument or self.all_references):
             return False
         if self.target in _POINTING:
             return reference.copied
@@ -558,14 +562,17 @@ class _Splitter(StatementSplitter):
         )
 
 
-def evaluate_writes_before_references(program, target) -> int:
+def evaluate_writes_before_references(program, target, source=None) -> int:
     """Evaluate arguments that write what the same call refers to before it; returns how many calls changed."""
-    if target in _REFERRING or not isinstance(program, A.ShaderNode):
+    references = source in _REFERENCE_SOURCES
+    if not isinstance(program, A.ShaderNode) or (
+        target in _REFERRING and not references
+    ):
         return 0
     functions = FunctionWrites(program)
     if not functions.written:
         return 0
-    calls = _Calls(program, target, functions)
+    calls = _Calls(program, target, functions, references)
     calls.run_program()
     if calls.found:
         _Splitter(program, functions, calls).run()

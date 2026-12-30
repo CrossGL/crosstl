@@ -105,6 +105,20 @@ def test_hyperbolic_helpers_round_once():
         assert worst < 0.6, (function, worst, where)
 
 
+def test_erfc_rounds_to_positive_zero_at_the_first_underflow_input():
+    # Adjacent binary64 inputs bracket half the smallest subnormal.
+    first_zero = 0x403B39DC41E48BFD
+    words = [first_zero - 1, first_zero, first_zero + 1]
+    x = np.array(words, np.uint64).view(np.float64)
+    reference = [float(libm64_accuracy.reference("erfc", float(v))) for v in x]
+    assert _bits(reference).tolist() == [1, 0, 0]
+    assert _bits(libm64_accuracy.evaluate("erfc", x)).tolist() == [1, 0, 0]
+    assert (
+        _bits(libm64_accuracy.evaluate("erfc", -x)).tolist()
+        == _bits([2.0] * 3).tolist()
+    )
+
+
 def test_exact_cases_are_exact():
     integers = np.arange(-1074, 1024, dtype=np.float64)
     assert np.array_equal(

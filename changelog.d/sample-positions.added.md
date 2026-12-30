@@ -1,0 +1,1 @@
+- Metal's `get_sample_position(i)` and HLSL's `GetRenderTargetSamplePosition(i)` translate into each other, and to `gl_SamplePosition` for the sample that is being shaded, which SPIR-V, OpenGL and OpenGL ES output accept. The two functions count from the corner and from the centre of the pixel, which the output accounts for. They were refused.

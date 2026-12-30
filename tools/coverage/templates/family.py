@@ -94,7 +94,7 @@ OPERATORS = {
         " + (a > 5u ? 4.0 : 0.0) + (a <= 2u ? 8.0 : 0.0);"
     ),
     "float-comparison": Template(
-        "float f = float(iin[i] - 8) * 0.5;\noutp[i] = (f < 0.25 ? 1.0 : 0.0) + (f >= 1.0 ? 2.0 : 0.0)"
+        "float f = float(iin[i] - 8) * 0.5;\noutp[i] = (f < 0.5 ? 1.0 : 0.0) + (f >= 1.0 ? 2.0 : 0.0)"
         " + (f == 1.5 ? 4.0 : 0.0) + (f != -2.0 ? 8.0 : 0.0);"
     ),
     "boolean-logic": Template(

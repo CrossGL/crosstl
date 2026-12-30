@@ -320,7 +320,7 @@ def execute_vulkan(job):
 
 
 def execute_vulkan_draw(job):
-    """Draw a descriptor-free vertex or fragment fixture with a fresh readback."""
+    """Draw a descriptor-free vertex, geometry or fragment fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
     depth = job.get("depth", False)
@@ -370,17 +370,34 @@ def execute_vulkan_draw(job):
         "view-index": ("--draw-views", 3),
         "stencil-export": ("--draw-stencil", 1),
     }
+    geometry = job.get("geometry")
     routes = captures if capture is not None else ("", *fragment_routes)
+    if geometry is not None:
+        from .vulkan_geometry import TOPOLOGIES
+
+        if (
+            not isinstance(geometry, str)
+            or not geometry
+            or not isinstance(route, str)
+            or capture is not None
+            or job.get("geometry_shader")
+        ):
+            raise ValueError(
+                "A geometry draw requires one geometry probe and its input topology"
+            )
+        routes = TOPOLOGIES
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A vertex, multiview, stencil, layer or viewport draw requires one single-sample color attachment"
+            "A vertex, geometry, multiview, stencil, layer or viewport draw requires one single-sample color attachment"
         )
     layers = 1
     mode = "--draw" if colors == 1 else "--draw-mrt"
     if capture is not None:
         mode = captures[route]
+    elif geometry is not None:
+        mode = "--geometry-" + route
     elif route:
         mode, layers = fragment_routes[route]
     elif reader is not None:
@@ -407,6 +424,8 @@ def execute_vulkan_draw(job):
         args.append(reader)
     if capture is not None:
         args.append(capture)
+    if geometry is not None:
+        args.append(geometry)
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("geometry_shader"):

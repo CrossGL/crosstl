@@ -54,6 +54,7 @@ from ..module_requirements import (
 )
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
+from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import rename_enum_overloads, rename_overloaded_functions
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
@@ -177,7 +178,7 @@ def run(program, report, entry_point=None) -> None:
         write_stored_values_as_assignments(program)
     name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
-    evaluate_writes_before_references(program, report.target)
+    evaluate_writes_before_references(program, report.target, report.source)
     lower_descriptor_heaps(
         program,
         report.target,
@@ -258,6 +259,9 @@ def run(program, report, entry_point=None) -> None:
     pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)
+    if report.source == "slang":
+        # The pass below chooses as C++ does, which slangc does not.
+        convert_overloaded_arguments(program, report.target, report.source)
     rename_overloaded_functions(program, report.target, report.source)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)

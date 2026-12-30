@@ -239,3 +239,78 @@ def test_unchanged_sources_and_fresh_buffers_across_compiler_environments(monkey
             assert reason in result.detail
     for cell in report._pairs(results, [(lang, "opencl") for lang in _ORIGINS], True):
         assert cell["executions"] == {host.RUNTIME: 5}
+
+
+def test_rust_storage_slices_and_their_opencl_arguments_are_not_interchangeable():
+    from tools.coverage import runner
+
+    origin = "rust"
+    row = _raw(origin, _LOGIC)
+    source, _ = row.sources
+    names = ["fin", "iin"]
+    assert host.matches(row.feature, _LOGIC)
+    assert opencl_named.inputs(origin, source) == names
+    assert execution.executable(row)
+    for before, after in (
+        ("threads(1)", "threads(2)"),
+        ("global_invocation_id", "local_invocation_id"),
+        ("id.x as usize", "id.y as usize"),
+        ("descriptor_set = 0", "descriptor_set = 2"),
+        ("binding = 2", "binding = 1"),
+        ("&[f32]", "&mut [f32]"),
+        ("&[i32]", "&[u32]"),
+        ("&mut [f32]", "&[f32]"),
+        ("fin[i]", "fin[i+1]"),
+        ("outp[i]", "outp[0]"),
+        ("outp[i]", "let alias = &mut outp[i]; *alias"),
+        ("outp[i]", "let alias = &mut (outp[i]); *alias"),
+        ("outp[i]", "#[cfg(debug_assertions)] outp[i]"),
+        ("outp[i]", "unsafe { *ptr }"),
+        ("outp[i]", "let i = 1; outp[i]"),
+    ):
+        assert before in source
+        assert not host.accepts(_changed(row, source.replace(before, after)))
+    raw = probes.build(row.feature, origin)
+    kernel = runner.translate(
+        source,
+        raw.suffix,
+        runner.OUTPUT_BACKENDS["opencl"],
+        runner.INPUT_BACKENDS[origin],
+    )
+    assert opencl_named.bounded(kernel, names, language=origin)
+    for language in _ORIGINS:
+        assert not opencl_named.bounded(kernel, names, language=language)
+    signature = "__global const float* fin, __global const int* iin"
+    for before, after in (
+        (signature, "__global const int* iin, __global const float* fin"),
+        ("const float* fin", "float* fin"),
+        ("float* outp", "const float* outp"),
+        ("int* iin", "uint* iin"),
+        ("void probe(", "void compute_main("),
+        ("(1, 1, 1)", "(2, 1, 1)"),
+        ("outp[i]", "outp[i+1]"),
+        ("get_global_id(0)", "get_global_id(2)"),
+    ):
+        assert before in kernel
+        assert not opencl_named.bounded(
+            kernel.replace(before, after), names, language=origin
+        )
+
+
+def test_rust_dynamic_access_requires_a_private_vec4_and_both_clamped_indices():
+    target = Feature(
+        "opencl", "type", "vector-dynamic-index", None, "OpTypeVector OpAccessChain"
+    )
+    row = _raw("rust", target)
+    source = row.sources[0]
+    assert host.accepts(row)
+    for before, after in (
+        ("Vec4::new", "Vec2::new"),
+        ("iin[i] & 3", "iin[i] & 7"),
+        ("(k + 1) & 3", "(k + 1)"),
+        ("unsafe { vector_insert_dynamic", "unsafe { other"),
+        ("fin[i]", "fin[0]"),
+        ("let k =", "let mut k ="),
+    ):
+        assert before in source
+        assert not host.accepts(_changed(row, source.replace(before, after)))

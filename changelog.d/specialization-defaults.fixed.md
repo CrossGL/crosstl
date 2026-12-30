@@ -1,0 +1,1 @@
+- SPIR-V output evaluates the default of a specialization constant, such as `-3`, `int(3)` or `N * 2`. It accepted plain literals only.

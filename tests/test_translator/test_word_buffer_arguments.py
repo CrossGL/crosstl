@@ -12,9 +12,7 @@ import re
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
-)
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
@@ -152,42 +150,62 @@ def test_an_index_that_nothing_changes_stays_in_place(tmp_path):
 )
 def test_an_index_is_evaluated_before_the_call(tmp_path, body, place):
     code = translate(tmp_path, "opengl", HEADER + MAIN % body)
-    assert ("cgl_element_place" in code) == place, code
+    assert bool(re.search(r"\bcgl_element_place|\bindex_0 = ", code)) == place, code
 
 
-def test_an_earlier_argument_with_side_effects_runs_first(tmp_path):
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "wgsl"])
+def test_an_earlier_argument_has_its_value_before_the_step(tmp_path, target):
     source = HEADER + "void mix2(uint n, uint m, inout float x) { x += n + 10 * m; }"
-    code = translate(
-        tmp_path, "opengl", source + MAIN % "mix2(calls, next(calls), b[0].a);"
+    body = "calls = 3; mix2(calls, next(calls), b[0].a); r[0] = calls;"
+    before = filled(1)
+    buffers = [("f", before), ("f", filled(5)), ("f", [0.0] * 2)]
+    values = kernel_values(
+        tmp_path, source + MAIN % body, target, buffers, 1, suffix=".hlsl"
     )
-    body = code[code.index("void main") :]
-    operands = [body.index(f"cgl_element_operand{index} = ") for index in (0, 1)]
-    assert operands == sorted(operands), body
-    assert body.index("next(calls)") < body.index("cgl_element_argument2 = "), body
+    assert values == [[before[0] + 43.0, *before[1:]], filled(5), [4.0, 0.0]]
 
 
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "wgsl"])
 @pytest.mark.parametrize(
-    ("body", "reason"),
+    ("body", "vector", "results"),
     [
-        ("int n; while (take(b[0].b, 1.0, n) > 3.0) { r[0] += 1.0; }", ""),
         (
-            "int n; bool x = i > 0 && take(b[0].b, 1.0, n) > 3.0; r[0] = x;",
-            "in an operand that may not be evaluated",
+            "while (take(b[0].b, 1.0, n) < 100.0) { r[0] += 1.0; }",
+            [5.0, 6.0, 7.0],
+            [2.0, 0.0],
         ),
         (
-            "int n; r[0] = i > 0 ? take(b[0].b, 1.0, n) : 0.0;",
-            "in an operand that may not be evaluated",
+            "do { r[0] += 1.0; if (i < 1) continue; r[1] = 9.0; } while (take(b[0].b, 1.0, n) < 100.0);",
+            [5.0, 6.0, 7.0],
+            [3.0, 0.0],
         ),
         (
-            "int n; r[0] = b[0].a + take(b[0].b, 1.0, n);",
-            "after an operand that the call might change",
+            "bool x = i > 0 && take(b[0].b, 1.0, n) > 3.0; bool y = i < 1 && take(b[0].b, 1.0, n) > 3.0; "
+            "r[0] = x; r[1] = y;",
+            [4.0, 5.0, 3.0],
+            [0.0, 1.0],
+        ),
+        (
+            "r[0] = i < 1 ? take(b[0].b, 1.0, n) : 0.0; r[1] = i > 0 ? take(b[0].b, 1.0, n) : 7.0;",
+            [4.0, 5.0, 3.0],
+            [50.0, 7.0],
+        ),
+        (
+            "r[0] = b[0].b.x + take(b[0].b, 1.0, n); r[1] = n;",
+            [4.0, 5.0, 3.0],
+            [52.0, 4.0],
         ),
     ],
 )
-def test_a_call_without_a_place_for_its_copies_is_refused(tmp_path, body, reason):
-    message = re.escape("passed to an out parameter of take") + ".*" + reason
-    with pytest.raises(StructuredLayoutUnsupportedError, match=message):
-        translate(tmp_path, "vulkan", HEADER + MAIN % body)
+def test_a_call_inside_an_expression_runs_in_its_place(
+    tmp_path, target, body, vector, results
+):
+    before = filled(1)
+    buffers = [("f", before), ("f", filled(5)), ("f", [0.0] * 2)]
+    values = kernel_values(
+        tmp_path, HEADER + MAIN % f"int n; {body}", target, buffers, 1, suffix=".hlsl"
+    )
+    assert values == [[before[0], *vector, *before[4:]], filled(5), results]
 
 
 def test_outputs_of_built_in_functions_are_copied(tmp_path):

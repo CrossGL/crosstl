@@ -1097,6 +1097,8 @@ class OpenGLMetalBuiltinMixin:
         ):
             # A binary32 fma of binary16 values rounds twice; the helper rounds the exact sum once.
             operation = "half-fma"
+        elif operation == "fma" and self.glsl_opencl_es_ieee and info["bits"] == 32:
+            operation = "ieee-fma"
         rendered = [
             self.generate_expression_with_expected(arg, value_type) for arg in args
         ]
@@ -1165,12 +1167,17 @@ class OpenGLMetalBuiltinMixin:
         return True
 
     glsl_preserve_zero_products = False
+    glsl_opencl_es_ieee = False
 
-    @staticmethod
-    def glsl_ieee_products_required(program):
+    def prepare_glsl_ieee_math(self, program):
         rules = (getattr(program, "annotations", None) or {}).get("rule_carrying") or {}
-        return rules.get("target") == "opengl" and "fp_ieee" in (
-            rules.get("annotated") or {}
+        self.glsl_preserve_zero_products = rules.get(
+            "target"
+        ) == "opengl" and "fp_ieee" in (rules.get("annotated") or {})
+        self.glsl_opencl_es_ieee = (
+            self.glsl_es_target
+            and self.glsl_preserve_zero_products
+            and rules.get("source") == "opencl"
         )
 
     def glsl_possible_zero_scale(self, value, value_type, factor):
