@@ -330,3 +330,111 @@ def test_four_offset_compare_gathers_report_the_status_of_the_first():
 )
 def test_status_overload_operand_counts_follow_dxc(member, resource, counts):
     assert status_operand_count(member, resource) == frozenset(counts)
+
+
+def test_write_only_status_does_not_require_sparse_texture_support(tmp_path):
+    source = """
+    Texture2D<float4> tex : register(t0);
+    float4 main(float4 pos : SV_Position) : SV_Target {
+        uint status = 0;
+        float4 a = tex.Load(int3(pos.xy, 0), int2(0, 0), status);
+        if (pos.x > 1) {
+            a += tex.Load(int3(pos.xy, 0), int2(1, 0), status);
+        }
+        return a;
+    }
+    """
+    ordinary = source.replace(", status)", ")")
+    assert hlsl_to_crossgl(source) == hlsl_to_crossgl(ordinary)
+    for target in ("webgl", "wgsl", "opengl", "directx"):
+        assert translate(tmp_path, source, target) == translate(
+            tmp_path, ordinary, target
+        )
+
+
+def test_output_only_status_is_scoped_to_the_texture_function():
+    src = """
+    Texture2DMS<float4> image;
+    float4 resolve(Texture2DMS<float4> tex, int2 uv) {
+        float4 color = 0;
+        for (int i = 0; i < 4; i++) {
+            uint status = 0;
+            color += tex.Load(uv, i, int2(0, 0), status);
+        }
+        return color;
+    }
+    float4 main(float4 pos : SV_Position) : SV_Target {
+        uint status;
+        float4 c = image.Load(int2(pos.xy), 0, int2(0, 0), status);
+        return CheckAccessFullyMapped(status) ? c : resolve(image, int2(pos.xy));
+    }
+    """
+    actual = hlsl_to_crossgl(src)
+    assert actual == hlsl_to_crossgl(src.replace(", status)", ")", 1))
+    assert actual.count("textureResidency(") == 1
+    assert "textureResident(" in actual
+
+
+@pytest.mark.parametrize(
+    ("signature", "local", "status", "result"),
+    [
+        ("out uint status", "", "status", "c"),
+        ("inout uint status", "", "status", "c"),
+        ("int i", "uint status;", "status", "status == 0 ? c : -c"),
+        ("int i", "uint status;", "status", "helper(status) ? c : -c"),
+        ("int i", "uint status[2];", "status[i++]", "c+i"),
+        ("int i", "volatile uint status;", "status", "c"),
+    ],
+)
+def test_other_uses_and_observable_writes_keep_the_residency_query(
+    signature, local, status, result
+):
+    src = f"""
+    Texture2D<float4> image;
+    bool helper(uint v) {{ return CheckAccessFullyMapped(v); }}
+    float4 fetch(int2 uv, {signature}) {{
+        {local}
+        float4 c = image.Load(int3(uv, 0), int2(0, 0), {status});
+        return {result};
+    }}
+    """
+    assert "textureResidency(" in hlsl_to_crossgl(src)
+
+
+def test_status_used_as_another_texture_operand_is_live():
+    src = """
+        Texture2D<float4> image;
+        Texture2DMS<float4> ms;
+        float4 fetch(int2 uv) {
+            uint status;
+            float4 a = image.Load(int3(uv, 0), int2(0, 0), status);
+            return a + ms.Load(uv, status);
+        }
+    """
+    assert hlsl_to_crossgl(src).count("textureResidency(") == 1
+
+
+def test_repeated_local_name_does_not_hide_an_observable_status():
+    src = """
+        Texture2D<float4> image;
+        float4 fetch(int2 uv, out uint status) {
+            if (uv.x > 0) {
+                uint status;
+                return image.Load(int3(uv, 0), int2(1, 0), status);
+            }
+            return image.Load(int3(uv, 0), int2(0, 0), status);
+        }
+    """
+    assert hlsl_to_crossgl(src).count("textureResidency(") == 2
+
+
+def test_sample_with_unused_status_keeps_texture_arguments_and_the_swizzle():
+    src = """
+        Texture2D<float2> image;
+        SamplerState texSampler;
+        float read(float2 uv, float mip) {
+            uint status;
+            return image.SampleLevel(texSampler, uv, mip, int2(0, 1), status).y;
+        }
+    """
+    assert hlsl_to_crossgl(src) == hlsl_to_crossgl(src.replace(", status)", ")"))
