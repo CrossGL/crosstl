@@ -543,7 +543,8 @@ class StageInterfaces:
         parameters = [
             (parameter, struct)
             for parameter in (function.parameters or [] if parameters else [])
-            if (
+            if "imageblock_data" not in _names(parameter)
+            and (
                 struct := self.nested(parameter.param_type, structs)
                 or (
                     None
