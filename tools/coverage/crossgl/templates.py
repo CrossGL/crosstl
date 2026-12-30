@@ -37,6 +37,7 @@ from ..templates.family import (
 from ..templates.formats import CROSSGL as FORMATS
 from ..templates.forms import FAMILY as FORMS
 from ..templates.fragments import CROSSGL as FRAGMENTS
+from ..templates.glsl import GLSL
 from ..templates.helpers import CROSSGL as HELPERS_CROSSGL
 from ..templates.identifiers import CROSSGL as IDENTIFIERS_CROSSGL
 from ..templates.idioms import (
@@ -426,4 +427,7 @@ FOR_LANGUAGE: dict[str, dict[str, Template]] = {
             "        }\n    }\n}\n"
         ),
     },
+    # These output rows use a GLSL array probe as the native reference.
+    # Give the CrossGL program the same explicit sign rule for zero products.
+    **{language: {"array": GLSL["array"]} for language in ("glsl", "gles", "spirv")},
 }
