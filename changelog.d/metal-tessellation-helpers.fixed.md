@@ -1,0 +1,1 @@
+- Metal output: tessellation evaluation shaders whose helper functions read or write stage variables, whose control points or patch constants hold structures, arrays or matrices, or that read `gl_PatchVerticesIn` without a control stage.

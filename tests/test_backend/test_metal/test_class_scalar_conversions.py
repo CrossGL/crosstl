@@ -236,6 +236,70 @@ def test_the_conversions_compute_what_their_bodies_say(tmp_path, target):
     )
 
 
+SPACES = """
+struct Pair {
+  float lead;
+  float rest;
+  operator float() const thread { return lead; }
+  operator float() const device { return lead + 100.0f; }
+};
+struct complex64_t {
+  float real;
+  float imag;
+  template <typename U, typename = typename enable_if<is_arithmetic_v<U>>::type>
+  operator U() const thread { return static_cast<U>(real); }
+  template <typename U, typename = typename enable_if<is_arithmetic_v<U>>::type>
+  operator U() const device { return static_cast<U>(real); }
+};
+struct Scale {
+  float factor;
+  static float apply(float x) { return x; }
+  float apply(float x, float y) const thread { return x * factor + y; }
+};
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_conversion_operators_of_each_address_space(tmp_path, target):
+    values = kernel_values(
+        tmp_path,
+        f"""#include <metal_stdlib>
+using namespace metal;
+{SPACES}
+kernel void convert(device Pair* pairs [[buffer(0)]], device complex64_t* numbers [[buffer(1)]],
+                    device float* out [[buffer(2)]]) {{
+  Scale scale{{2.0f}};
+  Pair local = pairs[0];
+  float stored = pairs[0];
+  float copied = local;
+  out[0] = stored;
+  out[1] = copied;
+  out[2] = scale.apply(pairs[1], local);
+  out[3] = Scale::apply(pairs[1]);
+  float number = numbers[1];
+  complex64_t sum{{numbers[0].real + 5.0f, 9.0f}};
+  out[4] = number;
+  out[5] = scale.apply(sum, numbers[1]);
+  out[6] = Scale::apply(numbers[1]);
+}}
+""",
+        target,
+        [("f", [1.0, 2.0, 3.0, 4.0]), ("f", [5.0, 6.0, 7.0, 8.0]), ("f", [0.0] * 7)],
+        1,
+    )
+    assert values[2] == [101.0, 1.0, 207.0, 103.0, 7.0, 27.0, 7.0]
+
+
+def test_metal_output_converts_every_structure_it_passes_as_a_number(tmp_path):
+    code = _translate(
+        tmp_path,
+        SPACES,
+        "device complex64_t* n = (device complex64_t*)out; Scale scale{2.0f}; out[4] = scale.apply(n[0], n[1]);",
+        "metal",
+    )
+    assert re.search(r"apply\(scale, [^;]*\.real, [^;]*\.real\);", code)
+
+
 # A complex number, as in MLX: its conversions are written for each address space. ``Axpby<float, float>`` in MLX's
 # matrix products takes one for each of its ``float`` parameters, which gives the real part.
 COMPLEX = """

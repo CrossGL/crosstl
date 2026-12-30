@@ -14,7 +14,7 @@ the layout of its column-major transpose ``matRxC``, so for these targets :func:
 declares such a member of an unmarked block as its transpose and rewrites every read with the rules of
 :mod:`.row_major_members`: ``m`` becomes ``transpose(m)``, a column ``m[i]`` ``transpose(m)[i]``, and an element
 ``m[i][j]`` ``m[j][i]`` when neither index has side effects. An array of matrices used without selecting one matrix
-raises :class:`.row_major_members.RowMajorMemberError`. Constant block member names are unique in a program (the
+becomes the array of their transposes. Constant block member names are unique in a program (the
 parser rejects a name two blocks declare), so a name that no declaration shadows reads that member.
 """
 

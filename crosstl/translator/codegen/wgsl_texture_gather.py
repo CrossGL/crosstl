@@ -280,16 +280,5 @@ class WGSLTextureGatherMixin:
         )
 
     def _texture_count_result(self, call):
-        """``call`` (a u32 count) as the type the expression's context expects; CrossGL's result is int."""
-        expected = self._current_expression_expected_type
-        try:
-            expected_name = (
-                self.type_name_string(expected) if expected is not None else None
-            )
-        except ValueError:
-            expected_name = None
-        if expected_name == "u32":
-            return call
-        if expected_name == "f32":
-            return f"f32({call})"
+        """``call`` (a u32 count) as CrossGL's ``int``; whatever takes it converts it like any other ``int``."""
         return f"i32({call})"

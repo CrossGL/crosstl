@@ -4,7 +4,7 @@ import ctypes
 import re
 from contextlib import ExitStack
 
-from . import gles_draw
+from . import gles_draw, gles_fragment_textures
 from .model import Param, Signature, Type
 
 _U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
@@ -61,14 +61,14 @@ def _program(driver, stack, fragment, name):
             raise RuntimeError(
                 f"fragment output {output_name} inactive at location {slot}"
             )
-    return loc
+    return program, loc
 
 
 def _frames(name):
     return 4 if name == "fragment-depth" else 2
 
 
-def _read(driver, fragment, name):
+def _read(driver, fragment, name, output=False):
     import numpy as np
 
     gl = driver._gl
@@ -76,13 +76,18 @@ def _read(driver, fragment, name):
     result = np.full((_frames(name), count, _SIDE, _SIDE, 4), np.nan, dtype=np.float32)
     with ExitStack() as stack:
         gles_draw.prepare(driver, stack)
-        loc = _program(driver, stack, fragment, name)
+        program, loc = _program(driver, stack, fragment, name)
+        sampled = name in gles_fragment_textures.SIGNATURES
+        if sampled:
+            gles_fragment_textures.bind(driver, stack, program, output)
         locations = gles_draw.targets(driver, stack, count)
         if name == "fragment-depth":
             gles_draw.depth_columns(driver, stack)
         draw = gl("glDrawArrays", None, _U, _I, _I)
         for draw_index, frame in enumerate(result):
             reverse = draw_index % 2
+            if sampled:
+                gles_fragment_textures.upload(driver, draw_index)
             for index in range(count):
                 gl("glClearBufferfv", None, _U, _I, _PTR)(
                     _COLOR, index, (_F * 4)(*_CLEAR)
@@ -122,6 +127,8 @@ def _expected(name):
         pixels[..., 0] = u
         pixels[..., 1] = v
         pixels[..., 2:] = (0, 1)
+        if name in gles_fragment_textures.SIGNATURES:
+            pixels[:] = gles_fragment_textures.expected(name, reverse)
         if name in DERIVATIVES:
             pixels[..., :3] = DERIVATIVES[name]
             pixels[..., 3] = u * 0.5 + v
@@ -199,6 +206,7 @@ def derivative_source(name, dialect):
 NATIVE_MISMATCH = "native fragment pixels differ from the expected framebuffer"
 PROBES = {
     **dict.fromkeys(DERIVATIVES, "function"),
+    **dict.fromkeys(gles_fragment_textures.SIGNATURES, "function"),
     "fragment": "stage",
     "discard": "control-flow",
     "fragment-coordinate": "graphics",
@@ -218,7 +226,13 @@ _EXTRA = re.compile(
 )
 
 
-def _shape(text, name):
+def _shape(text, name, output=False):
+    versions = {"#version 300 es", "#version 320 es"}
+    if name in gles_fragment_textures.SIGNATURES:
+        versions = {"#version 310 es"} if output else {"#version 320 es"}
+        text = gles_fragment_textures.remaining(text, output)
+        if not text:
+            return False
     if name != "fragment-depth" and "gl_FragDepth" in text:
         return False
     if _EXTRA.search(text) or _INPUT.findall(text) != (
@@ -229,10 +243,20 @@ def _shape(text, name):
         return False
     count = 2 if name == "multiple-render-targets" else 1
     return (
-        text.splitlines()[0] in {"#version 300 es", "#version 320 es"}
+        text.splitlines()[0] in versions
         and len(re.findall(r"\bout\b", text)) == count
         and sorted(int(number) for number, _ in _OUTPUT.findall(text))
         == list(range(count))
+    )
+
+
+def _known(feature):
+    if feature.name in DERIVATIVES:
+        return derivative(feature)
+    if feature.name in gles_fragment_textures.SIGNATURES:
+        return gles_fragment_textures.accepts(feature)
+    return not (
+        feature.signature or feature.counterpart or feature.target or feature.extension
     )
 
 
@@ -244,16 +268,12 @@ def accepts(result):
         and f.language == "gles"
         and f.stage == "fragment"
         and PROBES.get(f.name) == f.category
-        and (
-            derivative(f)
-            if f.name in DERIVATIVES
-            else not (f.signature or f.counterpart or f.target or f.extension)
-        )
+        and _known(f)
         and _shape(result.sources[0], f.name)
     )
 
 
-def compare(sources, name, driver):
+def compare(sources, name, driver, *, output=False):
     """Require exact native and translated pixels in every draw, including each border."""
     from . import execution
 
@@ -266,7 +286,8 @@ def compare(sources, name, driver):
     if (
         len(sources) != 2
         or name not in PROBES
-        or not all(_shape(t, name) for t in sources)
+        or not _shape(sources[0], name)
+        or not _shape(sources[1], name, output)
     ):
         return {"unrun": "the translation needs a different fragment interface"}
     target = _expected(name)
@@ -277,7 +298,7 @@ def compare(sources, name, driver):
         if not np.array_equal(native.view(np.uint32), bits):
             return {"unrun": NATIVE_MISMATCH}
         role = "the translation"
-        actual = _read(driver, sources[1], name)
+        actual = _read(driver, sources[1], name, output)
     except (RuntimeError, ValueError) as error:
         return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
     if np.array_equal(actual.view(np.uint32), bits):

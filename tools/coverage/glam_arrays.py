@@ -1,4 +1,4 @@
-"""glam's fixed-size float array results, including nested column arrays."""
+"""Read back glam's fixed-size arrays and all the columns of its matrix results."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from itertools import product
 from math import prod
 
 from .dialect import ProbeError
-from .model import Type
+from .model import Feature, Type
 
 
 def _initializer(items) -> str:
@@ -26,6 +26,51 @@ def matrix(*, rows: bool = False, nested: bool = False) -> str:
     if nested:
         return _initializer(_initializer(column) for column in parts)
     return _initializer(element for part in parts for element in part)
+
+
+def matrix_result(feature: Feature, limit: int) -> bool:
+    """Square glam matrix results that fit the 16-word window, including vec3 padding."""
+    if (
+        feature.language != "rust"
+        or feature.group not in {"mat2", "mat3", "mat4", "dmat2", "dmat3", "dmat4"}
+        or feature.category != "function"
+        or feature.stage != "compute"
+        or feature.target
+        or feature.extension
+        or not feature.signature
+    ):
+        return False
+    result = feature.signature.result
+    if (
+        (feature.counterpart and feature.counterpart.result != result)
+        or result.scalar not in {"float", "double"}
+        or result.count
+        or result.shape not in {(2, 2), (3, 3), (4, 4)}
+    ):
+        return False
+    columns, rows = result.shape
+    if columns * (4 if rows == 3 else rows) > limit:
+        raise ProbeError(f"matrix result exceeds {limit} words per invocation")
+    return True
+
+
+def matrix_stores(dialect, arguments, signature, call, baseline):
+    """Keep every column in its own vector, with the same element type as the baseline."""
+    kind = signature.result
+    columns, rows = kind.shape
+    vector = Type("float", (rows,))
+    if baseline:
+        return vector, [dialect.keep(False)]
+    lines = [dialect.declare(kind, "r", call)]
+    for column in range(columns):
+        index = f"i * {columns} + {column}"
+        value = dialect.part("r", column)
+        if kind.scalar == "double":
+            # Keep the existing float-buffer conversion for DMat results.
+            value = dialect.cast(vector, value)
+        stored = dialect.stored(vector, value, index=index)
+        lines.append(f"outp[{index}] = {stored};")
+    return vector, lines
 
 
 def dimensions(result: Type, limit: int) -> tuple[int, ...]:

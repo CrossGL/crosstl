@@ -307,7 +307,7 @@ class CudaExpressionMixin:
 
     def visit_PointerAccessNode(self, node):
         """Visit C-style pointer member access."""
-        pointer_expr = self.visit(getattr(node, "pointer_expr", None))
+        pointer_expr = postfix_operand(self.visit(node.pointer_expr))
         return f"{pointer_expr}->{node.member}"
 
     def generate_vector_swizzle(self, node, object_expr):

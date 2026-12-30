@@ -89,6 +89,11 @@ class Case:
     omitted_input: bool = False
     # A one-word load or store through the first input's Vulkan device address.
     address_word: str = ""
+    # Opt-in preflight for HLSL exchanges. Only a positive check on the
+    # signed module permits a possibly cross-invocation read to run.
+    dxil_barrier: Callable[[str], bool | None] | None = field(
+        default=None, kw_only=True
+    )
     # Input indices whose final contents are also results. A custom check receives their
     # bytes after the ordinary output, in input order and viewed as out_dtype.
     writable_inputs: tuple[int, ...] = ()

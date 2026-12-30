@@ -10,12 +10,17 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import copy
+from math import copysign
 
 from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
 from .metal_double_calls import drop_unused_double_overloads
 from .metal_double_comparisons import COMPARISONS, compare_double_words
-from .metal_double_conversions import convert_double_words, float_buffer_element
+from .metal_double_conversions import (
+    UNSIGNED64_NAMES,
+    conversion_operand,
+    convert_double_words,
+)
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["copy_double_words"]
@@ -23,6 +28,9 @@ __all__ = ["copy_double_words"]
 _VALUE = "value"
 _BUFFER = "buffer"
 _STORE = "store"
+_INDEX_PRODUCT = "index_product"
+_FLOAT_CASTS = {"float", "f32"}
+_WIDENING_BUILTINS = {"findMSB", "clz", "crosstl_findMSB_uint"}
 _BUFFERS = {"ptr", "StructuredBuffer", "RWStructuredBuffer"}
 
 
@@ -45,6 +53,22 @@ def _kind(declared):
     return None
 
 
+def _zero_bits(operand):
+    """Only floating-point negation can turn a literal zero into negative zero."""
+    negative = False
+    if isinstance(operand, A.UnaryOpNode) and operand.op in {"+", "-"}:
+        negative = operand.op == "-"
+        operand = operand.operand
+    if not isinstance(operand, A.LiteralNode) or operand.value != 0:
+        return None
+    if isinstance(operand.value, int) and not isinstance(operand.value, bool):
+        return 0
+    if isinstance(operand.value, float):
+        sign = copysign(1.0, operand.value) < 0
+        return 1 << 63 if negative != sign else 0
+    return None
+
+
 class _NotACopy(Exception):
     pass
 
@@ -52,8 +76,11 @@ class _NotACopy(Exception):
 class _Copies(ScopedWalker):
     """Propagate a word from a declared name through subscript and selection."""
 
-    def __init__(self, program):
+    def __init__(self, program, source_backend):
         super().__init__(program)
+        self.source_backend = source_backend
+        self.scaled_indices = {}
+        self.zero_stores = {}
         self.kinds = {}
         self.signatures = {}
         self.function_names = set()
@@ -110,6 +137,21 @@ class _Copies(ScopedWalker):
     def kind(self, node):
         return self.kinds.get(id(node))
 
+    def is_scalar_cast(self, node, names):
+        # The CUDA and HIP readers write an explicit cast
+        # as a call to the scalar constructor. A user name has no such proof.
+        if not isinstance(node, A.FunctionCallNode):
+            return False
+        name = call_name(node)
+        return (
+            name in names
+            and len(node.arguments) == 1
+            and not node.generic_suffix_present
+            and name not in self.function_names
+            and name not in self.scope.structs
+            and not self.scope.is_declared(name)
+        )
+
     def visit(self, node):
         if isinstance(node, A.IdentifierNode):
             kind = _kind(self.scope.node_type(node))
@@ -126,12 +168,45 @@ class _Copies(ScopedWalker):
                 return
         if not any(self.kind(child) for child in node.child_nodes()):
             return
+        if self.is_scalar_cast(node, UNSIGNED64_NAMES):
+            if self.kind(node.arguments[0]) != _INDEX_PRODUCT:
+                raise _NotACopy
+            self.scaled_indices[id(node)] = node
+            return
+        if self.is_scalar_cast(node, _FLOAT_CASTS):
+            load = node.arguments[0]
+            if (
+                self.kind(load) == _VALUE
+                and isinstance(load, A.ArrayAccessNode)
+                and "asfloat" not in self.function_names
+            ):
+                self.conversions[id(node)] = (node, (False, "float"))
+                return
+            raise _NotACopy
         if isinstance(node, A.ArrayAccessNode):
             if self.kind(node.array_expr) == _BUFFER and not self.kind(node.index_expr):
                 self.kinds[id(node)] = _VALUE
                 return
         if isinstance(node, A.BinaryOpNode):
             left, right = self.kind(node.left), self.kind(node.right)
+            # CUDA rounds a converted uint64 index, then the product.
+            # Only an immediate uint64 cast may consume this temporary.
+            if (
+                self.source_backend == "cuda"
+                and node.operator == "*"
+                and left is None
+                and right == _VALUE
+                and isinstance(node.left, A.IdentifierNode)
+                and isinstance(node.right, (A.IdentifierNode, A.ArrayAccessNode))
+                and self.function_names.isdisjoint(_WIDENING_BUILTINS)
+            ):
+                declared = self.scope.node_type(node.left)
+                if (
+                    isinstance(declared, A.PrimitiveType)
+                    and declared.name in UNSIGNED64_NAMES
+                ):
+                    self.kinds[id(node)] = _INDEX_PRODUCT
+                    return
             if node.operator in COMPARISONS and left == right == _VALUE:
                 self.comparisons[id(node)] = node
                 return
@@ -155,10 +230,16 @@ class _Copies(ScopedWalker):
             if node.operator != "=" or not isinstance(node.target, A.ArrayAccessNode):
                 raise _NotACopy
             target, source = self.kind(node.target), self.kind(node.value)
-            if target != _VALUE or source != _VALUE:
-                if not self.conversion(node, target, source):
+            if target == _VALUE and self.is_scalar_cast(node.value, {"double", "f64"}):
+                bits = _zero_bits(node.value.arguments[0])
+                if bits is None:
                     raise _NotACopy
-                self.conversions[id(node)] = (node, target == _VALUE)
+                self.zero_stores[id(node)] = (node, bits)
+            elif target != _VALUE or source != _VALUE:
+                conversion = self.conversion(node, target, source)
+                if conversion is None:
+                    raise _NotACopy
+                self.conversions[id(node)] = (node, conversion)
             self.kinds[id(node)] = _STORE
             self.stores += 1
             return
@@ -175,27 +256,55 @@ class _Copies(ScopedWalker):
         raise _NotACopy
 
     def conversion(self, node, target, source):
-        # Limit implicit conversions to a single load and store. In
-        # particular, never infer the precision of an intervening expression.
-        if not isinstance(node.value, A.ArrayAccessNode):
-            return False
+        # Keep implicit conversions to a single load and store. CUDA's
+        # half-to-float intrinsic can also wrap a helper returning float
+        # (e.g. an E4M3 decoder) in an explicit single-precision cast.
+        if target == _VALUE and source is None:
+            widen = True
+            if self.is_scalar_cast(node.value, _FLOAT_CASTS):
+                operand = node.value.arguments[0]
+                if not isinstance(operand, A.FunctionCallNode):
+                    return None
+                result = self.scope.functions.get(call_name(operand))
+                if not isinstance(result, A.PrimitiveType) or result.name not in {
+                    "float",
+                    "f32",
+                }:
+                    return None
+                scalar = "float"
+            else:
+                scalar = conversion_operand(self.scope, node.value, self.source_backend)
+        elif (
+            target is None
+            and source == _VALUE
+            and isinstance(node.value, A.ArrayAccessNode)
+        ):
+            widen = False
+            scalar = conversion_operand(self.scope, node.target, self.source_backend)
+        else:
+            return None
+        if scalar is None:
+            return None
         # Metal resolves user functions before the builtins used by the
         # conversion helpers. Do not call a user overload by accident.
-        if target == _VALUE and source is None:
-            return self.function_names.isdisjoint(
-                {"asuint", "findMSB"}
-            ) and float_buffer_element(self.scope, node.value)
-        if target is None and source == _VALUE:
-            return "asfloat" not in self.function_names and float_buffer_element(
-                self.scope, node.target
-            )
-        return False
+        if widen and not self.function_names.isdisjoint(_WIDENING_BUILTINS):
+            return None
+        if (
+            scalar == "float"
+            and ("asuint" if widen else "asfloat") in self.function_names
+        ):
+            return None
+        if scalar in {"half", "bfloat16"} and "as_type" in self.function_names:
+            return None
+        return widen, scalar
 
     def visit_declaration(self, node):
         if not self.record(node, "var_type", local=True):
             self.visit(node)
 
     def rewrite(self):
+        for store, bits in self.zero_stores.values():
+            store.value = A.LiteralNode(bits, A.PrimitiveType("uint64_t"))
         for node, field, declared in self.declarations:
             word = A.PrimitiveType("uint64_t")
             if _kind(declared) == _BUFFER:
@@ -210,7 +319,7 @@ class _Copies(ScopedWalker):
                 node.vtype = word
 
 
-def copy_double_words(program):
+def copy_double_words(program, source_backend):
     """Use unsigned 64-bit storage for proven operations."""
     if not isinstance(program, A.ShaderNode):
         return
@@ -218,7 +327,7 @@ def copy_double_words(program):
     doubles = {id(node) for node in program.walk() if _double(node)}
     if not doubles:
         return
-    check = _Copies(program)
+    check = _Copies(program, source_backend)
     try:
         check.collect()
         check.run_program()
@@ -228,9 +337,11 @@ def copy_double_words(program):
     except _NotACopy:
         # Another entry in the translation unit may require unsupported
         # arithmetic. Only retry after entry selection drops unreachable code.
-        program.metal_retry_double_words = True
+        program.metal_double_retry_source = source_backend
         return
-    if check.stores or check.comparisons:
+    if check.stores or check.comparisons or check.conversions or check.scaled_indices:
         check.rewrite()
         compare_double_words(program, check.comparisons)
-        convert_double_words(program, check.conversions)
+        convert_double_words(
+            program, check.conversions, source_backend, check.scaled_indices
+        )

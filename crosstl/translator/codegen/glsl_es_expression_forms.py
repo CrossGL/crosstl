@@ -28,7 +28,7 @@ _COMPONENTWISE_FLOAT_BUILTINS = frozenset(
     }
 )  # fmt: skip
 _FLOAT_BUILTINS = _COMPONENTWISE_FLOAT_BUILTINS | {"dot", "length", "distance", "cross"}
-# Defined for float, int and uint genTypes, so only a mix of float and integer arguments needs a conversion.
+# Defined for float, int and uint genTypes, so only a mix of them needs a conversion.
 _MIXED_NUMERIC_BUILTINS = frozenset({"min", "max", "clamp"})
 _COMPONENTWISE_RESULT_BUILTINS = (
     _COMPONENTWISE_FLOAT_BUILTINS | _MIXED_NUMERIC_BUILTINS | {"abs", "sign"}
@@ -86,16 +86,16 @@ class GLSLESExpressionFormsMixin:
         families = {info["family"] for info in infos}
         if "bool" in families:
             return None
-        if name in _MIXED_NUMERIC_BUILTINS and (
-            "float" not in families or families == {"float"}
-        ):
+        if name in _MIXED_NUMERIC_BUILTINS and len(families) == 1:
             return None
+        # ``max(i, u)`` of an int and a uint is one of two uints (GLSL 4.60 section 4.1.10).
+        common, convert = (
+            ("float", self.glsl_es_float_conversion)
+            if name in _FLOAT_BUILTINS or "float" in families
+            else ("uint", self.glsl_es_unsigned_conversion)
+        )
         converted = [
-            (
-                argument
-                if info["family"] == "float"
-                else self.glsl_es_float_conversion(argument, info)
-            )
+            argument if info["family"] == common else convert(argument, info)
             for argument, info in zip(arguments, infos)
         ]
         if all(new is old for new, old in zip(converted, arguments)):
@@ -119,6 +119,11 @@ class GLSLESExpressionFormsMixin:
             return LiteralNode(float(value), PrimitiveType("float"))
         width = info["width"]
         target = "float" if width == 1 else f"vec{width}"
+        return FunctionCallNode(IdentifierNode(target), [argument])
+
+    @staticmethod
+    def glsl_es_unsigned_conversion(argument, info):
+        target = "uint" if info["width"] == 1 else f"uvec{info['width']}"
         return FunctionCallNode(IdentifierNode(target), [argument])
 
     @property

@@ -969,6 +969,9 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             register_class = "t" if self.is_hlsl_tbuffer_block(node) else "b"
             return register_class, "uniform buffer binding"
 
+        if self.is_hlsl_tbuffer_block(node):
+            return "t", "uniform buffer binding"
+
         vtype = self.resource_node_type(node)
 
         if self.is_glsl_buffer_block_variable(node, vtype):

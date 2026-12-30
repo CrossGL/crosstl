@@ -105,6 +105,7 @@ class WGSLLoopContinuingMixin:
             or assigns_several_components(item)
             or self.assigns_split_stage_member(item)
             or self.needs_branching(item)
+            or self.contains_copied_reference_call(item)
             for item in items
         )
 

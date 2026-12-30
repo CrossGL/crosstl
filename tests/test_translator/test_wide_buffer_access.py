@@ -60,10 +60,11 @@ def test_byte_address_values_with_64_bit_components(tmp_path, target):
     assert result == [6, 0x3FF80000, 116, 0]
 
 
-def test_16_bit_components_stay_refused(tmp_path):
+def test_a_matrix_of_its_own_stays_refused(tmp_path):
+    # DXC's DXIL loads such a matrix by rows and stores it by columns.
     path = tmp_path / "probe.hlsl"
     path.write_text(
-        "RWByteAddressBuffer r;\n[numthreads(1,1,1)] void main() { r.Store<int16_t>(0, int16_t(1)); }"
+        "RWByteAddressBuffer r;\n[numthreads(1,1,1)] void main() { r.Store<float2x2>(0, float2x2(1, 2, 3, 4)); }"
     )
-    with pytest.raises(DirectXImportRefused, match="32- or 64-bit components"):
+    with pytest.raises(DirectXImportRefused, match="only scalar and vector types"):
         crosstl.translate(str(path), backend="opengl")

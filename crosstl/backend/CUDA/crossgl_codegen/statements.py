@@ -115,6 +115,11 @@ class CudaImportStatementMixin:
         form = "delete[]" if node.is_array else "delete"
         self.refuse_import(f"CUDA {form} {target}: CrossGL has no device heap")
 
+    def visit_GotoNode(self, node):
+        """Refuse a jump in device code; host functions, which use it to clean up, are not translated."""
+        if self.in_device_code:
+            self.refuse_import(f"CUDA goto {node.label}: CrossGL has no goto")
+
     def visit_TypeAliasNode(self, node):
         """Write ``typedef``/``using`` as a CrossGL ``typedef`` (#3309).
 
