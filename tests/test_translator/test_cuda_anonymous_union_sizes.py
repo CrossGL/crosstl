@@ -1,9 +1,8 @@
-"""Measure anonymous union storage without turning overlapping fields into separate ones."""
+"""The storage of unions without a name: its size, the offsets of its members, and what they share."""
 
 import pytest
 
 import crosstl
-from crosstl.backend.import_refusals import CudaImportRefused
 from tests.kernel_value_helpers import kernel_values
 
 BLOCK = """
@@ -52,23 +51,27 @@ def test_anonymous_union_queries(tmp_path, source, expected, suffix, target):
     assert list(result) == expected
 
 
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", ["opengl", "directx", "vulkan", "wgsl"])
 @pytest.mark.parametrize(
     "use",
     [
         "U value; value.bits = 7; out[1] = value.bits;",
-        "U values[2]; values[1].bits = 3; out[1] = values[1].bits;",
+        "U values[2]; values[1].bits = 7; out[1] = values[1].bits;",
+        "U value; value.f = 1.0f; out[1] = value.bits - 0x3f800000 + 7;",
     ],
 )
-def test_live_overlap_is_still_refused(tmp_path, use):
-    path = tmp_path / "live.cu"
-    path.write_text(
+def test_overlapping_members_share_their_bits(tmp_path, use, target, suffix):
+    source = (
         "struct U { union { float f; unsigned bits; }; };\n"
         "__global__ void k(int* out) { out[0] = sizeof(U); " + use + " }"
     )
-    with pytest.raises(CudaImportRefused, match="anonymous union"):
-        crosstl.translate(str(path), backend="cgl", format_output=False)
+    buffers = [("i", [-1, -1])]
+    (out,) = kernel_values(tmp_path, source, target, buffers, 1, suffix=suffix)
+    assert out == [4, 7]
 
 
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
 @pytest.mark.parametrize(
     "decl",
     [
@@ -77,8 +80,8 @@ def test_live_overlap_is_still_refused(tmp_path, use):
         "struct U { union { float f; unsigned u; }; }; struct Container { U item; };",
     ],
 )
-def test_interface_keeps_the_union_declaration(tmp_path, decl):
-    path = tmp_path / "argument.cu"
+def test_interface_keeps_the_union_declaration(tmp_path, decl, suffix):
+    path = tmp_path / f"argument{suffix}"
     name = "Container" if "Container" in decl else "Alias" if "Alias" in decl else "U"
     path.write_text(
         decl
@@ -86,32 +89,27 @@ def test_interface_keeps_the_union_declaration(tmp_path, decl):
         + name
         + "* items) { out[0] = sizeof(U); }"
     )
-    with pytest.raises(CudaImportRefused, match="anonymous union"):
-        crosstl.translate(str(path), backend="cgl", format_output=False)
+    code = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "struct U {" in code
+    assert "union_layout" in code
 
 
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
 @pytest.mark.parametrize(
-    "body",
+    "body, size",
     [
-        "union __align__(16) { float x; int y; };",
-        "union { int x; struct { float f; int z; }; };",
-        "union { unsigned a:3; float f; };",
-        "union { int x; float y; }; int& ref;",
+        ("union __attribute__((aligned(16))) { float x; int y; };", 16),
+        ("union { int x; struct { float f; int z; }; };", 8),
+        ("union { int x; float y; }; int* pointer;", 16),
+        ("union { int x; float y; }; int& reference;", 16),
     ],
 )
-def test_unproved_layout_stays_a_query(body):
-    from crosstl.backend.CUDA.CudaLexer import CudaLexer
-    from crosstl.backend.CUDA.CudaParser import CudaParser
-    from crosstl.backend.CUDA.record_sizes import fold_record_sizes
-    from crosstl.backend.CUDA.template_instances import TypeReader
-
+def test_sizes_that_the_compiler_gives(tmp_path, body, size, suffix):
     source = (
         "struct U {" + body + "}; __global__ void k(int* out) { out[0] = sizeof(U); }"
     )
-    program = CudaParser(CudaLexer(source).tokenize()).parse()
-    fold_record_sizes(program, TypeReader(program))
-    assert [record.name for record in program.structs] == ["U"]
-    assert "sizeof" in str(program.kernels[0].body)
+    (out,) = kernel_values(tmp_path, source, "vulkan", [("i", [0])], 1, suffix=suffix)
+    assert out == [size]
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])

@@ -191,9 +191,9 @@ def test_hip_import_marks_buffers_and_packed_members(tmp_path):
     assert "struct R { @packed vec3<f32> a; vec2<f32> b; }" in flat
 
 
-def test_cuda_unions_of_an_odd_size_in_buffers_are_refused(tmp_path):
+def test_cuda_unions_without_whole_words_in_buffers_are_refused(tmp_path):
     source = """
-union U { float a[3]; int b; };
+union U { unsigned char a[3]; signed char b; };
 __global__ void k(const U *u, float *o) { o[0] = u[0].a[0]; }
 """
     with pytest.raises(KernelBufferLayoutError, match="union"):

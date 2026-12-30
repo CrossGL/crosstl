@@ -74,6 +74,7 @@ from .rewrite import (
     set_child,
 )
 from .uniform_functions import uniform_functions
+from .unwritten_buffers import unwritten_buffers
 from .warp_exchanges import SharedExchanges
 from .warp_exits import divided_branches, returns_before
 from .warp_helpers import (
@@ -543,12 +544,13 @@ class WarpLegalizer:
         self._declare_blocks(getattr(stage, "local_cbuffers", None) or [])
         # Input aliases are local to this entry and may shadow uniform globals.
         self.uniform_inputs = {}
+        unwritten = unwritten_buffers(entry)
         for parameter in entry.parameters or []:
             declared = getattr(parameter, "param_type", None)
             self.scope.declare(parameter.name, declared)
             # An attribute names a built-in value; without one it is a number that the host passes.
             inputs = {attribute.name for attribute in parameter.attributes or []}
-            self.uniform_inputs[parameter.name] = (
+            self.uniform_inputs[parameter.name] = parameter.name in unwritten or (
                 inputs <= _UNIFORM_INPUTS and type_from_node(declared) is not None
             )
         self.find_early_returns(entry.body)
@@ -612,7 +614,7 @@ class WarpLegalizer:
         result = []
         for item in items:
             result.extend(self.statement(item))
-        return self.shared.join(result)
+        return self.shared.join(result, self.private_names)
 
     def branch(self, node, uniform=True):
         """Rewrite a nested statement; ``uniform`` says whether control reaching it stays uniform."""
