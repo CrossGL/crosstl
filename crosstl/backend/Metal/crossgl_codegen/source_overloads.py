@@ -686,6 +686,7 @@ class MetalSourceOverloadMixin:
         """Assign internal names where portable target ABIs erase source identity."""
         self.metal_source_overload_groups = {}
         self.metal_source_overload_output_names = {}
+        self.metal_source_overload_declarations = {}
         self.metal_builtin_name_collision_groups = set()
         qualified_math_calls = self.metal_qualified_math_call_names(ast)
         # These portable names are emitted by as_type and arithmetic helpers,
@@ -766,6 +767,8 @@ class MetalSourceOverloadMixin:
                 self.wide_vector_reserved_names.add(sanitized_output_name)
                 self.existing_function_names.add(sanitized_output_name)
                 self.user_function_names.add(output_name)
+                if output_name != function_name:
+                    self.metal_source_overload_declarations[output_name] = declarations
                 for declaration in declarations:
                     self.metal_source_overload_output_names[id(declaration)] = (
                         output_name

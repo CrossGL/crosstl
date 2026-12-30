@@ -328,6 +328,9 @@ class MetalOverloadResolutionMixin:
                 for declaration in declarations
             ]
         function_name = str(function_name).lstrip(":")
+        renamed = self.metal_source_overload_declarations.get(function_name)
+        if renamed is not None:
+            return list(renamed)
         direct = list(self.user_function_overloads_by_name.get(function_name, []))
         if direct and function_name in self.metal_wave_intrinsics:
             namespace = "" if explicitly_global else self.function_lookup_namespace()
