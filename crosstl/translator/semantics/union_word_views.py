@@ -57,7 +57,7 @@ _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # The generators that carry a union as canonical 32-bit words.
 _TARGETS = (
     frozenset({"opengl", "glsl", "webgl", "gles", "essl", "vulkan", "spirv"})
-    | {"slang", "wgsl"}
+    | {"slang", "wgsl", "rust", "mojo"}
     | _HLSL_TARGETS
 )
 
@@ -209,7 +209,7 @@ class _Unions:
 
     def _plan_union(self, struct):
         layout = _layout(struct, "union_layout", 4)
-        if layout is None or layout[0] not in (2, 4, 8, 16) or layout[1] != layout[0]:
+        if layout is None or layout[0] not in (2, 4, 8, 16) or not layout[1]:
             return
         size, abi = layout[0], self._abi(struct)
         names = {member.name for member in struct.members if member.name}
@@ -693,7 +693,8 @@ class _Rewriter(ScopedWalker):
         updated = A.BinaryOpNode(
             clone(target), assignment.operator[:-1], assignment.value
         )
-        assignment.value = A.FunctionCallNode(A.IdentifierNode(spelling), [updated])
+        updated = A.FunctionCallNode(A.IdentifierNode(spelling), [updated])
+        set_child(assignment, "value", None, updated)
         assignment.operator = "="
 
     def _write_indexed_component(self, statement):
@@ -730,7 +731,8 @@ class _Rewriter(ScopedWalker):
         base, value = inner.object_expr, assignment.value
         if plan.shape == "scalar" and inner is not assignment.target:
             self.changed += 1
-            assignment.target = self._element(base, plan.elements[0])
+            place = self._element(base, plan.elements[0])
+            set_child(assignment, "target", None, place)
             return statement
         if not _side_effect_free(base):
             self._refuse(
@@ -798,7 +800,10 @@ class _Rewriter(ScopedWalker):
             self.scope.push()
         self._refuse_union_initializers(node)
         for field_name, key in list(child_slots(node)):
-            if isinstance(node, A.BlockNode) and field_name == "statements":
+            if (
+                isinstance(node, (A.BlockNode, A.CaseNode))
+                and field_name == "statements"
+            ):
                 split = self._whole_write(get_child(node, field_name, key))
                 if split is not None:
                     set_child(node, field_name, key, split)

@@ -102,7 +102,7 @@ def _as_object(node):
     parent, inner = None, node
     while inner is not None and not isinstance(inner, A.FunctionCallNode):
         parent, inner = inner, accessed_object(inner)
-    if inner is not None:
+    if inner is not None and parent is not None:
         element = _as_object(inner)
         if element is not inner:
             set_child(parent, *child_slot(parent, inner), element)

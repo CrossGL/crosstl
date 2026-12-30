@@ -7,9 +7,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.buffer_block_diagnostics import (
-    BufferBlockUnsupportedError,
-)
 from tests.kernel_value_helpers import kernel_values, run_code
 
 SOURCE = """#version 450
@@ -78,6 +75,8 @@ MOVED = [
     "do { b.f += 1.0; if (b.f < 3.0) b.f += 0.5; } while (b.n++ < 3u);",
     "b.f = float(next() * 10u + b.n++); b.v.x = float(b.n++ * 10u + next());",
     "b.v.y = b.v.x = 5.0; b.m[1][2] = (b.f = 3.0) + b.f;",
+    "do { if (b.f > 2.0) continue; b.f += 1.0; } while (b.n++ < 6u);",
+    "for (uint k = b.n++; k < 5u; k += b.n++) { if (k == 1u) continue; b.f += float(k); }",
 ]
 
 
@@ -101,14 +100,6 @@ def test_a_step_inside_an_expression_keeps_its_order(tmp_path, statement, target
 def test_metal_moves_a_step_out_of_its_expression(tmp_path, statement):
     code = _flat(_translate(tmp_path, statement.replace("next()", "i"), "metal"))
     assert "++" not in code and "=(*reinterpret_cast<deviceuint*>(b+0))=" not in code
-
-
-@pytest.mark.parametrize("target", ["directx", "metal", "slang"])
-def test_refuses_a_step_that_cannot_move(tmp_path, target):
-    statement = "do { if (b.f > 2.0) continue; b.f += 1.0; } while (b.n++ < 3u);"
-    with pytest.raises(Exception, match="increment") as raised:
-        _translate(tmp_path, statement, target)
-    assert target == "slang" or isinstance(raised.value, BufferBlockUnsupportedError)
 
 
 def test_metal_never_steps_a_value_it_only_read(tmp_path):

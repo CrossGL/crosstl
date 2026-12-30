@@ -136,5 +136,6 @@ kernel void k(device float* a [[buffer(0)]], device int* b [[buffer(1)]], uint i
     path = tmp_path / "kernel.metal"
     path.write_text(source, encoding="utf-8")
     output = crosstl.translate(str(path), backend="metal", format_output=False)
-    assert " s = sin(M_PI_F * x);" in output
-    assert " s = sin(float(M_PI_F * x));" in output
+    assert "reflected_float(float x)" in output and "reflected_int(int x)" in output
+    # `float * int` is a `float`, so neither call needs a conversion.
+    assert output.count(" s = sin(M_PI_F * x);") == 2

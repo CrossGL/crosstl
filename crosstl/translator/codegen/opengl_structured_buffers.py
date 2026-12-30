@@ -18,11 +18,13 @@ from .array_utils import (
     evaluate_literal_int_expression,
     parse_array_type,
     split_array_type_suffix,
+    split_outer_array_dimension,
 )
 from .ast_walk import walk_ast_values
 from .glsl_block_layout import STD140_LAYOUT, declared_buffer_layout
 from .glsl_block_opaque_members import opaque_block_member_reason
 from .glsl_buffer_layout import glsl_buffer_block_node_type
+from .glsl_sampler_limits import evaluate_glsl_constant_int
 from .glsl_zero_values import zero_array_value
 from .image_access_contracts import (
     image_access_diagnostic_name,
@@ -46,7 +48,7 @@ class OpenGLStructuredBufferMixin:
             base_type = self.convert_type_node_to_string(vtype.element_type)
             if not self.is_resource_array_hint_type(base_type):
                 return None
-            size = self.literal_int_value(vtype.size, self.literal_int_constants)
+            size = self.resolve_resource_array_extent(vtype.size)
             return size if size is not None and size > 0 else None
         if hasattr(vtype, "name") or hasattr(vtype, "element_type"):
             return None
@@ -784,14 +786,110 @@ class OpenGLStructuredBufferMixin:
             return self.canonical_resource_type(base_type) or base_type
         return self.canonical_resource_type(vtype) or vtype
 
+    def glsl_resource_constant_values(self):
+        values = dict(getattr(self, "glsl_constant_expression_values", None) or {})
+        for name, value in (getattr(self, "literal_int_constants", None) or {}).items():
+            values.setdefault(name, value)
+        return values
+
+    def resolve_resource_array_extent(self, size):
+        """Return the positive compile-time integer extent of ``size``, or ``None`` if unresolved."""
+        if size is None:
+            return None
+        resolved = evaluate_glsl_constant_int(
+            size, self.glsl_resource_constant_values()
+        )
+        if (
+            isinstance(resolved, int)
+            and not isinstance(resolved, bool)
+            and resolved >= 1
+        ):
+            return resolved
+        return None
+
     def resource_array_count(self, size):
         if size is None:
             return 1
-        resolved_size = self.literal_int_value(size, self.literal_int_constants)
+        resolved_size = self.resolve_resource_array_extent(size)
         if resolved_size is not None:
-            return max(resolved_size, 1)
-        size_str = str(size)
-        return max(int(size_str), 1) if size_str.isdigit() else 1
+            return resolved_size
+        return 1
+
+    def resource_declaration_unresolved_extent(self, node):
+        """Return the unresolved extent text when ``node`` is an array whose size is not a known positive integer.
+
+        Scalar declarations and unsized arrays managed by :class:`UnboundedResourceArrays` return ``None``.
+        """
+        if node is None:
+            return None
+        node_type = self.resource_node_type(node)
+        node_name = self.resource_node_name(node, "")
+        if self.pointer_buffer_structured_type(node, node_type) is not None:
+            return None
+        unbounded_names = set(
+            getattr(getattr(self, "unbounded_resource_arrays", None), "names", ()) or ()
+        )
+
+        if (
+            hasattr(node_type, "element_type")
+            and str(type(node_type)).find("ArrayType") != -1
+        ):
+            vtype = self.convert_type_node_to_string(node_type.element_type)
+            dim_type = node_type
+            outer = True
+            while (
+                hasattr(dim_type, "element_type")
+                and str(type(dim_type)).find("ArrayType") != -1
+            ):
+                dim_size = dim_type.size
+                if dim_size is not None:
+                    if self.resolve_resource_array_extent(dim_size) is None:
+                        return self.generate_expression(dim_size) or str(dim_size)
+                elif outer:
+                    if node_name not in unbounded_names:
+                        hint = (
+                            self.resource_array_size_hints.get(node_name, "")
+                            if self.is_resource_array_hint_type(vtype)
+                            else ""
+                        )
+                        if hint:
+                            if self.resolve_resource_array_extent(hint) is None:
+                                return str(hint)
+                        elif not self.is_inferable_resource_array_type(vtype):
+                            return "[]"
+                else:
+                    return "[]"
+                dim_type = dim_type.element_type
+                outer = False
+            return None
+
+        if hasattr(node_type, "name") or hasattr(node_type, "element_type"):
+            return None
+
+        type_text = str(node_type) if node_type is not None else ""
+        if "[" not in type_text or "]" not in type_text:
+            return None
+        base_type, _ = parse_array_type(type_text)
+        remaining = type_text
+        outer = True
+        while True:
+            split = split_outer_array_dimension(remaining)
+            if split is None:
+                break
+            remaining, dim_text = split
+            if dim_text:
+                if self.resolve_resource_array_extent(dim_text) is None:
+                    return dim_text
+            elif outer:
+                if (
+                    node_name not in unbounded_names
+                    and not self.is_inferable_resource_array_type(base_type)
+                ):
+                    return "[]"
+            else:
+                return "[]"
+            outer = False
+        return None
 
     def resource_node_type(self, node):
         return getattr(
@@ -918,6 +1016,13 @@ class OpenGLStructuredBufferMixin:
             resource_count = self.resource_array_count(
                 node_type.size if node_type.size else array_size
             )
+            inner_type = node_type.element_type
+            while (
+                hasattr(inner_type, "element_type")
+                and str(type(inner_type)).find("ArrayType") != -1
+            ):
+                resource_count *= self.resource_array_count(inner_type.size)
+                inner_type = inner_type.element_type
             return vtype, array_size, array_suffix, resource_count
 
         if hasattr(node_type, "name") or hasattr(node_type, "element_type"):

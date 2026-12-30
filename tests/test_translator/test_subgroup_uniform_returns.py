@@ -596,7 +596,9 @@ kernel void accumulate(constant uint* counts [[buffer(0)]],
 
 @pytest.mark.parametrize("target", ["metal", "directx"])
 def test_generated_resource_load_helpers_package_and_compile(tmp_path, target):
-    request, _ = _buffer_request(tmp_path, target, STORAGE_SOURCE, 3)
+    # A pointer that moves stays in the structure, and is read through a helper function.
+    moved = STORAGE_SOURCE.replace("= output;", "= output + 0u;")
+    request, _ = _buffer_request(tmp_path, target, moved, 3)
     source = request.artifact_path.read_text()
     if target == "directx":
         assert "crosstl_resource_load" in source
@@ -625,11 +627,9 @@ def test_generated_resource_load_helpers_execute(tmp_path, iterations):
 def test_generated_handle_uniformity_does_not_authorize_index_narrowing(
     tmp_path, offset
 ):
-    source = STORAGE_SOURCE
-    if offset:
-        source = source.replace(
-            "destination.data = output;", f"destination.data = output + {offset}u;"
-        )
+    source = STORAGE_SOURCE.replace(
+        "destination.data = output;", f"destination.data = output + {offset}u;"
+    )
     report = _report(
         tmp_path,
         "opengl",

@@ -105,6 +105,16 @@ INTEGER_SCALARS = {"int", "uint", "unsigned int"}
 NUMERIC_SCALARS = FLOAT_SCALARS | INTEGER_SCALARS
 # GLSL geometric built-ins that neither CUDA nor HIP declares, with their arity.
 REFLECTION_BUILTIN_ARITIES = {"reflect": 2, "refract": 3, "faceforward": 3}
+
+
+def reflection_argument_count_reason(name, count):
+    """The CUDA and HIP diagnostic for a wrong number of reflection operands."""
+    arity = REFLECTION_BUILTIN_ARITIES.get(name)
+    if arity is not None and arity != count:
+        return f"{name} takes {arity} arguments, got {count}"
+    return None
+
+
 # Component-wise on vectors (GLSL 4.60 section 8.3); CUDA and HIP declare them for scalars only.
 FLOAT_CLASSIFICATION_FUNCTIONS = frozenset({"isnan", "isinf"})
 
@@ -2291,9 +2301,9 @@ class VectorArithmeticMixin:
         return (scalar_type, scalar_type, [""], None)
 
     def reflection_refusal_reason(self, func_name, raw_args):
-        arity = REFLECTION_BUILTIN_ARITIES[func_name]
-        if len(raw_args) != arity:
-            return f"{func_name} takes {arity} arguments, got {len(raw_args)}"
+        reason = reflection_argument_count_reason(func_name, len(raw_args))
+        if reason:
+            return reason
         names = []
         for raw_arg in raw_args:
             operand_type = self.reflection_operand_type(raw_arg)

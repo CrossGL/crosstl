@@ -157,10 +157,8 @@ def test_glsl_reads_and_writes_name_the_lanes(tmp_path):
     )
     assert f"{put}(u.CrossGLUnionStorage, 0, crossgl_union_value1.x);" in generated
     assert f"{put}(u.CrossGLUnionStorage, 1, crossgl_union_value1.y);" in generated
-    assert (
-        f"{put}(u.CrossGLUnionStorage, 1, {get}(u.CrossGLUnionStorage, 0));"
-        in generated
-    )
+    # A copy between two lanes keeps the bits, a NaN's too.
+    assert "((uint(u.CrossGLUnionStorage) & 65535u) << 16u));" in generated
     # vec3 writes its three words and leaves the fourth, its padding, as it was.
     assert (
         "r.CrossGLUnionStorage[2] = floatBitsToUint(crossgl_union_value2.z);"
@@ -247,7 +245,7 @@ def test_accesses_without_an_exact_lane_form_are_refused(tmp_path, body, detail)
     assert error.value.code.endswith("union-word-view-unsupported")
 
 
-def test_an_initializer_of_a_split_first_member_is_refused(tmp_path):
+def test_an_initializer_of_a_split_first_member_sets_its_lanes(tmp_path):
     source = """shader P {
         @union_layout(4, 4, little_endian, metal)
         struct H {
@@ -261,8 +259,11 @@ def test_an_initializer_of_a_split_first_member_is_refused(tmp_path):
     }"""
     path = tmp_path / "init.cgl"
     path.write_text(source, encoding="utf-8")
-    with pytest.raises(UnionWordViewError, match="first member"):
-        crosstl.translate(str(path), backend="directx")
+    generated = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert "H h = cgl_H_of(float16_t2(1.0, 2.0));" in generated
+    put = "__crossgl_union_set_float16_lane_w1(made.CrossGLUnionStorage"
+    assert f"{put}, 0, value.x);" in generated
+    assert f"{put}, 1, value.y);" in generated
 
 
 def test_a_member_name_another_structure_shares_needs_a_known_object_type(tmp_path):

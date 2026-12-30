@@ -15,6 +15,7 @@ import crosstl.translator
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.codegen.slang_value_calls import slang_empty_value_constructor
+from tests.kernel_value_helpers import kernel_values
 
 
 def slangc_check(tmp_path, output, entry=None, stage=None):
@@ -231,14 +232,14 @@ def test_buffer_elements_pass_to_inout_and_out_parameters_by_copy(tmp_path):
     assert "reset(cgl_x_1);" in output
 
 
-def test_buffer_element_argument_in_a_larger_expression_is_refused(tmp_path):
-    source = GLSL_INOUT.format(body="    outp[0] = twice(outp[i]) + 1.0;")
-    assert "no l-value" in refusal(tmp_path, source, ".comp")
-
-
-def test_buffer_element_argument_with_a_side_effecting_index_is_refused(tmp_path):
-    source = GLSL_INOUT.format(body="    uint j = i;\n    grow(outp[j++], 1);")
-    assert "side effect" in refusal(tmp_path, source, ".comp")
+def test_buffer_element_arguments_inside_expressions(tmp_path):
+    source = GLSL_INOUT.format(
+        body="    uint j = i;\n    outp[0] = twice(outp[i + 1u]) + 1.0;\n"
+        "    grow(outp[j++], iin[1]);\n    outp[3] = float(j);"
+    )
+    buffers = [("I", [3, 4]), ("f", [1.0, 5.0, 7.0, 9.0])]
+    values = kernel_values(tmp_path, source, "slang", buffers, 1, suffix=".comp")
+    assert values[1] == [26.0, 10.0, 7.0, 1.0]
 
 
 def test_foreign_type_names_are_refused(tmp_path):

@@ -1,0 +1,1 @@
+- A call `f(c)` with an unsigned 8- or 16-bit `c` calls `f(int)` beside `f(uint)` again for Metal, CUDA, HIP and OpenCL input, as C++ says. For Slang input, `g(uint)` calls `g(int)` rather than `g(float)`, as slangc does.

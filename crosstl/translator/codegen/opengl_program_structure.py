@@ -89,6 +89,7 @@ from .glsl_nonuniform_extension import (
 )
 from .glsl_pointer_structures import drop_pointer_structures
 from .glsl_refusals import stageless_entry_refusal_reason
+from .glsl_sampler_limits import validate_opengl_sampler_bindings
 from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
 from .glsl_tessellation_modes import program_control_sources
@@ -1393,7 +1394,9 @@ class OpenGLProgramStructureMixin:
                 raise error from None
         code = with_distinct_vulkan_bindings(code, self.glsl_source_written_bindings())
         code = guard_nonuniform_extension(write_nonuniform_branches(code))
-        return with_level_clamp_functions(code, self.glsl_level_clamp_calls)
+        code = with_level_clamp_functions(code, self.glsl_level_clamp_calls)
+        validate_opengl_sampler_bindings(self, ast, target_stage, code)
+        return code
 
     def _generate_program_with_vulkan_forms(self, ast, target_stage, early_exits):
         """Render the program, again without each Vulkan resource form that a use outside it would break.

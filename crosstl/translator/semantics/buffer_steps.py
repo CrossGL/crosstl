@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 from .. import ast as A
-from .hub_types import iter_functions
+from .hub_types import call_name, iter_functions
 from .rewrite import child_slot_list, get_child
 from .scoped_walk import parameter_type, program_stages
-from .value_steps import STEPS, ValueStepSplitter, ValueStepTypes, place_path
+from .value_steps import (
+    STEPS,
+    ValueStepSplitter,
+    ValueStepTypes,
+    place_path,
+    written_positions,
+)
 
 __all__ = ["split_buffer_steps"]
 
@@ -33,23 +39,27 @@ def _declarations(program):
         yield from getattr(function, "parameters", None) or []
 
 
-def _uses_a_change(node, names):
-    """Whether an expression under ``node`` uses the value of a change of one of ``names``."""
+def _uses_a_change(node, names, written):
+    """Whether an expression under ``node`` uses the value of a change of one of ``names``.
+
+    ``written`` has the arguments that the functions of the program write (:func:`.value_steps.written_positions`).
+    """
     for slot in child_slot_list(node):
         child = get_child(node, *slot)
         if isinstance(child, A.AssignmentNode):
-            place = child.target
+            places = [child.target]
         elif isinstance(child, A.UnaryOpNode) and child.op in STEPS:
-            place = child.operand
+            places = [child.operand]
+        elif isinstance(child, A.FunctionCallNode):
+            positions = written.get((call_name(child), len(child.arguments)), ())
+            places = [child.arguments[position] for position in positions]
         else:
-            place = None
-        if (
-            place is not None
-            and place_path(place)[0] in names
-            and not isinstance(node, (A.BlockNode, A.ExpressionStatementNode))
+            places = []
+        if any(place_path(place)[0] in names for place in places) and not isinstance(
+            node, (A.BlockNode, A.ExpressionStatementNode)
         ):
             return True
-        if isinstance(child, A.ASTNode) and _uses_a_change(child, names):
+        if isinstance(child, A.ASTNode) and _uses_a_change(child, names, written):
             return True
     return False
 
@@ -65,8 +75,9 @@ def split_buffer_steps(program, declared) -> int:
         before = declared.get(id(declaration))
         if before is not None and parameter_type(declaration) is not before:
             replaced.setdefault(declaration.name, []).append(before)
+    written = written_positions(program)
     if not any(
-        _uses_a_change(function.body, replaced)
+        _uses_a_change(function.body, replaced, written)
         for function in iter_functions(program)
         if getattr(function, "body", None) is not None
     ):

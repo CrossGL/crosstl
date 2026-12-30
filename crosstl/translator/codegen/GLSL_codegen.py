@@ -2,6 +2,7 @@
 
 import re
 from copy import deepcopy
+from functools import lru_cache
 from types import SimpleNamespace
 
 from ..arithmetic_conversions import (
@@ -158,6 +159,7 @@ from .glsl_ray_queries import (
     glsl_struct_member_types,
 )
 from .glsl_refusals import input_attachment_refusal_reason
+from .glsl_sampler_limits import collect_glsl_constant_values
 from .glsl_software_subgroup_names import source_owned_name_node_ids
 from .glsl_source_directives import (
     glsl_source_directives,
@@ -616,6 +618,7 @@ class GLSLCodeGen(
         self.current_glsl_private_pointer_function_name = None
         self.literal_int_constants = {}
         self.glsl_specialization_default_int_constants = {}
+        self.glsl_constant_expression_values = {}
         self.glsl_constant_types = {}
         self.glsl_specialization_constant_names = set()
         self.glsl_global_specialization_constants = []
@@ -2873,7 +2876,7 @@ class GLSLCodeGen(
         )
         self.glsl_vulkan_resources = VulkanResourceForms.plan(self, separate_ast, ast)
         self.glsl_narrow_scalars_promote = narrow_scalars_promote(ast)
-        self.glsl_preserve_zero_products = self.glsl_ieee_products_required(ast)
+        self.prepare_glsl_ieee_math(ast)
         ast = self.with_glsl_builtin_option_prelude(ast)
         if self.software_subgroup_width is not None:
             ast = converge_subgroup_divergent_barriers(
@@ -3101,6 +3104,7 @@ class GLSLCodeGen(
             if self.glsl_specialization_constant_names
             else self.literal_int_constants
         )
+        self.glsl_constant_expression_values = collect_glsl_constant_values(ast)
         self.literal_int_vector_constants = (
             self.collect_literal_int_vector_constants_from_variables(
                 getattr(ast, "global_variables", []),
@@ -9779,23 +9783,40 @@ class GLSLCodeGen(
         return global_variable_qualifier(self, node)
 
     def generate_glsl_cooperative_matrix_rounding_support(self):
+        names = self.glsl_cooperative_matrix_rounding_names()
+        fast_clz = (
+            self.glsl_opencl_es_ieee and "findMSB" not in self.function_return_types
+        )
+        return self._render_glsl_rounding(tuple(names.items()), fast_clz)
+
+    @staticmethod
+    @lru_cache(maxsize=8)
+    def _render_glsl_rounding(identifiers, fast_clz):
+        # Cache only the standalone text. The key includes every allocated
+        # identifier, so an unrelated module cannot capture a helper call.
         from ..fused_math import binary32_fma_support
         from ..lexer import Lexer
         from ..parser import Parser
 
-        source = (
-            "shader MatrixRounding {\n"
-            + binary32_fma_support(self.glsl_cooperative_matrix_rounding_names())
-            + "\n}"
-        )
+        names = dict(identifiers)
+        source = "shader MatrixRounding {\n" + binary32_fma_support(names) + "\n}"
         ast = Parser(Lexer(source).tokens).parse()
         generator = GLSLCodeGen()
         # Initialize a separate module so source declarations cannot capture helper calls.
         generator.generate(ast)
-        return source_license_comments(ast, "opengl") + "".join(
-            generator.generate_function(function)
-            for function in generator.collect_functions(ast)
-        )
+        functions = [source_license_comments(ast, "opengl")]
+        for function in generator.collect_functions(ast):
+            if fast_clz and function.name == names["leading_zeros"]:
+                # ES 3.1 can normalize subnormals and cancellation without a
+                # divergent bit loop. findMSB(0u) == -1 gives 64 for (0, 0).
+                functions.append(
+                    f"int {function.name}(uvec2 value) {{\n"
+                    "    return value.y == 0u ? 63 - findMSB(value.x) : 31 - findMSB(value.y);\n"
+                    "}\n"
+                )
+            else:
+                functions.append(generator.generate_function(function))
+        return "".join(functions)
 
     def glsl_expected_type_conversion(self, expr, generated, expected_type):
         if expected_type is None or not isinstance(generated, str):

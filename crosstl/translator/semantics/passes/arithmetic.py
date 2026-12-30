@@ -32,6 +32,7 @@ from ..metal_integer_reciprocals import preserve_integer_reciprocals
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
+from ..overload_arguments import convert_overload_arguments
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import rename_small_overloads, rename_wide_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
@@ -81,6 +82,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
     convert_overloaded_arguments(program, report.target, report.source)
+    convert_overload_arguments(program, report.target)
     copies_doubles = (
         report.target == "metal"
         and report.source in {"cuda", "hip"}
