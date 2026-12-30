@@ -1,8 +1,8 @@
 """Names of their own for locals of one function that share a name, and for template parameters.
 
 The CUDA and HIP importers look the variables of a function up by name when they need a type, the length of an array or
-the variables that a lambda captured. ``{ float t[5]; } { float t[4]; for (auto& v : t) ... }`` looped over five
-elements, and in ``int M = 2; auto g = [&](int x) { return x + M; }; { int M = 7; o[0] = g(1); }`` the call passed the
+the variables that a lambda captured. ``{ float t[5]; } { float t[4]; for (auto& v : t) v += 1; }`` lost the writes to
+the second array, and in ``int M = 2; auto g = [&](int x) { return x + M; }; { int M = 7; o[0] = g(1); }`` the call passed the
 inner ``M``. :func:`separated_locals` gives such a local a name of its own when it has another length or storage than
 the first one of its name, when a lambda reads one of them, or when the function also reads a global of that name. In a
 program with templates, structures or lambdas, another type is a reason as well: they are chosen by the types of names.

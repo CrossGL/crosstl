@@ -125,7 +125,7 @@ template <typename T> __device__ auto twice(T v) -> T { T w = v + v; return w; }
 template <typename T, int N> __device__ T last(const T (&t)[N]) { return t[N - 1]; }
 __global__ void k(float* o) {
   { float t[LENGTH] = {1.0f, 2.0f, 4.0f}; for (float v : t) o[0] += v; o[2] = last(t); }
-  { float t[5] = {1.0f, 1.0f, 1.0f, 1.0f, 8.0f}; for (auto& v : t) o[1] += v; o[2] += last(t); }
+  { float t[5] = {1.0f, 1.0f, 1.0f, 1.0f, 8.0f}; for (auto& v : t) { v += 1.0f; o[1] += v; } o[2] += last(t); }
   n::T t; t.q = 3;
   o[3] = twice(t.q) + twice(0.5f);
 }
@@ -157,7 +157,7 @@ PROGRAMS = {
     "lambdas": (LAMBDAS, [114, 9, 10.5, 3]),
     "template-parameters": (TEMPLATE_PARAMETERS, [4.5, 15, 0, 0]),
     "functions": (FUNCTIONS, [3, 105, 5.25, 112]),
-    "locals": (LOCALS, [7, 12, 12, 7]),
+    "locals": (LOCALS, [7, 17, 13, 7]),
     "aliased-bases": (ALIASED_BASES, [13, 15.5, 5, 0]),
 }
 
