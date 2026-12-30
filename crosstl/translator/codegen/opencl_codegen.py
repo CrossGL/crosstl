@@ -1086,24 +1086,21 @@ class OpenCLCodeGen(
                 )
             direct[name] = set(used)
             calls[name] = self._callees(self.functions[name].body)
-        self._refuse_recursion(calls)
-        for name in self.function_order:
-            reached, pending = set(), [name]
-            needed = set()
-            while pending:
-                current = pending.pop()
-                if current in reached:
-                    continue
-                reached.add(current)
-                needed |= direct[current]
-                pending.extend(calls[current])
+        # The cycle check has already finished each callee before its callers.
+        # Merge the completed capture lists once per edge, preserving binding order.
+        for name in self._callee_order(calls):
+            needed = direct[name]
+            for callee in calls[name]:
+                needed.update(self.captures[callee])
             self.captures[name] = [r for r in self.resource_order if r in needed]
 
     def _callees(self, body):
         """The program functions that ``body`` calls."""
-        return called_names(body) & set(self.functions)
+        return {name for name in called_names(body) if name in self.functions}
 
-    def _refuse_recursion(self, calls):
+    def _callee_order(self, calls):
+        """Refuse recursion and return the helpers in callee-first order."""
+        order = []
         state = {}
 
         def visit(name):
@@ -1117,9 +1114,11 @@ class OpenCLCodeGen(
             for callee in sorted(calls[name]):
                 visit(callee)
             state[name] = 2
+            order.append(name)
 
         for name in self.function_order:
             visit(name)
+        return order
 
     def _prototype(self, name):
         return_type, parameters = self.signatures[name]
