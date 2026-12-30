@@ -1,4 +1,4 @@
-"""Structures declared in a block become module-scope structures.
+"""Structures and enumerations declared in a block become module-scope ones.
 
 GLSL, HLSL, MSL, CUDA, HIP, Slang and OpenCL C accept a structure declared in a function body, visible from its
 declaration to the end of its block; WGSL and Mojo declare structures only at module scope. The CrossGL parser
@@ -9,6 +9,9 @@ function, under a fresh name ``<function>_<Struct>``, and renames the references
 end of its block (variable and member types, constructor calls, casts and patterns). A nested block that declares
 the same name again hides it there, as a variable of that name does. Every generator then reads an ordinary
 structure.
+
+An enumeration declared in a block moves the same way, to the enumerations of the program, and its enumerators are
+renamed with it: ``Mode::Low`` becomes ``<function>_Mode::Low``.
 
 A structure whose members name something declared in the function (a parameter, a local constant used as an
 array size, a local type alias, or a generic parameter) cannot leave the function, because those names are not in
@@ -53,7 +56,7 @@ class LocalStructUnsupportedError(TranslationDiagnostic):
 
 
 def hoist_local_structs(program, target) -> int:
-    """Move structures declared in function bodies to module scope; returns how many moved."""
+    """Move structures and enumerations declared in function bodies to module scope; returns how many moved."""
     if not isinstance(program, A.ShaderNode):
         return 0
     target = str(target or "")
@@ -72,13 +75,16 @@ def hoist_local_structs(program, target) -> int:
         local_names = _function_scope_names(function)
         for container, struct in found:
             source_name = struct.name
+            enumeration = isinstance(struct, A.EnumNode)
             _check_movable(struct, local_names, function_name, target)
-            new_name = _fresh_name(f"{function_name}_{source_name}", taken)
+            new_name = _fresh_name(
+                f"{function_name}_{source_name}", taken, _enumerators(struct)
+            )
             _TypeRenamer(struct, source_name, new_name).walk(body)
             container.remove(struct)
             struct.name = new_name
             struct.local_declaration_name = source_name
-            destination.append(struct)
+            (program.structs if enumeration else destination).append(struct)
             moved += 1
     return moved
 
@@ -107,7 +113,7 @@ def _local_structs(body):
     def visit(node):
         for field, key in child_slots(node):
             child = get_child(node, field, key)
-            if isinstance(child, A.StructNode):
+            if isinstance(child, (A.StructNode, A.EnumNode)):
                 if isinstance(key, int):
                     found.append((getattr(node, field), child))
                     # A structure declared inside a nested one's members is not a statement.
@@ -138,7 +144,7 @@ def _function_scope_names(function):
             names.add(name)
 
     def visit(node):
-        if isinstance(node, A.StructNode):
+        if isinstance(node, (A.StructNode, A.EnumNode)):
             return
         if isinstance(node, A.VariableNode) and isinstance(node.name, str):
             names.add(node.name)
@@ -158,12 +164,26 @@ def _check_movable(struct, local_names, function_name, target):
         for generic in getattr(struct, "generic_params", None) or []
     }
     blocked = local_names - own
-    for name in sorted(_referenced_names(struct) & blocked):
+    kind = "enumeration" if isinstance(struct, A.EnumNode) else "structure"
+    for name in sorted(_outer_names(struct) & blocked):
         raise LocalStructUnsupportedError(
-            f"The structure '{struct.name}' declared in '{function_name}' uses '{name}', which "
+            f"The {kind} '{struct.name}' declared in '{function_name}' uses '{name}', which "
             f"'{function_name}' declares, so it cannot be declared at module scope",
             target,
         )
+
+
+def _outer_names(struct):
+    """The names that ``struct`` uses, without the enumerators that an enumeration declares before their use."""
+    if not isinstance(struct, A.EnumNode):
+        return _referenced_names(struct)
+    names, declared = set(), set()
+    if isinstance(getattr(struct, "underlying_type", None), A.ASTNode):
+        names |= _referenced_names(struct.underlying_type)
+    for variant in struct.variants or []:
+        names |= _referenced_names(variant) - declared
+        declared.add(variant.name)
+    return names
 
 
 def _referenced_names(node):
@@ -209,10 +229,19 @@ def _fields(node):
                     yield field, item
 
 
-class _TypeRenamer:
-    """Renames the references to one local structure, from its declaration to the end of its block.
+def _enumerators(node):
+    """The names of the enumerators of ``node``, none for a structure."""
+    variants = node.variants if isinstance(node, A.EnumNode) else None
+    return frozenset(variant.name for variant in variants or [])
 
-    A later structure or variable of the same name in a nested block, or in a ``for`` header, hides it there.
+
+class _TypeRenamer:
+    """Renames the references to one local structure or enumeration, from its declaration to the end of its block.
+
+    A later structure or variable of the same name in a nested block, or in a ``for`` header, hides it there. A
+    variable does not hide ``Mode::Low``, where only types count, and another ``enum Mode`` hides the enumerators that
+    it declares itself. The scope of a node is the pair of whether the name stands for the declaration, and the
+    enumerators that ``Mode::`` still finds in it.
     """
 
     def __init__(self, declaration, old, new):
@@ -221,34 +250,53 @@ class _TypeRenamer:
         self.new = new
 
     def walk(self, body):
+        outside = False, frozenset()
         if isinstance(body, list):
-            self._sequence(body, active=False)
+            self._sequence(body, outside)
         else:
-            self._node(body, active=False)
+            self._node(body, outside)
 
-    def _sequence(self, items, active):
-        """Visit siblings in order; returns whether the name refers to the declaration after them."""
+    def _sequence(self, items, scope):
+        """Visit siblings in order; returns the scope after them."""
         for item in items:
-            if item is self.declaration:
+            if item is self.declaration and not isinstance(item, A.EnumNode):
                 # Its own members may refer to it (``struct Node { Node* next; }``).
-                self._node(item, True)
-                active = True
+                scope = True, frozenset()
+                self._node(item, scope)
+                continue
+            if isinstance(item, A.EnumNode) and item.name == self.old:
+                scope = self._enumeration(item, scope)
                 continue
             if not isinstance(item, A.ASTNode):
                 continue
-            if self._hides(item):
-                if isinstance(item, A.VariableNode):
-                    self._node(item, active)
-                active = False
-                continue
-            self._node(item, active)
-        return active
+            behind = self._behind(item, scope)
+            # The initial value of a variable may name the type that the variable hides.
+            self._node(item, scope if isinstance(item, A.VariableNode) else behind)
+            scope = behind
+        return scope
 
-    def _hides(self, node):
-        return (
-            isinstance(node, (A.StructNode, A.VariableNode))
-            and getattr(node, "name", None) == self.old
-        )
+    def _enumeration(self, node, scope):
+        """Visit an enumeration with the renamed name; returns the scope after it.
+
+        An initial value sees the enumerators before it, and an outer ``Mode::Low`` until ``Low`` is declared here.
+        """
+        own = node is self.declaration
+        found = frozenset() if own else scope[1]
+        if own:
+            self._rename_fields(node)
+        for variant in node.variants or []:
+            self._node(variant, (own, found))
+            found = found | {variant.name} if own else found - {variant.name}
+        return own, found
+
+    def _behind(self, node, scope):
+        """The scope behind the statement ``node``."""
+        if (
+            not isinstance(node, (A.StructNode, A.VariableNode))
+            or getattr(node, "name", None) != self.old
+        ):
+            return scope
+        return False, scope[1]
 
     def _rename_fields(self, node):
         if isinstance(node, (A.IdentifierNode, A.NamedType)) and node.name == self.old:
@@ -266,23 +314,29 @@ class _TypeRenamer:
             ):
                 setattr(node, field, self.new)
 
-    def _node(self, node, active):
-        if active:
+    def _rename_enumerator(self, node, enumerators):
+        """``Mode::Low`` in an expression or a pattern."""
+        if not isinstance(node, (A.IdentifierNode, A.IdentifierPatternNode)):
+            return
+        enumeration, separator, name = str(node.name).partition("::")
+        if separator and enumeration == self.old and name in enumerators:
+            node.name = f"{self.new}::{name}"
+            if isinstance(node, A.IdentifierNode):
+                node.identifier = node.name
+
+    def _node(self, node, scope):
+        if scope[0]:
             self._rename_fields(node)
-        if isinstance(node, A.StructNode) and node is not self.declaration:
-            if node.name == self.old:
-                return
+        self._rename_enumerator(node, scope[1])
         for field, children in _fields(node):
             if isinstance(children, list):
                 # A statement list or a for header's declarations: later items see earlier declarations.
-                active_after = self._sequence(children, active)
-                if isinstance(node, A.ForNode) and field == "init":
-                    active = active_after
+                behind = self._sequence(children, scope)
             else:
-                self._node(children, active)
-                if isinstance(node, A.ForNode) and field == "init":
-                    if self._hides(children):
-                        active = False
+                self._node(children, scope)
+                behind = self._behind(children, scope)
+            if isinstance(node, A.ForNode) and field == "init":
+                scope = behind
 
 
 def _declared_names(program):
@@ -293,6 +347,7 @@ def _declared_names(program):
             value = getattr(node, field, None)
             if isinstance(value, str):
                 names.add(value)
+        names.update(f"{node.name}_{name}" for name in _enumerators(node))
         for field, key in child_slots(node):
             visit(get_child(node, field, key))
 
@@ -300,12 +355,14 @@ def _declared_names(program):
     return names
 
 
-def _fresh_name(base, taken):
+def _fresh_name(base, taken, enumerators=()):
+    """A name for a type like ``base``. The targets write its enumerators as ``<name>_<enumerator>``."""
     base = re.sub(r"\W", "_", base)
     name = base
     suffix = 1
-    while name in taken:
+    while name in taken or any(f"{name}_{item}" in taken for item in enumerators):
         name = f"{base}_{suffix}"
         suffix += 1
     taken.add(name)
+    taken.update(f"{name}_{item}" for item in enumerators)
     return name

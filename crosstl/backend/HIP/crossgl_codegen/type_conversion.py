@@ -4,6 +4,7 @@ import re
 
 from ...CUDA.array_extents import declare_enumerators
 from ...CUDA.array_pointers import pointed_array
+from ...CUDA.enumerator_names import declare_scoped_enumeration
 from ...CUDA.libm_names import LIBM_BINARY32_FUNCTIONS
 
 
@@ -520,12 +521,17 @@ class HipTypeConversionMixin:
         layouts = getattr(self, "emitted_buffer_layouts", None)
         if layouts is not None:
             layouts.alias(name, suffix.removeprefix(" : ") or "i32")
+        declare_scoped_enumeration(self.identifier_name_scopes, name, node)
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 
         # An enumerator is a constant an array extent can name (``float s[TILE * 2]``).
         declare_enumerators(self.integer_constants, node)
         members = getattr(node, "members", None) or getattr(node, "variants", [])
+        scoped = getattr(node, "is_scoped", False)
+        if scoped:
+            # Its enumerators are in scope in its own initial values, and nowhere else ([dcl.enum]/11).
+            self.push_identifier_name_scope()
         for member in members:
             if isinstance(member, tuple):
                 member_name, member_value = member
@@ -539,11 +545,14 @@ class HipTypeConversionMixin:
                 self.emit(f"{output_member} = {value},")
             else:
                 self.emit(f"{output_member},")
-            if not getattr(node, "is_scoped", False):
-                # An unscoped enumerator is in scope where its enum is ([dcl.enum]/11), and CrossGL names every
-                # enumerator through its enum: ``Low`` reads ``Mode::Low``. A later declaration of ``Low`` hides it.
-                self.register_enumerator_name(member_name, f"{name}::{output_member}")
+            # An unscoped enumerator is in scope where its enum is ([dcl.enum]/11), and CrossGL names every
+            # enumerator through its enum: ``Low`` reads ``Mode::Low``. A later declaration of ``Low`` hides it.
+            self.register_enumerator_name(
+                member_name, output_member if scoped else f"{name}::{output_member}"
+            )
 
+        if scoped:
+            self.pop_identifier_name_scope()
         self.indent_level -= 1
         self.emit("};")
 

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tests.conformance import runner as harness
-from tools.coverage import execution, float_predicates, lowering, probes
+from tools.coverage import execution, float_predicates, lowering, probes, semantic
 from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 
 from .execution_cases import fake_harness
@@ -193,11 +193,32 @@ def test_compute_probes_keep_one_block_for_each_flag(language, name, width):
         native = feature
     for source, dialect in ((native, native.language), (feature, "crossgl")):
         shader = probes.build(source, dialect).source
+        baseline = probes.build(source, dialect, baseline=True).source
         stores = [line for line in shader.splitlines() if "outp[i" in line]
+        neutral = [line.strip() for line in baseline.splitlines() if "outp[i" in line]
         assert len(stores) == width
+        assert len(neutral) == width
         for component, line in enumerate(stores):
             offset = f" + {execution.THREADS * component}" if component else ""
             assert f"outp[i{offset}]" in line and f"r.{'xyz'[component]}" in line
+            assert neutral[component] == f"outp[i{offset}] = 0;"
+
+
+@pytest.mark.parametrize(
+    "language,name,width,operation",
+    [
+        ("glsl", "isnan", 3, "OpIsNan"),
+        ("hlsl", "isinf", 2, "OpIsInf"),
+        ("slang", "isnan", 2, "OpIsNan"),
+    ],
+)
+def test_writing_every_flag_preserves_the_spirv_operation(
+    language, name, width, operation
+):
+    if not lowering.can_lower(language):
+        pytest.skip(f"requires the {language} compiler and spirv-dis")
+    feature = _probe(language, name, width).feature
+    assert semantic.lower(feature) == (operation, "")
 
 
 def test_only_the_known_mask_layout_gains_component_stores():
@@ -209,7 +230,7 @@ def test_only_the_known_mask_layout_gains_component_stores():
         replace(feature, name="OpIsNan", spelling="isnan", group="other"),
     ):
         assert "outp[i +" not in probes.build(other, "glsl").source
-    assert "outp[i +" not in probes.build(feature, "glsl", baseline=True).source
+        assert "outp[i +" not in probes.build(other, "glsl", baseline=True).source
     fragment = replace(feature, stage="fragment")
     assert "outp[i +" not in probes.build(fragment, "glsl", uniforms=True).source
 

@@ -10,6 +10,7 @@ from ..ast import (
     ConstructorPatternNode,
     ContinueNode,
     DoWhileNode,
+    EnumNode,
     ExpressionStatementNode,
     ForInNode,
     ForNode,
@@ -117,6 +118,8 @@ class ParserStatementMixin:
         elif self.current_token[0] == "STRUCT" and self.peek()[0] == "IDENTIFIER":
             # A structure declared in a block; semantics.local_structs hoists it to module scope.
             return self.parse_local_struct_statement()
+        elif self.current_token[0] == "ENUM" and self.peek()[0] == "IDENTIFIER":
+            return self.parse_local_type_statement(self.parse_enum())
         elif self.current_token_starts_inferred_var_declaration():
             return self.parse_inferred_var_declaration()
         elif self.is_variable_declaration():
@@ -143,7 +146,14 @@ class ParserStatementMixin:
                 "CrossGL could not parse the structure declared in a block, at "
                 f"{self.current_token[0]} {self.current_token[1]!r}"
             )
+        return self.parse_local_type_statement(node)
+
+    def parse_local_type_statement(self, node):
+        """``node``, a structure or an enumeration declared in a block, with the variables declared after its body."""
         node.is_local_declaration = True
+        if isinstance(node, EnumNode) and self.current_token[0] == "SEMICOLON":
+            self.eat("SEMICOLON")
+            return node
         if self.peek(-1)[0] == "SEMICOLON" or not (
             self.current_token[0] == "IDENTIFIER"
             and self.peek()[0] in {"SEMICOLON", "COMMA", "LBRACKET", "EQUALS"}
