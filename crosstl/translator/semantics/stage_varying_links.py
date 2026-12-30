@@ -59,6 +59,8 @@ _SEMANTICS_LINK = frozenset({"cgl", "crossgl", "directx", "hlsl", "slang"})
 # These print the keys themselves.
 _LINKS_BY_KEY = frozenset({"metal", "cgl", "crossgl"})
 _LINKS_BY_SEMANTIC = frozenset({"directx", "hlsl"})
+# GLSL links two variables of one type only, whatever locations they have.
+_LINKS_BY_TYPE = GLSL_TARGETS | {"webgl", "gles", "essl"}
 _VERTEX_STAGES = frozenset({"vertex", "tessellation_evaluation"})
 _MESH_OUTPUTS = frozenset({"vertices", "primitives"})
 # The stages in the order in which values pass through them.
@@ -90,6 +92,7 @@ class _Varying(NamedTuple):
     span: int
     rows: int  # The indices of its semantic that it covers.
     named: object  # The location and component its key names, or ``None``.
+    owner: str  # The structure that a stage exchanges with it, or ``None``.
 
     @property
     def slots(self):
@@ -138,10 +141,12 @@ class _Interface:
 
     def __init__(self, rank, parts, structs, by_name, by_semantic, positions, target):
         self.rank = rank
-        members = []
+        members, owners = [], {}
         for part in parts:
             loose = isinstance(part, A.ParameterNode)
             members.append([part] if loose else _innermost(part, structs))
+            for member in () if loose else members[-1] or ():
+                owners[id(member)] = part.name
         # Whether each key names one member, whose location is known.
         self.settled = None not in members
         # Primitive outputs take the locations after those of the vertices.
@@ -163,6 +168,7 @@ class _Interface:
                 _span(member),
                 _rows(member) if key[2] is not None else 1,
                 _named_location(member, key),
+                owners.get(id(member)),
             )
             for member, location in zip(placed, locations)
             if (key := _key(member, by_semantic))[0] != "name" or by_name
@@ -417,6 +423,8 @@ def _disagree(writer, reader, target):
             pairs.append((written, row, item))
     return any(
         written.location + row != item.location
+        or target in _LINKS_BY_TYPE
+        and written.rows != item.rows
         or target in GLSL_TARGETS
         and is_linked_by_name(item.member)
         and (written.member.name != item.member.name or writer.loose or reader.loose)
@@ -554,11 +562,26 @@ def _state(member, location, component):
     member.attributes = [*stated, *attributes]
 
 
-def link_stage_varyings(program, source, target) -> None:
-    """Give the varyings of ``program`` that its language links by name or semantic one location in every stage."""
+def _apart(runs):
+    """The structures with an array or a matrix that another stage exchanges in other pieces."""
+    return frozenset(
+        item.owner
+        for run in runs
+        if len({(item.key, item.rows) for item in run.items}) > 1
+        for item in run.items
+        if item.owner is not None
+    )
+
+
+def link_stage_varyings(program, source, target) -> frozenset:
+    """Give the varyings of ``program`` that its language links by name or semantic one location in every stage.
+
+    Returns the structures whose arrays and matrices have to be exchanged in parts: OpenGL does not link
+    ``out vec4 n[2]`` to an ``in vec4`` that reads its second element.
+    """
     source, target = str(source or "").lower(), str(target or "").lower()
     if target in _LINKS_BY_KEY or not isinstance(program, A.ShaderNode):
-        return
+        return frozenset()
     writers, readers = _interfaces(
         program, source in _NAMES_LINK, source in _SEMANTICS_LINK, target
     )
@@ -587,7 +610,7 @@ def link_stage_varyings(program, source, target) -> None:
             )
         ]
     if not seeds:
-        return
+        return frozenset()
     seeds = [item for i, item in enumerate(seeds) if item not in seeds[:i]]
     interfaces = _joined(interfaces, seeds)
     if any(
@@ -597,8 +620,12 @@ def link_stage_varyings(program, source, target) -> None:
         for interface in interfaces
         for item in interface.varyings
     ):
-        return
+        return frozenset()
     runs = _place(interfaces)
     for interface in interfaces:
         for item in () if interface.fixed else interface.varyings:
             _state(item.member, *runs[id(item)].locate(item))
+    between = {stage_name(stage) for stage in stages(program)} - {"vertex", "fragment"}
+    if between or target not in _LINKS_BY_TYPE:
+        return frozenset()
+    return _apart(runs.values())

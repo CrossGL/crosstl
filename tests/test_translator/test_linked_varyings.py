@@ -13,6 +13,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.semantics.geometry_streams import GeometryStreamUnsupportedError
+from tests.test_translator.test_stage_links import ELEMENTS
 
 TESSELLATION = """
 struct ControlPoint { float3 p : WORLDPOS; float2 uv : TEXCOORD0; float h : HEIGHT; };
@@ -176,3 +177,11 @@ def test_a_geometry_shader_alone_links_distinct_names(tmp_path):
     assert "CROSSGL_LOCATION(1) out vec3 w;" in shader
     # The local of the same name no longer hides the input.
     assert "float world_1 = h[k];" in shader
+
+
+def test_the_elements_of_an_array_link_one_by_one(tmp_path):
+    """OpenGL links variables of one type only: ``out vec4 n[3]`` does not reach ``in vec4 last``."""
+    shaders = _translate(tmp_path, ELEMENTS, ["VSMain", "PSMain"])
+    assert "out vec4 n_2;" in shaders["VSMain"]
+    _link(tmp_path, shaders)
+    assert _draw(shaders, (4, 4)) == (2, 26, 3, 23)

@@ -90,12 +90,15 @@ class NestedStageInterfaceError(TranslationDiagnostic):
     code = f"{CODE_PREFIX}nested-stage-interface-unsupported"
 
 
-def flatten_nested_stage_interfaces(program, target) -> None:
-    """Give the vertex and fragment entry points of ``program`` structures without nested ones, for ``target``."""
+def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
+    """Give the vertex and fragment entry points of ``program`` structures without nested ones, for ``target``.
+
+    Those in ``apart`` get a member for each element of an array and each column of a matrix, too.
+    """
     target = str(target or "").lower()
     if target in _NESTING_TARGETS - {"slang"} or not isinstance(program, A.ShaderNode):
         return
-    interfaces = _Interfaces(program, target)
+    interfaces = _Interfaces(program, target, apart)
     for function, _functions, structs in _entries(program):
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
@@ -126,7 +129,7 @@ def _names(node):
 
 
 class _Interfaces:
-    def __init__(self, program, target):
+    def __init__(self, program, target, apart=frozenset()):
         self.program = program
         self.target = target
         self.used = _global_names(program)
@@ -143,8 +146,12 @@ class _Interfaces:
             if not _names(parameter) & _OUTPUT_QUALIFIERS
             and getattr(parameter.param_type, "name", None) in structs
         }
-        # Structures with matrices or arrays that Metal output needs in parts at the entry points only.
-        self.split = self._split_structures() if target == "metal" else frozenset()
+        # Structures with matrices or arrays that the entry points alone exchange in parts.
+        self.split = (
+            self._split_structures()
+            if target == "metal"
+            else apart - self.vertex_inputs
+        )
 
     def _split_structures(self):
         varyings, structures = set(), {}
@@ -251,7 +258,9 @@ class _Interfaces:
                     own = self.element_attributes(place, member, element)
                 held = {str(attribute.name).lower() for attribute in own}
                 own += [clone(m) for m in modifiers if m.name.lower() not in held]
-                parts = composite_parts(member, own) if self.target == "metal" else None
+                parts = None
+                if self.target == "metal" or struct.name in self.split:
+                    parts = composite_parts(member, own)
                 if parts is None:
                     found.append((place, member, own))
                 else:
