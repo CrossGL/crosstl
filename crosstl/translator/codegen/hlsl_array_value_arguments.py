@@ -105,12 +105,19 @@ class HlslArrayValueArguments:
         ):
             return None
         source_type = codegen.hlsl_source_expression_type(arg)
-        if source_type is not None and codegen.hlsl_source_type_signature(
-            source_type
-        ) != codegen.hlsl_source_type_signature(expected_type):
+        if source_type is not None and self.signature(source_type) != self.signature(
+            expected_type
+        ):
             return None
         rendered = codegen.generate_expression_with_expected(arg, None)
         return f"({self.typedef(shape)})({rendered})"
+
+    def signature(self, array_type):
+        """The spelling of ``array_type``, one for all names of a matrix type."""
+        components = self.codegen.hlsl_fixed_array_return_components(array_type)
+        if components is not None:
+            array_type = components[0]
+        return self.codegen.hlsl_source_type_signature(array_type)
 
     def writable_lowered_value(self, arg, expected_type):
         """Refuse a lowered array value bound to an ``out``/``inout`` array parameter; ``True`` when refused."""

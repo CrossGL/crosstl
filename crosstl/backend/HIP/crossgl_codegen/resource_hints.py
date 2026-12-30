@@ -3,6 +3,7 @@
 import re
 
 from ...CUDA.generated_matrix_functions import is_generated_matrix_function
+from ...CUDA.integer_types import crossgl_integer_type
 from ...CUDA.texture_elements import typed_texture_sampler
 from ..HipAst import (
     ArrayAccessNode,
@@ -276,7 +277,7 @@ class HipResourceHintMixin:
             self.variable_type_scopes.append({})
         self.variable_type_scopes[-1][name] = type_name
         # A declaration hides an integral constant of its name from array extents.
-        self.integer_constants.declare(name)
+        self.integer_constants.declare(name, kind=crossgl_integer_type(type_name))
         self.clear_device_property_source(name)
         self.clear_device_attribute_source(name)
         self.clear_device_query_source(name)

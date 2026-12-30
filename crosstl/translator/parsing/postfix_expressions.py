@@ -25,6 +25,7 @@ from ..ast import (
     UnaryOpNode,
     WaveOpNode,
 )
+from ..declared_values import names_a_value
 from ..integer_literals import integer_literal_parts
 from ..math_namespaces import (
     METAL_MATH_NAMESPACE_ANNOTATION,
@@ -392,6 +393,8 @@ class ParserPostfixExpressionMixin:
             generic_args = self.parse_generic_arguments(
                 reject_logical_at_top_level=True, validate_arguments=False
             )
+            if len(generic_args) > 1 and names_a_value(self.tokens, saved_pos - 1):
+                return False  # ``f(a < b, c > (d))``
             if self.current_token[0] == "LBRACE":
                 # ``vec<T, 2>{x, y}``: a braced constructor of a generic type, as MSL and HLSL write one. A
                 # relational chain is never followed by ``{``, but a single symbolic argument must name a type.
@@ -425,6 +428,8 @@ class ParserPostfixExpressionMixin:
             generic_args = self.parse_generic_arguments(
                 reject_logical_at_top_level=True, validate_arguments=False
             )
+            if len(generic_args) > 1 and names_a_value(self.tokens, saved_pos - 1):
+                return False  # ``f(a < b, c > (d))``
             return self.current_token[0] == "LPAREN" and (
                 self.generic_member_arguments_are_unambiguous(generic_args)
             )

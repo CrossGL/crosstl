@@ -198,7 +198,19 @@ class ValueTypeMixin:
         if struct_members and member in struct_members:
             return struct_members[member]
 
-        return self.vector_swizzle_raw_type(object_base, member)
+        elements = self.matrix_element_members(member)
+        if elements:
+            shape = self.hlsl_matrix_shape(object_type) or self.thin_matrix_type_shape(
+                object_type
+            )
+        if elements and shape is not None:
+            return shape[0] + (str(len(elements)) if len(elements) > 1 else "")
+
+        swizzled = self.vector_swizzle_raw_type(object_base, member)
+        if swizzled is None and self.scalar_splat_swizzle_components(member):
+            # ``x.xxx`` of a number.
+            return self.vector_swizzle_raw_type(f"{object_base}2", member)
+        return swizzled
 
     def returned_resource_raw_type(self, expr):
         """The type of the resource that a cast or a function of the program gives, or ``None``."""
@@ -401,6 +413,9 @@ class ValueTypeMixin:
             overloaded = self.struct_operator_method("[]", expr.array, [expr.index])
             if overloaded is not None:
                 return overloaded.definition.return_type
+            row_type = self.computed_row_raw_type(expr.array)
+            if row_type is not None:
+                return row_type
             array_type = self.expression_value_raw_type(expr.array)
             depth = 1
             base = expr.array

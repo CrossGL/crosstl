@@ -9,6 +9,7 @@ from ..aligned_structures import align_first_members
 from ..array_element_buffers import wrap_array_elements
 from ..array_parameters import copy_written_array_parameters
 from ..array_values import hoist_array_constructors
+from ..block_array_arguments import copy_block_arrays
 from ..block_buffers import declare_blocks_as_buffers
 from ..block_increments import split_block_increments
 from ..block_tails import settle_std140_blocks, split_block_tails
@@ -28,6 +29,7 @@ from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..function_table_calls import refuse_function_table_calls
 from ..glsl_buffer_array_parameters import bind_buffer_array_parameters
+from ..kept_subscripts import keep_subscripts
 from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
@@ -115,10 +117,12 @@ def run(program, report, entry_point=None) -> None:
         legalize_bool_storage(program, report.source, report.target)
     normalize_spirv_storage_blocks(program, report.source, report.target)
     pad_placed_block_members(program, report.target)
+    keep_subscripts(program, report.target)
     lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)
     order_call_arguments(program, report.target)
+    copy_block_arrays(program, report.target)
     lower_buffer_arrays(program, report.target)
     settle_std140_blocks(program, report.target)
     split_block_tails(program, report.target)

@@ -22,6 +22,25 @@ from .metal_hlsl_matrix import hlsl_emulated_matrix_shape
 from .metal_imageblocks import metal_imageblock_method_result_type
 from .pointer_device_memory import pointer_device_memory_type
 
+# The scalar types of Metal by the rank of their conversions. The types below ``int`` become ``int`` (MSL 2.1).
+_SCALAR_RANKS = {
+    **dict.fromkeys(("bool", "char", "uchar", "short", "ushort"), 0),
+    "int": 1,
+    "uint": 2,
+    "long": 3,
+    "ulong": 4,
+    "half": 5,
+    "float": 6,
+}
+
+
+def common_scalar_type(left, right):
+    """The type of an operator on two different scalar types, or ``None`` if they are equal or one is no such type."""
+    if left == right or left not in _SCALAR_RANKS or right not in _SCALAR_RANKS:
+        return None
+    common = max(left, right, key=_SCALAR_RANKS.get)
+    return common if _SCALAR_RANKS[common] else "int"
+
 
 class MetalResultTypeMixin(MetalCallResultTypeMixin):
     """Expression-family result types of ``MetalCodeGen.expression_result_type``."""
@@ -107,6 +126,12 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
                 return right_type
             if left_type == "float" or right_type == "float":
                 return "float"
+            if operator not in {"<<", ">>"}:
+                common = common_scalar_type(
+                    self.map_type(left_type), self.map_type(right_type)
+                )
+                if common is not None:
+                    return common
             return left_type or right_type
         return UNHANDLED
 

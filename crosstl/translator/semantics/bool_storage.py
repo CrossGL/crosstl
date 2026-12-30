@@ -8,6 +8,11 @@ an error. GLSL, SPIR-V and Slang give a ``bool`` in a buffer 32 bits, and so doe
 
     a[i] = b[i] && flags.on;     ->   a[i] = uint(b[i] != 0u && flags.on != 0u);
 
+An array of them that the program reads or writes whole is a list of its converted elements:
+``bool local[2] = b.flags`` becomes ``{b.flags[0] != 0u, b.flags[1] != 0u}``. Where evaluating the array twice would not
+be the same, and in a branch of ``?:``, a function makes the list. One that is an ``out`` or ``inout`` argument is copied
+around the call, as is a single value.
+
 A structure that a buffer holds is changed everywhere, so its locals keep matching. Metal passes a single flag as
 ``constant bool&``, of which the host fills one byte, so only that byte is compared.
 
@@ -25,9 +30,16 @@ take their declared layout in the generator, which converts their members; those
 from __future__ import annotations
 
 import copy
+import math
+from dataclasses import dataclass
 
 from .. import ast as A
+from ..codegen.array_utils import (
+    collect_literal_int_constants,
+    evaluate_literal_int_expression,
+)
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .compute_entry_values import _global_names, _unique
 from .constant_buffers import constant_buffer_element
 from .hub_types import (
     BOOL,
@@ -37,8 +49,10 @@ from .hub_types import (
     iter_structs,
     type_from_node,
 )
-from .rewrite import call, child_slot_list, get_child, set_child
+from .match_values import type_node
+from .rewrite import call, child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, program_stages
+from .structured_layout_arguments import ElementArgumentCopies
 
 __all__ = ["BoolStorageError", "legalize_bool_storage"]
 
@@ -61,8 +75,12 @@ _BUFFER_ATTRIBUTES = frozenset({"glsl_buffer_block"})
 _STORAGE = frozenset({"buffer", "device", "storage"})
 
 
+# The most elements that a list of converted values may have.
+_MOST_ELEMENTS = 256
+
+
 class BoolStorageError(TranslationDiagnostic):
-    """An array of ``bool`` in a buffer that is used whole."""
+    """A use of the ``bool`` values of a buffer that cannot be written with words."""
 
     code = f"{CODE_PREFIX}bool-storage-unsupported"
 
@@ -231,6 +249,10 @@ class _Accesses(ScopedWalker):
         }
         self.bytes = {id(getattr(item, _slot(item))) for item in plan.flags}
         self.reads, self.writes, self.targets = [], [], set()
+        self.array_reads, self.array_writes = [], []
+        self.constants = collect_literal_int_constants(
+            getattr(program, "constants", None)
+        )
 
     # What an expression designates ------------------------------------------------------------------------------
 
@@ -296,6 +318,41 @@ class _Accesses(ScopedWalker):
         """The ``bool`` lanes of the planned value ``node``, or 0."""
         return _bool_lanes(self._type(node)) if self._stored(node) else 0
 
+    def _bool_array(self, node):
+        """The sizes of the planned array of ``bool`` values that ``node`` is, or ``None``."""
+        declared = self._type(node) if self._stored(node) else None
+        if isinstance(declared, A.ArrayType) and _bool_lanes(_innermost(declared)):
+            return self._sizes(declared)
+        return None
+
+    def _sizes(self, declared):
+        """The sizes of an array type, from the outermost to the innermost, and the lanes of its elements."""
+        sizes = []
+        while isinstance(declared, A.ArrayType):
+            size = declared.size
+            if not isinstance(size, int):
+                size = evaluate_literal_int_expression(size, self.constants)
+            sizes.append(size)
+            declared = declared.element_type
+        return sizes, _bool_lanes(declared)
+
+    def _keep_array(self, found, parent, field, key, sizes, lanes):
+        """Note an array that is read or written whole in ``found``, with whether a list can stand for it there."""
+        value = get_child(parent, field, key)
+        listed = isinstance(value, A.ArrayLiteralNode) or (
+            is_pure(value) and not isinstance(parent, A.TernaryOpNode)
+        )
+        if (
+            None in sizes
+            or math.prod(sizes) > _MOST_ELEMENTS
+            or not (listed or self.target != "opencl")
+        ):
+            _refuse(
+                self.target,
+                "this program uses an array of them in a buffer as a whole; read or write its elements one by one",
+            )
+        found.append((parent, field, key, sizes, lanes, listed))
+
     # The walk ---------------------------------------------------------------------------------------------------
 
     def _walk(self, node):
@@ -312,6 +369,9 @@ class _Accesses(ScopedWalker):
             self.targets.add(id(target))
             self.writes.append((node, "value", None, self._lanes(target)))
             return
+        shape = self._bool_array(target)
+        if shape is not None:
+            self._keep_array(self.array_writes, node, "value", None, *shape)
         while isinstance(chain, (A.MemberAccessNode, A.ArrayAccessNode, A.SwizzleNode)):
             self.targets.add(id(chain))
             lanes = self._lanes(chain)
@@ -343,18 +403,11 @@ class _Accesses(ScopedWalker):
                     and id(self.scope.lookup(child.name)) in self.bytes
                 )
                 self.reads.append((node, field, key, lanes, flag))
-            elif (
-                self._stored(child)
-                and isinstance(self._type(child), A.ArrayType)
-                and _bool_lanes(_innermost(self._type(child)))
-                and not isinstance(node, A.ArrayAccessNode)
-                and not isinstance(node, A.MemberAccessNode)
-            ):
-                raise BoolStorageError(
-                    f"{_NAMES.get(self.target, 'SPIR-V')} cannot share a bool with the host, and this program uses an array of them in a buffer as a "
-                    "whole; read or write its elements one by one",
-                    target=self.target,
-                )
+            elif not isinstance(node, (A.ArrayAccessNode, A.MemberAccessNode)):
+                shape = self._bool_array(child)
+                if shape is None:
+                    continue
+                self._keep_array(self.array_reads, node, field, key, *shape)
 
     def _visit_call(self, node):
         name, arguments = call_name(node), node.arguments or []
@@ -369,6 +422,143 @@ class _Accesses(ScopedWalker):
                 lanes = _bool_lanes(member.member_type)
                 if lanes:
                     self.writes.append((node, "arguments", index, lanes))
+                elif _bool_lanes(_innermost(member.member_type)):
+                    shape = self._sizes(member.member_type)
+                    self._keep_array(
+                        self.array_writes, node, "arguments", index, *shape
+                    )
+
+
+@dataclass(frozen=True)
+class _Place:
+    """A place in memory whose type is ``shape``."""
+
+    shape: object
+
+
+class _Outputs(_Accesses):
+    """The planned values that ``out`` and ``inout`` parameters write."""
+
+    def __init__(self, program, plan, target):
+        super().__init__(program, plan, target)
+        self.places = {}
+        self.copies = ElementArgumentCopies(
+            program,
+            lambda node: self.places.get(id(node)),
+            clone,
+            lambda reason: _refuse(target, reason),
+        )
+
+    def _assign(self, node):
+        """Assignments pass nothing."""
+
+    def visit(self, node):
+        if not isinstance(node, A.FunctionCallNode):
+            return
+        arguments = node.arguments or []
+        for index in self.copies.positions(call_name(node), len(arguments)):
+            if index < len(arguments):
+                declared = self._place_type(arguments[index])
+                if declared is not None:
+                    self.places[id(arguments[index])] = _Place(declared)
+
+    def _place_type(self, node):
+        if self._stored(node):
+            declared = self._type(node)
+            return declared if _bool_lanes(_innermost(declared)) else None
+        holder = next(
+            (
+                getattr(node, field)
+                for field in ("object_expr", "array_expr", "vector_expr")
+                if hasattr(node, field)
+            ),
+            None,
+        )
+        if holder is None or self._lanes(holder) < 2:
+            return None
+        written = self.scope.infer(node)
+        return type_node(written) if written is not None else None
+
+    def copy(self):
+        """Copy each of them around its call."""
+        self.run_program()
+        if self.places:
+            for function in iter_functions(self.program):
+                if function.body is not None:
+                    self.copies.rewrite(function)
+
+
+def _refuse(target, reason):
+    raise BoolStorageError(
+        f"{_NAMES.get(target, 'SPIR-V')} cannot share a bool with the host, and {reason}",
+        target=target,
+    )
+
+
+def _list(value, sizes, converted):
+    """The elements of ``value``, an array of ``sizes``, each as ``converted`` writes it."""
+    if not sizes:
+        return converted(value)
+    elements = [
+        (
+            value.elements[index]
+            if isinstance(value, A.ArrayLiteralNode)
+            else A.ArrayAccessNode(
+                clone(value), A.LiteralNode(index, A.PrimitiveType("int"))
+            )
+        )
+        for index in range(sizes[0])
+    ]
+    return A.ArrayLiteralNode(
+        [_list(element, sizes[1:], converted) for element in elements]
+    )
+
+
+class _Lists:
+    """Lists of converted elements, and the functions that make them."""
+
+    def __init__(self, program):
+        self.program, self.made = program, {}
+
+    def replace(self, found, name, declared, held, converted):
+        """Convert the array of ``declared`` elements that ``found`` names to one of ``held`` elements."""
+        parent, field, key, sizes, _lanes, listed = found
+        value = get_child(parent, field, key)
+        if listed:
+            value = _list(value, sizes, converted)
+        else:
+            name = "_".join([name, *map(str, sizes)])
+            if name not in self.made:
+                self.made[name] = self._function(name, sizes, declared, held, converted)
+            value = call(self.made[name], [value])
+        set_child(parent, field, key, value)
+
+    def _function(self, name, sizes, declared, held, converted):
+        name = _unique(name, _global_names(self.program))
+        for size in reversed(sizes):
+            declared, held = A.ArrayType(declared, size), A.ArrayType(held, size)
+        result = _list(A.IdentifierNode("values"), sizes, converted)
+        self.program.functions.insert(
+            0,
+            A.FunctionNode(
+                name,
+                held,
+                [A.ParameterNode("values", declared)],
+                body=A.BlockNode([A.ReturnNode(result)]),
+            ),
+        )
+        return name
+
+
+def _flags(lanes):
+    flag = A.PrimitiveType("bool")
+    return flag if lanes == 1 else A.VectorType(flag, lanes)
+
+
+def _is_set(value, lanes):
+    if lanes > 1:
+        return call(f"bvec{lanes}", [value])
+    return A.BinaryOpNode(value, "!=", A.LiteralNode(0, A.PrimitiveType("uint")))
 
 
 def legalize_bool_storage(program, source, target) -> None:
@@ -379,6 +569,7 @@ def legalize_bool_storage(program, source, target) -> None:
     plan = _Plan(program, target in _SPIRV, target not in _BUFFERS_ONLY)
     if not plan.holds_bool():
         return
+    _Outputs(program, plan, target).copy()
     accesses = _Accesses(program, plan, target)
     accesses.run_program()
     one_byte = str(source or "").lower() in _BYTE_BOOL_SOURCES
@@ -391,16 +582,31 @@ def legalize_bool_storage(program, source, target) -> None:
             if lanes > 1:
                 mask = call(f"uvec{lanes}", [mask])
             value = A.BinaryOpNode(value, "&", mask)
-        if lanes == 1:
-            zero = A.LiteralNode(0, A.PrimitiveType("uint"))
-            value = A.BinaryOpNode(value, "!=", zero)
-        else:
-            value = call(f"bvec{lanes}", [value])
-        set_child(parent, field, key, value)
+        set_child(parent, field, key, _is_set(value, lanes))
+    lists = _Lists(program)
+    for found in accesses.array_reads:
+        lanes = found[4]
+        lists.replace(
+            found,
+            f"cgl_flags{lanes}",
+            _words(_flags(lanes), scalar),
+            _flags(lanes),
+            lambda element, lanes=lanes: _is_set(element, lanes),
+        )
     for parent, field, key, lanes in accesses.writes:
         value = get_child(parent, field, key)
         name = scalar if lanes == 1 else f"{vector}{lanes}"
         set_child(parent, field, key, call(name, [value]))
+    for found in accesses.array_writes:
+        lanes = found[4]
+        name = scalar if lanes == 1 else f"{vector}{lanes}"
+        lists.replace(
+            found,
+            f"cgl_flag_words{lanes}",
+            _flags(lanes),
+            _words(_flags(lanes), scalar),
+            lambda element, name=name: call(name, [element]),
+        )
     for item in (*plan.buffers, *plan.flags, *plan.members):
         slot = _slot(item)
         changed = _words(getattr(item, slot), scalar)

@@ -37,6 +37,7 @@ from .stage_varyings import (
 _NO_VARYING = frozenset({"buffer", "color", "sampler", "stage_in", "texture"})
 
 __all__ = [
+    "exchanged_type",
     "locate_geometry_varyings",
     "locate_tessellation_varyings",
     "release_linked_names",
@@ -74,10 +75,10 @@ def release_linked_names(program, stage, structs) -> None:
         renamer.statements(function.body.statements or [], renames)
 
 
-def _exchanged_type(kind):
+def exchanged_type(kind):
     """The structure type in a stage parameter or result: an array's element, or what a patch or stream holds."""
     if isinstance(kind, A.ArrayType):
-        return _exchanged_type(kind.element_type)
+        return exchanged_type(kind.element_type)
     arguments = getattr(kind, "generic_args", None)
     return arguments[0] if arguments else kind
 
@@ -95,7 +96,7 @@ def _interface_structs(program, stage, structs):
         types = [entry.return_type]
     else:
         types = [parameter.param_type for parameter in entry.parameters or []]
-    names = [type_name(_exchanged_type(kind)) for kind in types]
+    names = [type_name(exchanged_type(kind)) for kind in types]
     return [
         structs[name] for name in names if isinstance(name, str) and name in structs
     ]

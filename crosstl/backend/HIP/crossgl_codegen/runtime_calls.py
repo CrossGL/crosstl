@@ -1,5 +1,6 @@
 """HIP runtime status, interop, RTC, driver and graph calls in the HIP to CrossGL converter."""
 
+from ...CUDA.integer_types import crossgl_integer_type
 from ..HipAst import (
     AssignmentNode,
     CastNode,
@@ -502,7 +503,9 @@ class HipRuntimeCallMixin:
             var_type = self.convert_hip_variable_type_to_crossgl(raw_type, stmt.name)
             self.register_vector1_name(stmt.name, raw_type)
             self.register_variable_type(stmt.name, var_type)
-            self.integer_constants.declare(stmt.name)
+            self.integer_constants.declare(
+                stmt.name, kind=crossgl_integer_type(var_type)
+            )
             name = self.register_identifier_name(stmt.name)
             if hasattr(stmt, "value") and stmt.value:
                 value = self.format_variable_initializer_value(stmt.value)

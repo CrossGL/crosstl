@@ -668,6 +668,11 @@ COMPILE_ARGUMENTS = {
 }
 
 
+# A validator cache entry with this internal target also carries the GL
+# intermediate tree. The profile is still the one in the shader's #version.
+GLSL_TREE = "glslang-intermediate"
+
+
 def _glsl(
     name: str, source: str, stage: str, target: str, scratch: str, *, link: bool = False
 ) -> Verdict:
@@ -677,6 +682,8 @@ def _glsl(
         environment = ["--target-env", SPIRV_1_4_ENVIRONMENT]
     elif target == "vulkan":
         environment = ["--target-env", SPIRV_ENVIRONMENT]
+    elif target == GLSL_TREE:
+        environment = ["-i"]
     else:
         environment = []
     sized = host_sized_glsl(source)
@@ -887,6 +894,7 @@ def compile_rust(
         (stage == "fragment" and profile in rustgpu.FRAGMENT_FLAGS)
         or (stage == "vertex" and profile in rustgpu.VERTEX_FLAGS)
         or (stage == "geometry" and profile == rustgpu.GEOMETRY_CORE)
+        or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
     ):
         # Avoid declaring unused extensions, including ray tracing. Validate
         # the unmodified compiler output just like the optimized profiles.

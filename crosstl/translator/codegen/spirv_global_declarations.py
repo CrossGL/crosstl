@@ -172,7 +172,8 @@ class SpirvGlobalDeclarationMixin:
             initializer = self.process_constant_expression(initial_value, var_type)
             if initializer is None:
                 self.refuse_lowering(
-                    f"variable '{node.name}': its value outside of the functions is no constant"
+                    f"SPIR-V module-scope variable {node.name} has an initializer "
+                    "that is not a constant expression"
                 )
             else:
                 initializer = self.coerce_scalar_constant_to_type(initializer, var_type)

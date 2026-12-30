@@ -87,7 +87,8 @@ def test_only_known_gles_fragment_rows_have_a_host_oracle(name):
 
 def test_compute_and_glsl_es_draws_keep_their_results_on_one_link_worker():
     cases = [_compute()]
-    for name in sorted(gles_fragments.PROBES):
+    # The extension and compiler checks for conservative-depth run in test_gles_qualifiers.
+    for name in sorted(gles_fragments.PROBES.keys() - {"conservative-depth"}):
         cases.extend([_row(name, "input"), _compute(), _row(name, "output")])
     cases.append(_compute())
     results = _run(cases)
