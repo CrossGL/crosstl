@@ -1001,11 +1001,16 @@ def test_projected_functions_require_the_exact_overload_and_preserve_the_body():
         assert not webgl_pairs.matches(f, replace(target, signature=None))
         assert not webgl_pairs.matches(replace(f, stage="compute"), target)
         assert not webgl_pairs.matches(replace(f, crossgl="other"), target)
-    assert len(measured) == 45
-    assert {"modf", "outerProduct", "isnan", "uintBitsToFloat"} <= measured
-    assert not measured.intersection(
-        {"acos", "dFdx", "fwidth", "matrixCompMult", "clamp"}
-    )
+    assert len(measured) == 66
+    assert {
+        "modf",
+        "outerProduct",
+        "isnan",
+        "uintBitsToFloat",
+        "acos",
+        "pow",
+    } <= measured
+    assert not measured.intersection({"dFdx", "fwidth", "matrixCompMult", "clamp"})
     assert "?" in webgl.projection(catalog["isnan"])
     assert "?" not in webgl.projection(catalog["isnan"], pair=True)
 

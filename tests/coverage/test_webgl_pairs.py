@@ -363,3 +363,95 @@ def test_sampler_resources_cover_their_declared_mips_faces_channels_and_units():
     assert draw._pixels(1, 0, 8, 5, 0, 1)[0] == 65 / 256
     assert draw._pixels(0, 3, 1, 1, 0, 1)[0] == 193 / 256
     assert draw._pixels(0, 0, 5, 5, 5, 1)[0] == 201 / 256
+
+
+@pytest.mark.parametrize("target", ["glsl", "gles"])
+@pytest.mark.parametrize("name,tolerance", [("cos", 2**-12), ("atan", 2**-19)])
+def test_highp_math_requires_two_independently_accurate_originals(
+    target, name, tolerance
+):
+    from tools.coverage import webgl_vectors
+
+    feature = Feature("webgl", "function", name, None, crossgl=name, stage="fragment")
+    row = Result(feature, "pair", "supported", into=target)
+    device = webgl_pairs.device(target)
+    _, expected = webgl_vectors.cases()[name]
+
+    def changed(factor):
+        values = expected.copy()
+        values[62] *= 1 + factor * tolerance
+        return values
+
+    def judge(browser, original, translated):
+        pair = [{"values": browser}, {"original": original, "values": translated}]
+        return webgl._judge(row, "browser and GL", pair, device=device)
+
+    original = changed(0.25)
+    good = judge(expected, original, original)
+    assert good.runtime == device and good.outcome == "supported"
+    assert "1 of 64 components" in good.detail
+    # Matching the browser is insufficient if the same shader gives a
+    # different result from the translation on the target driver.
+    different = judge(expected, original, expected)
+    assert different.outcome == "wrong" and "Component 62 " in different.detail
+    # Both references meet their independent host limits but their distance
+    # exceeds the allowed native difference.
+    split = judge(changed(-0.75), changed(0.75), changed(0.75))
+    assert not split.runtime and "against the browser" in split.unrun
+    outside = changed(2)
+    bad_browser = judge(outside, original, original)
+    assert not bad_browser.runtime and "native probe diverged" in bad_browser.unrun
+    for invalid in (
+        None,
+        original[:-1],
+        original + [0],
+        outside,
+        original[:-1] + [2],
+        original[:-2] + [float("nan"), 3],
+    ):
+        bad = judge(
+            expected, invalid, invalid if invalid and len(invalid) == 64 else original
+        )
+        assert not bad.runtime and bad.unrun
+
+
+@pytest.mark.parametrize("target", ["glsl", "gles"])
+def test_math_draws_send_the_same_unmodified_projection_to_both_devices(
+    monkeypatch, target
+):
+    from tools.coverage import webgl_vectors
+
+    name = "pow"
+    signature = next(
+        sig for sig, names in webgl_vectors._OVERLOADS.items() if name in names
+    )
+    f = Feature("webgl", "function", name, signature, crossgl=name, stage="fragment")
+    native = probes.build(
+        f, "webgl", fragment_color=webgl.projection(f, pair=True)
+    ).source
+    row = Result(f, "pair", "supported", into=target, sources=(native, "translation"))
+    assert execution.executable(row)
+    _, expected = webgl_vectors.cases()[name]
+    uploads = []
+
+    def browser(items):
+        assert [r.sources for i, r in items] == [(native,)]
+        return "Chromium", [[{"values": expected}]]
+
+    def driver(api, jobs, root):
+        assert api == linking.CONTEXTS[target][0]
+        (job,) = jobs
+        assert job["original"] == native and job["webgl_pair"] == "translation"
+        assert job["names"] == ["fin"] and job["samples"] == webgl._samples(f)
+        uploads.append(job)
+        reply = {"values": expected, "version": "Mesa"}
+        if len(uploads) == 1:
+            reply["original"] = expected
+        return {job["id"]: reply}, webgl_pairs.DEVICES[target]
+
+    monkeypatch.setattr(webgl, "_readbacks", browser)
+    monkeypatch.setattr(linking, "_link_chunk", driver)
+    (good,), _ = execution.run([row])
+    assert good.runtime == webgl_pairs.device(target) and good.outcome == "supported"
+    (missing,), _ = execution.run([row])
+    assert not missing.runtime and "incomplete same-device WebGL" in missing.unrun

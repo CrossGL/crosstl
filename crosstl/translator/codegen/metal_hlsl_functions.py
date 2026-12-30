@@ -35,7 +35,7 @@ from ..ast import (
 )
 from ..refusals import MetalRefusal
 from ..semantics.host_constant_queries import DEFINED_QUERY
-from ..semantics.hub_types import call_name, is_pure_callee
+from ..semantics.hub_types import is_pure_callee
 from .array_utils import format_c_style_array_declaration, split_array_type_suffix
 from .glsl_written_globals import written_unqualified_global_ids
 from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
@@ -200,15 +200,20 @@ class MetalHlslFunctionMixin:
         for node in self.iter_ast_nodes(expr):
             if isinstance(node, AssignmentNode):
                 return False
-            if isinstance(node, FunctionCallNode):
-                name = call_name(node) or ""
-                if name in self.user_function_names or not is_pure_callee(name):
-                    return False
+            if isinstance(node, FunctionCallNode) and not self.is_value_function(
+                self.function_call_name(node)
+            ):
+                return False
             if isinstance(node, UnaryOpNode) and str(
                 getattr(node, "op", getattr(node, "operator", ""))
             ) in {"++", "--"}:
                 return False
         return True
+
+    def is_value_function(self, name):
+        """Whether ``name`` is a conversion or a built-in function that only computes a value."""
+        declared = getattr(self, "function_overloads_by_name", None) or {}
+        return bool(name) and name not in declared and is_pure_callee(name)
 
     def metal_statement_evaluated_expressions(self, stmt):
         """Expressions a simple statement evaluates exactly once."""

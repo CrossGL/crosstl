@@ -217,10 +217,14 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
     assert command[:3] == ["python", "-m", "tools.pytest_required"]
     assert {arg for arg in command if arg.startswith("tests/")} == {
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
+        "tests/test_translator/test_metal_double_overloads.py::test_metal_selected_overload",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
+        "tests/test_translator/test_metal_scaled_indices.py::test_scaled_indices_on_metal",
+        "tests/test_translator/test_metal_double_padding.py::test_zero_padding_on_metal",
         "tests/test_translator/test_metal_double_conversions.py::test_metal_conversions",
         "tests/test_translator/test_metal_double_conversions.py::test_integer_rounding_and_truncation",
         "tests/test_translator/test_metal_double_half_conversions.py::test_half_conversion_boundaries_on_metal",
+        "tests/test_translator/test_metal_integer_reciprocals.py::test_integer_reciprocal_on_metal",
         "tests/test_translator/test_metal_double_float_casts.py::test_fp8_double_boundaries_on_metal",
         "tests/test_translator/test_metal_bound_array_widths.py::test_reverse_six_elements_without_touching_padding",
     }

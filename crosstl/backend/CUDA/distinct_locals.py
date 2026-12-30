@@ -22,6 +22,7 @@ from ..common_ast import (
     StructNode,
     VariableNode,
 )
+from .function_templates import template_parameters
 from .keyword_renames import source_identifier_names
 from .record_types import parameter_name, parameter_type, walk
 
@@ -50,9 +51,16 @@ _TYPES = frozenset({"vtype", "target_type"})
 def separate_local_types(program):
     """Rename the locals of ``program`` that share their name with one of another type in the same function.
 
-    Only names that one of the declarations gives to a structure count, whose operators need reading, and constants that
-    a template argument names.
+    Only names that one of the declarations gives to a structure count, whose operators need reading, names in the
+    arguments of a call that takes a template, and constants that a template argument names.
     """
+    templates = {
+        str(function.name)
+        for field in ("functions", "kernels", "statements", "structs")
+        for item in getattr(program, field, None) or []
+        for function in _functions(item)
+        if template_parameters(function)
+    }
     records = {
         str(item.name)
         for field in ("structs", "statements")
@@ -66,7 +74,8 @@ def separate_local_types(program):
             for function in _functions(item):
                 hidden = members & _local_names(function)
                 constants = _shared_constants(function)
-                names = _shared_names(function, records) | hidden | constants
+                names = _shared_names(function, records, templates)
+                names |= hidden | constants
                 if names:
                     used = (
                         set(source_identifier_names(program)) if used is None else used
@@ -102,8 +111,9 @@ def _declares(node):
     return hasattr(node, "vtype") and isinstance(getattr(node, "name", None), str)
 
 
-def _shared_names(function, records):
-    """The names that ``function`` declares with several types, of which one is among ``records``."""
+def _shared_names(function, records, templates):
+    """The names that ``function`` declares with several types, if one is among ``records`` or a call of one of
+    ``templates`` names it."""
     types = {}
     for parameter in getattr(function, "params", None) or []:
         types.setdefault(parameter_name(parameter), set()).add(
@@ -112,13 +122,26 @@ def _shared_names(function, records):
     for node in walk(getattr(function, "body", None)):
         if _declares(node):
             types.setdefault(node.name, set()).add(str(node.vtype))
+    shared = {name for name, given in types.items() if name and len(given) > 1}
+    if not shared:
+        return shared
+    passed = {
+        name
+        for node in walk(function.body)
+        if isinstance(node, FunctionCallNode) and _callee(node) in templates
+        for name in source_identifier_names(node.args)
+    }
     return {
         name
-        for name, given in types.items()
-        if name
-        and len(given) > 1
-        and not records.isdisjoint(_NAME.findall(" ".join(given)))
+        for name in shared
+        if name in passed
+        or not records.isdisjoint(_NAME.findall(" ".join(types[name])))
     }
+
+
+def _callee(call):
+    """The name in front of the template arguments of ``call``."""
+    return str(call.name).partition("<")[0].strip()
 
 
 def _shared_constants(function):

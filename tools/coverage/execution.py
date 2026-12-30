@@ -102,6 +102,7 @@ import struct
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from . import (
@@ -114,6 +115,7 @@ from . import (
     gles_from_opencl,
     gles_vulkan,
     half_words,
+    hlsl_barrier,
     lanes,
     lowering,
     opencl_compute,
@@ -127,7 +129,7 @@ from . import (
     vulkan_draws,
     webgl,
     webgl_pairs,
-    wgsl_barrier,
+    workgroup_barrier,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
@@ -1491,7 +1493,9 @@ def _case(
                 _ROUNDING * _LARGEST_DOT,
             )
         if classification is not None:
-            return float_predicates.check_native(classification, output, _UNWRITTEN)
+            return float_predicates.check_native(
+                classification, capture[identity], _UNWRITTEN, THREADS, WORDS
+            )
         if reads_storage:
             if output.shape != (out_count,):
                 return False, {"reason": "the storage probe has an incomplete readback"}
@@ -1827,32 +1831,55 @@ def _execute(
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
         word_reference = dst_reference or half_reference
-        if lanes.wgsl_group_barrier(result.feature):
-            if not via_spirv or runtime != "vulkan-lavapipe" or result.reference:
-                skipped[index] = (
-                    "the shared word exchange needs its direct Vulkan reference"
-                )
-                continue
-            word_reference = wgsl_barrier.reference(
-                names, data, THREADS, WORDS, _UNWRITTEN
+        dxil_barrier = None
+        if lanes.checked_group_barrier(result.feature):
+            warp = (
+                runs_as == "hlsl"
+                and runtime == "d3d12-warp"
+                and not result.into
+                and result.feature.language == "hlsl"
             )
-            native, translated = (
-                wgsl_barrier.synchronized(text, _spirv_buffers(text)[0], THREADS)
-                for text in texts
+            vulkan = runs_as == "spirv" and runtime == "vulkan-lavapipe"
+            if not (warp or vulkan) or result.reference:
+                skipped[index] = "the shared word exchange needs its direct reference"
+                continue
+            word_reference = workgroup_barrier.reference(
+                result.feature.name, names, data, THREADS, WORDS, _UNWRITTEN
             )
-            if word_reference is None or not native:
-                skipped[index] = (
-                    "its native probe did not run (harness-error)\n"
-                    "Cannot verify the WGSL workgroup write, barrier and read."
+            cannot_verify = (
+                "its native probe did not run (harness-error)\n"
+                f"Cannot verify the {result.feature.name} workgroup write, barrier and read."
+            )
+            if word_reference is None:
+                skipped[index] = cannot_verify
+                continue
+            if warp:
+                # The D3D12 validator checks the signed DXIL just before dispatch.
+                dxil_barrier = partial(
+                    hlsl_barrier.synchronized,
+                    operation=result.feature.name,
+                    threads=THREADS,
                 )
-                continue
-            if translated is None:
-                skipped[index] = "cannot verify synchronization in the translated shared word exchange"
-                continue
-            if not translated:
-                # Do not dispatch a read that races another invocation's write.
-                # The native shader still has to pass an independent readback.
-                rebound[index] = LOST_BARRIER
+            else:
+                native, translated = (
+                    workgroup_barrier.synchronized(
+                        text,
+                        _spirv_buffers(text)[0],
+                        THREADS,
+                        operation=result.feature.name,
+                    )
+                    for text in texts
+                )
+                if not native:
+                    skipped[index] = cannot_verify
+                    continue
+                if translated is None:
+                    skipped[index] = "cannot verify synchronization in the translated shared word exchange"
+                    continue
+                if not translated:
+                    # Do not dispatch a read that races another invocation's write.
+                    # The native shader still has to pass an independent readback.
+                    rebound[index] = LOST_BARRIER
         if word_reference is not None:
             within, floating = None, False
         elif _cell(result):
@@ -1953,6 +1980,8 @@ def _execute(
                 update=update,
                 classification=classification if role == "native" else None,
             )
+            if dxil_barrier is not None:
+                case.dxil_barrier = dxil_barrier
             # Supply the same texels when the target widens a 1D image to a single row.
             if (
                 role == "translated"
@@ -2071,10 +2100,17 @@ def _judge(
     webgpu_words=None,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
+    dxil = (
+        not via_spirv
+        and not result.into
+        and not result.reference
+        and result.feature.language == "hlsl"
+        and lanes.checked_group_barrier(result.feature)
+    )
     lost_barrier = (
         rebound == LOST_BARRIER
-        and via_spirv
-        and lanes.wgsl_group_barrier(result.feature)
+        and (via_spirv or (result.feature.language == "spirv" and not result.into))
+        and lanes.checked_group_barrier(result.feature)
     )
     withheld = rebound and (
         lost_barrier
@@ -2086,6 +2122,25 @@ def _judge(
         return replace(result, unrun=f"the harness recorded no run of {role}")
     if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
+    if dxil:
+        for role, record in (("native", native), ("translated", translated)):
+            if record["outcome"] == "preserved" and (
+                record.get("dxilBarrier") is not True
+                or not workgroup_barrier.verified(
+                    record, f"{index:05d}-{role}", "d3d12-warp"
+                )
+            ):
+                return replace(result, unrun=f"missing verified {role} DXIL exchange")
+        if (
+            not rebound
+            and translated["outcome"] == "withheld"
+            and translated.get("case") == f"{index:05d}-translated"
+            and translated.get("runtime") == "d3d12-warp"
+            and translated.get("dxilBarrier") is False
+            and "execution" not in translated
+        ):
+            translated = None
+            lost_barrier = True
     runtime = native["runtime"]
     if webgpu_words is not None:
         runtime = _MIXED + runtime
@@ -2110,24 +2165,28 @@ def _judge(
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
     if lost_barrier:
-        if (
-            translated is not None
-            or runtime != "vulkan-lavapipe"
-            or native.get("case") != f"{index:05d}-native"
-            or (native.get("execution") or {}).get("status") != "executed"
-            or native["execution"].get("runtime") != runtime
-            or not all(
-                native.get(k) is True
-                for k in ("numericalMatch", "inputUnchanged", "outputGuardIntact")
+        if translated is not None or (
+            not dxil
+            and not workgroup_barrier.verified(
+                native, f"{index:05d}-native", "vulkan-lavapipe"
             )
         ):
             return replace(
                 result, unrun="the shared word exchange lacks verified native results"
             )
+        memory = (
+            "combined workgroup and storage"
+            if result.feature.name == workgroup_barrier.COMBINED
+            else (
+                "storage"
+                if result.feature.name in workgroup_barrier.STORAGE
+                else "workgroup"
+            )
+        )
         detail = (
             f"{where}, the translation {LOST_BARRIER}\n"
-            "The native exchange matched every lane. The translated SPIR-V lacks a "
-            "workgroup memory barrier between the write and read, so it was not dispatched."
+            f"The native exchange matched every lane. The translated {'DXIL' if dxil else 'SPIR-V'} lacks a "
+            f"{memory} memory barrier between the write and read, so it was not dispatched."
         )
         # Only the native shader ran. Keep the diagnostic and replay host
         # without counting this as an executed pair.

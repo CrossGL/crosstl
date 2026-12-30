@@ -6,6 +6,7 @@ from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
 from ..common_ast import InitializerListNode
 from ..compound_literals import CompoundLiteralMixin
+from ..CUDA.anonymous_members import reach_anonymous_members
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.array_parameters import adjust_array_parameters
 from ..CUDA.array_pointers import pointed_array
@@ -713,6 +714,9 @@ class HipToCrossGLConverter(
             self.collect_generated_matrix_helper_types(ast_node),
         )
         drop_unused_static_variants(ast_node)
+        reach_anonymous_members(
+            ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
+        )
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import, "HIP")
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         construct_unions_of_statements(

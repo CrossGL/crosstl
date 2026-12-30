@@ -1,11 +1,13 @@
 """A missing verdict can be investigated independently of translation defects."""
 
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
 from tools.coverage import report
+from tools.coverage.model import Feature, Result
 from tools.tracker import engine, text
 from tools.tracker.model import Issue, items_of
 from tools.tracker.sources import probes
@@ -207,6 +209,56 @@ def test_native_execution_requires_the_same_probe_and_device_even_after_compilat
         language="hlsl",
     )
     (close,) = _plan(_rows(fixed), issue)
+    assert close.kind == "close"
+
+
+def test_alternate_slang_compilers_explain_an_unmeasured_vulkan_probe(tmp_path):
+    def result(name, target):
+        feature = Feature("slang", "function", name, None, target=target)
+        return Result(feature, "input", "supported", validator="slangc", unrun=INVALID)
+
+    cuda = result("cudaBlockIdx", "cuda")
+    hlsl = result("InterlockedCompareExchangeFloatBitwise", "hlsl")
+    entries = [report._verdict(r) for r in (cuda, hlsl)]
+    assert [f["validation_target"] for f in entries] == ["cuda", "hlsl"]
+    for other in (
+        result("abs", ""),
+        replace(cuda, into="hlsl"),
+        replace(cuda, outcome="untested"),
+        replace(cuda, validator=""),
+    ):
+        assert "validation_target" not in report._verdict(other)
+
+    def row(*features):
+        return {
+            **_row(*features, language="slang", direction="input"),
+            "validator": "slangc",
+        }
+
+    data = coverage_report(row(*entries))
+    for name, contents in report.site(data).items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(contents)
+    scan = probes.rows(report.load(tmp_path / "coverage.json"), "o/r")
+    (finding,) = scan.findings
+    assert finding.key == "probe/slang/runtime/vulkan-lavapipe"
+    assert "checked as HLSL by dxc" in finding.body
+    assert "checked as CUDA by nvcc" in finding.body
+    assert finding.weight == 2
+    issue = _issue(finding)
+    assert not _plan(scan, issue)
+    legacy = [{k: v for k, v in f.items() if k != "validation_target"} for f in entries]
+    (old,) = _rows(row(*legacy)).findings
+    assert items_of(old.body) == items_of(finding.body)
+    for target in (None, [], "unknown", "cuda\nuntrusted"):
+        (unrelated,) = _rows(row(dict(entries[0], validation_target=target))).findings
+        assert "checked as" not in unrelated.body and "untrusted" not in unrelated.body
+    (mismatch,) = _rows(row(dict(entries[0], validator="other"))).findings
+    assert "checked as" not in mismatch.body
+    assert not _plan(_rows(row(_supported(cuda.feature.name))), issue)
+    measured = [dict(f, unrun=[], runtime="vulkan-lavapipe") for f in entries]
+    (close,) = _plan(_rows(row(*measured)), issue)
     assert close.kind == "close"
 
 
@@ -1369,6 +1421,81 @@ def test_failed_reference_checks_share_a_row_issue_and_need_proof_of_recovery(me
     assert not _plan(_matrix(other), _issue(matrix_failure))
     restored = _runtime_cell("wgsl", measured, source="hlsl")
     assert _plan(_matrix(restored), _issue(matrix_failure))[0].kind == "close"
+
+
+@pytest.mark.parametrize(
+    "source,name,targets",
+    [
+        ("glsl", "imageStore", ("gles", "spirv", "wgsl")),
+        ("gles", "imageStore", ("glsl", "spirv", "wgsl")),
+        ("wgsl", "textureStore", ("glsl", "gles", "spirv")),
+    ],
+)
+def test_one_native_image_store_failure_keeps_every_vulkan_comparison(
+    source, name, targets
+):
+    host = "vulkan-lavapipe"
+
+    def scan(*features):
+        return _matrix(
+            *(
+                _runtime_cell(target, feature, source=source)
+                for target, feature in zip(targets, features)
+            )
+        )
+
+    # Different first bad texels should not split one source issue by target.
+    reason = f"on {host}, its native probe diverged from the expected output"
+    failed = scan(
+        *(_supported(name, unrun=[f"{reason}\nincorrect pixel {i}"]) for i in range(3))
+    )
+    (finding,) = failed.findings
+    assert finding.key == f"pair-check/{source}/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/{source}/{target}/function/{name}" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(failed, issue)
+    passed = _supported(name, runtime=host)
+    assert not _plan(scan(passed, passed), issue)
+    assert not _plan(scan(passed, passed, _supported(name)), issue)
+    assert not _plan(
+        scan(passed, passed, _supported(name, runtime="opengl-llvmpipe")), issue
+    )
+    (closed,) = _plan(scan(passed, passed, passed), issue)
+    assert closed.kind == "close"
+
+
+def test_image_store_attribution_requires_a_direct_vulkan_output_check():
+    host = "vulkan-lavapipe"
+    reason = f"on {host}, its native probe diverged from the expected output"
+    failed = _supported("imageStore", unrun=[f"{reason}\nincorrect pixel"])
+
+    def scan(feature, source="glsl"):
+        return _matrix(_runtime_cell("wgsl", feature, source=source))
+
+    assert not scan(failed | {"unrun": [reason]}).findings
+    assert not scan(failed | {"runtime": host}).findings
+    for fault in (
+        scan(failed, "cuda"),
+        scan(failed | {"name": "textureStore"}),
+        scan(failed | {"category": "type"}),
+        scan(
+            failed | {
+                "unrun": [
+                    f"on {host}, its native probe changed an input or the output guard"
+                ]
+            }
+        ),
+        scan(failed | {"unrun": [TRANSLATED]}),
+    ):
+        (finding,) = fault.findings
+        assert finding.key == f"pair-check/wgsl/runtime/{host}"
+    other = "opengl-llvmpipe"
+    (finding,) = scan(
+        failed | {"unrun": [failed["unrun"][0].replace(host, other)]}
+    ).findings
+    assert finding.key == f"pair-check/wgsl/runtime/{other}"
 
 
 def test_reference_reports_distinguish_sources_and_require_consistent_evidence():

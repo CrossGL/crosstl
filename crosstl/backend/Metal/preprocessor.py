@@ -186,6 +186,7 @@ from .preprocessing.struct_methods import MetalStructMethodMixin
 from .preprocessing.struct_scoped_aliases import MetalStructScopedAliasMixin
 from .preprocessing.struct_specializations import MetalStructSpecializationMixin
 from .preprocessing.support import (
+    CALL_CONTINUATION_RE,
     CLANG_FEATURE_TEST_MACROS,
     CONTAINING_SPAN_CACHE_LIMIT,
     DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
@@ -196,7 +197,6 @@ from .preprocessing.support import (
     METAL_PREDEFINED_MACROS,
     METAL_STRING_EXPRESSION_PATTERN,
     PRESERVED_INCLUDE_SENTINEL,
-    SCAN_STOP_RE,
     SOURCE_ANALYSIS_CACHE_LIMIT,
     MetalMacroExpansionError,
     MetalStatelessGlobalElisionError,
@@ -296,7 +296,6 @@ __all__ = [
     "MetalTemplateSpecializationError",
     "MetalTypeTraitError",
     "PRESERVED_INCLUDE_SENTINEL",
-    "SCAN_STOP_RE",
     "SOURCE_ANALYSIS_CACHE_LIMIT",
     "discover_metal_entry_points",
 ]
@@ -1905,11 +1904,10 @@ class MetalPreprocessor(
     ) -> Optional[Tuple[int, str]]:
         # Most identifiers cannot start a call. Keep comments before subscripts,
         # which the nested receiver scan accepts along with whitespace.
-        j = ident_end
-        while j < len(code) and code[j].isspace():
-            j += 1
-        if not code.startswith(("(", "{", "<", "::", ".", "->", "[", "/*", "//"), j):
+        continuation = CALL_CONTINUATION_RE.match(code, ident_end)
+        if continuation is None:
             return None
+        j = continuation.start("next")
         if self._is_member_identifier_context(code, ident_start):
             return None
 

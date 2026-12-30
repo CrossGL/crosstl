@@ -91,6 +91,45 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
     _assert_draws(cases, expected)
 
 
+def test_highp_math_draws_the_original_on_both_devices():
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        for name in ("acos", "pow"):
+            row = pairs.run_pair(
+                _catalog("webgl")[name], "webgl", target, _catalog(target)[name]
+            )
+            assert execution.executable(row), row
+            native, shader = row.sources
+            store = "outp[i] = r;"
+            assert store in shader and store in native
+            # Rotate all three lanes in just the translation, then in both
+            # programs. Agreement between bad shaders cannot establish a pass.
+            bad = "outp[i] = r.zxy;"
+            changed = shader.replace(store, bad)
+            # A one-bit difference on only one component must also fail,
+            # even though it fits within the native reference bounds.
+            adjacent = shader.replace(
+                store, "r.x = uintBitsToFloat(floatBitsToUint(r.x) + 1u); " + store
+            )
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, changed)),
+                    replace(row, sources=(native, adjacent)),
+                    replace(row, sources=(native.replace(store, bad), changed)),
+                )
+            )
+            expected.extend(
+                (
+                    (target, "pass"),
+                    (target, execution.DIVERGED),
+                    (target, execution.DIVERGED),
+                    (target, "native"),
+                )
+            )
+    _assert_draws(cases, expected)
+
+
 def test_projected_parameter_blocks_on_the_real_browser_and_both_egl_contexts():
     changes = (
         ("uniform-buffer", "fin[i] * scale", "fin[i] + scale", execution.DIVERGED),
@@ -400,7 +439,10 @@ def _assert_draws(cases, expected):
         )
         if expect == "pass":
             assert row.outcome == "supported", row
-            if row.feature.name in {"dFdx", "dFdy", "fwidth"}:
+            if row.feature.name in {"acos", "pow"}:
+                assert "unchanged WebGL shader" in row.detail
+                assert "of 64 components" in row.detail
+            elif row.feature.name in {"dFdx", "dFdy", "fwidth"}:
                 assert "uniform derivative" in row.detail
                 assert "varying derivative" in row.detail
             elif row.companion_sources:
