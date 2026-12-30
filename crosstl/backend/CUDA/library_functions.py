@@ -2,10 +2,10 @@
 
 NVIDIA's headers declare many small functions on packed integers and half-precision values. The importers write the
 common ones as CrossGL expressions. The definition of each other one is CUDA source (:mod:`.packed_integers`,
-:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`, :mod:`.matrix_instructions`,
-:mod:`.ptx_instructions`), and :func:`define_library_functions` reads it with the program: ``__vsubss4(a, b)`` calls the
-function ``cgl_vsubss4``, because GLSL and C++ reserve names with two underscores. A function that the program defines
-itself stays the one it calls.
+:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.scalar_functions`, :mod:`.complex_functions`,
+:mod:`.matrix_instructions`, :mod:`.ptx_instructions`), and :func:`define_library_functions` reads it with the program:
+``__vsubss4(a, b)`` calls the function ``cgl_vsubss4``, because GLSL and C++ reserve names with two underscores. A
+function that the program defines itself stays the one it calls.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from .ptx_instructions import (
     ptx_function_name,
     ptx_instruction_definition,
 )
+from .scalar_functions import scalar_definition
 from .value_conversions import PAIR_CONVERSIONS
 
 __all__ = ["define_library_functions", "drop_inlined_instructions"]
@@ -67,6 +68,7 @@ def _definition(name, bfloat):
         or half_definition(name, bfloat)
         or math_definition(name)
         or complex_definition(name)
+        or scalar_definition(name)
     )
 
 

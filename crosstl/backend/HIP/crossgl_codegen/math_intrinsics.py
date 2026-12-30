@@ -120,6 +120,7 @@ class HipMathIntrinsicMixin:
             "__exp10f": ("pow", 1),
             "__frsqrt_rn": ("inversesqrt", 1),
             "__fsqrt_rn": ("sqrt", 1),
+            "__log10f": ("log10", 1),
             "__log2f": ("log2", 1),
             "__logf": ("log", 1),
             "__powf": ("pow", 2),

@@ -515,6 +515,7 @@ class CudaImportIntrinsicMixin:
             "__fsqrt_ru": ("sqrt", 1),
             "__fsqrt_rz": ("sqrt", 1),
             "__expf": ("exp", 1),
+            "__log10f": ("log10", 1),
             "__log2f": ("log2", 1),
             "__logf": ("log", 1),
             "__powf": ("pow", 2),

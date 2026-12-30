@@ -19,10 +19,12 @@ Each entry defines a function of the CUDA Math API with the arithmetic of the on
 
 from __future__ import annotations
 
+from .double_functions import DOUBLE_FUNCTIONS
+
 __all__ = ["math_definition"]
 
 _HEAD = "static __device__ {result} {name}({parameters}) {{ {body} }}\n"
-# Type -> suffix of its literals and functions, 2^a, 2^-a, 2^b and 2^-b that scale small and large operands, and the
+# Type -> how far ``jn`` starts above its order, suffix of its literals and functions, 2^a, 2^-a, 2^b and 2^-b that scale small and large operands, and the
 # bounds between which squares are safe.
 _FLOATS = {
     "float": {
@@ -33,6 +35,7 @@ _FLOATS = {
         "from_down": "1.1805916207174113e21f",
         "small": "8.673617379884035e-19f",
         "large": "1.152921504606847e18f",
+        "steps": "40.0f",
     },
     "double": {
         "S": "",
@@ -42,6 +45,7 @@ _FLOATS = {
         "from_down": "4.149515568880993e180",
         "small": "3.054936363499605e-151",
         "large": "3.273390607896142e150",
+        "steps": "160.0",
     },
 }
 
@@ -97,6 +101,28 @@ _BOTH = {
     "rhypot": ("{T}", "{T} a, {T} b", _norm("ab", True)),
     "norm": ("{T}", "int dim, const {T}* p", _pointer_norm()),
     "rnorm": ("{T}", "int dim, const {T}* p", _pointer_norm(True)),
+    "jn": (
+        "{T}",
+        "int n, {T} x",
+        "if (n < 0) return NAN; if (n == 0) return j0{S}(x); if (n == 1) return j1{S}(x); {T} ax = fabs{S}(x); "
+        "if (ax == 0.0{S} || isinf(ax)) return 0.0{S}; {T} r; {T} step = 2.0{S} / ax; "
+        "if (ax > ({T})n) {{ {T} before = j0{S}(ax); r = j1{S}(ax); "
+        "for (int i = 1; i < n; i++) {{ {T} next = ({T})i * step * r - before; before = r; r = next; }} }} "
+        "else {{ int top = 2 * ((n + (int)sqrt{S}({steps} * ({T})n)) / 2); bool odd = false; {T} after = 0.0{S}; "
+        "{T} value = 1.0{S}; {T} sum = 0.0{S}; r = 0.0{S}; "
+        "for (int i = top; i > 0; i--) {{ {T} next = ({T})i * step * value - after; after = value; value = next; "
+        "if (fabs{S}(value) > 1e10{S}) {{ value *= 1e-10{S}; after *= 1e-10{S}; r *= 1e-10{S}; sum *= 1e-10{S}; }} "
+        "if (odd) sum += value; odd = !odd; if (i == n) r = after; }} "
+        "r = r / (2.0{S} * sum - value); }} return (x < 0.0{S} && (n & 1) != 0) ? -r : r;",
+    ),
+    "yn": (
+        "{T}",
+        "int n, {T} x",
+        "if (n < 0 || x < 0.0{S}) return NAN; if (n == 0) return y0{S}(x); if (n == 1) return y1{S}(x); "
+        "if (x == 0.0{S}) return -INFINITY; {T} step = 2.0{S} / x; {T} before = y0{S}(x); {T} r = y1{S}(x); "
+        "for (int i = 1; i < n && !isinf(r); i++) {{ {T} next = ({T})i * step * r - before; before = r; r = next; }} "
+        "return r;",
+    ),
     "lrint": ("long int", "{T} x", "return (long int)rint{S}(x);"),
     "llrint": ("long long int", "{T} x", "return (long long int)rint{S}(x);"),
     "lround": ("long int", "{T} x", "return (long int)round{S}(x);"),
@@ -238,28 +264,6 @@ _FUNCTIONS = {
         "float x",
         _modified_bessel(f"x * ({_I1_CENTRE})", _I1_TAIL, "x < 0.0f ? -r : r"),
     ),
-    "jnf": (
-        "float",
-        "int n, float x",
-        "if (n < 0) return NAN; if (n == 0) return j0f(x); if (n == 1) return j1f(x); float ax = fabsf(x); "
-        "if (ax == 0.0f || isinf(ax)) return 0.0f; float r; float step = 2.0f / ax; "
-        "if (ax > (float)n) { float before = j0f(ax); r = j1f(ax); "
-        "for (int i = 1; i < n; i++) { float next = (float)i * step * r - before; before = r; r = next; } } "
-        "else { int top = 2 * ((n + (int)sqrtf(40.0f * (float)n)) / 2); bool odd = false; float after = 0.0f; "
-        "float value = 1.0f; float sum = 0.0f; r = 0.0f; "
-        "for (int i = top; i > 0; i--) { float next = (float)i * step * value - after; after = value; value = next; "
-        "if (fabsf(value) > 1e10f) { value *= 1e-10f; after *= 1e-10f; r *= 1e-10f; sum *= 1e-10f; } "
-        "if (odd) sum += value; odd = !odd; if (i == n) r = after; } "
-        "r = r / (2.0f * sum - value); } return (x < 0.0f && (n & 1) != 0) ? -r : r;",
-    ),
-    "ynf": (
-        "float",
-        "int n, float x",
-        "if (n < 0 || x < 0.0f) return NAN; if (n == 0) return y0f(x); if (n == 1) return y1f(x); "
-        "if (x == 0.0f) return -INFINITY; float step = 2.0f / x; float before = y0f(x); float r = y1f(x); "
-        "for (int i = 1; i < n && !isinf(r); i++) { float next = (float)i * step * r - before; before = r; r = next; } "
-        "return r;",
-    ),
     "__fns": (
         "unsigned int",
         "unsigned int mask, unsigned int base, int offset",
@@ -279,6 +283,7 @@ _FUNCTIONS = {
         "return mulhi(a, b);",
     ),
 }
+_FUNCTIONS.update(DOUBLE_FUNCTIONS)
 for _stem, _parts in _BOTH.items():
     for _type, _values in _FLOATS.items():
         _name = _stem + ("f" if _type == "float" else "")
