@@ -1,6 +1,7 @@
 """Browser readbacks require two WebGL draws and an independently checked native result."""
 
 import json
+import math
 import os
 import re
 from dataclasses import replace
@@ -916,7 +917,10 @@ def test_webgl_texture_bindings_projections_mips_and_texels():
     assert not results[-1].runtime and "native probe diverged" in results[-1].unrun
 
 
-@pytest.mark.parametrize(("name", "tolerance"), [("cos", 2**-12), ("atan", 2**-19)])
+@pytest.mark.parametrize(
+    ("name", "tolerance"),
+    [("cos", 2**-12), ("asin", 2**-11), ("atan", 2**-11), ("exp", 2**-19)],
+)
 def test_webgl_math_requires_an_accurate_native_draw_and_exact_translation(
     name, tolerance
 ):
@@ -954,6 +958,26 @@ def test_webgl_math_requires_an_accurate_native_draw_and_exact_translation(
         result = judge(bad, bad)
         assert not result.runtime and "native probe diverged" in result.unrun
         assert f"Component {slot} " in result.unrun
+
+
+def test_webgl_math_accepts_the_arcsine_of_mesa():
+    from tools.coverage import webgl_math, webgl_vectors
+
+    def approximation(x):
+        # `asin_expr` in Mesa's src/compiler/glsl/builtin_functions.cpp.
+        a, half = abs(x), math.pi / 2
+        factor = half + a * (math.pi / 4 - 1 + a * (0.086566724 - a * 0.03102955))
+        return math.copysign(half - math.sqrt(1 - a) * factor, x)
+
+    _, expected = webgl_vectors.cases()["asin"]
+    native = [
+        value if slot % 4 == 3 else approximation(math.sin(value))
+        for slot, value in enumerate(expected)
+    ]
+    assert native != expected
+    assert webgl_math.native_difference("asin", native, expected) is None
+    native[4] *= 1.001
+    assert webgl_math.native_difference("asin", native, expected) == 4
 
 
 def test_webgl_invariant_requires_the_same_live_position_member():

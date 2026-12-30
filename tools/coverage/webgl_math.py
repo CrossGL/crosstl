@@ -25,6 +25,13 @@ _UNARY = {
 }
 _UNARY.update(exp2=lambda x: 2**x, inversesqrt=lambda x: 1 / math.sqrt(x))
 _BINARY = {"atan": math.atan2, "pow": math.pow}
+# GLSL leaves the precision of the trigonometric functions undefined, and drivers
+# approximate them by polynomials. Mesa's `asin` is off by up to 0.04 % on these
+# samples, and 2**-11 allows 0.05 %.
+_TOLERANCES = {
+    **dict.fromkeys(("asin", "atan"), 2**-11),
+    **dict.fromkeys(("acos", "cos", "sin", "tan"), 2**-12),
+}
 UNARY = frozenset(_UNARY.keys() | {"normalize"})
 BINARY = frozenset(_BINARY)
 NAMES = UNARY | BINARY
@@ -62,10 +69,9 @@ def values(k):
 
 def native_difference(name, values, expected):
     """Locate the first component outside the native reference envelope."""
-    # All arithmetic references are finite and nonzero. The polynomial angle
-    # approximations need more headroom than the other builtins. Apply these
-    # bounds only to the native probe and keep the fourth channel exact.
-    tolerance = 2**-12 if name in {"acos", "cos", "sin", "tan"} else 2**-19
+    # All arithmetic references are finite and nonzero. Apply these bounds only
+    # to the native probe and keep the fourth channel exact.
+    tolerance = _TOLERANCES.get(name) or 2**-19
     for i, (value, reference) in enumerate(zip(values, expected)):
         bound = 0 if i % 4 == 3 else abs(reference) * tolerance
         if (

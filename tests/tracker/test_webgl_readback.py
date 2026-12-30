@@ -168,15 +168,15 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
 
 
 def _math(target, name="asin", *, valid=False):
-    """First Mesa discrepancies from the unmodified highp WebGL references."""
+    """A draw of the unmodified WebGL reference that leaves the bound of a native probe."""
     feature = Feature("webgl", "function", name, None, crossgl=name, stage="fragment")
     row = Result(feature, "pair", "supported", into=target)
     expected = webgl_vectors.cases()[name][1]
     native = expected.copy()
     if not valid:
         slot, value = {
-            "asin": (0, -1.2157654762268066),
-            "atan": (1, -0.18998761475086212),
+            "asin": (0, -1.2177654762268066),
+            "atan": (1, -0.18968761475086212),
         }[name]
         native[slot] = value
     return webgl._judge(
@@ -250,8 +250,8 @@ def test_native_math_requires_matching_reference_arithmetic_and_device():
         replace(row, unrun=row.unrun.replace("component 0", "component 00")),
         replace(row, unrun=row.unrun.replace("host arithmetic", "the browser")),
         replace(row, unrun=row.unrun.replace(expected, "-10.0")),
-        replace(row, unrun=row.unrun.replace("-1.2157654762268066", expected)),
-        replace(row, unrun=row.unrun.replace("-1.2157654762268066", "nan")),
+        replace(row, unrun=row.unrun.replace("-1.2177654762268066", expected)),
+        replace(row, unrun=row.unrun.replace("-1.2177654762268066", "nan")),
         replace(row, unrun=row.unrun[:-1]),
         _math("glsl", valid=True),
     ):
