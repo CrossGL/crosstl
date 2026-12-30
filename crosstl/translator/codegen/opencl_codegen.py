@@ -54,6 +54,7 @@ from .opencl_layouts import OpenCLLayoutMixin, member_declaration, support_types
 from .opencl_matrices import OpenCLMatrixMixin, matrix_from_name
 from .opencl_memory import ADDRESS_SPACES, OpenCLMemoryMixin
 from .opencl_names import cl_name
+from .opencl_pointer_writes import pointer_sources
 from .opencl_refusals import OpenCLLoweringRefused, refuse
 from .opencl_resources import (
     RESOURCE_KINDS,
@@ -321,6 +322,7 @@ class OpenCLCodeGen(
         self.function_order = []
         # The pointer parameters that functions write through, found when a call first passes a pointer.
         self.pointer_writes = None
+        self.pointer_sources = {}
         self.signatures = {}
         self.captures = {}
         self.helpers = {}
@@ -1168,6 +1170,7 @@ class OpenCLCodeGen(
         node = self.functions[name]
         return_type, parameters = self.signatures[name]
         self.current_function = name
+        self.pointer_sources = pointer_sources(node)
         self.return_type = return_type
         self.in_compute = True
         self.push_scope()
@@ -1220,6 +1223,7 @@ class OpenCLCodeGen(
         if name in {cl_name(f) for f in self.functions}:
             refuse(f"stage: the kernel name '{name}' is also a function's")
         self.current_function = None
+        self.pointer_sources = pointer_sources(entry)
         self.return_type = VOID
         self.in_compute = True
         self.push_scope()
@@ -1281,6 +1285,7 @@ class OpenCLCodeGen(
             refuse(f"stage: the compute entry '{entry.name}' returns a value")
         name = "compute_main" if entry.name == "main" else cl_name(entry.name)
         self.current_function = None
+        self.pointer_sources = pointer_sources(entry)
         self.return_type = VOID
         self.in_compute = True
         self.push_scope()

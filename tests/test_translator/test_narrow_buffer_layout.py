@@ -21,6 +21,7 @@ from crosstl.translator.semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
 )
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 
 COUNT = 8
 PIXEL = np.dtype([("a", "u1"), ("b", "u1"), ("c", "<u2"), ("d", "<u4")])
@@ -112,7 +113,7 @@ def _run(tmp_path, code, *arrays, backend="opengl"):
         capture_output=True,
         text=True,
         timeout=120,
-        env=dict(provisioned.env),
+        env=vulkan_environment(dict(provisioned.env)),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return [

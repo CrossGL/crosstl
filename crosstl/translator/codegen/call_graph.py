@@ -275,6 +275,7 @@ class CallGraph:
                     if self._declared_accepts(
                         self.functions[index], argument_types, argument_nodes
                     )
+                    and not self._takes_structure(self.functions[index], argument_types)
                 ]
                 return declared or matching
         return candidates
@@ -329,6 +330,16 @@ class CallGraph:
             if name in self.scope.structs and name not in self.by_name:
                 return A.NamedType(name)
         return declared
+
+    def _takes_structure(self, function, argument_types):
+        """Whether a number or vector meets a parameter that is a structure, as in ``put(v.y)`` with ``put(A v)``."""
+        return any(
+            argument_type is not None
+            and getattr(_parameter_type(parameter), "name", None) in self.scope.structs
+            for parameter, argument_type in zip(
+                function.parameters or [], argument_types
+            )
+        )
 
     @staticmethod
     def _declared_accepts(function, argument_types, argument_nodes):
@@ -391,6 +402,14 @@ class CallGraph:
                     return None
         return calls
 
+    def self_call_nodes(self):
+        """The call nodes that may reach the function they stand in, by ``id``."""
+        return {
+            id(call): call
+            for index, sites in enumerate(self.call_sites)
+            for call in sites.get(index, ())
+        }
+
     @staticmethod
     def _signature(function):
         keys = tuple(
@@ -444,10 +463,11 @@ def _end_guarded_cycles(program, graph, found):
 
 def end_guarded_recursion(program):
     """Unroll the call cycles of ``program`` that the guards of their calls end (:mod:`.guarded_recursion`), for a
-    target that refuses the others itself."""
-    if isinstance(program, A.ShaderNode):
-        graph = CallGraph(program)
-        _end_guarded_cycles(program, graph, graph.find_cycle())
+    target that refuses the others itself. Returns the call graph that is left."""
+    if not isinstance(program, A.ShaderNode):
+        return None
+    graph = CallGraph(program)
+    return _end_guarded_cycles(program, graph, graph.find_cycle())[0]
 
 
 def validate_recursion_free(program, target):

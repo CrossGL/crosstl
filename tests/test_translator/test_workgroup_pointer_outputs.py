@@ -13,7 +13,7 @@ from crosstl.translator.codegen.directx_values import (
 from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParameterError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
-from tests.kernel_value_helpers import run_code
+from tests.kernel_value_helpers import kernel_values, run_code
 from tests.metal_compiler import compile_where_available
 from tests.metal_compute_dispatch import dispatch_word_buffer
 
@@ -242,10 +242,35 @@ extern "C" __global__ void large(int* data) {
     compile_where_available(tmp_path, code)
 
 
-def test_metal_keeps_a_helper_that_writes_through_an_aliased_output(tmp_path):
-    source = ALIASED.replace("*b = right;", "*b = right; (*a)[0] = 4;")
-    with pytest.raises(MetalLoweringRefused, match="points to a generic pointer"):
-        _translate(tmp_path, source, "metal")
+@pytest.mark.parametrize(
+    "source, buffers, expected",
+    [
+        (
+            ALIASED.replace("*b = right;", "*b = right; (*a)[0] = 4;"),
+            [[3, 5, 11, 0, 0]],
+            [3, 5, 11, 3, 16],
+        ),
+        (
+            REPEATED.replace("*out = tile;", "*out = tile; tile[1] = 7;", 1),
+            [[3, 5, 11], [0, 0, 0]],
+            [7, 5, 11],
+        ),
+        (
+            REPEATED.replace("first(&c);", "if (src[1]) { first(&c); }"),
+            [[3, 5, 11], [0, 0, 0]],
+            [3, 5, 11],
+        ),
+    ],
+    ids=["aliased-output", "other-side-effect", "conditional-call"],
+)
+def test_metal_writes_out_calls_with_other_effects(tmp_path, source, buffers, expected):
+    # Metal output is read back, because no Metal device runs here.
+    code = _translate(tmp_path, source, "metal")
+    compile_where_available(tmp_path, code)
+    words = [("i", words) for words in buffers]
+    options = {"threadgroup_size": [1, 1, 1]}
+    result = kernel_values(tmp_path, code, "vulkan", words, 1, source_options=options)
+    assert result[-1] == expected
 
 
 @pytest.mark.parametrize(
@@ -260,7 +285,7 @@ def test_metal_keeps_a_helper_that_writes_through_an_aliased_output(tmp_path):
     ],
     ids=["other-side-effect", "conditional-call", "unused-argument-effect"],
 )
-@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx", "metal"])
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
 def test_partial_lowering_cannot_drop_a_call_or_an_effect(tmp_path, source, target):
     if target == "opengl":
         error, reason = (
@@ -272,9 +297,17 @@ def test_partial_lowering_cannot_drop_a_call_or_an_effect(tmp_path, source, targ
             DirectXPrivatePointerParameterError,
             "unlowered private pointer local|no provable bounded span",
         )
-    elif target == "metal":
-        error, reason = MetalLoweringRefused, "points to a generic pointer"
     else:
         error, reason = SpirvLoweringRefused, "points to a generic pointer"
     with pytest.raises(error, match=reason):
         _translate(tmp_path, source, target)
+
+
+def test_metal_refuses_pointers_to_unknown_memory(tmp_path):
+    source = (
+        REPEATED.replace("first(int** out)", "first(int** out, int** unused)")
+        .replace("first(&a);", "int i = 0; int* extra[2]; first(&a, &extra[i++]);")
+        .replace("first(&c);", "first(&c, &extra[1]);")
+    )
+    with pytest.raises(MetalLoweringRefused, match="'run.extra' points into"):
+        _translate(tmp_path, source, "metal")

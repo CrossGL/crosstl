@@ -18,7 +18,7 @@ from .. import ast as A
 from ..float_limit_constants import float_limit_constant
 from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
-from .builtin_results import builtin_result, matrix_vector_product
+from .builtin_results import builtin_result, matrix_value, matrix_vector_product
 from .constant_buffers import constant_buffer_element
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
@@ -229,6 +229,8 @@ SAME_AS_ARGUMENTS = frozenset(
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {f"atomic{name}" for name in ("Load", "Add", "Sub", "Min", "Max", "And", "Or")}
+    | {"atomicXor", "atomicExchange", "atomicCompSwap", "atomicCompareExchange"}
     | {
         f"{name}{detail}"
         for name in ("dFdx", "dFdy", "fwidth")
@@ -699,7 +701,7 @@ class TypeScope:
             lanes = max(left.lanes if left else 1, right.lanes if right else 1)
             return BOOL.with_lanes(lanes)
         if op == "*" and (left is None) != (right is None):
-            return matrix_vector_product(self, expr.left, expr.right)
+            return matrix_vector_product(self, expr.left, expr.right, (left, right))
         kept = _narrow_result(op, left, right) if self.keeps_narrow else None
         return kept or component_result(op, left, right)
 
@@ -713,9 +715,10 @@ class TypeScope:
             if matrix is not None:
                 return matrix
         value = self.infer(expr.array_expr)
-        if value is not None and value.lanes > 1:
-            return value.scalar
-        return None
+        if value is None:
+            matrix = matrix_value(self, expr.array_expr)
+            return None if matrix is None else matrix[0]
+        return value.scalar if value.lanes > 1 else None
 
     def _infer_member(self, object_expr, member, member_expr):
         if member_expr is not None:
@@ -1041,6 +1044,13 @@ def _matrix_column(node):
         return None
     prefix, columns, rows = named.groups()
     return _MATRIX_ELEMENTS[prefix].with_lanes(int(rows or columns))
+
+
+def _matrix_columns(node):
+    """The number of columns of the matrix type ``node``."""
+    if isinstance(node, A.MatrixType):
+        return int(node.cols)
+    return int(_GLSL_MATRIX.fullmatch(str(node.name)).group(2))
 
 
 def _transposed(node):

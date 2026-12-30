@@ -15,7 +15,6 @@ import struct
 from ..ast import LiteralNode
 
 HELPER_NAME = "cgl_f32_from_bits"
-HELPER = f"fn {HELPER_NAME}(bits: u32) -> f32 {{\n    return bitcast<f32>(bits);\n}}"
 EXPONENT_MASK = 0x7F800000
 
 
@@ -59,7 +58,17 @@ def wgsl_f32_literal_from_bits(value):
 
 def wgsl_runtime_f32_from_bits(codegen, rendered):
     """``rendered``, a ``u32`` or ``i32`` value, reinterpreted as ``f32`` through the run-time helper."""
+    # A module function can also be hidden by a parameter or a local at its call site. Use the
+    # emitted names, including escaped identifiers and overload suffixes, in each lexical scope.
+    used = set(codegen._function_signature_identifier_names.values())
+    used.update(codegen._type_identifier_names.values())
+    used.update(codegen._module_identifier_names.values())
+    for scope in codegen._identifier_alias_scopes:
+        used.update(scope.values())
+    name = codegen.unique_wgsl_identifier(HELPER_NAME, used)
     helpers = codegen._half_conversion_helpers
-    if HELPER_NAME not in helpers:
-        helpers[HELPER_NAME] = HELPER
-    return f"{HELPER_NAME}(bitcast<u32>({rendered}))"
+    if name not in helpers:
+        helpers[name] = (
+            f"fn {name}(bits: u32) -> f32 {{\n    return bitcast<f32>(bits);\n}}"
+        )
+    return f"{name}(bitcast<u32>({rendered}))"

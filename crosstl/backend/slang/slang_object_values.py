@@ -8,6 +8,7 @@ import re
 from .slang_atomic_type_import import (
     atomic_element,
 )
+from .slang_expression_types import matrix_parts
 from .slang_object_nodes import (
     ObjectProblem,
     node_name,
@@ -19,6 +20,7 @@ from .slang_type_names import (
     evaluated,
     vector_parts,
 )
+from .slang_value_lists import ListImport
 from .SlangAst import (
     AssignmentNode,
     CastNode,
@@ -27,7 +29,6 @@ from .SlangAst import (
     MemberAccessNode,
     MethodCallNode,
     VariableNode,
-    VectorConstructorNode,
 )
 
 __all__ = ["ValueImport"]
@@ -36,7 +37,7 @@ OPTIONAL = "Optional"
 _MAX_ELEMENTS = 4096
 
 
-class ValueImport:
+class ValueImport(ListImport):
     """Methods of the importer in :mod:`.slang_object_import`."""
 
     # ------------------------------------------------------------ values
@@ -107,24 +108,13 @@ class ValueImport:
         aggregate = array_element(kind) is not None or self.struct_of(kind) is not None
         if isinstance(first, InitializerListNode):
             elements.pop(0)
-            if not aggregate:
-                parts = vector_parts(kind)
-                if parts is not None and len(first.elements) > 1:
-                    return VectorConstructorNode(
-                        kind, [self.expression(item) for item in first.elements]
-                    )
-                if len(first.elements) > 1:
-                    raise ObjectProblem(f"an initializer list for '{kind}'")
-                if not first.elements:
-                    return self.default_value(kind)
-                return self.expression(first.elements[0], kind)
-            inner = list(first.elements)
-            made = self.initialized(kind, inner)
-            if inner:
-                raise ObjectProblem(
-                    f"an initializer list with too many values for '{kind}'"
-                )
-            return made
+            if aggregate or vector_parts(kind) or matrix_parts(kind):
+                return self.from_list(kind, list(first.elements))
+            if len(first.elements) > 1:
+                raise ObjectProblem(f"an initializer list for '{kind}'")
+            if not first.elements:
+                return self.default_value(kind)
+            return self.expression(first.elements[0], kind)
         found = self.type_of(first)
         if aggregate and not self.is_optional(kind):
             if found is None:
@@ -133,6 +123,8 @@ class ValueImport:
                 )
             if self.struct_of(found) is None and array_element(found) is None:
                 return self.initialized(kind, elements)
+        if self.is_shorter(found, kind):
+            return self.components(kind, elements)
         elements.pop(0)
         return self.expression(first, kind)
 

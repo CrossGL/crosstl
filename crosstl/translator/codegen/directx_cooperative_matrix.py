@@ -1,5 +1,7 @@
 """Cooperative matrices and atomic fences in the HLSL generator: built-in lowering, fragment operations, MMA and fill helpers, synchronization, bfloat16 operands and trailing zero counts."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     AssignmentNode,
@@ -1242,7 +1244,10 @@ class DirectXCooperativeMatrixMixin:
         if func_name == "select":
             condition_type = self.expression_result_type(args[2])
             mapped_condition = self.map_type(condition_type) if condition_type else None
-            if not mapped_condition or not is_boolean_type(mapped_condition):
+            if not mapped_condition or not (
+                is_boolean_type(mapped_condition)
+                or re.fullmatch(r"bool[1-4]x[1-4]", str(mapped_condition))
+            ):
                 raise DirectXContextualConversionError(
                     "DirectX canonical select requires a resolved boolean "
                     "scalar or vector condition",

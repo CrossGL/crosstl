@@ -290,12 +290,12 @@ def test_opengl_reads_hlsl_cbuffer_values_from_their_registers(tmp_path):
         f"rows[1] = uintBitsToFloat({registers}[5].xyz);",
         # Mesa reserves ``packed``.
         f"packed_ = int({registers}[5].w);",
-        f"imat.c[1] = ivec2({registers}[7].xy);",
+        f"imat[crossgl_index] = ivec2({registers}[crossgl_index + 6].xy);",
         f"flag = ({registers}[7].z != 0u);",
         f"tail = uintBitsToFloat({registers}[10].w);",
         f"inner.k = int({registers}[12].w);",
         f"inner.flags = notEqual({registers}[13].xy, uvec2(0u));",
-        f"umat.c[1] = {registers}[15].xyz;",
+        f"umat[crossgl_index] = {registers}[crossgl_index + 14].xyz;",
         f"mats[crossgl_index][1] = uintBitsToFloat({registers}[crossgl_index * 2 + 17].xyz);",
         f"last = uintBitsToFloat({registers}[20].xyzw);",
     ):
@@ -342,7 +342,8 @@ def test_metal_reproduces_hlsl_cbuffer_matrices(tmp_path):
 
     # Matrices without a matching native layout are register words.
     assert "    crosstl_hlsl_cbuffer_float2x3 rows;\n" in metal
-    assert "    crosstl_hlsl_cbuffer_int2x2 imat;\n" in metal
+    # Integer matrices are arrays of rows; `flag` follows in the last row's register.
+    assert "    crosstl_hlsl_cbuffer_int2_array2 imat;\n    uint flag;\n" in metal
     assert "    crosstl_hlsl_cbuffer_float3x3 square;\n" in metal
     assert "    crosstl_hlsl_cbuffer_float2x3_padded mats[2];\n" in metal
     assert "struct crosstl_hlsl_cbuffer_float2x3 {\n    float v[7];\n};" in metal

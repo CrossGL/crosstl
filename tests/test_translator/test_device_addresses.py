@@ -11,6 +11,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.device_addresses import DeviceAddressError
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 HEADER = """#version 460
@@ -173,7 +174,7 @@ def _run(tmp_path, env, source, target, extension="comp"):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return [
@@ -515,6 +516,16 @@ SLANG_PROGRAMS = {
         """
         Q* q = (Q*)(f + 0); Node** a = &q[0].last; *a = n; q->k[1] = n; Node** b = &q->k[1]; o[0] = (*b)->v.x;
         o[1] = (*a)->v.y; o[2] = a == b + 1 ? 1 : 2; uint2 z = uint2(0); q->last = nullptr; q->k[1] = nullptr;
+        """,
+    ),
+    "members_of_moved_pointers": (
+        """
+        struct Q { Node* k[2]; Node* last; };
+        """,
+        """
+        Q* q = (Q*)f; q[1].last = n; q->k[1] = n; uint i = id.x + 1; o[0] = q[i].last->v.x;
+        o[1] = q[i - 1].k[i]->v.y + n[i - 1].items[1].p.x; (q + i)->last->v.y = 5; o[2] = n->v.y;
+        q[1].last = nullptr; q->k[1] = nullptr;
         """,
     ),
     "operators": (

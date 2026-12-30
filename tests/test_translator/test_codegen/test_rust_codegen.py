@@ -13179,6 +13179,40 @@ def test_increment_and_decrement_emit_rust_assignment_updates(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
+def test_increment_initializers_convert_the_saved_value_only(tmp_path):
+    code = """
+    shader main {
+        compute {
+            void main() {
+                int i = 5;
+                float post = i++;
+                float pre = --i;
+                uint u = 2u;
+                int before = u--;
+                int after = ++u;
+            }
+        }
+    }
+    """
+    generated = generate_code(parse_code(tokenize_code(code)))
+    lines = [line.strip() for line in generated.splitlines()]
+
+    start = lines.index("let mut i: i32 = 5;")
+    assert lines[start + 1 : start + 5] == [
+        "let post: f32 = (i as f32);",
+        "i += 1;",
+        "i -= 1;",
+        "let pre: f32 = (i as f32);",
+    ]
+    assert lines[start + 6 : start + 10] == [
+        "let before: i32 = (u as i32);",
+        "u -= 1;",
+        "u += 1;",
+        "let after: i32 = (u as i32);",
+    ]
+    assert_generated_rust_smoke_compiles(generated, tmp_path)
+
+
 def test_increment_and_decrement_initializers_preserve_rust_value_order(tmp_path):
     code = """
     shader main {
