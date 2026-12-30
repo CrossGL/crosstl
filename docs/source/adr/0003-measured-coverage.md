@@ -232,10 +232,11 @@ that grid so they square the same numbers. An incorrect reference leaves the tra
 
 On Vulkan lavapipe, the floating-point classification probes from GLSL, HLSL, Slang and SPIR-V
 exercise both signs of zero, the smallest and largest normal numbers, infinity and quiet NaN.
-OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes the first
-component of its boolean vector. The host checks these masks against the binary32 input bits before
+OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes all components
+of its boolean vector. The X component keeps its original output slot. Each additional component occupies
+its own block of 64 words. The host checks these masks against the binary32 input bits before
 crediting the translation. A bad reference leaves the result unmeasured and directs the probe report
-to the first mismatched lane.
+to the first mismatched lane and component.
 
 On lavapipe the Rust scalar and Vec3 mask probes use these same boundaries. The Rust normal
 and subnormal checks also use both ends of the subnormal range. Vec3, Quat and Mat4 reductions
