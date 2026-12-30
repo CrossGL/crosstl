@@ -187,6 +187,8 @@ class MetalStageIOStructMixin:
                     or node.name not in self.metal_stage_io_struct_names
                 ),
             )
+            if is_union and self.metal_union_layout_attribute(member, "volatile"):
+                member_code = f"    volatile {member_code.lstrip()}"
             code += with_raster_order_group(self, member, member_code)
             dependencies.update(member_dependencies)
         fallback_position = self.metal_vertex_output_position_fallback_member_name(node)
