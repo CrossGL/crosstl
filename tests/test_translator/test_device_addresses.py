@@ -292,7 +292,6 @@ def test_accesses_state_the_alignment_the_block_guarantees(tmp_path):
     [
         ("at.packed.w = 1.0;", "a write to the readonly block 'Packed'"),
         ("o[0] = (at.node.v.yx = vec2(2.0)).x;", "the value of an assignment"),
-        ("set(at.node.v.x);", "parameter of an overloaded function"),
     ],
 )
 def test_accesses_without_a_form_are_refused(tmp_path, body, message):
@@ -302,6 +301,17 @@ def test_accesses_without_a_form_are_refused(tmp_path, body, message):
     )
     with pytest.raises(DeviceAddressError, match=re.escape(message)):
         crosstl.translate(str(path), backend="vulkan", format_output=False)
+
+
+def test_an_overloaded_function_writes_through_an_address(tmp_path):
+    path = tmp_path / "kernel.comp"
+    path.write_text(
+        f"{HEADER}void set(out float x) {{ x = 1.0; }}\nvoid set(out uint x) {{ x = 1u; }}\n"
+        "void main() { set(at.node.v.x); }\n"
+    )
+    code = crosstl.translate(str(path), backend="vulkan", format_output=False)
+    assert re.search(r"OpStore %\w+ %\w+ Aligned 8", code)
+    assert "OpFunctionCall" in code
 
 
 def test_a_coherent_block_is_read_as_volatile_memory(tmp_path):

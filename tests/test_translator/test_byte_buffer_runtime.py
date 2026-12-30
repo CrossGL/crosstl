@@ -277,3 +277,80 @@ def test_byte_storage_is_required_in_metal_ci():
     assert "tests/test_translator/test_byte_buffer_runtime.py" in step
     assert "tests/test_translator/test_metal_narrow_aggregate_runtime.py" in step
     assert "-n auto" in step and "continue-on-error" not in step and "if:" not in step
+
+
+def _split_records(tmp_path, target, with_gain):
+    parameter = "const device float* gain [[buffer(3)]]," if with_gain else ""
+    factor = " * gain[0]" if with_gain else ""
+    source = f"""#include <metal_stdlib>
+using namespace metal;
+kernel void split_records(const device float* samples [[buffer(0)]],
+                          device uchar* digits [[buffer(1)]],
+                          device uchar* powers [[buffer(2)]],
+                          {parameter}
+                          uint i [[thread_position_in_grid]]) {{
+    digits[2u*i] = uchar(samples[2u*i]{factor});
+    digits[2u*i+1u] = uchar(samples[2u*i+1u]{factor});
+    powers[i] = uchar(126u+i);
+}}
+"""
+    _, descriptor, package = _package(
+        tmp_path, target, "uint", (1, 1, 1), source=source, software_subgroups=False
+    )
+    byte = "uint8" if target == "metal" else "uint32"
+
+    def values(dtype, data):
+        return {"dtype": dtype, "shape": [len(data)], "values": data}
+
+    samples = [0, 1, 3, 10, 63, 127]
+    inputs = {
+        "samples": values("float32", [float(v) for v in samples]),
+        "digits": values(byte, [165] * 7),
+        "powers": values(byte, [165] * 4),
+    }
+    if with_gain:
+        inputs["gain"] = values("float32", [2.0])
+    outputs = {
+        "digits": values(byte, [2 * v if with_gain else v for v in samples] + [165]),
+        "powers": values(byte, [126, 127, 128, 165]),
+    }
+    request = _request(descriptor, package, inputs, outputs, 3)
+    return source, descriptor, request, _bound_values(descriptor, outputs)
+
+
+@pytest.mark.parametrize("target", ("metal", "opengl", "directx"))
+@pytest.mark.parametrize("with_gain", (False, True))
+def test_two_byte_streams_bind_independently(tmp_path, target, with_gain):
+    """Two data bytes and one exponent per record, with an optional shared gain."""
+    _, descriptor, request, expected = _split_records(tmp_path, target, with_gain)
+    byte = ("uint8", 1) if target == "metal" else ("uint32", 4)
+    layout = {"samples": ("float32", 4), "digits": byte, "powers": byte}
+    if with_gain:
+        layout["gain"] = ("float32", 4)
+    bindings = descriptor["bindings"]
+    assert len(bindings) == len(layout)
+    for binding in bindings:
+        scalar = binding["scalarLayout"]
+        name = scalar.get("memberName", binding["name"])
+        assert (scalar["elementType"], scalar["elementStrideBytes"]) == layout.pop(name)
+        assert binding["access"] == (
+            "read_write" if name in {"digits", "powers"} else "read"
+        )
+    assert {v.name: list(v.values) for v in request.fixture.expected_outputs} == {
+        name: value["values"] for name, value in expected.items()
+    }
+
+
+@pytest.mark.parametrize("with_gain", (False, True))
+def test_split_byte_streams_execute_original_and_generated(tmp_path, with_gain):
+    if os.environ.get(REQUIRE_ENV) != "1":
+        pytest.skip(f"set {REQUIRE_ENV}=1 for required native byte storage")
+    assert sys.platform == "darwin", "the required byte storage gate needs Metal"
+    source, _, request, expected = _split_records(tmp_path, "metal", with_gain)
+    _execute(
+        request,
+        expected,
+        tmp_path,
+        original_source=source,
+        original_entry="split_records",
+    )

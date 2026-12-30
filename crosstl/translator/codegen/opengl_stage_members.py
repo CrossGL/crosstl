@@ -672,18 +672,32 @@ class OpenGLStageMemberMixin:
         if not member_map:
             return {}
 
+        return dict.fromkeys(self.flattened_stage_output_locals(func), member_map)
+
+    def flattened_stage_output_locals(self, func):
+        """The names of ``func``'s locals whose members are the outputs, so that they need no declaration."""
         type_name = self.type_node_name(getattr(func, "return_type", None))
-        maps = {}
         body = getattr(func, "body", [])
         statements = getattr(body, "statements", body if isinstance(body, list) else [])
-        for stmt in statements:
-            if not isinstance(stmt, VariableNode):
-                continue
-            if self.type_node_name(getattr(stmt, "var_type", None)) == type_name:
-                maps[stmt.name] = member_map
-        for name in stage_outputs_used_whole(self, func, type_name, maps):
-            del maps[name]
-        return maps
+        names = [
+            statement.name
+            for statement in statements
+            if isinstance(statement, VariableNode)
+            and self.type_node_name(getattr(statement, "var_type", None)) == type_name
+        ]
+        whole = stage_outputs_used_whole(self, func, type_name, names)
+        return [name for name in names if name not in whole]
+
+    def declares_stage_output_values(self, func):
+        """Whether ``func`` has a local of the structure it returns that stays a structure."""
+        type_name = self.type_node_name(getattr(func, "return_type", None))
+        names = {
+            node.name
+            for node in self.walk_ast(func.body)
+            if isinstance(node, VariableNode)
+            and self.type_node_name(getattr(node, "var_type", None)) == type_name
+        }
+        return not names <= set(self.flattened_stage_output_locals(func))
 
     def function_return_type(self, func):
         return_type = getattr(func, "return_type", None)

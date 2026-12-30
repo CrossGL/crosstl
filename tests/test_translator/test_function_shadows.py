@@ -52,3 +52,63 @@ def test_metal_keeps_the_names_of_arguments(tmp_path):
     path.write_text(KERNELS)
     code = crosstl.translate(str(path), backend="metal", format_output=False)
     assert "min [[buffer(1)]]" in code and "max [[buffer(2)]]" in code
+
+
+_CALLS = {
+    "bitcount": "popcount(u)",
+    "bits_reversed": "reverse_bits(u)",
+    "derivative": "dfdx(a)",
+    "dot": "length_squared(float2(a, b))",
+    "fraction": "fract(b)",
+    "fused": "fma(a, b, 0.5f)",
+    "leading": "clz(u)",
+    "power": "powr(a, b)",
+    "root": "rsqrt(a)",
+    "rounded": "rint(a)",
+    "saturated": "saturate(a)",
+    "trailing": "ctz(u)",
+    "unpacked": "unpack_unorm2x16_to_float(u).x",
+}
+# The names that the three languages give the functions of ``_CALLS``.
+_NAMES = (
+    "asfloat asuint clamp countOneBits countbits ddx dot dpdx exp2 firstLeadingBit firstTrailingBit firstbithigh "
+    "firstbitlow floor frac inverseSqrt mad max min pow reverseBits reversebits round rsqrt unpack2x16unorm"
+).split()
+
+
+@pytest.mark.parametrize("target", _COMPILERS)
+def test_locals_named_like_the_functions_of_the_target(tmp_path, target):
+    """A local ``ddx`` hides HLSL's function of that name, which Metal's ``dfdx`` becomes."""
+    lines = [f"  float {name} = a * {i}.0f;" for i, name in enumerate(_NAMES)]
+    lines += [f"  sum += metal::{call};" for call in _CALLS.values()]
+    lines += [f"  sum += {name};" for name in _NAMES]
+    path = tmp_path / "k.metal"
+    path.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "fragment float4 f(float4 p [[position]]) {\n"
+        "  float a = p.x, b = p.y, sum = 0; uint u = uint(p.x);\n"
+        + "\n".join(lines)
+        + "\n  return float4(sum);\n}\n"
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    _accepted(target, code, "fragment")
+
+
+@pytest.mark.parametrize("target", _COMPILERS)
+def test_every_name_that_a_generator_gives_a_function_is_known(target):
+    from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
+    from crosstl.translator.codegen.slang_codegen import SlangCodeGen
+    from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
+    from crosstl.translator.semantics.function_shadows import written_names
+
+    names = {
+        "directx": lambda: HLSLCodeGen().function_map,
+        "slang": lambda: SlangCodeGen().function_map,
+        "wgsl": lambda: WGSLCodeGen.FUNCTION_NAME_MAP,
+    }[target]()
+    missing = {
+        function: name
+        for function, name in names.items()
+        if function.isidentifier() and name not in written_names(function, target)
+    }
+    assert not missing

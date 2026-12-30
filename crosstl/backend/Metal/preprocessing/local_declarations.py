@@ -31,6 +31,7 @@ from ..integral_binding_visibility import (
 )
 from ..local_decltypes import (
     complete_declared_type,
+    local_decltype_uses,
     substitute_local_decltypes,
     substitute_local_decltypes_in,
 )
@@ -295,14 +296,20 @@ class MetalLocalDeclarationMixin:
                             )
                             if owner:
                                 initializer = f"{owner}::{qualified[2]}"
-                    initializer = static_member_constants(
-                        initializer,
-                        self._visible_local_declared_types(
+                    # Only decltype(local) can read a local's declared type.
+                    # Copying every visible declaration for each constant makes
+                    # a block of independent initializers quadratic.
+                    declared_types = {}
+                    if "decltype" in initializer:
+                        used = {
+                            local for _, _, local in local_decltype_uses(initializer)
+                        }
+                        declared_types = self._visible_local_declared_types(
                             self._local_integral_constant_bindings_at(
-                                bindings, declaration_position
+                                bindings, declaration_position, names=used
                             )
-                        ),
-                    )
+                        )
+                    initializer = static_member_constants(initializer, declared_types)
                 # The declared name is already in scope in its own initializer;
                 # leaving it unresolved prevents an outer binding from making a
                 # self-reference look like a valid constant expression.

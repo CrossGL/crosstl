@@ -18,6 +18,7 @@ variable per structure member and link stages by location. :mod:`.geometry_strea
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.interface_qualifiers import INTERFACE_QUALIFIER_ATTRIBUTES
 from ..codegen.stage_io_semantic_locations import (
     LINKED_LOCATION,
     allocate_locations,
@@ -59,7 +60,14 @@ __all__ = [
 GLSL_TARGETS = frozenset({"opengl", "glsl"})
 SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 INTERPOLATION = frozenset({"flat", "noperspective", "centroid", "sample", "smooth"})
-_LAYOUT_ATTRIBUTES = frozenset({"location", "component", "stream", LINKED_LOCATION})
+_NO_SEMANTIC = INTERFACE_QUALIFIER_ATTRIBUTES | {
+    "column_major",
+    "component",
+    "location",
+    "row_major",
+    "stream",
+    LINKED_LOCATION,
+}
 
 
 def stages(program):
@@ -107,10 +115,10 @@ def attribute_text(argument):
 
 
 def semantic(node):
-    """The semantic attribute of a member or parameter: its first attribute that is no interpolation or layout."""
+    """The semantic attribute of a member or parameter: its first attribute that is no qualifier or layout."""
     for attr in getattr(node, "attributes", None) or []:
         name = str(getattr(attr, "name", ""))
-        if name.lower() in INTERPOLATION or name.lower() in _LAYOUT_ATTRIBUTES:
+        if name.lower() in _NO_SEMANTIC:
             continue
         return name
     return None

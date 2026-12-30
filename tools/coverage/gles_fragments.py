@@ -4,7 +4,13 @@ import ctypes
 import re
 from contextlib import ExitStack
 
-from . import gles_draw, gles_fragment_textures, gles_samples, gles_views
+from . import (
+    gles_draw,
+    gles_fragment_textures,
+    gles_qualifiers,
+    gles_samples,
+    gles_views,
+)
 from .model import Param, Signature, Type
 
 _U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
@@ -80,6 +86,9 @@ def _vertex(fragment, name):
     vec2 p = vec2(float((i << 1) & 2), float(i & 2));
     uv = reverse ? p.yx : p;
     gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);"""
+        if name == "conservative-depth":
+            # Input depth must not exceed any value promised by depth_greater.
+            body += "\n    gl_Position.z = -1.0;"
         if name == "primitive-id":
             # Precede the second draw's visible triangle with an offscreen primitive.
             body += "\n    if (reverse && gl_VertexID < 3) gl_Position.x += 8.0;"
@@ -113,8 +122,11 @@ def _program(driver, stack, fragment, name):
     return program, loc
 
 
+_DEPTH = ("fragment-depth", "conservative-depth")
+
+
 def _frames(name):
-    return 4 if name == "fragment-depth" else 2
+    return 4 if name in _DEPTH else 2
 
 
 def _count(name):
@@ -145,7 +157,12 @@ def _read(driver, fragment, name, output=False):
         else:
             locations = gles_draw.targets(driver, stack, count)
         early = name == "early-fragment-tests"
-        if name == "fragment-depth" or early:
+        if name == "conservative-depth":
+            depth_range = (_F * 2)()
+            gl("glGetFloatv", None, _U, _PTR)(0x0B70, depth_range)
+            if tuple(depth_range) != (0.0, 1.0):
+                raise RuntimeError("depth_greater requires the default depth range")
+        if name in _DEPTH or early:
             gles_draw.depth_columns(driver, stack, writable=early)
         draw = gl("glDrawArrays", None, _U, _I, _I)
         for draw_index, frame in enumerate(result):
@@ -165,7 +182,7 @@ def _read(driver, fragment, name, output=False):
                 # GL_ALWAYS writes 0.5 even where discard suppresses color.
                 # The mirrored GL_EQUAL pass must find those depth writes.
                 gl("glDepthFunc", None, _U)(0x0202 if reverse else 0x0207)
-            if name == "fragment-depth":
+            if name in _DEPTH:
                 # Every pixel must pass GL_EQUAL and fail GL_NOTEQUAL.
                 gl("glDepthFunc", None, _U)(0x0202 if draw_index < 2 else 0x0205)
             if name == "point-coordinate":
@@ -351,7 +368,7 @@ PROBES = {
     "point-coordinate": "graphics",
     **dict.fromkeys(_PIPELINE, "graphics"),
     "primitive-id": "graphics",
-    "fragment-depth": "graphics",
+    **dict.fromkeys(_DEPTH, "graphics"),
     "front-facing": "graphics",
     "flat-interpolation": "graphics",
     "noperspective-interpolation": "graphics",
@@ -395,7 +412,19 @@ def _shape(text, name, output=False):
         return False
     if name != "sample-mask" and re.search(r"\bgl_SampleMask\b", text):
         return False
-    if name != "fragment-depth" and "gl_FragDepth" in text:
+    if name == "conservative-depth":
+        # Keep a dropped qualifier visible to the independent compiler check.
+        # Any other depth declaration would need different raster conditions.
+        text = text.replace("layout(depth_greater) out float gl_FragDepth;", "", 1)
+        # Both UV axes are in [0, 1]. Only run known nonnegative depth
+        # expressions, even for a broken shader that promises depth_greater.
+        expression = re.sub(r"[\s()]", "", text)
+        expression = re.sub(
+            r"gl_FragDepth=(?:uv\.[xy]\*0\.5\+0\.25|[01]\.0);", "", expression, count=1
+        )
+        if "gl_FragDepth" in expression:
+            return False
+    if name not in _DEPTH and "gl_FragDepth" in text:
         return False
     inputs = _INPUT.findall(text)
     kind = "float" if name in INTERPOLANTS else "vec2"
@@ -440,7 +469,7 @@ def _known(feature):
     if (
         feature.name in gles_views.PROBES
         or feature.name in gles_samples.PROBES
-        or feature.name == "noperspective-interpolation"
+        or feature.name in ("noperspective-interpolation", "conservative-depth")
         or feature.name in _PIPELINE
     ) and (feature.spelling or feature.crossgl):
         return False
@@ -502,8 +531,12 @@ def compare(sources, name, driver, *, output=False):
             native = read(sources[0])
             if not np.array_equal(native.view(np.uint32), bits):
                 return {"unrun": NATIVE_MISMATCH}
+            if issue := gles_qualifiers.check(sources[0], name, native=True):
+                return issue
             role = "the translation"
             actual = read(sources[1], output)
+            if issue := gles_qualifiers.check(sources[1], name, native=False):
+                return issue
     except (RuntimeError, ValueError) as error:
         return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
     if np.array_equal(actual.view(np.uint32), bits):

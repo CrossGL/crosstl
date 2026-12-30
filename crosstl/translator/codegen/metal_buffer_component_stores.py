@@ -10,8 +10,7 @@ its own: the generator wrote the load as the target, ``float4(...).x = v``, whic
 :mod:`.hlsl_buffer_component_stores` does for HLSL: a component ``k`` of a vector at ``offset`` lies at
 ``offset + size * k`` in every block layout (std140, std430 and scalar keep a vector's components contiguous), where
 ``size`` is the component's width in bytes. A compound assignment reads the component, combines and stores it, and
-a swizzle that writes several components evaluates the right-hand side once into a temporary. Booleans are left to
-the existing paths.
+a swizzle that writes several components evaluates the right-hand side once into a temporary.
 """
 
 from __future__ import annotations
@@ -52,7 +51,7 @@ _METAL_COMPONENT_TYPES = {
     "uint64_t": "ulong",
 }
 _METAL_NATIVE_COMPONENT_TYPES = frozenset({"float", "int", "uint", "bool"})
-_WORD_TYPES = frozenset({"float", "int", "uint", *_METAL_COMPONENT_TYPES})
+_WORD_TYPES = _METAL_NATIVE_COMPONENT_TYPES.union(_METAL_COMPONENT_TYPES)
 
 
 def metal_buffer_component_type(component_type):

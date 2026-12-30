@@ -209,7 +209,7 @@ def _function_input(feature):
 def _samples(feature):
     name = feature.name
     if feature.category == "operator" and name == "unsigned-comparison":
-        from .comparison_masks import TIE_INPUT, TIE_LANE
+        from .scalar_operators import TIE_INPUT, TIE_LANE
 
         # Only change the sample whose value is replaced. Keep every other
         # pixel and its unused array elements on the ordinary input ramp.

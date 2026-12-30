@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 
 from tools.coverage import (
-    comparison_masks,
     execution,
     gles_compute,
     gles_from_opencl,
     opencl_compute,
     probes,
+    scalar_operators,
     webgl,
     webgl_pair_draw,
 )
@@ -48,19 +48,19 @@ def test_direct_comparisons_require_the_normal_signed_input_and_float_result(
     )
 
 
-@pytest.mark.parametrize("name", sorted(comparison_masks.NAMES))
+@pytest.mark.parametrize("name", sorted(scalar_operators.NAMES))
 def test_compute_hosts_check_the_entire_native_result(name):
     samples = execution.direct_inputs(name, "iin")
     feature = construct_feature("gles", name)
     np.testing.assert_array_equal(samples, execution.probe_inputs(feature, "iin"))
     size = execution.THREADS
-    expected = comparison_masks.expected(name, samples, size)
-    assert not comparison_masks.mismatch(name, samples, expected, size)
-    assert "storage" in comparison_masks.mismatch(name, samples, expected[:-1], size)
+    expected = scalar_operators.expected(name, samples, size)
+    assert not scalar_operators.mismatch(name, samples, expected, size)
+    assert "storage" in scalar_operators.mismatch(name, samples, expected[:-1], size)
     for index in (0, 3, size - 1):
         wrong = expected.copy()
         wrong[index] ^= np.uint32(1)
-        detail = comparison_masks.mismatch(name, samples, wrong, size)
+        detail = scalar_operators.mismatch(name, samples, wrong, size)
         assert "its native probe diverged from the expected output" in detail
         assert f"word {index}," in detail
 
@@ -77,14 +77,14 @@ def test_the_unsigned_tie_keeps_every_original_mask_on_the_input_ramps():
         upload = webgl_pair_draw._uniforms(["iin"], {"iin": ramp}, k, name)
         assert np.frombuffer(upload, dtype=np.int32)[0] == value
         assert upload[4:] == original[4:]
-    words = comparison_masks.expected(name, samples, 16)
+    words = scalar_operators.expected(name, samples, 16)
     np.testing.assert_array_equal(
         words.view(np.float32), webgl.scalar_results("operator")[name][::4]
     )
     (inputs,), _ = gles_from_opencl._inputs(("iin",), name)
     assert inputs[3] == samples[3]
     np.testing.assert_array_equal(
-        comparison_masks.expected(name, inputs, execution.THREADS),
+        scalar_operators.expected(name, inputs, execution.THREADS),
         np.resize(words, execution.THREADS),
     )
 
