@@ -109,6 +109,10 @@ _MAX_EXTENT = 2**31 - 1
 _MAX_EXACT = 2**24
 
 
+class _VolatileRead(_NotConstant):
+    """The expression reads the ``volatile`` variable that the message names, which no constant can ([expr.const])."""
+
+
 class IntegerConstants:
     """The integral constants in scope where the importer is, by name; ``None`` marks a name that is not one."""
 
@@ -116,6 +120,8 @@ class IntegerConstants:
 
     def __init__(self, functions=()):
         self.scopes = [{}]
+        # The names in each scope that are ``volatile`` variables.
+        self.volatile = [set()]
         # The ``constexpr`` functions of the program by their unqualified name, ``None`` for an overloaded one.
         self.functions = {}
         for function in functions or ():
@@ -134,14 +140,17 @@ class IntegerConstants:
         inner = IntegerConstants()
         inner.functions = self.functions
         inner.scopes = [self.scopes[0], {}]
+        inner.volatile = [self.volatile[0], set()]
         return inner
 
     def push(self):
         self.scopes.append({})
+        self.volatile.append(set())
 
     def pop(self):
         if len(self.scopes) > 1:
             self.scopes.pop()
+            self.volatile.pop()
 
     @contextmanager
     def record(self, node):
@@ -154,12 +163,15 @@ class IntegerConstants:
         finally:
             self.pop()
 
-    def declare(self, name, value=None, kind=None):
+    def declare(self, name, value=None, kind=None, is_volatile=False):
         """Record ``name`` in the innermost scope: a value with its type, or ``None`` when it hides one.
 
         ``kind`` is the integer type of a variable whose value is not known, or ``None``.
         """
         if isinstance(name, str) and name:
+            self.volatile[-1].discard(name)
+            if is_volatile:
+                self.volatile[-1].add(name)
             if value is None and kind is not None:
                 value = None, kind
             self.scopes[-1][name] = value
@@ -175,6 +187,12 @@ class IntegerConstants:
         """The value of the constant ``name`` and its type, or ``None``."""
         found = self.declaration(name)
         return None if found is None or found[0] is None else found
+
+    def is_volatile(self, name):
+        for scope, volatile in zip(reversed(self.scopes), reversed(self.volatile)):
+            if name in scope:
+                return name in volatile
+        return False
 
     def declares(self, name):
         """Whether a declaration of ``name`` (a constant, variable, parameter or enumerator) is in scope."""
@@ -327,6 +345,8 @@ class _TextEvaluator:
             only_type = getattr(self.constants, "has_types_only", False)
             find = self.constants.declaration if only_type else self.constants.lookup
             value = find(name)
+            if value is None and self.constants.is_volatile(name):
+                raise _VolatileRead(name)
         if value is None:
             raise _NotConstant
         return value
@@ -407,22 +427,42 @@ def _call_value(function, arguments, constants):
         known = converted(value, _unqualified(text))
         if known[0] is None:
             raise _NotConstant
-        inner.declare(name, known)
+        if _is_volatile(text, getattr(parameter, "qualifiers", None)):
+            inner.declare(name, kind=known[1], is_volatile=True)
+        else:
+            inner.declare(name, known)
     result = _returned(function.body, inner)
     if result is None:
         raise _NotConstant
     return converted(result[0], _unqualified(function.return_type))
 
 
+def _is_volatile(vtype, qualifiers=None):
+    return "volatile" in (*str(vtype).split(), *map(str, qualifiers or ()))
+
+
 def _first_value(node, constants):
     """The value of the variable ``node``, which nothing that :func:`_returned` evaluates can change."""
     if node.value is None:
         raise _NotConstant
-    value, kind = _evaluate_node(node.value, constants)
+    try:
+        value, kind = _evaluate_node(node.value, constants)
+    except _NotConstant:
+        if "&" not in str(node.vtype):
+            raise
+        value, kind = None, None
+    if value is None:
+        if "&" not in str(node.vtype):
+            raise _NotConstant
+        # It names an object without a read of its value.
+        kind = _evaluate_node(node.value, constants.types_only())[1]
     if _unqualified(str(node.vtype).replace("&", " ")) != "auto":
         kind = variable_type(node.vtype)
-    if value is None or kind is None:
+    if kind is None:
         raise _NotConstant
+    if value is None or _is_volatile(node.vtype, getattr(node, "qualifiers", None)):
+        # A read of it is no constant ([expr.const]), and its type is still known.
+        return None, kind
     return int(value != 0) if kind == BOOL else wrapped(value, kind), kind
 
 
@@ -435,7 +475,13 @@ def _returned(statements, constants):
             value = integral_constant_declaration_value(statement, constants)
             if value is None:
                 value = _first_value(statement, constants)
-            constants.declare(statement.name, value)
+            constants.declare(
+                statement.name,
+                value,
+                is_volatile=_is_volatile(
+                    statement.vtype, getattr(statement, "qualifiers", None)
+                ),
+            )
         elif isinstance(statement, BlockNode):
             # Also an ``if`` that declares a variable.
             constants.push()
@@ -524,17 +570,23 @@ def fold_integer_constant(expression, constants):
     return None if folded[0] is None else folded
 
 
-def assertion_at_import(name, arguments, constants):
+def assertion_at_import(name, arguments, constants, refuse):
     """``"true"`` or ``"false"`` where ``name(arguments)`` is a ``static_assert`` whose condition is known here.
 
-    Its condition may name ``constexpr`` locals and call ``constexpr`` functions, which CrossGL has no word for.
+    Its condition may name ``constexpr`` locals and call ``constexpr`` functions, which CrossGL has no word for. It has
+    none for ``volatile`` either, so ``refuse(reason)`` is called for a condition that reads such a variable.
     """
     if name != "static_assert" or not arguments:
         return None
-    folded = fold_integer_constant(arguments[0], constants)
-    if folded is None:
+    try:
+        value = _evaluate_node(arguments[0], constants)[0]
+    except _VolatileRead as error:
+        return refuse(
+            f"static_assert reads the volatile variable '{error}', which is not a constant"
+        )
+    except (_NotConstant, RecursionError):
         return None
-    return "true" if folded[0] else "false"
+    return None if value is None else "true" if value else "false"
 
 
 def integral_constant_declaration_value(node, constants):

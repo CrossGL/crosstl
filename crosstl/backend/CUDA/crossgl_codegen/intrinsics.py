@@ -64,6 +64,9 @@ class CudaImportIntrinsicMixin:
 
     def visit_UnaryOpNode(self, node):
         operand = grouped_operand(self, node.operand)
+        if node.op in ("+", "-") and operand.startswith(node.op):
+            # The negation of a negative number is not ``--1``.
+            operand = f"({operand})"
         if node.op.startswith("post"):
             return f"({operand}{node.op[4:]})"
         else:
@@ -105,7 +108,9 @@ class CudaImportIntrinsicMixin:
             args = surface_arguments(self, node, node.args)
         else:
             args = [self.visit(arg) for arg in node.args]
-        known = assertion_at_import(raw_name, node.args, self.integer_constants)
+        known = assertion_at_import(
+            raw_name, node.args, self.integer_constants, self.refuse_import
+        )
         if known is not None:
             args[0] = known
         # Names with a double underscore are reserved to the implementation (C++ [lex.name]), so these are the

@@ -86,7 +86,9 @@ class HipIntrinsicMixin:
             args = surface_arguments(self, node, raw_args)
         else:
             args = [self.visit(arg) for arg in raw_args]
-        known = assertion_at_import(func_name, raw_args, self.integer_constants)
+        known = assertion_at_import(
+            func_name, raw_args, self.integer_constants, self.refuse_import
+        )
         if known is not None:
             args[0] = known
         args_str = ", ".join(args)

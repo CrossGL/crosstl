@@ -3,6 +3,7 @@
 import pytest
 
 import crosstl
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 
 HOLDS = [
     "constexpr int N = 3; static_assert(N == 3, 'n');",
@@ -286,3 +287,157 @@ def test_a_value_parameter_keeps_its_type_in_a_structure(translate):
 def test_an_extent_has_the_type_of_a_value_parameter(translate):
     code = translate("o[1] = extent<1>();", "metal")
     assert "float a[4];" in code
+
+
+# More bodies whose result tells the type of ``N`` in the code that is made from the template.
+STORED = {
+    **USES,
+    "itself": ("return sizeof(N);", "size"),
+    "braces": ("auto M{N}; return sizeof(M);", "size"),
+    "a reference": ("const auto& M = N; return M > -1;", "above"),
+    "a second copy": ("auto M = N; auto Q = M; return sizeof(Q);", "size"),
+    "a difference": ("return N - 300 < 0;", "above"),
+    "a variable's difference": ("auto M = N; return M - 300 < 0;", "above"),
+    "a computed variable": ("auto M = N - 300; return M < 0;", "above"),
+    "an overload": ("return is_signed(N + 0) + sizeof(N) - sizeof(N);", "above"),
+    "parentheses": ("auto M(N); return sizeof(M);", "size"),
+}
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize("parameters, arguments, size, is_above", PARAMETERS)
+def test_a_kernel_stores_the_value_that_it_checked(
+    tmp_path, parameters, arguments, size, is_above, target, suffix
+):
+    names = ", ".join(part.split()[-1] for part in parameters.split(","))
+    functions, checks, stores, expected = [], [], [], []
+    for body, asked in STORED.values():
+        if size is None and (asked == "size" or "sizeof" in body):
+            continue
+        index = len(expected)
+        expected.append(size if asked == "size" else int(is_above))
+        functions.append(
+            f"template <{parameters}> __device__ constexpr int f{index}() "
+            f"{{ {body.replace('PARAMETER', names)} }}"
+        )
+        call = f"f{index}<{arguments}>()"
+        checks.append(f'static_assert({call} == {expected[-1]}, "m");')
+        stores.append(f"o[{index}] = {call};")
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(
+        "#include <stdint.h>\nusing Small = unsigned short;\n"
+        "template <class T> __device__ constexpr int size(T x) { return sizeof(T); }\n"
+        "__device__ constexpr int is_signed(int x) { return 1; }\n"
+        "__device__ constexpr int is_signed(long x) { return 1; }\n"
+        "__device__ constexpr int is_signed(unsigned x) { return 0; }\n"
+        "__device__ constexpr int is_signed(unsigned long x) { return 0; }\n"
+        f"template <{parameters}> __device__ constexpr auto value() {{ return N; }}\n"
+        + "\n".join(functions)
+        + '\nextern "C" __global__ void k(int* o) {\n'
+        + "\n".join(checks + stores)
+        + "\n}\n"
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    count = len(expected)
+    code += f"""
+float* o;
+void compute_main() {{ int v[{count}]; k(v); for (int i = 0; i < {count}; ++i) o[i] = v[i]; }}
+"""
+    assert run_on_host(tmp_path, code, {"o": [-1] * count})["o"] == expected
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize(
+    "parameters, argument, body, expected",
+    [
+        ("int N", "-5", "return -N;", 5),
+        ("int N", "-5", "return 1 - -N;", -4),
+        ("signed char N", "-128", "auto M = -N; return M;", 128),
+        ("unsigned char N", "255", "auto M = N; ++M; return M;", 0),
+        ("unsigned char N", "255", "auto M = N + 1; return M;", 256),
+        ("unsigned short N", "1", "return sizeof(-N) + sizeof(true ? ~N : N);", 8),
+        ("long N", "5000000000", "return N >> 32;", 1),
+        (
+            "size_t N",
+            "3",
+            "int s = 0; for (int i = 0; i < N; ++i) s += N; return s;",
+            9,
+        ),
+        ("short N", "2", "int a[4] = {1, 2, 3, 4}; return a[N];", 3),
+        ("short N", "2", "switch (2) { case N: return 5; default: return 6; }", 5),
+    ],
+)
+def test_the_value_of_a_parameter_in_generated_code(
+    tmp_path, parameters, argument, body, expected, suffix
+):
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(
+        f"template <{parameters}> __device__ int f() {{ {body} }}\n"
+        f'extern "C" __global__ void k(int* o) {{ o[0] = f<{argument}>(); }}\n'
+    )
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    code += "\nfloat* o;\nvoid compute_main() { int v; k(&v); o[0] = v; }\n"
+    assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [expected]
+
+
+VOLATILE = "volatile int n = 1; "
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize(
+    "parameter, body, reads, holds",
+    [
+        (
+            "bool x",
+            VOLATILE + "if (x) return n; return 3;",
+            "g(true) == 1",
+            "g(false) == 3",
+        ),
+        ("bool x", VOLATILE + "return x ? n : 3;", "g(true) == 1", "g(false) == 3"),
+        ("bool x", VOLATILE + "return x || n;", "g(false)", "g(true)"),
+        (
+            "bool x",
+            VOLATILE + "if (x) return n; return sizeof(n);",
+            "g(true) == 1",
+            "g(false) == 4",
+        ),
+        (
+            "bool x",
+            VOLATILE + "volatile int& r = n; return x ? r : 3;",
+            "g(true) == 1",
+            "g(false) == 3",
+        ),
+        (
+            "bool x",
+            "int m = 1; const volatile auto n = m; return x ? n : 3;",
+            "g(true) == 1",
+            "g(false) == 3",
+        ),
+        ("volatile int n", "return n;", "g(1) == 1", None),
+        ("volatile int n", "return sizeof(n);", None, "g(1) == 4"),
+        (
+            "bool x",
+            "{ volatile int n = 1; } int n = 2; return n;",
+            None,
+            "g(true) == 2",
+        ),
+    ],
+)
+def test_a_volatile_read_is_no_constant(
+    tmp_path, parameter, body, reads, holds, suffix
+):
+    def translated(condition):
+        path = tmp_path / f"kernel{suffix}"
+        path.write_text(
+            f"__device__ constexpr int g({parameter}) {{ {body} }}\n"
+            'extern "C" __global__ void k(int* o) '
+            f'{{ static_assert({condition}, "read"); o[0] = 7; }}\n'
+        )
+        return crosstl.translate(str(path), backend="opengl", format_output=False)
+
+    if holds is not None:
+        assert "static_assert" not in translated(holds)
+    if reads is not None:
+        with pytest.raises(Exception, match="reads the volatile variable '[nr]'"):
+            translated(reads)

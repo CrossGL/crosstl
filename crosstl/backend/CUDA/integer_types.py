@@ -9,6 +9,8 @@ The type is ``None`` where only the value is known, and no operator takes such a
 
 from __future__ import annotations
 
+import re
+
 __all__ = [
     "BOOL",
     "INT",
@@ -37,19 +39,37 @@ class _NotConstant(Exception):
 class TypedText(str):
     """The value of a template parameter as text, with the type ``vtype`` that the parameter declares.
 
-    A literal has a type of its own: ``1u`` for an ``unsigned short`` would be an ``unsigned int``.
+    A literal has a type of its own: ``1u`` for an ``unsigned short`` would be an ``unsigned int``. ``is_converted``
+    tells that the place of the value converts it to a type of its own, so that a literal is enough there.
     """
 
     # Without a ``__dict__``, which the walks of a program take for a node.
-    __slots__ = ("vtype",)
+    __slots__ = ("is_converted", "vtype")
 
-    def __new__(cls, text, vtype):
+    def __new__(cls, text, vtype, is_converted=False):
         made = super().__new__(cls, text)
-        made.vtype = vtype
+        made.vtype, made.is_converted = vtype, is_converted
         return made
 
     def __getnewargs__(self):
-        return str.__str__(self), self.vtype
+        return str.__str__(self), self.vtype, self.is_converted
+
+    def crossgl(self, text):
+        """The value in CrossGL with its type, for which ``text`` is the literal."""
+        kind = variable_type(self.vtype)
+        number = re.fullmatch(r"(-?\d+)[uU]?", self)
+        if (
+            self.is_converted
+            or kind in (None, BOOL, INT, UNSIGNED)
+            or number is None
+            or not kind.holds(int(number[1]))
+        ):
+            return text
+        if kind.bits < INT.bits:
+            return f"{'i' if kind.is_signed else 'u'}{kind.bits}({text})"
+        if int(number[1]) == -(1 << 63):
+            return f"({number[1][:-1]}7l - 1)"
+        return f"{number[1]}{'l' if kind.is_signed else 'ul'}"
 
 
 class IntegerType(int):

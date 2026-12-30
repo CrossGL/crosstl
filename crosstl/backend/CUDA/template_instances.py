@@ -36,10 +36,12 @@ from ..common_ast import (
     AssignmentNode,
     ASTNode,
     BinaryOpNode,
+    CaseNode,
     CastNode,
     FunctionCallNode,
     FunctionNode,
     IfNode,
+    InitializerListNode,
     MemberAccessNode,
     PostfixOpNode,
     ReturnNode,
@@ -615,9 +617,9 @@ class _Instances:
             )
             records = self.records.active or bool(self.members.records)
             for node in walk(function.body, operands_first=records):
+                if hasattr(node, "vtype") and (records or _is_made_of_values(node)):
+                    self.deduce_auto(node, function)
                 if records:
-                    if hasattr(node, "vtype"):
-                        self.deduce_auto(node, function)
                     if self.operator_templates:
                         self.rewrite_operator(node, function)
                 if isinstance(node, FunctionCallNode):
@@ -775,7 +777,7 @@ class _Instances:
         A ``static_assert`` depends on that type. The importers know the scopes of the names in the arms.
         """
         words = {*str(node.vtype).split(), *(getattr(node, "qualifiers", None) or ())}
-        if not words & {"const", "constexpr"}:
+        if not words & {"const", "constexpr"} and not _is_made_of_values(node):
             return False
         return any(
             isinstance(item, TernaryOpNode)
@@ -1564,6 +1566,58 @@ def _closing_parenthesis(text, start):
     return None
 
 
+def _is_made_of_values(node):
+    """Whether the variable ``node``, which is no reference, starts as an expression with values of template parameters.
+
+    CrossGL does not take the type of each such expression from the casts in it.
+    """
+    return not {"&", "*"} & set(str(node.vtype)) and any(
+        isinstance(value, TypedText)
+        for item in walk(getattr(node, "value", None))
+        for value in vars(item).values()
+    )
+
+
+def _declare_value_types(node):
+    """Write the types that the values of template parameters give to variables, and mark the values converted there."""
+
+    def converted(value):
+        return TypedText(value, value.vtype, True)
+
+    # An ``auto`` result has the type of the value.
+    names_result = "auto" not in str(getattr(node, "return_type", "auto"))
+    for item in walk(node):
+        if isinstance(item, VariableNode):
+            value, vtype = item.value, str(item.vtype)
+            parts = ()
+            if isinstance(value, InitializerListNode):
+                parts = value.elements
+            elif isinstance(value, FunctionCallNode) and value.name == vtype:
+                parts = value.args
+            if len(parts) == 1:
+                value = parts[0]
+                if "auto" in vtype and _is_made_of_values(item):
+                    item.value = value
+            if not isinstance(value, TypedText):
+                continue
+            if "auto" not in vtype:
+                if item.value is value:
+                    item.value = converted(value)
+            elif "*" not in vtype and integer_type(value.vtype) is not None:
+                # A reference to a value extends its life, as a variable does.
+                vtype = vtype.replace("decltype(auto)", "auto").replace("&", " ")
+                item.vtype = " ".join(
+                    value.vtype if word == "auto" else word for word in vtype.split()
+                )
+                item.value = converted(value)
+        elif isinstance(item, ArrayAccessNode) and isinstance(item.index, TypedText):
+            item.index = converted(item.index)
+        elif isinstance(getattr(item, "value", None), TypedText) and (
+            isinstance(item, CaseNode) or isinstance(item, ReturnNode) and names_result
+        ):
+            item.value = converted(item.value)
+
+
 def _keep_value_types(node, template, bound, aliases):
     """Put the values of the value parameters of ``template`` in ``node``, each with the type of its parameter."""
     values = {}
@@ -1577,7 +1631,10 @@ def _keep_value_types(node, template, bound, aliases):
             if vtype not in aliases:
                 break
             vtype = aliases[vtype]
-        if vtype != "auto":
+        if vtype == "auto":
+            kind = integer_expression_type(bound[item.name], {})
+            vtype = None if kind is None else integer_type_name(kind)
+        if vtype is not None:
             values[item.name] = TypedText(bound[item.name], vtype)
     if not values:
         return
@@ -1603,6 +1660,7 @@ def _keep_value_types(node, template, bound, aliases):
                 value.update({key: typed(part) for key, part in value.items()})
             elif type(value) is str and (made := typed(value)) is not value:
                 setattr(item, field, made)
+    _declare_value_types(node)
 
 
 def _substitute(node, bound):
