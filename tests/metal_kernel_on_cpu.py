@@ -14,8 +14,10 @@ import pytest
 __all__ = ["run_metal_kernel"]
 
 STAND_INS = r"""
+#include <cmath>
 #include <cstdio>
 #include <vector>
+using std::abs; using std::exp; using std::fabs;
 typedef unsigned int uint;
 typedef unsigned char uchar;
 #define VECTORS(T) typedef T T##2 __attribute__((ext_vector_type(2))); typedef T T##3 __attribute__((ext_vector_type(3))); \

@@ -96,7 +96,10 @@ from crosstl.backend.Metal.identifier_scan import LITERAL_TEXT, SKIPPED_TEXT
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
-from crosstl.backend.Metal.library_call_visibility import LibraryCallVisibility
+from crosstl.backend.Metal.library_call_visibility import (
+    LibraryCallVisibility,
+    found_from_global,
+)
 from crosstl.backend.Metal.library_overload_choice import chooses_library_overload
 from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.matrix_template_types import spell_matrix_templates
@@ -18365,12 +18368,16 @@ def _plain_template_helper_call_sites(
             after = i + len(ident)
             if preprocessor._is_member_identifier_context(source, i):
                 qualified_start = preprocessor._scoped_identifier_start(source, i)
-                qualified_name = re.sub(
-                    r"\s+", "", source[qualified_start:after]
-                ).removeprefix("::")
-                if qualified_name == ident or qualified_name not in templates_by_name:
+                qualified = re.sub(r"\s+", "", source[qualified_start:after])
+                name = qualified.removeprefix("::")
+                if name == ident:
+                    # ``::erfc(x)`` finds what ``using namespace`` brings in too; ``value.erfc(x)`` is a method.
+                    if not qualified.startswith("::") or not found_from_global(
+                        preprocessor, source, templates_by_name[ident]
+                    ):
+                        continue
+                elif name not in templates_by_name:
                     continue
-                name = qualified_name
             elif library_calls and library_calls.means_library(ident, i):
                 continue
             else:
