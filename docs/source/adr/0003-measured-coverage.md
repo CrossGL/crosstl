@@ -376,8 +376,11 @@ resource probes sample known RGBA32F texels. The browser checks each sampler's
 type, array length and texture unit. Distinct patterns expose changes to the
 selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bounds
 constant for both observable shaders.
-A browser rejection of a native probe (such as a conditional between two structures)
-remains visible as an unrun comparison. The pair matrix keeps its original
+For structure selection the CrossGL input to the output row keeps both ternary
+expressions. Its WebGL reference selects the same whole structures with branches.
+The host checks the selected fields, the updated copy and the unchanged original.
+An input row still draws the original WebGL source. If the browser rejects its
+structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
 probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
