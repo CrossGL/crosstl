@@ -306,7 +306,7 @@ class ParserVariableDeclarationMixin:
             self.parse_attribute_annotations()
 
             if self.current_token[0] == "LET":
-                return True
+                return not self.uses_keyword_as_name()
 
             if self.current_token_starts_type_alias_declaration():
                 self.eat("IDENTIFIER")
