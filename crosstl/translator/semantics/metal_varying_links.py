@@ -52,6 +52,8 @@ _LINKS_BY_KEY = frozenset({"metal", "cgl", "crossgl"})
 _LINKS_BY_SEMANTIC = frozenset({"directx", "hlsl"})
 _VERTEX_STAGES = frozenset({"vertex", "tessellation_evaluation"})
 _MESH_OUTPUTS = frozenset({"vertices", "primitives"})
+# Metal has none of these, and their own structures link the stages before and after them.
+_BETWEEN = frozenset({"geometry", "tessellation_control"})
 _NAMED_LOCATION = re.compile(r"locn?([0-9]+)(?:_([0-3]))?")
 
 
@@ -308,7 +310,11 @@ def _state(member, location, component):
 def link_metal_varyings(program, source, target) -> None:
     """Give the varyings of ``program`` that Metal links by name one location in every stage."""
     target = str(target or "").lower()
-    if target in _LINKS_BY_KEY or not isinstance(program, A.ShaderNode):
+    if (
+        target in _LINKS_BY_KEY
+        or not isinstance(program, A.ShaderNode)
+        or not _BETWEEN.isdisjoint(map(stage_name, stages(program)))
+    ):
         return
     writers, readers = _interfaces(program, str(source or "").lower() in _NAMES_LINK)
     interfaces = [*writers, *readers]

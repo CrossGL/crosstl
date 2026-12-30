@@ -355,3 +355,35 @@ def test_a_position_known_by_its_name_stays_one(tmp_path):
     ]
     assert "gl_Position = " in _crossgl(tmp_path, IMPLIED, "opengl")
     assert "BuiltIn Position" in _crossgl(tmp_path, IMPLIED, "vulkan")
+
+
+GEOMETRY = """
+shader linked {
+    struct V { vec4 position @ gl_Position; vec2 a; vec3 b; };
+    struct G { vec3 b; vec4 position @ gl_Position; };
+    struct P { vec3 b; };
+    vertex { V main(uint i @ gl_VertexID) { V o; o.position = vec4(0.0); o.a = vec2(1.0); o.b = vec3(2.0); return o; } }
+    geometry {
+        @ maxvertexcount(3)
+        void main(triangle V v[3], inout TriangleStream<G> s) {
+            for (int i = 0; i < 3; i++) { G g; g.b = v[i].b; g.position = v[i].position; s.Append(g); }
+        }
+    }
+    fragment { vec4 main(P p) @ gl_FragColor { return vec4(p.b, 1.0); } }
+}
+"""
+
+
+def test_a_geometry_stage_links_the_stages_around_it(tmp_path):
+    """The fragment stage reads what the geometry stage writes, not the vertex stage's member of the same name."""
+    source = tmp_path / "linked.cgl"
+    source.write_text(GEOMETRY)
+    program = crosstl.translate(str(source), "vulkan")
+    written = re.findall(r"OpDecorate (%\S+) Location (\d+)", program)
+    stages = re.findall(r"OpEntryPoint (\w+) \S+ \"[^\"]*\" (.*)", program)
+    located = {
+        stage: sorted(int(n) for name, n in written if name in names.split())
+        for stage, names in stages
+    }
+    # Two inputs and one output of the geometry stage; one input and the colour of the fragment stage.
+    assert located == {"Vertex": [0, 1], "Geometry": [0, 0, 1], "Fragment": [0, 0]}
