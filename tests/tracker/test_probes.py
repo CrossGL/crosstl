@@ -974,6 +974,49 @@ def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
 @pytest.mark.parametrize(
     "reason",
     [
+        "its native probe lacks workgroup synchronization before the shared read",
+        SHARED + "The results differ from the published workgroup word.",
+        "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
+    ],
+)
+def test_failed_gles_barrier_needs_the_link_and_then_the_same_workgroup_readback(
+    reason,
+):
+    device = "opengles-llvmpipe"
+    failed = _supported(
+        "barrier",
+        group="shader-invocation-control-functions",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
+    )
+
+    def scan(entry, direction="output"):
+        return _rows(_row(entry, language="gles", direction=direction))
+
+    current = scan(failed)
+    (finding,) = current.findings
+    assert finding.key == f"probe/gles/runtime/{device}"
+    assert items_of(finding.body) == {f"runtime/{device}/gles/output/function/barrier"}
+    issue = _issue(finding)
+    assert not _plan(current, issue)
+    for changes in (
+        {"group": "shader-memory-control-functions"},
+        {"category": "compute"},
+        {"linked": ""},
+        {"unrun": [f"on {device}, {reason}..."]},
+        {"unrun": []},
+    ):
+        partial = scan(failed | changes)
+        assert not partial.findings and not _plan(partial, issue)
+    healthy = failed | {"unrun": [], "runtime": device}
+    assert not _plan(scan(healthy, "input"), issue)
+    (closed,) = _plan(scan(healthy), issue)
+    assert closed.kind == "close"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
         "the translation needs a different fragment interface",
         "missing ES fragment context",
         "native fragment pixels differ",
