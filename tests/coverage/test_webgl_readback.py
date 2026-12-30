@@ -397,11 +397,21 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
         replace(row, sources=(native, changed)) for changed in (last, moved, shortened)
     ]
     cases.append(replace(row, sources=(invalid, invalid)))
+    for name, old, new in (
+        ("unsigned-comparison", "a >= 2147483648u", "a > 2147483648u"),
+        ("float-comparison", "f < 0.5", "f <= 0.5"),
+    ):
+        row = _scalar(name, "input")
+        native, translated = row.sources
+        assert old in translated
+        cases.append(replace(row, sources=(native, translated.replace(old, new))))
     results, used = execution.run(cases, webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
-    for result in results[:-4]:
+    for result in results[:-6]:
         assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
-    value, offset, length, reference = results[-4:]
+    value, offset, length, reference, unsigned, floating = results[-6:]
+    assert unsigned.outcome == "wrong" and "Component 12 " in unsigned.detail
+    assert floating.outcome == "wrong" and "Component 36 " in floating.detail
     assert value.outcome == "wrong" and "Component 60" in value.detail
     for rebound in (offset, length):
         assert rebound.outcome == "wrong" and execution.REBOUND in rebound.detail

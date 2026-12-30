@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 
 from ..ast import (
+    ArrayAccessNode,
     ArrayLiteralNode,
     ConstructorNode,
     FunctionCallNode,
@@ -14,6 +15,8 @@ from ..ast import (
 )
 from ..refusals import DirectXRefusal
 from ..semantics.constant_buffers import constant_buffer_element
+from ..semantics.memory_places import root_name
+from ..semantics.rewrite import is_pure, iter_subtree_nodes
 from .array_utils import (
     evaluate_literal_int_expression,
     format_c_style_array_declaration,
@@ -288,6 +291,9 @@ class DirectXAggregateInitializerMixin:
             member_types = self.struct_member_types.get(mapped_type)
         if member_types is None:
             return None
+        union = self.hlsl_union_layouts.get(type_name)
+        if union is not None:  # Its members are one value of 32-bit words.
+            return [(union["storage_field"], union["storage_type"])]
         return list(member_types.items())
 
     def hlsl_struct_initializer_rendered_args(
@@ -1021,7 +1027,11 @@ class DirectXAggregateInitializerMixin:
             detail="the destination is not a struct, fixed array, vector, or matrix",
         )
 
-    def hlsl_repeatable_array_assignment_target(self, target):
+    def hlsl_repeatable_array_assignment_target(self, target, subscripts=True):
+        """Whether ``target`` can be stored to in several statements.
+
+        Without ``subscripts`` it must stay the same place even when the value changes the variables of a subscript.
+        """
         if isinstance(target, str):
             return target.isidentifier()
         if isinstance(target, (IdentifierNode, VariableNode)):
@@ -1034,7 +1044,18 @@ class DirectXAggregateInitializerMixin:
             return bool(
                 isinstance(member, str)
                 and member.isidentifier()
-                and self.hlsl_repeatable_array_assignment_target(owner)
+                and self.hlsl_repeatable_array_assignment_target(owner, subscripts)
+            )
+        if subscripts and isinstance(target, ArrayAccessNode):
+            # The stores must not change the index.
+            index, root = target.index_expr, root_name(target)
+            return (
+                self.hlsl_repeatable_array_assignment_target(target.array_expr)
+                and is_pure(index)
+                and not any(
+                    isinstance(node, IdentifierNode) and node.name == root
+                    for node in iter_subtree_nodes(index)
+                )
             )
         return False
 

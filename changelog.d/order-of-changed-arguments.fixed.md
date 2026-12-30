@@ -1,0 +1,1 @@
+Arguments and indices that change one another keep the order of the source. `put(list[i], i++)` wrote the wrong element in WGSL, `grid[i][i++]` read the wrong one in SPIR-V, and HLSL, OpenGL and Slang lost some changes of `put(n, n++)`. CUDA and HIP references see what a later argument changes.

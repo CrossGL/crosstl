@@ -1246,7 +1246,13 @@ class OpenGLProgramStructureMixin:
         Raises the emitter's ``LOWERING_REFUSAL_TYPE`` listing every construct that has no faithful lowering.
         """
         refuse_left_addresses(ast, "opengl")
-        end_guarded_recursion(ast)
+        graph = end_guarded_recursion(ast)
+        self.glsl_self_calls = graph.self_call_nodes() if graph else {}
+        self.glsl_overloaded_names = (
+            {name for name, group in graph.by_name.items() if len(group) > 1}
+            if graph
+            else set()
+        )
         if not self.glsl_es_target:
             select_nonuniform_blocks(ast)
         self.glsl_tessellation_control_sources = program_control_sources(self, ast)

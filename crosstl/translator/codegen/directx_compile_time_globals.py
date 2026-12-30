@@ -1340,6 +1340,9 @@ class DirectXCompileTimeGlobalMixin:
         component_count = int(match.group(1))
         if component_count <= 0:
             return None
+        if self.hlsl_matrix_shape(base_type) is not None:
+            # ``mat2x2[3]`` and ``float2x2[3]`` are one type.
+            type_text = f"{self.map_type(base_type)}[{component_count}]"
         return type_text, base_type, component_count
 
     def hlsl_fixed_array_return_vector_type(self, raw_return_type):

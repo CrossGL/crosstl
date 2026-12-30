@@ -83,22 +83,24 @@ shader main {
 # A member view the storage words cannot express: a 64-bit scalar in eight bytes.
 UNLOWERABLE_SOURCE = """
 shader main {
-    @union_layout(8, 8, little_endian, metal)
+    @union_layout(32, 16, little_endian, metal)
     struct Bits {
-        @union_member_layout(0, 8, 8) double d;
-        @union_member_layout(0, 8, 8) uvec2 w;
+        @union_member_layout(0, 32, 16) vec4 d[2];
+        @union_member_layout(0, 32, 16) uvec4 w[2];
     }
+
+    uint first(Bits b) { return b.w[1].x; }
 
     compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-        buffer double* inp;
+        buffer vec4* inp;
         buffer uint* out_;
 
         void main() {
             uint i = gl_GlobalInvocationID.x;
             Bits b;
-            b.d = inp[i];
-            out_[i] = b.w.x;
+            b.d[1] = inp[i];
+            out_[i] = first(b);
         }
     }
 }

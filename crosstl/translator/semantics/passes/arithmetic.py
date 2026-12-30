@@ -32,6 +32,7 @@ from ..metal_integer_reciprocals import preserve_integer_reciprocals
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
+from ..overload_arguments import convert_overload_arguments
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import rename_small_overloads, rename_wide_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
@@ -47,6 +48,7 @@ from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
 from ..unroll_sizes import limit_unrolling
 from ..unsigned_promotion import promote_unsigned_operands
+from ..unwritten_references import pass_unwritten_references_by_value
 from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..warp_barrier_checks import check_warp_barriers
 from ..webgl_bit_functions import lower_webgl_bit_functions
@@ -81,6 +83,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
     convert_overloaded_arguments(program, report.target, report.source)
+    convert_overload_arguments(program, report.target)
     copies_doubles = (
         report.target == "metal"
         and report.source in {"cuda", "hip"}
@@ -137,6 +140,7 @@ def run(program, report, entry_point=None) -> None:
         limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
+    pass_unwritten_references_by_value(program, report.target)
     preserve_integer_reciprocals(program, report)
     if copies_doubles:
         copy_double_words(program, report.source)

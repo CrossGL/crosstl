@@ -210,7 +210,7 @@ class _Uses(_Rewriter):
             node.initial_value, A.ArrayLiteralNode
         ):
             self._visit_braces(node.var_type)
-        if isinstance(node, A.BlockNode):
+        if isinstance(node, (A.BlockNode, A.CaseNode)):
             self.statements.update(
                 id(getattr(statement, "expression", statement))
                 for statement in node.statements or []
@@ -331,7 +331,7 @@ def _write_view(assignment, record, index, element):
     """Write lane i as ((element *)&record)[i]. Every accepted lane array starts at byte zero."""
     pointer = A.PointerType(A.PrimitiveType(element))
     base = A.PointerReinterpretNode(A.UnaryOpNode("&", record), pointer)
-    assignment.target = A.ArrayAccessNode(base, index)
+    set_child(assignment, "target", None, A.ArrayAccessNode(base, index))
 
 
 def _write(assignment, element, bits, words):
@@ -345,11 +345,12 @@ def _write(assignment, element, bits, words):
     mask = _uint((1 << bits) - 1)
     lane = A.BinaryOpNode(_bits_of(value, element), "&", mask)
     kept = A.UnaryOpNode("~", _binary(clone(mask), "<<", clone(shift)))
-    assignment.target = word
-    assignment.operator = "="
-    assignment.value = A.BinaryOpNode(
+    stored = A.BinaryOpNode(
         A.BinaryOpNode(clone(word), "&", kept), "|", _binary(lane, "<<", shift)
     )
+    set_child(assignment, "target", None, word)
+    assignment.operator = "="
+    set_child(assignment, "value", None, stored)
 
 
 def _word_member(struct):
@@ -445,7 +446,7 @@ def read_union_lanes(program, target, *, after_pointers=False) -> int:
         if id(assignment) in copies:
             _, source = copies[id(assignment)]
             raw, shift = _place(assignment.value, bits, words[source])
-            assignment.value = _binary(raw, ">>", shift)
+            set_child(assignment, "value", None, _binary(raw, ">>", shift))
             element = "uint16"
         elif union in uses.kept or (not lower_lanes and id(assignment) not in buffers):
             continue

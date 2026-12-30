@@ -377,7 +377,7 @@ def _only_output_probe(monkeypatch, probe):
     monkeypatch.setattr(runner, "lower", lambda feature: ("GLSL.std.450:FAbs", ""))
     monkeypatch.setattr(runner, "_row_probe", lambda *args: probe)
     monkeypatch.setattr(
-        runner, "_native_rejection", lambda feature, language: (feature, "")
+        runner, "_output_verdict", lambda feature, language: (feature, None, None)
     )
 
     def unexpected(*args, **kwargs):

@@ -7,8 +7,8 @@ with every dependency's integrity hash in its lockfile::
     npm ci --prefix <dir> --ignore-scripts    # after copying package.json and package-lock.json to <dir>
     export CROSSTL_COVERAGE_WEBGPU=<dir>/node_modules/webgpu
 
-``webgpu/tint.mjs`` reports Tint's errors for the files it is given. ``webgpu/compare.mjs`` runs selected WGSL
-probes and their translations directly on a Vulkan adapter.
+``webgpu/tint.mjs`` reports Tint's errors for the files it is given. ``webgpu/compare.mjs`` and
+``webgpu/samples.mjs`` run selected compute and fragment probes directly on a Vulkan adapter.
 """
 
 from __future__ import annotations
@@ -112,23 +112,59 @@ def _readback(payload, count: int) -> tuple[list[int] | None, str]:
         data = json.loads(checked.stdout)
     except ValueError:
         data = None
-    if (
-        not isinstance(data, list)
-        or len(data) != count
-        or any(type(word) is not int or not 0 <= word <= 0xFFFFFFFF for word in data)
-    ):
+    if not _words(data, count):
         return None, "invalid WebGPU readback"
     return data, ""
 
 
-def _run(payload):
+def _words(data, count):
+    return (
+        isinstance(data, list)
+        and len(data) == count
+        and all(type(word) is int and 0 <= word <= 0xFFFFFFFF for word in data)
+    )
+
+
+def sample_images(sources, *, output, depth):
+    """Two 6 by 6 RGBA32F draws per shader, including the one-pixel border."""
+    checked, error = _run((*sources, output, depth), script="samples.mjs")
+    if checked is None or checked.returncode:
+        if (
+            checked is not None
+            and checked.returncode == 2
+            and error.startswith("invalid WebGPU reference:")
+        ):
+            error = f"its native probe did not run (invalid)\n{error}"
+        return None, None, error
+    try:
+        images = json.loads(checked.stdout)
+    except ValueError:
+        images = None
+    count = 2 * 6 * 6 * 4
+    failure = "invalid WebGPU texture readback"
+    if not isinstance(images, list) or len(images) != 2 or not _words(images[0], count):
+        return None, None, failure
+    native, translated = images
+    if _words(translated, count):
+        return native, translated, ""
+    if (
+        isinstance(translated, dict)
+        and set(translated) == {"rejected"}
+        and isinstance(translated["rejected"], str)
+        and translated["rejected"].strip()
+    ):
+        return native, None, "invalid WebGPU translation: " + translated["rejected"]
+    return None, None, failure
+
+
+def _run(payload, *, script="compare.mjs"):
     args = command()
     if not args:
         return None, "Dawn is unavailable"
     node, _, package_dir = args
     try:
         checked = subprocess.run(
-            [node, str(SCRIPT.with_name("compare.mjs")), package_dir],
+            [node, str(SCRIPT.with_name(script)), package_dir],
             input=json.dumps(payload),
             capture_output=True,
             text=True,

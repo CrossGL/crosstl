@@ -34,6 +34,7 @@ program is then left as it is, for the generators to refuse.
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from dataclasses import replace
 from functools import cached_property
 from typing import NamedTuple
@@ -147,6 +148,8 @@ _ONE_OBJECT_NAMES = _SPIRV_TARGETS | {"directx"}
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
 _VIEWS_ONLY = _SPIRV_TARGETS | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
+# The targets that declare unions themselves.
+_OWN_UNIONS = frozenset({"metal", "opencl"})
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
 WORD_VIEWS = "word_views"
@@ -276,7 +279,7 @@ class PointerLowering:
             viewed  # The keys of the memories that views reach, by :meth:`_memory_key`.
         )
         self.as_words = words  # The names of the ones declared as ``uint``.
-        self.views = ViewWords(program, *views, blocks)
+        self.views = ViewWords(program, *views, blocks, target not in _OWN_UNIONS)
         self.float_words = float_words
         self.pass_buffers = pass_buffers
         self.several = several or {}  # Pointer variable -> the memories it points into.
@@ -403,7 +406,11 @@ class PointerLowering:
         # Its temporary helpers, word choices and memory numbers must not escape.
         probe = copy.copy(self)
         probe.views = ViewWords(
-            self.program, self.views.rules, self.views.packed, self.views.blocks
+            self.program,
+            self.views.rules,
+            self.views.packed,
+            self.views.blocks,
+            self.views.shapes.union_words,
         )
         probe.views.names = self.module_names | set(self.by_name) | set(self.globals)
         probe.in_words, probe.wide = set(), {}
@@ -525,15 +532,20 @@ class PointerLowering:
                 return True
         return False
 
-    def _given_null(self, instance, value):
-        """Whether ``value``, which gives a pointer its memory, is always null."""
+    def _pointer_value(self, instance, value):
+        """The place the initializer points at, and whether it is known to be null."""
         if is_null_pointer(value):
-            return True
+            return None, True
+        place = self.pointer(instance, value)
+        return place, place is not None and place.space == NULL
+
+    def _given_null(self, instance, value):
+        """Whether the pointer value is known to be null while settling the other pointers."""
         try:
-            place = self.pointer(instance, value)
+            _, null = self._pointer_value(instance, value)
         except _Unsettled:
             return False
-        return place is not None and place.space == NULL
+        return null
 
     def _define(self, instance, name, place):
         if place is None or not self.types.same(
@@ -568,7 +580,8 @@ class PointerLowering:
     def defined(self, instance, name, value):
         """The place the value ``value`` of the pointer variable ``name`` points at."""
         known = instance.places.get(name)
-        if self._given_null(instance, value):
+        place, null = self._pointer_value(instance, value)
+        if null:
             if known is None:
                 raise _Unsettled(name)
             if known.space == NULL:
@@ -577,9 +590,7 @@ class PointerLowering:
                 self._point_at_several(instance, name, (known,), null=True)
             return self._null(known)
         info = instance.info
-        place = self._untyped(
-            instance, info.pointers[name], self.pointer(instance, value)
-        )
+        place = self._untyped(instance, info.pointers[name], place)
         if place is not None and (
             name in info.stepped or place.viewed and self.moves(info, name)
         ):
@@ -1294,6 +1305,42 @@ def _reads_a_sum(node):
     )
 
 
+def _shared_memories(program):
+    """The names of the buffers and arrays that ``program`` declares."""
+    return {
+        variable.name
+        for variable in program.global_variables or []
+        if storage_buffer(variable, "var_type")
+        or isinstance(variable.var_type, A.ArrayType)
+    }
+
+
+def _memory_parameters(function):
+    return {
+        parameter.name
+        for parameter in function.parameters or []
+        if memory_parameter_kind(parameter, True)
+    }
+
+
+def _keeps_a_choice(program):
+    """Whether a variable holds a pointer to one of several buffers, which the HLSL and GLSL generators refuse."""
+    shared = _shared_memories(program)
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        for node in function_body_nodes(function):
+            if (
+                isinstance(node, A.VariableNode)
+                and isinstance(node.initial_value, A.TernaryOpNode)
+                and _space(node.var_type) in _BUFFER_SPACES
+            ):
+                memories = shared | _memory_parameters(function)
+                if len(memories & _pointed_names(node.initial_value)) > 1:
+                    return True
+    return False
+
+
 def _uses_a_choice(program, target):
     """Whether ``program`` uses one of several pointers to buffers or tables where it chooses it.
 
@@ -1301,12 +1348,7 @@ def _uses_a_choice(program, target):
     HLSL output itself writes ``(i > 0 ? a : a + 1)[n]``, whose pointers are into one buffer.
     """
     fewest = 2 if target == "directx" else 1
-    shared = {
-        variable.name
-        for variable in program.global_variables or []
-        if storage_buffer(variable, "var_type")
-        or isinstance(variable.var_type, A.ArrayType)
-    }
+    shared = _shared_memories(program)
     pointed = {}
     for function in program_function_nodes(program):
         pointed.setdefault(function.name, set()).update(
@@ -1321,11 +1363,7 @@ def _uses_a_choice(program, target):
         for node in function_body_nodes(function):
             for chosen in _chosen_pointers(node, pointed):
                 if memories is None:
-                    memories = shared.union(
-                        parameter.name
-                        for parameter in function.parameters or []
-                        if memory_parameter_kind(parameter, True)
-                    )
+                    memories = shared | _memory_parameters(function)
                 if len(memories & _pointed_names(chosen)) >= fewest:
                     return True
     return False
@@ -1700,7 +1738,8 @@ def _point_references(program):
 def _opened_unions(program):
     """``[(function, variable, union)]`` of the local unions with members the generators have no storage for.
 
-    Each is used only through its members, so the variable can be the words the members share.
+    Each is used only through its members, so the variable can be the words the members share. A name that another
+    variable of the function has too stays as it is.
     """
     unions = {
         struct.name: struct
@@ -1731,6 +1770,11 @@ def _opened_unions(program):
             for node in nodes
             if isinstance(node, A.IdentifierNode) and id(node) not in used
         }
+        declared = Counter(
+            node.name
+            for node in (*(function.parameters or []), *nodes)
+            if isinstance(node, (A.VariableNode, A.ParameterNode))
+        )
         found += [
             (function, node, unions[node.var_type.name])
             for node in nodes
@@ -1738,6 +1782,7 @@ def _opened_unions(program):
             and getattr(node.var_type, "name", None) in unions
             and node.initial_value is None
             and node.name not in whole
+            and declared[node.name] == 1
         ]
     return found
 
@@ -2013,6 +2058,34 @@ def _misread(program, target, source):
             except _ViewError:
                 continue
     return None
+
+
+def _walks_padded_vectors(program, source):
+    """Whether an entry point has a pointer variable into a buffer whose three-component vectors take 16 bytes.
+
+    An HLSL structured buffer holds them in 12. :mod:`.padded_layouts` pads the elements of such a buffer and refuses a
+    pointer to them, so the first form of the program would be left after most of the passes ran on it.
+    """
+    views = ViewWords(program, layout_rules(source))
+    for function in program_function_nodes(program):
+        if not _is_entry(program, function) or function.body is None:
+            continue
+        for node in function_body_nodes(function):
+            if (
+                not isinstance(node, A.VariableNode)
+                or _space(node.var_type) not in _BUFFER_SPACES
+                or getattr(pointee_type(node, "var_type"), "size", None) != 3
+            ):
+                continue
+            own = _entry_element(program, function, node.initial_value)
+            if not isinstance(own, A.VectorType) or own.size != 3:
+                continue
+            try:
+                if views.stride(views.shape(own)) == 16:
+                    return True
+            except _ViewError:
+                continue
+    return False
 
 
 def _entry_element(program, function, pointer, known=()):
@@ -2295,7 +2368,14 @@ def lower_memory_pointers(program, target, source="") -> None:
     lost = _lost_reference(program, target) if views_only else None
     opened = _opened_unions(program)
     asked = program.annotations.get(WORD_VIEWS)
-    walks = not asked and target in _ONE_OBJECT_NAMES and moves_through_members(program)
+    walks = not asked and (
+        target in _ONE_OBJECT_NAMES
+        and moves_through_members(program)
+        or target == "directx"
+        and _walks_padded_vectors(program, source)
+        or target in _ON_REQUEST
+        and _keeps_a_choice(program)
+    )
     if walks:
         asked = program.annotations[WORD_VIEWS] = True
     if not asked and not any(_is_view(node) for node in program.walk()):
@@ -2364,7 +2444,7 @@ def lower_memory_pointers(program, target, source="") -> None:
     refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
-    elif walks and target == "directx":
+    elif walks and target in _ON_REQUEST:
         program.annotations[WORD_VIEWS] = False  # Its generator writes some of them.
     elif program.annotations.get(WORD_VIEWS) is False:
         return  # The generator has its own refusal.

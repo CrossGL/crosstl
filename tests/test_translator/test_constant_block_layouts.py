@@ -16,6 +16,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 MEMBERS = """float x;
@@ -114,7 +115,7 @@ def _run(tmp_path, target, code, block):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return list(struct.unpack(f"<{len(EXPECTED)}f", results.read_bytes()))

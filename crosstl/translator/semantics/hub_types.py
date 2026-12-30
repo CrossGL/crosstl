@@ -229,6 +229,8 @@ SAME_AS_ARGUMENTS = frozenset(
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {f"atomic{name}" for name in ("Load", "Add", "Sub", "Min", "Max", "And", "Or")}
+    | {"atomicXor", "atomicExchange", "atomicCompSwap", "atomicCompareExchange"}
     | {
         f"{name}{detail}"
         for name in ("dFdx", "dFdy", "fwidth")
@@ -743,6 +745,12 @@ class TypeScope:
         direct = type_from_name(name)
         if direct is not None:
             return direct
+        if (
+            not arguments
+            and name in ("DispatchRaysIndex", "DispatchRaysDimensions")
+            and name not in self.functions
+        ):
+            return UINT32.with_lanes(3)
         if name in WORKGROUP_COLLECTIVES and name not in self.functions:
             # A workgroup vote is a bool; every other collective has its first operand's type.
             if name in WORKGROUP_VOTES:

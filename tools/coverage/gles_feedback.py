@@ -5,13 +5,14 @@ import re
 import struct
 from contextlib import ExitStack
 
-from . import gles_control, gles_draw, gles_geometry, gles_tessellation
+from . import gles_control, gles_draw, gles_geometry, gles_qualifiers, gles_tessellation
 
 PROBES = {
     "vertex": "stage",
     "vertex-index": "graphics",
     "instance-index": "graphics",
     "point-size": "graphics",
+    "invariant-position": "graphics",
     "clip-distance": "graphics",
     "cull-distance": "graphics",
 }
@@ -81,6 +82,8 @@ def _feature(feature):
         return gles_control.accepts(feature)
     if feature.category == "function":
         return gles_geometry.emission(feature)
+    if feature.name == "invariant-position" and (feature.spelling or feature.crossgl):
+        return False
     probes, _ = STAGES.get(feature.stage, ({}, None))
     return (
         feature.language == "gles"
@@ -267,6 +270,8 @@ def compare(sources, name, driver):
             return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
         if not isinstance(actual, bytes) or len(actual) != len(expected):
             return {"unrun": f"{role} returned incomplete {stage} feedback"}
+        if issue := gles_qualifiers.check(text, name, native=not index):
+            return issue
         if actual == expected:
             continue
         if not index:

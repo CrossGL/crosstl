@@ -23,7 +23,8 @@ def c_casts(unsigned: str) -> dict[str, Template]:
             "int a = iin[i] + 7;\noutp[i] = (float)(a / 3 + a % 5);"
         ),
         "unsigned-division": Template(
-            f"{unsigned} a = ({unsigned})iin[i] + 7u;\noutp[i] = (float)(a / 3u + a % 5u);"
+            f"{unsigned} a = ({unsigned})iin[i] + 7u;\n{unsigned} bias = (a >> 31u) * 1431655696u;\n"
+            "outp[i] = (float)(((a / 3u) ^ bias) + a % 5u);"
         ),
         "signed-shift": Template(
             "int a = iin[i] - 8;\noutp[i] = (float)((iin[i] << 2) + (a >> 1));"
@@ -45,7 +46,7 @@ def c_casts(unsigned: str) -> dict[str, Template]:
             " + (a >= 2147483648u ? 2.0f : 0.0f) + (a > 5u ? 4.0f : 0.0f) + (a <= 2u ? 8.0f : 0.0f);"
         ),
         "float-comparison": Template(
-            "float f = (float)(iin[i] - 8) * 0.5f;\noutp[i] = (f < 0.25f ? 1.0f : 0.0f)"
+            "float f = (float)(iin[i] - 8) * 0.5f;\noutp[i] = (f < 0.5f ? 1.0f : 0.0f)"
             " + (f >= 1.0f ? 2.0f : 0.0f) + (f == 1.5f ? 4.0f : 0.0f) + (f != -2.0f ? 8.0f : 0.0f);"
         ),
         "boolean-logic": Template(
@@ -91,7 +92,8 @@ WGSL = {
     "float-arithmetic": OPERATORS["float-arithmetic"],
     "integer-division": Template("let a = iin[i] + 7;\noutp[i] = f32(a / 3 + a % 5);"),
     "unsigned-division": Template(
-        "let a = u32(iin[i]) + 7u;\noutp[i] = f32(a / 3u + a % 5u);"
+        "let a = u32(iin[i]) + 7u;\nlet bias = (a >> 31u) * 1431655696u;\n"
+        "outp[i] = f32(((a / 3u) ^ bias) + a % 5u);"
     ),
     # WGSL shifts by an unsigned amount only.
     "signed-shift": Template(
@@ -113,7 +115,7 @@ WGSL = {
         " + select(0.0, 4.0, a > 5u) + select(0.0, 8.0, a <= 2u);"
     ),
     "float-comparison": Template(
-        "let f = f32(iin[i] - 8) * 0.5;\noutp[i] = select(0.0, 1.0, f < 0.25) + select(0.0, 2.0, f >= 1.0)"
+        "let f = f32(iin[i] - 8) * 0.5;\noutp[i] = select(0.0, 1.0, f < 0.5) + select(0.0, 2.0, f >= 1.0)"
         " + select(0.0, 4.0, f == 1.5) + select(0.0, 8.0, f != -2.0);"
     ),
     "boolean-logic": Template(
@@ -162,7 +164,8 @@ MOJO = {
         "var a = iin[i] + 7\noutp[i] = Float32(a // 3 + a % 5)"
     ),
     "unsigned-division": Template(
-        "var a = UInt32(iin[i]) + 7\noutp[i] = Float32(a // 3 + a % 5)"
+        "var a = UInt32(iin[i]) + 7\nvar bias = (a >> 31) * 1431655696\n"
+        "outp[i] = Float32(((a // 3) ^ bias) + a % 5)"
     ),
     "signed-shift": Template(
         "var a = iin[i] - 8\noutp[i] = Float32((iin[i] << 2) + (a >> 1))"
@@ -184,7 +187,7 @@ MOJO = {
         " + (Float32(8.0) if a <= 2 else 0.0)"
     ),
     "float-comparison": Template(
-        "var f = Float32(iin[i] - 8) * 0.5\noutp[i] = (Float32(1.0) if f < 0.25 else 0.0)"
+        "var f = Float32(iin[i] - 8) * 0.5\noutp[i] = (Float32(1.0) if f < 0.5 else 0.0)"
         " + (Float32(2.0) if f >= 1.0 else 0.0) + (Float32(4.0) if f == 1.5 else 0.0)"
         " + (Float32(8.0) if f != -2.0 else 0.0)"
     ),
@@ -226,7 +229,8 @@ RUST = {
         "let a = iin[i] + 7;\noutp[i] = (a / 3 + a % 5) as f32;"
     ),
     "unsigned-division": Template(
-        "let a = iin[i] as u32 + 7;\noutp[i] = (a / 3 + a % 5) as f32;"
+        "let a = iin[i] as u32 + 7;\nlet bias = (a >> 31) * 1431655696;\n"
+        "outp[i] = (((a / 3) ^ bias) + a % 5) as f32;"
     ),
     "signed-shift": Template(
         "let a = iin[i] - 8;\noutp[i] = ((iin[i] << 2) + (a >> 1)) as f32;"
@@ -248,7 +252,7 @@ RUST = {
         " + (if a <= 2 { 8.0 } else { 0.0 });"
     ),
     "float-comparison": Template(
-        "let f = (iin[i] - 8) as f32 * 0.5;\noutp[i] = (if f < 0.25 { 1.0 } else { 0.0 })"
+        "let f = (iin[i] - 8) as f32 * 0.5;\noutp[i] = (if f < 0.5 { 1.0 } else { 0.0 })"
         " + (if f >= 1.0 { 2.0 } else { 0.0 }) + (if f == 1.5 { 4.0 } else { 0.0 })"
         " + (if f != -2.0 { 8.0 } else { 0.0 });"
     ),

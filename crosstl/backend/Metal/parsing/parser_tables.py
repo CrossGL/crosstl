@@ -124,6 +124,8 @@ IDENTIFIER_TYPE_QUALIFIERS = MACRO_QUALIFIERS | {
     "__restrict__",
     "object_data",
 }
+# Where a pointer may point to, apart from the invocation's own memory.
+OTHER_ADDRESS_SPACES = frozenset({"device", "constant", "threadgroup"})
 IDENTIFIER_PREFIX_TYPE_QUALIFIERS = {"out", "inout"}
 RAYTRACING_TYPE_QUALIFIERS = {"ray_data"}
 TYPE_QUALIFIER_FUNCTIONS = {"coherent"}

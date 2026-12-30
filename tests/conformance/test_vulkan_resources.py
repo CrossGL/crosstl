@@ -500,6 +500,43 @@ def test_alternate_texture_payload_does_not_reorder_descriptors(tmp_path):
         assert path.read_bytes() != before[i]
 
 
+@pytest.mark.parametrize("dimension", ["2D", "Buffer"])
+def test_seed_changes_only_read_only_texels_in_a_mixed_manifest(tmp_path, dimension):
+    declarations = _module(
+        _bound("sample", 3) + _bound("storage", 4),
+        f"""%tex = OpTypeImage %float {dimension} 0 0 0 1 Unknown
+%combined = OpTypeSampledImage %tex
+%pc = OpTypePointer UniformConstant %combined
+%sample = OpVariable %pc UniformConstant
+%img = OpTypeImage %float {dimension} 0 0 0 2 Rgba32f
+%ps = OpTypePointer UniformConstant %img
+%storage = OpVariable %ps UniformConstant
+""",
+    )
+    records = vulkan_resources.declarations(declarations)
+    original = vulkan_resources.manifest(records, tmp_path).read_bytes()
+    sampled, stored = (tmp_path / f"resource{i}.bin" for i in (0, 1))
+    before, untouched = sampled.read_bytes(), stored.read_bytes()
+    vulkan_resources.seed_sampled_images(records, 5)
+    assert vulkan_resources.manifest(records, tmp_path).read_bytes() == original
+    assert sampled.read_bytes() == vulkan_resources.element_bytes(records[0], 5)
+    assert sampled.read_bytes() != before
+    assert stored.read_bytes() == untouched
+    assert "texel_seed" not in records[1]
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.seed_sampled_images(records[1:], 5)
+
+
+def test_a_multisampled_texture_blocks_all_seeding():
+    records = [
+        {"type": vulkan_resources.SAMPLED, "dimension": "2D"},
+        {"type": vulkan_resources.COMBINED, "dimension": "2DMS"},
+    ]
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.seed_sampled_images(records, 5)
+    assert all("texel_seed" not in record for record in records)
+
+
 @pytest.mark.parametrize("seed", [-1, True, 0.5])
 def test_invalid_image_seeds_are_rejected(seed):
     records = vulkan_resources.declarations(_SEPARATE)

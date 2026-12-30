@@ -57,16 +57,40 @@ class NamespaceScopes:
     ``paths[i]`` is the ``::``-joined path of the innermost namespace block around token ``i`` (``""`` for the
     global namespace). ``declarators`` maps the index of each name whose qualifier was stripped at namespace scope
     (outside any function or record body, initializer or parentheses) to ``(namespace, name)``: that name declares a
-    member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does.
+    member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does. ``references`` maps the
+    index of every name whose qualifier was stripped to the namespace that the qualifier named.
     """
 
-    def __init__(self, paths, declarators=None, imports=None, global_calls=False):
+    def __init__(
+        self,
+        paths,
+        declarators=None,
+        imports=None,
+        global_calls=False,
+        references=None,
+    ):
         self.paths = paths
         self.declarators = declarators or {}
+        self.references = references or {}
         self.imports = {}
         for index, imported in (imports or {}).items():
             self.imports.setdefault(imported, []).append(index)
         self.global_calls = global_calls
+
+    def reference_finder(self, tokens):
+        """A function that gives :attr:`references` for a list made of ``tokens``, the returned ones, and of others."""
+        # The tokens are kept, so that no other one gets the identity of one of them.
+        kept = [(tokens[index], path) for index, path in self.references.items()]
+        paths = {id(token): path for token, path in kept}
+
+        def find(later, _kept=kept):
+            return {
+                index: paths[id(token)]
+                for index, token in enumerate(later)
+                if id(token) in paths
+            }
+
+        return find
 
     @property
     def has_namespaces(self):
@@ -235,6 +259,7 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
 
     dropped, marked = set(), {}
     declarators = {}
+    references = {}
     imports = {}
     next_using = None
     for offset, index in enumerate(significant):
@@ -284,6 +309,7 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
                 next_using = name_offset + 2
             continue
         name_index = significant[name_offset]
+        references[name_index] = resolved
         dropped.update(range(index, name_index))
         owner = hidden.hides(offset, name_value)
         if owner is not None and not declares(
@@ -314,6 +340,7 @@ def strip_namespace_qualifiers(tokens, kind, value, renamed):
         {renumbered[index]: entry for index, entry in declarators.items()},
         {renumbered[index]: entry for index, entry in imports.items()},
         global_calls=global_calls,
+        references={renumbered[index]: path for index, path in references.items()},
     )
     return [
         renamed(tokens[index], marked[index]) if index in marked else tokens[index]

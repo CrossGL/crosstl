@@ -29,6 +29,10 @@ from .directx_values import (
 )
 from .generic_function_utils import numeric_trait_method_result_type
 from .hlsl_array_list_assignment import generate_hlsl_array_list_assignment
+from .hlsl_buffer_block_reference_arguments import (
+    hlsl_buffer_block_reference_access,
+    store_hlsl_value_in_block,
+)
 from .hlsl_float_atomics import (
     COMPARE_EXCHANGES,
     FLOAT_ATOMICS,
@@ -1319,6 +1323,9 @@ class DirectXTypedBufferAtomicMixin:
                     expr,
                 )
                 return self.generate_statement_code("\n".join(statements), indent)
+            array_value = self.hlsl_array_value_arguments.argument(expr, expected_type)
+            if array_value is not None:
+                return f"{'    ' * indent}{target} = {array_value};\n"
             if not self.hlsl_repeatable_array_assignment_target(expr):
                 self.hlsl_aggregate_conditional_error(
                     expr,
@@ -1367,6 +1374,11 @@ class DirectXTypedBufferAtomicMixin:
         aggregate_type = self.hlsl_aggregate_conditional_type(expr, expected_type)
         if aggregate_type is None:
             return None
+        if self.hlsl_aggregate_value_type(expected_type) and self.hlsl_outer_array_type(
+            self.map_type(expected_type)
+        ):
+            # A call returns an array as a vector or a structure; the destination is the array.
+            aggregate_type = self.hlsl_aggregate_value_type(expected_type)
         if operator != "=":
             self.hlsl_aggregate_conditional_error(
                 expr,
@@ -1451,9 +1463,7 @@ class DirectXTypedBufferAtomicMixin:
             )
             if materialized is None:
                 return None
-            if operator != "=" or self.hlsl_expression_has_observable_side_effects(
-                target
-            ):
+            if self.hlsl_expression_has_observable_side_effects(target):
                 self.hlsl_aggregate_error(
                     value,
                     expected_type=target_type,
@@ -1461,10 +1471,22 @@ class DirectXTypedBufferAtomicMixin:
                     detail="materializing constructor fields would reorder the assignment target",
                 )
             code, rendered = materialized
-            return (
-                code
-                + f"{'    ' * indent}{self.generate_expression(target)} = {rendered};\n"
+            if hlsl_buffer_block_reference_access(self, target) is not None:
+                return code + store_hlsl_value_in_block(
+                    self, target, target_type, rendered, indent, operator
+                )
+            # The old value of ``target`` is read after the value, so the order stays.
+            place = self.generate_expression(target)
+            return code + f"{'    ' * indent}{place} {operator} {rendered};\n"
+        if hlsl_buffer_block_reference_access(self, target) is not None:
+            chosen = self.materialize_hlsl_aggregate_conditional(
+                value, target_type, indent, context="assignment"
             )
+            if chosen is not None:
+                code, rendered = chosen
+                return code + store_hlsl_value_in_block(
+                    self, target, target_type, rendered, indent
+                )
         return self.generate_hlsl_aggregate_conditional_assignment(
             value,
             self.generate_expression(target),

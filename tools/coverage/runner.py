@@ -17,11 +17,13 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    glsl_fences,
     linking,
     lowering,
     metal_reflection,
     opencl_atomics,
     opencl_fp64,
+    opencl_image_queries,
     opencl_wide,
     optix,
     placeholders,
@@ -33,6 +35,7 @@ from . import (
     validators,
     vulkan_projections,
     wgsl_queries,
+    wgsl_samples,
 )
 from .features.spirv import is_core
 from .model import PAIR, Feature, Result, kept_folder
@@ -318,8 +321,14 @@ def _checked_translation(probe: probes.Probe, backend: str) -> str:
     return translate(probe.source, probe.suffix, backend, "cgl")
 
 
+def _row_target(feature: Feature, language: str) -> str:
+    if feature.language == language and glsl_fences.applies(feature):
+        return validators.GLSL_TREE
+    return feature.target
+
+
 def _native_verdict(
-    feature: Feature, language: str, source: str, entry: str
+    feature: Feature, language: str, source: str, entry: str, *, direct: bool = False
 ) -> tuple[Feature, validators.Verdict]:
     """The reference compiler's verdict on ``feature``'s native probe ``source``, and the feature as it is probed.
 
@@ -327,7 +336,8 @@ def _native_verdict(
     :data:`FALLBACK_TARGETS` entry; when that target accepts it, the feature is probed for that target from then on.
     Otherwise the verdict for the usual target stands.
     """
-    verdict = _validated(language, source, feature.stage, entry, feature.target)
+    target = _row_target(feature, language) if direct else feature.target
+    verdict = _validated(language, source, feature.stage, entry, target)
     # naga 30 lacks subgroupElect. Only the original WGSL reference can use Tint on its own, and only
     # for that diagnostic. Generated WGSL must still pass both compilers, even on this round trip.
     if (
@@ -356,7 +366,9 @@ def _native_verdict(
 
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
-    if language in ("opencl", "crossgl") and opencl_wide.supports(feature):
+    if language in ("opencl", "crossgl") and (
+        opencl_wide.supports(feature) or opencl_image_queries.keep_high_word(feature)
+    ):
         return probes.build(feature, language, keep_high_word=True)
     if feature.language == "gles" and language in ("gles", "crossgl"):
         from . import (
@@ -373,6 +385,14 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
             return replace(
                 probes.build(feature, language),
                 source=gles_emission(feature.name, language),
+            )
+
+        if gles_fragments.pipeline(feature):
+            from .templates.pipeline import gles_pipeline
+
+            return replace(
+                probes.build(feature, language),
+                source=gles_pipeline(feature.name, language),
             )
 
         if gles_control.accepts(feature):
@@ -436,21 +456,23 @@ def _output_reference(feature: Feature, language: str) -> probes.Probe:
     return _row_probe(feature, language)
 
 
-def _native_rejection(
+def _output_verdict(
     feature: Feature, language: str
-) -> tuple[Feature, validators.Verdict | None]:
-    """Keep the typed failure of the target's own probe, including timeouts."""
+) -> tuple[Feature, probes.Probe | None, validators.Verdict | None]:
+    """Keep the native source alongside its compiler evidence, including timeouts."""
     if language not in probes.DIALECTS or not validators.available(
         language, feature.target
     ):
-        return feature, None
+        return feature, None, None
     try:
         native = _output_reference(feature, language)
     except probes.ProbeError:
-        return feature, None
+        return feature, None, None
     _keep(feature, "output", language, "native" + native.suffix, native.source)
-    feature, verdict = _native_verdict(feature, language, native.source, native.entry)
-    return feature, None if verdict.accepted else verdict
+    feature, verdict = _native_verdict(
+        feature, language, native.source, native.entry, direct=True
+    )
+    return feature, native, verdict
 
 
 def _runs(feature: Feature, language: str) -> bool:
@@ -469,7 +491,51 @@ def _missing_validator(language: str, target: str) -> str:
     return f"{tool} is not installed"
 
 
-def _with_sources(result: Result, native: str, translated: str) -> Result:
+def _check_glsl_fence(result: Result, text: str, *, native: bool) -> Result | None:
+    """A missing reference cannot prove a translation lost a fence."""
+    name = result.feature.name
+    ordered = glsl_fences.ordered(name, text, native=native)
+    if ordered:
+        return None
+    if native or ordered is None:
+        subject = "the native probe" if native else "the translation"
+        reason = (
+            f"missing {name} in main"
+            if ordered is False
+            else "no recognized glslang intermediate tree"
+        )
+        return replace(
+            result,
+            outcome="untested",
+            validator="",
+            detail=f"{glsl_fences.UNKNOWN} {subject}: {reason}",
+        )
+    prefix = "after the round trip: " if result.direction == "input" else ""
+    return replace(
+        result,
+        outcome="wrong",
+        detail=(
+            f"{prefix}{decorations.LOSES} the memory ordering of {name}\n"
+            "The glslang intermediate tree for main lacks a sufficient fence before the store."
+        ),
+    )
+
+
+def _with_sources(
+    result: Result,
+    native: str,
+    translated: str,
+    original: validators.Verdict | None,
+    generated: validators.Verdict,
+) -> Result:
+    if glsl_fences.applies(result.feature):
+        gap = _check_glsl_fence(
+            result, original.log if original and original.accepted else "", native=True
+        ) or _check_glsl_fence(
+            result, generated.log if generated.accepted else "", native=False
+        )
+        if gap:
+            return gap
     if result.feature.language == "opencl" and (
         detail := opencl_output_difference(native, translated, result.feature)
     ):
@@ -477,14 +543,61 @@ def _with_sources(result: Result, native: str, translated: str) -> Result:
         return replace(
             result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
         )
-    return replace(result, sources=(native, translated))
+    row = replace(result, sources=(native, translated))
+    if execution.opengl_sampler_pairs.direct(row):
+        return _sampler_draw(row)
+    return row
+
+
+def _sampler_draw(row: Result) -> Result:
+    """Retain both storage programs and independently translate their varying UV companion."""
+    from . import gles_fragment_textures as textures
+
+    f = row.feature
+    native = textures.source(f.name, probes.DIALECTS["glsl"])
+    _keep(f, row.direction, "glsl", "gradient.frag", native)
+    verdict = _validated("glsl", native, "fragment", "main")
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"the native gradient failed validation\n{verdict.log}"
+        )
+    try:
+        if row.direction == "input":
+            crossgl = translate(
+                native, ".frag", "cgl", INPUT_BACKENDS["glsl"], **probe_options(f)
+            )
+        else:
+            crossgl = textures.source(f.name, probes.DIALECTS["crossgl"])
+        _keep(f, row.direction, "glsl", "gradient.cgl", crossgl)
+        if row.direction == "output":
+            probe = probes.Probe("crossgl", crossgl, "main", ".cgl")
+            translated = _checked_translation(probe, OUTPUT_BACKENDS["glsl"])
+        else:
+            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS["glsl"], "cgl")
+    except (Broken, Refused) as error:
+        return replace(row, unrun=f"the gradient probe did not translate\n{error}")
+    _keep(f, row.direction, "glsl", "translated-gradient.frag", translated)
+    verdict = _validated("glsl", translated, "fragment")
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"the translated gradient failed validation\n{verdict.log}"
+        )
+    return replace(row, sampler_colors=(native, translated))
+
+
+def _has_projection(feature: Feature) -> bool:
+    return vulkan_projections.supports(feature) or wgsl_samples.supports(feature)
 
 
 def _varying_draw(result: Result) -> Result:
     """Check an additional, race-free projection after the ordinary row has passed."""
     feature = result.feature
     language = feature.language
-    family = vulkan_projections.family(feature)
+    family = (
+        wgsl_samples
+        if wgsl_samples.accepts(result)
+        else vulkan_projections.family(feature)
+    )
     operation = family.LABEL
     target = vulkan_projections.profile(language, feature.name)
     suffix = validators.suffix(language, "fragment")
@@ -512,7 +625,8 @@ def _varying_draw(result: Result) -> Result:
     keep("native" + suffix, native)
     checked = _validated(language, native, "fragment", "main", target)
     if not checked.accepted:
-        return replace(result, unrun=f"invalid native {operation} draw: {checked.log}")
+        reason = "could not verify" if checked.timed_out else "invalid"
+        return replace(result, unrun=f"{reason} native {operation} draw: {checked.log}")
     try:
         if result.direction == PAIR:
             translated = translate(
@@ -542,7 +656,10 @@ def _varying_draw(result: Result) -> Result:
     checked = _validated(into, translated, "fragment", "", profile)
     if not checked.accepted:
         return replace(
-            result, outcome="wrong", detail=f"{operation} draw: {checked.log}"
+            result,
+            outcome="wrong",
+            detail=f"{operation} draw: {checked.log}",
+            validation_timeout=validators.TOOLS[into] if checked.timed_out else "",
         )
     return replace(
         result,
@@ -572,15 +689,15 @@ def run_output(feature: Feature, language: str) -> Result:
         _keep(feature, "output", language, "probe" + probe.suffix, probe.source)
     # As in the input row, a feature the target's compiler rejects in its own probe is untested, even when CrossGL
     # has no spelling for it: the target lacks the feature, so a refusal would not be a gap of CrossTL's.
-    probed, rejected = _native_rejection(feature, language)
-    if rejected:
-        if rejected.timed_out:
+    probed, reference, original = _output_verdict(feature, language)
+    if original and not original.accepted:
+        if original.timed_out:
             return validation_timeout(
-                probed, "output", language, rejected, native=True, semantic=semantic
+                probed, "output", language, original, native=True, semantic=semantic
             )
-        driver = gles_extensions.retry(feature, language, rejected.log)
+        driver = gles_extensions.retry(feature, language, original.log)
         if not driver:
-            return result("untested", f"the probe itself is rejected: {rejected.log}")
+            return result("untested", f"the probe itself is rejected: {original.log}")
     if probe is None:
         return result("refused", refusal)
     # The semantic id stays the one :func:`.semantic.lower` found for the usual target.
@@ -602,7 +719,9 @@ def run_output(feature: Feature, language: str) -> Result:
         return result("untested", _missing_validator(language, feature.target))
     if feature.target == "optix" and optix.query(translated) != feature.name:
         return result("wrong", f"translation lost the {feature.name} traversal query")
-    verdict = _validated(language, translated, feature.stage, "", feature.target)
+    verdict = _validated(
+        language, translated, feature.stage, "", _row_target(feature, language)
+    )
     if verdict.timed_out:
         return validation_timeout(
             feature, "output", language, verdict, semantic=semantic
@@ -631,19 +750,17 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", moved)
-    if (
-        not driver
-        and language == feature.language
-        and vulkan_projections.supports(feature)
-    ):
+    if not driver and language == feature.language and _has_projection(feature):
         return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
         try:
-            native = (
-                spirv_input.build(feature)
-                if language == "spirv"
-                else _output_reference(feature, language)
-            )
+            if language == "spirv":
+                native = spirv_input.build(feature)
+            elif reference and glsl_fences.applies(feature):
+                # Use exactly the program whose successful verdict supplied the tree.
+                native = reference
+            else:
+                native = _output_reference(feature, language)
         except probes.ProbeError:
             return result("supported")
         # A CrossGL probe that calls a counterpart overload runs only if it reads its inputs like the native probe; it
@@ -661,7 +778,9 @@ def run_output(feature: Feature, language: str) -> Result:
             )
             or linking.links(feature, language)
         ):
-            return _with_sources(result("supported"), native.source, translated)
+            return _with_sources(
+                result("supported"), native.source, translated, original, verdict
+            )
     return result("supported")
 
 
@@ -729,7 +848,9 @@ def run_input(feature: Feature, language: str) -> Result:
     _keep(feature, "input", language, "probe" + probe.suffix, probe.source)
     if not validators.available(language, feature.target):
         return result("untested", _missing_validator(language, feature.target))
-    feature, native = _native_verdict(feature, language, probe.source, probe.entry)
+    feature, native = _native_verdict(
+        feature, language, probe.source, probe.entry, direct=True
+    )
     if native.timed_out:
         return validation_timeout(feature, "input", language, native, native=True)
     if not native.accepted:
@@ -762,7 +883,9 @@ def run_input(feature: Feature, language: str) -> Result:
     )
     if feature.target == "optix" and optix.query(translated) != feature.name:
         return result("wrong", f"translation lost the {feature.name} traversal query")
-    verdict = _validated(language, translated, feature.stage, "", feature.target)
+    verdict = _validated(
+        language, translated, feature.stage, "", _row_target(feature, language)
+    )
     if verdict.timed_out:
         return validation_timeout(feature, "input", language, verdict)
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
@@ -789,14 +912,12 @@ def run_input(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", f"after the round trip: {moved}")
-    if (
-        not driver
-        and language == feature.language
-        and vulkan_projections.supports(feature)
-    ):
+    if not driver and language == feature.language and _has_projection(feature):
         return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
-        return _with_sources(result("supported"), probe.source, translated)
+        return _with_sources(
+            result("supported"), probe.source, translated, native, verdict
+        )
     return result("supported")
 
 

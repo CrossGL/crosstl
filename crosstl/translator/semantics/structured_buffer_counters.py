@@ -44,7 +44,11 @@ from ..ast import (
     VariableNode,
 )
 
-__all__ = ["COUNTER_INTRINSICS", "materialize_structured_buffer_counters"]
+__all__ = [
+    "COUNTER_INTRINSICS",
+    "argument_has_side_effects",
+    "materialize_structured_buffer_counters",
+]
 
 COUNTER_INTRINSICS = frozenset({"buffer_increment_counter", "buffer_decrement_counter"})
 _COUNTED_KIND = "RWStructuredBuffer"
@@ -131,7 +135,8 @@ def _replace_node(root, old, new):
                         value[index] = new
 
 
-def _has_side_effects(expr):
+def argument_has_side_effects(expr):
+    """Whether dropping a buffer call argument could also drop a write or call."""
     for node in _walk(expr):
         if isinstance(node, (FunctionCallNode, AssignmentNode)):
             return True
@@ -379,7 +384,7 @@ def _pass_counters(
         if not isinstance(resolved, tuple):
             reasons.append(f"buffer counter for '{callee.name}': {resolved}")
             continue
-        if resolved[1] is not None and _has_side_effects(resolved[1]):
+        if resolved[1] is not None and argument_has_side_effects(resolved[1]):
             reasons.append(
                 f"buffer counter for '{callee.name}': the buffer index has side effects"
             )

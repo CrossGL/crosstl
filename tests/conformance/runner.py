@@ -163,9 +163,16 @@ def prepare(
             or case.lang != "spirv"
             or target != "spirv"
             or case.address_word
+            or case.slang_heap is not None
         ):
             raise InterfaceChanged("A 2D group requires a direct SPIR-V reference")
-        if case.address_word:
+        if case.slang_heap is not None:
+            from .vulkan_heaps import heap_interface
+
+            if target != "spirv" or route != "reference":
+                raise InterfaceChanged("Expected the compiler's Slang SPIR-V module")
+            abi = heap_interface(artifact, case)
+        elif case.address_word:
             from .vulkan_addresses import word_interface
 
             if (
@@ -184,6 +191,10 @@ def prepare(
                 )
             abi = word_interface(artifact, case.address_word)
         else:
+            if isinstance(case.d3d12_cbv, str) and route != "reference":
+                raise InterfaceChanged(
+                    "Implicit DXIL bindings require a native HLSL reference"
+                )
             if case.d3d12_queue is not None and (
                 case.threads != 1 or case.writable_inputs != (1, 2)
             ):
@@ -303,8 +314,11 @@ def prepare(
         try:
             abi["resources"] = _resources(abi, reflection)
             if case.d3d12_cbv is not None:
-                slot, space = case.d3d12_cbv
-                if reflection.get("cbvs") != [(f"cb{slot},space{space}", "1")]:
+                slot, space = (
+                    (0, 0) if isinstance(case.d3d12_cbv, str) else case.d3d12_cbv
+                )
+                register = f"cb{slot}" + (f",space{space}" if space else "")
+                if reflection.get("cbvs") != [(register, "1")]:
                     raise InterfaceChanged(
                         f"Expected DXIL to bind b{slot}, space{space}"
                     )

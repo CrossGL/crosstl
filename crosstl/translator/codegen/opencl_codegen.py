@@ -54,6 +54,7 @@ from .opencl_layouts import OpenCLLayoutMixin, member_declaration, support_types
 from .opencl_matrices import OpenCLMatrixMixin, matrix_from_name
 from .opencl_memory import ADDRESS_SPACES, OpenCLMemoryMixin
 from .opencl_names import cl_name
+from .opencl_pointer_writes import pointer_sources
 from .opencl_refusals import OpenCLLoweringRefused, refuse
 from .opencl_resources import (
     RESOURCE_KINDS,
@@ -202,7 +203,7 @@ class OpenCLCodeGen(
         self._collect_resources(ast, stage)
         self._collect_private_globals()
         self._collect_functions(ast, stage, entries)
-        self._compute_captures()
+        callee_order = self._compute_captures()
         for entry in entries:
             self._place_entry_parameters(entry)
         structs = self._struct_lines()
@@ -215,7 +216,7 @@ class OpenCLCodeGen(
         # Only a unit covering the whole executable sees every call to a shared
         # helper. Keep generic parameters for libraries and separate stage units.
         if infer_spaces and kernels:
-            self.reference_spaces.update(self.inferred_reference_spaces)
+            self._finish_reference_spaces(callee_order)
         functions = []
         for name, body in bodies:
             prototype = self._prototype(name)
@@ -312,6 +313,7 @@ class OpenCLCodeGen(
         # The memory an ``inout`` parameter refers to, by function and parameter name, where it is not private.
         self.reference_spaces = {}
         self.inferred_reference_spaces = {}
+        self.forwarded_references = {}
         self.temporaries = {}
         self.uses_mipmaps = False
         self.uses_multisampling = False
@@ -320,6 +322,7 @@ class OpenCLCodeGen(
         self.function_order = []
         # The pointer parameters that functions write through, found when a call first passes a pointer.
         self.pointer_writes = None
+        self.pointer_sources = {}
         self.signatures = {}
         self.captures = {}
         self.helpers = {}
@@ -1086,24 +1089,23 @@ class OpenCLCodeGen(
                 )
             direct[name] = set(used)
             calls[name] = self._callees(self.functions[name].body)
-        self._refuse_recursion(calls)
-        for name in self.function_order:
-            reached, pending = set(), [name]
-            needed = set()
-            while pending:
-                current = pending.pop()
-                if current in reached:
-                    continue
-                reached.add(current)
-                needed |= direct[current]
-                pending.extend(calls[current])
+        # The cycle check has already finished each callee before its callers.
+        # Merge the completed capture lists once per edge, preserving binding order.
+        order = self._callee_order(calls)
+        for name in order:
+            needed = direct[name]
+            for callee in calls[name]:
+                needed.update(self.captures[callee])
             self.captures[name] = [r for r in self.resource_order if r in needed]
+        return order
 
     def _callees(self, body):
         """The program functions that ``body`` calls."""
-        return called_names(body) & set(self.functions)
+        return {name for name in called_names(body) if name in self.functions}
 
-    def _refuse_recursion(self, calls):
+    def _callee_order(self, calls):
+        """Refuse recursion and return the helpers in callee-first order."""
+        order = []
         state = {}
 
         def visit(name):
@@ -1117,9 +1119,11 @@ class OpenCLCodeGen(
             for callee in sorted(calls[name]):
                 visit(callee)
             state[name] = 2
+            order.append(name)
 
         for name in self.function_order:
             visit(name)
+        return order
 
     def _prototype(self, name):
         return_type, parameters = self.signatures[name]
@@ -1166,6 +1170,7 @@ class OpenCLCodeGen(
         node = self.functions[name]
         return_type, parameters = self.signatures[name]
         self.current_function = name
+        self.pointer_sources = pointer_sources(node)
         self.return_type = return_type
         self.in_compute = True
         self.push_scope()
@@ -1218,6 +1223,7 @@ class OpenCLCodeGen(
         if name in {cl_name(f) for f in self.functions}:
             refuse(f"stage: the kernel name '{name}' is also a function's")
         self.current_function = None
+        self.pointer_sources = pointer_sources(entry)
         self.return_type = VOID
         self.in_compute = True
         self.push_scope()
@@ -1279,6 +1285,7 @@ class OpenCLCodeGen(
             refuse(f"stage: the compute entry '{entry.name}' returns a value")
         name = "compute_main" if entry.name == "main" else cl_name(entry.name)
         self.current_function = None
+        self.pointer_sources = pointer_sources(entry)
         self.return_type = VOID
         self.in_compute = True
         self.push_scope()
