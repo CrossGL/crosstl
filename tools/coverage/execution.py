@@ -118,6 +118,7 @@ from . import (
     hlsl_barrier,
     lanes,
     lowering,
+    nearest_even,
     opencl_compute,
     opencl_from_gles,
     opengl_counter_pairs,
@@ -1440,6 +1441,7 @@ def _case(
     slots=None,
     omitted_input=False,
     word_reference=None,
+    allow_zero_sign=False,
     receiver: BufferProbe | None = None,
     storage_write=None,
     storage_positions=(),
@@ -1474,7 +1476,12 @@ def _case(
                 return False, {
                     "reason": f"the native {operation} has an incomplete readback"
                 }
-            wrong = np.flatnonzero(output != expected)
+            different = output != expected
+            if allow_zero_sign:
+                # A module without SignedZeroInfNanPreserve may change the
+                # sign of zero. Keep the actual words for the row comparison.
+                different &= ((output | expected) & 0x7FFFFFFF) != 0
+            wrong = np.flatnonzero(different)
             if len(wrong):
                 i = wrong[0]
                 if i >= active:
@@ -1653,6 +1660,7 @@ def _execute(
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
     rebound, comparisons, skipped = {}, {}, {}
     repeats = {}
+    halfway = {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
@@ -1900,6 +1908,18 @@ def _execute(
         else:
             within = None
             floating = _writes_floats(texts[0], runs_as)
+        ties = None
+        if nearest_even.accepts(result, runtime):
+            ties = nearest_even.alternate(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if ties is None:
+                skipped[index] = (
+                    "cannot verify the halfway rounding probe's input layout"
+                )
+                continue
+            if all(nearest_even.PRESERVES_ZERO.search(text) for text in texts):
+                within = None
         comparisons[index] = (
             exact_words(result.feature, runs_as, texts[0]),
             within,
@@ -2027,6 +2047,26 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
+            elif ties is not None:
+                # Reuse the exact modules and bindings, retaining the entire
+                # first dispatch. Only the native shader supplies a reference.
+                second = halfway[identity] = f"halfway-{identity}"
+                payload, reference = ties
+                cases.append(
+                    _case(
+                        second,
+                        path,
+                        runs_as,
+                        payload,
+                        constants,
+                        outputs,
+                        group,
+                        slots=case.slots,
+                        word_reference=reference if role == "native" else None,
+                        allow_zero_sign=not nearest_even.PRESERVES_ZERO.search(text),
+                    )
+                )
+                environments[second] = environments[identity]
         if index in rebound or checked_layout or isinstance(receiver, SlangWordProbe):
             # The Slang address table and pointer origin are checked in
             # each harness job before dispatch. Other layouts were checked above.
@@ -2068,6 +2108,8 @@ def _execute(
             environment=environment,
         )
     ]
+    if halfway:
+        records = nearest_even.combine(records, outputs, halfway, THREADS * WORDS)
     if repeats:
         records = gles_vulkan.combine(records, outputs, repeats)
     found = {}
@@ -2279,6 +2321,10 @@ def _judge(
         first, _, rest = found.partition("\n")
         if receiver:
             rest += f"\nReadback words are {receiver.description}."
+        elif nearest_even.accepts(result, runtime):
+            rest += (
+                f"\nWords {THREADS * WORDS} onward are the halfway rounding dispatch."
+            )
         detail = f"{where}, the translation {first}\n{rest}{stand_in}"
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     return replace(result, runtime=runtime)

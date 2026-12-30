@@ -230,6 +230,15 @@ Both comparisons include every inactive word. HLSL and Slang native probes trunc
 Where one stands in for another language or checks CrossGL's Slang output, feed both shaders values on
 that grid so they square the same numbers. An incorrect reference leaves the translation unmeasured.
 
+On Vulkan lavapipe, run the GLSL and GLSL ES `roundEven`, HLSL and WGSL `round`, Slang `rint`
+and SPIR-V `RoundEven` probes twice. Keep the original inputs. Reuse the same modules with
+positive and negative halfway values, their binary32 neighbors and both signs of zero.
+Each vector component sees ties on either side of an even integer. The host checks every
+native word in the second dispatch, including padding. A module without `SignedZeroInfNanPreserve`
+can return either sign of zero. Retain the raw words for the existing exact row comparisons.
+Both dispatches must complete to credit the single route. Leave GLSL `round` and other
+operations with different or unspecified tie rules on their original inputs.
+
 On Vulkan lavapipe, the floating-point classification probes from GLSL, HLSL, Slang and SPIR-V
 exercise both signs of zero, the smallest and largest normal numbers, infinity and quiet NaN.
 OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes all components
