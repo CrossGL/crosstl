@@ -68,6 +68,7 @@ from .generic_function_utils import (
 )
 from .generic_pointer_spaces import (
     assign_generic_pointer_spaces,
+    program_function_nodes,
     refuse_written_generic_pointers,
 )
 from .generic_struct_utils import (
@@ -1452,15 +1453,50 @@ class OpenGLProgramStructureMixin:
             return False
 
         name = getattr(func, "name", None)
-        if not name or name in reachable_names or "__" not in name:
+        if not name or name in reachable_names or function_stage_name(func):
             return False
-        if function_stage_name(func):
-            return False
+        return name in self.glsl_skipped_function_names()
 
+    def glsl_skipped_function_names(self):
+        """The member helpers that no stage reaches, and the unreached functions that call one of them.
+
+        A caller of a function that is left out would not compile, so it is left out too.
+        """
+        if self.glsl_skipped_functions is not None:
+            return self.glsl_skipped_functions
+        reachable = self.glsl_stage_reachable_function_names
+        unreached = {
+            function.name: function
+            for function in program_function_nodes(self.glsl_lowered_program.root)
+            if function.name not in reachable and not function_stage_name(function)
+        }
+        skipped = {
+            name
+            for name, function in unreached.items()
+            if self.is_lowered_member_helper(function)
+        }
+        calls = {
+            name: self.collect_called_function_names(function)
+            for name, function in unreached.items()
+            if skipped and name not in skipped
+        }
+        size = -1
+        while size != len(skipped):
+            size = len(skipped)
+            skipped.update(name for name, called in calls.items() if called & skipped)
+        self.glsl_skipped_functions = skipped
+        return skipped
+
+    @staticmethod
+    def is_lowered_member_helper(func):
         parameters = list(
             getattr(func, "parameters", getattr(func, "params", [])) or []
         )
-        return bool(parameters and getattr(parameters[0], "name", None) == "self")
+        return bool(
+            "__" in func.name
+            and parameters
+            and getattr(parameters[0], "name", None) == "self"
+        )
 
     def refuse_stageless_glsl_entry(self, func):
         reason = stageless_entry_refusal_reason(

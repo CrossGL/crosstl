@@ -23,7 +23,7 @@ from typing import Any, Iterator
 from .local_decltypes import complete_declared_type
 from .local_scope_declarations import visible_declarations
 
-__all__ = ["write_deduced_types"]
+__all__ = ["Unit", "write_deduced_types"]
 
 # The importer reads a declaration, ``decltype(count) other``, by itself.
 _DECLTYPE = re.compile(
@@ -37,7 +37,7 @@ _OBJECT = re.compile(r"\bauto(?=\s+(?P<name>[A-Za-z_]\w*)\s*=(?!=))")
 Edit = "tuple[int, int, str]"
 
 
-class _Unit:
+class Unit:
     """One version of a translation unit, and the types of the expressions in its functions."""
 
     def __init__(self, preprocessor: Any, code: str):
@@ -102,7 +102,7 @@ def write_deduced_types(preprocessor: Any, code: str) -> str:
     ):
         # A type can depend on another one that is written first: a function that returns a call of the next one.
         while pattern.search(code):
-            edits = [*edits_of(_Unit(preprocessor, code))]
+            edits = [*edits_of(Unit(preprocessor, code))]
             if not edits:
                 break
             # A parameter that only ``decltype(tag)::value`` names is not one the author left unused.
@@ -114,7 +114,7 @@ def write_deduced_types(preprocessor: Any, code: str) -> str:
     return code
 
 
-def _variable_types(unit: _Unit) -> Iterator[Edit]:
+def _variable_types(unit: Unit) -> Iterator[Edit]:
     for start, body, end in unit.functions():
         text = unit.masked[start:end]
         lambdas = None
@@ -156,7 +156,7 @@ def _declares(expression: Any, name: str) -> bool:
     }
 
 
-def _result_types(unit: _Unit) -> Iterator[Edit]:
+def _result_types(unit: Unit) -> Iterator[Edit]:
     for start, body, end in unit.functions():
         result = _RESULT.search(unit.masked[start : body - 1])
         if result is None:
@@ -174,14 +174,14 @@ def _result_types(unit: _Unit) -> Iterator[Edit]:
             yield start + result.start(), start + result.end(), written
 
 
-def _returned_type(unit: _Unit, start: int, match: Any, text: str) -> str | None:
+def _returned_type(unit: Unit, start: int, match: Any, text: str) -> str | None:
     if not match[1].strip():
         return "void"
     value = unit.code[start + match.start(1) : start + match.end(1)].strip()
     return unit.type_of(value, start + match.start())
 
 
-def _object_types(unit: _Unit) -> Iterator[Edit]:
+def _object_types(unit: Unit) -> Iterator[Edit]:
     for start, body, end in unit.functions():
         for match in _OBJECT.finditer(unit.masked, body, end):
             name = match["name"]
