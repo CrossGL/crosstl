@@ -15,6 +15,7 @@ from ..declared_builtin_inputs import read_builtin_inputs_by_name
 from ..device_variables import refuse_device_variables
 from ..direct3d_draw_bases import add_direct3d_draw_bases
 from ..double_constants import write_double_constants
+from ..group_memory_limits import drop_group_memory_limits
 from ..hit_objects import declare_hit_objects_locally, refuse_hit_objects
 from ..interpolation_qualifiers import canonicalize_interpolation_qualifiers
 from ..matrix_spellings import MATRIX_WORDS, refuse_ambiguous_matrix_spellings
@@ -58,6 +59,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(REORDER_THREAD_CALLS):
         refuse_shader_execution_reordering(program, report.target)
     lower_required_wave_sizes(program, report.target)
+    drop_group_memory_limits(program)
     point_reference_members(program, report.target)
     legalize_metal_resource_types(program, report.target)
     refuse_device_variables(program, report.target)

@@ -251,6 +251,7 @@ from .hlsl_extension_builtins import (
 )
 from .hlsl_function_body_scans import HlslFunctionBodyScans
 from .hlsl_glsl_block_registers import HlslGlslBlockRegisters
+from .hlsl_group_memory_limits import state_group_memory_limits
 from .hlsl_groupshared_atomics import hlsl_groupshared_variable_names
 from .hlsl_groupshared_word_views import lower_groupshared_word_views
 from .hlsl_half_private_storage import lower_half_private_storage
@@ -2747,7 +2748,10 @@ class HLSLCodeGen(
             + self.generate_hlsl_half_selection_helpers()
             + code[half_helper_offset:]
         )
-        return internal_resource_functions(ast, code)
+        code = internal_resource_functions(ast, code)
+        if self.target_profile in {"dx10", "dx11"}:
+            return code
+        return state_group_memory_limits(code)
 
     def hlsl_software_subgroup_operation_records(self, root):
         records = []
