@@ -15,20 +15,30 @@ from .arithmetic_types import component_type, literal_type, promoted_type
 __all__ = ["OverloadRanks", "argument_kind"]
 
 # From the best conversion to the worst; one that a structure may define is worse than each of the language.
-_SAME, _QUALIFIED, _PROMOTED, _CONVERTED, _POINTER_TO_BOOL, _BY_STRUCTURE = range(6)
+(
+    _SAME,
+    _QUALIFIED,
+    _PROMOTED_TO_FIXED,
+    _PROMOTED,
+    _CONVERTED,
+    _POINTER_TO_BOOL,
+    _BY_STRUCTURE,
+) = range(7)
 _UNKNOWN, _IMPOSSIBLE = None, -1
 # A reference that takes what a parameter without one does.
 _AS_VALUE = -2
 _SMALL = re.compile(r"-?\s*\d{1,9}")
+_NULL_TYPES = ("std::nullptr_t", "nullptr_t", "::nullptr_t")
 _ZERO = re.compile(r"0[xXbB]?0*[uUlL]*")
 # The operators whose result has no name, on operands that are no structures.
 _VALUES = frozenset("+ - * / % & | ^ << >> < > <= >= == != && ||".split())
 
 
 def argument_kind(node, is_variable, is_enumerator):
-    """``"zero"``, ``"value"``, ``"variable"``, or ``None`` when it is not clear what the argument ``node`` is.
+    """``"null"``, ``"zero"``, ``"value"``, ``"variable"``, or ``None`` when it is not clear what ``node`` is.
 
-    The literal zero is a null pointer too ([conv.ptr]), and only a variable is surely an object with a name.
+    The literal zero is an integer and a null pointer ([conv.ptr]), and ``nullptr`` only the latter. Only a variable is
+    surely an object with a name.
     ``is_variable`` and ``is_enumerator`` tell what a name is.
     """
     if not isinstance(node, str):
@@ -43,6 +53,8 @@ def argument_kind(node, is_variable, is_enumerator):
         )
         return "value" if makes_value else None
     text = node.strip()
+    if text == "nullptr":
+        return "null"
     if literal_type(text) is not None:
         return "zero" if _ZERO.fullmatch(text) else "value"
     if is_enumerator(text):
@@ -59,16 +71,21 @@ def _constant(value):
 class OverloadRanks:
     """Compares functions by their parameters.
 
-    ``records`` has the names of the structures, ``canonical(name)`` gives one spelling for each fundamental type.
+    ``records`` has the names of the structures, ``canonical(name)`` gives one spelling for each fundamental type, and
+    ``resolved(text)`` the name of the type that the program calls ``text``, or ``None``.
     """
 
-    def __init__(self, records, canonical):
-        self.records, self.canonical = records, canonical
+    def __init__(self, records, canonical, resolved):
+        self.records, self.canonical, self.resolved = records, canonical, resolved
         # The enumerations by name, ``None`` for a name that several have.
         self.enumerations = {}
+        # The fixed underlying types of those in functions, by the id of the node.
+        self.fixed = {}
 
-    def add_enumeration(self, node):
+    def add_enumeration(self, node, fixed=None):
         name = str(node.name)
+        if fixed is not None:
+            self.fixed[id(node)] = fixed
         self.enumerations[name] = None if name in self.enumerations else node
 
     def _same(self, one, other):
@@ -83,11 +100,17 @@ class OverloadRanks:
             return "enumeration" if self.enumerations[name] is not None else None
         if name == "void":
             return name
+        if name in _NULL_TYPES:
+            return "null"
         return "scalar" if promoted_type(self.canonical(name)) is not None else None
 
     def rank(self, wanted, given, node):
         """The conversion of an argument of the type ``given`` and :func:`argument_kind` ``node`` to a ``wanted`` one."""
-        if wanted is None or given is None:
+        if wanted is None:
+            return _UNKNOWN
+        if node == "null" or given is not None and self._is_null(given.decayed()):
+            return self._null_rank(wanted, node)
+        if given is None:
             return _UNKNOWN
         target = wanted.plain()
         if wanted.reference and "const" not in target.outer:
@@ -104,6 +127,8 @@ class OverloadRanks:
             return _UNKNOWN
         if "structure" in kinds:
             return _BY_STRUCTURE
+        if kinds == ("null", "scalar") and node == "zero":
+            return _CONVERTED
         if kinds == ("scalar", "enumeration"):
             return self._enumeration_rank(target, self.enumerations[given.name])
         if kinds != ("scalar", "scalar"):
@@ -113,6 +138,28 @@ class OverloadRanks:
             return _PROMOTED
         promoted = self.canonical(promoted_type(narrow))
         return _PROMOTED if promoted == wide != narrow else _CONVERTED
+
+    @staticmethod
+    def _is_null(vtype):
+        return vtype.name in _NULL_TYPES and not vtype.pointers
+
+    def _null_rank(self, wanted, node):
+        """The conversion of ``nullptr``, or of an object of its type, which gives a pointer but no ``bool``."""
+        target = wanted.plain()
+        if wanted.reference and target.extents:
+            return _UNKNOWN
+        if wanted.reference == "&" and "const" not in target.outer:
+            is_object = node != "null" and self._is_null(target)
+            return _UNKNOWN if is_object else _IMPOSSIBLE
+        target = target.decayed()
+        if target.pointers:
+            return _CONVERTED
+        if self._is_null(target):
+            return _SAME
+        kind = self._kind(target)
+        if kind is None:
+            return _UNKNOWN
+        return _BY_STRUCTURE if kind == "structure" else _IMPOSSIBLE
 
     def _bound(self, reference, target, given, node):
         """The rank for a reference to an object that is not ``const``, which a value of another type cannot give."""
@@ -176,12 +223,17 @@ class OverloadRanks:
         wanted = self.canonical(target.name)
         underlying = getattr(enumeration, "underlying_type", None)
         if underlying:
-            fixed = self.canonical(str(underlying))
+            fixed = self.fixed.get(id(enumeration)) or self.resolved(str(underlying))
+            if fixed is None:
+                return _UNKNOWN
+            fixed = self.canonical(fixed)
             promoted = promoted_type(fixed)
             if promoted is None:
                 return _UNKNOWN
-            is_promoted = wanted in (fixed, self.canonical(promoted))
-            return _PROMOTED if is_promoted else _CONVERTED
+            if wanted == fixed:
+                # Better than the promotion of that type ([over.ics.rank]/4).
+                return _PROMOTED_TO_FIXED
+            return _PROMOTED if wanted == self.canonical(promoted) else _CONVERTED
         if not all(
             value is None or _SMALL.fullmatch(_constant(value)) for value in values
         ):
@@ -196,13 +248,24 @@ class OverloadRanks:
         vtype = vtype.decayed()
         return self.canonical(vtype.name), vtype.qualifiers, vtype.pointers
 
+    def ranked(self, candidates, given, nodes):
+        """Those of ``candidates`` that can take the arguments, with the rank of each conversion."""
+        ranked = []
+        for function, wanted in candidates:
+            ranks = [self.rank(*item) for item in zip(wanted, given, nodes)]
+            if _IMPOSSIBLE not in ranks:
+                ranked.append((function, wanted, ranks))
+        return ranked
+
     def exact(self, candidates, given, nodes):
-        """Those of ``candidates`` that need no conversion, which C++ takes before each other function."""
-        return [
-            function
-            for function, wanted in candidates
-            if all(self.rank(*item) == _SAME for item in zip(wanted, given, nodes))
-        ]
+        """Those of ``candidates`` that need no conversion, which C++ takes before each other function.
+
+        There are none when it is not clear whether one of them can take the arguments.
+        """
+        ranked = self.ranked(candidates, given, nodes)
+        if any(rank != _SAME for item in ranked for rank in item[2]):
+            return []
+        return self._best(ranked)
 
     def possible(self, candidates, given, nodes):
         """Those of ``candidates`` that a call can mean, each a pair of a function and the types of its parameters.
@@ -210,13 +273,13 @@ class OverloadRanks:
         ``given`` has the types of the arguments, ``None`` for one that is not known, and ``nodes`` their
         :func:`argument_kind`.
         """
-        ranked = []
-        for function, wanted in candidates:
-            ranks = [self.rank(*item) for item in zip(wanted, given, nodes)]
-            if _IMPOSSIBLE not in ranks:
-                ranked.append((function, wanted, ranks))
+        return self._best(self.ranked(candidates, given, nodes)) or [
+            function for function, _wanted in candidates
+        ]
+
+    def _best(self, ranked):
         if not ranked:
-            return [function for function, _wanted in candidates]
+            return []
         best = ranked[0]
         for item in ranked[1:]:
             if self._is_better(item, best):
@@ -224,7 +287,23 @@ class OverloadRanks:
         return [item[0] for item in ranked if not self._is_better(best, item)]
 
     @staticmethod
-    def _is_better(one, other):
+    def _binds_better(wanted, instead, rank):
+        """Whether C++ takes the reference ``wanted`` before ``instead`` for conversions of one ``rank``.
+
+        A value rather binds to ``T&&``, and an object to the reference with fewer qualifiers ([over.ics.rank]/3).
+        """
+        if wanted.reference != instead.reference:
+            return wanted.reference == "&&" and instead.reference == "&"
+        one, other = wanted.plain(), instead.plain()
+        return (
+            bool(wanted.reference)
+            and rank == _SAME
+            and one.with_outer(()) == other.with_outer(())
+            and one.outer < other.outer
+        )
+
+    @classmethod
+    def _is_better(cls, one, other):
         """Whether C++ surely takes ``one`` before ``other``."""
         better = False
         for wanted, left, instead, right in zip(one[1], one[2], other[1], other[2]):
@@ -233,5 +312,10 @@ class OverloadRanks:
                     return False
             elif left > right or left == _BY_STRUCTURE:
                 return False
-            better = better or left != right
+            elif left == right:
+                if cls._binds_better(instead, wanted, left):
+                    return False
+                better = better or cls._binds_better(wanted, instead, left)
+            else:
+                better = True
         return better

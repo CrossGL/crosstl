@@ -802,8 +802,19 @@ UNUSED = {
         7,
     ),
     "an overload for the host with a better conversion": (
-        overloads("__host__ constexpr", "int x", "long x"),
-        "o[0] = pick(7);",
+        overloads("__host__ constexpr", "int x", "long x").replace("pick", "take"),
+        "o[0] = take(7);",
+        7,
+    ),
+    "an overload that takes no null pointer": (
+        overloads("constexpr", "bool z", "int* z").replace("return x;", "return 7;"),
+        "o[0] = pick(nullptr);",
+        7,
+    ),
+    "an overload for the promoted value of an enumerator": (
+        "enum E : unsigned char { A = 7 };"
+        + overloads("constexpr", "int z", "unsigned char x"),
+        "o[0] = pick(A);",
         7,
     ),
     "a constant overload with the same parameters": (
@@ -1029,6 +1040,31 @@ CHOICES = [
     ("int x, int y = 1|float x", "f", 1),
     ("long long x|int x", "(long long)n", 0),
     ("const long& x|const int& x", "n * 2", 1),
+    ("int& x|const int& x", "n", 0),
+    ("const int& x|int&& x", "n + 1", 1),
+    ("const int& x|int&& x", "n", 0),
+    # ``nullptr`` becomes a pointer, but no number and no ``bool``.
+    ("bool x|int* x", "nullptr", 1),
+    ("int x|const void* x", "nullptr", 1),
+    ("U x|long x|const V* x", "nullptr", 2),
+    ("bool x|int* const& x", "nullptr", 1),
+    ("int*& x|const int* x", "nullptr", 1),
+    ("bool x|int* x", "null", 1),
+    ("const V& x|int* x", "nullptr", 1),
+    ("bool x|int* x", "(int*)nullptr", 1),
+    ("bool x|int* x", "s ? nullptr : o", 1),
+    ("int* x|std::nullptr_t x", "nullptr", 1),
+    ("int* x|int x", "0", 1),
+    ("int* x|bool x", "n", 1),
+    # The fixed type of an enumeration comes before the one that it is promoted to.
+    ("int x|unsigned char x", "B", 1),
+    ("unsigned char x|int x|unsigned x", "u", 0),
+    ("int x|unsigned char x", "C", 1),
+    ("int x|const unsigned char& x", "B", 1),
+    ("int x|U x", "B", 1),
+    ("long x|int x", "B", 1),
+    ("unsigned char x|int x", "+B", 1),
+    ("unsigned char x|int x", "A", 1),
 ]
 
 
@@ -1048,9 +1084,10 @@ def test_a_call_uses_the_overload_that_it_means(
             for given, body in zip(parameters, bodies)
         )
         path.write_text(
-            f"struct V {{ int v; }}; enum E {{ A = 7 }}; {functions}\n"
+            "struct V { int v; }; enum E { A = 7 }; enum U : unsigned char { B = 7 }; "
+            f"using Byte = unsigned char; enum W : Byte {{ C = 7 }}; {functions}\n"
             'extern "C" __global__ void k(int* o) { short s = 1; int n = 1; float f = 1; char c = 1; V v; '
-            f"const V w = {{1}}; v.v = 1; o[0] = pick({arguments}); }}",
+            f"const V w = {{1}}; v.v = 1; U u = B; auto null = nullptr; o[0] = pick({arguments}); }}",
             encoding="utf-8",
         )
         if number == taken:
@@ -1058,6 +1095,20 @@ def test_a_call_uses_the_overload_that_it_means(
                 crosstl.translate(str(path), backend="cgl", format_output=False)
         else:
             crosstl.translate(str(path), backend="cgl", format_output=False)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_an_exact_match_leaves_out_no_overload_that_could_be_one_too(tmp_path, suffix):
+    """The type of ``v.v`` does not tell whether ``int&`` can take it."""
+    path = tmp_path / f"program{suffix}"
+    body = UNKNOWN_BODY.replace("return x +", "return")
+    path.write_text(
+        f"struct V {{ int v; }}; constexpr int pick(int& x) {body} constexpr int pick(const int& x) {{ return 1; }}\n"
+        'extern "C" __global__ void k(int* o) { V v; v.v = 1; o[0] = pick(v.v); }',
+        encoding="utf-8",
+    )
+    with pytest.raises(ImportRefused, match="cannot be told"):
+        crosstl.translate(str(path), backend="cgl", format_output=False)
 
 
 @pytest.mark.parametrize("suffix", SUFFIXES)

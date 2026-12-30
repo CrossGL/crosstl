@@ -188,7 +188,9 @@ class _Uses:
         self.aliases, self.enumerations = {}, set()
         # The aliases that structures declare, and the scopes of the structures.
         self.member_aliases, self.scopes = {}, {}
-        self.ranks = OverloadRanks(types.members, types.canonical)
+        self.ranks = OverloadRanks(
+            types.members, types.canonical, lambda text: self.type_name(text, [])
+        )
         self.overloaded = any(len(found) > 1 for found in self.functions.values())
         self.wanted, self.chosen, self.able = {}, {}, {}
         self.current, self.followed, self.resolving = [], set(), 0
@@ -319,7 +321,8 @@ class _Uses:
     def visit_enumeration(self, node, scopes):
         name = str(node.name or "")
         if name:
-            self.ranks.add_enumeration(node)
+            underlying = getattr(node, "underlying_type", None)
+            self.ranks.add_enumeration(node, self.type_name(underlying, scopes))
             scopes[-1][name] = _Type(name)
         for member in node.members or ():
             item, value = (
@@ -342,7 +345,13 @@ class _Uses:
             if getattr(node, "value", None) is None:
                 return
             self.current = scopes
-            text = self.types.initializer_type(node, self.function)
+            if (
+                argument_kind(node.value, self.is_variable, self.is_enumerator)
+                == "null"
+            ):
+                text = "std::nullptr_t"
+            else:
+                text = self.types.initializer_type(node, self.function)
         scopes[-1][name] = _Value(_constant(node, self.spelled(text, scopes)))
 
     def alias(self, node, scopes):
@@ -376,6 +385,11 @@ class _Uses:
             return None
         found = type_spelling(text, lambda name: self.stands_for(name, scopes))
         return None if found is None or found.name == "auto" else found
+
+    def type_name(self, text, scopes):
+        """The name of the type ``text``, which is no pointer or reference, or ``None``."""
+        found = self.spelled(text, scopes)
+        return None if found is None else found.name
 
     def stands_for(self, name, scopes):
         match = _PATH.fullmatch(name)

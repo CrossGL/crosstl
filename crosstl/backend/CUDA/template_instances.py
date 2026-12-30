@@ -1370,6 +1370,9 @@ class TypeReader:
     def common_type(self, first, second, caller):
         """The type of a conditional expression with the operands ``first`` and ``second``, or ``None``."""
         left, right = self.type_of(first, caller), self.type_of(second, caller)
+        if isinstance(first, str) and first.strip() == "nullptr":
+            # It has the type of the pointer on the other side.
+            return right
         if left is None or right is None or _record_words(left) == _record_words(right):
             return left
         # Two different scalars are converted to one type ([expr.cond]p7).
