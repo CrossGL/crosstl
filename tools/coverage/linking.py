@@ -495,7 +495,12 @@ def _serve(request: Path, answers: Path) -> int:
                     verdict["readback"] = gles_fragments.compare(
                         job["sources"], job["feature"], context, output=job["output"]
                     )
-                elif job["stage"] in ("vertex", "geometry", "tessellation-evaluation"):
+                elif job["stage"] in (
+                    "vertex",
+                    "geometry",
+                    "tessellation-control",
+                    "tessellation-evaluation",
+                ):
                     from . import gles_feedback
 
                     verdict["readback"] = gles_feedback.compare(

@@ -1,0 +1,1 @@
+A CUDA or HIP condition that declares a variable, such as `if (int n = f())`, tests that variable. `if` tested `None`, and `while`, `for` and `switch` were refused. The step of a `for` can use the variable too. A variable declared before the `;` of an `if` ends with the `if`.
