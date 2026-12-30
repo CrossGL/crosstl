@@ -1,5 +1,7 @@
 """A member function that no stage reaches is left out of GLSL, and so is a function that calls it."""
 
+import pytest
+
 import crosstl
 from tests.kernel_value_helpers import kernel_values
 
@@ -27,3 +29,15 @@ def test_functions_without_member_calls_stay(tmp_path):
     code = crosstl.translate(str(path), backend="opengl", format_output=False)
     assert "float unrelated(float x)" in code
     assert "S twice(" not in code
+
+
+@pytest.mark.parametrize("before", ["S twice(", "float unrelated("])
+def test_skipped_caller_keeps_an_independent_overload(tmp_path, before):
+    overload = "float twice(float x) { return x * 2.0f; }"
+    source = SOURCE.replace(before, overload + "\n" + before)
+    assert kernel_values(tmp_path, source, "opengl", [("f", [0.0])], 1) == [[4.0]]
+    code = crosstl.translate(
+        str(tmp_path / "kernel.metal"), backend="opengl", format_output=False
+    )
+    assert "S twice(" not in code
+    assert "float twice(float x)" in code

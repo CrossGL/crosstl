@@ -1461,9 +1461,9 @@ class OpenGLProgramStructureMixin:
         name = getattr(func, "name", None)
         if not name or name in reachable_names or function_stage_name(func):
             return False
-        return name in self.glsl_skipped_function_names()
+        return id(func) in self.glsl_skipped_function_ids()
 
-    def glsl_skipped_function_names(self):
+    def glsl_skipped_function_ids(self):
         """The member helpers that no stage reaches, and the unreached functions that call one of them.
 
         A caller of a function that is left out would not compile, so it is left out too.
@@ -1471,25 +1471,24 @@ class OpenGLProgramStructureMixin:
         if self.glsl_skipped_functions is not None:
             return self.glsl_skipped_functions
         reachable = self.glsl_stage_reachable_function_names
-        unreached = {
-            function.name: function
+        unreached = [
+            function
             for function in program_function_nodes(self.glsl_lowered_program.root)
             if function.name not in reachable and not function_stage_name(function)
-        }
-        skipped = {
-            name
-            for name, function in unreached.items()
-            if self.is_lowered_member_helper(function)
-        }
-        calls = {
-            name: self.collect_called_function_names(function)
-            for name, function in unreached.items()
-            if skipped and name not in skipped
-        }
-        size = -1
-        while size != len(skipped):
-            size = len(skipped)
-            skipped.update(name for name, called in calls.items() if called & skipped)
+        ]
+        pending = [f for f in unreached if self.is_lowered_member_helper(f)]
+        skipped = set()
+        if pending:
+            # Calls identify a name, but each overload has its own body. Keep
+            # independent callers even when they share a name with a removed one.
+            callers = {}
+            for function in unreached:
+                for name in self.collect_called_function_names(function):
+                    callers.setdefault(name, []).append(function)
+            while pending:
+                function = pending.pop()
+                skipped.add(id(function))
+                pending.extend(callers.pop(function.name, ()))
         self.glsl_skipped_functions = skipped
         return skipped
 
