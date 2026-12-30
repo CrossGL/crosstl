@@ -7,6 +7,7 @@ free function, and that each type, function and identifier a body names exists.
 from __future__ import annotations
 
 from ...codegen.spirv_inline_requirements import INLINE_REQUIREMENT_ATTRIBUTES
+from ...standard_constants import STANDARD_MATH_CONSTANTS
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
 from ..argument_buffer_addresses import write_argument_buffer_addresses
@@ -257,7 +258,8 @@ def run(program, report, entry_point=None) -> None:
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
-    lower_double_math_constants(program, report.target)
+    if report.may_use(STANDARD_MATH_CONSTANTS):
+        lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
     instantiate_typed_calls(

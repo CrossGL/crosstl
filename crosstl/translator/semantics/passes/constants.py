@@ -23,7 +23,7 @@ from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
 from ..metal_math_spellings import SQUARED_LENGTHS, write_squared_lengths
-from ..predefined_constants import lower_predefined_constants
+from ..predefined_constants import PREDEFINED_CONSTANT_NAMES, lower_predefined_constants
 from ..runtime_global_initializers import assign_builtin_global_values
 from ..stage_constants import (
     hoist_stage_specialization_constants,
@@ -45,7 +45,9 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     keep_host_bindings(program, report.source, report.target)
     lower_constant_operations(program, report.target)
-    lower_predefined_constants(program, report.target)
+    # WGSL may acquire a non-finite constant from a quotient above, even when the input named none.
+    if report.target == "wgsl" or report.may_use(PREDEFINED_CONSTANT_NAMES):
+        lower_predefined_constants(program, report.target)
     hoist_stage_specialization_constants(program, report.target)
     rename_shared_stage_names(program, report.target)
     fold_constant_calls(program, report.target)
