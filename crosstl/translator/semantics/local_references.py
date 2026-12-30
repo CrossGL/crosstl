@@ -410,13 +410,21 @@ def lower_local_references(program, target) -> int:
     return _replace(program, target, iter_functions(program), is_replaced)
 
 
-def replace_references(program, target, function, nodes) -> None:
-    """Replace the references that ``nodes`` of ``function`` declare, and leave the others."""
+def replace_references(
+    program, target, function, nodes, *, reserved_names=None
+) -> None:
+    """Replace just the references declared by ``nodes`` of ``function``.
+
+    A caller creating several helpers can share its set of all declarations and
+    reads. Names introduced during replacement are reserved there too.
+    """
     wanted = {id(node) for node in nodes}
-    _replace(program, target, [function], lambda node: id(node) in wanted)
+    _replace(
+        program, target, [function], lambda node: id(node) in wanted, reserved_names
+    )
 
 
-def _replace(program, target, chosen, is_replaced):
+def _replace(program, target, chosen, is_replaced, reserved_names=None):
     functions = [
         function
         for function in iter_functions(program)
@@ -432,9 +440,9 @@ def _replace(program, target, chosen, is_replaced):
         if not any(is_replaced(node) for node in references):
             continue
         if renamer is None:
-            renamer = BindingRenamer(
-                read_names(program) | declared_names(program), None
-            )
+            if reserved_names is None:
+                reserved_names = declared_names(program, include_reads=True)
+            renamer = BindingRenamer(reserved_names, None)
             writable = _writable_positions(functions)
             scope = TypeScope(program)
             module = _module_variables(program)

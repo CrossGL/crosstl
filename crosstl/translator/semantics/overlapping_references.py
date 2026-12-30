@@ -507,7 +507,13 @@ class _Sharing:
         shared.body.statements[:0] = names
         self._declare(function, shared)
         references = [n for n in names if isinstance(n.var_type, A.ReferenceType)]
-        replace_references(self.program, self.target, shared, references)
+        replace_references(
+            self.program,
+            self.target,
+            shared,
+            references,
+            reserved_names=self.names.taken,
+        )
         return shared
 
     def _whole(self, parameter, declared):
