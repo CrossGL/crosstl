@@ -22,7 +22,9 @@ def spread(names, count):
     return [names[round(index * last / (count - 1))] for index in range(count)]
 
 
-def translate_sample(source, backend, count, format_output=False, **options):
+def translate_sample(
+    source, backend, count, format_output=False, max_workers=1, **options
+):
     """Translate ``count`` kernels of ``source``: their artifacts and the number of kernels the file holds."""
     from crosstl import translate_entries
     from crosstl.translation_artifacts import (
@@ -37,7 +39,12 @@ def translate_sample(source, backend, count, format_output=False, **options):
     stages = {name: stage for stage, name in found}
     names = spread(list(stages), count)
     artifacts = translate_entries(
-        source, backend, names, format_output=format_output, **options
+        source,
+        backend,
+        names,
+        format_output=format_output,
+        max_workers=max_workers,
+        **options,
     )
     if artifacts.keys() != set(names):
         raise ValueError(

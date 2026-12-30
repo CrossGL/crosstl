@@ -805,6 +805,7 @@ def test_worker_translates_a_sample_of_a_large_file(tmp_path, backend, target):
         "backend": backend,
         "artifact": str(artifact),
         "kernelSample": 3,
+        "entryWorkers": 2,
     }
     worker = run.Worker(timeout=120)
     try:
