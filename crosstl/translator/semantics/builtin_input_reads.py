@@ -20,7 +20,7 @@ undeclared identifier.
   call passes it on.
 
 The built-in attributes are then spelled for the target by :mod:`.builtin_values`, which also refuses the ones the
-target lacks (HLSL has no point-sprite coordinate). The HLSL generator already threads ``gl_FragCoord`` through
+target lacks (WGSL has no point-sprite coordinate; for HLSL :mod:`.point_sprites` makes one). The HLSL generator already threads ``gl_FragCoord`` through
 helpers itself, so for HLSL that one is left to it. The Metal generator binds ``gl_FragCoord`` in the entry point
 only, so for Metal it is passed here as soon as a helper reads it. WGSL and MSL take the position once, so in a stage
 whose input has a member with ``gl_Position`` the one passed is a copy of that member.

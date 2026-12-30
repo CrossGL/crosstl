@@ -92,9 +92,11 @@ def test_metal_passes_the_point_coordinate_to_a_helper(tmp_path):
     _compile_metal(tmp_path, metal)
 
 
-def test_hlsl_refuses_the_point_coordinate(tmp_path):
-    with pytest.raises(BuiltinValueUnsupportedError, match="gl_PointCoord"):
-        _translate(tmp_path, POINT_COORD, "directx")
+def test_hlsl_passes_the_point_coordinate_to_a_helper(tmp_path):
+    hlsl = _translate(tmp_path, POINT_COORD, "directx")
+
+    assert re.search(r"float2 (\w+) : POINTCOORD", hlsl), hlsl
+    assert re.search(r"float2 sprite\(float2 \w+\)", hlsl), hlsl
 
 
 @pytest.mark.parametrize("backend", ["opengl", "vulkan"])

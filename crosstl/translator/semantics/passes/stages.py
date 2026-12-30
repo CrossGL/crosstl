@@ -79,6 +79,7 @@ from ..output_parameter_results import return_output_parameters
 from ..packed_components import pack_shared_locations
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..per_vertex_inputs import receive_metal_vertex_values
+from ..point_sprites import draw_point_sprites
 from ..pointer_members import split_pointer_members
 from ..pointer_outputs import write_pointer_outputs
 from ..post_depth_coverage import settle_post_depth_coverage
@@ -183,6 +184,7 @@ def run(program, report, entry_point=None) -> None:
     )
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
+    draw_point_sprites(program, report.target)
     canonicalize_builtin_values(program, report.target)
     split_inout_stage_parameters(program, report.target)
     return_integer_builtin_outputs(program, report.target)
