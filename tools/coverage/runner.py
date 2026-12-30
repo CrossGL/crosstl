@@ -33,6 +33,7 @@ from . import (
     validators,
     vulkan_projections,
     wgsl_queries,
+    wgsl_samples,
 )
 from .features.spirv import is_core
 from .model import PAIR, Feature, Result, kept_folder
@@ -375,6 +376,14 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
                 source=gles_emission(feature.name, language),
             )
 
+        if gles_fragments.pipeline(feature):
+            from .templates.pipeline import gles_pipeline
+
+            return replace(
+                probes.build(feature, language),
+                source=gles_pipeline(feature.name, language),
+            )
+
         if gles_control.accepts(feature):
             from .templates.tessellation import gles_control as control_source
 
@@ -480,11 +489,19 @@ def _with_sources(result: Result, native: str, translated: str) -> Result:
     return replace(result, sources=(native, translated))
 
 
+def _has_projection(feature: Feature) -> bool:
+    return vulkan_projections.supports(feature) or wgsl_samples.supports(feature)
+
+
 def _varying_draw(result: Result) -> Result:
     """Check an additional, race-free projection after the ordinary row has passed."""
     feature = result.feature
     language = feature.language
-    family = vulkan_projections.family(feature)
+    family = (
+        wgsl_samples
+        if wgsl_samples.accepts(result)
+        else vulkan_projections.family(feature)
+    )
     operation = family.LABEL
     target = vulkan_projections.profile(language, feature.name)
     suffix = validators.suffix(language, "fragment")
@@ -512,7 +529,8 @@ def _varying_draw(result: Result) -> Result:
     keep("native" + suffix, native)
     checked = _validated(language, native, "fragment", "main", target)
     if not checked.accepted:
-        return replace(result, unrun=f"invalid native {operation} draw: {checked.log}")
+        reason = "could not verify" if checked.timed_out else "invalid"
+        return replace(result, unrun=f"{reason} native {operation} draw: {checked.log}")
     try:
         if result.direction == PAIR:
             translated = translate(
@@ -542,7 +560,10 @@ def _varying_draw(result: Result) -> Result:
     checked = _validated(into, translated, "fragment", "", profile)
     if not checked.accepted:
         return replace(
-            result, outcome="wrong", detail=f"{operation} draw: {checked.log}"
+            result,
+            outcome="wrong",
+            detail=f"{operation} draw: {checked.log}",
+            validation_timeout=validators.TOOLS[into] if checked.timed_out else "",
         )
     return replace(
         result,
@@ -631,11 +652,7 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", moved)
-    if (
-        not driver
-        and language == feature.language
-        and vulkan_projections.supports(feature)
-    ):
+    if not driver and language == feature.language and _has_projection(feature):
         return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
         try:
@@ -789,11 +806,7 @@ def run_input(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", f"after the round trip: {moved}")
-    if (
-        not driver
-        and language == feature.language
-        and vulkan_projections.supports(feature)
-    ):
+    if not driver and language == feature.language and _has_projection(feature):
         return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
         return _with_sources(result("supported"), probe.source, translated)

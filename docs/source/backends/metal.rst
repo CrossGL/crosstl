@@ -14,6 +14,17 @@ Shading Language from the shared translator AST, adds ``metal_stdlib`` when
 needed, maps CrossGL resources to Metal texture/sampler/buffer types, and
 renders stage entry functions using Metal attributes.
 
+A standalone CrossGL vertex shader writes ``@gl_ClipDistance`` to Metal's
+``[[clip_distance]]`` output. A fragment shader that reads a clip distance
+in the same program receives it through a user varying because Metal has
+no corresponding fragment input. If the fragment shader lives in a
+separate file and reads these values, put ``#pragma cgl_clip_varyings``
+at the top of the vertex shader's CrossGL file. This adds ``[[user(clip0)]]``
+for the first distance, ``[[user(clip1)]]`` for the second and so on.
+Saving a standalone HLSL or GLSL vertex shader with clip distances as
+CrossGL keeps this link automatically. Saving Metal preserves its
+declared interface.
+
 Source ``round`` calls retain Metal's halfway-away-from-zero rule, rather than
 inheriting a target's nearest-even or implementation-selected halfway rule.
 Float and half scalars and vectors of up to four lanes use a portable binary32
@@ -261,6 +272,41 @@ Required native CI also exercises the unchanged pinned MLX integer
 ``scatter_axis`` replacement and sum specializations, including duplicate and
 negative indices and output guard regions. This kernel-level proof does not
 implement MLX's host ``ScatterAxis`` primitive or establish full-suite parity.
+
+Tessellation Control And Geometry Shaders
+-----------------------------------------
+
+Metal has neither stage. A tessellation control (hull) shader from HLSL, GLSL,
+SPIR-V or CrossGL becomes a compute kernel, and a geometry shader a mesh
+function (Metal 3). Both read what the vertex stage writes from a buffer, so the
+host first fills it with the results of the vertex shader, for example from a
+compute kernel. With ``<entry>`` for the name of the Metal function:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Buffer
+     - Contents
+   * - ``<entry>_input_points``
+     - the vertices of each patch or primitive, one after the other
+   * - ``<entry>_output_points``, ``<entry>_patch_data``
+     - what a tessellation control kernel writes for the post-tessellation vertex
+       function
+   * - ``<entry>_tessellation_factors``
+     - the factors that Metal's tessellator reads
+
+An element of a buffer is the structure that the HLSL shader declares. For GLSL
+and SPIR-V it has a member for each variable, by location, then the point size
+and the position. The function's signature has the indices of the buffers.
+
+A geometry shader runs in one mesh threadgroup of one thread for each input
+primitive and each of its own instances. The host draws them with
+``drawMeshThreadgroups`` and the threadgroup counts *(instances of the shader,
+input primitives, drawn instances)*. The function numbers the primitives of a
+strip as Direct3D and Vulkan do, keeps their winding order and their first
+vertex, and gives a primitive the layer, the viewport and the number of that
+vertex. A shader that appends more than 256 vertices, or that writes several
+vertex streams, is refused.
 
 Storage Image Formats
 ---------------------

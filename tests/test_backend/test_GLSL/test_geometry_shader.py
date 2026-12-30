@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 import crosstl.translator
@@ -9,7 +11,6 @@ from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.hlsl_refusals import DirectXLoweringRefused
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
-from crosstl.translator.codegen.metal_stage_refusals import MetalStageUnsupportedError
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
 from tests.lowering_refusal_helpers import partial_output
@@ -161,19 +162,16 @@ def test_codegen_geometry_layout_max_vertices_feeds_directx_attribute():
     assert "requires HLSL attribute(s): maxvertexcount" not in generated
 
 
-def test_codegen_geometry_layout_max_vertices_reaches_metal_stage_refusal():
+def test_codegen_geometry_layout_max_vertices_reaches_the_metal_mesh():
     crossgl = generate_crossgl(GEOMETRY_POINTS_MAX_VERTICES_GLSL, "geometry")
 
     assert "layout(points, max_vertices = 1) out;" in crossgl
 
-    # Metal has no geometry stage, so the stage itself is refused before any geometry metadata is read.
-    with pytest.raises(MetalStageUnsupportedError) as excinfo:
-        MetalCodeGen().generate_stage(parse_crossgl(crossgl), "geometry")
+    # Metal has no geometry stage: a mesh function reads the primitive and writes at most as many vertices.
+    generated = MetalCodeGen().generate_stage(parse_crossgl(crossgl), "geometry")
 
-    message = str(excinfo.value)
-    assert "maxvertexcount" not in message
-    assert "(stage geometry)" in message
-    assert excinfo.value.code.endswith("metal-stage-unsupported")
+    assert re.search(r"mesh<\w+, void, 1, 1, topology::point> ", generated)
+    assert "maxvertexcount" not in generated
 
 
 def test_codegen_geometry_repeated_stream_layouts_from_glslang_roundtrip():

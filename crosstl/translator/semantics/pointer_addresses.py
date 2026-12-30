@@ -259,7 +259,7 @@ def address_conversion(program, target, source):
     """
     if _language(target) is None or str(source).lower() == "slang":
         return None
-    members, buffers = _pointer_members(program), _global_buffers(program)
+    members, (buffers, values) = _pointer_members(program), _global_names(program)
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
@@ -274,7 +274,7 @@ def address_conversion(program, target, source):
                 conversions.append((node, value))
         if not conversions:
             continue
-        pointers = _pointer_names(function, declarations, buffers)
+        pointers = _pointer_names(function, declarations, buffers, values)
         uncertain = {}
         for node, value in conversions:
             address = _is_pointer(value, pointers, members)
@@ -337,17 +337,17 @@ def _pointer_members(program):
     }
 
 
-def _global_buffers(program):
-    """The names of the storage buffers that ``program`` declares outside its functions."""
-    return {
-        variable.name
-        for variable in getattr(program, "global_variables", None) or []
-        if storage_buffer(variable, "var_type") is not None
-    }
+def _global_names(program):
+    """The names that ``program`` declares outside its functions: those of its storage buffers, and the others."""
+    buffers, values = set(), {item.name for item in program.constants or []}
+    for variable in getattr(program, "global_variables", None) or []:
+        is_buffer = storage_buffer(variable, "var_type") is not None
+        (buffers if is_buffer else values).add(variable.name)
+    return buffers, values
 
 
-def _pointer_names(function, declarations, buffers):
-    names, others = set(), set()
+def _pointer_names(function, declarations, buffers, values):
+    names, others = set(), set(values)
     for parameter in function.parameters or []:
         is_pointer = isinstance(parameter.param_type, _ADDRESSES) or (
             storage_buffer(parameter, "param_type") is not None

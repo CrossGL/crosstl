@@ -181,7 +181,7 @@ _ROUND_EVEN = """
     T whole = floor(x);
     T part = x - whole;
     if (part > T(0.5) || (part == T(0.5) && whole - T(2.0) * floor(whole * T(0.5)) != T(0.0))) {
-        whole = whole + T(1.0);
+        whole = $ROUND_UP;
     }
     return $SIGNED(whole);"""
 # The least or greatest of three operands, without the NaNs among them.
@@ -820,12 +820,19 @@ def _component_definitions(name, value):
             zero = "int64_t(0)" if value.bits == 64 else "0"
             folded = f"{word}(x < {zero} ? ~x : x)"
         body = body.replace("$FOLDED", folded)
+    if "$ROUND_UP" in body:
+        # Only a floor of -1 can round up to zero. Adding one loses its sign.
+        # Binary32 restores it below. Neither half nor double needs integer casts.
+        increment = "whole + T(1.0)"
+        if value.scalar != FLOAT32:
+            increment = f"whole == T(-1.0) ? -T(0.0) : {increment}"
+        body = body.replace("$ROUND_UP", increment)
     # A zero result keeps the sign of ``x``, from the bits, which no compiler folds as it does ``x * 0.0``.
     body = re.sub(
         r"\$SIGNED\((.*)\);",
         (
             r"uintBitsToFloat(floatBitsToUint(\1) | (floatBitsToUint(x) & 0x80000000u));"
-            if value.scalar == HubType("f", 32)
+            if value.scalar == FLOAT32
             else r"\1;"
         ),
         body,

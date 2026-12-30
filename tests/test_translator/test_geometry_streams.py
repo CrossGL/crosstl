@@ -576,3 +576,25 @@ def test_a_stream_layout_is_not_a_semantic():
         ],
     )
     assert semantic(variable) is None
+
+
+HLSL_VIEW = """struct Point { float4 position : SV_Position; };
+struct Seen { float4 position : SV_Position; float eye : EYE; };
+[maxvertexcount(1)]
+void main(point Point input[1], uint view : SV_ViewID, inout PointStream<Seen> stream) {
+    Seen seen;
+    seen.position = input[0].position;
+    seen.eye = view;
+    stream.Append(seen);
+}
+"""
+
+
+def test_the_view_index_reads_glsls_built_in(tmp_path):
+    code = _translate(tmp_path, HLSL_VIEW, "view.hlsl", "opengl")
+    assert "#extension GL_EXT_multiview : require" in code
+    assert "uint view = uint(gl_ViewIndex);" in " ".join(code.split())
+    _glslang(tmp_path, code, "geom")
+    spirv = _translate(tmp_path, HLSL_VIEW, "view.hlsl", "vulkan")
+    assert "BuiltIn ViewIndex" in spirv
+    _spirv_val(tmp_path, spirv)

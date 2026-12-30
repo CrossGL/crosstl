@@ -108,13 +108,14 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
+    comparison_masks,
     executed,
     float_predicates,
     float_results,
     gles_compute,
     gles_from_opencl,
     gles_vulkan,
-    glsl_to_opencl,
+    glsl_opencl_desktop,
     half_words,
     hlsl_barrier,
     lanes,
@@ -130,8 +131,10 @@ from . import (
     tint,
     validators,
     vulkan_draws,
+    vulkan_to_opencl,
     webgl,
     webgl_pairs,
+    wgsl_samples,
     workgroup_barrier,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
@@ -154,7 +157,7 @@ _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 DIRECT_PAIRS = {
     ("opencl", "gles"): gles_from_opencl,
     ("gles", "opencl"): opencl_from_gles,
-    ("glsl", "opencl"): glsl_to_opencl,
+    **{(origin, "opencl"): vulkan_to_opencl for origin in vulkan_to_opencl.LANGUAGES},
 }
 
 # Runtime comparisons and driver links can both launch native compiler processes.
@@ -417,7 +420,7 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
-    if vulkan_draws.accepts(result):
+    if vulkan_draws.accepts(result) or wgsl_samples.accepts(result):
         return True
     if opengl_pairs.applies(result):
         return opengl_pairs.accepts(result)
@@ -741,7 +744,7 @@ def inputs(buffer: str, atomic: bool = False):
 
 
 def direct_inputs(name: str, buffer: str):
-    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    """Inputs for direct readbacks, including comparison ties and conditional writes."""
     import numpy as np
 
     if name == "short-circuit-logic":
@@ -750,7 +753,10 @@ def direct_inputs(name: str, buffer: str):
             return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
         if buffer == "iin":
             return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
-    return inputs(buffer)
+    values = inputs(buffer)
+    if name == "unsigned-comparison" and buffer == "iin":
+        comparison_masks.seed_unsigned(values)
+    return values
 
 
 def short_circuit_writes(kind: str, words) -> bool:
@@ -778,6 +784,12 @@ def probe_inputs(feature: Feature, buffer: str):
         ):
             return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
+    if (
+        buffer == "iin"
+        and feature.name == "unsigned-comparison"
+        and comparison_masks.accepts(feature)
+    ):
+        comparison_masks.seed_unsigned(data)
     if (
         buffer == "fin"
         and feature.language == "rust"
@@ -1459,6 +1471,11 @@ def _case(
     reads_storage = storage_write is not None or update is not None
     if receiver and identity.endswith("-translated"):
         receiver, data = receiver.translated(data)
+    cbv = None
+    if isinstance(receiver, RepeatedProbe):
+        translated = identity.endswith("-translated")
+        cbv = receiver.binding(translated)
+        constants = receiver.upload(constants, translated)
 
     def check(_, output):
         capture[identity] = np.array(output)
@@ -1545,7 +1562,7 @@ def _case(
             if language == "hlsl" and isinstance(receiver, CounterProbe)
             else None
         ),
-        d3d12_cbv=receiver.d3d12_cbv if isinstance(receiver, RepeatedProbe) else None,
+        d3d12_cbv=cbv,
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
         storage_positions=storage_positions,
@@ -1582,7 +1599,7 @@ def rebinding(
     translated_input_count: int | None = None,
     omitted: str = "",
     queue: CounterProbe | None = None,
-    d3d12_cbv: tuple[int, int] | None = None,
+    repeated: RepeatedProbe | None = None,
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
@@ -1615,7 +1632,7 @@ def rebinding(
                 slots=slots,
                 omitted_input=role == omitted,
                 d3d12_queue=queue.uav(role == "translated") if queue else None,
-                d3d12_cbv=d3d12_cbv,
+                d3d12_cbv=repeated.binding(role == "translated") if repeated else None,
             )
             objections.append("")
         except WorkgroupSizeUnread:
@@ -1912,6 +1929,23 @@ def _execute(
                     rebound[index] = LOST_BARRIER
         if word_reference is not None:
             within, floating = None, False
+        elif comparison_masks.accepts(result.feature):
+            if names != ("iin",):
+                skipped[index] = "the comparison needs a single integer input"
+                continue
+            word_reference = comparison_masks.reference(
+                result.feature.name,
+                data[0],
+                THREADS,
+                WORDS,
+                _UNWRITTEN,
+                native=(
+                    (result.sources[0], texts[0])
+                    if runtime == "vulkan-lavapipe" and not result.reference
+                    else None
+                ),
+            )
+            within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
             # an exact word transfer, even when its output type is float.
@@ -2101,7 +2135,7 @@ def _execute(
                 else None
             ),
             omitted=omitted,
-            d3d12_cbv=receiver.d3d12_cbv if repeated else None,
+            repeated=receiver if repeated else None,
         )
     if not cases:
         return {}, skipped
@@ -2438,6 +2472,8 @@ _WGSL_WORKGROUP_ARRAYS = _WGSL_SHARED_ARRAYS | {"specialization-array-size"}
 def _webgpu(result: Result) -> bool:
     """Compare two WGSL shaders directly on WebGPU."""
     feature = result.feature
+    if feature.stage == "fragment":
+        return wgsl_samples.accepts(result)
     if result.into:
         if not (
             result.into == result.reference == "wgsl"
@@ -2459,14 +2495,10 @@ _WEBGPU = "webgpu-vulkan"
 
 def _run_webgpu(result: Result) -> Result:
     runtime = _WEBGPU
-    words = None
-    if result.feature.name != "subgroupElect":
-        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
-        # negative float or changing a signed word in the JSON transport.
-        (name,) = input_buffers(result.sources[0])
-        values = probe_inputs(result.feature, name)
-        words = values[:THREADS].view("uint32").tolist()
-    matches, detail = tint.compare(result.sources, words)
+    if wgsl_samples.accepts(result):
+        matches, detail = wgsl_samples.compare(result)
+    else:
+        matches, detail = _workgroup_comparison(result)
     if matches is None:
         return replace(result, unrun=f"on {runtime}, {detail}")
     if matches:
@@ -2483,6 +2515,17 @@ def _run_webgpu(result: Result) -> Result:
         outcome="wrong",
         detail=f"on {runtime}, the translation {reason}\n{detail}",
     )
+
+
+def _workgroup_comparison(result: Result) -> tuple[bool | None, str]:
+    words = None
+    if result.feature.name != "subgroupElect":
+        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
+        # negative float or changing a signed word in the JSON transport.
+        (name,) = input_buffers(result.sources[0])
+        values = probe_inputs(result.feature, name)
+        words = values[:THREADS].view("uint32").tolist()
+    return tint.compare(result.sources, words)
 
 
 # A mixed check reports one replayable runtime for the pair of devices.
@@ -2824,6 +2867,7 @@ def run(
     separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
     separate.update(webgl_pairs.device(t) for t in webgl_pairs.DEVICES)
     separate.update(host.RUNTIME for host in DIRECT_PAIRS.values())
+    separate.add(glsl_opencl_desktop.RUNTIME)
     compute_pairs = {}
     browser_pairs = []
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
@@ -2843,6 +2887,12 @@ def run(
                 )
             continue
         if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
+            if (
+                host is vulkan_to_opencl
+                and result.feature.language == "glsl"
+                and glsl_opencl_desktop.selected(selected)
+            ):
+                host = glsl_opencl_desktop
             result = replace(
                 result, runtime="", linked="", unrun="", runtime_failures={}
             )
@@ -2881,6 +2931,11 @@ def run(
                 results[index] = replace(result, unrun=opengl_pairs.NOT_SELECTED)
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
+        if wgsl_samples.accepts(result):
+            result = replace(result, runtime="", runtime_failures={}, unrun="")
+            if not webgpu:
+                results[index] = replace(result, unrun=wgsl_samples.NOT_SELECTED)
+                continue
         if webgpu and _webgpu(result):
             results[index] = _run_webgpu(result)
             used.add(results[index].runtime)
@@ -3117,13 +3172,18 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
     # A vertex capture, a fragment draw and a compute dispatch use different
     # pipelines. A result from one cannot prove that the others ran.
     def path(r):
+        if wgsl_samples.accepts(r):
+            return _label(r), "WebGPU fragment"
         return _label(r), r.feature.stage if vulkan_draws.accepts(r) else ""
 
-    ran = {
-        path(r)
-        for r in results
-        if r.runtime and not (_label(r) in needs_naga and r.runtime.startswith(_WEBGPU))
-    }
+    def ran_here(r):
+        if wgsl_samples.accepts(r):
+            return r.runtime == _WEBGPU
+        return r.runtime and not (
+            _label(r) in needs_naga and r.runtime.startswith(_WEBGPU)
+        )
+
+    ran = {path(r) for r in results if ran_here(r)}
     skipped = set(unlowered(results))
     tried = {
         path(r)
@@ -3132,6 +3192,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         and r.unrun != opengl_pairs.NOT_SELECTED
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
+        and r.unrun != wgsl_samples.NOT_SELECTED
         and all(r.unrun != host.NOT_SELECTED for host in DIRECT_PAIRS.values())
         and _attempted(r)
         and r.unrun != vulkan_draws.NOT_SELECTED

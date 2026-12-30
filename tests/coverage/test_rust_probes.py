@@ -296,6 +296,32 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
     ]
 
 
+def test_geometry_profile_checks_the_exact_compiler_output(monkeypatch):
+    calls = []
+
+    def run(command, scratch):
+        calls.append(command)
+        return validators.Verdict(command[0] != "spirv-val", "rejected module")
+
+    monkeypatch.setattr(
+        rustgpu, "command", lambda target: (target, "-Ctarget-feature=+Unused")
+    )
+    monkeypatch.setattr(validators, "command", lambda name: (name,))
+    monkeypatch.setattr(validators, "run", run)
+    for stage in ("vertex", "compute", "fragment"):
+        assert not validators.compile_rust(
+            stage, rustgpu.GEOMETRY_CORE, [], "."
+        ).accepted
+    result = validators.compile_rust(
+        "geometry", rustgpu.GEOMETRY_CORE, ["input.rs"], "."
+    )
+    assert calls == [
+        [rustgpu.TARGET, "-Ctarget-feature=+Geometry", "input.rs"],
+        ["spirv-val", "--target-env", "vulkan1.1", "probe.spv"],
+    ]
+    assert not result.accepted and result.log == "rejected module"
+
+
 def test_rust_gpu_is_unavailable_without_a_build(monkeypatch, tmp_path):
     monkeypatch.setenv("CROSSTL_COVERAGE_RUST_GPU", str(tmp_path))
     rustgpu.command.cache_clear()

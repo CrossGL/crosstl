@@ -14,6 +14,10 @@ from crosstl.translator.codegen.generic_pointer_spaces import (
     written_generic_pointer_spellings,
 )
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
+from crosstl.translator.codegen.hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    SHARED_ENTRY_ARGUMENT_ANNOTATION,
+)
 from crosstl.translator.codegen.lowering_refusals import LoweringRefused
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
@@ -127,6 +131,53 @@ def test_each_space_combination_gets_its_own_copy_and_calls_follow_it():
         if isinstance(node, A.FunctionCallNode)
     ]
     assert sorted(called) == sorted(spaces)
+
+
+def test_hoisted_arguments_shadow_module_names_only_in_their_own_entries():
+    def kernel(name, pointer, locals_=""):
+        return entry(
+            f"out[0] = load({pointer}, 0) + helper();", locals_=locals_
+        ).replace("fn k(", f"fn {name}(")
+
+    program = parse(
+        LOAD
+        + "f32 helper() { return load(data, 0); }"
+        + kernel("read_one", "data")
+        + kernel("read_two", "data")
+        + kernel("scalar", "&data")
+        + kernel("shadow", "data", "var data: array<f32, 4>;")
+    )
+    module = A.VariableNode(
+        "data", A.NamedType("RWStructuredBuffer", [A.PrimitiveType("float")])
+    )
+    shared = A.VariableNode(
+        "data", A.NamedType("StructuredBuffer", [A.PrimitiveType("float")])
+    )
+    shared.add_annotation(
+        SHARED_ENTRY_ARGUMENT_ANNOTATION, ("read_one", "read_two", "shadow")
+    )
+    args = A.StructNode(
+        "scalar_Args", [A.StructMemberNode("data", A.PrimitiveType("float"))]
+    )
+    args.is_cbuffer = True
+    args.add_annotation(ENTRY_ARGUMENT_ANNOTATION, "scalar")
+    program.global_variables.extend([module, shared])
+    program.cbuffers.append(args)
+
+    functions = functions_by_name(assign_generic_pointer_spaces(program, pytest.fail))
+
+    def loads(name):
+        return [
+            node.function.name
+            for node in functions[name].body.walk()
+            if isinstance(node, A.FunctionCallNode)
+            and node.function.name.startswith("load")
+        ]
+
+    assert loads("helper") == ["load_device"]
+    assert loads("read_one") == loads("read_two") == ["load_const_device"]
+    assert loads("scalar") == ["load_const_constant"]
+    assert loads("shadow") == ["load_thread"]
 
 
 def test_the_original_program_is_not_changed():
