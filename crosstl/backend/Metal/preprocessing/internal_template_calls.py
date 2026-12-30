@@ -2,6 +2,7 @@
 
 import re
 from typing import (
+    Any,
     Dict,
     List,
     Optional,
@@ -12,6 +13,7 @@ from typing import (
 from ..method_arity import accepts_argument_count
 from ..static_member_constants import fold_argument_static_members
 from ..template_reference_accessors import inline_template_reference_accessor
+from ..value_receiver_templates import called_object
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -246,6 +248,27 @@ class MetalInternalTemplateCallMixin:
             positioned_buffer_types,
         )
 
+        value_calls: Dict[str, Any] = {
+            "typing": {
+                "buffer_element_types": positioned_buffer_types,
+                "local_variable_types": positioned_local_types,
+                "structs_by_name": rewrite_structs_by_name,
+                "variable_types": positioned_local_types,
+            },
+            "rewriting": {
+                "instantiated_template_functions": instantiated_template_functions,
+                "template_methods_by_struct": template_methods_by_struct,
+                "methods_by_struct": methods_by_struct,
+                "operator_call_structs": operator_call_structs,
+                "rewrite_structs_by_name": rewrite_structs_by_name,
+            },
+            "infer": {
+                "local_integral_constants": local_integral_constants,
+                "argument_type_aliases": local_constant_type_aliases,
+            },
+            "sibling_owner": struct.name,
+        }
+
         def rewrite_range(start: int, stop: int) -> str:
             result: List[str] = []
             i = start
@@ -276,7 +299,9 @@ class MetalInternalTemplateCallMixin:
                 if ch.isalpha() or ch == "_":
                     ident, consumed = self._read_identifier(instantiated_body, i)
                     ident_end = i + consumed
-                    rewrite = self._try_rewrite_internal_template_call(
+                    rewrite = called_object(
+                        self, instantiated_body, i, ident, **value_calls
+                    ) or self._try_rewrite_internal_template_call(
                         struct,
                         method,
                         ident,

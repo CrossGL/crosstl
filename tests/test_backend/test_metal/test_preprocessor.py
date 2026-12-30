@@ -9867,7 +9867,7 @@ def test_preprocessor_lowers_const_template_operator_on_stateless_temporary():
     assert "Identity{}(" not in output
 
 
-def test_preprocessor_rejects_stateful_temporary_without_dropping_side_effects():
+def test_preprocessor_keeps_both_side_effects_of_a_called_stateful_temporary():
     code = """
     int next_state();
     int next_value();
@@ -9883,18 +9883,11 @@ def test_preprocessor_rejects_stateful_temporary_without_dropping_side_effects()
     }
     """
 
-    with pytest.raises(MetalStructMethodError) as excinfo:
-        MetalPreprocessor().preprocess(code)
+    output = MetalPreprocessor().preprocess(code)
 
-    error = excinfo.value
-    assert error.project_diagnostic_code == "project.translate.metal-struct-method"
-    assert error.struct_name == "AddState"
-    assert error.method_name == "operator()"
-    assert error.reason == "temporary-functor-constructor-stateful"
-    assert error.requested_signature == "AddState{next_state()}(next_value())"
-    assert error.source_location["length"] == len(error.requested_signature)
-    assert "next_state()" in str(error)
-    assert "next_value()" in str(error)
+    # The object is built before the arguments of its call are evaluated ([expr.call]/8).
+    assert "values[0] = AddState{next_state()}.operator_call(next_value());" in output
+    assert "int AddState__operator_call(" in output
 
 
 @pytest.mark.parametrize("functor_name", ["Op", "missing_functor"])

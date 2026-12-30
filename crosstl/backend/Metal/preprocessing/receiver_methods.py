@@ -13,6 +13,7 @@ from typing import (
 )
 
 from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_TYPES
+from ..implicit_conversion_ranking import MethodCallTypes, converted_overload
 from ..overload_ranking import shared_template_parameter_positions
 from ..pending_receiver_structs import (
     functor_member_keeps_members,
@@ -425,9 +426,62 @@ class MetalReceiverMethodMixin:
         type_alias_fallback_position: Optional[int] = None,
         shared_positions: Optional[Set[int]] = None,
     ) -> bool:
+        call = self._concrete_method_call_types(
+            method,
+            code,
+            arg_open,
+            buffer_element_types,
+            local_variable_types,
+            variable_types,
+            structs_by_name,
+            type_alias_fallback_position,
+            shared_positions,
+        )
+        if call is None or None in call.argument_types:
+            return False
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, buffer_element_types, local_variable_types, arg_open
+        )
+        # A reference parameter binds an argument of its referenced type
+        # (reference_binding.py), although the two spellings differ.
+        return all(
+            argument_binds_parameter(
+                self,
+                declared_type,
+                inferred_type,
+                self._normalize_function_parameter_type_text(parameter),
+                argument,
+                local_view,
+                buffer_view,
+                structs_by_name,
+            )
+            for declared_type, inferred_type, parameter, argument in zip(
+                call.parameter_types,
+                call.argument_types,
+                call.parameters,
+                call.arguments,
+            )
+        )
+
+    def _concrete_method_call_types(
+        self,
+        method: _MetalStructMethod,
+        code: str,
+        arg_open: int,
+        buffer_element_types: _MetalPositionedBufferTypes,
+        local_variable_types: Dict[str, List[Tuple[int, str]]],
+        variable_types: Dict[str, List[Tuple[int, str]]],
+        structs_by_name: Dict[str, _MetalStructDefinition],
+        type_alias_fallback_position: Optional[int] = None,
+        shared_positions: Optional[Set[int]] = None,
+    ) -> Optional[MethodCallTypes]:
+        """The types of the parameters of ``method`` and of the arguments of the call that opens at ``arg_open``.
+
+        ``None`` if ``method`` does not take that many arguments. An argument without a known type has ``None``.
+        """
         arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
         if arg_close is None:
-            return False
+            return None
         raw_args = code[arg_open + 1 : arg_close]
         call_arguments = [
             argument
@@ -442,12 +496,12 @@ class MetalReceiverMethodMixin:
         if not self._callable_accepts_argument_count(
             method.parameters, len(call_arguments)
         ):
-            return False
+            return None
         fixed_parameters = [
             parameter for parameter in declared_parameters if "..." not in parameter
         ]
         if len(call_arguments) > len(fixed_parameters):
-            return False
+            return None
         declared_types = [
             self._normalize_inferred_type(
                 self._normalize_function_parameter_type_text(parameter)
@@ -487,7 +541,8 @@ class MetalReceiverMethodMixin:
                 structs_by_name,
             )
             if inferred is None:
-                return False
+                inferred_types.append(None)
+                continue
             inferred_type = self._normalize_inferred_type(inferred)
             if self._source_type_alias_bindings:
                 inferred_type = (
@@ -518,22 +573,8 @@ class MetalReceiverMethodMixin:
                 if resolved is not None:
                     inferred_type = self._normalize_inferred_type(resolved)
             inferred_types.append(inferred_type)
-        # A reference parameter binds an argument of its referenced type
-        # (reference_binding.py), although the two spellings differ.
-        return all(
-            argument_binds_parameter(
-                self,
-                declared_type,
-                inferred_type,
-                self._normalize_function_parameter_type_text(parameter),
-                argument,
-                local_view,
-                buffer_view,
-                structs_by_name,
-            )
-            for declared_type, inferred_type, parameter, argument in zip(
-                declared_types, inferred_types, fixed_parameters, call_arguments
-            )
+        return MethodCallTypes(
+            declared_types, inferred_types, fixed_parameters, call_arguments
         )
 
     def _select_concrete_method_for_call(
@@ -651,6 +692,23 @@ class MetalReceiverMethodMixin:
             viable = [method for rank, method in ranked if rank == best_rank]
         if len(viable) == 1:
             return viable[0]
+        if (
+            not viable
+            and len(receiver_viable) > 1
+            and not any(exact_argument_match.values())
+        ):
+            converted = self._converted_method_for_call(
+                receiver_viable,
+                code,
+                arg_open,
+                buffer_element_types,
+                local_variable_types,
+                variable_types,
+                structs_by_name,
+                type_alias_fallback_position,
+            )
+            if converted is not None:
+                return converted
 
         reason = "no source-viable concrete overload matches"
         diagnostic_reason = "concrete-overload-no-viable"
@@ -700,6 +758,39 @@ class MetalReceiverMethodMixin:
             candidate_mismatches=tuple(mismatch_records),
             missing_capabilities=("metal.member-overload-resolution",),
         )
+
+    def _converted_method_for_call(
+        self,
+        methods: Sequence[_MetalStructMethod],
+        code: str,
+        arg_open: int,
+        buffer_element_types: _MetalPositionedBufferTypes,
+        local_variable_types: Dict[str, List[Tuple[int, str]]],
+        variable_types: Dict[str, List[Tuple[int, str]]],
+        structs_by_name: Dict[str, _MetalStructDefinition],
+        type_alias_fallback_position: Optional[int],
+    ) -> Optional[_MetalStructMethod]:
+        """The one of ``methods`` that converts the arguments best, if their receivers do not differ."""
+        if len({(m.is_const, m.is_volatile, m.ref_qualifier) for m in methods}) > 1:
+            return None
+        candidates = []
+        argument_types: Sequence[Optional[str]] = ()
+        for method in methods:
+            call = self._concrete_method_call_types(
+                method,
+                code,
+                arg_open,
+                buffer_element_types,
+                local_variable_types,
+                variable_types,
+                structs_by_name,
+                type_alias_fallback_position,
+            )
+            if call is None:
+                return None
+            candidates.append((method, call.parameter_types, call.parameters))
+            argument_types = call.argument_types
+        return converted_overload(self, candidates, argument_types, structs_by_name)
 
     @staticmethod
     def _method_receiver_qualifier_details(
