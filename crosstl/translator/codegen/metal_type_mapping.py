@@ -472,6 +472,14 @@ class MetalTypeMappingMixin:
         )
 
     def generate_metal_storage_pointer_reinterpret(self, expression):
+        cast_type = self._metal_storage_pointer_cast_type(expression)
+        source = self.generate_expression(expression.expression)
+        if cast_type is None:
+            return source
+        return f"reinterpret_cast<{cast_type}>({source})"
+
+    def _metal_storage_pointer_cast_type(self, expression):
+        """Check the storage view and return its Metal pointer type, or None for a direct argument."""
         contract = metal_storage_pointer_reinterpret_contract(expression)
         if contract is None:
             self.metal_storage_pointer_reinterpret_error(
@@ -586,13 +594,45 @@ class MetalTypeMappingMixin:
                     self.metal_storage_pointer_reinterpret_error(
                         expression, contract, "const-removal", source_type
                     )
-                return self.generate_expression(source)
+                return None
 
         const_prefix = "" if effective_is_mutable else "const "
         if target_address_space == "constant":
             const_prefix = ""
-        cast_type = f"{const_prefix}{target_address_space} {target_type}*"
-        return f"reinterpret_cast<{cast_type}>({self.generate_expression(source)})"
+        return f"{const_prefix}{target_address_space} {target_type}*"
+
+    def _metal_vector_component_reference(self, reinterpret):
+        """Fold *reinterpret_cast<T*>(&vector.x) only for an actual T lane."""
+        address = reinterpret.expression
+        if not isinstance(address, UnaryOpNode) or address.op != "&":
+            return None
+        lane = address.operand
+        if (
+            not isinstance(lane, MemberAccessNode)
+            or lane.member not in self.METAL_VECTOR_COMPONENT_NAMES
+        ):
+            return None
+        contract = metal_storage_pointer_reinterpret_contract(reinterpret)
+        if contract is None or (
+            not contract["isMutable"] and contract["usage"] != "immediate-value-read"
+        ):
+            return None
+        target = self.metal_native_narrow_bitcast_storage_type(
+            contract["targetType"]
+        ) or self.map_type(contract["targetType"])
+        vector = lane.object_expr
+        mapped = self.map_type(self.expression_result_type(vector))
+        if (
+            target not in {"half", "float", "bfloat", "int", "uint"}
+            or mapped not in (target + "2", target + "3", target + "4")
+            or lane.member not in "xyzw"[: int(mapped[-1])] + "rgba"[: int(mapped[-1])]
+            or not self.metal_argument_is_whole_storage_lvalue(vector)
+        ):
+            return None
+        # A Metal vector component can be assigned but has no address.
+        # Apply the same address-space, const and layout checks as a cast.
+        self._metal_storage_pointer_cast_type(reinterpret)
+        return self.generate_expression(lane)
 
     def generate_metal_local_reinterpret_read(self, expression):
         if getattr(expression, "operator", getattr(expression, "op", None)) != "*":
@@ -602,7 +642,7 @@ class MetalTypeMappingMixin:
             return None
         contract = metal_local_single_field_reinterpret_contract(reinterpret)
         if contract is None:
-            return None
+            return self._metal_vector_component_reference(reinterpret)
         address = getattr(reinterpret, "expression", None)
         source = getattr(address, "operand", None)
         if source is None:
