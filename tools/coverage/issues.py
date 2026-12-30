@@ -489,6 +489,22 @@ def bug_body(
             f"{tool} accepts the native {chart.name(language)} probe, but CrossTL returns no CrossGL code "
             "for the round trip."
         )
+    elif language == "metal" and (first.get("detail") or "").startswith(
+        "after the round trip: the host interface changes: "
+        if direction == "input"
+        else "the host interface differs from the native Metal probe's: "
+    ):
+        # metal_reflection compares interfaces only after both sources compile to AIR.
+        translated = (
+            "round trip through CrossGL"
+            if direction == "input"
+            else "translation of the CrossGL probe"
+        )
+        what = (
+            f"The Metal compiler accepts both the native probe and the {translated}. "
+            "Their AIR metadata shows that the entry points expose different host interfaces. "
+            "Reproducing this check requires the Metal compiler."
+        )
     elif decorations.LOSES in (first.get("detail") or "").partition("\n")[0]:
         # The translation validates but drops an anchor of the feature (:mod:`.decorations`).
         keeps = (
