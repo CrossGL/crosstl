@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import (
+    comparison_masks,
     opencl_atomics,
     opencl_bitcasts,
     opencl_conversions,
@@ -204,6 +205,14 @@ def accepts(result: Result) -> bool:
     if not re.search(r"\b[ifu]in\[", native):
         return False
     layout, translated = _layout_and_entry(native, translated, f)
+    if f.name in comparison_masks.NAMES and (
+        f.language != "opencl"
+        or result.into
+        or result.reference
+        or not comparison_masks.accepts(f)
+        or layout != (("iin",), "float")
+    ):
+        return False
     if (
         layout
         and layout[1] in {"float2", "uint2"}
@@ -441,6 +450,12 @@ def _compare(queue, name, group, sources, started):
                     f"{int(reference[i]):#010x}, expected {int(expected[i]):#010x}."
                 )
             return {"unrun": reason}
+    elif name in comparison_masks.NAMES:
+        reason = comparison_masks.mismatch(
+            name, inputs[0], reference, execution.THREADS
+        )
+        if reason:
+            return {"unrun": reason}
     elif name == "short-circuit-logic":
         if not execution.short_circuit_writes(kind, reference):
             return {
@@ -468,7 +483,7 @@ def _compare(queue, name, group, sources, started):
         return {"wrong": execution._BROKEN["memory-corruption"]}
     if grouped:
         actual = opencl_groups.words(name, actual, execution._UNWRITTEN)
-    if kind == "float" and not scalar:
+    if kind == "float" and not scalar and name not in comparison_masks.NAMES:
         detail = execution.difference(reference, actual)
     else:
         # Integers can have the bit patterns of NaNs. Scalar selectors and

@@ -208,6 +208,15 @@ def _function_input(feature):
 
 def _samples(feature):
     name = feature.name
+    if feature.category == "operator" and name == "unsigned-comparison":
+        from .comparison_masks import TIE_INPUT, TIE_LANE
+
+        # Only change the sample whose value is replaced. Keep every other
+        # pixel and its unused array elements on the ordinary input ramp.
+        rows = [None] * 16
+        tail = [(TIE_LANE + 1 + j % 15) % 16 for j in range(1, 32)]
+        rows[TIE_LANE] = [TIE_INPUT, *tail]
+        return {"iin": rows}
     if name in webgl_textures.NAMES:
         return webgl_textures.cases(name)[0]
     if feature.category == "function" and webgl_vectors.projection(feature):

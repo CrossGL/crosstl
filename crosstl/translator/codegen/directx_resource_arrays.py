@@ -69,6 +69,13 @@ NARROW_INTEGER_TYPE = re.compile(
 )
 
 
+_TEXTURE_PREFIXES = ("Texture", "FeedbackTexture")
+_IMAGE_PREFIXES = ("RWTexture", "RasterizerOrderedTexture")
+_TEXTURE_OR_IMAGE_PREFIXES = _TEXTURE_PREFIXES + _IMAGE_PREFIXES
+_SAMPLERS = frozenset({"SamplerState", "SamplerComparisonState"})
+_ACCELERATION_STRUCTURE = "RaytracingAccelerationStructure"
+
+
 class DirectXResourceArrayMixin:
     """Resource array members of ``HLSLCodeGen``."""
 
@@ -1196,21 +1203,19 @@ class DirectXResourceArrayMixin:
         }
 
     def is_sampler_type(self, vtype):
-        mapped_type = self.map_type(self.resource_base_type(vtype))
-        return mapped_type in {"SamplerState", "SamplerComparisonState"}
+        return self.map_type(self.resource_base_type(vtype)) in _SAMPLERS
 
     def is_texture_type(self, vtype):
         return self.map_type(self.resource_base_type(vtype)).startswith(
-            ("Texture", "FeedbackTexture")
+            _TEXTURE_PREFIXES
         )
 
     def is_image_type(self, vtype):
-        return self.map_type(self.resource_base_type(vtype)).startswith(
-            ("RWTexture", "RasterizerOrderedTexture")
-        )
+        return self.map_type(self.resource_base_type(vtype)).startswith(_IMAGE_PREFIXES)
 
     def is_texture_or_image_type(self, vtype):
-        return self.is_texture_type(vtype) or self.is_image_type(vtype)
+        mapped = self.map_type(self.resource_base_type(vtype))
+        return mapped.startswith(_TEXTURE_OR_IMAGE_PREFIXES)
 
     def is_integer_coordinate_type(self, vtype):
         type_name = self.type_name_string(vtype)
@@ -1356,18 +1361,17 @@ class DirectXResourceArrayMixin:
         ]
 
     def is_resource_parameter_type(self, vtype):
+        # All four tests read the same mapped element type. Resolve arrays
+        # and aliases once per query, while the current type mapping applies.
+        mapped = self.map_type(self.resource_base_type(vtype))
         return (
-            self.is_texture_type(vtype)
-            or self.is_sampler_type(vtype)
-            or self.is_image_type(vtype)
-            or self.is_hlsl_acceleration_structure_type(vtype)
+            mapped.startswith(_TEXTURE_OR_IMAGE_PREFIXES)
+            or mapped in _SAMPLERS
+            or mapped == _ACCELERATION_STRUCTURE
         )
 
     def is_hlsl_acceleration_structure_type(self, vtype):
-        return (
-            self.map_type(self.resource_base_type(vtype))
-            == "RaytracingAccelerationStructure"
-        )
+        return self.map_type(self.resource_base_type(vtype)) == _ACCELERATION_STRUCTURE
 
     def is_explicit_sampler_argument(self, args):
         if len(args) < 3:

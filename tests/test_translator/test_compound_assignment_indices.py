@@ -104,33 +104,24 @@ def test_indices_before_the_one_with_side_effects_are_read_first(tmp_path):
 
 
 @pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("backend", ["slang", "cuda", "hip"])
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "m[i][NAME(i)]++;",
-        "m[NAME(i)][NAME(i)]++;",
-        "m[i][i++]++;",
-    ],
-)
-def test_steps_of_hlsl_subscripts_that_change_each_other_are_refused(
-    tmp_path, statement, name, backend
-):
-    # DXC evaluates the last subscript of an array first.
-    with pytest.raises(RuleInexpressibleError, match="lvalue with side effects"):
-        translate(tmp_path, HLSL, statement, name, backend)
-
-
-@pytest.mark.parametrize("name", NAMES)
 @pytest.mark.parametrize("backend", ["slang", "cuda", "hip", "metal", "directx"])
 def test_hlsl_subscripts_that_change_each_other_are_evaluated_from_the_last(
     tmp_path, name, backend
 ):
+    # DXC evaluates the last subscript of an array first.
     code = translate(tmp_path, HLSL, "m[i][NAME(i)] -= 3;", name, backend)
     last = re.search(rf"int (\w+) = [^;]*{name}\w*\(i\)[^;]*;", code)
     first = re.search(r"int (\w+) = i;", code[last.end() :])
     assert len(re.findall(rf"{name}\w*\(i\)", code)) == 1
     assert f"m[{first.group(1)}][{last.group(1)}] = " in code[last.end() :]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("backend", ["slang", "cuda", "hip", "metal", "directx"])
+def test_hlsl_steps_evaluate_the_last_subscript_first(tmp_path, name, backend):
+    code = translate(tmp_path, HLSL, "m[i][NAME(i)]++;", name, backend)
+    last = re.search(rf"int (\w+) = [^;]*{name}\w*\(i\)[^;]*;", code)
+    assert f"m[i][{last.group(1)}] = " in code[last.end() :]
 
 
 def test_hlsl_subscripts_that_do_not_change_each_other_are_kept(tmp_path):

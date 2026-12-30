@@ -184,7 +184,7 @@ def _rust(name: str) -> Template:
     _, _, mode, count = _INPUTS[source]
     emitted = len(positions)
     return _rust_program(
-        f"{mode} = {count}, {_OUTPUTS[target][2]} = {emitted}, output_vertices = {emitted}",
+        f"{mode} = {count}, {_OUTPUTS[target][2]} = {emitted}, output_vertices = {emitted}, invocations = 1",
         f"position: [Vec4; {count}], {_RUST_OUTPUT}",
         "".join(
             f"    *out_position = {position};\n{_RUST_EMIT}" for position in positions

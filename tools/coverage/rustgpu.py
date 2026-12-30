@@ -86,8 +86,23 @@ FRAGMENT_PROFILES["viewport-index"] = FRAGMENT_VIEWPORT
 FRAGMENT_PROFILES["view-index"] = FRAGMENT_MULTIVIEW
 FRAGMENT_PROFILES["stencil-export"] = FRAGMENT_STENCIL
 FRAGMENT_PROFILES["sample-index"] = FRAGMENT_SAMPLE
-DRAW_PROFILES = {**VERTEX_PROFILES, **FRAGMENT_PROFILES}
-DRAW_FLAGS = {**VERTEX_FLAGS, **FRAGMENT_FLAGS}
+GEOMETRY_CORE = "vulkan1.1-geometry"
+GEOMETRY_PROFILES = dict.fromkeys(
+    (
+        "geometry",
+        "geometry-input-lines",
+        "geometry-input-triangles",
+        "geometry-input-lines-adjacency",
+        "geometry-input-triangles-adjacency",
+    ),
+    GEOMETRY_CORE,
+)
+DRAW_PROFILES = {**VERTEX_PROFILES, **FRAGMENT_PROFILES, **GEOMETRY_PROFILES}
+DRAW_FLAGS = {
+    **VERTEX_FLAGS,
+    **FRAGMENT_FLAGS,
+    GEOMETRY_CORE: ("-Ctarget-feature=+Geometry",),
+}
 # glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
 # before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
 OPTIMIZED = "vulkan1.1-opt1"
