@@ -63,17 +63,21 @@ def _parts(member):
     kind = member_type(member)
     if not isinstance(kind, (A.MatrixType, A.ArrayType)):
         return None
-    if builtin(member) is not None and not _color(member):
+    if builtin(member) is not None and _color(member) is None:
         return None
     return _shape(kind)
 
 
 def _color(member):
-    """The attribute that makes ``member`` a fragment output of a stated index, or ``None``."""
+    """The attribute that makes ``member`` a fragment output, and the index of that output, or ``None``."""
     for attribute in member.attributes or []:
-        if attribute.name == "gl_FragData" and len(attribute.arguments or []) == 1:
-            if literal_int(attribute.arguments[0]) is not None:
-                return attribute
+        arguments = attribute.arguments or []
+        if attribute.name == "gl_FragColor" and not arguments:
+            return attribute, 0
+        if attribute.name == "gl_FragData" and len(arguments) == 1:
+            index = literal_int(arguments[0])
+            if index is not None:
+                return attribute, index
     return None
 
 
@@ -157,12 +161,12 @@ def _attributes(member, offset):
     """The attributes of part ``offset`` of ``member``: the next location, index of a semantic, or colour."""
     if not offset:
         return list(member.attributes or [])
-    color, location = _color(member), explicit_location(member)
+    color, first = _color(member) or (None, explicit_location(member))
     found = []
     for attribute in member.attributes or []:
         name, arguments = str(attribute.name), attribute.arguments or []
         if attribute is color or name.lower() == "location":
-            first = literal_int(arguments[0]) if attribute is color else location
+            name = "gl_FragData" if attribute is color else name
             attribute = A.AttributeNode(name, [int_literal(first + offset)])
         elif name in ("row_major", "column_major"):
             continue
