@@ -81,6 +81,42 @@ def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
     ]
 
 
+def test_rust_matrix_checks_semantic_ids_and_final_column_after_upload():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    rust = workflow["jobs"]["rust"]
+    steps = rust["steps"]
+    check = _step(rust, "Check Rust matrix operations on lavapipe")
+    upload = next(
+        step for step in steps if step.get("with", {}).get("name") == "coverage-rust"
+    )
+    for name in (
+        "Install pinned glslang and SPIRV-Tools",
+        "Install Mesa lavapipe",
+        "Install rust-gpu ${{ env.RUST_GPU_VERSION }}",
+        "Measure coverage",
+    ):
+        assert steps.index(_step(rust, name)) < steps.index(upload)
+    assert steps.index(upload) < steps.index(check)
+    assert (
+        check["if"]
+        == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
+    assert check["timeout-minutes"] == 3
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert not check.get("continue-on-error")
+    assert shlex.split(check["run"]) == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_rust_glam.py::test_only_output_addressing_is_removed_from_matrix_semantics",
+        "tests/coverage/test_rust_glam.py::test_glam_translation_in_the_last_column_reaches_lavapipe",
+    ]
+
+
 def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
     path = WORKFLOW.with_name("coverage.yml")
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
