@@ -73,7 +73,6 @@ from .generic_struct_utils import (
     generic_struct_specialized_fields,
     generic_struct_specialized_type_name,
 )
-from .glsl_affine_relations import affine_relation_scope
 from .glsl_buffer_references import buffer_reference_forward_declarations
 from .glsl_builtin_functions import reserve_called_builtins, reset_builtin_spellings
 from .glsl_call_helpers import reset_glsl_call_helpers
@@ -1392,8 +1391,7 @@ class OpenGLProgramStructureMixin:
             self.float_atomic_storage.restart()
             # The attempt sets this once its passes have changed the program for the last time.
             self.glsl_lowered_program = None
-            with affine_relation_scope(self):
-                code = self._generate_program_attempt(ast, target_stage, early_exits)
+            code = self._generate_program_attempt(ast, target_stage, early_exits)
             if reserve_called_builtins(self, code):
                 continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)

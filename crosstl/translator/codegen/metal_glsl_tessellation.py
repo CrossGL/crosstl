@@ -42,12 +42,14 @@ Specification 4.1, section 5.1.5)::
 GLSL fixes the number of control points in the tessellation control stage, ``layout(vertices = N) out``, not in the
 evaluation stage. When the program has that stage, the patch has N points; otherwise the patch's size is the
 draw's, so the function's ``[[patch]]`` attribute gives no count and the entry copies at most
-``gl_MaxPatchVertices`` (32, as in Metal) points. ``gl_PatchVerticesIn`` is N, and is refused without it.
+``gl_MaxPatchVertices`` (32, as in Metal) points. ``gl_PatchVerticesIn`` is N, or the number of points that the draw
+gives the function.
 
-Reads of ``gl_TessLevelOuter`` and ``gl_TessLevelInner`` are refused: Metal gives the tessellation factors to the
-tessellator in a buffer the host binds, not to the post-tessellation function. So are a per-vertex input used other
-than through a subscript, a helper function that reads or writes a stage variable, and stage variables of other
-forms. The entry and the program are rewritten in place: the caller passes a copy.
+Functions that the entry calls read and write the stage's variables too, so each takes the ones it uses as parameters.
+An interface block with an instance name is a member of the block's type. ``gl_TessLevelOuter`` and
+``gl_TessLevelInner`` come from the tessellator's own buffer (:mod:`.metal_patch_levels`). A per-vertex input used other
+than through a subscript is refused, and so are stage variables of other forms. The entry and the program are
+rewritten in place: the caller passes a copy.
 """
 
 from __future__ import annotations
@@ -72,10 +74,19 @@ from ..ast import (
 )
 from ..semantics.rewrite import child_slots, get_child, set_child
 from ..stage_utils import normalize_stage_name
+from .hlsl_glsl_tessellation_helpers import pass_stage_values, separate_shadowing_names
+from .metal_glsl_stage_interface import (
+    StageFunctions,
+    builtin_name,
+    take_stage_interface,
+)
+from .metal_patch_levels import LevelReads
 from .metal_post_tessellation import (
     OPEN_PATCH_ANNOTATION,
+    PATCH_VERTICES_ANNOTATION,
     MetalPostTessellationError,
 )
+from .metal_tessellation_factors import CONTROL_POINTS_ANNOTATION
 from .stage_utils import stage_layout_entries, stage_layout_entry_value
 
 __all__ = ["MAX_PATCH_POINTS", "rewrite_glsl_evaluation_entry"]
@@ -95,7 +106,9 @@ _PIPELINE_ENTRIES = frozenset(
         "ccw",
     }
 )
-_LEVELS = frozenset({"gl_TessLevelOuter", "gl_TessLevelInner"})
+# GLSL's level arrays and their sizes.
+_LEVEL_SIZES = {"gl_TessLevelOuter": 4, "gl_TessLevelInner": 2}
+_LEVELS = frozenset(_LEVEL_SIZES)
 # Built-in outputs a post-tessellation vertex function can write, with the CrossGL type GLSL gives them.
 _BUILTIN_OUTPUTS = {"gl_Position": ("float", 4), "gl_PointSize": ("float", 1)}
 # The gl_in[] members that a control point can carry as a vertex attribute.
@@ -112,8 +125,10 @@ def _float_type(size):
     return scalar if size == 1 else VectorType(scalar, size)
 
 
-def _attribute_names(node):
-    return [str(getattr(attribute, "name", "")) for attribute in node.attributes or []]
+def _level_type(name):
+    return ArrayType(
+        PrimitiveType("float"), LiteralNode(_LEVEL_SIZES[name], PrimitiveType("int"))
+    )
 
 
 def _location(node):
@@ -124,7 +139,7 @@ def _location(node):
 
 
 class _StageVariable:
-    """One interface variable of the stage: a ``patch``/``in``/``out`` global or an ``@input``/``@output`` local."""
+    """One interface variable of the stage: an ``"input"`` or ``"output"``, per patch or not."""
 
     def __init__(self, node, direction, patch, builtin):
         self.node = node
@@ -132,24 +147,6 @@ class _StageVariable:
         self.direction = direction
         self.patch = patch
         self.builtin = builtin
-
-
-def _classify(node, *, stage_level):
-    if stage_level:
-        names = _attribute_names(node)
-        direction = "in" if "input" in names else "out" if "output" in names else None
-        builtins = [name for name in names if name.startswith("gl_")]
-        patch = "patch" in names
-    else:
-        qualifiers = [str(qualifier) for qualifier in node.qualifiers or []]
-        direction = (
-            "in" if "in" in qualifiers else "out" if "out" in qualifiers else None
-        )
-        builtins = [node.name] if node.name.startswith("gl_") else []
-        patch = "patch" in qualifiers
-    if direction is None:
-        return None
-    return _StageVariable(node, direction, patch, builtins[0] if builtins else None)
 
 
 def _declared_names(ast):
@@ -162,6 +159,9 @@ def _declared_names(ast):
 
 
 def _control_point_count(ast):
+    lowered = ast.get_annotation(CONTROL_POINTS_ANNOTATION)
+    if lowered is not None:
+        return lowered
     for stage_type, stage in (getattr(ast, "stages", None) or {}).items():
         if normalize_stage_name(stage_type) != "tessellation_control":
             continue
@@ -188,6 +188,8 @@ class _GlslEvaluationRewrite:
         self.used = set()
         self.returns = []
         self.named_outputs = set()
+        self.in_entry = False
+        self.level_structs = []
 
     def refuse(self, reason):
         raise MetalPostTessellationError(self.entry, reason)
@@ -227,49 +229,14 @@ class _GlslEvaluationRewrite:
 
     def gather(self):
         """Take the stage's interface variables out of the program and the stage."""
-        program_scope, kept_globals = [], []
-        for node in getattr(self.ast, "global_variables", None) or []:
-            variable = (
-                _classify(node, stage_level=False)
-                if isinstance(node, VariableNode)
-                else None
-            )
-            if variable is None:
-                kept_globals.append(node)
-            else:
-                program_scope.append(variable)
-        stage_level, kept_locals = [], []
-        for node in getattr(self.stage, "local_variables", None) or []:
-            variable = (
-                _classify(node, stage_level=True)
-                if isinstance(node, VariableNode)
-                else None
-            )
-            if variable is None:
-                kept_locals.append(node)
-            else:
-                stage_level.append(variable)
-        if program_scope and self.other_stages():
-            self.refuse(
-                "the program declares program-scope stage inputs or outputs and has other stages, so they do "
-                "not name this stage's interface"
-            )
-        self.ast.global_variables = kept_globals
-        self.stage.local_variables = kept_locals
-        for variable in program_scope + stage_level:
-            self.add(variable)
-
-    def other_stages(self):
-        return [
-            stage_type
-            for stage_type, stage in (getattr(self.ast, "stages", None) or {}).items()
-            if stage is not self.stage
-            and normalize_stage_name(stage_type) != "tessellation_control"
-        ]
+        for node, direction, patch in take_stage_interface(
+            self.functions, "input", self.refuse
+        ):
+            self.add(_StageVariable(node, direction, patch, builtin_name(node)))
 
     def add(self, variable):
         node = variable.node
-        if variable.direction == "out":
+        if variable.direction == "output":
             if variable.patch:
                 self.refuse(
                     f"it writes the patch output '{variable.name}', and an evaluation stage has none"
@@ -284,11 +251,6 @@ class _GlslEvaluationRewrite:
             self.builtin_inputs[variable.name] = (variable.builtin, node.var_type)
             return
         if variable.patch:
-            if isinstance(node.var_type, ArrayType):
-                self.refuse(
-                    f"the patch input '{variable.name}' is an array, and a Metal patch attribute is a scalar "
-                    "or a vector"
-                )
             self.constants[variable.name] = StructMemberNode(
                 variable.name,
                 node.var_type,
@@ -306,8 +268,8 @@ class _GlslEvaluationRewrite:
             attributes=[location] if location else [],
         )
 
-    def check_helpers(self):
-        names = (
+    def interface_names(self):
+        return (
             set(self.points)
             | set(self.constants)
             | set(self.outputs)
@@ -315,25 +277,15 @@ class _GlslEvaluationRewrite:
             | _STAGE_BUILTIN_INPUTS
             | set(_BUILTIN_OUTPUTS)
         )
-        functions = list(getattr(self.ast, "functions", None) or [])
-        for stage in (getattr(self.ast, "stages", None) or {}).values():
-            functions.extend(getattr(stage, "local_functions", None) or [])
-        for function in functions:
-            if function is self.function or function.body is None:
-                continue
-            for node in function.body.walk():
-                if isinstance(node, IdentifierNode) and node.name in names:
-                    self.refuse(
-                        f"the helper '{function.name}' reads or writes the stage variable '{node.name}'; pass "
-                        "it as a parameter"
-                    )
 
     def run(self):
         domain = self.domain()
         if domain is None:
             self.refuse("its layout gives no triangles or quads domain")
+        self.functions = StageFunctions(self.ast, self.stage)
         self.gather()
-        self.check_helpers()
+        self.functions.refuse_shared(self.interface_names(), self.refuse)
+        separate_shadowing_names(self.functions.own, self.interface_names(), self.taken)
         count = _control_point_count(self.ast)
         self.count = count
         self.names = {
@@ -342,12 +294,17 @@ class _GlslEvaluationRewrite:
             "output": self.fresh("_crossglOutput"),
             "coord": self.fresh("_crossglTessCoord"),
             "patch_id": self.fresh("_crossglPatchId"),
+            "gl_TessLevelOuter": self.fresh("_crossglEdgeLevels"),
+            "gl_TessLevelInner": self.fresh("_crossglInsideLevels"),
         }
         self.point_builtins = {}
         self.quad = domain == "quad"
-        body = self.function.body or BlockNode([])
-        self.function.body = self.rewrite(body)
+        for helper in self.functions.own[1:]:
+            helper.body = self.rewrite(helper.body)
+        self.in_entry = True
+        self.function.body = self.rewrite(self.function.body or BlockNode([]))
         self.function.body = self.with_interface(self.function.body)
+        pass_stage_values(self.function, self.functions.own[1:], self.stage_values)
         self.function.attributes = list(self.function.attributes or []) + [
             AttributeNode("domain", [IdentifierNode(domain)])
         ]
@@ -396,13 +353,7 @@ class _GlslEvaluationRewrite:
         )
 
     def replace(self, node):
-        if isinstance(node, VariableNode) and node.name in (
-            set(self.points) | set(self.constants) | set(self.outputs)
-        ):
-            self.refuse(
-                f"it declares a local '{node.name}' that hides a stage variable"
-            )
-        if isinstance(node, ReturnNode):
+        if isinstance(node, ReturnNode) and self.in_entry:
             if node.value is not None:
                 self.refuse("its main function returns a value")
             returned = ReturnNode(IdentifierNode(self.names["output"]))
@@ -428,6 +379,8 @@ class _GlslEvaluationRewrite:
         ):
             if node.array_expr.name in self.points:
                 return self.point_read(node.index_expr, node.array_expr.name)
+        if isinstance(node, FunctionCallNode):
+            return self.call(node)
         if not isinstance(node, IdentifierNode):
             return None
         name = node.name
@@ -446,24 +399,39 @@ class _GlslEvaluationRewrite:
         if builtin is None:
             return None
         if builtin in _LEVELS:
-            self.refuse(
-                f"it reads {builtin}, which Metal passes to the tessellator in a host-bound buffer, not to the "
-                "post-tessellation function"
-            )
+            self.used |= {"patch_id", "levels"}
+            self.patch_id_value()
+            return IdentifierNode(self.names[builtin])
         if builtin == "gl_in":
             self.refuse("it uses gl_in other than as gl_in[i].gl_Position")
         if builtin == "gl_PatchVerticesIn":
             if self.count is None:
-                self.refuse(
-                    "it reads gl_PatchVerticesIn, and the program has no tessellation control stage that "
-                    "fixes the patch size"
-                )
+                if "vertices" not in self.names:
+                    self.names["vertices"] = self.fresh("_crossglPatchVertices")
+                    self.function.add_annotation(
+                        PATCH_VERTICES_ANNOTATION, self.names["vertices"]
+                    )
+                return IdentifierNode(self.names["vertices"])
             return LiteralNode(self.count, PrimitiveType("int"))
         if builtin == "gl_TessCoord":
             self.used.add("coord")
             return IdentifierNode(self.coord_value())
         self.used.add("patch_id")
         return IdentifierNode(self.patch_id_value())
+
+    def call(self, node):
+        """``array.length()`` as GLSL sizes a per-vertex input; a call of a function keeps the function's name."""
+        function = node.function
+        if isinstance(function, IdentifierNode):
+            node.arguments = node.args = [
+                self.rewrite(argument) for argument in node.arguments or []
+            ]
+            return node
+        if isinstance(function, MemberAccessNode) and function.member == "length":
+            array = getattr(function.object_expr, "name", None)
+            if array in self.points or self.builtin_input(array) == "gl_in":
+                return LiteralNode(MAX_PATCH_POINTS, PrimitiveType("int"))
+        return None
 
     def coord_value(self):
         if not self.quad:
@@ -551,6 +519,9 @@ class _GlslEvaluationRewrite:
                     ),
                 )
             )
+        if "levels" in self.used:
+            statements.extend(self.level_loads())
+        self.stage_values = self.helper_values(parameters, output_type)
         statements.extend(body.statements or [])
         if output_type is not None:
             if not statements or not isinstance(statements[-1], ReturnNode):
@@ -564,8 +535,48 @@ class _GlslEvaluationRewrite:
         body.statements = statements
         return body
 
+    def level_loads(self):
+        """Local arrays of the patch's levels, of GLSL's sizes, and the statements that fill them."""
+        patch_type = "quad" if self.quad else "triangle"
+        reads = LevelReads(self.ast, self.stage, patch_type, self.fresh, self.refuse)
+        self.level_structs = reads.structs
+
+        def level(name):
+            return lambda index: ArrayAccessNode(
+                IdentifierNode(self.names[name]),
+                LiteralNode(index, PrimitiveType("int")),
+            )
+
+        return [
+            VariableNode(self.names[name], _level_type(name)) for name in _LEVEL_SIZES
+        ] + reads.loads(self.names["patch_id"], *map(level, _LEVEL_SIZES))
+
+    def helper_values(self, parameters, output_type):
+        """Parameters for the values of the entry that a helper function may use."""
+        values = [
+            ParameterNode(parameter.name, parameter.param_type)
+            for parameter in parameters
+        ]
+        for name, type_node in (
+            ("coord3", _float_type(3)),
+            ("patch_id_int", PrimitiveType("int")),
+            ("vertices", PrimitiveType("int")),
+        ):
+            if name in self.names:
+                values.append(ParameterNode(self.names[name], type_node))
+        if "levels" in self.used:
+            values += [
+                ParameterNode(self.names[name], _level_type(name))
+                for name in _LEVEL_SIZES
+            ]
+        if output_type is not None:
+            values.append(
+                ParameterNode(self.names["output"], output_type, qualifiers=["inout"])
+            )
+        return values
+
     def declare_structs(self):
-        structs = []
+        structs = list(self.level_structs)
         point_members = self.points_struct_members()
         if point_members:
             structs.append(StructNode(self.point_type.name, point_members))
@@ -603,5 +614,8 @@ def rewrite_glsl_evaluation_entry(ast, stage, function):
     cannot write.
     """
     structs = _GlslEvaluationRewrite(ast, stage, function).run()
-    ast.structs = list(getattr(ast, "structs", None) or []) + structs
+    known = [id(struct) for struct in ast.structs or []]
+    ast.structs = list(ast.structs or []) + [
+        struct for struct in structs if id(struct) not in known
+    ]
     return structs

@@ -37,7 +37,6 @@ by ``min(S + E) <= S <= max(S - E)``.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from itertools import combinations, product
 from typing import Any, NamedTuple
 
@@ -221,7 +220,7 @@ class _Relations:
         # Facts of the enclosing guards, innermost last.
         self.facts: list[tuple] = []
         self.reads: dict[int, tuple[dict, int, tuple]] = {}
-        self.bounds_cache: dict[Any, Any] = {}
+        self.bounds_cache: dict[int, Any] = {}
         entry = {}
         for key, declaration in self.declarations.items():
             if key in self.tracked and declaration["kind"] == "parameter":
@@ -682,29 +681,16 @@ class _Relations:
 
     # Queries -----------------------------------------------------------------
 
-    def proof_key(self, key):
-        # Index assertions can apply to one function or one indexed object only.
-        # The affine forms are shared, but neither the symbol bounds nor a
-        # completed proof may carry such an assertion to a different subscript.
-        if not self.codegen.index_range_assertions:
-            return key
-        return (
-            key,
-            self.codegen.current_glsl_source_function_name,
-            getattr(self.codegen, "current_glsl_indexed_storage", None),
-        )
-
     def _symbol_bounds(self, symbol: int):
-        key = self.proof_key(symbol)
-        if key in self.bounds_cache:
-            return self.bounds_cache[key]
+        if symbol in self.bounds_cache:
+            return self.bounds_cache[symbol]
         node = self.symbols[symbol]
         bounds = None
         if node is not None:
             value = self.codegen.glsl_index_value_range(node)
             if value is not None:
                 bounds = (value.minimum, value.maximum)
-        self.bounds_cache[key] = bounds
+        self.bounds_cache[symbol] = bounds
         return bounds
 
     def _term(self, symbol: int):
@@ -844,26 +830,6 @@ class _Relations:
         return best
 
 
-@contextmanager
-def affine_relation_scope(codegen):
-    """Share affine analyses during one render attempt, including nested queries."""
-    previous = codegen.__dict__.get("_glsl_affine_relations")
-    previous_function = getattr(codegen, "current_glsl_emitted_function", None)
-    previous_name = codegen.current_glsl_source_function_name
-    codegen._glsl_affine_relations = {}
-    try:
-        yield
-    finally:
-        # A refusal can interrupt generate_function before it restores the
-        # function that owns the current index proofs.
-        codegen.current_glsl_emitted_function = previous_function
-        codegen.current_glsl_source_function_name = previous_name
-        if previous is None:
-            del codegen._glsl_affine_relations
-        else:
-            codegen._glsl_affine_relations = previous
-
-
 def related_local_interval(codegen: Any, function: Any, node: Any, intervals: dict):
     """Bound a read of an integer local through its affine relations.
 
@@ -872,11 +838,7 @@ def related_local_interval(codegen: Any, function: Any, node: Any, intervals: di
     """
     if function is None or not isinstance(node, IdentifierNode) or not intervals:
         return None
-    cache = codegen.__dict__.get("_glsl_affine_relations")
-    if cache is None:
-        # A standalone query has no enclosing render to clear its analyses.
-        with affine_relation_scope(codegen):
-            return related_local_interval(codegen, function, node, intervals)
+    cache = codegen.__dict__.setdefault("_glsl_affine_relations", {})
     entry = cache.get(id(function))
     if entry is None or entry[0] is not function:
         active = codegen.__dict__.setdefault("_glsl_affine_relations_active", set())
@@ -891,14 +853,11 @@ def related_local_interval(codegen: Any, function: Any, node: Any, intervals: di
     _function, relations, results = entry
     if id(node) not in relations.reads:
         return None
-    # Facts are tuples of integer bounds. Keep a snapshot, since a caller
-    # can refine the same dictionary between queries.
-    signature = relations.proof_key((id(node), id(intervals)))
-    cached = results.get(signature)
-    if cached is not None and cached[0] == intervals:
-        return cached[1]
-    facts = intervals.copy()
-    results[signature] = (facts, None)
+    # Bounds depend on the interval facts the caller supplies.
+    signature = (id(node), id(intervals))
+    if signature in results:
+        return results[signature][1]
+    results[signature] = (intervals, None)
     bound = relations.bound(node, intervals)
-    results[signature] = (facts, bound)
+    results[signature] = (intervals, bound)
     return bound

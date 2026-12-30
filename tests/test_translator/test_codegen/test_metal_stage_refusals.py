@@ -1,10 +1,10 @@
 """Metal refuses the stages it cannot write as entry points, with a typed diagnostic.
 
-Metal has no geometry stage, and the compute kernel that writes Metal's tessellation factors is not lowered from a
-GLSL-form tessellation control stage yet, so these stages must not come out as plain functions that no Metal pipeline
-can call. A domain stage becomes a ``[[patch]]`` post-tessellation vertex function (``test_metal_post_tessellation.py``
-and ``test_metal_glsl_tessellation.py``) and an HLSL-form hull stage a compute kernel
-(``test_metal_tessellation_control.py``).
+Metal has no geometry stage, and a tessellation control stage is neither HLSL's nor GLSL's if it takes parameters and
+names no patch-constant function. These stages must not come out as plain functions that no Metal pipeline can call. A
+domain stage becomes a ``[[patch]]`` post-tessellation vertex function (``test_metal_post_tessellation.py`` and
+``test_metal_glsl_tessellation.py``) and a hull or control stage a compute kernel
+(``test_metal_tessellation_control.py`` and ``test_metal_glsl_tessellation_control.py``).
 """
 
 import pytest
@@ -58,8 +58,8 @@ shader TessControl {
     tessellation_control {
         layout(vertices = 3) out;
 
-        void main() {
-            outPosition[gl_InvocationID] = inPosition[gl_InvocationID] * 2.0;
+        void main(uint point @gl_InvocationID) {
+            outPosition[point] = inPosition[point] * 2.0;
             barrier();
             gl_TessLevelOuter[0] = 1.0;
             gl_TessLevelInner[0] = 1.0;
