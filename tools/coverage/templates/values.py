@@ -36,6 +36,9 @@ STASH = (
 _TWIST_SUM = "r + (x + v.x * 2.0 + v.y * 8.0 + float(n) * 32.0) * 256.0"
 _BEND_SUM = "n{c0}{r0} + n{c0}{r1} * 16.0 + n{c1}{r1} * 256.0 + m{c1}{r1} * 4096.0"
 _BASIS_SUM = "b.m{c0}{r0} + b.m{c0}{r1} * 16.0 + b.m{c1}{r1} * 256.0 + c.m{c0}{r0} * 4096.0 + c.m{c1}{r1} * 8192.0"
+_PAIR_INPUTS = (
+    "Pair p;\np.a = fin[i];\np.b = 1.0;\nPair q;\nq.a = 2.0;\nq.b = float(iin[i]);\n"
+)
 _PICK_SUM = "r.a + r.b * 16.0 + s.a * 256.0 + s.b * 4096.0 + q.b * 65536.0"
 _TABLE_SUM = "table[0] + table[1] * 16.0 + table[2] * 256.0 + table[3] * 4096.0"
 _COLOR_SUM = "c.r + c.g * 16.0 + c.b * 256.0 + c.a * 4096.0 + t.g * 65536.0"
@@ -62,8 +65,7 @@ FAMILY = {
     ),
     # A conditional expression picks a whole struct; the write to s.b changes the copy only.
     "struct-conditional": Template(
-        "Pair p;\np.a = fin[i];\np.b = 1.0;\nPair q;\nq.a = 2.0;\nq.b = float(iin[i]);\n"
-        "Pair r = iin[i] > 7 ? p : q;\nPair s = (iin[i] & 1) == 0 ? q : p;\ns.b = s.b + 4.0;\n"
+        f"{_PAIR_INPUTS}Pair r = iin[i] > 7 ? p : q;\nPair s = (iin[i] & 1) == 0 ? q : p;\ns.b = s.b + 4.0;\n"
         f"outp[i] = {_PICK_SUM};",
         PAIR,
     ),
@@ -79,9 +81,19 @@ FAMILY = {
     ),
 }
 
+# WebGL 2 forbids structure-valued ?: expressions. Select the whole structure
+# by assignment in each arm, then take a scalar member as the expression value.
+# Both fields of each copy and the unchanged q.b are still observable.
+WEBGL_PAIR = Template(
+    f"{_PAIR_INPUTS}Pair r;\niin[i] > 7 ? (r = p).a : (r = q).a;\n"
+    "Pair s;\n(iin[i] & 1) == 0 ? (s = q).b : (s = p).b;\n"
+    f"s.b = s.b + 4.0;\noutp[i] = {_PICK_SUM};",
+    PAIR,
+)
+
 # HLSL and the WebGL output reference select the same whole values with branches.
 BRANCHED_PAIR = Template(
-    "Pair p;\np.a = fin[i];\np.b = 1.0;\nPair q;\nq.a = 2.0;\nq.b = float(iin[i]);\nPair r = q;\n"
+    f"{_PAIR_INPUTS}Pair r = q;\n"
     "if (iin[i] > 7) {\n    r = p;\n}\nPair s = p;\nif ((iin[i] & 1) == 0) {\n    s = q;\n}\n"
     f"s.b = s.b + 4.0;\noutp[i] = {_PICK_SUM};",
     PAIR,
