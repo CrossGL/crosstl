@@ -29,6 +29,18 @@ extern "C" __global__ void transforms(const double *a, double *out) {
 """
 
 
+# The user function is live, and the local occupies the accelerated
+# helper's name. A builtin bit search here would index the wrong lane.
+_SHADOW = (
+    "__device__ unsigned findMSB(unsigned x) { return x ^ 1u; }\n"
+    + SOURCE.replace(
+        "unsigned i = threadIdx.x;",
+        "unsigned cgl_rule_libm64_scaled_column = threadIdx.x ^ 1u;\n"
+        "    unsigned i = findMSB(cgl_rule_libm64_scaled_column);",
+    )
+)
+
+
 @pytest.fixture(scope="module", params=["cu", "hip"])
 def sine_and_cosine_shader(tmp_path_factory, request):
     return _translate(tmp_path_factory.mktemp("trig"), request.param, SOURCE)
@@ -102,9 +114,14 @@ def test_only_double_intrinsics_use_the_large_angle_reduction(tmp_path, suffix):
 def test_bit_search_shadowing_does_not_leak_between_programs(tmp_path, suffix):
     standard = _translate(tmp_path, suffix, SOURCE)
     shadow = "__device__ int findMSB(unsigned x) { return x; }\n"
-    fallback = _translate(tmp_path, suffix, shadow + SOURCE)
-    assert "cgl_rule_libm64_scaled_column(" not in fallback
-    assert "cgl_rule_libm64_rem_pio2_large(" in fallback
+    for source in (shadow + SOURCE, _SHADOW):
+        code = _translate(tmp_path, suffix, source)
+        helper = code.split("uint64_t cgl_rule_libm64_scaled_column(")[1].split("\n}")[
+            0
+        ]
+        assert "findMSB" not in helper and "clz(" not in helper
+        assert "word >> 1u" in helper
+        assert "cgl_rule_libm64_rem_pio2_large(" in code
     renamed = "__device__ unsigned clz(unsigned x) { return x; }\n"
     accelerated = _translate(tmp_path, suffix, renamed + SOURCE)
     assert "uint clz_fn(uint x)" in accelerated
@@ -193,16 +210,20 @@ def _check(buffers, actual):
                 assert error < 1.0, (op, x, _float(word), error)
 
 
-def test_sine_and_cosine_on_metal(sine_and_cosine_shader):
+@pytest.mark.parametrize("source", [SOURCE, _SHADOW], ids=["regular", "shadow"])
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_sine_and_cosine_on_metal(tmp_path, suffix, source):
+    sine_and_cosine_shader = _translate(tmp_path, suffix, source)
     for buffers in (_example(), _chunk_boundaries()):
         after = _run_metal(sine_and_cosine_shader, buffers, threads=64)
         _check(buffers, [after["a"], after["out"]])
 
 
 @pytest.mark.parametrize("suffix,language", [("cu", "cuda"), ("hip", "hip")])
-def test_sine_and_cosine_on_vulkan(tmp_path, suffix, language):
+@pytest.mark.parametrize("source", [SOURCE, _SHADOW], ids=["regular", "shadow"])
+def test_sine_and_cosine_on_vulkan(tmp_path, suffix, language, source):
     path = tmp_path / ("transforms." + suffix)
-    path.write_text(SOURCE)
+    path.write_text(source)
     target = ct._target_program(
         str(path),
         "metal",

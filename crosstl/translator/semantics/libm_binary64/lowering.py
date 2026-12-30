@@ -209,7 +209,11 @@ def _parsed(key, portable_top=False, integer_reduction=False):
 
     register_default_sources()
     if portable_top:
-        text = fused.PORTABLE_TOP
+        text = (
+            integer_angles.scale(portable=True)
+            if key == integer_angles.SCALED
+            else fused.PORTABLE_TOP
+        )
     elif isinstance(key, tuple):
         text = _lift_source(*key)
     else:
@@ -228,8 +232,7 @@ class _Calls(ScopedWalker):
         super().__init__(program)
         self.target = target
         # Only Metal has native 64-bit integers among the software targets.
-        # Keep the portable reduction if the bit search could be shadowed.
-        self.integer_reduction = target == "metal" and "findMSB" not in user_names
+        self.integer_reduction = target == "metal"
         self.user_names = user_names
         binary32_only = target in BINARY64_TARGETS or target in SOFTWARE_TARGETS
         self.functions = dict(FUNCTIONS) if binary32_only else {}
@@ -346,7 +349,9 @@ def lower_binary64_math(program, target, source=None, *, families=()) -> int:
         name = _lift_name(key[0], key[2]) if isinstance(key, tuple) else key
         if name in existing:
             continue
-        portable_top = key == fused.TOP and "findMSB" in user_names
+        portable_top = (
+            key in (fused.TOP, integer_angles.SCALED) and "findMSB" in user_names
+        )
         function = clone(_parsed(key, portable_top, walker.integer_reduction))
         function.annotations[HELPER_MARK] = _MARK
         added.append(function)

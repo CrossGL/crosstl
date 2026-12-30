@@ -9,22 +9,33 @@ The fdlibm digit tables and license are shared with :mod:`.trig`.
 
 from __future__ import annotations
 
-from . import bits, trig
+from . import bits, fused, trig
 
 __all__ = ["sources"]
 
 LARGE = trig._REM_PIO2_LARGE
 SCALED = bits.PREFIX + "scaled_column"
 
+
 # Every nonzero column is normal, with at most 51 significant bits. The
 # leading bit of the shifted column increments the encoded exponent.
-_SCALE = f"""@source_license(fdlibm)
+def scale(portable=False):
+    """Build the exponent without calling a user-defined bit search."""
+    lead = "    uint lead = top == 0u ? uint(findMSB(uint(value))) : 32u + uint(findMSB(top));"
+    if portable:
+        lead = (
+            "    uint word = top == 0u ? uint(value) : top;\n"
+            "    int offset = top == 0u ? 0 : 32;\n"
+            + fused.PORTABLE_TOP_STEPS
+            + "    uint lead = uint(offset) + (word >> 1u);"
+        )
+    return f"""@source_license(fdlibm)
 double {SCALED}(uint64_t value, int scale) {{
     if (value == uint64_t(0u)) {{
         return 0.0;
     }}
     uint top = uint(value >> 32u);
-    uint lead = top == 0u ? uint(findMSB(uint(value))) : 32u + uint(findMSB(top));
+{lead}
     uint64_t column = (uint64_t(uint(1022 + scale) + lead) << 52u) + (value << (52u - lead));
     return {bits.BITS}(uint(column >> 32u), uint(column));
 }}"""
@@ -136,7 +147,7 @@ def sources() -> list[tuple[str, str]]:
     result = []
     for name, text in trig.sources():
         if name == LARGE:
-            result.extend([(SCALED, _SCALE), (LARGE, _reduction())])
+            result.extend([(SCALED, scale()), (LARGE, _reduction())])
         else:
             result.append((name, text))
     return result
