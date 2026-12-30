@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from .corpus import checks, manifest, run
+from .corpus.kernel_samples import spread
 from .corpus.manifest import Unit, load, project_files, rebuild
 from .corpus.worker import markers, translate_job
 
@@ -346,6 +347,7 @@ def test_hlsl_with_triangle_corners_is_checked_by_the_preview_of_shader_model_6_
     query = "float3 p = q.CommittedTriangleObjectPositions().p1;"
     assert checks.hlsl_shader_model(query) == "6_10"
     assert checks.hlsl_shader_model(f"// {query}") == "6_6"
+    assert checks.hlsl_shader_model("[GroupSharedLimit(40000)]") == "6_10"
 
     asked = []
 
@@ -529,6 +531,25 @@ def test_scoreboard_round_trip_and_regression_rules():
     assert merged["cells"]["candle-metal"]["spirv"].startswith("RRID")
     with pytest.raises(ValueError, match="does not match the manifest"):
         run.decode({"candle-metal": {"spirv": "U"}}, data)
+
+
+def test_a_sample_ranks_between_a_usable_file_and_a_refusal():
+    data = load()
+    baseline = run.scoreboard(
+        _records(["usable", "sampled", "refused", "timeout"]), data
+    )
+    failures, better = run.compare(
+        baseline, _records(["sampled", "refused", "sampled", "sampled"]), data
+    )
+    assert [f.rsplit(": ", 1)[1] for f in failures] == [
+        "usable -> sampled",
+        "sampled -> refused",
+    ]
+    assert [b.rsplit(": ", 1)[1] for b in better] == [
+        "refused -> sampled",
+        "timeout -> sampled",
+    ]
+    assert baseline["pairs"]["metal->spirv"]["usableShare"] == 0.25
 
 
 def test_a_regression_names_the_first_errors_of_the_compiler():
@@ -754,6 +775,63 @@ def test_worker_translates_each_entry_where_a_unit_holds_one_per_stage(tmp_path)
     paths[1].write_text("#version 450\n")
     # An entry artifact without an entry point degrades the whole cell.
     assert run.classify(result, accepted, artifact, "glsl") == "degraded"
+
+
+def test_a_sample_is_spread_over_the_file_and_the_same_each_time():
+    names = [f"k{index}" for index in range(100)]
+    assert spread(names, 5) == ["k0", "k25", "k50", "k74", "k99"]
+    assert spread(names, 1) == ["k0"]
+    assert spread(names[:3], 8) == ["k0", "k1", "k2"]
+
+
+@pytest.mark.parametrize("backend, target", (("directx", "hlsl"), ("opengl", "glsl")))
+def test_worker_translates_a_sample_of_a_large_file(tmp_path, backend, target):
+    """Each kernel of the sample is its own artifact, and the cell is ``sampled``, not ``usable``."""
+    source = tmp_path / "many.metal"
+    kernels = [
+        f"kernel void k{n}(device float *data [[buffer(0)]], uint i [[thread_position_in_grid]])"
+        f" {{ data[i] += {n}.0f; }}"
+        for n in range(9)
+    ]
+    source.write_text(
+        "\n".join(["#include <metal_stdlib>", "using namespace metal;", *kernels])
+    )
+    artifact = tmp_path / "out" / f"many.{target}"
+    job = {
+        "id": "many",
+        "source": str(source),
+        "sourceBackend": "metal",
+        "backend": backend,
+        "artifact": str(artifact),
+        "kernelSample": 3,
+    }
+    worker = run.Worker(timeout=120)
+    try:
+        result = worker.translate(job)
+        source.write_text("float helper(float x) { return x; }\n")
+        empty = worker.translate(job)
+    finally:
+        worker.stop()
+    assert (result["status"], result["kernels"]) == ("translated", 9)
+    assert [entry["entry"] for entry in result["entryArtifacts"]] == ["k0", "k4", "k8"]
+    accepted = {"verdict": "accepted"}
+    assert run.classify(result, accepted, artifact, target) == "sampled"
+    rejected = {"verdict": "rejected"}
+    assert run.classify(result, rejected, artifact, target) == "invalid"
+    assert empty["status"] == "translator-error" and "No kernels" in empty["message"]
+
+
+def test_samples_are_only_for_kernels_of_known_targets():
+    samples = [
+        (unit, entry["language"])
+        for entry in load()["slices"].values()
+        for unit in entry["units"]
+        if "kernelSamples" in unit
+    ]
+    assert samples
+    for unit, language in samples:
+        assert language == "metal" and unit["stages"] == ["compute"]
+        assert set(unit["kernelSamples"]) <= set(run.TARGETS)
 
 
 def test_entry_artifacts_are_checked_one_stage_at_a_time(tmp_path, monkeypatch):

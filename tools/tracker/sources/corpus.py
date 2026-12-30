@@ -31,7 +31,14 @@ _UNCHECKED = {
 }
 _VALIDATED = {"usable", "degraded", "invalid"}
 _CRASHES = {"worker-crash", "translator-error"}
-_SLOW = {"timeout": "timeout"}
+# The checked kernels of a file that is too large to translate whole in the time limit.
+_SAMPLED = "sampled"
+_SLOW = {
+    "timeout": "timeout",
+    _SAMPLED: (
+        "too large to translate whole, so a sample of its kernels is checked, and works"
+    ),
+}
 # A truncated compiler log can end here for entirely unrelated failures.
 _ERROR_LIMIT = re.compile(
     r"too many errors emitted(?:, stopping now)?(?: \[-ferror-limit=\])?"
@@ -340,13 +347,23 @@ def _tracking(source: str, records: list[dict], repository: str) -> Finding:
     key = make_key("corpus", source)
     webgl = source == "webgl"
     column, field = ("From", "language") if webgl else ("To", "target")
-    table = [f"| {column} | Programs | Translate |", "| --- | --- | --- |"]
     groups: dict[str, list[dict]] = defaultdict(list)
     for record in records:
         groups[record[field]].append(record)
+    columns = {"Translate": _GOOD}
+    if any(r["outcome"] == _SAMPLED for r in records):
+        columns["A sample of kernels translates"] = _SAMPLED
+    table = [
+        f"| {column} | Programs | {' | '.join(columns)} |",
+        "| --- | --- |" + " --- |" * len(columns),
+    ]
     for name in sorted(groups, key=text.name):
-        good = sum(r["outcome"] == _GOOD for r in groups[name])
-        table.append(f"| {text.name(name)} | {len(groups[name])} | {good} |")
+        counts = [
+            sum(r["outcome"] == outcome for r in groups[name])
+            for outcome in columns.values()
+        ]
+        cells = " | ".join(map(str, (text.name(name), len(groups[name]), *counts)))
+        table.append(f"| {cells} |")
     subject = (
         "Real programs to WebGL" if webgl else f"Real {text.name(source)} programs"
     )

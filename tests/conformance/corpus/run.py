@@ -77,6 +77,8 @@ TARGET_STAGES = {
 }
 CODES = {
     "usable": "U",
+    # A file too large to translate whole in the time limit: the kernels of its sample are usable (kernel_samples.py).
+    "sampled": "S",
     "refused": "R",
     "degraded": "D",
     "invalid": "I",
@@ -89,7 +91,10 @@ CODES = {
 }
 OUTCOMES = {code: outcome for outcome, code in CODES.items()}
 # Lower is better. A typed refusal beats any output that is wrong or unusable; unchecked cells rank last.
-RANK = {"U": 0, "R": 1, "D": 2, "I": 3, "E": 4, "T": 4, "C": 4, "V": 5, "N": 5, "H": 5}
+RANK = {
+    **{"U": 0, "S": 1, "R": 2, "D": 3, "I": 4, "E": 5, "T": 5, "C": 5},
+    **{"V": 6, "N": 6, "H": 6},
+}
 UNCHECKED = {"V", "N", "H"}
 
 
@@ -303,7 +308,9 @@ def classify(translation, verdict, artifact, target):
             checks.count_entries(path.read_text(errors="replace"), target) > 0
             for path in paths
         )
-        return "usable" if translation.get("markers", 0) == 0 and usable else "degraded"
+        if translation.get("markers", 0) != 0 or not usable:
+            return "degraded"
+        return "sampled" if translation.get("kernels") else "usable"
     return {
         "rejected": "invalid",
         "timeout": "validator-timeout",
@@ -329,6 +336,7 @@ def translation_job(unit, target, output, *, entry_workers=1):
             if target == "glsl" and entry_workers > 1
             else {}
         ),
+        "kernelSample": unit.kernel_samples.get(target),
     }
 
 
@@ -390,6 +398,8 @@ def measure(
             "cpuSeconds": translation.get("cpuSeconds"),
             "entryWorkers": translation.get("entryWorkers", 1),
             "markers": translation.get("markers"),
+            # Of a file that is measured by a sample: the kernels it holds.
+            "kernels": translation.get("kernels"),
             "diagnosticCode": translation.get("diagnosticCode"),
             "exception": translation.get("exception"),
             # A diagnostic starts with its reason; a checker's log ends with its errors.

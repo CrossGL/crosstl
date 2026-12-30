@@ -102,7 +102,10 @@ python -m tests.conformance.corpus.run --output /tmp/corpus-run --targets metal,
 
 Every (unit, target) cell is translated in a persistent worker (only `crosstl.translate` is timed), checked by
 the target's native checker, and classified as usable, degraded (accepted but with a fallback marker or no entry
-point), refused (typed diagnostic), invalid, translator error, timeout or worker crash. `summary.json` reports the
+point), refused (typed diagnostic), invalid, translator error, timeout or worker crash. A file of some hundred
+kernels, such as MLX's `binary.metal`, does not fit the time limit. Its `kernelSamples` in the manifest name a number of
+kernels for each target, and its cell is `sampled` when a fixed, evenly spread sample of that many translates and passes
+the checker; such a cell is never counted as usable. `summary.json` reports the
 usable share per (source, target) pair over feasible cells and the p50/p95/max latency per source language.
 The GLSL share includes ray, mesh and task stages checked with glslang's Vulkan 1.2 profile. A typed refusal
 on one of these inputs counts against the share even when it prevents the checker from running. The desktop

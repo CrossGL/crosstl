@@ -1,8 +1,8 @@
 """Rebuild the third-party corpus at the commits pinned in ``manifest.json`` and verify every file.
 
 The manifest lists, per project, the repository, the pinned commit and the licence; per slice, the source
-language and every translation unit with its SHA-256, stages, entry point, include directories, defines and
-source options, plus the support files its include closure reaches. Units are kept only when the project's own toolchain accepts them
+language and every translation unit with its SHA-256, stages, entry point, include directories, defines, source
+options and kernel samples (:mod:`.kernel_samples`), plus the support files its include closure reaches. Units are kept only when the project's own toolchain accepts them
 in this layout (for CUDA, nvcc compiling the unit for the device). A project is fetched as a shallow, blob-filtered,
 sparse checkout of exactly the listed files, so the include closure is the recorded one and nothing else. The SPIR-V
 slice is derived from the GLSL slice with glslang and spirv-dis and checked against its recorded hashes as well.
@@ -76,6 +76,7 @@ class Unit:
     include_dirs: tuple = ()
     defines: dict = field(default_factory=dict, hash=False, compare=False)
     source_options: dict = field(default_factory=dict, hash=False, compare=False)
+    kernel_samples: dict = field(default_factory=dict, hash=False, compare=False)
 
     @property
     def id(self):
@@ -104,6 +105,14 @@ def load(path=MANIFEST):
             ):
                 raise ValueError(
                     f"{name}:{unit['path']} has invalid sourceOptions {options!r}"
+                )
+            samples = unit.get("kernelSamples", {})
+            if not isinstance(samples, dict) or not all(
+                isinstance(target, str) and type(count) is int and count > 0
+                for target, count in samples.items()
+            ):
+                raise ValueError(
+                    f"{name}:{unit['path']} has invalid kernelSamples {samples!r}"
                 )
     return manifest
 
@@ -237,6 +246,7 @@ def _unit(name, entry, row, root):
         include_dirs=tuple(str(root / d) for d in row.get("includeDirs", ())),
         defines=dict(row.get("defines", {})),
         source_options=dict(row.get("sourceOptions", {})),
+        kernel_samples=dict(row.get("kernelSamples", {})),
     )
 
 

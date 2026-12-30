@@ -12,6 +12,8 @@ import sys
 import time
 from pathlib import Path
 
+from .kernel_samples import translate_sample
+
 # Text an emitter leaves where it lost a construct; counted on the raw (unformatted) output.
 FALLBACK_MARKERS = (
     r"^\s*; WARNING",
@@ -45,7 +47,8 @@ def translate_job(job, translate_artifacts):
 def _translate_job(job, translate_artifacts, started, cpu_started):
     """``crosstl.translate_artifacts`` writes a target whose compilation unit holds one entry per stage (GLSL) one
     artifact per entry, importing the source once; the cell is translated only when every entry is, and an entry's
-    failure is the cell's."""
+    failure is the cell's. A job with a ``kernelSample`` translates that many kernels of the file instead of the file.
+    """
     options = {
         "include_paths": job.get("includeDirs") or None,
         "defines": job.get("defines") or None,
@@ -54,14 +57,26 @@ def _translate_job(job, translate_artifacts, started, cpu_started):
     options = {name: value for name, value in options.items() if value}
     if "entryWorkers" in job:
         options["max_workers"] = job["entryWorkers"]
+    sample = {}
     try:
-        artifacts = translate_artifacts(
-            job["source"],
-            job["backend"],
-            format_output=False,
-            source_backend=job["sourceBackend"],
-            **options,
-        )
+        if job.get("kernelSample"):
+            artifacts, kernels = translate_sample(
+                job["source"],
+                job["backend"],
+                job["kernelSample"],
+                source_backend=job["sourceBackend"],
+                **options,
+            )
+            # A sample that holds every kernel is the whole file.
+            sample = {"kernels": kernels} if kernels > len(artifacts) else {}
+        else:
+            artifacts = translate_artifacts(
+                job["source"],
+                job["backend"],
+                format_output=False,
+                source_backend=job["sourceBackend"],
+                **options,
+            )
         seconds = time.perf_counter() - started
         if len(artifacts) == 1 and artifacts[0].entry_point is None:
             code = artifacts[0].code or ""
@@ -92,6 +107,7 @@ def _translate_job(job, translate_artifacts, started, cpu_started):
             "cpuSeconds": _cpu_seconds() - cpu_started,
             "markers": total,
             "entryArtifacts": entries,
+            **sample,
         }
     except RecursionError as error:
         return _failure(error, "translator-error", None, started, cpu_started)
