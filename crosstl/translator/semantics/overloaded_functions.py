@@ -28,6 +28,7 @@ from .enum_values import enum_values, scalar_enums
 from .function_name_collisions import _declared_names
 from .hub_types import (
     FLOAT32,
+    INT32,
     HubType,
     arithmetic_result,
     call_name,
@@ -79,19 +80,30 @@ def _declaration(function):
     return f"{function.name}({', '.join(types)})"
 
 
-def rename_overloaded_functions(program, target) -> int:
+def rename_overloaded_functions(program, target, source=None) -> int:
     """Give every overload its own name; returns how many functions were renamed."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in TARGETS:
         return 0
-    return _rename_overloads(program, target)
+    return _rename_overloads(program, target, promotes=source in _CPP_SOURCES)
 
 
-def rename_small_overloads(program, target) -> int:
-    """Give overloads their own names where one takes a value ``target`` holds in 32 bits; returns how many."""
+def rename_small_overloads(program, target, source=None) -> int:
+    """Give overloads their own names where one takes a value ``target`` holds in 32 bits; returns how many.
+
+    A CUDA, HIP or Metal call ``f(byte)`` takes ``f(int)`` rather than ``f(unsigned)`` too, which a target that holds the
+    byte as a ``uint`` would call.
+    """
     if target not in _WIDENED:
         return 0
-    return _rename_overloads(program, target, wanted=_WIDENED[target])
+    wanted = _WIDENED[target]
+    promotes = source in _CPP_SOURCES
+    if promotes and target in _PLAIN_NARROW_TARGETS and _has_small_unsigned(program):
+
+        def wanted(group):
+            return _WIDENED[target](group) or _takes_int_and_unsigned(group)
+
+    return _rename_overloads(program, target, wanted, promotes=promotes)
 
 
 def rename_enum_overloads(program, target) -> int:
@@ -197,6 +209,17 @@ def _takes_bytes(group):
     )
 
 
+def _takes_narrow_vectors(group):
+    return any(
+        isinstance(type_, HubType)
+        and type_.kind in "iu"
+        and type_.bits < 32
+        and type_.lanes > 1
+        for function in group
+        for type_ in _signature(function)
+    )
+
+
 def _takes_bfloat16(group):
     return any(
         isinstance(type_, str) and bfloat16_type(type_) is not None
@@ -219,11 +242,38 @@ def _differs_in_memory(group):
     return any(len(ways) > 1 for ways in taken.values())
 
 
+def _becomes_one_in_metal(group):
+    """Whether two overloads have one signature once Metal output writes ``unsigned char`` as ``uint``."""
+    signatures = {_signature(function) for function in group}
+    written = {
+        tuple(
+            replace(known, bits=32) if _is_word_in_metal(known, parameter) else known
+            for known, parameter in zip(_signature(function), function.parameters or [])
+        )
+        for function in group
+    }
+    return len(written) < len(signatures)
+
+
+def _is_word_in_metal(known, parameter):
+    if not isinstance(known, HubType) or known.kind not in "iu" or known.bits >= 32:
+        return False
+    # Metal output keeps the types that a Metal source spells ``short`` and ``ushort3``.
+    return "short" not in str(getattr(parameter_type(parameter), "name", ""))
+
+
+# The sources with C++'s integral promotions.
+_CPP_SOURCES = frozenset({"cuda", "hip", "metal", "msl"})
+# The targets whose own choice among overloads isn't C++'s for ``unsigned char`` and ``unsigned short``.
+_PLAIN_NARROW_TARGETS = frozenset({"directx", "metal", "slang"})
 _WIDENED = {
+    "metal": _becomes_one_in_metal,
     "vulkan": lambda group: _takes_small_values(group) or _differs_in_memory(group),
     "wgsl": lambda group: _takes_small_values(group) or _takes_bfloat16(group),
     "directx": lambda group: _takes_bytes(group) or _takes_bfloat16(group),
-    "opengl": _takes_bfloat16,
+    # The GLSL generator names the overloads of ``unsigned char`` itself, but not those of ``uchar2``.
+    "opengl": lambda group: _takes_narrow_vectors(group) or _takes_bfloat16(group),
+    "slang": lambda group: False,
 }
 
 
@@ -243,7 +293,28 @@ def _overloads(functions):
     }
 
 
-def _rename_overloads(program, target, wanted=None, enumerations=({}, {})):
+def _takes_int_and_unsigned(group):
+    """Whether two overloads differ in ``int`` and ``unsigned`` at one parameter."""
+    kinds = {}
+    for function in group:
+        for position, known in enumerate(_signature(function)):
+            if isinstance(known, HubType) and known.bits == 32 and known.lanes == 1:
+                kinds.setdefault(position, set()).add(known.kind)
+    return any({"i", "u"} <= found for found in kinds.values())
+
+
+def _has_small_unsigned(program):
+    for node in program.walk():
+        if isinstance(node, A.PrimitiveType):
+            known = type_from_node(node)
+            if known is not None and known.kind == "u" and known.bits < 32:
+                return True
+    return False
+
+
+def _rename_overloads(
+    program, target, wanted=None, enumerations=({}, {}), promotes=False
+):
     renames = 0
     names = None
     for stage in [None, *program_stages(program)]:
@@ -259,6 +330,7 @@ def _rename_overloads(program, target, wanted=None, enumerations=({}, {})):
         names = _declared_names(program) if names is None else names
         resolver = _OverloadResolver(program, target, groups, names)
         resolver.scope.enumerations = enumerations
+        resolver.scope.promotes_unsigned = promotes
         resolver.run_program()
         renames += resolver.rename()
     return renames
@@ -494,7 +566,8 @@ def fitting_overloads(functions, call, scope):
         parameters = _signature(function)
         if len(parameters) != len(arguments):
             continue
-        ranks = [_rank(a, p) for a, p in zip(arguments, parameters)]
+        promotes = getattr(scope, "promotes_unsigned", False)
+        ranks = [_rank(a, p, promotes) for a, p in zip(arguments, parameters)]
         if None in ranks:
             continue
         score = sum(ranks)
@@ -505,8 +578,12 @@ def fitting_overloads(functions, call, scope):
     return fits
 
 
-def _rank(argument, parameter):
-    """How well ``argument`` fits a parameter type, or ``None`` when it does not."""
+def _rank(argument, parameter, promotes_unsigned=False):
+    """How well ``argument`` fits a parameter type, or ``None`` when it does not.
+
+    ``short`` is promoted to ``int``, which every source language prefers to a conversion. ``unsigned short`` is too
+    in C++, whose rule ``promotes_unsigned`` stands for.
+    """
     if argument is None:
         return _UNKNOWN
     if argument == parameter:
@@ -521,7 +598,12 @@ def _rank(argument, parameter):
     elif to_bfloat16 is not None:
         parameter = to_bfloat16
     if isinstance(argument, HubType) and isinstance(parameter, HubType):
-        return _CONVERTED if argument.lanes == parameter.lanes else None
+        if argument.lanes != parameter.lanes:
+            return None
+        narrow = argument.kind in ("biu" if promotes_unsigned else "bi")
+        if narrow and argument.bits < 32 and parameter.scalar == INT32:
+            return _PROMOTED
+        return _CONVERTED
     return None
 
 

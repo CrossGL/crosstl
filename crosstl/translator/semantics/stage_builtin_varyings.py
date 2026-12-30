@@ -90,8 +90,8 @@ def _drop_declarations(program, stage):
             struct.members[:] = [m for m in struct.members if m.name not in _PER_VERTEX]
 
 
-def name_stage_builtins(program, target) -> None:
-    """Name the built-ins of the GLSL-form tessellation and geometry stages of ``program`` in place.
+def name_stage_builtins(program, target, names) -> None:
+    """Name the built-ins of the GLSL-form tessellation and geometry stages of ``program`` in ``names`` in place.
 
     Slang has the point size in vertex and geometry stages only, so its raising refuses the others.
     """
@@ -99,7 +99,9 @@ def name_stage_builtins(program, target) -> None:
     for stage in stages(program):
         written = _WRITTEN.get(stage_name(stage))
         entry = getattr(stage, "entry_point", None)
-        if written is None or entry is None or entry.parameters:
+        if written is None or stage_name(stage) not in names:
+            continue
+        if entry is None or entry.parameters:
             continue
         if fresh is None:
             sizes, fresh = distance_sizes(program), FreshNames(program)

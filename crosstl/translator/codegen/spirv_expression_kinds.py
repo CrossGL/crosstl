@@ -26,6 +26,7 @@ from .spirv_short_circuit import (
 )
 from .spirv_single_evaluation import (
     evaluate_subscript_index,
+    evaluates_in_order,
 )
 from .spirv_standard_constants import (
     spirv_standard_float_constant,
@@ -210,6 +211,7 @@ class SpirvExpressionKindMixin:
             float_type = self.register_primitive_type("float")
             return self.register_constant(0.0, float_type)
 
+    @evaluates_in_order
     def spirv_array_access_expression(
         self,
         expr,

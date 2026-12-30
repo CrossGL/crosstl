@@ -95,14 +95,16 @@ class StorageParameterTexels:
             low, high = sorted((first_root, second_root))
             self._parent[high] = low
 
-    def prepare(self, ast):
-        """Join the storage resources passed to storage-resource parameters."""
+    def prepare(self, ast, *, walk=None):
+        """Join storage resources using the caller's current read-only walk when available."""
+        if walk is None:
+            walk = walk_ast_values
         self._parent = {}
         self._parameter_keys = {}
         self._globals = {}
         functions = [
             node
-            for node in walk_ast_values(ast)
+            for node in walk(ast)
             if hasattr(node, "body") and hasattr(node, "parameters")
         ]
         overloads = {}
@@ -116,20 +118,26 @@ class StorageParameterTexels:
                     self._parameter_keys[id(parameter)] = key
                     self._find(key)
                 keys.append(key)
-            overloads.setdefault(function_name, []).append(keys)
+            if any(keys):
+                overloads.setdefault(function_name, []).append(keys)
+        # Only a tracked parameter can receive a texel type. In particular,
+        # ordinary buffer kernels need no traversal of the call sites.
+        if not self._parameter_keys:
+            return
         declarations = list(getattr(ast, "global_variables", None) or [])
         declarations += collect_stage_local_variables(ast)
         for node in declarations:
             name = getattr(node, "name", None)
             if isinstance(name, str) and self._is_tracked(getattr(node, "vtype", None)):
                 self._globals.setdefault(name, node)
-        for function in functions:
-            self._join_call_sites(function, overloads)
+        if self._globals:
+            for function in functions:
+                self._join_call_sites(function, overloads, walk)
 
-    def _join_call_sites(self, function, overloads):
+    def _join_call_sites(self, function, overloads, walk):
         function_name = getattr(function, "name", None) or ""
         parameters = {parameter.name for parameter in _parameters(function)}
-        for node in walk_ast_values(getattr(function, "body", None) or []):
+        for node in walk(getattr(function, "body", None) or []):
             if not hasattr(node, "args") and not hasattr(node, "arguments"):
                 continue
             args = _call_args(node)

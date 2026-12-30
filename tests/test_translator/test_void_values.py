@@ -232,3 +232,27 @@ shader S {{
     with pytest.raises(SpirvLoweringRefused) as raised:
         VulkanSPIRVCodeGen().generate(parse(source))
     assert f"Operand of {operator} has no value" in str(raised.value)
+
+
+def test_only_visit_statements_with_possible_void_expressions(monkeypatch):
+    from crosstl.translator.semantics import void_casts
+
+    seen = []
+    original = void_casts._Lowering.visit
+
+    def visit(lowering, body):
+        seen.append(body)
+        return original(lowering, body)
+
+    monkeypatch.setattr(void_casts._Lowering, "visit", visit)
+    ordinary = "int plus(int a) { return a + 1; }"
+    # Neither the declarations of void functions nor an ordinary call to one
+    # needs statement rewriting. A conditional between two such calls does.
+    void_casts.lower_void_casts(
+        parse(_compute(ordinary, "bump(); x = plus(x);")), "wgsl"
+    )
+    assert not seen
+    void_casts.lower_void_casts(
+        parse(_compute(ordinary, "if (x > 0) { x > 1 ? bump() : drop(); }")), "wgsl"
+    )
+    assert len(seen) == 1

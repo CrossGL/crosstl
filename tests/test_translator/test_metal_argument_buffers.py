@@ -303,6 +303,14 @@ CONSTANT_FORMS = {
     ),
 }
 
+CONSTANT_FORMS["pointer to element"] = (
+    CONSTANT_FORMS["pointer"][0].replace(
+        "outp[i] = slots[k].tex",
+        "constant Slot* slot = &slots[k]; k = 0; outp[i] = slot->tex",
+    ),
+    "slots_tex[",
+)
+
 
 @pytest.mark.parametrize("backend", TARGETS)
 @pytest.mark.parametrize("form", sorted(CONSTANT_FORMS))
@@ -358,3 +366,40 @@ def test_targets_that_hold_resources_in_buffers_are_untouched(tmp_path, target):
         if struct.name == "Args"
         for member in struct.members
     )
+
+
+INDIRECT_SLOTS = (
+    SLOT_ARRAY.replace(
+        "kernel void probe",
+        "struct Scene { constant Slot *slots [[id(1)]]; };\nkernel void probe",
+    )
+    .replace("device const Slot* slots", "constant Scene& scene")
+    .replace("slots[k].tex", "scene.slots[k].tex")
+)
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "slang"])
+def test_pointer_to_texture_slots_selects_a_separate_descriptor(tmp_path, target):
+    code = _translate(tmp_path, INDIRECT_SLOTS, target)
+    assert "scene_slots_tex" in code
+    if target == "vulkan":
+        assert "OpCapability RuntimeDescriptorArray" in code
+        assert " NonUniform" in code
+        _validate_spirv(tmp_path, code)
+    elif target == "opengl":
+        assert "scene_slots_tex[nonuniformEXT(k)]" in code
+        _validate_glsl(tmp_path, code, "comp")
+    else:
+        assert "scene_slots_tex[NonUniformResourceIndex(k)]" in code
+        assert "StructuredBuffer<Slot>" not in code
+        if target == "directx":
+            _validate_hlsl(tmp_path, code, "cs_6_6", "CSMain")
+
+
+def test_pointer_to_texture_slots_keeps_the_wgsl_array_refusal(tmp_path):
+    from crosstl.translator.refusals import WGSLRefusal
+
+    with pytest.raises(
+        WGSLRefusal, match="sampled texture resource array scene_slots_tex"
+    ):
+        _translate(tmp_path, INDIRECT_SLOTS, "wgsl")

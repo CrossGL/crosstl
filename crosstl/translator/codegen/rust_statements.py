@@ -1,5 +1,7 @@
 """Rust statements, blocks, branches and loops emitted for CrossGL statements."""
 
+import functools
+
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
@@ -67,6 +69,20 @@ _BLOCK_PATHS = (
     "arms",
     "statements",
 )
+
+
+def declares_locals(method):
+    """``method`` writes a block, whose locals end with it: an outer variable of the same name keeps its type."""
+
+    @functools.wraps(method)
+    def scoped(self, *args, **kwargs):
+        types, names = self.variable_types.copy(), self.local_variable_names.copy()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self.variable_types, self.local_variable_names = types, names
+
+    return scoped
 
 
 class RustStatementMixin:
@@ -662,12 +678,14 @@ class RustStatementMixin:
             code += f"{{\n{self.generate_branch(node, indent)}{indent_str}}}"
         return f"{code}\n"
 
+    @declares_locals
     def generate_branch(self, branch, indent):
         return "".join(
             self.generate_statement(statement, indent + 1)
             for statement in self.statement_list(branch)
         )
 
+    @declares_locals
     def generate_for(self, node, indent):
         indent_str = "    " * indent
 
@@ -721,6 +739,7 @@ class RustStatementMixin:
 
         return code
 
+    @declares_locals
     def generate_for_in(self, node, indent):
         indent_str = "    " * indent
         pattern = getattr(node, "pattern", "item")
@@ -752,6 +771,7 @@ class RustStatementMixin:
         iterable = self.generate_expression(iterable_node)
         return f"0..{iterable}"
 
+    @declares_locals
     def generate_while(self, node, indent):
         indent_str = "    " * indent
         condition = self.generate_condition_expression(node.condition)
@@ -770,6 +790,7 @@ class RustStatementMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    @declares_locals
     def generate_loop(self, node, indent):
         indent_str = "    " * indent
         body = ""
@@ -786,6 +807,7 @@ class RustStatementMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    @declares_locals
     def generate_do_while(self, node, indent):
         indent_str = "    " * indent
         break_flag = f"__cgl_do_break_{self.do_while_counter}"

@@ -1,10 +1,13 @@
 """roundEven, the hub's ties-to-even rounding, maps to each target's ties-to-even function."""
 
+import math
 import re
+import struct
 
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import run_code
 
 
 @pytest.mark.parametrize(
@@ -46,6 +49,73 @@ def test_round_even_keeps_double_precision_and_vector_operands(tmp_path, backend
     assert "rintf(a)" not in out
     assert "rintf(c)" not in out
     assert "rintf(value.x)" in out
+
+
+_HALF_ROUND = """
+extern "C" __global__ void probe(float *outp, const float *fin) {
+    unsigned int i = blockIdx.x;
+    __half x = __float2half_rn(fin[i]);
+    outp[i+1] = __half2float(hrint(x));
+}
+"""
+_DOUBLE_ROUND = """
+extern "C" __global__ void probe(double *outp, const double *fin) {
+    unsigned int i = blockIdx.x;
+    double x = fin[i];
+    outp[2*i+1] = rint(x);
+    outp[2*i+2] = nearbyint(x);
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("precision", ["half", "double"])
+def test_round_even_keeps_signed_zero_in_rust(tmp_path, suffix, precision):
+    header = "#include <hip/hip_runtime.h>\n" if suffix == ".hip" else ""
+    if precision == "half":
+        header += (
+            "#include <hip/hip_fp16.h>\n"
+            if suffix == ".hip"
+            else "#include <cuda_fp16.h>\n"
+        )
+        source, storage, writes = _HALF_ROUND, "f", 1
+        tiny, step = 2**-24, 2**-12
+    else:
+        source, storage, writes = _DOUBLE_ROUND, "d", 2
+        tiny, step = 2**-1074, 2**-54
+    path = tmp_path / ("probe" + suffix)
+    path.write_text(header + source)
+    options = {"threadgroup_size": 1}
+    shader = crosstl.translate(
+        str(path), backend="rust", source_options=options, format_output=False
+    )
+    saved = tmp_path / "probe.cgl"
+    saved.write_text(
+        crosstl.translate(
+            str(path), backend="cgl", source_options=options, format_output=False
+        )
+    )
+    assert shader == crosstl.translate(str(saved), backend="rust", format_output=False)
+    # A shader that needs Float64 should not need Int64 to restore a sign.
+    assert "u64" not in shader and "i64" not in shader
+
+    def bits(numbers):
+        return [struct.pack("<" + storage, x) for x in numbers]
+
+    # The representable values immediately above and below 0.5 are not equally spaced.
+    values = (0.0, tiny, 0.25, 0.5 - step, 0.5, 0.5 + 2 * step, 1.5, 2.5, 3.5)
+    inputs = [x * sign for x in values for sign in (1, -1)]
+    rounded = [math.copysign(round(x), x) for x in inputs]
+    expected = [123.0, *(x for x in rounded for _ in range(writes)), 123.0]
+    output, original = run_code(
+        tmp_path,
+        "rust",
+        shader,
+        [(storage, [123.0] * len(expected)), (storage, inputs)],
+        len(inputs),
+    )
+    assert bits(original) == bits(inputs)
+    assert bits(output) == bits(expected)
 
 
 HLSL_ROUND = """

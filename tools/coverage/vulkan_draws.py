@@ -1,4 +1,4 @@
-"""Vulkan vertex and fragment comparisons with a fixed, descriptor-free graphics interface."""
+"""Vulkan vertex, geometry and fragment comparisons with a fixed, descriptor-free graphics interface."""
 
 from __future__ import annotations
 
@@ -8,7 +8,16 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import lowering, rustgpu, validators, vulkan_derivatives, vulkan_vertices
+from . import (
+    lowering,
+    rustgpu,
+    validators,
+    vulkan_derivatives,
+    vulkan_geometry,
+    vulkan_interpolants,
+    vulkan_projections,
+    vulkan_vertices,
+)
 from .model import DIRECTIONS, PAIR, Feature, Result
 
 LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl", "rust"})
@@ -23,7 +32,12 @@ _SAMPLE_BUILTINS = {
     "sample-mask-input": ("Input", "BuiltIn", "SampleMask", 1),
     "sample-mask": ("Output", "BuiltIn", "SampleMask", 1),
 }
-_STANDARD_SAMPLES = {"sample-interpolation", "centroid-interpolation"}
+_CENTROIDS = {"centroid-interpolation", *vulkan_interpolants.CENTROIDS}
+_STANDARD_SAMPLES = {
+    "sample-interpolation",
+    "centroid-interpolation",
+    *vulkan_interpolants.NAMES,
+}
 _SAMPLES = {*_SAMPLE_BUILTINS, *_STANDARD_SAMPLES}
 _SAMPLE_CLEAR = (-51, -52, -53, -54)
 # Vulkan standard sample locations for VK_SAMPLE_COUNT_4_BIT, in sample index order.
@@ -60,6 +74,8 @@ def _supported(language: str, target: str, name: str) -> bool:
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
         return False
+    if language == "wgsl" and name in vulkan_geometry.TOPOLOGIES:
+        return False
     if name == "cull-distance" and language == "wgsl":
         return False
     if name in ("point-coordinate", "point-size") and language in ("hlsl", "wgsl"):
@@ -85,6 +101,13 @@ def supports(feature: Feature) -> bool:
                 feature.stage == "vertex"
                 and vulkan_vertices.PROBES.get(feature.name) == feature.category
             )
+            or (
+                feature.stage == "geometry"
+                and feature.name in vulkan_geometry.TOPOLOGIES
+                and feature.category == (
+                    "stage" if feature.name == "geometry" else "graphics"
+                )
+            )
         )
         and feature.signature is None
         and not feature.extension
@@ -93,24 +116,8 @@ def supports(feature: Feature) -> bool:
 
 
 def accepts(result: Result) -> bool:
-    if vulkan_derivatives.supports(result.feature, draw=True):
-        feature = result.feature
-        if result.reference:
-            return False
-        if result.direction == PAIR:
-            name = vulkan_derivatives.counterpart(
-                feature.language, feature.name, result.into
-            )
-            return bool(
-                name
-                and result.into != feature.language
-                and result.partner_target == vulkan_derivatives.profile(
-                    result.into, name
-                )
-            )
-        return result.direction in DIRECTIONS and not (
-            result.into or result.partner_target
-        )
+    if vulkan_projections.accepts(result):
+        return True
     if not supports(result.feature) or result.reference:
         return False
     if result.direction == PAIR:
@@ -189,10 +196,19 @@ def expected(name: str, language: str = ""):
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
+    if vulkan_interpolants.opcode(language, name):
+        values = vulkan_interpolants.pixels(
+            language, name, _SAMPLE_LOCATIONS, _SAMPLE_CLEAR
+        )
+        return np.fromiter(values, dtype="<f4").view("<u4")
     if vulkan_derivatives.opcode(language, name):
         return np.fromiter(vulkan_derivatives.pixels(language, name), dtype="<f4").view(
             "<u4"
         )
+    if name in vulkan_geometry.TOPOLOGIES:
+        from tests.conformance import vulkan_geometry as geometry
+
+        return np.asarray(geometry.expected(), dtype="<f4").view("<u4")
     if name in vulkan_vertices.PROBES:
         return vulkan_vertices.expected(name)
     if name in _SAMPLES:
@@ -278,6 +294,10 @@ class _MissingStencilMode(ValueError):
 
 def entry(text: str, name: str, uv_location: int = 0) -> str:
     """Reject added descriptors and changed stage interfaces before creating a pipeline."""
+    return _fragment(text, name, uv_location, False, "")[0]
+
+
+def _fragment(text, name, uv_location, scalar, operation):
     from tests.conformance.interface import InterfaceChanged
 
     entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
@@ -351,7 +371,7 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
         ) in _INT32:
             width = 1
         elif (
-            location[key] == ("BuiltIn", "FragDepth")
+            (location[key] == ("BuiltIn", "FragDepth") or (scalar and kind == "Input"))
             and opcode == "OpTypeFloat"
             and args == ["32"]
         ):
@@ -380,7 +400,7 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
     if interpolation:
         raise InterfaceChanged("Unexpected interpolation on another fragment variable")
     wanted = [
-        ("Input", "Location", str(uv_location), 2),
+        ("Input", "Location", str(uv_location), 1 if scalar else 2),
         ("Output", "Location", "0", 4),
     ]
     if name in _ROUTES:
@@ -418,7 +438,10 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
             raise _MissingStencilMode(
                 "FragStencilRefEXT requires the StencilRefReplacingEXT execution mode"
             )
-    return symbol
+    retained = not operation or vulkan_interpolants.check_positions(
+        definitions, operation
+    )
+    return symbol, retained
 
 
 def _vertex(root: Path, location: int, variant: str):
@@ -426,6 +449,8 @@ def _vertex(root: Path, location: int, variant: str):
     from tests.conformance import vulkan_draw
 
     stem = f"tiles-{location}-{variant}"
+    scalar = variant.startswith("scalar-")
+    variant = variant.removeprefix("scalar-")
     return _fixture(
         root / f"{stem}.vert",
         (
@@ -437,6 +462,7 @@ def _vertex(root: Path, location: int, variant: str):
                 conservative_depth=variant == "conservative-depth",
                 multisample=variant == "multisample",
                 centroid=variant == "centroid-interpolation",
+                scalar=scalar,
                 route=variant if variant in _ROUTES else "",
             )
         ),
@@ -544,6 +570,11 @@ def _supported_module(
         required.add("DrawParameters")
     if name in ("clip-distance", "cull-distance"):
         required.add(vulkan_vertices.EXTRA[name])
+    if name in vulkan_geometry.TOPOLOGIES:
+        # Geometry implies Shader. glslang and DXC can omit the latter.
+        required.add("Geometry")
+        if not profile and "Shader" not in capabilities:
+            required.remove("Shader")
     if name == "primitive-id":
         required.add("Geometry")
     # Slang's SPIR-V 1.5 uses the dedicated capabilities. The vertex
@@ -565,6 +596,8 @@ def _supported_module(
         )
     if name in ("sample-index", "sample-interpolation"):
         required.add("SampleRateShading")
+    if name in vulkan_interpolants.NAMES and "InterpolationFunction" in capabilities:
+        required.add("InterpolationFunction")
     derivative = vulkan_derivatives.opcode(language, name)
     # An omitted derivative can also lose its capability. A validated
     # shader with fewer requirements can still expose wrong pixel values.
@@ -572,7 +605,7 @@ def _supported_module(
         required.add("DerivativeControl")
     if profile:
         expected_profile = (
-            vulkan_derivatives.profile(language, name)
+            vulkan_projections.profile(language, name)
             if derivative
             else rustgpu.DRAW_PROFILES.get(name)
         )
@@ -616,16 +649,35 @@ def _module(
     uv_location: int,
     profile: str,
     origin: str = "",
+    scalar: bool = False,
 ):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
     from tests.conformance import validators as checks
     from tests.conformance.interface import InterfaceChanged
 
     vertex = name in vulkan_vertices.PROBES
-    stage = "vertex" if vertex else "fragment"
+    geometry_probe = name in vulkan_geometry.TOPOLOGIES
+    stage = "geometry" if geometry_probe else "vertex" if vertex else "fragment"
     if language in ("hlsl", "slang"):
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
-    if vertex and language in ("hlsl", "slang"):
+    if geometry_probe and language in ("hlsl", "slang"):
+        # DXC can renumber a single input. Preserve the source array's
+        # semantic, including when it is a member of a structure array.
+        semantic = (
+            "POSITION" if (origin or language) in ("hlsl", "slang") else "TEXCOORD"
+        )
+        semantics = re.findall(
+            r"\bFLOAT4\s+\w+\s*(?:\[\d+\]\s*)?:\s*(\w+)", code.upper()
+        )
+        if [item for item in semantics if not item.startswith("SV_")] not in (
+            [semantic],
+            [semantic + "0"],
+        ):
+            return None, {
+                "outcome": "interface-changed",
+                "message": f"Expected one {semantic}0 geometry input",
+            }
+    elif vertex and language in ("hlsl", "slang"):
         semantics = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
         # Explicit source location zero maps to TEXCOORD0. A named
         # DirectX position or the template's default attribute uses POSITION.
@@ -643,7 +695,8 @@ def _module(
     elif language in ("hlsl", "slang"):
         # With a single varying DXC can also number TEXCOORD1 as 0.
         # Check the template semantic before relying on its Vulkan location.
-        uv = re.findall(r"\bFLOAT2\s+\w+\s*:\s*(\w+)", code.upper())
+        kind = "FLOAT" if scalar else "FLOAT2"
+        uv = re.findall(rf"\b{kind}\s+\w+\s*:\s*(\w+)", code.upper())
         if name == "point-coordinate" and language == "slang":
             if uv.count("SV_POINTCOORD") != 1:
                 return None, {
@@ -693,13 +746,24 @@ def _module(
     # Diagnose the actual layout change before checking device requirements.
     block_members = 0
     parameters = False
+    retained = True
     try:
-        if vertex:
+        if geometry_probe:
+            symbol = vulkan_geometry.entry(assembly, name, language)
+        elif vertex:
             symbol, block_members, parameters = vulkan_vertices.entry(
                 assembly, name, language, origin
             )
         else:
-            symbol = entry(assembly, name, uv_location)
+            symbol, retained = _fragment(
+                assembly,
+                name,
+                uv_location,
+                scalar,
+                vulkan_interpolants.opcode(language, name),
+            )
+    except vulkan_interpolants.UnsafePosition as error:
+        return None, {"outcome": "unavailable", "message": str(error)}
     except InterfaceChanged as error:
         return None, {"outcome": "interface-changed", "message": str(error)}
     except _MissingStencilMode as error:
@@ -723,13 +787,13 @@ def _module(
             ),
         }
     geometry = bool(re.search(r"^\s*OpCapability Geometry$", assembly, re.M))
-    mode_kept = vulkan_derivatives.keeps_mode(
+    mode_kept = retained and vulkan_derivatives.keeps_mode(
         assembly, vulkan_derivatives.opcode(language, name)
     )
     return _Module(binary, symbol, geometry, block_members, parameters, mode_kept), {}
 
 
-def _alternate_centroid(words, inputs):
+def _alternate_centroid(words, inputs, scalar=False):
     # Vulkan permits another interpolation position inside both the pixel and
     # its triangle. Such draws are inconclusive, never a numerical match. The
     # untouched samples and non-UV channels still have to match bit for bit.
@@ -743,6 +807,13 @@ def _alternate_centroid(words, inputs):
             return False
         y, x = divmod(i % 16, 4)
         u, v = map(float, pixel[:2].view("<f4"))
+        if scalar:
+            # The exact position cannot be reconstructed from u + 4v. Keep
+            # any point in the strip's projected range inconclusive.
+            start = 0.9375 if x == 3 else 0.0
+            if pixel[1] != wanted[1] or not y + start <= u <= y + start + 1.0625:
+                return False
+            continue
         # The quad occupies 1/16 of the image and its diagonal separates
         # the top two covered samples from the bottom two.
         local = (u - (0.9375 if x == 3 else 0.0)) * 16
@@ -776,9 +847,14 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
         words = np.frombuffer(data, "<u4")
     differs = not np.array_equal(words, inputs)
     if (
-        name == "centroid-interpolation"
+        name in _CENTROIDS
         and differs
-        and _alternate_centroid(words, inputs)
+        and _alternate_centroid(
+            words,
+            inputs,
+            name in vulkan_interpolants.CENTROIDS
+            and vulkan_interpolants.scalar(language, name),
+        )
     ):
         return dict(
             outcome="unavailable",
@@ -787,9 +863,12 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
         )
     if not mode_kept and (not differs or key.endswith("-native")):
         # Matching slopes do not prove that the right derivative mode ran.
+        operation = (
+            "interpolation" if name in vulkan_interpolants.NAMES else "derivative"
+        )
         return dict(
             outcome="unavailable",
-            message="could not confirm the requested SPIR-V derivative instruction",
+            message=f"could not confirm the requested SPIR-V {operation} instruction",
             execution=record,
         )
     outputs[key] = words
@@ -824,6 +903,8 @@ def _variant(name):
         return "capture"
     if name in _SAMPLE_BUILTINS:
         return "multisample"
+    if name in vulkan_interpolants.CENTROIDS:
+        return "centroid-interpolation"
     if name in (
         "noperspective-interpolation",
         "centroid-interpolation",
@@ -839,6 +920,7 @@ def _variant(name):
 def run(items, selection, root: Path):
     """Return separate draw records. Only immutable compiled modules may be reused."""
     from tests.conformance import runner, runtimes, vulkan_draw
+    from tests.conformance import vulkan_geometry as point_reader
 
     def unavailable(reason):
         return {}, "", {i: reason for i, _ in items}
@@ -860,6 +942,13 @@ def run(items, selection, root: Path):
 
     @cache
     def fixture(location, variant):
+        if variant == "geometry-reader":
+            return _fixture(root / "point-reader.frag", point_reader.FRAGMENT)
+        if variant in vulkan_geometry.TOPOLOGIES:
+            return _fixture(
+                root / f"{variant}.vert",
+                point_reader.vertex(vulkan_geometry.TOPOLOGIES[variant]),
+            )
         if variant == "capture":
             return _fixture(root / "capture.frag", vulkan_draw.CAPTURE_FRAGMENT)
         if variant == "capture-extra":
@@ -880,17 +969,24 @@ def run(items, selection, root: Path):
     for i, row in items:
         name = row.feature.name
         capture = name in vulkan_vertices.PROBES
+        topology = vulkan_geometry.TOPOLOGIES.get(name)
         source = row.feature.language
+        scalar = name in vulkan_interpolants.NAMES and vulkan_interpolants.scalar(
+            source, name
+        )
+        variant = ("scalar-" if scalar else "") + _variant(name)
         for side, language, text in zip(
             ("native", "translated"), (source, row.into or source), row.sources
         ):
             label = f"{i:05d}-{side}"
-            location = 0 if capture else _uv_location(source, language)
+            location = 0 if capture or topology else _uv_location(source, language)
             profile = row.rust_profile if language == "rust" else ""
             # Naga preserves the original WGSL location in the HLSL semantic.
             # DXC binds that single input at zero after the check in _lower_wgsl_mask.
             fixture_location = 0 if _wgsl_mask(language, name) else location
-            helper, reason = fixture(fixture_location, _variant(name))
+            helper, reason = fixture(fixture_location, name if topology else variant)
+            if helper and topology:
+                reader, reason = fixture(0, "geometry-reader")
             options = {}
             if helper and name in _SAMPLES:
                 options["sample_reader"], reason = fixture(0, "reader")
@@ -902,14 +998,22 @@ def run(items, selection, root: Path):
                     origin = "crossgl"
                 # Validate the target spelling and compiler profile, even when
                 # the source language uses a different name for the operation.
-                operation = vulkan_derivatives.counterpart(source, name, language)
+                operation = vulkan_projections.counterpart(source, name, language)
+                # Only the DirectX semantic distinguishes two geometry
+                # inputs with identical source. Reuse compiled modules,
+                # never a completed draw or its pixel buffer.
+                if topology:
+                    origin = "hlsl" if origin in ("hlsl", "slang") else "crossgl"
+                    if language not in ("hlsl", "slang"):
+                        origin = ""
                 key = (
                     language,
                     text,
                     operation or name,
                     location,
                     profile,
-                    origin if capture else "",
+                    origin if capture or topology else "",
+                    scalar,
                 )
                 if key not in modules:
                     modules[key] = _module(root / f"module-{len(modules)}", *key)
@@ -932,7 +1036,11 @@ def run(items, selection, root: Path):
                     records[f"{i:05d}-translated"] = {"outcome": "unavailable"}
                     break
                 continue
-            if capture:
+            if topology:
+                vertex, fragment = helper, reader
+                options["geometry"] = module.binary
+                route = topology
+            elif capture:
                 vertex, fragment = module.binary, helper
                 route = vulkan_vertices.route(name)
             else:
@@ -946,7 +1054,7 @@ def run(items, selection, root: Path):
                 module.symbol,
                 2 if name == "multiple-render-targets" else 1,
                 vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
-                geometry_shader=module.geometry,
+                geometry_shader=module.geometry and not topology,
                 draw_parameters=module.parameters,
                 depth=name in _DEPTH,
                 point=name == "point-coordinate",

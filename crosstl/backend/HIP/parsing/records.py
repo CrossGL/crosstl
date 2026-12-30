@@ -6,6 +6,7 @@ from ..HipAst import (
     StructNode,
     VariableNode,
 )
+from .value_names import with_own_scope
 
 
 class HipRecordMixin:
@@ -152,7 +153,9 @@ class HipRecordMixin:
 
         self.skip_newlines()
         self.consume("LBRACE")
-        members = self.parse_enum_members()
+        members = (
+            self.parse_scoped_enum_members() if is_scoped else self.parse_enum_members()
+        )
         self.consume("RBRACE")
 
         enum_node = EnumNode(name, members)
@@ -167,6 +170,11 @@ class HipRecordMixin:
             self.advance()
         return enum_node
 
+    @with_own_scope
+    def parse_scoped_enum_members(self):
+        """Only an unscoped enum introduces its enumerators in the enclosing scope."""
+        return self.parse_enum_members()
+
     def parse_enum_members(self):
         members = []
 
@@ -176,6 +184,7 @@ class HipRecordMixin:
                 continue
 
             member_name = self.current_token.value
+            self.value_names.declare(member_name)
             self.advance()
 
             member_value = None
@@ -193,6 +202,7 @@ class HipRecordMixin:
 
         return members
 
+    @with_own_scope
     def parse_struct_members(self, record_name=None):
         members = []
         skip_member = getattr(self, "skip_un" + "supported_struct_member")

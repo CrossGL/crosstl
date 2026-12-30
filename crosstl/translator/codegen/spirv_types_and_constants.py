@@ -130,6 +130,7 @@ class SpirvTypeConstantMixin:
         self.storage_buffer_access_metadata = {}
         self.storage_buffer_pointer_offset_aliases = {}
         self.storage_pointer_reinterpretations = {}
+        self.held_subscript_values = {}
         self.pointer_offset_reset_marker_count = 0
         self.source_variable_type_names = {}
         self.uniform_block_wrapped_variables = {}
@@ -1462,7 +1463,7 @@ class SpirvTypeConstantMixin:
             if scalar_value is None:
                 self.refuse_lowering(
                     f"SPIR-V specialization constant {name} requires "
-                    "a scalar literal default"
+                    "a default that is a constant expression of a scalar type"
                 )
             else:
                 constant_id = self.register_specialization_constant(

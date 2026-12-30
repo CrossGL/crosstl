@@ -11,6 +11,7 @@ from ..CudaAst import (
     VariableNode,
 )
 from ..local_memory_spaces import refuse_local_memory_space
+from ..reference_initializers import bound_object
 
 
 class CudaVariableDeclarationMixin:
@@ -49,9 +50,11 @@ class CudaVariableDeclarationMixin:
             value = self.parse_expression()
         elif self.current_token[0] == "LPAREN":
             args = self.parse_argument_list()
-            value = FunctionCallNode(self.constructor_initializer_name(vtype), args)
+            value = bound_object(
+                vtype, FunctionCallNode(self.constructor_initializer_name(vtype), args)
+            )
         elif self.current_token[0] == "LBRACE":
-            value = self.parse_initializer_list()
+            value = bound_object(vtype, self.parse_initializer_list())
 
         var = VariableNode(vtype, name, value, qualifiers)
 
@@ -204,9 +207,11 @@ class CudaVariableDeclarationMixin:
             return self.parse_expression()
         if self.current_token[0] == "LPAREN":
             args = self.parse_argument_list()
-            return FunctionCallNode(self.constructor_initializer_name(vtype), args)
+            return bound_object(
+                vtype, FunctionCallNode(self.constructor_initializer_name(vtype), args)
+            )
         if self.current_token[0] == "LBRACE":
-            return self.parse_initializer_list()
+            return bound_object(vtype, self.parse_initializer_list())
         return None
 
     def parse_bitfield_width(self):

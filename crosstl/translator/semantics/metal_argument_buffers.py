@@ -31,8 +31,8 @@ SPIRV-Cross maps an argument buffer to a descriptor set:
 The new resources carry no binding, so each generator numbers them as it numbers any unbound resource. Local names for
 parts of a buffer are the subject of :mod:`.argument_buffer_uses`. Forms with no such rewrite are refused with
 :class:`ArgumentBufferUnsupportedError`: a write to a resource member or to a whole element (an argument buffer the GPU
-encodes), a pointer to an element, and a function that calls itself. Metal keeps its argument buffers, and CUDA, HIP
-and Mojo keep resources as handles a buffer can hold.
+encodes), an escaping pointer to an element, and a function that calls itself. Metal keeps its argument buffers,
+and CUDA, HIP and Mojo keep resources as handles a buffer can hold.
 """
 
 from __future__ import annotations
@@ -158,6 +158,7 @@ class _Flattener:
         self.structs = ArgumentStructs(program)
         self.taken = None
         self.globals = []
+        self.has_buffer_of_resources = False
         self.helpers = {}
         self.originals = {}
         self.typed = (
@@ -275,6 +276,8 @@ class _Flattener:
             name = self.unique(f"{origin.name}_{resource.name}")
             origin.flat[resource.path] = name
             if origin.is_parameter(resource):
+                if self.structs.holds(resource.base.pointee_type):
+                    self.has_buffer_of_resources = True
                 parameters.append(buffer_parameter(name, resource))
                 continue
             declared = buffer_type(resource) if resource.is_pointer else resource.base
@@ -447,7 +450,14 @@ def legalize_metal_argument_buffers(program, target) -> int:
         return 0
     count = 0
     if target in TARGETS:
-        count = _Flattener(program, target).run()
+        flattener = _Flattener(program, target)
+        count = flattener.run()
+        if flattener.has_buffer_of_resources:
+            # A pointer to records in a single argument buffer becomes a new
+            # entry parameter. Split the resources inside those records too.
+            # These parameters are always arrays, so their pointer fields
+            # become descriptor arrays, never another entry parameter.
+            count += _Flattener(program, target).run()
         drop_unused_pointer_structs(program)
     _drop_member_marks(program, target)
     return count

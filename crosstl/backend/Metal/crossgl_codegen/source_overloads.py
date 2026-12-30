@@ -9,9 +9,12 @@ from ....translator.semantics.builtin_function_names import (
 from ..free_operator_names import OPERATOR_HELPER_PREFIX, operator_label
 from ..library_overloads import LIBRARY_OVERLOAD_NAMES
 from ..MetalAst import (
+    ArrayAccessNode,
     DesignatedInitializerNode,
     FunctionCallNode,
     InitializerListNode,
+    MemberAccessNode,
+    UnaryOpNode,
     VariableNode,
 )
 from ..namespaced_functions import (
@@ -585,9 +588,25 @@ class MetalSourceOverloadMixin:
             for source_signatures in portable_signatures.values()
         )
 
+    def metal_source_overload_set_differs_in_qualifiers(self, signature_groups):
+        """Whether two overloads differ only in the memory of a pointer or a reference, or in its ``const``.
+
+        No other target tells ``device const uint*`` from ``constant uint*`` or from ``device uint*``.
+        """
+        signatures = [
+            tuple(
+                identity[:2]
+                for identity in self.metal_source_overload_portable_signature(
+                    declarations[0]
+                )
+            )
+            for declarations in signature_groups.values()
+        ]
+        return len(set(signatures)) < len(signatures)
+
     def metal_source_overload_set_requires_transport(self, signature_groups):
         functions = [declarations[0] for declarations in signature_groups.values()]
-        if self.metal_source_overload_set_has_portable_collision(signature_groups):
+        if self.metal_source_overload_set_differs_in_qualifiers(signature_groups):
             return True
 
         by_arity = {}
@@ -667,6 +686,7 @@ class MetalSourceOverloadMixin:
         """Assign internal names where portable target ABIs erase source identity."""
         self.metal_source_overload_groups = {}
         self.metal_source_overload_output_names = {}
+        self.metal_source_overload_declarations = {}
         self.metal_builtin_name_collision_groups = set()
         qualified_math_calls = self.metal_qualified_math_call_names(ast)
         # These portable names are emitted by as_type and arithmetic helpers,
@@ -747,6 +767,8 @@ class MetalSourceOverloadMixin:
                 self.wide_vector_reserved_names.add(sanitized_output_name)
                 self.existing_function_names.add(sanitized_output_name)
                 self.user_function_names.add(output_name)
+                if output_name != function_name:
+                    self.metal_source_overload_declarations[output_name] = declarations
                 for declaration in declarations:
                     self.metal_source_overload_output_names[id(declaration)] = (
                         output_name
@@ -767,6 +789,33 @@ class MetalSourceOverloadMixin:
         if not actual_cv.issubset(parameter_cv):
             return None
         return 3 if actual_cv == parameter_cv else 2
+
+    def metal_reference_binding_ranks(self, arguments, function):
+        """How well the reference parameters of ``function`` bind to ``arguments``: ``None`` for one that cannot.
+
+        ``constant P&`` and ``thread const P&`` take a structure of the same type from different memories, and a
+        temporary value binds to the second only.
+        """
+        ranks = []
+        for argument, parameter in zip(arguments, function.params or []):
+            if not str(
+                self.metal_source_overload_parameter_type(parameter) or ""
+            ).endswith("&"):
+                ranks.append(3)
+            elif isinstance(
+                argument, (VariableNode, ArrayAccessNode, MemberAccessNode)
+            ) or (isinstance(argument, UnaryOpNode) and argument.op == "*"):
+                ranks.append(
+                    self.metal_source_overload_pointer_qualifier_rank(
+                        argument, parameter
+                    )
+                )
+            else:
+                qualifiers = set(self.metal_declaration_type_qualifiers(parameter))
+                spaces = qualifiers & self.metal_source_overload_address_spaces
+                binds = "const" in qualifiers and spaces <= {"thread"}
+                ranks.append(2 if binds else None)
+        return tuple(ranks)
 
     @classmethod
     def metal_source_overload_identity_contains_bfloat(cls, identity):

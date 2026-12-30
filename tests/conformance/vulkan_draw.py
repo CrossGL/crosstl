@@ -1,4 +1,4 @@
-"""Vulkan fixtures for fragment stages with no bound resources."""
+"""Vulkan fixtures for graphics stages with no bound resources."""
 
 import json
 
@@ -13,6 +13,7 @@ def vertex(
     conservative_depth=False,
     multisample=False,
     centroid=False,
+    scalar=False,
     route="",
 ):
     """Supply the same UV at the host's requested varying location."""
@@ -58,13 +59,19 @@ def vertex(
             varying += """
     gl_ViewportIndex = side;
     gl_Position.x = 4.0 * uv.x - 2.0 * float(side) - 1.0;"""
+    # A scalar overload receives one smooth channel. The x contribution
+    # identifies a column, while y contributes the row number.
+    output = "float coefficient" if scalar else "vec2 uv"
+    local = "vec2 " if scalar else ""
+    if scalar:
+        varying += "\n    coefficient = uv.x + 4.0 * uv.y;"
     return f"""#version 450{extension}
-layout(location = {location}) out vec2 uv;
+layout(location = {location}) out {output};
 const ivec2 corners[12] = ivec2[12](
     ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1),
     ivec2(1, 0), ivec2(1, 1), ivec2(2, 0), ivec2(2, 0), ivec2(1, 1), ivec2(2, 1));
 void main() {{
-    uv = vec2(corners[gl_VertexIndex]) * vec2(0.5, 1.0);{clip}
+    {local}uv = vec2(corners[gl_VertexIndex]) * vec2(0.5, 1.0);{clip}
     gl_Position = vec4(uv * 2.0 - 1.0, {z}, 1.0){scale};{varying}
 }}
 """
@@ -177,9 +184,10 @@ def stage(
     standard_samples=False,
     route="",
     capture=None,
+    geometry=None,
     draw_parameters=False,
 ):
-    """Stage validated modules. Entry names the vertex stage only for capture draws."""
+    """Stage validated modules. Entry names the probe stage, all fixed stages use main."""
     if runtime.adapter != "vulkan":
         raise ValueError("A Vulkan draw requires a Vulkan runtime")
     directory.mkdir(parents=True)
@@ -204,6 +212,7 @@ def stage(
                 standard_samples=standard_samples,
                 route=route,
                 capture=str(capture) if capture is not None else None,
+                geometry=str(geometry) if geometry is not None else None,
                 draw_parameters=draw_parameters,
             )
         )

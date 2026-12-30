@@ -10,6 +10,7 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
+    float_predicates,
     float_results,
     gles_atomics,
     gles_counters,
@@ -108,7 +109,7 @@ def _constants(feature):
 
 def accepts(result: Result) -> bool:
     """Only kernels with a known storage layout and workgroup size have a reference."""
-    from . import execution, gles_image_functions, gles_shared
+    from . import comparison_masks, execution, gles_image_functions, gles_shared
 
     if result.feature.name in gles_shared.PROBES:
         return gles_shared.accepts(result.feature) and gles_shared.safe(
@@ -131,12 +132,32 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
+    if feature.name in comparison_masks.NAMES and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not comparison_masks.accepts(feature)
+        or inputs != ("iin",)
+        or not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source)
+        or not re.search(r"\bfloat\s+outp\s*\[\s*\]\s*;", source)
+    ):
+        return False
     if feature.name in gles_atomics.OPERATIONS and (
         feature.language != "gles"
         or result.into
         or result.reference
         or not atomic_results.accepts(feature)
         or inputs != ("uin",)
+    ):
+        return False
+    if feature.name in float_predicates.GLES and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not float_predicates.vector_mask(feature)
+        or inputs != ("fin",)
+        or not re.search(r"\bfloat\s+fin\s*\[\s*\]\s*;", source)
+        or not re.search(r"\bint\s+outp\s*\[\s*\]\s*;", source)
     ):
         return False
     if feature.name in float_results.GLES and (
@@ -318,7 +339,7 @@ def compare(
     sources: list[str], names: list[str], feature: str, *, output=False, driver=None
 ) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
-    from . import execution, gles_shared
+    from . import comparison_masks, execution, gles_shared
 
     try:
         import moderngl
@@ -361,6 +382,7 @@ def compare(
         atomic = feature in gles_atomics.OPERATIONS
         sampled = feature if feature in gles_samplers.PROBES else None
         bit_reference = None
+        masks = None
         paired = None
         if feature in bit_queries.GLES:
             values = execution.inputs(names[0])
@@ -369,6 +391,14 @@ def compare(
             )
             if bit_reference is None:
                 return {"unrun": "unexpected ES bit query input size"}
+            inputs = [values.tobytes()]
+        elif feature in float_predicates.GLES:
+            if tuple(names) != ("fin",):
+                return {"unrun": "expected one floating-point input for a mask"}
+            values = execution.inputs("fin")
+            masks = float_predicates.es_words(feature, values, execution.THREADS)
+            if masks is None:
+                return {"unrun": "unexpected ES mask input size"}
             inputs = [values.tobytes()]
         elif feature in float_results.GLES:
             if tuple(names) != ("fin",):
@@ -398,6 +428,8 @@ def compare(
             count = 2 * execution.THREADS
         elif bit_reference is not None:
             count = bit_reference.size
+        elif masks is not None:
+            count = masks.size
         elif paired is not None:
             count = execution.THREADS * 8
         else:
@@ -417,8 +449,12 @@ def compare(
             if touched or reference[end:] != data[end:]:
                 return {"unrun": "its native probe did not produce a valid readback"}
             words = np.frombuffer(reference, dtype=np.uint32, count=count)
-            if paired is not None or bit_reference is not None:
-                if paired is not None:
+            if paired is not None or bit_reference is not None or masks is not None:
+                if masks is not None:
+                    ok, detail = float_predicates.check_native(
+                        masks, words, execution._UNWRITTEN, execution.THREADS, 3
+                    )
+                elif paired is not None:
                     ok, detail = float_results.check_native(
                         paired, words, count, execution._UNWRITTEN
                     )
@@ -431,6 +467,13 @@ def compare(
                             + detail["reason"]
                         )
                     }
+            elif feature in comparison_masks.NAMES:
+                values = np.frombuffer(inputs[0], dtype=np.int32)
+                reason = comparison_masks.mismatch(
+                    feature, values, words, execution.THREADS
+                )
+                if reason:
+                    return {"unrun": reason}
             elif feature == "short-circuit-logic":
                 if not execution.short_circuit_writes(kind, words):
                     return {
@@ -509,7 +552,7 @@ def compare(
             continue
         expected = np.frombuffer(reference, dtype=np.uint32)
         observed = np.frombuffer(actual, dtype=np.uint32)
-        if _FLOAT.fullmatch(kind):
+        if _FLOAT.fullmatch(kind) and feature not in comparison_masks.NAMES:
             # Only a floating-point output can contain equivalent NaNs with different payloads.
             detail = execution.difference(expected, observed)
             if detail:

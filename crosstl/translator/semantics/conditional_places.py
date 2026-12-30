@@ -43,7 +43,7 @@ from .rewrite import (
 from .scoped_walk import ScopedWalker
 from .statement_split import StatementSplitter, expression_statement
 
-__all__ = ["write_to_chosen_places"]
+__all__ = ["accessed_object", "child_slot", "write_to_chosen_places"]
 
 # C++ has these conditionals, and CrossGL text keeps what the source says.
 _KEEPING = frozenset({"", "cgl", "crossgl", "metal", "cuda", "hip"})
@@ -85,7 +85,7 @@ def write_to_chosen_places(program, target) -> int:
     return len(places.chosen)
 
 
-def _object_of(node):
+def accessed_object(node):
     """The expression whose object, or a part of it, ``node`` designates, or ``None`` for an object of its own."""
     field = _OBJECTS.get(type(node))
     if field is not None:
@@ -101,15 +101,15 @@ def _as_object(node):
         return A.ArrayAccessNode(*node.arguments)
     parent, inner = None, node
     while inner is not None and not isinstance(inner, A.FunctionCallNode):
-        parent, inner = inner, _object_of(inner)
-    if inner is not None:
+        parent, inner = inner, accessed_object(inner)
+    if inner is not None and parent is not None:
         element = _as_object(inner)
         if element is not inner:
-            set_child(parent, *_slot(parent, inner), element)
+            set_child(parent, *child_slot(parent, inner), element)
     return node
 
 
-def _slot(parent, child):
+def child_slot(parent, child):
     """The field and the key under which ``parent`` holds ``child``."""
     return next(
         (field, key)
@@ -122,7 +122,7 @@ def _chosen_object(node):
     """The conditional that ``node`` designates a part of, and the access that contains it, if there is one."""
     parent = None
     while node is not None and not isinstance(node, A.TernaryOpNode):
-        parent, node = node, _object_of(node)
+        parent, node = node, accessed_object(node)
     return node, parent
 
 
@@ -137,7 +137,7 @@ def _chooses_objects(function):
         elif isinstance(node, A.UnaryOpNode):
             operands = [node.operand]
         else:
-            operands = [_object_of(node)]
+            operands = [accessed_object(node)]
         if any(_chosen_object(operand)[0] is not None for operand in operands):
             return True
     return False
@@ -205,8 +205,8 @@ class _Places(ScopedWalker):
             if self.splits_calls and nested:
                 arguments += filter(self._chooses_aggregate, node.arguments or [])
             return arguments
-        if self.numeric_only and self._chooses_aggregate(_object_of(node)):
-            return [_object_of(node)]
+        if self.numeric_only and self._chooses_aggregate(accessed_object(node)):
+            return [accessed_object(node)]
         return []
 
     def _reference_arguments(self, node):
@@ -257,7 +257,7 @@ class _Places(ScopedWalker):
 
     def _branches(self, node, conditional, parent, nested):
         """``node`` with ``conditional``, a child of ``parent``, replaced by the branch that its condition chooses."""
-        slot = _slot(parent, conditional)
+        slot = child_slot(parent, conditional)
         arms = []
         for arm in (conditional.true_expr, conditional.false_expr):
             set_child(parent, *slot, _as_object(arm))

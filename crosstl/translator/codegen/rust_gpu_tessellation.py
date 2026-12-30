@@ -403,8 +403,7 @@ def _value_type(generator, name, node, direction, output_vertices):
         size = output_vertices if direction == "out" else MAX_PATCH_VERTICES
     if size is None:
         return None
-    element = generator.convert_type_node_to_string(var_type.element_type)
-    return f"{element}[{size}]"
+    return generator.rust_per_vertex_type(var_type.element_type, size)
 
 
 def _declared_values(generator, ast, name, stage, output_vertices, stage_names):

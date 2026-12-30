@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aggregate_calls import store_aggregate_calls
 from ..aggregate_equality import lower_aggregate_equality
+from ..assigned_places import write_after_assignments
 from ..assignment_order import mark_assignment_order
 from ..assignments_in_order import settle_assignment_order
 from ..atomic_fences import lower_atomic_fences
@@ -58,7 +59,9 @@ from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_byte_updates import write_out_union_byte_updates
+from ..union_constructors import write_union_constructors
 from ..union_lane_words import read_union_lanes
+from ..union_wide_members import split_wide_union_members
 from ..union_word_views import split_union_word_views
 from ..unused_templates import drop_unused_templates
 from ..unused_unions import drop_unused_unions
@@ -117,9 +120,12 @@ def run(program, report, entry_point=None) -> None:
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
+    write_after_assignments(program, report.target)
     if lower_local_references(program, report.target):
         write_to_chosen_places(program, report.target)
     share_overlapping_references(program, report.target)
+    write_union_constructors(program, report.target)
+    split_wide_union_members(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)

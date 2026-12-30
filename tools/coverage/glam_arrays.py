@@ -59,11 +59,16 @@ def matrix_stores(dialect, arguments, signature, call, baseline):
     kind = signature.result
     columns, rows = kind.shape
     vector = Type("float", (rows,))
-    if baseline:
-        return vector, [dialect.keep(False)]
-    lines = [dialect.declare(kind, "r", call)]
+    lines = [] if baseline else [dialect.declare(kind, "r", call)]
     for column in range(columns):
         index = f"i * {columns} + {column}"
+        if baseline:
+            # Match each address and the Rust vec3 padding read. Building a
+            # whole vector here would subtract the work of a transpose.
+            padding = rows == 3 and dialect.language == "rust"
+            value = f"outp[{index}].w" if padding else "0.0"
+            lines.append(f"outp[{index}].x = {value};")
+            continue
         value = dialect.part("r", column)
         if kind.scalar == "double":
             # Keep the existing float-buffer conversion for DMat results.

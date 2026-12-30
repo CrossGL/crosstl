@@ -31,6 +31,7 @@ from crosstl.translator.diagnostics import CODE_PREFIX
 from crosstl.translator.refusals import MetalSourceRefusal
 
 from .declarator_lists import _statement_end, _top_level_declarators
+from .standard_array_names import expand_standard_array_names
 from .text_scanners import mask_comments_and_literals
 
 __all__ = ["MetalArrayAliasUnsupportedError", "normalize_typedef_declarators"]
@@ -98,6 +99,7 @@ _ARRAY_USE = re.compile(
 def normalize_typedef_declarators(code: str) -> str:
     """Return ``code`` with one plain declarator per typedef and without names for array types."""
     code = _without_repeated_names(code)
+    code = expand_standard_array_names(code)
     if (
         _TYPEDEF.search(code) is None
         and _USING_ARRAY.search(code) is None

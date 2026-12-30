@@ -210,6 +210,82 @@ def test_an_intersection_shader_returns_the_closest_hit_it_reports(tmp_path, nam
     assert "ReportHit(" not in code
 
 
+_OUTPUT_BUFFER = """#version 460
+#extension GL_EXT_ray_tracing : require
+layout(std430, binding = 0) buffer Output {
+    float outp[];
+};
+void main() {
+    outp[0] = 1.0;
+}
+"""
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_intersection_output_block_is_not_a_stage_result(tmp_path, nested):
+    source = _OUTPUT_BUFFER
+    if nested:
+        source = source.replace("void main()", "void writeSlot()") + """
+void relay() { writeSlot(); }
+void main() { relay(); }
+"""
+    direct = translate(tmp_path, source, "probe.rint")
+    saved = crosstl.translate(
+        str(tmp_path / "probe.rint"), backend="cgl", format_output=False
+    )
+    assert "output.outp" in saved
+    replay = translate(tmp_path, saved, "probe.cgl")
+    for code in (direct, replay):
+        assert structure(code, "CrossGLRayResources") == ["device uchar* output"]
+        assert "device uchar* output = crossgl_resources.output;" in code
+        assert "thread CrossGLReportedHit& output" not in code
+        assert "(*reinterpret_cast<device float*>(output + 0)) = 1.0;" in code
+        helpers = ("main_report", "relay", "writeSlot") if nested else ("main_report",)
+        for name in helpers:
+            assert f"void {name}(device uchar* output)" in code
+            assert f"{name}(output);" in code
+        assert "return crossgl_reported_hit(crossgl_carried, crossgl_ray);" in code
+
+
+def test_intersection_storage_named_output_keeps_its_declared_type(tmp_path):
+    code = translate(
+        tmp_path,
+        """shader Scene {
+    RWStructuredBuffer<float> output @binding(1);
+    ray_intersection { void main() { output[0] = 1.0; } }
+}
+""",
+        "scene.cgl",
+    )
+    assert "void main_report(device float* output)" in code
+    assert "output[0] = 1.0;" in code
+    assert "main_report(output);" in code
+
+
+def test_helpers_without_the_resource_still_capture_the_stage_output(tmp_path):
+    code = translate(
+        tmp_path,
+        """shader Screen {
+    struct VertexOutput { vec4 position @gl_Position; }
+    vertex {
+        void place() { output.position = vec4(1.0, 2.0, 3.0, 4.0); }
+        void relay() { place(); }
+        VertexOutput main() {
+            VertexOutput output;
+            relay();
+            return output;
+        }
+    }
+}
+""",
+        "screen.cgl",
+    )
+    for name in ("place", "relay"):
+        assert f"void {name}(thread VertexOutput& output)" in code
+        assert f"{name}(output);" in code
+    assert "output.position = float4(1.0, 2.0, 3.0, 4.0);" in code
+
+
 def test_a_callable_shader_and_its_caller(tmp_path):
     code = translate(
         tmp_path,

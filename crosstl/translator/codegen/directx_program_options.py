@@ -69,6 +69,7 @@ from .hlsl_entry_arguments import (
 from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
 from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
+from .hlsl_linked_registers import link_registers
 from .hlsl_shared_array_outputs import check_shared_array_outputs
 from .hlsl_specialized_workgroup_size import name_specialized_workgroup_sizes
 from .hlsl_vk_locations import validate_vulkan_points
@@ -496,11 +497,14 @@ class DirectXProgramOptionMixin:
             "const_type",
             "constructor_type",
         ):
-            if self.hlsl_type_uses_builtin_option(getattr(node, attr, None)):
+            value = getattr(node, attr, None)
+            if value is not None and self.hlsl_type_uses_builtin_option(value):
                 return True
         return False
 
     def hlsl_type_uses_builtin_option(self, type_value):
+        if isinstance(type_value, str) and "Option" not in type_value:
+            return False
         type_name = self.type_name_string(type_value)
         if not isinstance(type_name, str):
             return False
@@ -603,6 +607,7 @@ class DirectXProgramOptionMixin:
         code = merge_adjacent_hlsl_barriers(
             self.refusals.run(self.render_program, ast, target_stage)
         )
+        code = link_registers(code)
         return SPIRV_GUARD + code if vulkan else code
 
     def render_program(self, ast, target_stage=None):

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from itertools import product
 
-from ..ast import ArrayAccessNode
+from ..ast import ArrayAccessNode, MemberAccessNode
 from .glsl_buffer_layout import byte_offset_add, byte_offset_expression
 
 __all__ = [
@@ -28,6 +28,7 @@ __all__ = [
     "glsl_buffer_block_indexed_access",
     "glsl_buffer_indexed_value_type",
     "glsl_buffer_matrix_column_access",
+    "glsl_buffer_vector_lane_access",
     "glsl_buffer_whole_array_reason",
 ]
 
@@ -75,6 +76,43 @@ def glsl_buffer_block_indexed_access(codegen, expr):
 
 
 _TARGET_TYPE_KEYS = ("hlsl_type", "metal_type", "slang_type")
+_WORDS = frozenset({"float", "int", "uint"})
+
+
+def glsl_buffer_vector_lane_access(codegen, expr):
+    """``(access, offset)`` of ``expr``, one lane of a 32-bit vector in a buffer block, or ``(None, None)``.
+
+    ``codegen`` provides ``glsl_buffer_block_atomic_access``, which answers for the vector.
+    """
+    index = lane = None
+    if isinstance(expr, ArrayAccessNode):
+        vector, index = expr.array_expr, expr.index_expr
+    elif isinstance(expr, MemberAccessNode) and len(str(expr.member)) == 1:
+        vector = expr.object_expr
+        lane = max(names.find(str(expr.member)) for names in ("xyzw", "rgba", "stpq"))
+    else:
+        return None, None
+    if lane == -1:
+        return None, None
+    access, offset = codegen.glsl_buffer_block_atomic_access(vector)
+    if (
+        access is None
+        or access.get("components") not in (2, 3, 4)
+        or access.get("matrix_columns")
+        or access.get("is_array")
+        and "offset_expr" not in access
+        or access.get("component_type") not in _WORDS
+    ):
+        return None, None
+    if lane is None:
+        offset = byte_offset_expression(offset, codegen.generate_expression(index), 4)
+    else:
+        offset = byte_offset_add(offset, 4 * lane)
+    scalar = {**access, "components": 1, "type": access["component_type"]}
+    scalar.update(
+        {key: access["component_type"] for key in _TARGET_TYPE_KEYS if key in access}
+    )
+    return scalar, offset
 
 
 def glsl_buffer_matrix_column_access(codegen, expr):

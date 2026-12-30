@@ -34,6 +34,7 @@ program is then left as it is, for the generators to refuse.
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from dataclasses import replace
 from functools import cached_property
 from typing import NamedTuple
@@ -147,6 +148,8 @@ _ONE_OBJECT_NAMES = _SPIRV_TARGETS | {"directx"}
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
 _VIEWS_ONLY = _SPIRV_TARGETS | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
+# The targets that declare unions themselves.
+_OWN_UNIONS = frozenset({"metal", "opencl"})
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
 WORD_VIEWS = "word_views"
@@ -276,7 +279,7 @@ class PointerLowering:
             viewed  # The keys of the memories that views reach, by :meth:`_memory_key`.
         )
         self.as_words = words  # The names of the ones declared as ``uint``.
-        self.views = ViewWords(program, *views, blocks)
+        self.views = ViewWords(program, *views, blocks, target not in _OWN_UNIONS)
         self.float_words = float_words
         self.pass_buffers = pass_buffers
         self.several = several or {}  # Pointer variable -> the memories it points into.
@@ -403,7 +406,11 @@ class PointerLowering:
         # Its temporary helpers, word choices and memory numbers must not escape.
         probe = copy.copy(self)
         probe.views = ViewWords(
-            self.program, self.views.rules, self.views.packed, self.views.blocks
+            self.program,
+            self.views.rules,
+            self.views.packed,
+            self.views.blocks,
+            self.views.shapes.union_words,
         )
         probe.views.names = self.module_names | set(self.by_name) | set(self.globals)
         probe.in_words, probe.wide = set(), {}
@@ -1700,7 +1707,8 @@ def _point_references(program):
 def _opened_unions(program):
     """``[(function, variable, union)]`` of the local unions with members the generators have no storage for.
 
-    Each is used only through its members, so the variable can be the words the members share.
+    Each is used only through its members, so the variable can be the words the members share. A name that another
+    variable of the function has too stays as it is.
     """
     unions = {
         struct.name: struct
@@ -1731,6 +1739,11 @@ def _opened_unions(program):
             for node in nodes
             if isinstance(node, A.IdentifierNode) and id(node) not in used
         }
+        declared = Counter(
+            node.name
+            for node in (*(function.parameters or []), *nodes)
+            if isinstance(node, (A.VariableNode, A.ParameterNode))
+        )
         found += [
             (function, node, unions[node.var_type.name])
             for node in nodes
@@ -1738,6 +1751,7 @@ def _opened_unions(program):
             and getattr(node.var_type, "name", None) in unions
             and node.initial_value is None
             and node.name not in whole
+            and declared[node.name] == 1
         ]
     return found
 

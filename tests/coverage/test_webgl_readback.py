@@ -336,12 +336,13 @@ def _scalar(name, direction, category="operator"):
 
 
 def _uniform_row(feature, direction):
-    native = runner._row_probe(feature, "webgl")
     if direction == "input":
+        native = runner._row_probe(feature, "webgl")
         source = runner.translate(
             native.source, native.suffix, "cgl", runner.INPUT_BACKENDS["webgl"]
         )
     else:
+        native = runner._output_reference(feature, "webgl")
         source = runner._row_probe(feature, "crossgl-es").source
     emitted = runner.translate(source, ".cgl", "webgl", "cgl")
     return Result(feature, direction, "supported", sources=(native.source, emitted))
@@ -396,11 +397,21 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
         replace(row, sources=(native, changed)) for changed in (last, moved, shortened)
     ]
     cases.append(replace(row, sources=(invalid, invalid)))
+    for name, old, new in (
+        ("unsigned-comparison", "a >= 2147483648u", "a > 2147483648u"),
+        ("float-comparison", "f < 0.5", "f <= 0.5"),
+    ):
+        row = _scalar(name, "input")
+        native, translated = row.sources
+        assert old in translated
+        cases.append(replace(row, sources=(native, translated.replace(old, new))))
     results, used = execution.run(cases, webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
-    for result in results[:-4]:
+    for result in results[:-6]:
         assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
-    value, offset, length, reference = results[-4:]
+    value, offset, length, reference, unsigned, floating = results[-6:]
+    assert unsigned.outcome == "wrong" and "Component 12 " in unsigned.detail
+    assert floating.outcome == "wrong" and "Component 36 " in floating.detail
     assert value.outcome == "wrong" and "Component 60" in value.detail
     for rebound in (offset, length):
         assert rebound.outcome == "wrong" and execution.REBOUND in rebound.detail
@@ -450,7 +461,26 @@ def test_webgl_observes_only_complete_projections(category, count):
         assert expected["short-circuit-logic"][:24:4] == [1, 2, 2, -99, -99, 2]
 
 
-def _check_uniform_mutations(category, mutations):
+def test_structure_branches_are_only_the_webgl_output_reference():
+    from .construct_grammar import construct_feature
+
+    feature = construct_feature("webgl", "struct-conditional")
+    native = runner._row_probe(feature, "webgl")
+    crossgl = runner._row_probe(feature, "crossgl-es")
+    reference = runner._output_reference(feature, "webgl")
+    assert native.source.count("?") == crossgl.source.count("?") == 2
+    assert "Pair r = q;" in reference.source and "Pair s = p;" in reference.source
+    assert reference.source.count("if (") == 2 and "?" not in reference.source
+    for probe in (native, crossgl, reference):
+        assert "s.b = s.b + 4.0;" in probe.source
+        assert webgl.projection(feature) in probe.source
+    for other in (replace(feature, target="other"), replace(feature, language="gles")):
+        assert runner._output_reference(other, "webgl") == runner._row_probe(
+            other, "webgl"
+        )
+
+
+def _check_uniform_mutations(category, mutations, *, output_mutations=()):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
 
@@ -466,16 +496,22 @@ def _check_uniform_mutations(category, mutations):
         for feature in features
         for direction in ("input", "output")
     ]
-    input_rows = {row.feature.name: row for row in cases if row.direction == "input"}
-    for name, old, new, _ in mutations:
-        row = input_rows[name]
-        native, shader = row.sources
-        assert old in shader
-        cases.append(replace(row, sources=(native, shader.replace(old, new))))
+    rows = {(row.direction, row.feature.name): row for row in cases}
+    for direction, changes in (("input", mutations), ("output", output_mutations)):
+        for name, old, new, _ in changes:
+            row = rows[direction, name]
+            native, shader = row.sources
+            assert old in shader
+            cases.append(replace(row, sources=(native, shader.replace(old, new))))
+    mutations = [*mutations, *output_mutations]
     results, used = execution.run(cases, webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
     for row in results[: -len(mutations)]:
-        if row.feature.name == "struct-conditional" and not row.runtime:
+        if (
+            row.direction == "input"
+            and row.feature.name == "struct-conditional"
+            and not row.runtime
+        ):
             # ANGLE can reject the native ESSL probe even when glslang accepts it.
             assert row.unrun.startswith(
                 f"on {webgl.RUNTIME}, its native probe did not run (invalid)\n"
@@ -513,7 +549,16 @@ def test_webgl_checks_control_flow_and_writebacks():
             2,
         ),
     ]
-    _check_uniform_mutations("control-flow", mutations)
+    _check_uniform_mutations(
+        "control-flow",
+        mutations,
+        output_mutations=[
+            ("struct-conditional", "iin[i] > 7", "iin[i] > 8", 32),
+            ("struct-conditional", "iin[i] & 1", "iin[i] & 0", 4),
+            ("struct-conditional", "s.b + 4.0", "s.b + 3.0", 0),
+            ("struct-conditional", "r.a, s.b, q.b", "r.a, s.b, q.b + 1.0", 3),
+        ],
+    )
 
 
 def test_webgl_checks_value_copies_and_indexed_lanes():

@@ -3393,8 +3393,9 @@ slice semantics.
 
 Destination allocations are bounded independently from the 65,535-invocation
 limit of an individual reduction dispatch. The adapter accepts up to
-268,435,423 destination elements, subject to the translated copy path's separate
-per-axis limits. Larger updates are divided into dense rectangular slabs. Each
+268,435,423 destination elements. A copy that exceeds 65,535 groups along
+one axis runs in parts. Each X group handles two elements. Each Y or Z group
+handles one row or plane. Larger reductions run in dense rectangular slabs. Each
 slab retains the original destination strides, rebases its offset, and advances
 only the update pointer. Full-destination readbacks check untouched values and
 guards before committing the result. The source kernel is unchanged.
@@ -3405,20 +3406,30 @@ missing reduction package before copying the base. The earlier dispatch-only
 registration entry point remains available, but cannot enable slice reductions.
 The Python adapter and prepared MLX build must be regenerated together.
 
-`verify_slice_updates` requires 304 existing and 16 allocation-capacity CPU/native
-workloads, the unchanged
+`verify_slice_updates` requires 304 slice cases, 36 Boolean cases and 19
+allocation-capacity cases on CPU and the native host, the unchanged
 `test_array_at_slice_update_extensive` method and eight isolated rejection
 checks. It checks exact result storage, source preservation, native copy
 and reduction readbacks, destination metadata, guards and artifact hashes.
 Capacity cases cover all six storage types, every reduction operation, slice
 replacement, offset inputs, negative destination strides, strided updates,
-broadcasts, aliasing, rank-three arrays and the old allocation boundary. Each
-batch's uploaded values and complete intermediate destination are checked
+broadcasts, aliasing, rank-three arrays and the old allocation boundary.
+Three first-column updates exercise a final copy of one element, row or
+plane after the first 65,535 groups on X, Y or Z. Each batch's uploaded
+values and complete intermediate destination are checked
 against an independent flattened selection, including ordered exact coverage.
 The verifier checks retained compiled modules, source identities, entry points
-and actual dispatch geometry. Boolean full-region arithmetic can be simplified
-into binary operations before reaching the slice hook; that separate host gap
-is tracked in [#2149](https://github.com/CrossGL/crosstl/issues/2149).
+and actual dispatch geometry.
+
+MLX simplifies a full Boolean slice reduction to a binary operation before
+the slice hook. The verifier checks [#2149](https://github.com/CrossGL/crosstl/issues/2149)
+against the original Boolean truth tables. Addition and maximum take the
+logical OR, while multiplication and minimum take the logical AND. A matching
+proper subregion must use the slice kernel and preserve its surrounding values.
+The full-region checks require the corresponding binary specialization from the
+pinned `binary.metal` source, including vector, scalar and strided operands.
+The native host translates these entries on demand using the MLX source root.
+
 The separate three-OS slice-update job requires the same verifier after building
 its matching host adapter and downloading the same-run integer64 packages.
 

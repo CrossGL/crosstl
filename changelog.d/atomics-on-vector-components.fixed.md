@@ -1,0 +1,1 @@
+Atomic operations on one component of an integer vector, such as `atomicAdd(b.v.x, 1u)` or `InterlockedAdd(b[i].v[k], 1u)`, are translated in GLSL storage blocks for HLSL, Slang, Metal and WGSL, in structured buffers for WGSL, and in group memory for GLSL and Slang. Metal output no longer takes the address of a component chosen by an index.

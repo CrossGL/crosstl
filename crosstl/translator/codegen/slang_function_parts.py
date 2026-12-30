@@ -245,7 +245,12 @@ class SlangFunctionPartsMixin:
                         )
                     )
                     if mesh_output_declaration is not None:
-                        params.append(mesh_output_declaration)
+                        params.append(
+                            entry_parameter_location_prefix(
+                                self, param, None, shader_type, effective_param_list
+                            )
+                            + mesh_output_declaration
+                        )
                         continue
                     constant_reference = (
                         slang_constant_reference_parameter(self, param)
@@ -283,7 +288,7 @@ class SlangFunctionPartsMixin:
                             continue
                     declaration = (
                         entry_parameter_location_prefix(
-                            self, param, semantic, shader_type
+                            self, param, semantic, shader_type, effective_param_list
                         )
                         + self.slang_stage_parameter_qualifier_prefix(
                             param, shader_type

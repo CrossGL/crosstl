@@ -11,7 +11,8 @@ WGSL output and our SPIR-V output read the old value of ``total += next()`` befo
 From WGSL, whose old value counts, it becomes ``int old_0 = total; total = old_0 + next();``.
 
 DXC evaluates the subscripts of ``n[i][i++] = x`` from the last to the first, and the other languages from the first to
-the last. Where that decides which element is written, they are evaluated in the source's order as well.
+the last (:mod:`.subscript_order`). Where that decides which element is written, they are evaluated in the source's order
+as well.
 
 ``a[i] += next(i)`` on signed integers is written ``a[i] = a[i] + next(i)`` with a conversion around the addition, which
 reads the element before the call that selects another one. There the value is computed first as well.
@@ -32,6 +33,7 @@ from .match_values import type_node
 from .rewrite import child_slot_list, clone, get_child, iter_subtree_nodes, set_child
 from .scoped_walk import ScopedWalker
 from .statement_split import StatementSplitter, is_body
+from .subscript_order import evaluated_subscripts
 
 __all__ = ["settle_assignment_order"]
 
@@ -45,8 +47,10 @@ _ANY_SIDE_FIRST = _MIXED | {"cuda", "hip", "opencl"}
 # Targets whose compound assignments read the old value of the target before they evaluate the value.
 _READS_TARGET_FIRST = frozenset({"slang", "spirv", "vulkan", "wgsl"})
 
-# DXC evaluates ``b`` before ``a`` in ``n[a][b]``.
+# DXC evaluates ``b`` before ``a`` in ``n[a][b]`` of an array.
 _LAST_SUBSCRIPT_FIRST = frozenset({"directx", "hlsl"})
+# A matrix has its rows as the last subscripts in the tree, and as the first in these sources.
+_ROWS_FIRST = _LAST_SUBSCRIPT_FIRST | {"slang"}
 # C leaves the order of the subscripts open.
 _ANY_SUBSCRIPT_FIRST = _MIXED | {"opencl"}
 # The compound operators whose signed form is written with the target on both sides, and the targets that read the
@@ -62,7 +66,7 @@ _SWIZZLE = re.compile(r"[xyzw]{2,4}|[rgba]{2,4}")
 
 
 def _indices(target):
-    """The nodes that index something in the place ``target``, in the order in which they are evaluated."""
+    """The nodes that index something in the place ``target``, from the first to the last."""
     found = []
     while isinstance(target, (A.ArrayAccessNode, A.MemberAccessNode)):
         if isinstance(target, A.ArrayAccessNode):
@@ -91,16 +95,25 @@ class _Assignments(ScopedWalker):
     def __init__(self, program, wanted):
         super().__init__(program)
         self.wanted = wanted
+        self.order = assignment_order(program)
         self.structures = {struct.name for struct in program.structs}
 
     def visit(self, node):
         if id(node) in self.wanted:
-            types = [self._type(access.index_expr) for access in _indices(node.target)]
+            indices = []
+            if _indices(node.target):
+                indices = [
+                    (access, self._type(access.index_expr))
+                    for access in evaluated_subscripts(
+                        node.target, self.order, self.scope.node_type
+                    )
+                ]
             place = self._type(node.target)
             stored = self.scope.node_type(node.target)
             if stored is None or (node.operator or "=") != "=":
                 stored = self._type(node.value)
-            self.wanted[id(node)] = types, stored, place, self._is_member(node.target)
+            member = self._is_member(node.target)
+            self.wanted[id(node)] = indices, stored, place, member
 
     def _is_member(self, place):
         """Whether ``place`` is a member of a structure, which can be named like a swizzle."""
@@ -157,7 +170,6 @@ class _Settler(StatementSplitter):
         self.target_first = order.target_first
         # Whether the target can evaluate the value and the place of an assignment in another order.
         self.sides_differ = sides_differ
-        self.last_subscript_first = source in _LAST_SUBSCRIPT_FIRST
         self.subscripts_differ = _subscripts_differ(source, target)
         # WGSL reads the old value first in every compound assignment (section 9.2.4).
         self.old_value_first = source == "wgsl"
@@ -214,10 +226,7 @@ class _Settler(StatementSplitter):
             return []
         indices = []
         if self.target_first or subscripts:
-            accesses = list(zip(_indices(assignment.target), types[0]))
-            for access, declared in (
-                reversed(accesses) if self.last_subscript_first else accesses
-            ):
+            for access, declared in types[0]:
                 if isinstance(access.index_expr, A.LiteralNode):
                     continue
                 stored = self.local(
@@ -303,8 +312,10 @@ class _Settler(StatementSplitter):
 
 def _subscripts_differ(source, target):
     """Whether ``target`` can evaluate the subscripts of a place in another order than ``source``."""
-    return target in _ANY_SUBSCRIPT_FIRST or (source in _LAST_SUBSCRIPT_FIRST) != (
-        target in _LAST_SUBSCRIPT_FIRST
+    return (
+        target in _ANY_SUBSCRIPT_FIRST
+        or source in _ROWS_FIRST
+        or target in _LAST_SUBSCRIPT_FIRST
     )
 
 

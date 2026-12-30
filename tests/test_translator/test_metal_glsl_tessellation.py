@@ -224,6 +224,10 @@ def test_a_control_stage_fixes_the_patch_size():
             "take attribute 30, and Metal has 31|claim the same location",
         ),
         (
+            TRIANGLES.replace("location = 2) in vec2", "location = 40) in vec2"),
+            "take attribute 40, and Metal has 31",
+        ),
+        (
             TRIANGLES.replace("patchIndex = gl_PrimitiveID;", "vec4 all[] = position;"),
             "other than through a subscript",
         ),
