@@ -258,7 +258,8 @@ class _Uses:
     def __init__(self, changes, function, name, vtype):
         self.changes, self.function = changes, function
         self.name, self.vtype = name, vtype
-        self.named = {}
+        # The answers for each expression, by its id: it is in the function as long as this object.
+        self.parts, self.kinds, self.named = {}, {}, {}
 
     def change(self) -> bool:
         if any(map(self._changed_by, nodes(self.function.body))):
@@ -377,6 +378,11 @@ class _Uses:
         """
         if isinstance(expression, str):
             return self.vtype if expression == self.name else None
+        if id(expression) not in self.parts:
+            self.parts[id(expression)] = self._find_part(expression)
+        return self.parts[id(expression)]
+
+    def _find_part(self, expression) -> str | None:
         if isinstance(expression, MemberAccessNode):
             owner = self._part(expression.object)
             if owner is None:
@@ -426,6 +432,11 @@ class _Uses:
         if isinstance(expression, str):
             number = _NUMBER.fullmatch(expression)
             return False if number else self._names_pointer(expression)
+        if id(expression) not in self.kinds:
+            self.kinds[id(expression)] = self._find_kind(expression)
+        return self.kinds[id(expression)]
+
+    def _find_kind(self, expression) -> bool | None:
         if isinstance(expression, CastNode):
             return _is_pointer_type(self._spelled(expression.target_type, expression))
         if isinstance(expression, UnaryOpNode):

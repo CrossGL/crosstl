@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from crosstl.backend.CUDA.object_writes import _Uses
 from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 from tools.coverage import validators
 
@@ -474,6 +475,33 @@ __device__ int step() {
 """.replace("RETURNED", returned)
     code = translate(source + in_a_kernel("out[0] = step();"), "metal")
     assert re.search(r"^ +int b\[2\]", code, re.M)
+
+
+@pytest.mark.parametrize(
+    "wrapped", ["3 - (%s)", "(a ? 3 - (%s) : a)", "a + (3 - (%s))"]
+)
+def test_a_nested_expression_is_looked_up_once(translate, monkeypatch, wrapped):
+    calls = []
+    for name in ("_part", "_is_pointer"):
+        original = getattr(_Uses, name)
+
+        def counted(self, expression, original=original):
+            calls.append(expression)
+            return original(self, expression)
+
+        monkeypatch.setattr(_Uses, name, counted)
+
+    def visits(depth):
+        value = "a"
+        for _ in range(depth):
+            value = wrapped % value
+        calls.clear()
+        body = f"static int s = 7; int a = 1; auto b = {value}; return s + b;"
+        source = f"__device__ int step() {{ {body} }}\n"
+        translate(source + in_a_kernel("out[0] = step();"), "cuda")
+        return len(calls)
+
+    assert visits(24) - visits(16) == visits(16) - visits(8)
 
 
 @pytest.mark.parametrize("target", ["opengl", "metal", "directx", "spirv"])
