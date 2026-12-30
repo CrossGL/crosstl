@@ -542,6 +542,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native signed integer conversion differs from the expected binary32 words",
         ),
         (
+            "round",
+            "math",
+            "floor",
+            "native rounded value differs from the expected binary32 word\n"
+            "Native word 66 is 0x00000000, expected 0x3f800000.",
+        ),
+        (
+            "rint",
+            "math",
+            "trunc",
+            "native rounded value differs from the expected binary32 word",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",
