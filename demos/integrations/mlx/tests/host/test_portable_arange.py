@@ -69,8 +69,45 @@ def native_buffers(entry, start, step, threads):
     return array, memory
 
 
+def packed_binding(entry, name, slot):
+    physical = f"{entry}_{name}_Args"
+    return {
+        "name": physical,
+        "kind": "constant-buffer",
+        "namespace": "uniform-buffer",
+        "coordinates": {"set": 0, "binding": slot},
+        "access": "read",
+        "scalarLayout": {
+            "storageLayout": "std140",
+            "alignmentBytes": 16,
+            "blockSizeBytes": 16,
+            "elementSizeBytes": 4,
+            "elementStrideBytes": 4,
+            "elementType": "uint32",
+            "memberOffsetBytes": 0,
+            "payloadEncoding": "uint32-le-words",
+            "physicalType": physical,
+            "runtimeSized": False,
+            "blockMembers": [
+                {
+                    "name": "registers" + str(slot),
+                    "alignmentBytes": 16,
+                    "elementType": "uint32",
+                    "arrayLength": 1,
+                    "arrayStrideBytes": 16,
+                    "offsetBytes": 0,
+                    "physicalType": "uvec4",
+                    "sizeBytes": 16,
+                    "vectorWidth": 4,
+                }
+            ],
+        },
+    }
+
+
 class FakeCache:
-    def __init__(self, target):
+    def __init__(self, target, packed=False):
+        self.packed = packed
         self.target = target
 
     def get(self, entry):
@@ -88,14 +125,30 @@ class FakeCache:
             }
             for name in ("start", "step", "out")
         ]
+        if self.packed:
+            bindings[:2] = [
+                packed_binding(entry, "step", 1),
+                packed_binding(entry, "start", 0),
+            ]
         return {"bindings": bindings, "artifact": {"id": entry}}, Path("/packages")
 
 
-def run(monkeypatch, tmp_path, target, entry, start, step, threads, *, fault=None):
+def run(
+    monkeypatch,
+    tmp_path,
+    target,
+    entry,
+    start,
+    step,
+    threads,
+    *,
+    fault=None,
+    packed=False,
+):
     dtype = arange_packages.signature(entry)
     array, memory = native_buffers(entry, start, step, threads)
     host = SimpleNamespace(
-        aranges=FakeCache(target),
+        aranges=FakeCache(target, packed),
         target=target,
         trace=tmp_path / "dispatch.jsonl",
         trace_values=True,
@@ -104,9 +157,15 @@ def run(monkeypatch, tmp_path, target, entry, start, step, threads, *, fault=Non
 
     def execute(_, request):
         scalars = {
-            name: element_storage.unpack(
-                dtype, target, request["inputs"][name + "Binding"]["values"]
-            )[0]
+            name: (
+                element_storage.CTYPES[dtype](
+                    request["inputs"][f"{entry}_{name}_Args"]["values"][0]
+                ).value
+                if packed
+                else element_storage.unpack(
+                    dtype, target, request["inputs"][name + "Binding"]["values"]
+                )[0]
+            )
             for name in ("start", "step")
         }
         initial = element_storage.unpack(
@@ -188,6 +247,71 @@ def test_sixteen_bit_float_aranges_use_reflected_carriers(
     assert not arange_evidence.recomputable(f"arange{dtype}")
     upload = event["inputs"]["startBinding"]
     assert upload == element_storage.packet(dtype, target, [start])
+
+
+@pytest.mark.parametrize(
+    "dtype, start, low",
+    [
+        ("int8", -1, 255),
+        ("uint8", 254, 254),
+        ("int16", -257, 65279),
+        ("uint16", 65535, 65535),
+        ("float16", 0x8000, 0x8000),
+    ],
+)
+def test_packed_arange_constants_preserve_low_bits(
+    monkeypatch, tmp_path, dtype, start, low
+):
+    entry = f"arange{dtype}"
+    words, event, _ = run(
+        monkeypatch, tmp_path, "opengl", entry, start, 2, 3, packed=True
+    )
+    inputs = event["inputs"]
+    for name, value in (("start", low), ("step", 2)):
+        assert inputs[f"{entry}_{name}_Args"] == {
+            "dtype": "uint32",
+            "shape": [4],
+            "values": [value, 0, 0, 0],
+        }
+    if dtype == "float16":
+        assert words == [0x8000] * 3
+    else:
+        assert (
+            words == (np.arange(3, dtype=np.int64) * 2 + start).astype(dtype).tolist()
+        )
+        assert arange_evidence.audit_event(event, native=False) == 3
+        first = inputs[f"{entry}_start_Args"]
+        second = inputs[f"{entry}_step_Args"]
+        first["values"], second["values"] = second["values"], first["values"]
+        with pytest.raises(ValueError, match="upload differs"):
+            arange_evidence.audit_event(event, native=False)
+        first["values"], second["values"] = second["values"], first["values"]
+        first["values"][3] = 1
+        with pytest.raises(ValueError, match="upload differs"):
+            arange_evidence.audit_event(event, native=False)
+
+
+def test_packed_arange_requires_both_uniforms_at_the_reflected_slots():
+    entry = "arangeint8"
+    start = packed_binding(entry, "start", 0)
+    step = packed_binding(entry, "step", 1)
+    values = {"start": [-1], "step": [2]}
+
+    def pack(bindings):
+        return arange_dispatch.packed_constants(
+            "opengl", entry, bindings, "int8", values
+        )
+
+    with pytest.raises(ValueError, match="Unexpected packed"):
+        pack([start])
+    with pytest.raises(ValueError, match="binding differs"):
+        pack([start, packed_binding(entry, "step", 0)])
+    step["scalarLayout"]["blockMembers"][0]["offsetBytes"] = 4
+    with pytest.raises(ValueError, match="block differs"):
+        pack([start, step])
+    values["start"] = [-129]
+    with pytest.raises(ValueError, match="storage differs"):
+        pack([start, packed_binding(entry, "step", 1)])
 
 
 def test_dispatch_refuses_changed_guards_and_launches(monkeypatch, tmp_path):
