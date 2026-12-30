@@ -9,6 +9,7 @@ from ...CUDA.array_extents import (
     size_unsized_array_declaration,
 )
 from ...CUDA.group_parameters import tile_in_block
+from ...CUDA.integer_types import crossgl_integer_type
 from ...CUDA.local_memory_spaces import crossgl_zero_value
 from ...CUDA.local_reference_import import local_variable_type, referenced_object
 from ...device_globals import device_memory_declaration, is_device_memory
@@ -85,7 +86,9 @@ class HipDeclarationMixin:
             self.register_unique_ptr_name(output_name, raw_type)
             self.register_variable_type(output_name, var_type)
         self.integer_constants.declare(
-            raw_name, integral_constant_declaration_value(node, self.integer_constants)
+            raw_name,
+            integral_constant_declaration_value(node, self.integer_constants),
+            crossgl_integer_type(var_type),
         )
         if "__shared__" in qualifiers:
             if getattr(node, "is_dynamic_shared_memory", False):
