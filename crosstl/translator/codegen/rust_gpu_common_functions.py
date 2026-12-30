@@ -68,6 +68,7 @@ COMMON_FUNCTION_NAMES = frozenset(
         "doubleBitsToLong",
         "longBitsToDouble",
         "bitCount",
+        "findMSB",
         "bitfieldReverse",
     }
 )
@@ -196,6 +197,8 @@ def _bit_function(name, value, scalar, size):
 
 
 def _integer_call(name, shapes, values, scalar, size):
+    if name == "findMSB" and scalar == "u32" and not size and len(values) == 1:
+        return f"(31i32 - u32::leading_zeros({values[0]}) as i32)"
     if name in {"bitCount", "bitfieldReverse"} and len(values) == 1:
         return _bit_function(name, values[0], scalar, size)
     if name == "sign" and len(values) == 1 and scalar == "i32":

@@ -87,6 +87,7 @@ from .opencl_types import (
     spell,
     value,
 )
+from .precise_evaluation import declaration_is_precise
 from .stage_refusals import StageUnsupportedError
 from .union_layout import UnionLayoutCollector
 
@@ -951,13 +952,14 @@ class OpenCLCodeGen(
                 for q in qualifiers
                 if q not in _PARAMETER_MODES
                 and q not in ADDRESS_SPACES
-                and q != "readonly"
+                and q not in {"readonly", "precise"}
             ]
             # A built-in value names an argument of an entry point. A helper takes what its calls pass.
             attributes = {
                 a.name
                 for a in getattr(parameter, "attributes", None) or []
                 if glsl_builtin_name(a) is None
+                and not (a.name == "precise" and not a.arguments)
             }
             if spaces and isinstance(parameter.param_type, A.PointerType):
                 unknown = [q for q in unknown if q != "volatile"]
@@ -1137,6 +1139,22 @@ class OpenCLCodeGen(
             return_type = VOID
         return f"{spell(return_type)} {cl_name(name)}({', '.join(texts) or 'void'})"
 
+    def _body_lines(self, node, declarations):
+        # Learn about precise locals while writing the statements, including
+        # those in nested blocks. A later function starts a fresh scope.
+        self.precise_local = False
+        body = self.block_lines(node.body.statements, 1, scoped=False)
+        if (
+            self.precise_local
+            or node.annotations.get(HELPER_MARK) == "libm_binary64"
+            or declaration_is_precise(node)
+            or any(declaration_is_precise(p) for p in node.parameters or ())
+        ):
+            # OpenCL C requires the pragma before any declaration or statement.
+            # The closing brace restores the previous FP_CONTRACT state.
+            declarations.insert(0, f"{_INDENT}#pragma OPENCL FP_CONTRACT OFF")
+        return body
+
     def _function_text(self, name):
         node = self.functions[name]
         return_type, parameters = self.signatures[name]
@@ -1148,9 +1166,6 @@ class OpenCLCodeGen(
             for source, symbol in self.resources[resource].captured_symbols().items():
                 self.declare(source, symbol)
         copies = []
-        if node.annotations.get(HELPER_MARK) == "libm_binary64":
-            # Keep range reduction separately rounded. The pragma ends at the closing brace.
-            copies.append(f"{_INDENT}#pragma OPENCL FP_CONTRACT OFF")
         for source, cl, t, mode in parameters:
             if mode == "copy":
                 copies.append(f"{_INDENT}{declaration(t, cl)};")
@@ -1168,7 +1183,7 @@ class OpenCLCodeGen(
             else:
                 self.declare(source, Symbol(cl, t, "", "param"))
         self.temporaries = {}
-        lines = self.block_lines(node.body.statements, 1, scoped=False)
+        lines = self._body_lines(node, copies)
         copies += self.temporary_lines(_INDENT)
         self.pop_scope()
         self.current_function = None
@@ -1214,7 +1229,7 @@ class OpenCLCodeGen(
                 parameters.append(resource.parameter)
         self.kernel_locals = {}
         self.temporaries = {}
-        body = self.block_lines(entry.body.statements, 1, scoped=False)
+        body = self._body_lines(entry, locals_)
         locals_ += self.temporary_lines(_INDENT)
         locals_ += [f"{_INDENT}{line}" for line in self.kernel_locals.values()]
         locals_ += private
@@ -1286,7 +1301,7 @@ class OpenCLCodeGen(
                 parameters.append(resource.parameter)
         self.kernel_locals = {}
         self.temporaries = {}
-        body = self.block_lines(entry.body.statements, 1, scoped=False)
+        body = self._body_lines(entry, locals_)
         locals_ += self.temporary_lines(_INDENT)
         locals_ += [f"{_INDENT}{line}" for line in self.kernel_locals.values()]
         locals_ += private

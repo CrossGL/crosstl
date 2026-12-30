@@ -33,6 +33,7 @@ from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
 from ..CUDA.local_memory_spaces import drop_block_scope_externs
+from ..CUDA.local_records import refuse_local_records
 from ..CUDA.member_enumerations import lower_member_enumerations, settle_enumerations
 from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
@@ -712,6 +713,10 @@ class HipToCrossGLConverter(
         settle_enumerations(ast_node, self.refuse_import)
         hoist_static_members_of_statements(ast_node)
         hoist_static_functions_of_statements(ast_node)
+        refuse_local_records(
+            [item for item in ast_node.statements if getattr(item, "body", None)],
+            self.refuse_import,
+        )
         lower_hip_struct_methods(
             ast_node,
             self.refuse_import,

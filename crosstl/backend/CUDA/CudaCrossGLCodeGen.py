@@ -67,6 +67,7 @@ from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
 from .local_memory_spaces import drop_block_scope_externs
+from .local_records import refuse_local_records
 from .member_enumerations import settle_enumerations
 from .memory_calls import lower_memory_calls
 from .minifloats import MINIFLOAT, lower_minifloats
@@ -421,6 +422,10 @@ class CudaToCrossGLConverter(
             self.refuse_import,
             builtin=matrices,
             derived=flatten_base_structures(ast_node, self.refuse_import),
+        )
+        refuse_local_records(
+            [*ast_node.functions, *ast_node.kernels],
+            self.refuse_import,
         )
         lower_struct_methods(ast_node, self.refuse_import)
         drop_unused_static_variants(ast_node)
