@@ -461,7 +461,7 @@ class CudaImportStatementMixin:
         self.emit("continue;")
 
     def visit_TernaryOpNode(self, node):
-        condition = grouped_operand(self, node.condition, size_t=self.in_device_code)
-        true_expr = grouped_operand(self, node.true_expr, size_t=self.in_device_code)
-        false_expr = grouped_operand(self, node.false_expr, size_t=self.in_device_code)
+        condition = grouped_operand(self, node.condition)
+        true_expr = grouped_operand(self, node.true_expr)
+        false_expr = grouped_operand(self, node.false_expr)
         return f"({condition} ? {true_expr} : {false_expr})"

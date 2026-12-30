@@ -54,8 +54,8 @@ class CudaImportIntrinsicMixin:
         axis = global_invocation_axis(node)
         if axis is not None:
             return f"gl_GlobalInvocationID.{axis}"
-        left = grouped_operand(self, node.left, size_t=self.in_device_code)
-        right = grouped_operand(self, node.right, size_t=self.in_device_code)
+        left = grouped_operand(self, node.left)
+        right = grouped_operand(self, node.right)
         if node.op == "*" and self.products is not None:
             product = self.products.expression(node, left, right)
             if product is not None:
@@ -63,7 +63,7 @@ class CudaImportIntrinsicMixin:
         return f"({left} {node.op} {right})"
 
     def visit_UnaryOpNode(self, node):
-        operand = grouped_operand(self, node.operand, size_t=self.in_device_code)
+        operand = grouped_operand(self, node.operand)
         if node.op.startswith("post"):
             return f"({operand}{node.op[4:]})"
         else:

@@ -62,7 +62,8 @@ def surface_arguments(visitor, call, arguments):
         return [visitor.visit(arg) for arg in arguments]
     return [
         (
-            f"({grouped_operand(visitor, arg.left)} * {grouped_operand(visitor, arg.right)})"
+            f"({grouped_operand(visitor, arg.left, surface_offset=True)} * "
+            f"{grouped_operand(visitor, arg.right, surface_offset=True)})"
             if arg is offset
             else visitor.visit(arg)
         )
