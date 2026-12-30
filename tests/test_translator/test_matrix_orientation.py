@@ -326,7 +326,8 @@ def test_half_matrices_keep_their_columns(tmp_path, target, language):
     code = crosstl.translate(str(source), backend=target, format_output=False)
     if target == "slang":
         assert "half4x4 narrowed = half4x4(a.Load(0));" in code
-        assert "half2x2 rows = transpose(half2x2(" in code
+        rows = ", ".join(f"half({value}.0)" for value in (5, 7, 6, 8))
+        assert f"half2x2 rows = half2x2({rows});" in code
     if not shutil.which("spirv-as") or not (
         language == "spirv" or lowering.can_lower(language)
     ):

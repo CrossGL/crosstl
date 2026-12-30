@@ -348,6 +348,18 @@ If the translation omits the required synchronization, the checker withholds dis
 A verified native exchange can establish the defect, but the pair earns no execution count.
 An unrecognized memory layout or control flow leaves the comparison unmeasured.
 
+Direct HLSL and Slang probes of `GroupMemoryBarrier`, `DeviceMemoryBarrier` and
+`AllMemoryBarrier` run one invocation per workgroup. Each invocation writes zero
+to its own output word. That value alone cannot reveal a missing fence.
+Before dispatch the checker follows the entry to the store in the SPIR-V sent
+to lavapipe or the signed HLSL DXIL sent to WARP. The native operation must
+order the requested memory. The translation may provide stronger ordering
+or use separate fences for shared and device memory. A missing or weaker
+translated fence is reported only after the native marker, input and guards
+pass. The withheld translation earns no execution count. An unverified
+reference leaves the comparison unmeasured. These checks establish instruction
+ordering and the marker values without relying on a race between invocations.
+
 When a feature runs on several devices and at least one comparison fails,
 `runtime_verdicts` records the diagnostic or explicit success for each measured
 device. One feature still contributes one verdict to the score. An independent

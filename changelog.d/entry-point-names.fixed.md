@@ -1,0 +1,1 @@
+Entry points whose names CrossGL reserves, such as `compute`, `buffer` or `sampler`, keep their names in the output, and `entry_point` finds them by the name in the source. The entry points of WGSL programs keep their names too.

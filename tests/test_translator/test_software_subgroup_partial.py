@@ -1520,3 +1520,52 @@ def test_strided_rounds_execute(tmp_path, shape):
     observations = evidence["records"]["generated"]["details"]["inputObservations"]
     assert len(observations) == 2
     assert all(item["unchanged"] for item in observations.values())
+
+
+def test_hlsl_wave_sum_reports_the_full_software_width_on_opengl(tmp_path):
+    """Each group of 35 ends in a three-lane sum that still reports a width of 32."""
+    from tests.conformance.native import execute_opengl
+
+    if os.environ.get(REQUIRE_ENV) != "1" or sys.platform != "linux":
+        pytest.skip("requires the Linux OpenGL subgroup readbacks")
+    fixture = Path(__file__).parents[1] / "conformance/cases/h_wave_sum/src.hlsl"
+    source = tmp_path / "sum.hlsl"
+    source.write_text(fixture.read_text().replace("numthreads(64,", "numthreads(35,"))
+    config = ProjectConfig(
+        root=tmp_path,
+        targets=("opengl",),
+        output_dir="out",
+        entry_points={source.name: "main"},
+        workgroup_size=(35, 1, 1),
+        source_options={
+            "hlsl": {"target_options": {"opengl": {"software_subgroup_width": 32}}}
+        },
+    )
+    report = translate_project(config, format_output=False, validate=True).to_json()
+    assert report["summary"]["translatedCount"] == 1, report["diagnostics"]
+    artifact, module = _compile(
+        (tmp_path / report["artifacts"][0]["path"]).read_text(), "opengl", tmp_path
+    )
+    assert module.is_file()
+    values = list(range(-35, 35))
+    inputs = struct.pack("<70i", *values)
+    guard = bytes([0xA5]) * 64
+    (tmp_path / "input.bin").write_bytes(inputs)
+    (tmp_path / "output.bin").write_bytes(bytes(140 * 4) + guard)
+    execute_opengl(
+        {
+            "runtime": "opengl-llvmpipe",
+            "expect": "llvmpipe",
+            "directory": str(tmp_path),
+            "artifact": str(artifact),
+            "group": [35, 1, 1],
+            "threads": 70,
+            "bindings": [0, 1],
+        }
+    )
+    expected = b"".join(
+        struct.pack("<ii", sum(group), 32) * len(group)
+        for group in (values[:32], values[32:35], values[35:67], values[67:])
+    )
+    assert (tmp_path / "input.bin").read_bytes() == inputs
+    assert (tmp_path / "output.bin").read_bytes() == expected + guard

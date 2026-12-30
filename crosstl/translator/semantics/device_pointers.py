@@ -153,14 +153,14 @@ def _put(slot, node):
     holder[key] = node
 
 
-def reference_block(name, pointee, alignment=1):
-    """The block of a buffer reference that holds one ``pointee``."""
+def reference_block(name, pointee, alignment=1, rules="scalar"):
+    """The block of a buffer reference that holds one ``pointee``, laid out by ``rules``."""
     return A.StructNode(
         name,
         [A.StructMemberNode("value", pointee)],
         attributes=[
             A.AttributeNode("buffer_reference", [_number(alignment)]),
-            A.AttributeNode("buffer_layout", [A.IdentifierNode("scalar")]),
+            A.AttributeNode("buffer_layout", [A.IdentifierNode(rules)]),
         ],
     )
 
@@ -187,6 +187,8 @@ def _is_null(node):
 
 class _Pointers(ScopedWalker):
     infers_locals = True
+    # How the memory behind the pointers is laid out.
+    rules = "scalar"
 
     def __init__(self, program, target, pointees, layouts):
         super().__init__(program)
@@ -219,7 +221,13 @@ class _Pointers(ScopedWalker):
         elif isinstance(node, A.AssignmentNode):
             return self.pointer(node.target)
         else:
-            name = getattr(self.scope.node_type(node), "name", None)
+            held = self.scope.node_type(node)
+            if held is None and isinstance(
+                node, (A.MemberAccessNode, A.ArrayAccessNode)
+            ):
+                # ``nodes[i].next``: the scope knows no type for the moved pointer ``nodes + i``.
+                held = self.place_type(node)
+            name = getattr(held, "name", None)
         return name if name in self.pointees else None
 
     # Statements -------------------------------------------------------------------------------------------
@@ -430,7 +438,7 @@ class _Pointers(ScopedWalker):
         pointee = self.place_type(place) or A.NamedType(layout.text)
         name = _pointer_type(A.PointerType(pointee), self.pointees).name
         if name not in self.scope.structs:
-            block = reference_block(name, pointee)
+            block = reference_block(name, pointee, rules=self.rules)
             block.attributes[0].arguments = [_number(layout.alignment)]
             declare_block(self.program, block)
             self.scope.structs[name] = {"value": pointee}
@@ -454,7 +462,7 @@ class _Pointers(ScopedWalker):
         if isinstance(place, A.MemberAccessNode):
             name = self.pointer(place.object_expr)
             if name is not None and place.member == "value":
-                layout = self.layouts.of(self.pointees[name], "scalar")
+                layout = self.layouts.of(self.pointees[name], self.rules)
                 return place.object_expr, _number(0), layout
             base, offset, layout = self.location(place.object_expr, node)
             if layout.form == "struct":

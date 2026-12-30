@@ -206,17 +206,22 @@ def glsl_exponent_call(codegen, name, args):
         # GLSL output holds a half in a float.
         value = ("float", value[1]) if value[0] == "half" else value
         return _ldexp(codegen, args, value, second, _glsl_type)
-    if name == "frexp" and second == ("int", value[1]):
-        # A swizzle on a half vector already has GLSL's widened result
-        # type. Check the source as well so v.x behaves like v.
-        half = ("half", value[1])
-        if (
-            value == half
-            or _shape(codegen.glsl_source_expression_type(args[0])) == half
-        ):
+    # A swizzle on a half vector already has GLSL's widened result
+    # type. Check the source as well so v.x behaves like v.
+    half = ("half", value[1])
+    is_half = (
+        value == half or _shape(codegen.glsl_source_expression_type(args[0])) == half
+    )
+    if is_half:
+        if name == "frexp" and second == ("int", value[1]):
             return _glsl_half_frexp(codegen, args, value[1])
-    if value[0] == "half":
-        return None
+        value = ("float", value[1])
+    if second == half:
+        if not is_half:
+            return _refuse(
+                codegen, name, "the output operand is a half and the value is not"
+            )
+        second = value
     part = _output_part(name, value)
     if second == part:
         return None

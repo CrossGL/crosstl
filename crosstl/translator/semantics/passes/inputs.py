@@ -61,5 +61,5 @@ def run(program, report, entry_point=None) -> None:
     lower_required_wave_sizes(program, report.target)
     drop_group_memory_limits(program)
     point_reference_members(program, report.target)
-    legalize_metal_resource_types(program, report.target)
+    legalize_metal_resource_types(program, report.target, words=report.words)
     refuse_device_variables(program, report.target)

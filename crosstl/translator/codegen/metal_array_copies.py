@@ -89,10 +89,10 @@ def generate_metal_array_copy(codegen, target, value):
         # Both are ``array<T, N>`` values, which ordinary assignment copies.
         return None
     prologue = []
-    if is_pure(target) and not is_pure(value):
-        source = _thread_array_source(codegen, value) or _array_result_source(
-            codegen, value
-        )
+    if is_pure(target):
+        source = _array_result_source(codegen, value)
+        if source is None and not is_pure(value):
+            source = _thread_array_source(codegen, value)
         if source is not None:
             prologue.append(source[0])
             value = source[1]
@@ -141,7 +141,8 @@ def _thread_array_source(codegen, value):
 def _array_result_source(codegen, value):
     """``(declaration, name)`` holding the ``array<T, N>`` result of a user-function call, or ``None``.
 
-    The copy loop then reads the local, so the call runs once, as in the source assignment.
+    The copy loop then reads the local, so the call runs once, before the loop changes an array that it reads, as
+    in ``a = turn(a)``.
     """
     if not codegen.metal_expression_returns_value_array(value):
         return None
