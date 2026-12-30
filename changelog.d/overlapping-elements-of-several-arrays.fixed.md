@@ -1,0 +1,1 @@
+Metal calls that pass two elements of one array by reference work for arrays of several lengths in one program, as in MLX's NAX attention. HLSL and GLSL output called a function made for another length before.

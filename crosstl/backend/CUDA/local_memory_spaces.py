@@ -21,7 +21,6 @@ from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..common_ast import (
     ASTNode,
     FunctionNode,
-    IfNode,
     RangeForNode,
     SwitchNode,
     VariableNode,
@@ -114,9 +113,6 @@ def drop_block_scope_externs(program, language, refuse):
         scope = set(local_names)
         if isinstance(node, RangeForNode):
             scope.add(node.name)
-        elif isinstance(node, IfNode):
-            # A name the condition declares is in scope in both branches.
-            drop(node.condition, scope)
         elif isinstance(node, SwitchNode):
             # The labels of a switch share the scope of its body, in source order.
             for case in getattr(node, "ordered_cases", node.cases):

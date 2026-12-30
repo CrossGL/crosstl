@@ -21,8 +21,8 @@ instead when the importer cannot describe that layout:
 * members of an anonymous struct, which follow each other inside the union's storage rather than overlap;
 * a union whose own alignment attribute is not a literal.
 
-When :mod:`.array_unions` cannot name an anonymous overlay, refuse the record. Writing those members one after
-another would give each view separate storage.
+A structure that still has members of an unnamed union after :mod:`.anonymous_members` is refused too. Writing those
+members one after another would give each view separate storage.
 
 The HIP importer writes the same contract for a HIP union, with ``hip`` as its ABI: hipcc lays a union out by the
 same C++ rules, and HIP's vector types have CUDA's sizes and alignments. The OpenCL C importer writes it with
@@ -73,6 +73,7 @@ class _Union:
     members: list = field(
         default_factory=list
     )  # (CrossGL type text, name, output line, issue)
+    volatile_lines: set[int] = field(default_factory=set)
     issue: str = ""  # why the union's storage is not described, found before its members are written
 
     def member(self, member_type, member_name, index, node, issue=""):
@@ -80,6 +81,13 @@ class _Union:
 
         ``issue`` is a reason the importer found itself, such as a bit-field width it does not write.
         """
+        # CUDA and HIP can keep the qualifier in the type spelling. It
+        # affects accesses through this view, not other members at offset zero.
+        if (
+            "volatile" in (getattr(node, "qualifiers", None) or ())
+            or "volatile" in str(getattr(node, "vtype", "")).split()
+        ):
+            self.volatile_lines.add(index)
         self.members.append(
             (member_type, member_name, index, issue or _member_issue(node))
         )
@@ -132,6 +140,8 @@ class UnionLayoutContracts:
             for (_type, _name, index, _issue), (member_size, member_alignment) in zip(
                 record.members, member_layouts
             ):
+                if index in record.volatile_lines:
+                    output[index] = _prefix(output[index], "@volatile")
                 output[index] = _prefix(
                     output[index],
                     f"@union_member_layout(0, {member_size}, {member_alignment})",

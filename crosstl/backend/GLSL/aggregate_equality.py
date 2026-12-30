@@ -28,6 +28,7 @@ from crosstl.translator.codegen.builtin_variable_types import (
 )
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
+from .explicit_operand_types import arithmetic_type, explicit_call_type, literal_type
 from .OpenglAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -220,7 +221,8 @@ class GlslExpressionTypes:
         if isinstance(expr, PostfixOpNode):
             return self.type_of(expr.operand)
         if isinstance(expr, TernaryOpNode):
-            return self.type_of(expr.true_expr) or self.type_of(expr.false_expr)
+            chosen = self.type_of(expr.true_expr), self.type_of(expr.false_expr)
+            return arithmetic_type(*chosen) or chosen[0] or chosen[1]
         if isinstance(expr, AssignmentNode):
             return self.type_of(getattr(expr, "left", None))
         return None
@@ -300,7 +302,9 @@ class GlslExpressionTypes:
         if name in _GLSL_EXTENSION_FUNCTIONS:
             return _GLSL_EXTENSION_FUNCTIONS[name]
         argument_types = [self.type_of(argument) for argument in arguments]
-        result = builtin_call_result_type(name, argument_types, GLSL_FAMILY)
+        result = explicit_call_type(name, argument_types)
+        if result is None:
+            result = builtin_call_result_type(name, argument_types, GLSL_FAMILY)
         if result is not None:
             return result
         if _TEXEL_FUNCTION.match(name) and argument_types:
@@ -429,11 +433,11 @@ def _literal_type(value):
     match = _INTEGER_LITERAL.match(text)
     if match:
         return "uint" if match.group("suffix") else "int"
-    return None
+    return literal_type(text)
 
 
 def _is_type_name(name):
-    if name in _SCALAR_TYPES:
+    if name in _SCALAR_TYPES or _EXPLICIT_SCALAR.fullmatch(name):
         return True
     shape = type_shape(name)
     return shape is not None and shape.family == GLSL_FAMILY
@@ -453,6 +457,9 @@ def _arithmetic_type(op, left, right):
     """The type of GLSL arithmetic or bitwise ``op`` on ``left`` and ``right`` (sections 5.9 and 5.10)."""
     if op in ("<<", ">>", "BITWISE_SHIFT_LEFT", "BITWISE_SHIFT_RIGHT"):
         return left
+    joined = arithmetic_type(left, right)
+    if joined is not None:
+        return joined
     lhs, rhs = type_shape(left), type_shape(right)
     if lhs is None or rhs is None:
         return None
@@ -473,12 +480,7 @@ def _arithmetic_type(op, left, right):
             if (multiply and lhs.width > 1)
             else right
         )
-    scalar = lhs.scalar
-    if "double" in (lhs.scalar, rhs.scalar):
-        scalar = "double"
-    elif "float" in (lhs.scalar, rhs.scalar):
-        scalar = "float"
-    return format_type(scalar, max(lhs.width, rhs.width), GLSL_FAMILY)
+    return format_type(lhs.scalar, max(lhs.width, rhs.width), GLSL_FAMILY)
 
 
 def _matrix_type(scalar, columns, rows):

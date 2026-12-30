@@ -152,6 +152,8 @@ class RayInterfaceUnsupportedError(TranslationDiagnostic):
 
     def __init__(self, stage, capability, detail):
         self.stage = stage
+        self.capability = capability
+        self.detail = detail
         self.missing_capabilities = (f"directx.{capability}",)
         super().__init__(
             f"DirectX {stage} stage: {detail}",

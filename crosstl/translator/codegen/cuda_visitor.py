@@ -263,10 +263,9 @@ class CudaVisitorMixin:
                 if semantic
                 else ""
             )
-            self.emit(
-                f"{self.format_typed_declarator(member_type, member.name)};"
-                f"{semantic_comment}"
-            )
+            declaration = self.format_typed_declarator(member_type, member.name)
+            declaration = self.native_unions.member_declaration(member, declaration)
+            self.emit(f"{declaration};{semantic_comment}")
             if member.name in query_metadata_members:
                 self.resource_query_info_required = True
                 metadata_declarator = self.format_typed_declarator(
@@ -293,10 +292,13 @@ class CudaVisitorMixin:
         for index, variant in enumerate(variants):
             suffix = "," if index < len(variants) - 1 else ""
             value = getattr(variant, "value", None)
+            name = self.enum_variant_constants.get(
+                f"{node.name}::{variant.name}", variant.name
+            )
             if value is not None:
-                self.emit(f"{variant.name} = {self.visit(value)}{suffix}")
+                self.emit(f"{name} = {self.visit(value)}{suffix}")
             else:
-                self.emit(f"{variant.name}{suffix}")
+                self.emit(f"{name}{suffix}")
 
         self.indent_level -= 1
         self.emit("};")

@@ -1,0 +1,1 @@
+An assignment inside an expression or in the header of a loop, such as `x = (a[i] = next(i))`, keeps the source's order of index and value, and so do subscripts that depend on each other, such as `n[i][i++] = 5` from HLSL. A signed `a[i] += next(i)` no longer reads the element before the call that changes `i`.

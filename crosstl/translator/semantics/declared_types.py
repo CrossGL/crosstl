@@ -62,8 +62,8 @@ _BOOLEAN_LITERALS = frozenset({"true", "false"})
 _ARRAY_SUFFIXES = re.compile(r"(?:\s*\[[^\[\]]*\])+\Z")
 # The callee of a vector constructor or cast that keeps its element type, ``vec2<foo>``.
 _VECTOR_CALLEE = re.compile(r"vec[234]<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>")
-# Built-in types whose template arguments are values rather than types.
-VALUE_TEMPLATE_TYPES = frozenset({"RayQuery"})
+# Built-in types whose template arguments are values or tags (``intersection_function_table<instancing>``), not types.
+VALUE_TEMPLATE_TYPES = frozenset({"RayQuery", "intersection_function_table"})
 # Targets whose generators emit a generic structure only through the instantiations the program names.
 INSTANTIATING_TARGETS = frozenset(
     {

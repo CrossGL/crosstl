@@ -371,6 +371,9 @@ class DirectCompute:
     source: str
     companion: tuple[str, str] = ()
     error: str = ""
+    # Canonical target access schedules for the original and companion.
+    # These templates are never substituted for the translated programs.
+    target_templates: tuple[str, str] = ()
 
 
 @dataclass

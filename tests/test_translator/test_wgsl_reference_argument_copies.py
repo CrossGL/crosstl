@@ -217,10 +217,6 @@ def test_do_while_condition_copies_run_in_the_continuing_block():
             "int arr[2];\nint r = bump(arr[0] + 1);",
             "cannot pass an expression to inout parameter a",
         ),
-        (
-            "int arr[2];\nint q = 1;\nint r = step2(arr[0], arr[q]);",
-            "cannot pass 'arr' to both idx and slot of step2",
-        ),
     ],
 )
 def test_uncopyable_arguments_fail_closed(body, message):
@@ -332,9 +328,22 @@ def test_separate_parts_of_one_variable_are_copied(tmp_path, first, second):
         ("two.a.x", "two.a.x"),
     ],
 )
-def test_parts_that_may_overlap_are_refused(first, second):
-    with pytest.raises(ValueError, match="forbids aliased pointer arguments"):
-        apart("float", first, second)
+def test_parts_that_may_overlap_are_copied(tmp_path, first, second):
+    # Each parameter has a value of its own, which the call stores back in the order of the parameters.
+    output = apart("float", first, second)
+    assert "swap(&_crosstl_ref_0, &_crosstl_ref_1);" in output
+    copied = [line.strip() for line in output.splitlines() if "= _crosstl_ref" in line]
+    assert [line.split(" = ")[1] for line in copied] == [
+        "_crosstl_ref_0;",
+        "_crosstl_ref_1;",
+    ]
+    validate_with_naga(tmp_path, output)
+
+
+def test_one_variable_can_be_two_arguments(tmp_path):
+    output = apart("vec4", "v", "v")
+    assert "swap(&_crosstl_ref_0, &_crosstl_ref_1);" in output
+    validate_with_naga(tmp_path, output)
 
 
 def apart(kind, first, second):

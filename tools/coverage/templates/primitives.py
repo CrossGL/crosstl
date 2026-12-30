@@ -215,6 +215,29 @@ def _crossgl_program(
     )
 
 
+def gles_emission(name: str, language: str) -> str:
+    """Emit two points or two separate line segments from each input point."""
+    from . import gles
+
+    strip = name == "EndPrimitive"
+    kind, count = ("line_strip", 4) if strip else ("points", 2)
+    layouts = ("layout(points) in;", f"layout({kind}, max_vertices = {count}) out;")
+    position = "inPosition" if language == "crossgl" else "position"
+    statements = []
+    for i in range(count):
+        if strip and i == 2:
+            # Without this call the strip includes an extra connecting line.
+            statements.append("EndPrimitive();")
+        statements.extend(
+            (f"gl_Position = {position}[0] * {i + 1}.0;", "EmitVertex();")
+        )
+    if language == "crossgl":
+        body = "".join(f"            {line}\n" for line in statements)
+        return _crossgl_program(1, layouts, body).program
+    body = "".join(f"    {line}\n" for line in statements)
+    return gles.program(_glsl_program("\n".join(layouts) + "\n", body).program)
+
+
 def _crossgl(name: str) -> Template:
     source, target, positions = _PRIMITIVES[name]
     body = "".join(

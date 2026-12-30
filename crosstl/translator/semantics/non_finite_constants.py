@@ -1,4 +1,4 @@
-"""``1.0 / 0.0`` and other constants that are infinite or no number, for WGSL.
+"""``1.0 / 0.0``, ``1e40`` and other constants that are infinite or no number, for WGSL.
 
 GLSL, HLSL, Metal and C++ compute such a constant by the rules of IEEE 754, and shaders use ``const float INF = 1.0 /
 0.0;`` as the farthest distance. In WGSL a const-expression whose value is not finite is an error (section 15.7.2),
@@ -61,6 +61,13 @@ def _constant_bits(node):
         return int(str(argument.value).rstrip("uU"), 0) & 0xFFFFFFFF
     except ValueError:
         return None
+
+
+def _is_float(node):
+    """Whether ``node`` is a literal of type ``float``, which holds an infinity when it is written as ``1e40``."""
+    return (
+        isinstance(node, A.LiteralNode) and type_from_node(node.literal_type) == FLOAT32
+    )
 
 
 def is_non_finite_call(node):
@@ -154,7 +161,7 @@ class _Writer(ConstantWalker):
             ):
                 return None
             return clone(value)
-        number = self.computed(node)
+        number = self.computed(node) if not _is_float(node) else self.value(node)
         if number is None or math.isfinite(number):
             return None
         bits = struct.unpack("<I", struct.pack("<f", number))[0]

@@ -6,7 +6,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.hlsl_groupshared_bytes import LIMIT
-from tests.kernel_value_helpers import kernel_values
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values, run_code
 
 TARGETS = ["directx", "vulkan", "wgsl", "slang"]
 SUMS = """
@@ -160,3 +160,42 @@ kernel void NAME(device float* o [[buffer(0)]], uint t [[thread_index_in_threadg
     assert re.findall(r"^groupshared (\w+) \w+\[(\d+)\]", code, re.M) == [
         ("float", "8192")
     ]
+
+
+VIEWED = """
+#include <metal_stdlib>
+using namespace metal;
+struct alignas(8) Block { uchar bytes[8]; };
+kernel void NAME(device const half* v [[buffer(0)]], device float* o [[buffer(1)]],
+                 uint i [[threadgroup_position_in_grid]]) {
+  threadgroup half kept[12];
+  for (uint j = 0; j < 12; j += 4) *((threadgroup Block*)(kept + j)) = *((device const Block*)(v + j));
+  o[i] = kept[i] * FACTOR + kept[i + 9];
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_shared_arrays_that_are_read_as_another_type(tmp_path, target):
+    """The array is declared as words once, with the function that writes a block of them where all kernels see it."""
+    source = "".join(
+        VIEWED.replace("NAME", name).replace("FACTOR", factor)
+        for name, factor in [("a", "2"), ("b", "3"), ("c", "5")]
+    )
+    path = tmp_path / "kernels.metal"
+    path.write_text(source)
+    entries = crosstl.translate_entries(
+        str(path),
+        target,
+        ["a", "b", "c"],
+        format_output=False,
+        narrow_buffer_layout="source",
+    )
+    halves = [float(k + 1) for k in range(12)]
+    for name, expected in [("a", [12.0, 15.0, 18.0]), ("c", [15.0, 21.0, 27.0])]:
+        if target == "directx":
+            assert re.search(r"^groupshared uint \w+\[6\];", entries[name], re.M)
+        buffers = [("e", halves), ("f", [0.0] * 3)]
+        language = VALUE_TARGETS[target]
+        values = run_code(tmp_path, language, entries[name], buffers, 3)
+        assert values[1] == expected

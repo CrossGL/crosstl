@@ -556,11 +556,12 @@ def _result_builtin_type(sequencer, name, arguments):
     return sequencer.source_type(arguments[0]) if arguments else None
 
 
-def _column_references(codegen, name, arguments, parameters):
-    """``{index: copy_in}`` for the arguments that write through a dynamic matrix column, or a refusal reason.
+def _stored_references(codegen, name, arguments, parameters):
+    """``{index: copy_in}`` for the arguments that a call writes and that are no lvalue, or a refusal reason.
 
-    ``transpose(m)[k]`` is not an lvalue, so such an argument always goes through a temporary that the column
-    setter stores back (:mod:`.hlsl_matrix_column_writes`).
+    Such an argument always goes through a temporary. ``transpose(m)[k]``, a dynamic matrix column, is stored back
+    by the column setter (:mod:`.hlsl_matrix_column_writes`), and ``asfloat16(b[i])``, a half in a buffer of
+    ``uint16_t``, by an assignment (:mod:`.hlsl_half_storage`).
     """
     references = {}
     if parameters is not None:
@@ -569,8 +570,9 @@ def _column_references(codegen, name, arguments, parameters):
             if index >= len(parameters) or index in special:
                 continue
             qualifiers = set(codegen.hlsl_parameter_qualifiers(parameters[index]))
-            if qualifiers & {"out", "inout"} and dynamic_matrix_column(
-                codegen, argument, buffers=True
+            if qualifiers & {"out", "inout"} and (
+                dynamic_matrix_column(codegen, argument, buffers=True)
+                or codegen.hlsl_half_storage.holds(argument)
             ):
                 references[index] = "inout" in qualifiers
         return references
@@ -732,6 +734,12 @@ class _Sequencer:
         # A dynamic matrix column is stored back with the column setter; the generator's assignment
         # lowering writes buffer elements and other lowered storage.
         copy_back = column_copy_back(self.codegen, copy.deepcopy(stable), name)
+        half_storage = self.codegen.hlsl_half_storage
+        if copy_back is None and half_storage.holds(stable):
+            # The value of the assignment, which nothing reads, would be converted back.
+            copy_back = half_storage.assignment(
+                self.call, stable, IdentifierNode(name), "=", statement_context=True
+            )
         if copy_back is None:
             copy_back = self.codegen.generate_expression(
                 AssignmentNode(copy.deepcopy(stable), IdentifierNode(name))
@@ -787,20 +795,20 @@ def hlsl_ordered_call_expression(codegen, expr):
     if name == "matrixCompMult" and parameters is None:
         # HLSL's operator *, whose operands DXC evaluates from left to right.
         return None
-    columns = _column_references(codegen, name, arguments, parameters)
-    if isinstance(columns, str):
-        return _Sequencer(codegen, expr).refuse(columns)
+    stored = _stored_references(codegen, name, arguments, parameters)
+    if isinstance(stored, str):
+        return _Sequencer(codegen, expr).refuse(stored)
     if codegen.hlsl_wide_integer_compound_indices is None:
-        if columns:
+        if stored:
             return _Sequencer(codegen, expr).refuse(
-                "a dynamic matrix column argument needs a function-scope temporary"
+                "an argument that is no lvalue needs a function-scope temporary"
             )
         return None
     last = None
     if len(arguments) >= 2:
         last = _needs_order(codegen, _Effects(codegen), arguments)
-    if columns:
-        last = max(columns) if last is None else max(last, max(columns))
+    if stored:
+        last = max(stored) if last is None else max(last, max(stored))
     if last is None:
         return None
 
@@ -813,8 +821,8 @@ def hlsl_ordered_call_expression(codegen, expr):
     sequencer = _Sequencer(codegen, expr)
     ordered = list(arguments)
     for index, argument in enumerate(arguments[: last + 1]):
-        if index in columns:
-            replacement = sequencer.reference(argument, copy_in=columns[index])
+        if index in stored:
+            replacement = sequencer.reference(argument, copy_in=stored[index])
             if replacement is None:
                 return sequencer.refuse(
                     f"argument {index + 1} of '{name}' has no type HLSL can hold in a temporary"

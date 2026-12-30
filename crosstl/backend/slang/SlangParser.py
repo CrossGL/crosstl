@@ -4269,7 +4269,11 @@ class SlangParser:
         }
 
     def generic_expression_suffix_crosses_boundary(self, suffix_end):
-        boundary_tokens = {"SEMICOLON", "LBRACE", "RBRACE", "LPAREN", "RPAREN"}
+        # The operators stand between two comparisons, ``a < b && c > (d)``.
+        boundary_tokens = frozenset(
+            """SEMICOLON LBRACE RBRACE LPAREN RPAREN AND OR QUESTION EQUAL NOT_EQUAL LESS_EQUAL GREATER_EQUAL EQUALS
+            BITWISE_AND BITWISE_OR BITWISE_XOR""".split()
+        )
         for index in range(self.pos + 1, suffix_end - 1):
             if self.tokens[index][0] in boundary_tokens:
                 return True

@@ -32,6 +32,7 @@ from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import unused_identifier_name
 from .member_templates import member_templates
 from .record_types import base_names, walk
+from .type_calls import write_type_calls
 from .type_traits import fold_traits, has_constexpr_branches, keep_chosen_branches
 
 __all__ = ["RecordTemplates", "is_record_template", "strip_declarator"]
@@ -185,6 +186,15 @@ def rewrite_text(node, change, *, record_names=None):
         return value
 
     changed(node)
+
+
+def _asks(member):
+    """Whether the data member ``member`` holds a name of the standard library, such as a trait."""
+    return any(
+        isinstance(value, str) and "std::" in value
+        for node in walk(member)
+        for value in vars(node).values()
+    )
 
 
 def _replaced(text, own):
@@ -450,11 +460,26 @@ class RecordTemplates:
                     spelled, self.owner.replace_words(text, bound)
                 ),
             )
+        write_type_calls(clone)
         self.declare_types(clone)
+        self.answer_traits(clone)
         self.keep_branches(clone)
         self.instances.append(clone)
         self.owner.added(clone)
         return spelled
+
+    def answer_traits(self, struct):
+        """Write what the traits in the types and values of the data members of ``struct`` say."""
+        members = [
+            member
+            for member in struct.members or []
+            if not isinstance(member, FunctionNode) and _asks(member)
+        ]
+        if members:
+            constants = member_scope(self.declaration_constants, struct)
+            with self.owner.constant_scope(constants):
+                for member in members:
+                    fold_traits(member, self.owner.canonical, constants)
 
     def keep_branches(self, struct):
         """Drop the branches that the member functions of the instance ``struct`` discard."""

@@ -311,27 +311,27 @@ class SpirvBuiltinCallMixin:
     def integer_bit_builtin_result_type(
         self, function_name: str, source_type: Optional[SpirvId]
     ) -> Optional[SpirvId]:
+        """``bitfieldReverse`` has its operand's type; the others count bits as ``int`` (GLSL 4.60 section 8.8)."""
         function_name = self.normalize_integer_bit_builtin_name(function_name)
         if function_name not in {"bitCount", "bitfieldReverse", "findLSB", "findMSB"}:
             return None
 
+        int_type = self.register_primitive_type("int")
         if source_type is None:
-            return self.register_primitive_type("int")
+            return int_type
 
         source_type = self.ensure_registered_type(source_type)
         vector_info = self.vector_component_type_and_count(source_type.type.base_type)
         if vector_info is not None:
             component_type, component_count = vector_info
-            if component_type in {"int", "uint"}:
+            if function_name == "bitfieldReverse" and component_type in {"int", "uint"}:
                 return source_type
-            return self.register_vector_type(
-                self.register_primitive_type("int"), component_count
-            )
+            return self.register_vector_type(int_type, component_count)
 
         component_type = self.normalize_primitive_name(source_type.type.base_type)
-        if component_type in {"int", "uint"}:
+        if function_name == "bitfieldReverse" and component_type in {"int", "uint"}:
             return source_type
-        return self.register_primitive_type("int")
+        return int_type
 
     def integer_bit_builtin_operand_is_valid(self, operand: SpirvId) -> bool:
         operand_type = self.registered_value_type(
