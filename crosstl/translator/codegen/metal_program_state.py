@@ -71,6 +71,7 @@ from .metal_threadgroup_forwarding import (
     METAL_GROUPSHARED_ENTRY_STAGES,
     collect_metal_forwarded_threadgroup_storage,
 )
+from .specialization_constants import declares_specialization_id
 from .stage_utils import (
     collect_stage_local_structs,
     collect_stage_local_variables,
@@ -275,7 +276,6 @@ class MetalProgramStateMixin:
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.metal_ray_payload_parameter_types = set()
         self.function_metal_mesh_dispatch_contexts = {}
@@ -299,7 +299,13 @@ class MetalProgramStateMixin:
             node.name: self.type_name_string(
                 getattr(node, "const_type", getattr(node, "vtype", None))
             )
-            for node in getattr(ast, "constants", []) or []
+            for node in [
+                *(getattr(ast, "constants", None) or []),
+                *filter(
+                    declares_specialization_id,
+                    getattr(ast, "global_variables", None) or [],
+                ),
+            ]
             if getattr(node, "name", None)
         }
         structs = deduplicate_named_declarations(

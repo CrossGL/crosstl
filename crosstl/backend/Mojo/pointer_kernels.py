@@ -27,6 +27,8 @@ CrossGL parser applies ``@host_workgroup_size`` to a top-level ``@compute fn`` a
 
 from __future__ import annotations
 
+from crosstl.translator.entry_names import stage_entry_attribute
+
 __all__ = [
     "POINTER_KERNEL_BUILTINS",
     "is_pointer_kernel",
@@ -215,8 +217,11 @@ def pointer_kernel_header(generator, function, indent: str) -> str:
             placeholder="",
         )
     name = generator.map_identifier_name(function.name)
+    entry = ""
+    if name != function.name:
+        entry = f"{indent}@{stage_entry_attribute(function.name, name)}\n"
     return (
-        f"{indent}@compute\n{indent}@host_workgroup_size\n"
+        f"{indent}@compute\n{entry}{indent}@host_workgroup_size\n"
         f"{indent}fn {name}({', '.join(parameters)}) {{\n"
     )
 

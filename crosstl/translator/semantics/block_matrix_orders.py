@@ -13,19 +13,26 @@ names no order and whose type holds a matrix, directly, in an array or through a
 importer writes. ``@ column_major`` is the order an unmarked member already has, so it changes nothing. A struct that
 module-scope declarations use both with and without a block-level ``row_major`` cannot carry both orders and raises
 :class:`BlockMatrixOrderError`.
+
+An order describes bytes in memory. For Slang, whose ``row_major float2x3`` is a type of its own that no ``inout
+float2x3`` parameter accepts, :func:`drop_orders_without_memory` takes it from structures that no resource holds.
 """
 
 from __future__ import annotations
 
+import re
+
 from .. import ast as A
 from ..codegen.buffer_member_layout import member_attribute_names, member_is_row_major
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .rewrite import iter_subtree_nodes
 from .scoped_walk import program_stages
 
 __all__ = [
     "BlockMatrixOrderError",
     "KEEPING_TARGETS",
     "distribute_block_matrix_orders",
+    "drop_orders_without_memory",
 ]
 
 # CrossGL output writes the block-level order back as it was declared.
@@ -164,3 +171,80 @@ def distribute_block_matrix_orders(program, target) -> int:
     for name in _row_major_block_structs(program, structs, str(target)):
         changed += _place_row_major(structs[name].members or [], structs)
     return changed
+
+
+def drop_orders_without_memory(program, target) -> int:
+    """Drop the matrix orders of structures that only variables of functions have; returns how many were dropped."""
+    if not isinstance(program, A.ShaderNode) or str(target or "").lower() != "slang":
+        return 0
+    structs = _structs(program)
+    ordered = [
+        (struct, member)
+        for struct in structs.values()
+        for member in struct.members or []
+        if isinstance(member, A.StructMemberNode)
+        and member_attribute_names(member) & _ORDERS
+    ]
+    if not ordered:
+        return 0
+    stored = _stored_structs(program, structs)
+    dropped = [member for struct, member in ordered if struct.name not in stored]
+    for member in dropped:
+        member.attributes = [
+            attribute
+            for attribute in member.attributes
+            if str(getattr(attribute, "name", "")).lower() not in _ORDERS
+        ]
+    return len(dropped)
+
+
+def _stored_structs(program, structs):
+    """The names of the structures that a declaration outside of the functions, a parameter of an entry point, a pointer
+    or the name of a call such as ``Load<S>`` mentions, and of those that they hold."""
+    pending = []
+    for declaration in _declarations(program, "global_variables"):
+        pending += _mentioned(getattr(declaration, "var_type", None))
+    for cbuffer in _declarations(program, "cbuffers"):
+        pending += _member_types(cbuffer)
+    for stage in program_stages(program):
+        entry = getattr(stage, "entry_point", None)
+        for parameter in getattr(entry, "parameters", None) or []:
+            pending += _mentioned(parameter.param_type)
+        pending += _mentioned(getattr(entry, "return_type", None))
+    for node in iter_subtree_nodes(program):
+        if isinstance(node, A.PointerType):
+            pending += _mentioned(node)
+        elif isinstance(node, A.FunctionCallNode):
+            name = str(getattr(node.function, "name", node.name))
+            pending += re.findall(r"\w+", name.partition("<")[2])
+            for argument in getattr(node, "generic_args", None) or []:
+                pending += _mentioned(argument)
+    stored = set()
+    while pending:
+        name = pending.pop()
+        if name in structs and name not in stored:
+            stored.add(name)
+            pending += _member_types(structs[name])
+    return stored
+
+
+def _member_types(struct):
+    return [
+        name
+        for member in getattr(struct, "members", None) or []
+        for name in _mentioned(getattr(member, "member_type", None))
+    ]
+
+
+def _mentioned(type_node):
+    """The names that a type mentions."""
+    if isinstance(type_node, str):
+        return re.findall(r"\w+", type_node)
+    if not isinstance(type_node, A.TypeNode):
+        return []
+    found = [str(getattr(type_node, "name", ""))]
+    for field in ("element_type", "pointee_type", "referenced_type"):
+        found += _mentioned(getattr(type_node, field, None))
+    for argument in getattr(type_node, "generic_args", None) or []:
+        found += _mentioned(argument)
+    return found

@@ -20,7 +20,7 @@ undeclared identifier.
   call passes it on.
 
 The built-in attributes are then spelled for the target by :mod:`.builtin_values`, which also refuses the ones the
-target lacks (HLSL has no point-sprite coordinate). The HLSL generator already threads ``gl_FragCoord`` through
+target lacks (WGSL has no point-sprite coordinate; for HLSL :mod:`.point_sprites` makes one). The HLSL generator already threads ``gl_FragCoord`` through
 helpers itself, so for HLSL that one is left to it. The Metal generator binds ``gl_FragCoord`` in the entry point
 only, so for Metal it is passed here as soon as a helper reads it. WGSL and MSL take the position once, so in a stage
 whose input has a member with ``gl_Position`` the one passed is a copy of that member.
@@ -80,7 +80,7 @@ from .rewrite import child_slot_list, child_values, get_child, set_child
 from .warp import inline_cuda_warp_helpers
 from .wave_lane_inputs import name_wave_lane_inputs
 
-__all__ = ["pass_builtin_inputs", "stage_entries"]
+__all__ = ["function_stage", "pass_builtin_inputs", "stage_entries"]
 
 _SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
@@ -223,7 +223,7 @@ def _stages(program):
     return list(stages.values() if isinstance(stages, dict) else stages)
 
 
-def _function_stage(function):
+def function_stage(function):
     """The stage a function-form entry (``@compute fn``) names, or ``None`` for any other function."""
     names = list(getattr(function, "qualifiers", None) or [])[:1] + [
         getattr(attribute, "name", attribute)
@@ -241,7 +241,7 @@ def stage_entries(program):
     function_entries = []
     module_helpers = []
     for function in getattr(program, "functions", None) or []:
-        kind = _function_stage(function)
+        kind = function_stage(function)
         if kind is not None:
             function_entries.append((kind, function))
         elif getattr(function, "body", None) is not None:

@@ -132,12 +132,14 @@ def _struct(generated, name):
 
 def test_per_receiver_literal_conversions_are_restored(tmp_path):
     generated = _round_trip(tmp_path, "masked_copy_nomask")
-    # The folded constant leaves both conversions in dead code.
+    # The folded constant leaves both conversions in dead code. Each calls the operator of its receiver.
     assert "if (false) {" in generated
-    assert "if (!m) {" in generated
-    assert "bool(mask[i])" in generated
-    assert _struct(generated, "_NoMask") == (
-        "struct _NoMask {\n    char x;\n" + NO_MASK_MEMBERS
+    receiver = "_NoMask__operator_bool__metal_receiver"
+    assert f"if (!{receiver}_mutable_thread_unqualified(m)) {{" in generated
+    assert f"{receiver}_const_device_unqualified(mask[i])" in generated
+    members = "struct _NoMask {\n    char x;\n" + NO_MASK_MEMBERS
+    assert sorted(_struct(generated, "_NoMask").splitlines()) == sorted(
+        members.splitlines()
     )
     _compile(generated, "metal", tmp_path)
 

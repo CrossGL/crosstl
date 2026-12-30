@@ -36,6 +36,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from ..ast import (
+    ArrayType,
     AssignmentNode,
     AttributeNode,
     ExpressionStatementNode,
@@ -702,8 +703,20 @@ def lower_metal_geometry(ast, codegen, target_stage=None):
 
 
 def _strip_interface(ast, names, codegen):
-    """Take the semantics and the interpolation from the structures ``names`` that no entry takes or returns."""
-    names = names - _interface_struct_names(ast, set())
+    """Take the semantics and the interpolation from the structures ``names``, and those that they hold, where no entry
+    takes or returns them."""
+    interface = _interface_struct_names(ast, set())
+    names, structs = names - interface, {struct.name: struct for struct in ast.structs}
+    found = list(names)
+    while found:
+        for member in getattr(structs.get(found.pop()), "members", None) or []:
+            kind = member.member_type
+            while isinstance(kind, ArrayType):
+                kind = kind.element_type
+            name = getattr(kind, "name", None)
+            if name in structs and name not in names | interface:
+                names.add(name)
+                found.append(name)
     for struct in ast.structs:
         if struct.name not in names:
             continue

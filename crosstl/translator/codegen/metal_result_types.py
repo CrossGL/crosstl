@@ -126,6 +126,8 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
                 return right_type
             if left_type == "float" or right_type == "float":
                 return "float"
+            if left_type is None or right_type is None:
+                return left_type or right_type
             if operator not in {"<<", ">>"}:
                 common = common_scalar_type(
                     self.map_type(left_type), self.map_type(right_type)

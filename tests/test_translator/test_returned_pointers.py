@@ -7,6 +7,7 @@ return (``semantics.returned_pointers``), and pointers to structures become the 
 
 from __future__ import annotations
 
+import re
 import shutil
 
 import pytest
@@ -137,7 +138,7 @@ kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]
         ),
         # The function does more than return.
         (
-            "device float& at(device float* p, uint i) { if (i > 2) { return p[0]; } return p[i]; }",
+            "device float& at(device float* p, uint i) { p[0] = 1.0; return p[i]; }",
             "at(o, n)",
         ),
     ],
@@ -152,6 +153,20 @@ kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]])
     assert isinstance(refused.value, TranslationDiagnostic)
     assert refused.value.code == "project.translate.written-call"
     assert "at()" in str(refused.value)
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "wgsl", "slang"])
+def test_a_written_accessor_chooses_the_element(tmp_path, target):
+    path = tmp_path / "kernel.metal"
+    path.write_text(
+        HEAD
+        + """device float& at(device float* p, uint i) { if (i > 2) { return p[0]; } return p[i]; }
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { at(o, i) = 2.0; }
+"""
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    code = re.sub(r"\s+", "", code)
+    assert re.search(r"if\(.*?>2\)+{o\[0\]=2\.0f?;}else{o\[.*?\]=2\.0f?;}", code), code
 
 
 def test_crossgl_output_keeps_the_accessor(tmp_path):

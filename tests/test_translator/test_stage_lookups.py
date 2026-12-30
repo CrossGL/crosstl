@@ -3,6 +3,8 @@
 import pytest
 
 from crosstl.translator import ast as A
+from crosstl.translator.codegen.generic_pointer_spaces import program_function_nodes
+from crosstl.translator.semantics import memory_pointers
 from crosstl.translator.semantics.fragment_positions import widen_fragment_positions
 from crosstl.translator.semantics.nested_stage_interfaces import (
     flatten_nested_stage_interfaces,
@@ -89,3 +91,44 @@ def test_first_explicit_stage_wins_by_identity_and_is_rechecked_on_the_next_pass
     )
     widen_fragment_positions(program, "metal")
     assert shared.parameters[0].param_type.size == 4
+
+
+def test_pointer_passes_scan_stages_once_per_pass_instead_of_per_function():
+    counts = []
+    for count in (2, 64):
+        program = _library(count)
+        for stage in program.stages.all_for_stage("compute"):
+            stage.local_functions = [
+                A.FunctionNode("helper", "void", [], A.BlockNode([]))
+            ]
+        assert not memory_pointers._mentions_pointers(program, False)
+        memory_pointers._point_moved_buffers(program)
+        assert not memory_pointers._walks_padded_vectors(program, "metal")
+        memory_pointers.PointerLowering(program, "wgsl", False)
+        counts.append((program.stages.scans, program.stages.copies))
+    assert counts[0] == counts[1]
+
+
+def test_only_entry_repeats_are_skipped_when_enumerating_functions():
+    program = _library(3)
+    first, second, last = program.stages.all_for_stage("compute")
+    shared, other = first.entry_point, second.entry_point
+    other.name = shared.name
+    program.functions.append(shared)
+    first.local_functions = [shared]
+    second.local_functions = [other]
+    last.entry_point = shared
+    assert program_function_nodes(program) == [shared, shared, other]
+
+
+def test_pointer_entry_status_follows_identity_and_stage_replacement():
+    program = _library(2)
+    stage = program.stages.stage_at("compute", 1)
+    entry = stage.entry_point
+    entry.parameters = [A.ParameterNode("p", A.PointerType(A.PrimitiveType("float")))]
+    program.functions.append(entry)
+    assert not memory_pointers._mentions_pointers(program, False)
+    stage.entry_point = A.FunctionNode(entry.name, "void", [], A.BlockNode([]))
+    assert memory_pointers._mentions_pointers(program, False)
+    entry.qualifiers = ["compute"]
+    assert not memory_pointers._mentions_pointers(program, False)
