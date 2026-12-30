@@ -136,8 +136,8 @@ from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import (
     BufferProbe,
     CounterProbe,
+    RepeatedProbe,
     SlangWordProbe,
-    VulkanESProbe,
     buffer_probe,
 )
 from .storage_writes import expected as expected_storage_write
@@ -1534,6 +1534,7 @@ def _case(
             if language == "hlsl" and isinstance(receiver, CounterProbe)
             else None
         ),
+        d3d12_cbv=receiver.d3d12_cbv if isinstance(receiver, RepeatedProbe) else None,
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
         storage_positions=storage_positions,
@@ -1570,6 +1571,7 @@ def rebinding(
     translated_input_count: int | None = None,
     omitted: str = "",
     queue: CounterProbe | None = None,
+    d3d12_cbv: tuple[int, int] | None = None,
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
@@ -1602,6 +1604,7 @@ def rebinding(
                 slots=slots,
                 omitted_input=role == omitted,
                 d3d12_queue=queue.uav(role == "translated") if queue else None,
+                d3d12_cbv=d3d12_cbv,
             )
             objections.append("")
         except WorkgroupSizeUnread:
@@ -1908,7 +1911,8 @@ def _execute(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             paths.append(path)
-        profiled = isinstance(receiver, VulkanESProbe)
+        repeated = isinstance(receiver, RepeatedProbe)
+        profiled = via_spirv and repeated
         checked_layout = profiled or (via_spirv and rust_runtime_arrays.accepts(result))
         if checked_layout:
             native_error, changed = (
@@ -1936,7 +1940,7 @@ def _execute(
                 rebound[index] = f"Translation not dispatched: {changed}"
         block = (
             receiver.operation in gles_vulkan.OFFSETS
-            if profiled
+            if repeated
             else declares_constants(runs_as, paths[0], input_count=len(data))
         )
         constants = CONSTANTS if block else None
@@ -1997,7 +2001,7 @@ def _execute(
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
             )
-            if profiled:
+            if repeated:
                 # A second payload catches hard-coded values or exchanged image bindings.
                 second = repeats[identity] = f"alternate-{identity}"
                 probe, payload = receiver.alternate(constants)
@@ -2041,6 +2045,7 @@ def _execute(
                 else None
             ),
             omitted=omitted,
+            d3d12_cbv=receiver.d3d12_cbv if repeated else None,
         )
     if not cases:
         return {}, skipped

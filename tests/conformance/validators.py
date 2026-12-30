@@ -145,6 +145,15 @@ def _hlsl(path, output, entry, config, profile, *, dxil_barrier=None):
     # before the diagnostic excerpt is shortened.
     if dxil_barrier is not None and dump.status == "accepted":
         reflection["dxilBarrier"] = dxil_barrier(dump.log)
+    # Keep the binding before shortening the signed module's resource table.
+    cbvs = re.findall(
+        r"^;[ \t]+\S+[ \t]+cbuffer[ \t]+(?:\S+[ \t]+){2}CB\d+[ \t]+"
+        r"(cb\d+(?:,space\d+)?)[ \t]+(\S+)[ \t]*\r?$",
+        dump.log,
+        re.M,
+    )
+    if cbvs:
+        reflection["cbvs"] = cbvs
     dump = replace(dump, log=dump.log[-6000:])
     if dump.status != "accepted":
         return [
