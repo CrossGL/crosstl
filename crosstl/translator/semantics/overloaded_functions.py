@@ -342,6 +342,12 @@ def _matrix_name(name):
     return found and f"{found[1]}mat{found[2]}x{found[3] or found[2]}"
 
 
+class _Reference(str):
+    """The spelling of a reference to a structure, whose own name is ``referenced``."""
+
+    referenced: str
+
+
 def _spelled(type_node):
     if isinstance(type_node, A.MatrixType):
         element = type_from_node(type_node.element_type)
@@ -352,6 +358,10 @@ def _spelled(type_node):
         return known
     if bfloat16_type(type_node) is not None:
         return _bfloat16_name(type_node)
+    if isinstance(type_node, A.ReferenceType):
+        reference = _Reference(type_node)
+        reference.referenced = _spelled(type_node.referenced_type)
+        return reference
     name = getattr(type_node, "name", None)
     name = name if isinstance(name, str) else str(type_node)
     return _matrix_name(name) or name
@@ -559,11 +569,36 @@ def _bfloat16_result(types):
 
 
 def fitting_overloads(functions, call, scope):
-    """Those of ``functions`` whose parameters fit the arguments of ``call`` best."""
+    """Those of ``functions`` whose parameters fit the arguments of ``call`` best.
+
+    An argument that is a reference, ``constant Frame& frame``, also fits a parameter of the structure itself. Where
+    several overloads fit only that way, the memory of the arguments decides, which this module does not compare.
+    """
     arguments = [_argument_type(argument, scope) for argument in call.arguments or []]
+    signatures = [_signature(function) for function in functions]
+    fits = _best_fits(functions, signatures, arguments, scope)
+    if not fits and any(
+        isinstance(type_, _Reference)
+        for types in (arguments, *signatures)
+        for type_ in types
+    ):
+        fits = _best_fits(
+            functions,
+            [_values(types) for types in signatures],
+            _values(arguments),
+            scope,
+        )
+        return fits if len(fits) == 1 else []
+    return fits
+
+
+def _values(types):
+    return [getattr(type_, "referenced", type_) for type_ in types]
+
+
+def _best_fits(functions, signatures, arguments, scope):
     best, fits = None, []
-    for function in functions:
-        parameters = _signature(function)
+    for function, parameters in zip(functions, signatures):
         if len(parameters) != len(arguments):
             continue
         promotes = getattr(scope, "promotes_unsigned", False)
