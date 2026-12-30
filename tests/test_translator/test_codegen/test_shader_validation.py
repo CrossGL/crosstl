@@ -20,7 +20,7 @@ from crosstl.translator.codegen.SPIRV_codegen import VulkanSPIRVCodeGen
 from crosstl.translator.codegen.webgl_codegen import WebGLCodeGen
 from crosstl.translator.semantics.texel_offsets import legalize_texel_offsets
 from tests.lowering_refusal_helpers import refused_glsl
-from tests.metal_refusal_helpers import metal_partial_output
+from tests.metal_refusal_helpers import metal_partial_output, refused_metal
 
 HELPER_RANGE_SHADER = """
 shader RangeForInValidation {
@@ -4701,10 +4701,15 @@ shader MetalMeshDispatchHelperWithoutGridContextValidation {
 
 METAL_RAY_TRACING_HELPER_SHADER = """
 shader MetalRayTracingHelperValidation {
+    struct Payload {
+        vec3 color;
+    };
+
     accelerationStructureEXT topLevelAS @binding(0);
 
     void shoot(vec3 origin, vec3 direction) {
         let topLevelAlias = topLevelAS;
+        Payload payload;
         TraceRay(
             topLevelAlias,
             0,
@@ -4716,7 +4721,7 @@ shader MetalRayTracingHelperValidation {
             0.001,
             direction,
             1000.0,
-            0
+            payload
         );
     }
 
@@ -5073,8 +5078,8 @@ shader MetalRayAccelerationStructureArrayHelperDiagnosticValidation {
 """
 
 
-METAL_RAY_TRACING_PAYLOAD_DIAGNOSTIC_SHADER = """
-shader MetalRayTracingPayloadDiagnosticValidation {
+METAL_RAY_TRACING_PAYLOAD_SHADER = """
+shader MetalRayTracingPayloadValidation {
     struct Payload {
         vec3 color;
     };
@@ -9218,6 +9223,83 @@ def test_generated_metal_mesh_dispatch_helper_without_grid_context_compiles_with
     )
 
 
+def _ray_helper_with_payload_location():
+    # The direct intersector accepts a numeric location. A ray pipeline
+    # additionally needs a corresponding payload variable.
+    return METAL_RAY_TRACING_HELPER_SHADER.replace("Payload payload;", "").replace(
+        "payload", "0"
+    )
+
+
+def _with_primitive_table(shader):
+    # An explicit Metal table keeps the direct intersector path. A primitive
+    # table cannot accept a payload for an instance acceleration structure.
+    binding = "accelerationStructureEXT topLevelAS @binding(0);"
+    assert shader.count(binding) == 1
+    return shader.replace(
+        binding,
+        binding
+        + "\n    intersection_function_table<triangle_data> primitiveFunctions @binding(1);",
+    )
+
+
+def test_metal_ray_helper_requires_a_declared_pipeline_payload_location():
+    refusal = refused_metal(
+        MetalCodeGen().generate,
+        crosstl.translator.parse(_ray_helper_with_payload_location()),
+    )
+    assert "payload location 0, which no variable declares" in refusal
+
+
+def _direct_intersector_helper():
+    shader = _with_primitive_table(_ray_helper_with_payload_location())
+    code = MetalCodeGen().generate(crosstl.translator.parse(shader))
+    assert "instance_acceleration_structure topLevelAlias = topLevelAS;" in code
+    assert "intersect(__crossgl_ray_0, topLevelAlias, 255)" in code
+    return code
+
+
+def _incompatible_payload_table():
+    code, refusal = metal_partial_output(
+        MetalCodeGen().generate,
+        crosstl.translator.parse(
+            _with_primitive_table(METAL_RAY_TRACING_PAYLOAD_SHADER)
+        ),
+    )
+    assert (
+        "payload forwarding requires a compatible intersection_function_table"
+        in refusal
+    )
+    return code
+
+
+@pytest.mark.parametrize(
+    "generate", [_direct_intersector_helper, _incompatible_payload_table]
+)
+def test_metal_ray_intersector_with_a_primitive_table(generate, tmp_path):
+    code = generate()
+    xcrun = shutil.which("xcrun")
+    if xcrun is None:
+        pytest.skip("xcrun is not installed")
+
+    source = tmp_path / "ray_intersector.metal"
+    output = tmp_path / "ray_intersector.air"
+    source.write_text(code, encoding="utf-8")
+    run_validator(
+        [
+            xcrun,
+            "-sdk",
+            "macosx",
+            "metal",
+            "-std=metal3.0",
+            "-c",
+            str(source),
+            "-o",
+            str(output),
+        ]
+    )
+
+
 def test_generated_metal_ray_tracing_helper_trace_ray_compiles_with_metal3(
     tmp_path,
 ):
@@ -9231,7 +9313,7 @@ def test_generated_metal_ray_tracing_helper_trace_ray_compiles_with_metal3(
         crosstl.translator.parse(METAL_RAY_TRACING_HELPER_SHADER)
     )
     assert "instance_acceleration_structure topLevelAlias = topLevelAS;" in code
-    assert "intersect(__crossgl_ray_0, topLevelAlias, 255)" in code
+    assert "crossgl_trace_ray(crossgl_ray, topLevelAlias, 0, 255, " in code
     assert "float topLevelAlias = topLevelAS;" not in code
     assert "unsupported Metal ray tracing intrinsic: TraceRay acceleration" not in code
     source.write_text(code, encoding="utf-8")
@@ -9465,22 +9547,21 @@ def test_generated_metal_helper_payload_alias_trace_compiles_with_metal3(
     )
 
 
-def test_generated_metal_payload_diagnostic_compiles_with_metal3(
+def test_generated_metal_payload_of_a_ray_pipeline_compiles_with_metal3(
     tmp_path,
 ):
     xcrun = shutil.which("xcrun")
     if xcrun is None:
         pytest.skip("xcrun is not installed")
 
-    source = tmp_path / "ray_tracing_payload_diagnostic.metal"
-    output = tmp_path / "ray_tracing_payload_diagnostic.air"
-    code, refusal = metal_partial_output(
-        MetalCodeGen().generate,
-        crosstl.translator.parse(METAL_RAY_TRACING_PAYLOAD_DIAGNOSTIC_SHADER),
+    source = tmp_path / "ray_tracing_payload.metal"
+    output = tmp_path / "ray_tracing_payload.air"
+    code = MetalCodeGen().generate(
+        crosstl.translator.parse(METAL_RAY_TRACING_PAYLOAD_SHADER)
     )
     assert (
-        "payload forwarding requires a compatible intersection_function_table"
-        in refusal
+        "CrossGLRay(float3(0.0), 0.001, float3(0.0, 0.0, 1.0), 1000.0), payload);"
+        in code
     )
     source.write_text(code, encoding="utf-8")
 

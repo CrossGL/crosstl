@@ -39,6 +39,7 @@ from ..common_ast import (
     BinaryOpNode,
     CastNode,
     DesignatedInitializerNode,
+    EnumNode,
     FunctionCallNode,
     FunctionNode,
     InitializerListNode,
@@ -66,7 +67,7 @@ from .record_types import (
     type_words,
     walk,
 )
-from .static_members import is_static_member
+from .static_members import _strings, is_static_member
 
 __all__ = ["lower_record_operators", "sequence_effects"]
 
@@ -235,6 +236,8 @@ class _Operators:
         # The functions that return a reference whose value some expression reads.
         self.read = set()
         self.implicit = {}
+        # The current function and the names it declares.
+        self.declared = None
         self.results = {}
         self.changed = False
         # The integral constants that the extents of the arrays in the current block may name.
@@ -448,7 +451,7 @@ class _Operators:
             if _is_empty_call(value, words):
                 return self.aggregate(words, value)
             if isinstance(value, InitializerListNode):
-                self.complete_aggregate(words, value)
+                return self.complete_aggregate(words, value)
             return value
         if value is None:
             constructor = self.default_constructor(words)
@@ -561,7 +564,10 @@ class _Operators:
         return value
 
     def complete_aggregate(self, vtype, value):
-        """Initialize the members in the brace list ``value``, and add those that it leaves to their own values."""
+        """The brace list ``value`` with the members that it leaves to their own values.
+
+        It is the call of a function that makes the structure where such a value names something else in the caller.
+        """
         record = self.types.records.get(self.types.record_of(vtype) or "")
         members = [
             member
@@ -569,20 +575,22 @@ class _Operators:
             if isinstance(member, VariableNode) and not is_static_member(member)
         ]
         if not members or getattr(record, "is_union", False):
-            return
+            return value
         elements = value.elements
         if any(isinstance(item, DesignatedInitializerNode) for item in elements):
             if not self.sets_members(record):
-                return
+                return value
             elements = self.placed_elements(record, members, elements)
         if len(elements) > len(members):
-            return
+            return value
         elements = [
             item if item is None else self.initial_value(str(member.vtype), item)
             for member, item in zip(members, elements)
         ]
         elements += [None] * (len(members) - len(elements))
         rest = [member for member, item in zip(members, elements) if item is None]
+        if any(self.depends_on_scope(record, member) for member in rest):
+            return self.made_from(record, members, elements)
         if any(self.sets_members(_Members(member)) for member in rest):
             for index, member in enumerate(members):
                 if elements[index] is None:
@@ -600,6 +608,102 @@ class _Operators:
             self.zero(str(member.vtype)) if item is None else item
             for member, item in zip(members[:kept], elements)
         ]
+        return value
+
+    def depends_on_scope(self, record, member):
+        """Whether the value of ``member`` names something else in the current function than in its ``record``."""
+        named = set(_strings(getattr(member, "value", None)))
+        if not named:
+            return False
+        name = str(record.name)
+        methods = {str(method.name) for method in self.types.methods.get(name, ())}
+        return bool(named & {"this", *self.types.fields.get(name, ()), *methods}) or (
+            bool(named & self.names_of_caller())
+        )
+
+    def names_of_caller(self):
+        """The names that the current function declares, or that the members of its structure have."""
+        if self.declared is None or self.declared[0] is not self.caller:
+            names = set(self.types.fields.get(self.owner, ()))
+            names.update(
+                map(parameter_name, getattr(self.caller, "params", None) or ())
+            )
+            for node in walk(getattr(self.caller, "body", None)):
+                if isinstance(node, EnumNode):
+                    names.update(str(item[0]) for item in node.members or ())
+                elif hasattr(node, "vtype"):
+                    names.add(str(node.name))
+            self.declared = self.caller, names
+        return self.declared[1]
+
+    def made_from(self, record, members, elements):
+        """The call of a function that makes a ``record`` from ``elements``, with ``None`` for its own values."""
+        name = str(record.name)
+        given = [item is not None for item in elements]
+        function = self.implicit.get((name, *given))
+        if function is None:
+            used = {text for item in members for text in _strings(item.value)}
+            used.update(str(member.name) for member in members)
+            parameters, initializers = [], []
+            for member, has_value in zip(members, given):
+                vtype = str(member.vtype)
+                if has_value:
+                    if self.types.element(self.types.resolved(vtype)) is not None and (
+                        not type_words(vtype).endswith("*")
+                    ):
+                        self.refuse(
+                            f"initializes a '{name}' with values for the array '{member.name}', and another member's "
+                            "own value names a member or something that the function hides"
+                        )
+                    parameter = f"{member.name}_"
+                    while parameter in used:
+                        parameter += "_"
+                    used.add(parameter)
+                    parameters.append(
+                        VariableNode(vtype, parameter)
+                        if self.language == "CUDA"
+                        else {"name": parameter, "type": vtype}
+                    )
+                    initializers.append((str(member.name), [parameter]))
+                elif member.value is None and not self.is_set(vtype):
+                    initializers.append((str(member.name), [self.zero(vtype)]))
+            function = FunctionNode(name, name, parameters, [], [], [])
+            function.member_initializers = initializers
+            self.implicit[(name, *given)] = function
+        arguments = [item for item in elements if item is not None]
+        if len(arguments) > 1 and self.order_matters(arguments):
+            self.refuse(
+                f"initializes a '{name}' with values that depend on their order, and another member's own value names "
+                "a member or something that the function hides; compute them before"
+            )
+        if not self.complete(function, name):
+            return InitializerListNode(elements)
+        return FunctionCallNode(self.free_name(function, name, "make"), arguments)
+
+    def order_matters(self, arguments):
+        """Whether ``arguments``, which a brace list evaluates in order, may differ in the order of a call."""
+        calls = 0
+        for argument in arguments:
+            nodes = list(walk(argument))
+            if any(
+                isinstance(node, AssignmentNode)
+                or (
+                    isinstance(node, UnaryOpNode)
+                    and ("++" in node.op or "--" in node.op)
+                )
+                for node in nodes
+            ):
+                return True
+            calls += any(
+                isinstance(node, FunctionCallNode)
+                and (
+                    not isinstance(node.name, str)
+                    or node.name in self.free
+                    or node.name in self.owners
+                )
+                for node in nodes
+            )
+        return calls > 1
 
     def zero(self, vtype):
         """The value of a member of type ``vtype`` that a brace list leaves out."""
@@ -636,7 +740,7 @@ class _Operators:
         self.check_base(vtype, value)
         if self.constructors(vtype) is None:
             if isinstance(value, InitializerListNode):
-                self.complete_aggregate(vtype, value)
+                return self.complete_aggregate(vtype, value)
             return value
         record = self.types.record_of(vtype)
         if isinstance(value, InitializerListNode):
@@ -1122,12 +1226,14 @@ class _Operators:
 
     def aggregate(self, record, node):
         """``node``, ``S{a, b}`` or ``S()`` for a structure ``S`` that no constructor of the program makes."""
-        if not node.args and not self.sets_members(
-            self.types.records[self.types.record_of(record)]
-        ):
+        known = self.types.records.get(self.types.record_of(record) or "")
+        if known is None or not (node.args or self.sets_members(known)):
+            # ``int()``, ``float3{}`` or a structure that stays in its function.
             return node
         values = InitializerListNode(list(node.args))
-        self.complete_aggregate(record, values)
+        made = self.complete_aggregate(record, values)
+        if made is not values:
+            return made
         node.args = values.elements
         return node
 

@@ -46,6 +46,7 @@ from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.atomic_volatile_memory import is_volatile_number
 from ..semantics.hub_types import iter_functions
 from ..semantics.metal_double_copies import copy_double_words
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
@@ -122,6 +123,7 @@ from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
 from .metal_program_state import MetalProgramStateMixin
+from .metal_ray_pipeline import MetalRayPipelineMixin, ray_shader_plan
 from .metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES, MetalRayQueryMixin
 from .metal_ray_tracing import MetalRayTracingMixin
 from .metal_reference_argument_conditions import generate_header_writeback_statement
@@ -234,6 +236,7 @@ class MetalCodeGen(
     MetalWaveOperationMixin,
     MetalRayQueryMixin,
     MetalRayTracingMixin,
+    MetalRayPipelineMixin,
     MetalCallLoweringMixin,
     MetalParameterAddressSpaceMixin,
     MetalStageEntryMixin,
@@ -1842,7 +1845,8 @@ class MetalCodeGen(
                 "tessellation_evaluation",
                 "compute",
                 "ray_generation",
-            },
+            }
+            or ray_shader_plan(func) is not None,
         )
         for diagnostic in unsupported_metal_ray_function_table_parameter_diagnostics:
             code += f"    {diagnostic}\n"
@@ -1902,9 +1906,7 @@ class MetalCodeGen(
         restore_metal_function_state(self, previous_function_body_state)
         restore_metal_function_state(self, previous_function_state)
 
-        code += "}\n"
-        code += "\n"
-        return code
+        return self.drop_unused_ray_bindings(func, code + "}\n\n")
 
     def validate_metal_fragment_invocation_density(self, func, shader_type):
         if shader_type != "fragment":
@@ -3428,9 +3430,12 @@ class MetalCodeGen(
                 name,
                 array_size,
             )
-        return format_c_style_array_declaration(
-            self.metal_coherent_texture_type(mapped_type, function_name, name), name
+        written_type = self.metal_coherent_texture_type(
+            mapped_type, function_name, name
         )
+        if is_volatile_number(node, raw_param_type):
+            written_type = f"volatile {written_type}"
+        return format_c_style_array_declaration(written_type, name)
 
     def validate_address_space_call(self, func_name, call_args):
         if func_name not in self.user_function_names:

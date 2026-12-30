@@ -412,8 +412,8 @@ def test_codegen_half_float_suffix_and_ssbo_struct_array_roundtrip_from_glslang(
         crossgl,
     )
     assert "0.125hf" not in crossgl
-    assert "const int64_t signedLong = (-10);" in crossgl
-    assert "const uint64_t unsignedLong = 0xFFFFFFFFu;" in crossgl
+    assert "const int64_t signedLong = (-10l);" in crossgl
+    assert "const uint64_t unsignedLong = 0xFFFFFFFFul;" in crossgl
 
 
 def test_codegen_unary_rhs_after_newline_from_crt_royale_roundtrip():

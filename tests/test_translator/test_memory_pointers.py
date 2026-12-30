@@ -15,7 +15,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
@@ -206,29 +205,22 @@ def test_imported_slang_pointers_into_structured_buffers(tmp_path):
     _compile(tmp_path, code)
 
 
-@pytest.mark.parametrize(
-    "body, names",
-    [
-        # A pointer passed to a function that returns it.
-        ("float* p = pick(a); *p = 1.0;", ["main.p", "pick.p"]),
-    ],
-)
-def test_other_pointers_are_still_refused(tmp_path, body, names):
-    source = f"""shader S {{
-    compute {{
+def test_a_pointer_that_a_function_moves_and_returns_is_its_offset(tmp_path):
+    source = """shader S {
+    compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
         buffer float* a;
-        buffer float* b;
-        float* pick(float* p) {{ if (p[0] > 1.0) {{ return p; }} return p + 1; }}
-        void main() {{ {body} }}
-    }}
-}}
+        float* pick(float* p) { while (p[0] > 1.0) { p++; } return p; }
+        void main() { float* p = pick(a); *p = 1.0; }
+    }
+}
 """
-    with pytest.raises(SlangLoweringRefused) as refused:
-        _translate(tmp_path, source)
-    message = str(refused.value)
-    for name in names:
-        assert f"pointer declaration: '{name}'" in message, message
+    code = _translate(tmp_path, source)
+    lines = _lines(code)
+    assert "while (a[uint(p)] > 1.0)" in lines, code
+    assert "int p = int(pick());" in lines, code
+    assert "a[uint(p)] = 1.0;" in lines, code
+    _compile(tmp_path, code)
 
 
 def test_a_pointer_into_a_local_array_is_its_index(tmp_path):

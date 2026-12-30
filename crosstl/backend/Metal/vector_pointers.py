@@ -24,7 +24,15 @@ from .MetalAst import (
     VectorConstructorNode,
 )
 
-__all__ = ["RowVector", "cast_vector", "component_lanes", "pointer_vector"]
+__all__ = [
+    "RowVector",
+    "cast_vector",
+    "component_lanes",
+    "pointer_root",
+    "pointer_values",
+    "pointer_vector",
+    "scalar_view_names",
+]
 
 _THREE = re.compile(
     r"^(?:(?:metal|simd)::)?(?P<packed>packed_)?(?P<scalar>float|half|int|uint|short|ushort|char|uchar)3\s*\*$"
@@ -63,7 +71,7 @@ def pointer_vector(vtype, qualifiers):
     return RowVector(match["scalar"], bool(match["packed"]))
 
 
-def _root(node):
+def pointer_root(node):
     """The declared name a pointer value is made from by arithmetic and addresses of elements, or ``None``."""
     while True:
         if isinstance(node, BinaryOpNode):
@@ -84,30 +92,34 @@ def cast_vector(node, vectors):
     if not isinstance(node, CastNode):
         return None
     vector = pointer_vector(node.target_type, node.qualifiers)
-    if vector is None or vectors.get(_root(node.expression)) == vector:
+    if vector is None or vectors.get(pointer_root(node.expression)) == vector:
         return None
     return vector
 
 
-def _values(node):
+def pointer_values(node):
+    """The operands that the pointer ``node``, a choice or a sum, can come from."""
     if isinstance(node, TernaryOpNode):
-        yield from _values(node.true_expr)
-        yield from _values(node.false_expr)
+        yield from pointer_values(node.true_expr)
+        yield from pointer_values(node.false_expr)
     elif isinstance(node, BinaryOpNode):
-        yield from _values(node.left)
-        yield from _values(node.right)
+        yield from pointer_values(node.left)
+        yield from pointer_values(node.right)
     else:
         yield node
 
 
-def scalar_view_names(nodes, vectors):
-    """The local pointers of ``vectors`` that take a cast of other memory, directly or from one another."""
+def scalar_view_names(nodes, vectors, parameters=()):
+    """The local pointers of ``vectors`` that take a cast of other memory, directly or from one another.
+
+    ``parameters`` are others that have to be one.
+    """
     values = {}
     for node in nodes:
         if isinstance(node, AssignmentNode) and node.operator == "=":
             if isinstance(node.left, VariableNode) and node.left.name in vectors:
-                values.setdefault(node.left.name, []).extend(_values(node.right))
-    names = set()
+                values.setdefault(node.left.name, []).extend(pointer_values(node.right))
+    names = set(parameters)
     while True:
         found = {
             name

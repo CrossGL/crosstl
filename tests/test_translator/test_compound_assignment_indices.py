@@ -97,10 +97,10 @@ def test_index_and_value_keep_the_order_of_the_source(
 
 def test_indices_before_the_one_with_side_effects_are_read_first(tmp_path):
     code = translate(tmp_path, GLSL, "m[i][NAME(i)] -= 3;", "select", "directx")
-    first, second, assignment = body(code)
-    assert first == "int cgl_compound_index_0 = i;"
-    assert second.startswith("int cgl_compound_index_1 = ")
-    assert assignment.startswith("m[cgl_compound_index_0][cgl_compound_index_1] = ")
+    first = re.search(r"int (\w+) = i;", code)
+    second = re.search(r"int (\w+) = [^;]*select\w*\(i\)[^;]*;", code[first.end() :])
+    assert len(re.findall(r"select\w*\(i\)", code)) == 1
+    assert f"m[{first.group(1)}][{second.group(1)}] = " in code[first.end() :]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -108,19 +108,29 @@ def test_indices_before_the_one_with_side_effects_are_read_first(tmp_path):
 @pytest.mark.parametrize(
     "statement",
     [
-        "m[i][NAME(i)] -= 3;",
         "m[i][NAME(i)]++;",
         "m[NAME(i)][NAME(i)]++;",
-        "m[i][i++] += 5;",
         "m[i][i++]++;",
     ],
 )
-def test_hlsl_subscripts_that_change_each_other_are_refused(
+def test_steps_of_hlsl_subscripts_that_change_each_other_are_refused(
     tmp_path, statement, name, backend
 ):
     # DXC evaluates the last subscript of an array first.
     with pytest.raises(RuleInexpressibleError, match="lvalue with side effects"):
         translate(tmp_path, HLSL, statement, name, backend)
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("backend", ["slang", "cuda", "hip", "metal", "directx"])
+def test_hlsl_subscripts_that_change_each_other_are_evaluated_from_the_last(
+    tmp_path, name, backend
+):
+    code = translate(tmp_path, HLSL, "m[i][NAME(i)] -= 3;", name, backend)
+    last = re.search(rf"int (\w+) = [^;]*{name}\w*\(i\)[^;]*;", code)
+    first = re.search(r"int (\w+) = i;", code[last.end() :])
+    assert len(re.findall(rf"{name}\w*\(i\)", code)) == 1
+    assert f"m[{first.group(1)}][{last.group(1)}] = " in code[last.end() :]
 
 
 def test_hlsl_subscripts_that_do_not_change_each_other_are_kept(tmp_path):

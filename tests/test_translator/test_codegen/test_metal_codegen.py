@@ -9990,20 +9990,28 @@ def test_ray_hit_and_callable_stages_lower_to_visible_functions():
     """
     generated = generate_code(parse_code(tokenize_code(code)))
 
+    parameters = (
+        "(thread void* crossgl_data, thread const CrossGLRayState& crossgl_incoming, "
+        "constant CrossGLShaderRecord& crossgl_record)"
+    )
+    for name in ("closesthit_main", "miss_main", "callable_main"):
+        assert f"[[visible]] void {name}{parameters}" in generated
     assert (
-        "[[visible]] void anyhit_main("
-        "ray_data Payload& payload [[payload]], HitAttrib attr)"
-    ) in generated
+        generated.count(
+            "thread Payload& payload = *static_cast<thread Payload*>(crossgl_data);"
+        )
+        == 3
+    )
     assert (
-        "[[visible]] void closesthit_main("
-        "ray_data Payload& payload [[payload]], HitAttrib attr)"
-    ) in generated
+        "HitAttrib attr = crossgl_hit_attributes<HitAttrib>(crossgl_incoming);"
+        in generated
+    )
+    # An any-hit shader decides about a candidate, which Metal asks an intersection function.
     assert (
-        "[[visible]] void miss_main(ray_data Payload& payload [[payload]])"
+        "[[intersection(triangle, triangle_data, instancing, world_space_data)]] "
+        "CrossGLAnyHit anyhit_main("
     ) in generated
-    assert (
-        "[[visible]] void callable_main(ray_data Payload& payload [[payload]])"
-    ) in generated
+    assert "ray_data CrossGLRayPayload& crossgl_carried [[payload]])" in generated
     assert "anyhit void" not in generated
     assert "closesthit void" not in generated
     assert "miss void" not in generated
@@ -10011,7 +10019,7 @@ def test_ray_hit_and_callable_stages_lower_to_visible_functions():
     assert "[[hit_attribute]]" not in generated
 
 
-def test_ray_callable_data_semantic_uses_ray_data_address_space():
+def test_ray_callable_data_refers_to_the_callers_data():
     code = """
     shader rt {
         struct Payload {
@@ -10026,7 +10034,11 @@ def test_ray_callable_data_semantic_uses_ray_data_address_space():
     """
     generated = generate_code(parse_code(tokenize_code(code)))
 
-    assert "[[visible]] void callable_main(ray_data Payload& data)" in generated
+    assert "[[visible]] void callable_main(thread void* crossgl_data, " in generated
+    assert (
+        "thread Payload& data = *static_cast<thread Payload*>(crossgl_data);"
+        in generated
+    )
     assert "data.color = float3(1.0, 1.0, 1.0);" in generated
     assert "[[callable_data]]" not in generated
     assert "Payload data" not in generated
@@ -10073,14 +10085,22 @@ def test_metal_ray_semantic_aliases_lower_to_supported_payload_interfaces():
     generated = generate_code(parse_code(tokenize_code(code)))
 
     assert "kernel void kernel_main(device Payload& payload)" in generated
+    for name in ("miss_main", "closesthit_main", "callable_main"):
+        assert f"[[visible]] void {name}(thread void* crossgl_data, " in generated
     assert (
-        "[[visible]] void miss_main(ray_data Payload& payload [[payload]])" in generated
+        generated.count(
+            "thread Payload& payload = *static_cast<thread Payload*>(crossgl_data);"
+        )
+        == 2
     )
     assert (
-        "[[visible]] void closesthit_main("
-        "ray_data Payload& payload [[payload]], HitAttrib attr)"
-    ) in generated
-    assert "[[visible]] void callable_main(ray_data CallableData& data)" in generated
+        "HitAttrib attr = crossgl_hit_attributes<HitAttrib>(crossgl_incoming);"
+        in generated
+    )
+    assert (
+        "thread CallableData& data = *static_cast<thread CallableData*>(crossgl_data);"
+        in generated
+    )
     assert "payload.color = float3(1.0, 0.0, 0.0);" in generated
     assert "payload.color = float3(0.0, 0.0, 1.0);" in generated
     assert "payload.color = float3(attr.bary, 1.0);" in generated
@@ -10093,7 +10113,7 @@ def test_metal_ray_semantic_aliases_lower_to_supported_payload_interfaces():
     assert "CallableData data [[callableData" not in generated
 
 
-def test_metal_ray_payload_helper_rejects_thread_reference_parameter():
+def test_metal_ray_payload_helper_accepts_thread_reference_parameter():
     code = """
     shader rt {
         struct Payload {
@@ -10111,12 +10131,14 @@ def test_metal_ray_payload_helper_rejects_thread_reference_parameter():
         }
     }
     """
-    with pytest.raises(UnsupportedMetalFeatureError, match="requires thread") as error:
-        generate_code(parse_code(tokenize_code(code)))
-    assert error.value.operation == "tint"
-    assert error.value.reason == "incompatible-pointer-address-space"
-    assert (
-        error.value.project_diagnostic_code == "project.translate.unsupported-feature"
+    generated = generate_code(parse_code(tokenize_code(code)))
+
+    # The shader works on a copy of the payload, which it writes back.
+    assert "void tint(thread Payload& payload)" in generated
+    assert "tint(payload);" in generated
+    copy = "Payload payload = crossgl_read_payload<Payload>(crossgl_carried);"
+    assert generated.index(copy) < generated.index(
+        "crossgl_write_payload(crossgl_carried, payload);"
     )
 
 
@@ -10170,6 +10192,7 @@ def test_metal_trace_ray_full_signature_lowers_to_intersector_query():
     code = """
     shader rt {
         accelerationStructureEXT topLevelAS @binding(0);
+        intersection_function_table<triangle_data, instancing> functions @binding(1);
         ray_generation {
             void main() {
                 TraceRay(
@@ -10203,7 +10226,7 @@ def test_metal_trace_ray_full_signature_lowers_to_intersector_query():
     )
     assert (
         "intersection_result<triangle_data, instancing> __crossgl_intersection_2 = "
-        "__crossgl_intersector_1.intersect(__crossgl_ray_0, topLevelAS, 255);"
+        "__crossgl_intersector_1.intersect(__crossgl_ray_0, topLevelAS, 255, functions);"
     ) in generated
     assert "(void)__crossgl_intersection_2;" in generated
     assert "TraceRay" not in generated
@@ -11136,7 +11159,7 @@ def test_metal_trace_ray_forwards_helper_local_payload_alias():
     assert "unsupported Metal ray tracing intrinsic: TraceRay payload" not in generated
 
 
-def test_metal_trace_ray_payload_without_intersection_table_emits_diagnostic():
+def test_metal_trace_ray_without_a_function_table_runs_the_pipeline():
     code = """
     shader rt {
         struct Payload {
@@ -11165,19 +11188,17 @@ def test_metal_trace_ray_payload_without_intersection_table_emits_diagnostic():
         }
     }
     """
-    generated, refusal = metal_partial_output(
-        generate_code, parse_code(tokenize_code(code))
-    )
+    generated = generate_code(parse_code(tokenize_code(code)))
 
+    # The program names no function table, so it is a pipeline: the hit and miss shaders of its records write the
+    # payload.
     assert (
-        "__crossgl_intersector_1.intersect(__crossgl_ray_0, topLevelAS, 255);"
-        in generated
-    )
+        "crossgl_trace_ray(crossgl_ray, topLevelAS, 0, 255, 0, 1, 0, "
+        "CrossGLRay(float3(0.0), 0.001, float3(0.0, 0.0, 1.0), 1000.0), payload);"
+    ) in generated
     assert (
-        "ray tracing intrinsic: TraceRay payload - payload forwarding "
-        "requires a compatible intersection_function_table" in refusal
+        "constant CrossGLRayPipeline& crossgl_ray_pipeline [[buffer(1)]]" in generated
     )
-    assert "intersectionFunctions, payload" not in generated
 
 
 def test_metal_trace_ray_rejects_non_thread_payload_parameter():
@@ -11461,6 +11482,7 @@ def test_metal_acceleration_structure_globals_thread_through_helpers():
     code = """
     shader rt {
         accelerationStructureEXT topLevelAS @binding(0);
+        intersection_function_table<triangle_data, instancing> functions @binding(1);
 
         void shoot(vec3 origin, vec3 direction) {
             TraceRay(
@@ -11489,16 +11511,19 @@ def test_metal_acceleration_structure_globals_thread_through_helpers():
 
     assert (
         "void shoot(float3 origin, float3 direction, "
-        "instance_acceleration_structure topLevelAS)"
+        "instance_acceleration_structure topLevelAS, "
+        "intersection_function_table<triangle_data, instancing> functions)"
     ) in generated
-    assert "shoot(float3(0.0), float3(0.0, 0.0, 1.0), topLevelAS);" in generated
+    assert (
+        "shoot(float3(0.0), float3(0.0, 0.0, 1.0), topLevelAS, functions);" in generated
+    )
     assert "shoot(float3(0.0), float3(0.0, 0.0, 1.0));" not in generated
 
 
 def test_metal_unsupported_ray_intrinsics_emit_compile_safe_diagnostics():
     code = """
     shader rt {
-        ray_any_hit {
+        ray_closest_hit {
             void main() {
                 IgnoreHit();
                 AcceptHitAndEndSearch();
@@ -11517,18 +11542,14 @@ def test_metal_unsupported_ray_intrinsics_emit_compile_safe_diagnostics():
         }
     }
     """
-    generated, refusal = metal_partial_output(
+    _generated, refusal = metal_partial_output(
         generate_code, parse_code(tokenize_code(code))
     )
 
-    assert "ray tracing intrinsic: IgnoreHit" in refusal
-    assert "ray tracing intrinsic: AcceptHitAndEndSearch" in refusal
-    assert "ray tracing intrinsic: ReportHit" in refusal
-    assert "ray tracing intrinsic: CallShader" in refusal
-    assert "IgnoreHit();" not in generated
-    assert "AcceptHitAndEndSearch();" not in generated
-    assert "ReportHit(" not in generated
-    assert "CallShader(" not in generated
+    for operation in ("IgnoreHit", "AcceptHitAndEndSearch"):
+        assert f"{operation} is not a function of a ray_closest_hit shader" in refusal
+    assert "returns its result, so it cannot call ReportHit" in refusal
+    assert "CallShader names the callable data location 1" in refusal
 
 
 def test_metal_callshader_lowers_to_visible_function_table_call():
@@ -14998,7 +15019,12 @@ def test_anyhit_stage_codegen():
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
     generated = generate_code(ast)
-    assert "[[visible]] void anyhit_main" in generated
+    assert (
+        "[[intersection(triangle, triangle_data, instancing, world_space_data)]]" in (
+            generated
+        )
+    )
+    assert "CrossGLAnyHit anyhit_main(" in generated
     assert "anyhit void anyhit_main" not in generated
 
 
@@ -34374,7 +34400,7 @@ def test_metal_texture_proj_bias_emits_sample_with_division_and_bias():
     assert "textureProj(" not in generated_code
 
 
-def test_metal_ray_tracing_report_hit_emits_unsupported_diagnostic():
+def test_metal_report_hit_outside_an_intersection_shader_is_refused():
     code = """
     shader rt {
         struct Payload {
@@ -34391,19 +34417,17 @@ def test_metal_ray_tracing_report_hit_emits_unsupported_diagnostic():
         }
     }
     """
-    generated, refusal = metal_partial_output(
+    _generated, refusal = metal_partial_output(
         generate_code, parse_code(tokenize_code(code))
     )
 
-    assert "ray tracing intrinsic: ReportHit" in refusal
     assert (
-        "intersection acceptance is expressed through the Metal intersection return value"
-        in refusal
+        "ReportHit is not a function of a ray_closest_hit shader ('main'), "
+        "only of ray_intersection" in refusal
     )
-    assert "ReportHit(1.0, 0, attr);" not in generated
 
 
-def test_metal_ray_tracing_ignore_and_accept_hit_emit_diagnostics():
+def test_metal_ignore_and_accept_hit_decide_about_the_candidate():
     code = """
     shader rt {
         struct Payload {
@@ -34423,14 +34447,14 @@ def test_metal_ray_tracing_ignore_and_accept_hit_emit_diagnostics():
         }
     }
     """
-    generated, refusal = metal_partial_output(
-        generate_code, parse_code(tokenize_code(code))
-    )
+    generated = generate_code(parse_code(tokenize_code(code)))
 
-    assert "ray tracing intrinsic: AcceptHitAndEndSearch" in refusal
-    assert "Metal hit acceptance is controlled by intersection results" in refusal
-    assert "ray tracing intrinsic: IgnoreHit" in refusal
-    assert "Metal does not expose a direct ignore-intersection intrinsic" in refusal
+    decision = generated[
+        generated.index("uint main_decision(") : generated.index("CrossGLAnyHit anyhit")
+    ]
+    assert decision.index("return 2u;") < decision.index("return 0u;")
+    assert "crossgl_hit.accept = crossgl_decision != 0u;" in generated
+    assert "crossgl_hit.continue_search = crossgl_decision != 2u;" in generated
     assert "AcceptHitAndEndSearch();" not in generated
     assert "IgnoreHit();" not in generated
 

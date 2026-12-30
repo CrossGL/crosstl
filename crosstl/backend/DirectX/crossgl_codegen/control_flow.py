@@ -5,6 +5,7 @@ from ...common_ast import (
     ContinueNode,
 )
 from ...switch_clauses import ordered_switch_clauses
+from ..declared_conditions import declares_condition
 from ..DirectxAst import (
     IfNode,
     ReturnNode,
@@ -108,12 +109,16 @@ class ControlFlowMixin:
         code += "    " * indent + "}"
 
         if node.else_body:
-            if isinstance(node.else_body, IfNode):
+            if isinstance(node.else_body, IfNode) and not declares_condition(
+                node.else_body
+            ):
                 code += " else "
                 code += self.generate_if_statement(node.else_body, indent, is_main)
             else:
+                body = node.else_body
+                body = [body] if isinstance(body, IfNode) else body
                 code += " else {\n"
-                code += self.generate_function_body(node.else_body, indent + 1, is_main)
+                code += self.generate_function_body(body, indent + 1, is_main)
                 code += "    " * indent + "}"
 
         code += "\n"
