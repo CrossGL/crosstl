@@ -286,7 +286,9 @@ class HipAliasMixin:
             return alias
 
         self.consume("LBRACE")
-        members = self.parse_enum_members()
+        members = (
+            self.parse_scoped_enum_members() if is_scoped else self.parse_enum_members()
+        )
         self.consume("RBRACE")
 
         alias_name = tag_name
@@ -450,6 +452,10 @@ class HipAliasMixin:
                 self.advance()
             return None
 
+        with self.value_names.namespace(name_parts):
+            return self.parse_namespace_body()
+
+    def parse_namespace_body(self):
         self.consume("LBRACE")
         self.namespace_depth += 1
         statements = []

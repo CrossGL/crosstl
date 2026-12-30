@@ -4,6 +4,7 @@
 takes a capitalized name it has no declaration of for a type of a header it does not see, so it must know the values.
 """
 
+from contextlib import contextmanager
 from functools import wraps
 
 
@@ -12,6 +13,8 @@ class ValueNames:
 
     def __init__(self):
         self._scopes = [set()]
+        self._namespaces = {}
+        self._path = ()
         # The parameters read last: they are visible in the body that follows.
         self._parameters = set()
 
@@ -20,6 +23,21 @@ class ValueNames:
 
     def declare(self, *names):
         self._scopes[-1].update(name for name in names if isinstance(name, str))
+
+    @contextmanager
+    def namespace(self, parts):
+        """Reopening a namespace restores its declarations. An unnamed one leaves them visible."""
+        parent = self._path
+        depth = len(self._scopes)
+        try:
+            for part in parts:
+                if part != "::":
+                    self._path += (part,)
+                    self._scopes.append(self._namespaces.setdefault(self._path, set()))
+            yield
+        finally:
+            del self._scopes[depth:]
+            self._path = parent
 
     def note_parameters(self, parameters):
         self._parameters = {parameter["name"] for parameter in parameters}
