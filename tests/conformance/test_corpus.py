@@ -682,7 +682,8 @@ def test_committed_budgets_and_scoreboards_match_the_manifest():
     for path in sorted(run.SCOREBOARDS.glob("*.json")):
         board = json.loads(path.read_text())
         assert board["manifestSHA256"] == manifest.manifest_digest(), path.name
-        run.decode(board["cells"], data)
+        cells = run.decode(board["cells"], data)
+        assert board["pairs"] == run.pair_shares(cells, data), path.name
 
 
 def test_every_corpus_workflow_leg_has_a_committed_scoreboard():

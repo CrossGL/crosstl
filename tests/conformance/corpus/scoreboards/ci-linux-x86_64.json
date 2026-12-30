@@ -192,10 +192,10 @@
    "feasible": 240,
    "outcomes": {
     "refused": 26,
-    "sampled": 44,
-    "usable": 170
+    "sampled": 43,
+    "usable": 171
    },
-   "usableShare": 0.7083
+   "usableShare": 0.7125
   },
   "metal->spirv": {
    "feasible": 240,

@@ -131,14 +131,14 @@
    "usableShare": 0.7918
   },
   "glsl->glsl": {
-   "feasible": 595,
+   "feasible": 654,
    "outcomes": {
-    "invalid": 124,
-    "refused": 12,
-    "translator-error": 12,
+    "invalid": 177,
+    "refused": 13,
+    "translator-error": 17,
     "usable": 447
    },
-   "usableShare": 0.7513
+   "usableShare": 0.6835
   },
   "glsl->hlsl": {
    "feasible": 654,
@@ -184,14 +184,14 @@
    "usableShare": 0.2645
   },
   "hlsl->glsl": {
-   "feasible": 395,
+   "feasible": 429,
    "outcomes": {
-    "invalid": 69,
-    "refused": 154,
-    "translator-error": 12,
+    "invalid": 97,
+    "refused": 158,
+    "translator-error": 14,
     "usable": 160
    },
-   "usableShare": 0.4051
+   "usableShare": 0.373
   },
   "hlsl->hlsl": {
    "feasible": 429,
@@ -289,14 +289,14 @@
    "usableShare": 0.0211
   },
   "spirv->glsl": {
-   "feasible": 307,
+   "feasible": 344,
    "outcomes": {
-    "invalid": 42,
-    "refused": 16,
-    "translator-error": 19,
+    "invalid": 71,
+    "refused": 20,
+    "translator-error": 23,
     "usable": 230
    },
-   "usableShare": 0.7492
+   "usableShare": 0.6686
   },
   "spirv->hlsl": {
    "feasible": 344,
