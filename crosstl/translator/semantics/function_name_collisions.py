@@ -17,6 +17,7 @@ name appends ``_fn`` (then a number) to the old one and collides with no declare
 from __future__ import annotations
 
 from .. import ast as A
+from .builtin_input_reads import function_stage
 from .builtin_overload_shapes import calls_only_builtins_accept
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .hub_types import call_name
@@ -58,14 +59,20 @@ def _value_names(program):
 
 def _functions(program):
     """``(function, is_entry_point)`` for every function of ``program``."""
+    # A stage may also expose its entry at module scope. Name checks do
+    # not need a copy of the full helper list for every kernel.
+    stages = _stages(program)
+    entries = {id(getattr(stage, "entry_point", None)) for stage in stages}
     for function in getattr(program, "functions", None) or []:
-        # HIP and other multi-entry sources keep their kernels at module scope.
-        attributes = getattr(function, "attributes", None)
-        yield function, bool(attributes) and any(
-            getattr(attribute, "name", None) == "stage_entry"
-            for attribute in attributes
+        yield function, (
+            id(function) in entries
+            or function_stage(function) is not None
+            or any(
+                getattr(attribute, "name", None) == "stage_entry"
+                for attribute in getattr(function, "attributes", None) or []
+            )
         )
-    for stage in _stages(program):
+    for stage in stages:
         for function in getattr(stage, "local_functions", None) or []:
             yield function, False
         entry = getattr(stage, "entry_point", None)

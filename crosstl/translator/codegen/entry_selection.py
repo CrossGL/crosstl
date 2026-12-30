@@ -6,6 +6,7 @@ import re
 from copy import copy, deepcopy
 
 from ..ast import ASTNode, FunctionCallNode, IdentifierNode, NamedType, StageMap
+from ..entry_names import entry_name
 from ..explicit_specializations import functions_by_called_name
 from ..semantics.declared_types import _dead_functions
 from ..stage_utils import STAGE_QUALIFIER_NAMES
@@ -335,6 +336,7 @@ def prepare_entry_scoped_target(codegen, ast, entry_point):
     """
     if entry_point is None:
         return ast, None
+    entry_point = entry_name(ast, entry_point)
     scope_entry = getattr(codegen, "entry_scoped_ast", None)
     if callable(scope_entry):
         return scope_entry(ast, entry_point), None

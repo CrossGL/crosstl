@@ -16,6 +16,7 @@ from ..ast import (
     VariableNode,
     create_legacy_shader_node,
 )
+from ..entry_names import SOURCE_NAME
 from ..host_workgroup_size import (
     HOST_WORKGROUP_SIZE_ATTRIBUTE,
     HOST_WORKGROUP_SIZE_KEY,
@@ -423,15 +424,19 @@ class ParserProgramStructureMixin:
         explicit_stage_entry = self.function_has_explicit_stage_entry_attribute(
             main_function
         )
+        # An entry that the importer wrote as ``main`` keeps that name unless its own one can come back.
+        written_as_main = main_function.name == "main" and SOURCE_NAME in (
+            main_function.annotations or {}
+        )
         if explicit_stage_entry:
-            main_function.preserve_stage_entry_name = True
+            main_function.preserve_stage_entry_name = not written_as_main
             main_function.attributes = [
                 attr
                 for attr in getattr(main_function, "attributes", []) or []
                 if str(getattr(attr, "name", "")).lower() != "stage_entry"
             ]
 
-        if stage_name and not explicit_stage_entry:
+        if stage_name and (written_as_main or not explicit_stage_entry):
             main_function.name = stage_name
 
         execution_config.update(

@@ -3,6 +3,7 @@
 import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ...translator.entry_names import stage_entry_attribute
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
 from ..common_ast import InitializerListNode
 from ..compound_literals import CompoundLiteralMixin
@@ -1549,7 +1550,8 @@ class HipToCrossGLConverter(
             kernel, file_scope_off=self.fp_contract_file_scope_off
         ):
             self.emit(PRECISE_FUNCTION_ATTRIBUTE)
-        self.emit("@stage_entry")
+        written = self.format_function_declaration_name(kernel.name)
+        self.emit(f"@{stage_entry_attribute(kernel.name, written)}")
         self.emit(
             kernel_workgroup_size_attribute(self.threadgroup_size, whole_groups=True)
         )
