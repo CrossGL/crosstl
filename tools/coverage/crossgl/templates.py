@@ -411,6 +411,7 @@ CONSTRUCTS |= builtin_probes(CONSTRUCTS, "crossgl")
 FOR_LANGUAGE: dict[str, dict[str, Template]] = {
     "webgl": {"unsigned-wraparound": wraparound.probe("webgl")},
     "hlsl": {
+        "array": GLSL["array"],
         "half": Template(
             "half v = half(float(int(fin[i] * 256.0)) * 0.00390625);\noutp[i] = float(v * v);"
         ),
@@ -428,7 +429,10 @@ FOR_LANGUAGE: dict[str, dict[str, Template]] = {
             "        }\n    }\n}\n"
         ),
     },
-    # These output rows use a GLSL array probe as the native reference.
-    # Give the CrossGL program the same explicit sign rule for zero products.
-    **{language: {"array": GLSL["array"]} for language in ("glsl", "gles", "spirv")},
+    # Like HLSL above, these native arrays preserve the sign of zero products.
+    # Check the same rule in the corresponding CrossGL output programs.
+    **{
+        language: {"array": GLSL["array"]}
+        for language in ("glsl", "gles", "spirv", "slang", "wgsl")
+    },
 }
