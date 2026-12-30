@@ -26,7 +26,8 @@ ARTIFACT_CONTRACT_PREFIXES = (
     BUFFER_SIZE_PREFIX,
     BUFFER_TEXTURE_PREFIX,
 )
-MAX_ARTIFACT_CONTRACT_HEADER_BYTES = 65536
+# A file of a kernel library can record more than a thousand buffers.
+MAX_ARTIFACT_CONTRACT_HEADER_BYTES = 1 << 20
 
 
 _GLSL_ES_VERSION = re.compile(r"#version[ \t]+\d+[ \t]+es[ \t]*(?:\r?\n|\Z)")

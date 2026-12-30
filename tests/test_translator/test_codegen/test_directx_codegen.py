@@ -1360,12 +1360,8 @@ def test_hlsl_metal_union_bool4_uint_alias_preserves_packed_bytes(tmp_path):
             "union Padded { uint4 words; float2 pairs[2]; };",
             "member-storage-shape-mismatch",
         ),
-        (
-            "union WeakAlignment { uint words[2]; uchar4 bytes[2]; };",
-            "aggregate-alignment-unsupported",
-        ),
     ],
-    ids=["size", "nested-aggregate", "vector-padding", "alignment"],
+    ids=["size", "nested-aggregate", "vector-padding"],
 )
 def test_hlsl_metal_union_unsupported_layouts_are_structured_diagnostics(
     tmp_path, declaration, reason

@@ -288,6 +288,9 @@ class DirectXAggregateInitializerMixin:
             member_types = self.struct_member_types.get(mapped_type)
         if member_types is None:
             return None
+        union = self.hlsl_union_layouts.get(type_name)
+        if union is not None:  # Its members are one value of 32-bit words.
+            return [(union["storage_field"], union["storage_type"])]
         return list(member_types.items())
 
     def hlsl_struct_initializer_rendered_args(
