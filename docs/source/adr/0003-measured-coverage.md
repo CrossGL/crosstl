@@ -761,6 +761,13 @@ also queries the width and count of both compiled kernels. Missing extensions, a
 lane layout or a different subgroup shape leave the check unmeasured. Non-uniform subgroup
 arithmetic and votes require additional extensions and stay compile-only on this host.
 
+The scalar OpenCL C `round` and `rint` probes run twice on PoCL. The first dispatch
+retains the original inputs. The second exercises signed zero, positive and negative
+ties and adjacent binary32 values. The host checks both native readbacks before
+running the translation. Exact words distinguish ties away from zero for `round`
+from ties to an even integer for `rint` and preserve the sign of zero. Both
+dispatches count as one feature on the same device.
+
 The OpenCL C probes for `convert_float(int)` and its four rounding modes include both signed limits
 and positive and negative halfway values at every spacing above the exact integer range of binary32.
 The host uses integer arithmetic to choose the representable neighbor, including ties to even, and
