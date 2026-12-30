@@ -51,6 +51,7 @@ from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, element_type_node
 from .memory_pointers import WORD_VIEWS
+from .narrow_buffer_writes import writes_wide_numbers
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 from .structured_layouts import StructuredLayoutUnsupportedError
 
@@ -311,8 +312,10 @@ def _reads(function, name):
     )
 
 
-def _shared_numbers(program, stages, target, entry_points):
-    """Whether every output of ``program`` has a call that :func:`_passes_shared_number` finds.
+def _refused_entries(program, stages, target, entry_points):
+    """Whether every output of ``program`` has a kernel that is refused for a pointer in its own statements.
+
+    :func:`_passes_shared_number` and :func:`.narrow_buffer_writes.writes_wide_numbers` find them.
 
     ``entry_points`` has an output for each of its names; ``None`` stands for one output with all entry points.
     """
@@ -324,7 +327,11 @@ def _shared_numbers(program, stages, target, entry_points):
     entries = [entry for _kind, entry, _helpers, _stage in stages if entry is not None]
     if names:
         entries = [entry for entry in entries if entry.name in names]
-    found = (_passes_shared_number(entry, functions, target) for entry in entries)
+    found = (
+        _passes_shared_number(entry, functions, target)
+        or (target != "vulkan" and writes_wide_numbers(entry))
+        for entry in entries
+    )
     return bool(entries) and (all(found) if names else any(found))
 
 
@@ -332,7 +339,7 @@ def needs_word_views(program, target, entry_points=None) -> bool:
     """Whether the generator of ``target`` always refuses the first form of ``program``."""
     if not isinstance(program, A.ShaderNode):
         return False
-    if target in ("directx", "opengl", "vulkan") and _shared_numbers(
+    if target in ("directx", "opengl", "vulkan") and _refused_entries(
         program, stage_entries(program), target, entry_points
     ):
         return True

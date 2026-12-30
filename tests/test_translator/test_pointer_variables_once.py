@@ -1,5 +1,7 @@
 """Programs whose pointers no HLSL, GLSL or SPIR-V generator writes itself get their final form at the first try."""
 
+import struct
+
 import pytest
 
 import crosstl
@@ -63,6 +65,23 @@ kernel void count(device uint* result [[buffer(0)]], constant uint& n [[buffer(1
   result[2] = range.first + range.last[1];
 }
 """
+# Tensors as ggml passes them: bytes, and rows of floats at a byte offset.
+BYTES = """
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void twice(
+    device char* dst [[buffer(0)]],
+    device const char* src [[buffer(1)]],
+    constant uint& stride [[buffer(2)]],
+    uint i [[thread_position_in_grid]]) {
+  device const float4* from = (device const float4*)(src + i * stride);
+  device float* to = (device float*)((device char*)dst + i * stride);
+  to[0] = from->x * 2.0f;
+  ((device float4*)(dst + i * stride))->yz = from->yz;
+  *((device uint*)(dst + i * stride) + 3) = 7u + i;
+}
+"""
 PLAIN = """
 kernel void copy(device char* to [[buffer(0)]], device const char* from [[buffer(1)]], uint i [[thread_position_in_grid]]) {
   to[i] = from[i];
@@ -112,6 +131,16 @@ def test_the_address_of_a_threadgroup_number(tmp_path, imports, target):
     buffers = [("I", [0, 0, 0]), ("I", [5])]
     values = kernel_values(tmp_path, SHARED, target, buffers, 1)
     assert list(values[0]) == [12, 6, 15]
+    assert not any(imports)
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_floats_in_a_buffer_of_bytes(tmp_path, imports, target):
+    rows = struct.pack("<8f", 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5)
+    buffers = [("b", [0] * 32), ("b", list(struct.unpack("32b", rows))), ("I", [16])]
+    values = kernel_values(tmp_path, BYTES, target, buffers, 2)
+    written = struct.pack("<3fI3fI", 3.0, 2.5, 3.5, 7, 11.0, 6.5, 7.5, 8)
+    assert struct.pack("32b", *values[0]) == written
     assert not any(imports)
 
 
