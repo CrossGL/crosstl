@@ -47,6 +47,7 @@ from ..semantics.hub_types import call_name
 from ..semantics.local_bindings import local_bindings
 from ..semantics.rewrite import child_values, clone
 from .generic_pointer_deduction import structured_buffer_element_type
+from .hlsl_entry_arguments import entry_argument_owners
 from .stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 
 __all__ = [
@@ -289,6 +290,10 @@ class _Context:
         name = identifier.name
         if name in self.parameters:
             return self.parameters[name]
+        if self.spec.is_entry:
+            argument = self.program.arguments.get((self.spec.original.name, name))
+            if argument is not None:
+                return argument
         return self.program.module_declaration(name, self.spec.stage)
 
     def where(self, declaration):
@@ -540,6 +545,8 @@ class _Program:
         self.order = []
         self.call_specs = {}
         self.module = {}
+        # The module declarations that were parameters of a kernel. Two kernels can name theirs alike.
+        self.arguments = {}
         self.stage_scopes = {}
         self.containers = (
             [(ast.functions, None)] if isinstance(ast.functions, list) else []
@@ -556,9 +563,12 @@ class _Program:
             self.declare_module(self.module, constant, "constant")
         for variable in getattr(ast, "global_variables", None) or []:
             self.declare_module(self.module, variable, "global")
+            self.declare_arguments(variable, [variable])
         for cbuffer in getattr(ast, "cbuffers", None) or []:
-            for member in getattr(cbuffer, "members", None) or []:
+            members = getattr(cbuffer, "members", None) or []
+            for member in members:
                 self.declare_module(self.module, member, "constant")
+            self.declare_arguments(cbuffer, members)
         for stage in self.stages():
             scope = {}
             for variable in getattr(stage, "local_variables", None) or []:
@@ -593,6 +603,13 @@ class _Program:
             return
         scope[name] = declaration
         self.where[id(declaration)] = where
+
+    def declare_arguments(self, node, declarations):
+        """Note that ``declarations`` were parameters of the kernels that ``node`` belongs to."""
+        for kernel in entry_argument_owners(node):
+            for declaration in declarations:
+                name = getattr(declaration, "name", None)
+                self.arguments[kernel, name] = declaration
 
     def module_declaration(self, name, stage):
         if stage is not None:

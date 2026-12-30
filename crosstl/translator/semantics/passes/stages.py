@@ -114,6 +114,7 @@ from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
+from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = ["run"]
 
@@ -136,6 +137,9 @@ def run(program, report, entry_point=None) -> None:
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
     return_output_structures(program, report.target)
+    if report.target == "metal" and report.source in {"cuda", "hip"}:
+        # A pointer to a pointer has two address spaces, and the inner one follows from what the helper writes.
+        pass_workgroup_arrays(program)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_quad_inputs(program, report.target)
     lower_metal_dispatch_inputs(program, report.source, report.target)
