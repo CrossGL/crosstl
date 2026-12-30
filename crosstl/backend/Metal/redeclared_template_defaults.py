@@ -144,4 +144,4 @@ def _unnamed_type(
             rf"\b{re.escape(name)}\b(?!.*\b{re.escape(name)}\b)", "", declaration
         )
     words = _TOKEN_RE.findall(declaration)
-    return " ".join(positions.get(word, word) for word in words)
+    return " ".join(positions[word] if word in positions else word for word in words)

@@ -113,7 +113,7 @@ def _qualified(preprocessor: Any, alias: TraitAliasTemplate, owned: set) -> tupl
             and not preprocessor._is_metal_scalar_or_vector_type(name)
         ):
             return alias, False
-    target = _NAME_RE.sub(
-        lambda match: names.get(match.group(0), match.group(0)), alias.target
-    )
+        else:
+            names[name] = name
+    target = _NAME_RE.sub(lambda match: names[match.group(0)], alias.target)
     return replace(alias, target=target), True
