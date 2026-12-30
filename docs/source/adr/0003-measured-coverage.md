@@ -238,10 +238,14 @@ its own block of 64 words. The host checks these masks against the binary32 inpu
 crediting the translation. A bad reference leaves the result unmeasured and directs the probe report
 to the first mismatched lane and component.
 
-The GLSL and Rust comparisons of two float triples use the same three output blocks. Each
+The GLSL, GLSL ES and Rust comparisons of two float triples use the same three output blocks. Each
 component sees the two signs of zero, equal nonzero values and adjacent binary32 values.
 After the first nine values, the input stays random. The host checks each comparison so it
 can detect a strict comparison replaced by an inclusive one even when both shaders agree.
+
+For GLSL ES the direct device check and the Vulkan pair checks share these inputs and
+expected masks, including `isinf` and `isnan`. A linked program that fails the native
+mask check retains its link result and earns no runtime comparison.
 
 On lavapipe the Rust scalar and Vec3 probes use the same classification boundaries. The Rust normal
 and subnormal checks also use both ends of the subnormal range. Vec3, Quat and Mat4 reductions
