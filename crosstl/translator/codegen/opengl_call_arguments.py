@@ -90,6 +90,35 @@ class OpenGLCallArgumentMixin:
             self, expression, self.glsl_source_expression_type_uncached
         )
 
+    def glsl_source_identifier_type(self, name):
+        """Resolve a name before resource specialization changed the helper signature."""
+        binding = self.glsl_storage_pointer_aliases().get(name)
+        if binding is not None and binding.get("kind") == "storage-pointer-array":
+            source_element_type = binding.get("source_element_type") or binding.get(
+                "element_type"
+            )
+            extent = binding.get("extent")
+            if source_element_type and isinstance(extent, int) and extent > 0:
+                return f"{self.type_name_string(source_element_type)}*[{extent}]"
+        known = (
+            self.local_variable_source_types.get(name)
+            or self.local_variable_types.get(name)
+            or self.glsl_constant_types.get(name)
+            or self.glsl_buffer_block_variable_types.get(name)
+            or self.global_variable_types.get(name)
+            or self.glsl_builtin_identifier_result_type(name)
+        )
+        if known is None and binding and binding.get("kind") == "storage-pointer":
+            # Specialization removes this parameter. Calls forwarded by
+            # its helper still need the original pointer type to choose
+            # between overloads with different pointees.
+            element = binding.get("view_element_type") or binding.get(
+                "source_element_type"
+            )
+            if element:
+                return f"{self.type_name_string(element)}*"
+        return known
+
     def glsl_source_expression_type_uncached(self, expression):
         if expression is None:
             return None
@@ -105,33 +134,7 @@ class OpenGLCallArgumentMixin:
             hasattr(expression, "__class__")
             and "IdentifierNode" in str(expression.__class__)
         ):
-            name = getattr(expression, "name", None)
-            binding = self.glsl_storage_pointer_aliases().get(name)
-            if binding is not None and binding.get("kind") == ("storage-pointer-array"):
-                source_element_type = binding.get("source_element_type") or binding.get(
-                    "element_type"
-                )
-                extent = binding.get("extent")
-                if source_element_type and isinstance(extent, int) and extent > 0:
-                    return f"{self.type_name_string(source_element_type)}*[{extent}]"
-            known = (
-                self.local_variable_source_types.get(name)
-                or self.local_variable_types.get(name)
-                or self.glsl_constant_types.get(name)
-                or self.glsl_buffer_block_variable_types.get(name)
-                or self.global_variable_types.get(name)
-                or self.glsl_builtin_identifier_result_type(name)
-            )
-            if known is None and binding and binding.get("kind") == "storage-pointer":
-                # Specialization removes this parameter. Calls forwarded by
-                # its helper still need the original pointer type to choose
-                # between overloads with different pointees.
-                element = binding.get("view_element_type") or binding.get(
-                    "source_element_type"
-                )
-                if element:
-                    return f"{self.type_name_string(element)}*"
-            return known
+            return self.glsl_source_identifier_type(getattr(expression, "name", None))
         if isinstance(expression, ArrayAccessNode):
             pointer_view_plan = self.glsl_fixed_array_vector_pointer_view_access_plan(
                 expression
