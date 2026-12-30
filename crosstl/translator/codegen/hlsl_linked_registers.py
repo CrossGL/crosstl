@@ -37,6 +37,7 @@ _ELEMENT = re.compile(
     r"(?::\s*(?P<semantic>[A-Za-z_]\w*?)(?P<index>\d*)\s*)?;?\s*"
 )
 _STREAM = re.compile(r"\b(?:Point|Line|Triangle)Stream\s*<\s*(\w+)\s*>")
+_OUTPUT = re.compile(r"(?:\w+\s+)*?out\s+([A-Za-z_]\w*)\s+\w+")
 _PATCH = re.compile(r"\b(?:InputPatch|OutputPatch)\s*<\s*(\w+)\s*,[^>]*>")
 _PRIMITIVE = re.compile(
     r"\b(?:point|line|triangle|lineadj|triangleadj)\s+(\w+)\s+\w+\s*\["
@@ -50,6 +51,8 @@ _SOURCES = {
     "GS": ("DS", "VS"),
     "PS": ("GS", "DS", "VS"),
 }
+# These take an input itself, not a copy of it.
+_INPUT_ONLY = re.compile(r"\b(?:EvaluateAttribute|GetAttribute)\w+")
 # What the rasterizer or the input assembler makes for a stage, when the one before does not write it.
 _GENERATED = frozenset(
     "SV_ISFRONTFACE SV_PRIMITIVEID SV_SAMPLEINDEX SV_COVERAGE SV_INNERCOVERAGE SV_BARYCENTRICS SV_VIEWID "
@@ -146,8 +149,12 @@ def _output_structure(entry, structs):
     """The name of the only structure that ``entry`` writes, or ``None``."""
     if entry.stage == "GS":
         names = {match[1] for match in map(_STREAM.search, entry.parameters) if match}
-        return names.pop() if len(names) == 1 else None
-    return entry.result if entry.result in structs else None
+    else:
+        names = {
+            match[1] for match in map(_OUTPUT.fullmatch, entry.parameters) if match
+        }
+        names = ({entry.result} | names) & structs.keys()
+    return names.pop() if len(names) == 1 else None
 
 
 def _with_interpolation(element, interpolation):
@@ -255,7 +262,10 @@ def _written(entry, structs):
     elif entry.semantic:
         elements.append(_element(f"{entry.result} result : {entry.semantic}"))
     for parameter in entry.parameters:
-        if re.match(r"(?:\w+\s+)*?out\s", parameter):
+        held = _OUTPUT.fullmatch(parameter)
+        if held and held[1] in structs:
+            elements += structs[held[1]].elements or [None]
+        elif re.match(r"(?:\w+\s+)*?out\s", parameter):
             elements.append(_element(parameter))
     return None if None in elements else elements
 
@@ -302,7 +312,7 @@ def _linked(code, entries, structs, reader):
                 orders.append(order)
         if orders:
             return (
-                _declared(code, structs, reader, inputs, orders)
+                _declared(code, structs, reader, inputs, orders[0])
                 if len(orders) == 1
                 else None
             )
@@ -341,39 +351,65 @@ def _order(written, read):
     return None
 
 
-def _declared(code, structs, reader, inputs, orders):
-    """``code`` with the declarations of the one order in ``orders``."""
-    order = orders[0]
+def _declared(code, structs, reader, inputs, order, spread=frozenset()):
+    """``code`` with the inputs of ``reader`` in ``order``.
+
+    The structures of the inputs in ``spread`` become locals, filled from a parameter for each member.
+    """
     owners = {
         element.semantic: number
         for number, (_, _, elements) in enumerate(inputs)
         for element in elements
     }
-    read = {element.semantic for _, _, elements in inputs for element in elements}
     names = {element.name for _, _, elements in inputs for element in elements}
     # A parameter would hide what the body names alike.
     finish = code.find("\n}", reader.end)
-    names.update(re.findall(r"[A-Za-z_]\w*", code[reader.start : finish]))
+    body = code[reader.start : finish]
+    names.update(re.findall(r"[A-Za-z_]\w*", body))
     groups = []  # ``[number of the input, declarations]`` in the new order.
-    waiting = []
+    waiting, copies = [], []
     for element in order:
-        if element.semantic not in read:
+        owner = owners.get(element.semantic)
+        if owner is None:
             waiting.append(_unread(element, names))
             continue
-        owner = owners[element.semantic]
         struct = inputs[owner][1]
         if groups and groups[-1][0] == owner:
             groups[-1][1] += [*waiting, element]
-        elif struct is None:
+        elif struct is None or owner in spread:
             groups += [[None, [unread]] for unread in waiting]
-            groups.append([owner, [element]])
+            if struct is None:
+                groups.append([owner, [element]])
+            else:
+                local = inputs[owner][0].split()[-1]
+                parameter = _named(element, names, f"{local}_{element.name}")
+                copies.append(f"    {local}.{element.name} = {parameter.name};\n")
+                groups.append([None, [parameter]])
         else:
             groups.append([owner, [*waiting, element]])
         waiting = []
     numbers = [number for number, _ in groups if number is not None]
-    if len(set(numbers)) != len(numbers):
-        return None  # Two structures whose members alternate.
+    fixed = {number for number in numbers if numbers.count(number) > 1}
+    fixed |= {
+        number
+        for number, elements in groups
+        if number is not None
+        and inputs[number][1] is not None
+        and not _same(elements, inputs[number][2])
+        and not _may_change(code, structs, reader, inputs[number][1])
+    }
+    if fixed:
+        # Members of two inputs alternate, or something else needs the structure as it is.
+        if reader.stage != "PS" or _INPUT_ONLY.search(body):
+            return None
+        return _declared(code, structs, reader, inputs, order, spread | fixed)
     edits = []
+    for number in spread:
+        parameter, name, _ = inputs[number]
+        copies.insert(0, f"    {name} {parameter.split()[-1]};\n")
+    if copies:
+        start = code.index("{\n", reader.end) + 2
+        edits.append((start, start, "".join(copies)))
     parameters = [
         parameter
         for parameter in reader.parameters
@@ -387,31 +423,39 @@ def _declared(code, structs, reader, inputs, orders):
         parameter, name, before = inputs[number]
         ordered.append(parameter)
         if name is not None and not _same(elements, before):
-            if not _may_change(code, structs, reader, name):
-                return None
-            body = "".join(f"{_member(element)}\n" for element in elements)
-            edits.append((structs[name].start, structs[name].end, body))
+            members = "".join(f"{_member(element)}\n" for element in elements)
+            edits.append((structs[name].start, structs[name].end, members))
     edits.append((reader.start, reader.end, ", ".join([*ordered, *parameters])))
     return _edited(code, edits)
 
 
-def _unread(element, names):
-    """``element`` of the stage before under a name that the reader does not use."""
-    name = element.name
+def _named(element, names, name):
+    """``element`` as an input called ``name``, or alike when ``names`` holds that already."""
     while name in names:
         name += "_"
     names.add(name)
     text = re.sub(
         rf"\b{re.escape(element.name)}\b(?=\s*(?:\[\w+\]\s*)*:)", name, element.text
     )
-    if element.interpolation == ("nointerpolation",) and "nointerpolation" not in text:
-        text = re.sub(
-            rf"\b{re.escape(element.shape[0])}(?=\s+{name}\b)",
-            f"nointerpolation {element.shape[0]}",
-            text,
-        )
-    text = re.sub(r"^(\s*)(?:out\s+)", r"\1", text)
+    text = re.sub(r"\bout\s+", "", text, count=1)
     return element._replace(text=text, name=name)
+
+
+def _unread(element, names):
+    """``element`` of the stage before under a name that the reader does not use."""
+    found = _named(element, names, element.name)
+    if (
+        element.interpolation == ("nointerpolation",)
+        and "nointerpolation" not in found.text
+    ):
+        kind = re.escape(element.shape[0])
+        text = re.sub(
+            rf"\b{kind}(?=\s+{found.name}\b)",
+            f"nointerpolation {element.shape[0]}",
+            found.text,
+        )
+        return found._replace(text=text)
+    return found
 
 
 def _parameter(element):
