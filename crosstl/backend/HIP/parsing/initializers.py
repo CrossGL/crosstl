@@ -1,5 +1,11 @@
 """new expressions, initializer lists, string, character and user-defined literals, designated initializers, casts and argument lists in the HIP parser."""
 
+from ...CUDA.parenthesized_values import (
+    MAX_TOKENS,
+    declared_names,
+    ends_expression,
+    parenthesized_name,
+)
 from ..HipAst import (
     BinaryOpNode,
     DesignatedInitializerNode,
@@ -9,6 +15,10 @@ from ..HipAst import (
     TernaryOpNode,
     UnaryOpNode,
 )
+
+
+def _words(tokens):
+    return [token.value for token in tokens if token.type != "NEWLINE"]
 
 
 class HipInitializerMixin:
@@ -167,9 +177,27 @@ class HipInitializerMixin:
             return f"{expr.op}{self.expression_to_text(expr.operand)}"
         return str(expr)
 
+    def names_value_in_parentheses(self):
+        """Whether the ``N`` of ``(N) - 1`` is one of a value, or ``None`` when the declarations do not tell."""
+        start = self.skip_newlines_at_pos(self.pos + 1)
+        if start >= len(self.tokens) or self.tokens[start].type not in {
+            "IDENTIFIER",
+            "SCOPE",
+        }:
+            return None
+        if self.names is None:
+            self.names = declared_names(_words(self.tokens))
+        words = _words(self.tokens[self.pos : self.pos + MAX_TOKENS])
+        name = parenthesized_name(words)
+        values, types = self.names
+        return True if name in values else False if name in types else None
+
     def is_cast_expression(self):
         if not self.match("LPAREN"):
             return False
+        is_value = self.names_value_in_parentheses()
+        if is_value is not None:
+            return not is_value
 
         type_start = self.skip_newlines_at_pos(self.pos + 1)
         type_end = self.skip_type_at_pos(
@@ -180,8 +208,7 @@ class HipInitializerMixin:
             type_end is not None
             and type_end + 1 < len(self.tokens)
             and self.tokens[type_end].type == "RPAREN"
-            and self.tokens[type_end + 1].type
-            in {"COLON", "COMMA", "RPAREN", "SEMICOLON"}
+            and ends_expression(self.tokens[type_end + 1].value)
         ):
             return False
         if self.is_unknown_identifier_cast_followed_by_ambiguous_unary(

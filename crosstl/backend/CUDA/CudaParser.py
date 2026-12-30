@@ -422,6 +422,8 @@ class CudaParser(
             tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
         )
         self.tokens = tokens
+        # The names of :func:`.parenthesized_values.declared_names`, once a cast asks for them.
+        self.names = None
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
         self.pragma_pack = PragmaPack()

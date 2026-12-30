@@ -11,6 +11,12 @@ from ..CudaAst import (
     TernaryOpNode,
     UnaryOpNode,
 )
+from ..parenthesized_values import (
+    MAX_TOKENS,
+    declared_names,
+    ends_expression,
+    parenthesized_name,
+)
 
 
 class CudaInitializerMixin:
@@ -84,9 +90,27 @@ class CudaInitializerMixin:
         value = self.parse_expression()
         return DesignatedInitializerNode(designators, value)
 
+    def names_value_in_parentheses(self):
+        """Whether the ``N`` of ``(N) - 1`` is one of a value, or ``None`` when the declarations do not tell."""
+        index = self.current_index
+        if index + 1 >= len(self.tokens) or self.tokens[index + 1][0] not in {
+            "IDENTIFIER",
+            "SCOPE",
+        }:
+            return None
+        if self.names is None:
+            self.names = declared_names([token[1] for token in self.tokens])
+        words = [token[1] for token in self.tokens[index : index + MAX_TOKENS]]
+        name = parenthesized_name(words)
+        values, types = self.names
+        return True if name in values else False if name in types else None
+
     def is_cast_expression(self):
         if self.current_token[0] != "LPAREN":
             return False
+        is_value = self.names_value_in_parentheses()
+        if is_value is not None:
+            return not is_value
 
         saved_index = self.current_index
         try:
@@ -138,7 +162,9 @@ class CudaInitializerMixin:
                     self.eat(self.current_token[0])
                 self.eat("RBRACKET")
 
-            return self.current_token[0] == "RPAREN"
+            return self.current_token[0] == "RPAREN" and not ends_expression(
+                self.tokens[self.current_index + 1][1]
+            )
         finally:
             self.current_index = saved_index
             self.current_token = self.tokens[self.current_index]

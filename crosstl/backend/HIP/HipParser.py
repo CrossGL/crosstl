@@ -497,6 +497,8 @@ class HipParser(
         )
         self.namespace_declarations = []
         self.tokens = tokens
+        # The names of :func:`~..CUDA.parenthesized_values.declared_names`, once a cast asks for them.
+        self.names = None
         self.pos = 0
         self.current_token = self.tokens[0] if tokens else None
         self.block_depth = 0
