@@ -1393,9 +1393,10 @@ class HLSLCodeGen(
             value = self.literal_int_value(record["value"], self.literal_int_constants)
             if value is not None:
                 self.literal_int_constants[record["name"]] = value
-        self.literal_int_constants.update(
-            self.referenced_hlsl_glsl_builtin_int_constants(ast)
-        )
+        # The same set of referenced GLSL limits sizes arrays and supplies
+        # their declarations below. Keep it local to this generation attempt.
+        builtin_limits = self.referenced_hlsl_glsl_builtin_int_constants(ast)
+        self.literal_int_constants.update(builtin_limits)
         self.hlsl_texture_offset_global_constants = (
             self.collect_hlsl_texture_offset_global_constants(
                 getattr(ast, "constants", [])
@@ -1844,7 +1845,9 @@ class HLSLCodeGen(
         )
         code += self.generate_constants(ast, leading_constants)
         code += self.generate_directx_specialization_constant_globals()
-        code += self.generate_hlsl_glsl_builtin_constant_declarations(ast)
+        code += self.generate_hlsl_glsl_builtin_constant_declarations(
+            ast, referenced=builtin_limits
+        )
         code += self.generate_hlsl_ordered_struct_declarations(structs)
         storage_helper_offset = len(code)
         code += self.generate_constants(ast, struct_dependent_constants)
@@ -1856,7 +1859,7 @@ class HLSLCodeGen(
 
         self.keep_program_functions(ast)
         self.hlsl_atomic_resources.prepare(ast)
-        self.storage_parameter_texels.prepare(ast)
+        self.storage_parameter_texels.prepare(ast, walk=self.walk_ast)
         comparison_texture_names, comparison_sampler_names = (
             self.collect_comparison_resources(ast)
         )

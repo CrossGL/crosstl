@@ -203,3 +203,49 @@ def test_subgroup_retry_analyzes_the_rewritten_body_each_time(monkeypatch):
     assert generator.hlsl_program_functions is None
     assert generator.generate_stage(shader, "compute") == expected
     assert len(set(attempts)) == 4
+
+
+def test_glsl_limit_references_are_read_once_per_program(monkeypatch):
+    generator = HLSLCodeGen()
+    scans = []
+    collect = generator.referenced_hlsl_glsl_builtin_int_constants
+
+    def record(ast):
+        limits = collect(ast)
+        scans.append(limits.copy())
+        return limits
+
+    monkeypatch.setattr(generator, "referenced_hlsl_glsl_builtin_int_constants", record)
+    uses_limit = COMPUTE.replace("v * 2.0", "v * float(gl_MaxImageUnits)")
+    first = generator.generate(crosstl.translator.parse(uses_limit))
+    second = generator.generate(crosstl.translator.parse(COMPUTE))
+    assert first.count("static const int gl_MaxImageUnits = 8;") == 1
+    assert "gl_MaxImageUnits" not in second
+    assert scans == [{"gl_MaxImageUnits": 8}, {}]
+
+
+@pytest.mark.parametrize(
+    ("source", "function"), [(COMPUTE, "twice("), (SAMPLED, "shade(")]
+)
+def test_without_storage_image_parameters_no_texel_call_site_walk(
+    source, function, monkeypatch
+):
+    from crosstl.translator.codegen import storage_parameter_texels as texels
+
+    walks = []
+    original = texels.walk_ast_values
+
+    def record(root):
+        walks.append(root)
+        return original(root)
+
+    def unexpected_join(*args, **kwargs):
+        pytest.fail("no storage image parameters to connect")
+
+    monkeypatch.setattr(
+        texels.StorageParameterTexels, "_join_call_sites", unexpected_join
+    )
+    monkeypatch.setattr(texels, "walk_ast_values", record)
+    generator = HLSLCodeGen()
+    assert function in generator.generate(crosstl.translator.parse(source))
+    assert not walks
