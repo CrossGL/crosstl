@@ -117,21 +117,22 @@ def test_hlsl_and_slang_declare_a_static_global_of_the_aliased_type(
     tmp_path, source, backend
 ):
     code = _flat(_translate(tmp_path, source, backend))
-    assert "static float scratch;" in code
+    value = " = float(2)" if source is STAGE_ALIAS else ""
+    declaration = f"static float scratch{value};"
+    assert declaration in code
     # The declaration is the first mention of the variable.
-    assert code.index("scratch") == code.index("static float scratch;") + len(
-        "static float "
-    )
+    assert code.index("scratch") == code.index(declaration) + len("static float ")
 
 
 @pytest.mark.parametrize("source", [PROGRAM_ALIAS, STAGE_ALIAS])
 def test_glsl_declares_the_variable_at_module_scope(tmp_path, source):
     code = _translate(tmp_path, source, "opengl")
-    assert "float scratch = 0.0;" in _flat(code)
+    value = "float(2)" if source is STAGE_ALIAS else "0.0"
+    assert f"float scratch = {value};" in _flat(code)
     _glslang(tmp_path, code, "comp")
 
 
-def test_stage_alias_initializer_runs_at_the_start_of_the_entry(tmp_path):
+def test_stage_alias_initializer_is_kept(tmp_path):
     code = _flat(_translate(tmp_path, STAGE_ALIAS, "directx"))
     assert "scratch = float(2);" in code
     assert "real" not in code

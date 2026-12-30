@@ -7,6 +7,7 @@ template as one CrossGL generic, so the aggregate call became the library operat
 in the template body called the template again, which the Metal generator refused as recursion.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -124,7 +125,7 @@ def test_template_hostile_targets_keep_their_instances(tmp_path, backend):
     assert "simd_shuffle_down_half" in output
 
 
-@pytest.mark.parametrize("backend", ["metal", "cgl"])
+@pytest.mark.parametrize("backend", ["metal", "cgl", "directx", "opengl"])
 def test_template_competing_with_the_library_for_scalars_is_refused(tmp_path, backend):
     # The Metal compiler reports this call as ambiguous.
     extra = "\ntemplate <typename T>\nT simd_sum(T x) { return x + T(1); }\n"
@@ -132,15 +133,35 @@ def test_template_competing_with_the_library_for_scalars_is_refused(tmp_path, ba
         _translate(tmp_path, _source(extra, "simd_sum(best.val)"), backend)
 
 
-@pytest.mark.parametrize("backend", ["metal", "cgl"])
-def test_concrete_overload_of_the_same_struct_is_not_outranked(tmp_path, backend):
-    # C++ selects the non-template for Pair<float>; that ranking is not proven here.
+@pytest.mark.parametrize("backend", ["metal", "cgl", "directx"])
+def test_concrete_overload_of_the_same_struct_is_called(tmp_path, backend):
+    # C++ selects the function that is no template for Pair<float>, and the template for Pair<half>.
     extra = (
         "\ninline Pair<float> simd_shuffle_down(Pair<float> data, ushort delta) {\n"
         "  return data;\n}\n"
     )
-    with pytest.raises(MetalTemplateSpecializationError, match="unproven"):
-        _translate(tmp_path, _source(extra), backend)
+    code = _translate(tmp_path, _source(extra), backend)
+
+    assert re.search(r"neighbor = simd_shuffle_down(_fn)?\(best", code)
+    assert re.search(r"neighbor = simd_shuffle_down_half(_fn)?\(best", code)
+
+
+@pytest.mark.parametrize("backend", ["metal", "directx"])
+def test_each_call_gets_the_library_function_or_the_template(tmp_path, backend):
+    source = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> T simd_shuffle_down(T data, int delta) { return data * T(100); }
+template <typename T> T twice(T x) { return simd_shuffle_down(x, ushort(1)) + simd_shuffle_down(x, 1); }
+kernel void k(device float* v [[buffer(0)]], uint lane [[thread_index_in_simdgroup]]) {
+  v[lane] = simd_shuffle_down(v[lane], ushort(1)) + simd_shuffle_down(v[lane], 1) + twice(v[lane]);
+}
+"""
+    code = _translate(tmp_path, source, backend)
+
+    library = {"metal": r"simd_shuffle_down\(", "directx": r"WaveReadLaneAt\("}[backend]
+    assert len(re.findall(library, code)) == 2
+    # Its definition, the prototype that HLSL has, and two calls.
+    assert len(re.findall(r"simd_shuffle_down_float(?:_fn)?\(", code)) in (3, 4)
 
 
 def test_simd_group_names_cover_the_importer_wave_intrinsics():

@@ -10,11 +10,17 @@ import re
 
 import pytest
 
+from crosstl.backend.Metal.identifier_index import (
+    called_identifiers,
+    identifier_index,
+    mentioned_identifiers,
+)
 from crosstl.backend.Metal.preprocessing.support import (
     _keyword_before,
     _MetalFreeOperatorDefinition,
 )
-from crosstl.backend.Metal.preprocessor import SCAN_STOP_RE, MetalPreprocessor
+from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+from crosstl.project.pipeline import _canonical_metal_function_fingerprint_text
 
 FRAGMENTS = [
     "int",
@@ -161,38 +167,117 @@ def test_identifier_read_matches_character_loop():
             ) == reference_read_identifier(source, start)
 
 
+def reference_identifiers(preprocessor, code, spans, start, end):
+    i = start
+    while i < end:
+        if code[i] in "\"'":
+            i += preprocessor._read_string(code, i)[1]
+        elif code.startswith("//", i):
+            line_end = code.find("\n", i)
+            i = end if line_end == -1 else line_end + 1
+        elif code.startswith("/*", i):
+            close = code.find("*/", i + 2)
+            i = end if close == -1 else close + 2
+        elif code[i].isalpha() or code[i] == "_":
+            name, consumed = reference_read_identifier(code, i)
+            if not any(first <= i < last for first, last in spans):
+                yield i, name
+            i += consumed
+        else:
+            i += 1
+
+
 @pytest.mark.parametrize("seed", range(3))
-def test_scan_stop_is_the_first_position_a_scanner_acts_on(seed):
+def test_identifier_index_matches_a_character_scan(seed):
     rng = random.Random(seed)
     preprocessor = MetalPreprocessor()
-    for source in generated_sources(seed + 11, count=150):
-        span_lists = []
-        for _ in range(2):
-            spans = []
-            for _ in range(rng.randint(0, 4)):
-                start = rng.randint(0, len(source))
-                spans.append((start, rng.randint(start, len(source))))
-            if rng.random() < 0.5:
-                spans.sort()
-            span_lists.append(spans)
-        boundaries = {
-            position for spans in span_lists for span in spans for position in span
-        }
-        for start in range(len(source) + 1):
-            candidates = [
-                position
-                for position in range(start, len(source))
-                if SCAN_STOP_RE.match(source[position])
-            ]
-            candidates += [boundary for boundary in boundaries if boundary >= start]
-            expected = min(candidates, default=len(source))
-            assert preprocessor._next_scan_stop(source, start, *span_lists) == expected
+    for source in generated_sources(seed + 11):
+        index = identifier_index(source)
+        found = list(reference_identifiers(preprocessor, source, [], 0, len(source)))
+        assert list(zip(index.starts, index.names)) == found
+        assert mentioned_identifiers(source) == {name for _, name in found}
+        assert called_identifiers(source) == tuple(
+            (name, start)
+            for start, name in found
+            if source[start + len(name) :].lstrip().startswith("(")
+        )
+        # Spans of declarations start and end at identifiers here, as the preprocessor's do between tokens.
+        places = [start for start, _ in found] + [len(source)]
+        spans = [sorted(rng.choices(places, k=2)) for _ in range(rng.randint(0, 4))]
+        start, end = sorted(rng.choices(places, k=2))
+        within = list(reference_identifiers(preprocessor, source, spans, start, end))
+        assert list(index.outside(spans, start, end)) == within
+        names = {"for", "x", "missing"}
+        assert index.places(names, start, end) == [
+            (place, name)
+            for place, name in found
+            if name in names and start <= place < end
+        ]
 
 
-def test_scan_stop_accepts_any_character_a_scanner_can_read():
-    for character in map(chr, range(0x110000)):
-        if character in "\"'/" or character.isalpha() or character == "_":
-            assert SCAN_STOP_RE.match(character), repr(character)
+def reference_read_string(text, start):
+    i = start + 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == text[start]:
+            return text[start : i + 1], i - start + 1
+        i += 1
+    return text[start:], len(text) - start
+
+
+def reference_strip_metal_attributes(text):
+    result = ""
+    i = 0
+    while i < len(text):
+        if text.startswith("[[", i):
+            end = text.find("]]", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+            continue
+        result += text[i]
+        i += 1
+    return result
+
+
+def test_literals_and_attributes_are_read_like_the_character_loops():
+    preprocessor = MetalPreprocessor()
+    rng = random.Random(5)
+    pieces = ['"', "'", "\\", "a", "[", "]", "[[", "]]", "\n", "b c"]
+    for _ in range(2000):
+        text = "".join(rng.choices(pieces, k=rng.randint(1, 12)))
+        assert preprocessor._strip_metal_attributes(
+            text
+        ) == reference_strip_metal_attributes(text), text
+        for quote in "\"'":
+            source = quote + text
+            assert preprocessor._read_string(source, 0) == reference_read_string(
+                source, 0
+            ), source
+
+
+@pytest.mark.parametrize(
+    "same",
+    [
+        "int f ( ) { return a+++b ; } // end",
+        "int f(){return a ++ /* add */ + b;}",
+        "int\nf()\n{\n  return a++ + b;\n}",
+    ],
+)
+def test_function_fingerprints_ignore_layout_only(same):
+    fingerprint = _canonical_metal_function_fingerprint_text
+    assert fingerprint(same) == fingerprint("int f() { return a++ + b; }")
+    for other in (
+        "int f() { return a + ++b; }",
+        "int f() { return a++ + 'b'; }",
+        "int f() { return a++ + 1.5e+3; }",
+        "int f() { return a++ + 1.5e + 3; }",
+    ):
+        assert fingerprint(same) != fingerprint(other)
+    assert fingerprint('" a"') != fingerprint('"a"')
+    assert fingerprint("1.5e+3") != fingerprint("1.5e + 3")
 
 
 def test_constexpr_index_is_shared_but_its_containers_are_not():

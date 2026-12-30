@@ -3,9 +3,9 @@
 Deduction matches a parameter type against the type of the call argument
 ([temp.deduct.call]).  Two spellings of the same type must therefore compare
 equal: a struct-scoped member alias such as ``Frag_float_8_8::frag_type`` denotes
-the type it names, and a Metal vector shorthand such as ``half2`` is
-``metal::vec<half, 2>`` (Metal Shading Language Specification, section 2.2,
-Vector Data Types).
+the type it names, and a Metal vector or matrix shorthand such as ``half2`` or
+``float3x2`` is ``metal::vec<half, 2>`` or ``metal::matrix<float, 3, 2>`` (Metal
+Shading Language Specification, sections 2.2 and 2.3).
 """
 
 from __future__ import annotations
@@ -17,6 +17,10 @@ _VECTOR_SHORTHAND_RE = re.compile(
     r"(bool|char|uchar|short|ushort|int|uint|long|ulong|half|float|bfloat)([234])"
 )
 _VECTOR_TEMPLATE_RE = re.compile(r"((?:::)?(?:metal::)?)vec<.*>")
+_MATRIX_SHORTHAND_RE = re.compile(r"(half|float)([234])x([234])")
+_MATRIX_TEMPLATE_RE = re.compile(r"((?:::)?(?:metal::)?)matrix<.*>")
+_LIBRARY_ARRAY_RE = re.compile(r"\s*(?:metal::)?array\s*<")
+_ARRAY_EXTENT_RE = re.compile(r"\[([^\[\]]*)\]")
 
 
 def deduction_argument_type(
@@ -35,10 +39,14 @@ def deduction_argument_type(
 def vector_argument_for_parameter(parameter_type: str, argument_type: str) -> str:
     """Spell a vector shorthand argument as the ``vec<T, N>`` form a parameter uses.
 
-    ``thread vec<U, 2>&`` deduces ``U = half`` from a ``half2`` argument.  The
-    expansion uses the parameter's own qualification, and any other argument is
-    returned unchanged.
+    ``thread vec<U, 2>&`` deduces ``U = half`` from a ``half2`` argument, and
+    ``matrix<T, A, B>`` its three from a ``float3x2``.  The expansion uses the
+    parameter's own qualification, and any other argument is returned unchanged.
     """
+    matrix = _MATRIX_SHORTHAND_RE.fullmatch(argument_type.strip())
+    template = _MATRIX_TEMPLATE_RE.fullmatch(parameter_type.strip())
+    if matrix is not None and template is not None:
+        return f"{template.group(1)}matrix<{','.join(matrix.groups())}>"
     shorthand = _VECTOR_SHORTHAND_RE.fullmatch(argument_type.strip())
     template = _VECTOR_TEMPLATE_RE.fullmatch(parameter_type.strip())
     if shorthand is None or template is None:
@@ -101,3 +109,36 @@ def _structs_named_in(
         if owners & identifiers:
             named.append(struct)
     return named
+
+
+def deduced_array_extents(expected, actual, template_parameters):
+    """The ``(parameter, extent)`` pairs that the array type ``actual`` gives the sizes in ``expected``, or ``None``.
+
+    ``template <typename T, size_t N> T sum(thread const T (&v)[N])`` has the parameter type ``T[N]``, and an argument
+    ``float[4]`` makes ``N`` 4. ``None`` means that the arrays have different numbers of dimensions.
+    """
+    wanted, given = (
+        _ARRAY_EXTENT_RE.findall(text[text.index("[") :]) for text in (expected, actual)
+    )
+    if len(wanted) != len(given):
+        return None
+    return [
+        (parameter.strip(), extent.strip())
+        for parameter, extent in zip(wanted, given)
+        if parameter.strip() in template_parameters and extent.strip()
+    ]
+
+
+def plain_array_type(preprocessor: Any, type_text: str) -> str:
+    """``float[2][3]`` for ``array<array<float, 3>, 2>``, which holds the same elements; other types as they are."""
+    match = _LIBRARY_ARRAY_RE.match(type_text)
+    end = (
+        preprocessor._find_matching_angle(type_text, match.end() - 1) if match else None
+    )
+    if end is None or type_text[end + 1 :].strip():
+        return type_text
+    arguments = preprocessor._split_top_level_commas(type_text[match.end() : end])
+    if len(arguments) != 2:
+        return type_text
+    element, *extents = plain_array_type(preprocessor, arguments[0].strip()).split("[")
+    return "[".join([f"{element.strip()}[{arguments[1].strip()}]", *extents])

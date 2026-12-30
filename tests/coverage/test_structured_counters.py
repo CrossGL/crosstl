@@ -238,16 +238,22 @@ def test_row_counters_read_the_old_or_new_index(direction, slots, name):
     assert not buffer_probe(replace(row, reference="hlsl"))
 
 
-def test_direct_rows_have_no_extra_readback_words():
-    row = replace(_result(INCREMENT, ""), direction="input")
+@pytest.mark.parametrize("name", [INCREMENT, "StructuredBuffer.GetDimensions"])
+def test_only_direct_counter_operations_read_the_queue_back(name):
+    row = replace(_result(name, ""), direction="input")
     record = {"runtime": "d3d12-warp", "outcome": "preserved"}
-    outputs = {
-        "00000-native": np.array([1], np.uint32),
-        "00000-translated": np.array([2], np.uint32),
-    }
+    words = np.array([1], np.uint32)
+    if name == INCREMENT:
+        probe = buffer_probe(row, via_spirv=False)
+        _, queue, counter = probe.inputs()
+        counter[0] += 1
+        assert not probe.check_native(words)[0]
+        words = np.concatenate((words, queue.view(np.uint32), counter))
+        assert probe.check_native(words)[0]
+    outputs = {"00000-native": words, "00000-translated": words.copy()}
+    outputs["00000-translated"][0] += 1
     result = execution._judge(
         row, record, record, outputs, False, "", False, None, None, 0
     )
-    assert (
-        result.outcome == "wrong" and "the counter and its guard" not in result.detail
-    )
+    assert result.outcome == "wrong"
+    assert ("the counter and its guard" in result.detail) == (name == INCREMENT)

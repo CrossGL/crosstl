@@ -1100,7 +1100,9 @@ class MetalTextureOperationMixin:
                 return self.unsupported_texture_query_lod_call(texture_type)
             if self.is_texture1d_sample_resource(texture_type):
                 return self.unsupported_texture_query_lod_call(texture_type)
-            lod_coord = self.texture_query_lod_coordinate(texture_type, coord)
+            lod_coord = self.texture_query_lod_coordinate(
+                texture_type, coord, func_name, args
+            )
             return (
                 f"float2({texture_name}.calculate_clamped_lod({sampler_arg}, {lod_coord}), "
                 f"{texture_name}.calculate_unclamped_lod({sampler_arg}, {lod_coord}))"

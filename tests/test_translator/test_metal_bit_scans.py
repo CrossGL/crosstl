@@ -68,12 +68,22 @@ def test_metal_bit_counts_reach_every_target(tmp_path, backend):
         assert "clz(" not in code and "ctz(" not in code
 
 
-def test_a_64_bit_bit_count_is_refused(tmp_path):
+def test_64_bit_counts_scan_64_bits(tmp_path):
     source = HEADER + (
-        "kernel void k(device ulong* v [[buffer(0)]], uint i [[thread_position_in_grid]]) "
+        "kernel void k(device ulong* v [[buffer(0)]], device long2* s [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { v[i] = clz(v[i]); s[i] = ctz(s[i]); }\n"
+    )
+    cgl = _translate(tmp_path, source, "cgl")
+    assert "uint64(63 - findMSB(buffer_load(v, i)))" in cgl
+    assert "i64vec2(min(uvec2(findLSB(u64vec2(buffer_load(s, i)))), uvec2(64u)))" in cgl
+
+
+def test_a_bit_count_of_a_float_is_refused(tmp_path):
+    source = HEADER + (
+        "kernel void k(device float* v [[buffer(0)]], uint i [[thread_position_in_grid]]) "
         "{ v[i] = clz(v[i]); }\n"
     )
-    with pytest.raises(MetalBitScanError, match="ulong"):
+    with pytest.raises(MetalBitScanError, match="float"):
         _translate(tmp_path, source, "cgl")
 
 

@@ -1,5 +1,7 @@
 """Binary32 trigonometry with integer range reduction across shader targets."""
 
+from string import Template
+
 from .source_licenses import SOURCE_LICENSES
 
 # Adapted from Arm optimized-routines math/sincosf.h and math/sincosf_data.c,
@@ -38,23 +40,20 @@ _INV_PIO4 = (
     0x3C439041,
 )
 
-_TRIG_SUPPORT = """
-@metal_static
-uint $multiply_high(uint a, uint b) {
+_TRIG_SUPPORT = Template("""
+${static}uint $multiply_high(uint a, uint b) {
     uint low = (a & 65535u) * (b & 65535u);
     uint middle = (a >> 16u) * (b & 65535u) + (low >> 16u);
     uint upper = middle >> 16u;
     middle = (a & 65535u) * (b >> 16u) + (middle & 65535u);
     return (a >> 16u) * (b >> 16u) + upper + (middle >> 16u);
 }
-@precise
-@metal_static
-float $evaluate(float value, bool cosine) {
+${attributes}float $evaluate(float value$selector) {
     uint bits = asuint(value);
     uint magnitude = bits & 0x7fffffffu;
     if (magnitude >= 0x7f800000u) { return asfloat(0x7fc00000u); }
-    if (magnitude < 0x39800000u) { return cosine ? 1.0 : value; }
-    float reduced @precise = asfloat(magnitude);
+    if (magnitude < 0x39800000u) { return $small; }
+    $reduced = asfloat(magnitude);
     uint quadrant = 0u;
     if (magnitude >= 0x40000000u) {
         // Keep the fractional remainder in integer form until after rounding
@@ -76,7 +75,7 @@ float $evaluate(float value, bool cosine) {
             high = ((~high) + uint(low == 0u)) & 0x3fffffffu;
             low = 0u - low;
         }
-        float fraction @precise = float(high) * 9.31322574615478515625e-10
+        $fraction = float(high) * 9.31322574615478515625e-10
                                   + float(low) * 2.16840434497100886801e-19;
         reduced = fraction * 1.57079632679489661923;
         if (negative) { reduced = -reduced; }
@@ -84,8 +83,12 @@ float $evaluate(float value, bool cosine) {
         reduced = (reduced - 1.57079625129699707031) - 7.54978941586159635335e-8;
         quadrant = 1u;
     }
-    float squared @precise = reduced * reduced;
-    float cubed @precise = reduced * squared;
+    $squared = reduced * reduced;
+$result
+}
+""")
+
+_SINCOS_RESULT = """    float cubed @precise = reduced * squared;
     float fourth @precise = squared * squared;
     float sine @precise = (reduced + cubed * -0.16666655242443084717)
         + (cubed * squared) * (0.00833217799663543701
@@ -97,27 +100,49 @@ float $evaluate(float value, bool cosine) {
     float result @precise = ((quadrant & 1u) != 0u) != cosine ? cos_value : sine;
     uint sign = cosine ? ((quadrant + 1u) & 2u) : (quadrant & 2u);
     if (!cosine) { sign ^= (bits >> 30u) & 2u; }
-    return sign != 0u ? -result : result;
-}
-"""
+    return sign != 0u ? -result : result;"""
+
+# Approximate (tan(sqrt(z)) - sqrt(z)) / z**1.5 at seven Chebyshev
+# nodes on [0, pi**2 / 16], with the coefficients rounded to binary32.
+# Evaluate x + x**3 * P(x**2) once. Odd quadrants use tan(x+pi/2) = -1/tan(x).
+_TAN_RESULT = """    precise float p = 0.00384313986;
+    p = 0.0011853216 + squared * p;
+    p = 0.0099621471 + squared * p;
+    p = 0.0216211267 + squared * p;
+    p = 0.0539944656 + squared * p;
+    p = 0.133332312 + squared * p;
+    p = 0.333333343 + squared * p;
+    precise float tangent = reduced + (reduced * squared) * p;
+    precise float result = (quadrant & 1u) != 0u ? -1.0 / tangent : tangent;
+    return asfloat(asuint(result) ^ (bits & 0x80000000u));"""
 
 
-def binary32_trig_support(names):
-    """Render finite-domain reduction and scalar sine/cosine evaluation.
+def binary32_trig_support(names, *, hlsl_tangent=False):
+    """Render the shared reduction for CrossGL sin/cos or a single HLSL tangent.
 
-    Signed zero is preserved for sine. Nonfinite operands return a quiet NaN;
+    Signed zero is preserved for sine and tangent. Nonfinite operands return a quiet NaN;
     NaN payloads and floating-point exception flags are not represented.
     Every generated name belongs to the caller's collision-safe namespace.
     """
     code = "".join(
         f"// {line}\n" for line in SOURCE_LICENSES["arm_optimized"].splitlines()
     )
-    code += "@source_license(arm_optimized)\n@metal_static\n"
-    code += "uint $word(uint index) {\n"
+    if not hlsl_tangent:
+        code += "@source_license(arm_optimized)\n@metal_static\n"
+    code += f"uint {names['word']}(uint index) {{\n"
     for index, word in enumerate(_INV_PIO4[:-1]):
         code += f"    if (index == {index}u) {{ return 0x{word:08x}u; }}\n"
     code += f"    return 0x{_INV_PIO4[-1]:08x}u;\n}}\n"
-    code += _TRIG_SUPPORT
-    for key in TRIG_HELPER_KEYS:
-        code = code.replace("$" + key, names[key])
-    return code
+    variables = {
+        local: f"precise float {local}" if hlsl_tangent else f"float {local} @precise"
+        for local in ("reduced", "fraction", "squared")
+    }
+    return code + _TRIG_SUPPORT.substitute(
+        names,
+        **variables,
+        static="" if hlsl_tangent else "@metal_static\n",
+        attributes="" if hlsl_tangent else "@precise\n@metal_static\n",
+        selector="" if hlsl_tangent else ", bool cosine",
+        small="value" if hlsl_tangent else "cosine ? 1.0 : value",
+        result=_TAN_RESULT if hlsl_tangent else _SINCOS_RESULT,
+    )

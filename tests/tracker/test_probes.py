@@ -1,11 +1,13 @@
 """A missing verdict can be investigated independently of translation defects."""
 
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
 from tools.coverage import report
+from tools.coverage.model import Feature, Result
 from tools.tracker import engine, text
 from tools.tracker.model import Issue, items_of
 from tools.tracker.sources import probes
@@ -17,6 +19,11 @@ COUNTER = "native counter probe failed the host check: computes different result
 IMAGE = "native image probe failed the host check: computes different results from the native probe\n"
 SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
 PIXELS = "native fragment pixels differ from the expected framebuffer"
+VERTICES = "native vertex feedback differs from the expected values"
+GEOMETRY = "native geometry feedback differs from the expected values"
+TESSELLATION = (
+    "native tessellation evaluation feedback differs from the expected values"
+)
 
 
 def _row(*features, language="rust", direction="output"):
@@ -202,6 +209,56 @@ def test_native_execution_requires_the_same_probe_and_device_even_after_compilat
         language="hlsl",
     )
     (close,) = _plan(_rows(fixed), issue)
+    assert close.kind == "close"
+
+
+def test_alternate_slang_compilers_explain_an_unmeasured_vulkan_probe(tmp_path):
+    def result(name, target):
+        feature = Feature("slang", "function", name, None, target=target)
+        return Result(feature, "input", "supported", validator="slangc", unrun=INVALID)
+
+    cuda = result("cudaBlockIdx", "cuda")
+    hlsl = result("InterlockedCompareExchangeFloatBitwise", "hlsl")
+    entries = [report._verdict(r) for r in (cuda, hlsl)]
+    assert [f["validation_target"] for f in entries] == ["cuda", "hlsl"]
+    for other in (
+        result("abs", ""),
+        replace(cuda, into="hlsl"),
+        replace(cuda, outcome="untested"),
+        replace(cuda, validator=""),
+    ):
+        assert "validation_target" not in report._verdict(other)
+
+    def row(*features):
+        return {
+            **_row(*features, language="slang", direction="input"),
+            "validator": "slangc",
+        }
+
+    data = coverage_report(row(*entries))
+    for name, contents in report.site(data).items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(contents)
+    scan = probes.rows(report.load(tmp_path / "coverage.json"), "o/r")
+    (finding,) = scan.findings
+    assert finding.key == "probe/slang/runtime/vulkan-lavapipe"
+    assert "checked as HLSL by dxc" in finding.body
+    assert "checked as CUDA by nvcc" in finding.body
+    assert finding.weight == 2
+    issue = _issue(finding)
+    assert not _plan(scan, issue)
+    legacy = [{k: v for k, v in f.items() if k != "validation_target"} for f in entries]
+    (old,) = _rows(row(*legacy)).findings
+    assert items_of(old.body) == items_of(finding.body)
+    for target in (None, [], "unknown", "cuda\nuntrusted"):
+        (unrelated,) = _rows(row(dict(entries[0], validation_target=target))).findings
+        assert "checked as" not in unrelated.body and "untrusted" not in unrelated.body
+    (mismatch,) = _rows(row(dict(entries[0], validator="other"))).findings
+    assert "checked as" not in mismatch.body
+    assert not _plan(_rows(row(_supported(cuda.feature.name))), issue)
+    measured = [dict(f, unrun=[], runtime="vulkan-lavapipe") for f in entries]
+    (close,) = _plan(_rows(row(*measured)), issue)
     assert close.kind == "close"
 
 
@@ -662,6 +719,29 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ("stage", "fragment", PIXELS),
         ("graphics", "front-facing", PIXELS),
         ("control-flow", "discard", PIXELS),
+        ("stage", "vertex", VERTICES),
+        ("graphics", "vertex-index", VERTICES),
+        ("graphics", "instance-index", VERTICES),
+        ("graphics", "point-size", VERTICES),
+        ("graphics", "clip-distance", VERTICES),
+        ("graphics", "cull-distance", VERTICES),
+        ("stage", "geometry", GEOMETRY),
+        ("graphics", "geometry-input-lines", GEOMETRY),
+        ("graphics", "geometry-input-triangles", GEOMETRY),
+        ("graphics", "geometry-input-lines-adjacency", GEOMETRY),
+        ("graphics", "geometry-input-triangles-adjacency", GEOMETRY),
+        ("graphics", "geometry-output-line-strip", GEOMETRY),
+        ("graphics", "geometry-output-triangle-strip", GEOMETRY),
+        ("graphics", "geometry-invocations", GEOMETRY),
+        ("stage", "tessellation-evaluation", TESSELLATION),
+        ("graphics", "tessellation-domain-quads", TESSELLATION),
+        ("graphics", "tessellation-domain-isolines", TESSELLATION),
+        ("graphics", "tessellation-level-input", TESSELLATION),
+        ("graphics", "tessellation-patch-input", TESSELLATION),
+        ("graphics", "tessellation-point-mode", TESSELLATION),
+        ("graphics", "tessellation-spacing-fractional-even", TESSELLATION),
+        ("graphics", "tessellation-spacing-fractional-odd", TESSELLATION),
+        ("graphics", "tessellation-winding-cw", TESSELLATION),
         (
             "function",
             "atomicCounter",
@@ -840,6 +920,54 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
     device = "opengles-llvmpipe"
     feature = _supported(
         "fragment-coordinate",
+        category="graphics",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "name,reason",
+    [
+        (
+            "vertex-index",
+            "vertex feedback requires the ES context and position interface",
+        ),
+        ("vertex-index", "its native probe returned incomplete vertex feedback"),
+        ("vertex-index", VERTICES + "\nunrelated diagnostic"),
+        ("vertex-index", PIXELS),
+        ("vertex-index", GEOMETRY),
+        (
+            "geometry-invocations",
+            "geometry feedback requires the ES context and position interface",
+        ),
+        (
+            "geometry-invocations",
+            "its native probe returned incomplete geometry feedback",
+        ),
+        ("geometry-invocations", GEOMETRY + "\nunrelated diagnostic"),
+        ("geometry-invocations", VERTICES),
+        ("geometry-invocations", PIXELS),
+        ("geometry-invocations", TESSELLATION),
+        (
+            "tessellation-point-mode",
+            "tessellation-evaluation feedback requires the ES context and position interface",
+        ),
+        (
+            "tessellation-point-mode",
+            "its native probe returned incomplete tessellation-evaluation feedback",
+        ),
+        ("tessellation-point-mode", TESSELLATION + "\nunrelated diagnostic"),
+        ("tessellation-point-mode", GEOMETRY),
+        ("tessellation-point-mode", VERTICES),
+        ("tessellation-point-mode", PIXELS),
+    ],
+)
+def test_transform_feedback_needs_the_matching_native_mismatch(name, reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        name,
         category="graphics",
         linked=device,
         unrun=[f"on {device}, {reason}"],
@@ -1293,6 +1421,81 @@ def test_failed_reference_checks_share_a_row_issue_and_need_proof_of_recovery(me
     assert not _plan(_matrix(other), _issue(matrix_failure))
     restored = _runtime_cell("wgsl", measured, source="hlsl")
     assert _plan(_matrix(restored), _issue(matrix_failure))[0].kind == "close"
+
+
+@pytest.mark.parametrize(
+    "source,name,targets",
+    [
+        ("glsl", "imageStore", ("gles", "spirv", "wgsl")),
+        ("gles", "imageStore", ("glsl", "spirv", "wgsl")),
+        ("wgsl", "textureStore", ("glsl", "gles", "spirv")),
+    ],
+)
+def test_one_native_image_store_failure_keeps_every_vulkan_comparison(
+    source, name, targets
+):
+    host = "vulkan-lavapipe"
+
+    def scan(*features):
+        return _matrix(
+            *(
+                _runtime_cell(target, feature, source=source)
+                for target, feature in zip(targets, features)
+            )
+        )
+
+    # Different first bad texels should not split one source issue by target.
+    reason = f"on {host}, its native probe diverged from the expected output"
+    failed = scan(
+        *(_supported(name, unrun=[f"{reason}\nincorrect pixel {i}"]) for i in range(3))
+    )
+    (finding,) = failed.findings
+    assert finding.key == f"pair-check/{source}/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/{source}/{target}/function/{name}" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(failed, issue)
+    passed = _supported(name, runtime=host)
+    assert not _plan(scan(passed, passed), issue)
+    assert not _plan(scan(passed, passed, _supported(name)), issue)
+    assert not _plan(
+        scan(passed, passed, _supported(name, runtime="opengl-llvmpipe")), issue
+    )
+    (closed,) = _plan(scan(passed, passed, passed), issue)
+    assert closed.kind == "close"
+
+
+def test_image_store_attribution_requires_a_direct_vulkan_output_check():
+    host = "vulkan-lavapipe"
+    reason = f"on {host}, its native probe diverged from the expected output"
+    failed = _supported("imageStore", unrun=[f"{reason}\nincorrect pixel"])
+
+    def scan(feature, source="glsl"):
+        return _matrix(_runtime_cell("wgsl", feature, source=source))
+
+    assert not scan(failed | {"unrun": [reason]}).findings
+    assert not scan(failed | {"runtime": host}).findings
+    for fault in (
+        scan(failed, "cuda"),
+        scan(failed | {"name": "textureStore"}),
+        scan(failed | {"category": "type"}),
+        scan(
+            failed | {
+                "unrun": [
+                    f"on {host}, its native probe changed an input or the output guard"
+                ]
+            }
+        ),
+        scan(failed | {"unrun": [TRANSLATED]}),
+    ):
+        (finding,) = fault.findings
+        assert finding.key == f"pair-check/wgsl/runtime/{host}"
+    other = "opengl-llvmpipe"
+    (finding,) = scan(
+        failed | {"unrun": [failed["unrun"][0].replace(host, other)]}
+    ).findings
+    assert finding.key == f"pair-check/wgsl/runtime/{other}"
 
 
 def test_reference_reports_distinguish_sources_and_require_consistent_evidence():

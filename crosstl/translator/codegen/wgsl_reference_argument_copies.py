@@ -24,10 +24,13 @@ the call into:
 
 Earlier arguments of the call that contain a call are first evaluated into a
 ``let`` of the parameter type, so they still run before the copy-in. The
-lowering moves the call ahead of the rest of its statement, so it raises
-``ValueError`` when that would reorder it against another call with possible
-side effects, or when the call sits where the source may skip it (the right
-operand of ``&&``/``||``, a ternary branch or a ``for`` update). A ``while``
+lowering moves the call ahead of the rest of its statement. An operand that
+the source evaluates earlier goes into a ``let`` before it when it reads what
+the call writes, or has effects of its own: ``v + bump(v.x)``. Where the source
+may skip the call, in the right operand of ``&&``/``||`` or a ternary branch,
+an ``if`` around the copies fills a variable. A call in another place that the
+lowering cannot order against an earlier call raises ``ValueError``. A ``for``
+update that needs copies runs in a ``continuing`` block. A ``while``
 or ``for`` condition becomes a guard at the top of the loop body, so the copies
 still run once per test. A ``do``-``while`` condition is the ``break if`` of a
 ``continuing`` block (``wgsl_loop_continuing``), which runs after every
@@ -54,6 +57,7 @@ from ..ast import (
     LiteralNode,
     LoopNode,
     MemberAccessNode,
+    PrimitiveType,
     ReturnNode,
     SwitchNode,
     SwizzleNode,
@@ -313,20 +317,25 @@ class WGSLReferenceArgumentCopiesMixin:
                 self.reject_conditional_copy(
                     "the right operand of && or ||, or a ternary branch"
                 )
-            if walk.call_left_in_place is not None:
-                raise WGSLRefusal(
-                    "WGSL target cannot copy the by-reference arguments of "
-                    f"{expr.function.name} in place: the copies move the call ahead "
-                    "of an earlier call in the same statement; call it in a "
-                    "statement of its own"
-                )
+            self.require_no_call_left_in_place(
+                walk, f"the call of {expr.function.name}"
+            )
             return self.hoist_copied_call(expr, walk)
         if isinstance(expr, BinaryOpNode):
-            left = rewrite(expr.left, walk, conditional)
-            right_conditional = conditional or expr.operator in SHORT_CIRCUIT_OPERATORS
-            right = rewrite(expr.right, walk, right_conditional)
+            if expr.operator in SHORT_CIRCUIT_OPERATORS:
+                if self.contains_copied_reference_call(expr.right):
+                    return self.rewrite_short_circuit(expr, walk)
+                left = rewrite(expr.left, walk, conditional)
+                right = rewrite(expr.right, walk, True)
+            else:
+                left, right = self.rewrite_in_order(
+                    [expr.left, expr.right], walk, conditional
+                )
             return replaced(expr, left=left, right=right)
         if isinstance(expr, TernaryOpNode):
+            chosen = self.rewrite_chosen_value(expr, walk)
+            if chosen is not None:
+                return chosen
             return replaced(
                 expr,
                 condition=rewrite(expr.condition, walk, conditional),
@@ -352,9 +361,7 @@ class WGSLReferenceArgumentCopiesMixin:
             index_expr = rewrite(expr.index_expr, walk, conditional)
             return replaced(expr, array_expr=array_expr, index_expr=index_expr)
         if isinstance(expr, (FunctionCallNode, ConstructorNode)):
-            arguments = [
-                rewrite(argument, walk, conditional) for argument in expr.arguments
-            ]
+            arguments = self.rewrite_in_order(expr.arguments, walk, conditional)
             lowered = replaced(expr, arguments=arguments)
             if not self.is_effect_free_call(expr):
                 walk.call_left_in_place = expr
@@ -363,6 +370,88 @@ class WGSLReferenceArgumentCopiesMixin:
             "WGSL target cannot order the by-reference argument copies of a call "
             f"inside {type(expr).__name__}"
         )
+
+    def rewrite_chosen_value(self, expr, walk):
+        """``c ? bump(v.x) : w`` as an ``if`` that fills a variable, or ``None`` when no branch holds a copied call."""
+        branches = expr.true_expr, expr.false_expr
+        if not any(map(self.contains_copied_reference_call, branches)):
+            return None
+        chosen_type = self.expression_type(expr) or next(
+            filter(None, map(self.expression_type, branches)), None
+        )
+        if chosen_type is None:
+            return None
+        condition = self.rewrite_copied_calls(expr.condition, walk)
+        self.require_no_call_left_in_place(walk, "a conditional expression")
+        name = self.next_reference_copy_name(CAPTURED_VALUE_PREFIX)
+        walk.prelude.append(VariableNode(name, chosen_type, None))
+        walk.prelude.append(
+            IfNode(
+                condition, *(self.assigned_branch(name, branch) for branch in branches)
+            )
+        )
+        return IdentifierNode(name)
+
+    def rewrite_short_circuit(self, expr, walk):
+        """``a && bump(v.x) > 2`` as ``var r = a; if (r) { r = ...; }``, and ``a || b`` with ``if (!r)``."""
+        left = self.rewrite_copied_calls(expr.left, walk)
+        self.require_no_call_left_in_place(
+            walk, f"the right operand of {expr.operator}"
+        )
+        name = self.next_reference_copy_name(CAPTURED_VALUE_PREFIX)
+        walk.prelude.append(VariableNode(name, PrimitiveType("bool"), left))
+        condition = IdentifierNode(name)
+        if expr.operator in {"||", "or"}:
+            condition = UnaryOpNode("!", condition)
+        walk.prelude.append(IfNode(condition, self.assigned_branch(name, expr.right)))
+        return IdentifierNode(name)
+
+    def assigned_branch(self, name, value):
+        nested = _Walk()
+        value = self.rewrite_copied_calls(value, nested)
+        return BlockNode([*nested.prelude, AssignmentNode(IdentifierNode(name), value)])
+
+    @staticmethod
+    def require_no_call_left_in_place(walk, moved):
+        if walk.call_left_in_place is not None:
+            raise WGSLRefusal(
+                "WGSL target cannot copy by-reference arguments in place: the copies "
+                f"move {moved} ahead of an earlier call in the same statement; "
+                "evaluate it in a statement of its own"
+            )
+
+    def rewrite_in_order(self, operands, walk, conditional):
+        """``operands``, which the source evaluates from left to right, each with its copied calls moved.
+
+        In ``v + bump(v.x)`` the call moves ahead of the sum, so what it changes is read into a ``let`` before it. So
+        is an operand that calls a function with effects of its own.
+        """
+        lowered = []
+        for position, operand in enumerate(operands):
+            later = [
+                other
+                for other in operands[position + 1 :]
+                if self.contains_copied_reference_call(other)
+            ]
+            call_left_in_place = walk.call_left_in_place
+            value = self.rewrite_copied_calls(operand, walk, conditional)
+            if later and not conditional and self.must_run_before(value, later):
+                name = self.next_reference_copy_name(CAPTURED_VALUE_PREFIX)
+                walk.prelude.append(VariableNode(name, None, value, is_mutable=False))
+                value = IdentifierNode(name)
+                walk.call_left_in_place = call_left_in_place
+            lowered.append(value)
+        return lowered
+
+    def must_run_before(self, value, later):
+        """Whether evaluating ``value`` after one of the expressions ``later`` could change either."""
+        effects = self.expression_effects
+        reads, writes = effects.of(value)
+        for other in later:
+            other_reads, other_writes = effects.of(other)
+            if reads & other_writes or writes & (other_reads | other_writes):
+                return True
+        return self.contains_effectful_call(value)
 
     def note_calls_left_in_place(self, expr, walk):
         if walk.call_left_in_place is None and self.contains_effectful_call(expr):

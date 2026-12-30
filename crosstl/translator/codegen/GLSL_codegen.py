@@ -2873,6 +2873,7 @@ class GLSLCodeGen(
         )
         self.glsl_vulkan_resources = VulkanResourceForms.plan(self, separate_ast, ast)
         self.glsl_narrow_scalars_promote = narrow_scalars_promote(ast)
+        self.glsl_preserve_zero_products = self.glsl_ieee_products_required(ast)
         ast = self.with_glsl_builtin_option_prelude(ast)
         if self.software_subgroup_width is not None:
             ast = converge_subgroup_divergent_barriers(
@@ -10248,20 +10249,19 @@ class GLSLCodeGen(
             if binding is not None:
                 return binding.get("element_type")
             array_type = self.type_name_string(self.expression_result_type(expr.array))
-            if array_type and "[" in array_type and "]" in array_type:
+            array_type = (array_type or "").rstrip("& ")  # ``constant mat2& m``
+            if "[" in array_type and "]" in array_type:
                 outer_array = self.glsl_outer_array_type(array_type)
                 if outer_array is not None:
                     _extent_text, element_type = outer_array
                     return element_type
-            # Indexing a pointer/reference (e.g. a `device T*` / `thread T*`
-            # kernel parameter lowered to `T*`) yields the pointee type. Without
-            # this, subscripting a pointer parameter (common in materialized MLX
-            # helpers such as layer_norm's `threadgroup_sum(thread float* x)`)
-            # left the element type unresolved, so numeric validations (e.g. the
-            # wave-intrinsic argument check for simd_sum -> subgroupAdd) fell back
-            # to a diagnostic comment instead of real GLSL.
-            if array_type and array_type.rstrip().endswith("*"):
-                return array_type.rstrip()[:-1].strip()
+            # Indexing a pointer (e.g. a `device T*` / `thread T*` kernel parameter
+            # lowered to `T*`) yields the pointee type, which subscripts of pointer
+            # parameters (common in materialized MLX helpers such as layer_norm's
+            # `threadgroup_sum(thread float* x)`) need for numeric validations, e.g.
+            # the wave-intrinsic argument check for simd_sum -> subgroupAdd.
+            if array_type.endswith("*"):
+                return array_type[:-1].strip()
             if self.is_structured_buffer_type(array_type):
                 return self.structured_buffer_source_element_type(array_type)
             component_type = self.vector_component_type(
@@ -10269,7 +10269,7 @@ class GLSLCodeGen(
             ) or component_access_type(array_type, GLSL_FAMILY)
             if component_type is not None:
                 return component_type
-            return array_type
+            return array_type or None
         if isinstance(expr, MemberAccessNode):
             object_type = self.expression_result_type(expr.object)
             member = str(expr.member)
@@ -10817,7 +10817,8 @@ class GLSLCodeGen(
             return "subgroupElect()"
         if operation == "QuadActiveSum":
             value = self.generate_expression(arguments[0])
-            return f"subgroupClusteredAdd({value}, 4u)"
+            quad = f"subgroupClusteredAdd({value}, 4u)"
+            return self.glsl_wrapped_wave_result(operation, arguments, quad)
 
         if operation == "WaveActiveCountBits":
             predicate = self.generate_expression(arguments[0])
@@ -10852,7 +10853,8 @@ class GLSLCodeGen(
             value = self.generate_expression(arguments[0])
             mask = self.generate_expression(arguments[1])
             helper = self.GLSL_WAVE_MULTI_PREFIX_HELPERS[operation]
-            return f"{helper}({value}, {mask})"
+            masked = f"{helper}({value}, {mask})"
+            return self.glsl_wrapped_wave_result(operation, arguments, masked)
 
         if quad_lane_read_needs_helper(operation, arguments):
             return glsl_quad_lane_read_call(self, arguments)
@@ -10871,7 +10873,7 @@ class GLSLCodeGen(
             )
 
         args = ", ".join(self.glsl_subgroup_call_operands(mapped, arguments))
-        return f"{mapped}({args})"
+        return self.glsl_wrapped_wave_result(operation, arguments, f"{mapped}({args})")
 
     def texture_call_parts(self, args):
         explicit_sampler = self.is_explicit_sampler_argument(args)
@@ -11031,7 +11033,9 @@ class GLSLCodeGen(
                 return self.unsupported_multisample_texture_query_lod_call(texture_type)
             if self.is_storage_image_type(texture_type):
                 return self.unsupported_texture_query_lod_call(texture_type)
-            coord = self.texture_query_lod_coordinate(texture_type, coord)
+            coord = self.texture_query_lod_coordinate(
+                texture_type, coord, func_name, args
+            )
             return f"textureQueryLod({texture_name}, {coord})"
 
         if is_texel_fetch_offset_operation(func_name) and len(args) >= 4:

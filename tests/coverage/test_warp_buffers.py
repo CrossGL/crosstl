@@ -75,4 +75,9 @@ def test_warp_compares_raw_storage_when_the_output_is_constant(
 def test_warp_keeps_its_own_structured_resource_layout(name):
     result = Result(Feature("hlsl", "method", name, None), "input", "supported")
     assert buffer_probe(result, via_spirv=True)
-    assert not buffer_probe(result, via_spirv=False)
+    direct = buffer_probe(result, via_spirv=False)
+    if name.endswith("IncrementCounter"):
+        assert direct.slots(False) is None
+        assert direct.uav(False) == ("RWStructuredBuffer", 8)
+    else:
+        assert not direct

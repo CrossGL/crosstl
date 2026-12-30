@@ -45,6 +45,7 @@ __all__ = [
     "SizeofUnsupportedError",
     "fold_sizeof_values",
     "is_sizeof_call",
+    "operand_spelling",
     "sizeof_type_bytes",
 ]
 
@@ -129,7 +130,7 @@ def _literal_int(node):
     return None
 
 
-def _spelling(type_value):
+def operand_spelling(type_value):
     """The CrossGL spelling of a type node, for diagnostics and for naming a type in a ``sizeof`` operand."""
     if isinstance(type_value, str):
         return type_value.strip()
@@ -138,20 +139,20 @@ def _spelling(type_value):
         if size is None and isinstance(type_value.size, A.IdentifierNode):
             size = type_value.size.name
         suffix = "" if size is None else size
-        return f"{_spelling(type_value.element_type)}[{suffix}]"
+        return f"{operand_spelling(type_value.element_type)}[{suffix}]"
     if isinstance(type_value, A.VectorType):
-        return f"vec{type_value.size}<{_spelling(type_value.element_type)}>"
+        return f"vec{type_value.size}<{operand_spelling(type_value.element_type)}>"
     if isinstance(type_value, A.MatrixType):
-        return f"mat{type_value.cols}x{type_value.rows}<{_spelling(type_value.element_type)}>"
+        return f"mat{type_value.cols}x{type_value.rows}<{operand_spelling(type_value.element_type)}>"
     if isinstance(type_value, A.NamedType) and type_value.generic_args:
-        arguments = ", ".join(_spelling(arg) for arg in type_value.generic_args)
+        arguments = ", ".join(operand_spelling(arg) for arg in type_value.generic_args)
         return f"{type_value.name}<{arguments}>"
     return str(getattr(type_value, "name", type_value))
 
 
 def bfloat_lanes(type_value):
     """1 for a bfloat16 type, N for an N-lane bfloat16 vector, else ``None``."""
-    match = _BFLOAT.fullmatch(_spelling(type_value).replace(" ", ""))
+    match = _BFLOAT.fullmatch(operand_spelling(type_value).replace(" ", ""))
     return int(match.group(1) or match.group(2) or 1) if match else None
 
 
@@ -240,7 +241,7 @@ def sizeof_type_bytes(
     ``layout`` is ``"portable"`` for ``sizeof`` and ``"metal"`` for ``metal_sizeof``. ``aliases``, a
     :class:`.integral_types.ProgramTypeAliases`, gives the types the program's type aliases name.
     """
-    operand = _spelling(type_value)
+    operand = operand_spelling(type_value)
     try:
         return _type_bytes(type_value, operand, constants or {}, layout, aliases)
     except SizeofUnsupportedError as error:
@@ -321,7 +322,7 @@ def _generic_names(function):
 def _mentions(type_value, names):
     if not names or type_value is None:
         return False
-    spelling = _spelling(type_value)
+    spelling = operand_spelling(type_value)
     return any(re.search(rf"\b{re.escape(name)}\b", spelling) for name in names)
 
 
@@ -441,7 +442,7 @@ class _Folder:
         native = self.native and layout == "portable"
         if len(call.arguments or []) != 1:
             raise SizeofUnsupportedError(
-                ", ".join(_spelling(a) for a in call.arguments or []),
+                ", ".join(operand_spelling(a) for a in call.arguments or []),
                 "it takes exactly one operand",
                 target=self.target,
                 function=name,
@@ -463,7 +464,7 @@ class _Folder:
                 return call
             if self.target not in _SPECIALIZING_TARGETS:
                 raise SizeofUnsupportedError(
-                    _spelling(type_value),
+                    operand_spelling(type_value),
                     "the operand names a type parameter, and this target's generator does not size it in each "
                     "specialization",
                     target=self.target,
@@ -471,7 +472,7 @@ class _Folder:
                 )
             if is_value:
                 # The generators substitute the type parameter and fold it after specialization.
-                call.arguments[0] = A.IdentifierNode(_spelling(type_value))
+                call.arguments[0] = A.IdentifierNode(operand_spelling(type_value))
             return call
         try:
             size = sizeof_type_bytes(

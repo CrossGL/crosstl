@@ -2711,7 +2711,7 @@ class HLSLCodeGen(
         code += self.generate_hlsl_trailing_zero_helpers()
         code += self.generate_hlsl_wide_integer_compound_helpers()
         code += self.generate_hlsl_inverse_hyperbolic_helpers()
-        code += self.generate_hlsl_precise_hyperbolic_helpers()
+        code += self.generate_hlsl_precise_unary_helpers()
         code += self.generate_hlsl_precise_difference_helpers()
         code += self.generate_hlsl_precise_product_helpers()
         code += self.generate_hlsl_atan2_helpers()
@@ -6304,10 +6304,8 @@ class HLSLCodeGen(
                 and func_name in self.hlsl_componentwise_float_unary_calls
             ):
                 argument_type = self.expression_result_type(args[0])
-                if argument_type is not None:
-                    mapped_argument = self.map_type(argument_type)
-                    if mapped_argument in {"float", "float2", "float3", "float4"}:
-                        return mapped_argument
+                if self.hlsl_floating_arithmetic_type_info(argument_type) is not None:
+                    return self.map_type(argument_type)
             unsupported_functions = getattr(
                 self, "unsupported_glsl_buffer_block_functions", {}
             )
@@ -8634,7 +8632,9 @@ class HLSLCodeGen(
                 sampler_name = self.generate_implicit_query_lod_sampler_argument(
                     args[0]
                 )
-            coord = self.texture_query_lod_coordinate(texture_type, coord)
+            coord = self.texture_query_lod_coordinate(
+                texture_type, coord, func_name, args
+            )
             return (
                 f"float2({texture_name}.CalculateLevelOfDetail({sampler_name}, {coord}), "
                 f"{texture_name}.CalculateLevelOfDetailUnclamped({sampler_name}, {coord}))"

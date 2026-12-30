@@ -65,6 +65,15 @@ from crosstl.backend.Metal.constant_class_parameters import (
     read_constant_class_parameters,
 )
 from crosstl.backend.Metal.declarator_lists import declarator_statements
+from crosstl.backend.Metal.declared_overloads import (
+    DeclaredOverloads,
+    declared_overload_results,
+)
+from crosstl.backend.Metal.deduction_arguments import (
+    deduced_array_extents,
+    plain_array_type,
+    vector_argument_for_parameter,
+)
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
 )
@@ -82,6 +91,8 @@ from crosstl.backend.Metal.function_specialization import (
     function_body_start,
     unique_specialization_identifier,
 )
+from crosstl.backend.Metal.identifier_index import identifier_index
+from crosstl.backend.Metal.identifier_scan import LITERAL_TEXT, SKIPPED_TEXT
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
@@ -108,6 +119,10 @@ from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
 )
 from crosstl.backend.Metal.return_type_enablers import fold_concrete_enablers
+from crosstl.backend.Metal.simd_group_template_overloads import (
+    library_outranks_match,
+    overloads_simd_group_function,
+)
 from crosstl.backend.Metal.template_hiding_objects import (
     rename_template_hiding_objects,
 )
@@ -137,7 +152,7 @@ from crosstl.integral_literals import (
     parse_c_family_integral_expression,
     parse_c_family_integral_literal,
 )
-from crosstl.project import preprocessed_locations
+from crosstl.project import constant_memory, preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
     dxc_file_path,
@@ -2059,6 +2074,7 @@ REPORT_HASH_FIELDS = frozenset(("algorithm", "value"))
 REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
     (
         "pipeline",
+        constant_memory.DEFAULTS,
         "intermediate",
         "dispatchRegion",
         "dispatchRegionProgram",
@@ -15073,6 +15089,14 @@ def _materialize_inherited_source_template_helpers(
         preprocessor, materialized, list(templates_by_name.values())
     )
 
+    function_spans_by_name: dict[str, list[tuple[int, int]]] = {}
+    template_spans = preprocessor._find_template_declaration_spans(materialized)
+    for function in preprocessor._find_non_template_function_definitions(
+        materialized,
+        template_spans,
+    ):
+        function_spans_by_name.setdefault(function.name, []).append(function.span)
+
     def helper_calls(caller: Any) -> list[str]:
         return sorted(
             name
@@ -15091,6 +15115,8 @@ def _materialize_inherited_source_template_helpers(
         if (
             template is None
             or template_name_counts.get(name, 0) != 1
+            or name in function_spans_by_name
+            or overloads_simd_group_function(template)
             or _is_metal_entry_template(template)
         ):
             # Name-only inherited bindings cannot identify one declaration from
@@ -15232,14 +15258,6 @@ def _materialize_inherited_source_template_helpers(
                 )
             )
         return materialized_name
-
-    function_spans_by_name: dict[str, list[tuple[int, int]]] = {}
-    template_spans = preprocessor._find_template_declaration_spans(materialized)
-    for function in preprocessor._find_non_template_function_definitions(
-        materialized,
-        template_spans,
-    ):
-        function_spans_by_name.setdefault(function.name, []).append(function.span)
 
     # All contexts see the same materialized text until the replacements are
     # applied. A generated child above has its own source and needs a fresh cache.
@@ -15453,6 +15471,63 @@ def _metal_template_function_parameter_types(
     return parameter_types
 
 
+def _declared_overload_outranks(
+    preprocessor: Any,
+    declared_overloads: DeclaredOverloads,
+    template: Any,
+    template_arguments: Sequence[str],
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+) -> bool:
+    """Whether a function that is no template is the better match for a call that ``template`` can take too."""
+    if not declared_overloads.signatures:
+        return False
+    return declared_overloads.outrank(
+        template,
+        template_arguments,
+        _metal_function_parameter_declarations(
+            preprocessor, _metal_template_header(template)
+        ),
+        [
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            for argument in call_arguments
+        ],
+    )
+
+
+def _simd_group_library_outranks(
+    preprocessor: Any,
+    source: str,
+    name: str,
+    span: tuple[int, int],
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+    template: Any,
+    template_arguments: Sequence[str],
+) -> bool:
+    """Whether a call that ``template`` can take calls the library's SIMD-group function of that name."""
+    if not overloads_simd_group_function(template):
+        return False
+    argument_types = [
+        _metal_expression_type(preprocessor, argument, type_environment, return_types)
+        for argument in call_arguments
+    ]
+    return library_outranks_match(
+        preprocessor,
+        source,
+        name,
+        span,
+        call_arguments,
+        argument_types,
+        template,
+        template_arguments,
+    )
+
+
 def _metal_find_implicit_template_function_calls(
     preprocessor: Any,
     source: str,
@@ -15482,6 +15557,7 @@ def _metal_find_implicit_template_function_calls(
     known_return_types = MetalReturnTypes(return_types or {})
     # Deduction compares an argument's trailing defaulted template arguments with the declared defaults.
     template_structs_by_name: dict[str, Any] | None = None
+    declared_overloads: DeclaredOverloads | None = None
     library_calls = LibraryCallVisibility(
         preprocessor,
         source,
@@ -15583,6 +15659,31 @@ def _metal_find_implicit_template_function_calls(
                 decay_local_array_arguments=decay_local_array_arguments,
             )
             if inferred_arguments:
+                if declared_overloads is None:
+                    declared_overloads = DeclaredOverloads(
+                        preprocessor, source, excluded_spans, templates_by_name
+                    )
+                if _declared_overload_outranks(
+                    preprocessor,
+                    declared_overloads,
+                    template,
+                    inferred_arguments,
+                    arguments,
+                    call_type_environment,
+                    known_return_types,
+                ) or _simd_group_library_outranks(
+                    preprocessor,
+                    source,
+                    ident,
+                    (call_position, call_position + consumed),
+                    arguments,
+                    call_type_environment,
+                    known_return_types,
+                    template,
+                    inferred_arguments,
+                ):
+                    i += consumed
+                    continue
                 calls.append(
                     (
                         ident,
@@ -16118,38 +16219,12 @@ def _template_replacement_scan_sites(
         if included_spans is None
         else _SpanLookup(included_spans)._spans
     )
+    index = identifier_index(source)
     for span_start, span_end in scan_spans:
-        i = span_start
         scan_end = min(span_end, len(source))
-        while i < scan_end:
-            if source[i] in "\"'":
-                _literal, consumed = preprocessor._read_string(source, i)
-                i += consumed
-                continue
-            if source.startswith("//", i):
-                end = source.find("\n", i, scan_end)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if source.startswith("/*", i):
-                end = source.find("*/", i + 2, scan_end)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            excluded_span = excluded.containing(i)
-            if excluded_span is not None:
-                i = min(excluded_span[1], scan_end)
-                continue
-            if source[i].isalpha() or source[i] == "_":
-                ident, consumed = preprocessor._read_identifier(source, i)
-                replacement = replacements_by_name.get(ident)
-                if replacement is not None:
-                    yield ident, replacement, i, consumed, scan_end
-                i += consumed
-                continue
-            i += 1
+        for i, ident in index.places(replacements_by_name, span_start, scan_end):
+            if excluded.containing(i) is None:
+                yield ident, replacements_by_name[ident], i, len(ident), scan_end
 
 
 METAL_TEMPLATE_TYPE_QUALIFIERS = frozenset(
@@ -16520,6 +16595,8 @@ def _collect_metal_template_type_bindings(
         )
 
     expected_element = _metal_array_element_type(expected)
+    if expected_element is not None:
+        actual = plain_array_type(preprocessor, actual)
     actual_element = _metal_array_element_type(actual)
     # Function-call array decay binds a pointer parameter through the array's
     # element type while retaining the existing template conflict checks.
@@ -16542,6 +16619,12 @@ def _collect_metal_template_type_bindings(
             template_structs_by_name=template_structs_by_name,
         )
     if expected_element is not None and actual_element is not None:
+        extents = deduced_array_extents(expected, actual, template_parameters)
+        if extents is None or not all(
+            _metal_merge_template_binding(bindings, parameter, extent)
+            for parameter, extent in extents
+        ):
+            return False
         return _collect_metal_template_type_bindings(
             preprocessor,
             expected_type=expected_element,
@@ -16558,6 +16641,7 @@ def _collect_metal_template_type_bindings(
     ):
         return False
 
+    actual = vector_argument_for_parameter(expected, actual)
     expected_base, expected_args = _metal_generic_type_parts(preprocessor, expected)
     # Concrete struct materialization replaces `Tile<T, M, N>` with a sanitized
     # identifier. Recover its recorded source arguments before structural
@@ -17010,6 +17094,16 @@ _METAL_FINGERPRINT_MULTI_CHARACTER_TOKENS = tuple(
 )
 
 
+_METAL_FINGERPRINT_TOKEN = re.compile(
+    r"\s+|//[^\n]*|/\*(?:.*?\*/|.*)|(?P<token>"
+    + LITERAL_TEXT
+    + r"|[^\W\d]\w*|\.?\d(?:[eEpP][+-]|[\w.'])*|"
+    + "|".join(map(re.escape, _METAL_FINGERPRINT_MULTI_CHARACTER_TOKENS))
+    + r"|.)",
+    re.DOTALL,
+)
+
+
 def _canonical_metal_function_fingerprint_text(source: str) -> bytes:
     """Encode Metal preprocessing tokens without comments or formatting.
 
@@ -17019,65 +17113,12 @@ def _canonical_metal_function_fingerprint_text(source: str) -> bytes:
     after insignificant whitespace and comments are removed.
     """
 
-    tokens: list[str] = []
-    i = 0
-    while i < len(source):
-        if source[i].isspace():
-            i += 1
-            continue
-        if source.startswith("//", i):
-            line_end = source.find("\n", i + 2)
-            i = len(source) if line_end == -1 else line_end + 1
-            continue
-        if source.startswith("/*", i):
-            comment_end = source.find("*/", i + 2)
-            i = len(source) if comment_end == -1 else comment_end + 2
-            continue
-        if source[i] in {"'", '"'}:
-            literal, consumed = read_metal_string(source, i)
-            tokens.append(literal)
-            i += consumed
-            continue
-        if source[i].isalpha() or source[i] == "_":
-            end = i + 1
-            while end < len(source) and (source[end].isalnum() or source[end] == "_"):
-                end += 1
-            tokens.append(source[i:end])
-            i = end
-            continue
-        if source[i].isdigit() or (
-            source[i] == "." and i + 1 < len(source) and source[i + 1].isdigit()
-        ):
-            end = i + 1
-            while end < len(source):
-                current = source[end]
-                if current.isalnum() or current in {"_", ".", "'"}:
-                    end += 1
-                    continue
-                if current in {"+", "-"} and source[end - 1] in "eEpP":
-                    end += 1
-                    continue
-                break
-            tokens.append(source[i:end])
-            i = end
-            continue
-
-        token = next(
-            (
-                candidate
-                for candidate in _METAL_FINGERPRINT_MULTI_CHARACTER_TOKENS
-                if source.startswith(candidate, i)
-            ),
-            source[i],
-        )
-        tokens.append(token)
-        i += len(token)
-
     encoded = bytearray()
-    for token in tokens:
-        token_bytes = token.encode("utf-8")
-        encoded.extend(len(token_bytes).to_bytes(8, "big"))
-        encoded.extend(token_bytes)
+    for match in _METAL_FINGERPRINT_TOKEN.finditer(source):
+        if match.lastgroup is not None:
+            token = match.group().encode("utf-8")
+            encoded += len(token).to_bytes(8, "big")
+            encoded += token
     return bytes(encoded)
 
 
@@ -18180,11 +18221,6 @@ class _SpanLookup:
         self._spans = merged
         self._starts = [start for start, _end in merged]
 
-    def next_start(self, position: int, default: int) -> int:
-        """The start of the first span that starts at or after ``position``, else ``default``."""
-        index = bisect.bisect_left(self._starts, position)
-        return self._starts[index] if index < len(self._starts) else default
-
     def containing(self, position: int) -> tuple[int, int] | None:
         index = bisect.bisect_right(self._starts, position) - 1
         if index < 0:
@@ -18216,55 +18252,20 @@ def _metal_template_reference_names(
     """``library_extensions``: templates that the program itself declares in ``::metal``."""
     references: set[str] = set()
     excluded = _SpanLookup(excluded_spans)
+    index = identifier_index(source)
     for span_start, span_end in _SpanLookup(included_spans)._spans:
-        i = span_start
         scan_end = min(span_end, len(source))
-        while i < scan_end:
-            if source[i] in "\"'":
-                _literal, consumed = preprocessor._read_string(source, i)
-                i += consumed
-                continue
-            if source.startswith("//", i):
-                end = source.find("\n", i, scan_end)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if source.startswith("/*", i):
-                end = source.find("*/", i + 2, scan_end)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            excluded_span = excluded.containing(i)
-            if excluded_span is not None:
-                i = min(excluded_span[1], scan_end)
-                continue
-            if not (source[i].isalpha() or source[i] == "_"):
-                # Nothing up to the next stop or excluded span acts; ``i`` is in no excluded span.
-                i = min(
-                    next_identifier_scan_stop(source, i + 1, scan_end),
-                    excluded.next_start(i + 1, scan_end),
-                )
-                continue
-
-            ident, consumed = preprocessor._read_identifier(source, i)
-            if (
-                ident not in template_names
-                or preprocessor._is_member_identifier_context(
-                    source,
-                    i,
-                )
+        for i, ident in index.places(template_names, span_start, scan_end):
+            if excluded.containing(i) is not None or (
+                preprocessor._is_member_identifier_context(source, i)
             ):
-                i += consumed
                 continue
-            j = i + consumed
+            j = i + len(ident)
             while j < scan_end and source[j].isspace():
                 j += 1
             if j < scan_end and source[j] == "<":
                 angle_end = preprocessor._find_matching_angle(source, j)
                 if angle_end is None or angle_end >= scan_end:
-                    i += consumed
                     continue
                 j = angle_end + 1
                 while j < scan_end and source[j].isspace():
@@ -18279,7 +18280,6 @@ def _metal_template_reference_names(
                 and not (library_calls and library_calls.means_library(ident, i))
             ):
                 references.add(ident)
-            i += consumed
     return references
 
 
@@ -18355,97 +18355,60 @@ def _plain_template_helper_call_sites(
     """Return helper name, call arguments, replacement span, and explicit type args."""
     calls: list[_PlainTemplateHelperCallSite] = []
     excluded = _SpanLookup(excluded_spans)
+    index = identifier_index(source)
     for span_start, span_end in _SpanLookup(included_spans)._spans:
-        i = span_start
+        passed = span_start
         scan_end = min(span_end, len(source))
-        while i < scan_end:
-            if source[i] in "\"'":
-                _literal, consumed = preprocessor._read_string(source, i)
-                i += consumed
+        for i, ident in index.places(templates_by_name, span_start, scan_end):
+            if i < passed or excluded.containing(i) is not None:
                 continue
-            if source.startswith("//", i):
-                end = source.find("\n", i, scan_end)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if source.startswith("/*", i):
-                end = source.find("*/", i + 2, scan_end)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            span = excluded.containing(i)
-            if span is not None:
-                i = min(span[1], scan_end)
-                continue
-            if source[i].isalpha() or source[i] == "_":
-                ident, consumed = preprocessor._read_identifier(source, i)
-                if ident not in templates_by_name:
-                    i += consumed
+            after = i + len(ident)
+            if preprocessor._is_member_identifier_context(source, i):
+                qualified_start = preprocessor._scoped_identifier_start(source, i)
+                qualified_name = re.sub(
+                    r"\s+", "", source[qualified_start:after]
+                ).removeprefix("::")
+                if qualified_name == ident or qualified_name not in templates_by_name:
                     continue
-                if preprocessor._is_member_identifier_context(source, i):
-                    qualified_start = preprocessor._scoped_identifier_start(source, i)
-                    qualified_name = re.sub(
-                        r"\s+", "", source[qualified_start : i + consumed]
-                    ).removeprefix("::")
-                    if (
-                        qualified_name == ident
-                        or qualified_name not in templates_by_name
-                    ):
-                        i += consumed
-                        continue
-                    name = qualified_name
-                elif library_calls and library_calls.means_library(ident, i):
-                    i += consumed
+                name = qualified_name
+            elif library_calls and library_calls.means_library(ident, i):
+                continue
+            else:
+                name = ident
+            j = after
+            while j < scan_end and source[j].isspace():
+                j += 1
+            explicit_template_arguments: list[str] = []
+            replacement_end = after
+            if j < scan_end and source[j] == "<":
+                angle_end = preprocessor._find_matching_angle(source, j)
+                if angle_end is None or angle_end >= scan_end:
                     continue
-                else:
-                    name = ident
-                j = i + consumed
+                explicit_template_arguments = preprocessor._split_top_level_commas(
+                    source[j + 1 : angle_end]
+                )
+                replacement_end = angle_end + 1
+                j = angle_end + 1
                 while j < scan_end and source[j].isspace():
                     j += 1
-                explicit_template_arguments: list[str] = []
-                replacement_end = i + consumed
-                if j < scan_end and source[j] == "<":
-                    angle_end = preprocessor._find_matching_angle(source, j)
-                    if angle_end is None or angle_end >= scan_end:
-                        i += consumed
-                        continue
-                    explicit_template_arguments = preprocessor._split_top_level_commas(
-                        source[j + 1 : angle_end]
-                    )
-                    replacement_end = angle_end + 1
-                    j = angle_end + 1
-                    while j < scan_end and source[j].isspace():
-                        j += 1
-                if j >= scan_end or source[j] != "(":
-                    i += consumed
-                    continue
-                paren_end = preprocessor._find_matching_delimiter(source, j, "(", ")")
-                if paren_end is None:
-                    i += consumed
-                    continue
-                arguments = preprocessor._split_top_level_commas(
-                    source[j + 1 : paren_end]
-                )
-                calls.append(
-                    (
-                        name,
-                        arguments,
-                        (
-                            preprocessor._scoped_identifier_start(source, i),
-                            replacement_end,
-                        ),
-                        explicit_template_arguments,
-                    )
-                )
-                i = paren_end + 1
+            if j >= scan_end or source[j] != "(":
                 continue
-            # Nothing up to the next stop or excluded span acts; ``i`` is in no excluded span.
-            i = min(
-                next_identifier_scan_stop(source, i + 1, scan_end),
-                excluded.next_start(i + 1, scan_end),
+            paren_end = preprocessor._find_matching_delimiter(source, j, "(", ")")
+            if paren_end is None:
+                continue
+            arguments = preprocessor._split_top_level_commas(source[j + 1 : paren_end])
+            calls.append(
+                (
+                    name,
+                    arguments,
+                    (
+                        preprocessor._scoped_identifier_start(source, i),
+                        replacement_end,
+                    ),
+                    explicit_template_arguments,
+                )
             )
+            passed = paren_end + 1
     return calls
 
 
@@ -18846,6 +18809,7 @@ def _infer_plain_template_helper_matches(
         tuple[Mapping[str, Sequence[Any]], int, str]
     ] = (),
     decay_local_array_arguments: bool = True,
+    declared_overloads: DeclaredOverloads | None = None,
 ) -> list[tuple[Any, list[str], list[tuple[str, str, bool]]]]:
     matches: list[tuple[Any, list[str], list[tuple[str, str, bool]]]] = []
     for template in candidate_templates:
@@ -18984,6 +18948,20 @@ def _infer_plain_template_helper_matches(
             preprocessor,
             _metal_template_header(template),
         )
+        if (
+            declared_overloads is not None
+            and not explicit_template_arguments
+            and _declared_overload_outranks(
+                preprocessor,
+                declared_overloads,
+                template,
+                arguments,
+                call_arguments,
+                type_environment,
+                return_types,
+            )
+        ):
+            return []
         matches.append((template, arguments, parameter_declarations))
     if not matches and candidate_templates:
         typed_arguments = _with_typed_constants(
@@ -19006,6 +18984,7 @@ def _infer_plain_template_helper_matches(
                 static_values,
                 template_argument_alias_contexts,
                 decay_local_array_arguments,
+                declared_overloads,
             )
     if len(matches) > 1 and template_argument_alias_contexts:
         argument_types = [
@@ -19062,7 +19041,7 @@ def _metal_reachable_function_return_types(
     source: str,
     template_spans: Sequence[tuple[int, int]],
     reachable_function_spans: Sequence[tuple[int, int]],
-) -> dict[str, str]:
+) -> MetalReturnTypes:
     # A call's type is its selected overload's return type. Without overload
     # resolution here, a name is typed only when every definition of it states
     # the same return type and no function template shares the name; otherwise
@@ -19070,6 +19049,7 @@ def _metal_reachable_function_return_types(
     reachable = set(reachable_function_spans)
     declared: dict[str, set[str | None]] = {}
     reached: set[str] = set()
+    definitions: dict[str, list[tuple[Any, str | None]]] = {}
     for function in preprocessor._find_non_template_function_definitions(
         source,
         list(template_spans),
@@ -19080,19 +19060,29 @@ def _metal_reachable_function_return_types(
             function.name,
         )
         declared.setdefault(function.name, set()).add(return_type or None)
+        definitions.setdefault(function.name, []).append((function, return_type))
         if function.span in reachable:
             reached.add(function.name)
-    template_names = {
-        template.name for template in preprocessor._find_template_functions(source)
-    }
-    return {
+    templates: dict[str, list[Any]] = {}
+    for template in preprocessor._find_template_functions(source):
+        templates.setdefault(template.name, []).append(template)
+    types = {
         name: next(iter(return_types))
         for name, return_types in sorted(declared.items())
         if name in reached
-        and name not in template_names
+        and name not in templates
         and len(return_types) == 1
         and None not in return_types
     }
+    return MetalReturnTypes(
+        types,
+        declared_overload_results(
+            preprocessor,
+            source,
+            {name: definitions[name] for name in reached if name not in types},
+            templates,
+        ),
+    )
 
 
 def _qualified_template_names(template: Any) -> list[str]:
@@ -19232,12 +19222,16 @@ def _materialize_plain_template_helper_calls(
             )
         )
         concrete_function_names = {function.name for function in functions}
+        declared_overloads = DeclaredOverloads(
+            preprocessor, working, template_spans, {t.name for t in templates}
+        )
         class_scopes = class_scope_definitions(preprocessor, working)
         functions = functions + class_scopes
         reachable = {*reachable_function_spans, *(scope.span for scope in class_scopes)}
         replacements: list[tuple[int, int, str]] = []
         new_materializations: list[str] = []
         unresolved_template_names: set[str] = set()
+        undecided_names: set[str] = set()
 
         active_materializations: set[tuple[str, tuple[str, ...], tuple[str, ...]]] = (
             set()
@@ -19466,6 +19460,7 @@ def _materialize_plain_template_helper_calls(
                             ),
                             template_argument_alias_contexts=child_alias_contexts,
                             decay_local_array_arguments=decay_local_array_arguments,
+                            declared_overloads=declared_overloads,
                         )
                         if len(inferred_matches) != 1:
                             child_calls += _template_calls_in_arguments(
@@ -19546,6 +19541,7 @@ def _materialize_plain_template_helper_calls(
                     include_struct_members=include_struct_members,
                 )
                 call_alias_contexts = ((local_constant_type_aliases, span[0], working),)
+                chosen_before = len(declared_overloads.chosen)
                 inferred_matches = _infer_plain_template_helper_matches(
                     preprocessor,
                     candidate_templates,
@@ -19566,7 +19562,24 @@ def _materialize_plain_template_helper_calls(
                     ),
                     template_argument_alias_contexts=call_alias_contexts,
                     decay_local_array_arguments=decay_local_array_arguments,
+                    declared_overloads=declared_overloads,
                 )
+                if (
+                    len(inferred_matches) == 1
+                    and not template_arguments
+                    and _simd_group_library_outranks(
+                        preprocessor,
+                        working,
+                        function_name,
+                        span,
+                        call_arguments,
+                        call_type_environment,
+                        return_types,
+                        *inferred_matches[0][:2],
+                    )
+                ):
+                    materialized_template_names.add(function_name)
+                    continue
                 if len(inferred_matches) != 1:
                     calls += _template_calls_in_arguments(
                         preprocessor,
@@ -19594,6 +19607,8 @@ def _materialize_plain_template_helper_calls(
                         inferred_matches or function_name not in concrete_function_names
                     ):
                         unresolved_template_names.add(function_name)
+                    elif len(declared_overloads.chosen) == chosen_before:
+                        undecided_names.add(function_name)
                     continue
                 template, arguments, parameter_declarations = inferred_matches[0]
                 materialized_name = ensure_plain_helper(
@@ -19609,9 +19624,11 @@ def _materialize_plain_template_helper_calls(
             return (
                 working,
                 specialization_records,
-                materialized_template_names
-                - unresolved_template_names
-                - _template_names_with_qualified_calls(
+                (
+                    materialized_template_names
+                    # A template whose calls all mean a function that is no template needs no instance.
+                    | (set(declared_overloads.chosen) - undecided_names)
+                ) - unresolved_template_names - _template_names_with_qualified_calls(
                     preprocessor, working, templates
                 ),
                 materialized_names,
@@ -21443,6 +21460,13 @@ def _inline_metal_concrete_using_template_aliases(
     return preprocessor._apply_text_replacements(source, replacements)
 
 
+# A literal, a comment or the owner in ``owner::member(``.
+_METAL_STATIC_CALL = re.compile(
+    rf"{SKIPPED_TEXT}|(?P<owner>[^\W\d]\w*)(?=\s*::\s*(?P<member>[^\W\d]\w*)\s*\()",
+    re.DOTALL,
+)
+
+
 def _rewrite_metal_concrete_static_method_calls(
     preprocessor: Any,
     source: str,
@@ -21460,58 +21484,11 @@ def _rewrite_metal_concrete_static_method_calls(
         return source
 
     replacements: list[tuple[int, int, str]] = []
-    i = 0
-    while i < len(source):
-        if source[i] in "\"'":
-            _literal, consumed = preprocessor._read_string(source, i)
-            i += consumed
-            continue
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            if end == -1:
-                break
-            i = end + 1
-            continue
-        if source.startswith("/*", i):
-            end = source.find("*/", i + 2)
-            if end == -1:
-                break
-            i = end + 2
-            continue
-        if not (source[i].isalpha() or source[i] == "_"):
-            i += 1
-            continue
-
-        owner, owner_consumed = preprocessor._read_identifier(source, i)
-        scope_start = i + owner_consumed
-        while scope_start < len(source) and source[scope_start].isspace():
-            scope_start += 1
-        if source[scope_start : scope_start + 2] != "::":
-            i += owner_consumed
-            continue
-
-        member_start = scope_start + 2
-        while member_start < len(source) and source[member_start].isspace():
-            member_start += 1
-        if member_start >= len(source) or not (
-            source[member_start].isalpha() or source[member_start] == "_"
-        ):
-            i += owner_consumed
-            continue
-        member, member_consumed = preprocessor._read_identifier(source, member_start)
-        call_start = member_start + member_consumed
-        while call_start < len(source) and source[call_start].isspace():
-            call_start += 1
-        helper_name = f"{owner}__{member}"
-        if (
-            call_start < len(source)
-            and source[call_start] == "("
-            and (helper_name in lowered_helpers)
-        ):
-            replacements.append((i, member_start + member_consumed, helper_name))
-            i = member_start + member_consumed
-            continue
-        i += owner_consumed
+    for match in _METAL_STATIC_CALL.finditer(source):
+        if match["owner"] is not None:
+            helper_name = f"{match['owner']}__{match['member']}"
+            if helper_name in lowered_helpers:
+                replacements.append((match.start(), match.end("member"), helper_name))
 
     if not replacements:
         return source
@@ -23030,6 +23007,11 @@ def _project_template_materialization_for_artifact(
         assertion_source = assertion_preprocessor._lower_struct_member_functions(
             assertion_source
         )
+        if re.search(
+            r"\btemplate\b",
+            assertion_preprocessor._mask_comments_and_literals(assertion_source),
+        ):
+            return None  # The assertions hold. The reader instantiates the templates of structures.
         if not assertion_source.endswith("\n"):
             assertion_source += "\n"
         return ProjectTemplateMaterializedSource(
@@ -24273,6 +24255,30 @@ def _project_template_materialization_for_artifact(
     return result
 
 
+def _overloads_metal_templates(
+    source: str,
+    path: Path,
+    include_paths: Sequence[str],
+    defines: Mapping[str, str] | None,
+) -> bool:
+    if "template" not in source and "#include" not in source:
+        return False
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+    from crosstl.backend.Metal.template_overload_names import overloads_templates
+
+    try:
+        expanded = _metal_preprocess_without_template_materialization(
+            MetalPreprocessor(
+                include_paths=list(include_paths), defines=dict(defines or {})
+            ),
+            source,
+            file_path=str(path),
+        )
+    except Exception:  # noqa: BLE001
+        return False  # The reader reports it.
+    return overloads_templates(expanded)
+
+
 def materialize_metal_source_for_target(
     *,
     source: str,
@@ -24282,21 +24288,28 @@ def materialize_metal_source_for_target(
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
     entry_points: Sequence[str] = (),
+    every_template: bool = False,
 ) -> ProjectTemplateMaterializedSource | None:
     """Materialize reachable Metal specializations for a direct translation.
 
     ``entry_points`` leave out what only other kernels need, which a file of hundreds of instantiations is mostly.
+    Metal and CrossGL output keep templates, except where a unit overloads them or with ``every_template``.
     """
 
     normalized_target = normalize_backend_name(target) or target.strip().lower()
-    if normalized_target in {"cgl", "crossgl", "metal"}:
-        return None
-
     options = dict(source_options or {})
     if options.get("preprocess") is False:
         return None
 
     path = Path(file_path)
+    keeps_templates = normalized_target in {"cgl", "crossgl", "metal"}
+    if keeps_templates:
+        if not every_template and not _overloads_metal_templates(
+            source, path, include_paths, defines
+        ):
+            return None
+        # Any target whose array parameters keep their type.
+        normalized_target = "vulkan"
     relative_path = path.as_posix() if not path.is_absolute() else path.name
     encoded_source = source.encode("utf-8")
     unit = ProjectTranslationUnit(
@@ -24319,9 +24332,11 @@ def materialize_metal_source_for_target(
         source_options=options,
         source=source,
         entry_points=entry_points,
-        fail_closed=True,
+        fail_closed=not keeps_templates,
     )
     if materialized is not None and materialized.blocked:
+        if keeps_templates:
+            return None
         detail = materialized.error or "required specializations remain unresolved."
         raise MetalSourceMaterializationError(
             f"Metal template materialization failed: {detail}",
@@ -28135,6 +28150,7 @@ def _crossgl_ast_for_project_target(
     word_views: bool = False,
     narrow_buffer_layout: str = "widened",
     imported_only: bool = False,
+    provenance: dict[str, Any] | None = None,
 ) -> Any:
     register_default_sources()
     source_spec = SOURCE_REGISTRY.get(source_backend)
@@ -28195,7 +28211,8 @@ def _crossgl_ast_for_project_target(
     keep_native_matrices(ast, profile or target)
     request_draw_bases(ast, profile)
     request_vulkan_hlsl(ast, profile or target)
-    apply_rule_carrying(ast, original_source_backend, target, entry_point)
+    with constant_memory.record(provenance):
+        apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
 
@@ -30723,6 +30740,7 @@ def _translate_project_impl(
                     crossgl_ast = None
                     import_crossgl_ast = functools.partial(
                         _crossgl_ast_for_project_target,
+                        provenance=artifact["provenance"],
                         profile=profile,
                         input_path=translation_input_path,
                         source_backend=translation_source_backend,
@@ -31177,7 +31195,9 @@ def _translate_project_impl(
                         )
                         keeps_source_bytes = kept_source_bytes(crossgl_ast)
                     else:
-                        with recording_helper_specializations() as copies:
+                        with constant_memory.record(
+                            artifact["provenance"]
+                        ), recording_helper_specializations() as copies:
                             with recording_kept_source_bytes() as kept:
                                 with deferring_undeclared_identifier_refusals() as deferred:
                                     generated_source = translate(
@@ -33914,7 +33934,8 @@ def _runtime_manifest_reflected_host_interface(
     ):
         return None
     normalized_target = _normalized_targets([str(target)])[0]
-    if normalized_target not in {
+    wgsl_defaults = normalized_target == "wgsl" and constant_memory.defaults(artifact)
+    if not wgsl_defaults and normalized_target not in {
         "directx",
         "metal",
         "opengl",
@@ -33925,6 +33946,10 @@ def _runtime_manifest_reflected_host_interface(
     artifact_path = (root_path / str(path)).resolve()
     if not _is_relative_to(artifact_path, root_path) or not artifact_path.is_file():
         return None
+    if wgsl_defaults:
+        return _runtime_host_interface_from_wgsl_source(
+            artifact_path.read_text(encoding="utf-8"), source="compiled-artifact"
+        )
     catalog_entry = _runtime_adapter_catalog_entry(normalized_target)
     return reflect_target_host_interface(
         artifact_path,
@@ -33945,6 +33970,8 @@ def _runtime_manifest_host_interface(
     source_interfaces: dict[tuple[Any, ...], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any] | None:
     reflected = _runtime_manifest_reflected_host_interface(root_path, artifact)
+    if reflected:
+        constant_memory.attach(artifact, reflected.get("resources", ()))
     if source_interfaces is None:
         source_interface = _runtime_manifest_source_host_interface(root_path, artifact)
     else:
@@ -48699,6 +48726,12 @@ def _provenance_contract_reasons(
         if require_closed_fields
         else []
     )
+    if constant_memory.DEFAULTS in provenance and not constant_memory.defaults(
+        artifact
+    ):
+        reasons.append(
+            f"{prefix}.{constant_memory.DEFAULTS} must describe CUDA or HIP scalar constant memory"
+        )
     if "softwareSubgroupPolicy" in provenance:
         reasons.extend(
             _software_subgroup_policy_contract_reasons(

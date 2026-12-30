@@ -210,6 +210,7 @@ class InstantiatedAliasTypes:
                 type_aliases=preprocessor._source_type_alias_bindings,
                 position=struct.span[0],
                 lookup_position=struct.span[0],
+                argument_types=types,
             )
         if selected is None:
             return None

@@ -33,6 +33,7 @@ from .glsl_mesh_locations import mesh_output_layouts
 from .glsl_ray_queries import glsl_ray_query_initialize_flags
 from .hlsl_glsl_invocation_ids import invocation_id_copies, is_invocation_id
 from .resource_arrays import is_private_pointer_parameter
+from .specialization_constants import module_constant_names
 from .stage_utils import (
     collect_stage_entry_records,
     collect_stage_local_cbuffers,
@@ -1017,7 +1018,12 @@ class OpenGLStageFunctionMixin:
         parameters = []
         seen = set()
         declarations_by_name = {}
-        used_names = set()
+        # A value of the program, whose name no buffer or texture can have beside it.
+        used_names = {
+            self.glsl_module_identifier_name(name)
+            for name in module_constant_names(ast)
+        }
+        values = frozenset(used_names)
         for node in base_declarations or []:
             record = self.glsl_resource_declaration_record(node)
             if record is None:
@@ -1042,9 +1048,9 @@ class OpenGLStageFunctionMixin:
                 original_name, declaration = record
                 emitted_name = self.glsl_module_identifier_name(original_name)
                 existing = declarations_by_name.get(emitted_name)
-                if existing is not None and self.glsl_resource_declarations_conflict(
-                    existing,
-                    declaration,
+                if emitted_name in values or (
+                    existing is not None
+                    and self.glsl_resource_declarations_conflict(existing, declaration)
                 ):
                     emitted_name = self.glsl_scoped_entry_resource_name(
                         func,

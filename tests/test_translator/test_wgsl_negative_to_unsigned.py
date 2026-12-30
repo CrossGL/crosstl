@@ -96,3 +96,10 @@ def test_non_negative_literal_splat_to_a_uint_vector_is_unchanged(tmp_path):
     )
     assert "var u: vec2<u32> = vec2<u32>(u32(3));" in output
     assert "var s: vec2<i32> = vec2<i32>(-1);" in output
+
+
+def test_a_call_on_negative_literals_is_an_i32(tmp_path):
+    output = translate(
+        tmp_path, "uint u = uint(min(-1, 12)); values[i] = float(u & 7u) + x;"
+    )
+    assert "u32(i32(min(-1, 12)))" in output

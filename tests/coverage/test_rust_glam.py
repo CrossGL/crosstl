@@ -260,7 +260,6 @@ def test_glam_matrices_are_crossgl_matrices():
     )
     source = probes.build(mul, "rust").source
     assert "let r: Mat4 = a0.mul_mat4(&a1);" in source
-    assert "outp[i] = r.x_axis;" in source
     crossgl = probes.build(mul, "crossgl").source
     assert "mat4 r = (a0 * a1);" in crossgl
     assert (
@@ -268,6 +267,89 @@ def test_glam_matrices_are_crossgl_matrices():
             features["Mat3::from_mat4"], "crossgl"
         ).source
     )
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
+def test_glam_matrices_keep_every_column_and_its_own_padding(size):
+    features = parse(Mat2="""
+impl Mat2 {
+    pub fn mul_mat2(&self, rhs: &Self) -> Self {
+        *self
+    }
+}
+""")
+    feature = features[f"Mat{size}::mul_mat{size}"]
+    native = probes.build(feature, "rust")
+    crossgl = probes.build(feature, "crossgl")
+    assert native.reads == crossgl.reads
+    for column, axis in enumerate("xyzw"[:size]):
+        slot = f"outp[i * {size} + {column}]"
+        pad = f".extend({slot}.w)" if size == 3 else ""
+        assert f"{slot} = r.{axis}_axis{pad};" in native.source
+        assert f"{slot} = r[{column}];" in crossgl.source
+    for language in ("rust", "crossgl"):
+        baseline = probes.build(feature, language, baseline=True)
+        assert baseline.reads == native.reads
+        assert "outp[i *" not in baseline.source
+        assert "outp[i] = outp[i];" in baseline.source
+    words = size * (4 if size == 3 else size)
+    with pytest.raises(probes.ProbeError, match="matrix result exceeds"):
+        glam_arrays.matrix_result(feature, words - 1)
+
+
+def test_glam_dmat_results_convert_each_column_to_the_buffer_element_type():
+    feature = parse(Mat3="""
+impl Mat3 {
+    pub fn as_dmat3(&self) -> DMat3 {
+        DMat3::ZERO
+    }
+}
+""")["Mat3::as_dmat3"]
+    native = probes.build(feature, "rust").source
+    crossgl = probes.build(feature, "crossgl").source
+    for column, axis in enumerate("xyz"):
+        slot = f"outp[i * 3 + {column}]"
+        assert f"{slot} = r.{axis}_axis.as_vec3().extend({slot}.w);" in native
+        assert f"{slot} = vec3(r[{column}]);" in crossgl
+
+
+def test_glam_translation_in_the_last_column_reaches_lavapipe(monkeypatch):
+    from tests.conformance import runtimes
+    from tools.coverage import execution, lowering, runner
+    from tools.coverage.model import Result
+
+    host = "vulkan-lavapipe"
+    if not lowering.can_lower("rust"):
+        pytest.skip("requires rust-gpu and spirv-dis")
+    if not runtimes.provision(runtimes.RUNTIMES[host]).available:
+        pytest.skip("requires lavapipe")
+    feature = parse(Mat4="""
+impl Mat4 {
+    pub fn from_translation(offset: Vec3) -> Self {
+        Self::IDENTITY
+    }
+}
+""")["Mat4::from_translation"]
+    native = probes.build(feature, "rust").source
+    crossgl = probes.build(feature, "crossgl").source
+    # The first three columns are identical for every possible offset.
+    wrong = crossgl.replace("vec4(a0, 1.0)", "vec4(a0.x, a0.y, -a0.z, 1.0)")
+    assert wrong != crossgl
+    cases = [
+        Result(
+            feature,
+            "output",
+            "supported",
+            sources=(native, runner.translate(source, ".cgl", "rust", "cgl")),
+        )
+        for source in (crossgl, wrong)
+    ]
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    (good, bad), _ = execution.run(cases, host, workers=1)
+    assert good.runtime == bad.runtime == host
+    assert good.outcome == "supported" and bad.outcome == "wrong"
+    assert execution.failure(bad.detail) == execution.DIVERGED
+    assert "word 14," in bad.detail
 
 
 def test_glam_arrays_and_slices_are_read_as_glam_reads_them():

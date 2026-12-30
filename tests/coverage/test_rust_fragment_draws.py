@@ -13,7 +13,7 @@ from tools.coverage import (
     runner,
     rustgpu,
     validators,
-    vulkan_fragments,
+    vulkan_draws,
 )
 from tools.coverage.model import PAIR, Result
 
@@ -28,10 +28,12 @@ def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
         "primitive-id": rustgpu.FRAGMENT_PRIMITIVE,
         "layer": rustgpu.FRAGMENT_PRIMITIVE,
         "viewport-index": rustgpu.FRAGMENT_VIEWPORT,
+        "view-index": rustgpu.FRAGMENT_MULTIVIEW,
+        "stencil-export": rustgpu.FRAGMENT_STENCIL,
         "sample-index": rustgpu.FRAGMENT_SAMPLE,
     }.get(name, rustgpu.FRAGMENT_CORE)
     assert native.target == profile
-    assert construct_feature("rust", "vertex").target == ""
+    assert construct_feature("rust", "vertex").target != profile
     row = Result(native, "input", "supported", sources=("native", "translation"))
     for match in (
         row,
@@ -73,7 +75,7 @@ def test_the_rust_profile_cannot_supply_a_missing_interpolation_template():
         sources=("native", "translation"),
     )
     assert not execution.executable(row)
-    assert not vulkan_fragments.supports(
+    assert not vulkan_draws.supports(
         replace(feature, language="rust", target=rustgpu.FRAGMENT_CORE)
     )
 
@@ -85,25 +87,25 @@ def test_an_unsupported_extension_or_capability_is_never_accepted():
         + 'OpCapability VulkanMemoryModel\nOpExtension "SPV_KHR_vulkan_memory_model"\n'
     )
     for profile, valid in [("", shader), (rustgpu.FRAGMENT_CORE, core)]:
-        assert vulkan_fragments._supported_module(valid, profile)
-        assert not vulkan_fragments._supported_module(
+        assert vulkan_draws._supported_module(valid, profile)
+        assert not vulkan_draws._supported_module(
             valid + "OpCapability Geometry\n", profile
         )
-        assert not vulkan_fragments._supported_module(
+        assert not vulkan_draws._supported_module(
             valid + 'OpExtension "SPV_KHR_ray_tracing"\n', profile
         )
     for plain, profile in [(shader, ""), (core, rustgpu.FRAGMENT_PRIMITIVE)]:
         module = plain + "OpCapability Geometry\n"
-        assert vulkan_fragments._supported_module(module, profile, "primitive-id")
-        assert not vulkan_fragments._supported_module(plain, profile, "primitive-id")
-        assert not vulkan_fragments._supported_module(
+        assert vulkan_draws._supported_module(module, profile, "primitive-id")
+        assert not vulkan_draws._supported_module(plain, profile, "primitive-id")
+        assert not vulkan_draws._supported_module(
             module + "OpCapability GeometryStreams\n", profile, "primitive-id"
         )
-        assert not vulkan_fragments._supported_module(
+        assert not vulkan_draws._supported_module(
             module, rustgpu.FRAGMENT_CORE, "primitive-id"
         )
-    assert not vulkan_fragments._supported_module(core, "")
-    assert not vulkan_fragments._supported_module(shader, rustgpu.FRAGMENT_CORE)
+    assert not vulkan_draws._supported_module(core, "")
+    assert not vulkan_draws._supported_module(shader, rustgpu.FRAGMENT_CORE)
 
 
 @pytest.mark.skipif(

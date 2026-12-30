@@ -31,8 +31,10 @@ from ..codegen.specialization_constants import (
     identifier_names,
 )
 from .hub_types import call_name, type_from_name, type_from_node
+from .resource_shadows import rename_shadows
 from .rewrite import call, child_slots, clone, get_child, set_child
 from .scoped_walk import program_stages
+from .static_locals import _declared_names, _fresh_name
 
 __all__ = ["lower_host_constants", "lower_uniform_initializers"]
 
@@ -51,6 +53,12 @@ _VECTORS = {
     "uint": "uvec",
     "u32": "uvec",
     "bool": "bvec",
+    "int8": "i8vec",
+    "uint8": "u8vec",
+    "int16": "i16vec",
+    "uint16": "u16vec",
+    "int64": "i64vec",
+    "uint64": "u64vec",
 }
 _LANE_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 _SCALARS = {
@@ -319,15 +327,37 @@ class _Inliner:
     def __init__(self, followers, target):
         self.followers = followers
         self.target = target
+        self.program = None
+        # The names that the current function's parameters hide, and the functions that compute a follower for it.
+        self.captured = frozenset()
+        self.helpers = {}
 
     def run_program(self, program):
+        self.program = program
+        reads = self._reads()
+        rename_shadows(program, reads)
         functions = list(program.functions or [])
         for stage in program_stages(program):
             functions += [*(stage.local_functions or []), stage.entry_point]
         for function in functions:
             if isinstance(function, A.FunctionNode) and function.body is not None:
                 hidden = {p.name for p in function.parameters or []}
+                self.captured = reads & hidden
                 self._statement(function, "body", None, hidden, frozenset())
+        self.captured = frozenset()
+        program.functions = [
+            *(helper for helper in self.helpers.values()),
+            *(program.functions or []),
+        ]
+
+    def _reads(self):
+        """The names that the values of the followers read."""
+        return {
+            name
+            for _type_node, initializer in self.followers.values()
+            for name in identifier_names(initializer)
+            if name not in self.followers
+        }
 
     def run_expression(self, owner, field):
         self._statement(owner, field, None, set(), frozenset())
@@ -341,7 +371,7 @@ class _Inliner:
                 and node.name not in expanding
             ):
                 set_child(
-                    owner, field, key, self.value(node.name, expanding | {node.name})
+                    owner, field, key, self._read(node.name, expanding | {node.name})
                 )
             return
         if isinstance(node, (A.BlockNode, A.ForNode)):
@@ -350,6 +380,23 @@ class _Inliner:
             self._statement(node, *slot, hidden, expanding)
         if isinstance(node, A.VariableNode):
             hidden.add(node.name)
+
+    def _read(self, name, expanding):
+        """What a function reads for ``name``: its value, or a call where a parameter hides a name in that value."""
+        value = self.value(name, expanding)
+        if not self.captured & identifier_names(value):
+            return value
+        helper = self.helpers.get(name)
+        if helper is None:
+            taken = _declared_names(self.program)
+            taken |= {function.name for function in self.helpers.values()}
+            helper = self.helpers[name] = A.FunctionNode(
+                _fresh_name(f"{name}_value", taken),
+                self.followers[name][0],
+                [],
+                A.BlockNode([A.ReturnNode(value)]),
+            )
+        return call(helper.name, [])
 
     def value(self, name, expanding=frozenset()):
         """The initializer of the constant ``name``, itself free of followers, as a value of its type."""
@@ -366,4 +413,7 @@ class _Inliner:
         holder = call(spelling, _constructor_arguments(declared_type, initializer))
         for slot in list(child_slots(holder)):
             self._statement(holder, *slot, set(), expanding)
+        constructed = _constructed_type(holder.arguments[0])
+        if len(holder.arguments) == 1 and constructed == type_from_node(declared_type):
+            return holder.arguments[0]
         return holder

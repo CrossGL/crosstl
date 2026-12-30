@@ -3,8 +3,14 @@
 //   Draw twelve triangle vertices, or one point for --draw-point, with vertex entry main and no descriptors.
 //   The output contains one or two tightly packed 4x4 RGBA32F color images in location order.
 //   --draw-depth appends the 4x4 D32_SFLOAT depth attachment to a single color image.
+//   --draw-stencil appends sixteen S8_UINT bytes. The first and last rows keep their clear values.
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
 //   --draw-viewports reads one color image split between two side-by-side viewports.
+//   --draw-views renders one pass into three views, leaving the last row of each image clear.
+// usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
+//   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
+//   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
+//   cull-distance modes also capture a scalar in row three. All other pixels keep the clear color.
 // usage: vkrun --draw-samples <vertex.spv> <fragment.spv> <fragment-entry> <output> <extract.spv> [--vulkan-memory-model]
 //   Draw the same triangles at four samples per pixel. A second subpass reads each sample into a separate
 //   4x4 RGBA32F image. The output contains the four tightly packed images in sample-index order.
@@ -382,28 +388,38 @@ static SampleReader sample_reader(VkDevice dev, VkImageView image) {
   return reader;
 }
 
-typedef enum { DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS } DrawRoute;
+typedef enum {
+  DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VIEWS, DRAW_VERTICES, DRAW_INSTANCES,
+  DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX,
+  DRAW_SIZE, DRAW_CLIP, DRAW_CULL, DRAW_STENCIL
+} DrawRoute;
 typedef struct {
   uint32_t colors;
   int depth;
   DrawRoute route;
   int multisample;
   VkPipelineLayout reader;
+  const char *capture;
 } DrawPass;
 
 static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const char *fragment, const char *entry,
                                     VkRenderPass render, VkRect2D area, DrawPass pass) {
-  VkPipelineShaderStageCreateInfo stages[2] = {0};
-  for (uint32_t i = 0; i < 2; ++i) {
+  const char *paths[] = {vertex_path, fragment, pass.capture};
+  const VkShaderStageFlagBits kinds[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                         VK_SHADER_STAGE_GEOMETRY_BIT};
+  const uint32_t count = pass.capture ? 3 : 2;
+  VkPipelineShaderStageCreateInfo stages[3] = {0};
+  for (uint32_t i = 0; i < count; ++i) {
     VkShaderModuleCreateInfo module = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    module.pCode = read_file(i ? fragment : vertex_path, &module.codeSize);
+    module.pCode = read_file(paths[i], &module.codeSize);
     if (!module.pCode || !module.codeSize || module.codeSize % 4) {
       printf("error invalid SPIR-V stage %u\n", i);
       exit(1);
     }
     stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-    stages[i].pName = i ? entry : "main";
+    stages[i].stage = kinds[i];
+    stages[i].pName = kinds[i] == (pass.capture ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT)
+                         ? entry : "main";
     CHECK(vkCreateShaderModule(dev, &module, NULL, &stages[i].module));
     free((void *)module.pCode);
   }
@@ -415,11 +431,29 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     viewport[i] = (VkViewport){(float)(i * width), 0, (float)width, (float)area.extent.height, 0, 1};
     scissors[i] = (VkRect2D){{(int32_t)(i * width), 0}, {width, area.extent.height}};
   }
+  if (pass.route == DRAW_VIEWS) scissors[0].extent.height -= 1;
+  if (pass.route == DRAW_STENCIL) {
+    scissors[0].offset.y = 1;
+    scissors[0].extent.height -= 2;
+  }
   VkPipelineViewportStateCreateInfo viewports = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, windows,
                                                  viewport, windows, scissors};
   VkPipelineVertexInputStateCreateInfo vertex = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   VkPipelineInputAssemblyStateCreateInfo assembly = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-  assembly.topology = pass.route == DRAW_POINT ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  assembly.topology = (pass.route == DRAW_POINT || pass.capture) ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                                                                : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkVertexInputBindingDescription binding = {0, 4 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
+  VkVertexInputAttributeDescription attribute = {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+  const VkDynamicState scissor = VK_DYNAMIC_STATE_SCISSOR;
+  VkPipelineDynamicStateCreateInfo dynamic = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                                              NULL, 0, 1, &scissor};
+  if (pass.capture) {
+    if (pass.route == DRAW_INSTANCES || pass.route == DRAW_BASE_INSTANCE)
+      binding.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+    vertex.vertexBindingDescriptionCount = vertex.vertexAttributeDescriptionCount = 1;
+    vertex.pVertexBindingDescriptions = &binding;
+    vertex.pVertexAttributeDescriptions = &attribute;
+  }
   VkPipelineRasterizationStateCreateInfo raster = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
   raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
   raster.lineWidth = 1.0f;
@@ -446,7 +480,8 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     CHECK(vkCreatePipelineLayout(dev, &layout, NULL, &pipeline.layout));
   }
   pipeline.renderPass = render;
-  pipeline.stageCount = 2;
+  pipeline.stageCount = count;
+  if (pass.capture) pipeline.pDynamicState = &dynamic;
   pipeline.pStages = stages;
   pipeline.pVertexInputState = &vertex;
   pipeline.pInputAssemblyState = &assembly;
@@ -459,6 +494,13 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     depth_state.depthTestEnable = depth_state.depthWriteEnable = VK_TRUE;
     depth_state.depthCompareOp = VK_COMPARE_OP_ALWAYS;
     pipeline.pDepthStencilState = &depth_state;
+  } else if (pass.route == DRAW_STENCIL) {
+    // Both windings replace the stencil with the fragment output. Keep
+    // the fixed-function reference distinct from both the clear and probe values.
+    depth_state.stencilTestEnable = VK_TRUE;
+    depth_state.front = depth_state.back = (VkStencilOpState){
+        VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xff, 0xff, 0x5a};
+    pipeline.pDepthStencilState = &depth_state;
   }
   VkPipeline pipe;
   CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &pipeline, NULL, &pipe));
@@ -466,7 +508,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
 }
 
 static void require_draw_format(VkPhysicalDevice pd, VkFormat format, VkFormatFeatureFlags attachment,
-                                VkImageUsageFlags usage, VkSampleCountFlagBits samples, const char *name) {
+                                VkImageUsageFlags usage, VkSampleCountFlagBits samples, uint32_t layers, const char *name) {
   VkFormatProperties formats;
   vkGetPhysicalDeviceFormatProperties(pd, format, &formats);
   VkFormatFeatureFlags needed = attachment;
@@ -478,35 +520,83 @@ static void require_draw_format(VkPhysicalDevice pd, VkFormat format, VkFormatFe
   VkImageFormatProperties supported;
   if (vkGetPhysicalDeviceImageFormatProperties(pd, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0,
                                                 &supported) != VK_SUCCESS ||
-      !(supported.sampleCounts & samples)) {
-    printf("unavailable %s-sample %s rendering\n", samples == VK_SAMPLE_COUNT_1_BIT ? "single" : "four", name);
+      !(supported.sampleCounts & samples) || supported.maxArrayLayers < layers) {
+    printf("unavailable %s-sample %s rendering on %u layer(s)\n",
+           samples == VK_SAMPLE_COUNT_1_BIT ? "single" : "four", name, layers);
     exit(VKRUN_UNAVAILABLE);
+  }
+}
+
+// An optional second row records one more built-in supplied by the preceding vertex stage.
+static int capture_extra(DrawRoute route) {
+  return route == DRAW_SIZE || route == DRAW_CLIP || route == DRAW_CULL;
+}
+
+// Vulkan primitive order is increasing vertex or instance number. With strict rasterization order,
+// no blending and a full triangle per input point, the last position in each draw reaches its pixel.
+// Vary only the count for relative indices. Explicit draw parameters instead exercise nonzero origins
+// or a list of indirect draws with independent draw and vertex indices.
+static void capture_positions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, DrawRoute route) {
+  const float positions[4][4] = {
+      {-0.75f, 0.25f, 0.5f, 1.0f}, {0.125f, -0.375f, 0.75f, 1.5f},
+      {0.5f, 0.875f, 0.25f, 2.0f}, {-0.25f, -0.625f, 1.0f, 0.75f},
+  };
+  VkBuffer buffer;
+  host_buffer(pd, dev, sizeof(positions), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, positions, &buffer);
+  VkDeviceSize offset = 0;
+  vkCmdBindVertexBuffers(cb, 0, 1, &buffer, &offset);
+  // Decreasing vertex counts put the final position at vertex 3 - DrawIndex. Keeping firstInstance
+  // zero avoids requiring drawIndirectFirstInstance. All commands fit the same four-element buffer.
+  VkBuffer indirect = VK_NULL_HANDLE;
+  if (route == DRAW_INDEX) {
+    const VkDrawIndirectCommand draws[] = {{4, 1, 0, 0}, {3, 1, 0, 0}, {2, 1, 0, 0}, {1, 1, 0, 0}};
+    host_buffer(pd, dev, sizeof(draws), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, draws, &indirect);
+  }
+  // At pixel two, draw two vertices or instances from base one. Its final index differs from its base.
+  const uint32_t bases[] = {0, 1, 1, 3};
+  for (uint32_t i = 0; i < 4; ++i) {
+    VkRect2D pixel = {{(int32_t)i, 1}, {1, capture_extra(route) ? 2u : 1u}};
+    vkCmdSetScissor(cb, 0, 1, &pixel);
+    if (route == DRAW_INDEX)
+      vkCmdDrawIndirect(cb, indirect, 0, i + 1, sizeof(VkDrawIndirectCommand));
+    else if (route == DRAW_BASE_VERTEX)
+      vkCmdDraw(cb, i + 1 - bases[i], 1, bases[i], 0);
+    else if (route == DRAW_BASE_INSTANCE)
+      vkCmdDraw(cb, 1, i + 1 - bases[i], 0, bases[i]);
+    else if (route == DRAW_INSTANCES)
+      vkCmdDraw(cb, 1, i + 1, 0, 0);
+    else
+      vkCmdDraw(cb, i + 1, 1, 0, 0);
   }
 }
 
 // The multisample variant uses four single-sample outputs and one four-sample color input.
 static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi, const char *vertex_path,
                  const char *fragment, const char *entry, const char *output, uint32_t colors, int depth, DrawRoute route,
-                 const char *unpack) {
+                 const char *unpack, const char *capture) {
   const VkExtent3D extent = {4, 4, 1};
   const VkDeviceSize plane = sizeof(float) * extent.width * extent.height;
   const uint32_t outputs = unpack ? 4 : colors;
-  const uint32_t planes = outputs + depth;
-  const uint32_t layers = route == DRAW_LAYERS ? 2 : 1;
-  const VkDeviceSize size = plane * (4 * outputs + depth) * layers;
+  const int stencil = route == DRAW_STENCIL;
+  const uint32_t planes = outputs + depth + stencil;
+  const int multiview = route == DRAW_VIEWS;
+  const uint32_t layers = multiview ? 3 : (route == DRAW_LAYERS ? 2 : 1);
+  const VkDeviceSize size = plane * (4 * outputs + depth) * layers + (stencil ? extent.width * extent.height : 0);
   const uint32_t count = planes + (unpack != NULL);
-  const VkFormat color_format = VK_FORMAT_R32G32B32A32_SFLOAT, depth_format = VK_FORMAT_D32_SFLOAT;
+  const VkFormat color_format = VK_FORMAT_R32G32B32A32_SFLOAT;
+  const VkFormat ds_format = stencil ? VK_FORMAT_S8_UINT : VK_FORMAT_D32_SFLOAT;
+  const VkImageAspectFlags ds_aspect = stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
   const VkImageUsageFlags color_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   const VkImageUsageFlags depth_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   const VkImageUsageFlags multisample_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
   require_draw_format(pd, color_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, color_usage, VK_SAMPLE_COUNT_1_BIT,
-                      "RGBA32F color");
+                      layers, "RGBA32F color");
   if (unpack)
     require_draw_format(pd, color_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, multisample_usage,
-                        VK_SAMPLE_COUNT_4_BIT, "RGBA32F input");
-  if (depth)
-    require_draw_format(pd, depth_format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, depth_usage,
-                        VK_SAMPLE_COUNT_1_BIT, "D32_SFLOAT depth");
+                        VK_SAMPLE_COUNT_4_BIT, 1, "RGBA32F input");
+  if (depth || stencil)
+    require_draw_format(pd, ds_format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, depth_usage,
+                        VK_SAMPLE_COUNT_1_BIT, 1, stencil ? "S8_UINT stencil" : "D32_SFLOAT depth");
   VkImage images[5];
   VkDeviceMemory memory[5];
   VkImageView views[5];
@@ -516,14 +606,14 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   for (uint32_t i = 0; i < count; ++i) {
     VkImageCreateInfo image = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     image.imageType = VK_IMAGE_TYPE_2D;
-    const int is_depth = depth && i == outputs;
+    const int is_ds = (depth || stencil) && i == outputs;
     const int multisample = i == planes;
-    image.format = is_depth ? depth_format : color_format;
+    image.format = is_ds ? ds_format : color_format;
     image.extent = extent;
     image.mipLevels = 1;
     image.arrayLayers = layers;
     image.samples = multisample ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
-    image.usage = multisample ? multisample_usage : (is_depth ? depth_usage : color_usage);
+    image.usage = multisample ? multisample_usage : (is_ds ? depth_usage : color_usage);
     CHECK(vkCreateImage(dev, &image, NULL, &images[i]));
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(dev, images[i], &req);
@@ -535,7 +625,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     view.image = images[i];
     view.viewType = layers == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     view.format = image.format;
-    VkImageAspectFlags aspect = is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageAspectFlags aspect = is_ds ? ds_aspect : VK_IMAGE_ASPECT_COLOR_BIT;
     view.subresourceRange = (VkImageSubresourceRange){aspect, 0, 1, 0, layers};
     CHECK(vkCreateImageView(dev, &view, NULL, &views[i]));
     attachments[i].format = image.format;
@@ -546,9 +636,15 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     attachments[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     attachments[i].finalLayout = multisample ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                               : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    if (is_depth) {
+    if (is_ds) {
+      if (stencil) {
+        attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[i].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachments[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+      }
       refs[i] = (VkAttachmentReference){i, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
-      clear[i].depthStencil = (VkClearDepthStencilValue){1.0f, 0};
+      clear[i].depthStencil = (VkClearDepthStencilValue){1.0f, 0xa5};
     } else {
       // The four-sample input follows four readback planes, so its clear color starts at -51.
       refs[i] = (VkAttachmentReference){i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
@@ -563,7 +659,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkSubpassDependency barrier = {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                                  VK_ACCESS_TRANSFER_READ_BIT, 0};
-  if (depth) {
+  if (depth || stencil) {
     subpasses[0].pDepthStencilAttachment = &refs[colors];
     barrier.srcStageMask |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     barrier.srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -588,14 +684,23 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   const uint32_t stages = unpack ? 2 : 1;
   VkRenderPassCreateInfo pass = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, attachments, stages,
                                  subpasses, stages, barriers};
+  // A multiview render pass broadcasts the same primitives to each active
+  // view. The mask selects the array layers and the framebuffer has one layer.
+  const uint32_t mask = (1u << layers) - 1;
+  VkRenderPassMultiviewCreateInfo views_info = {VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO};
+  if (multiview) {
+    views_info.subpassCount = 1;
+    views_info.pViewMasks = &mask;
+    pass.pNext = &views_info;
+  }
   VkRenderPass render;
   CHECK(vkCreateRenderPass(dev, &pass, NULL, &render));
   VkFramebufferCreateInfo fbi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, NULL, 0, render, count, views,
-                                 extent.width, extent.height, layers};
+                                 extent.width, extent.height, multiview ? 1u : layers};
   VkFramebuffer frame;
   CHECK(vkCreateFramebuffer(dev, &fbi, NULL, &frame));
   VkRect2D area = {{0, 0}, {extent.width, extent.height}};
-  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE};
+  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE, capture};
   VkPipeline pipe = graphics_pipeline(dev, vertex_path, fragment, entry, render, area, probe);
   SampleReader reader = {0};
   VkPipeline reader_pipe = VK_NULL_HANDLE;
@@ -619,8 +724,12 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkRenderPassBeginInfo start = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, render, frame, area, count, clear};
   vkCmdBeginRenderPass(cb, &start, VK_SUBPASS_CONTENTS_INLINE);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  // The vertex fixture draws one four-pixel point or two quads with opposite winding.
-  vkCmdDraw(cb, route == DRAW_POINT ? 1 : 12, 1, 0, 0);
+  if (capture) {
+    capture_positions(pd, dev, cb, route);
+  } else {
+    // The vertex fixture draws one four-pixel point or two quads with opposite winding.
+    vkCmdDraw(cb, route == DRAW_POINT ? 1 : 12, 1, 0, 0);
+  }
   if (unpack) {
     vkCmdNextSubpass(cb, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, reader_pipe);
@@ -632,9 +741,9 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   vkCmdEndRenderPass(cb);
   for (uint32_t i = 0; i < planes; ++i) {
     VkBufferImageCopy copy = {0};
-    // Depth follows a full RGBA32F image. Array layers occupy consecutive planes.
+    // Depth or stencil follows a full RGBA32F image. Array layers occupy consecutive planes.
     copy.bufferOffset = i * 4 * plane * layers;
-    VkImageAspectFlags aspect = i == outputs ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageAspectFlags aspect = i == outputs ? ds_aspect : VK_IMAGE_ASPECT_COLOR_BIT;
     copy.imageSubresource = (VkImageSubresourceLayers){aspect, 0, 0, layers};
     copy.imageExtent = extent;
     vkCmdCopyImageToBuffer(cb, images[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
@@ -672,19 +781,42 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-point")) route = DRAW_POINT;
   if (argc > 1 && !strcmp(argv[1], "--draw-layers")) route = DRAW_LAYERS;
   if (argc > 1 && !strcmp(argv[1], "--draw-viewports")) route = DRAW_VIEWPORTS;
+  if (argc > 1 && !strcmp(argv[1], "--draw-views")) route = DRAW_VIEWS;
+  if (argc > 1 && !strcmp(argv[1], "--draw-stencil")) route = DRAW_STENCIL;
+  if (argc > 1 && !strcmp(argv[1], "--capture-vertices")) route = DRAW_VERTICES;
+  if (argc > 1 && !strcmp(argv[1], "--capture-instances")) route = DRAW_INSTANCES;
+  if (argc > 1 && !strcmp(argv[1], "--capture-base-vertex")) route = DRAW_BASE_VERTEX;
+  if (argc > 1 && !strcmp(argv[1], "--capture-base-instance")) route = DRAW_BASE_INSTANCE;
+  if (argc > 1 && !strcmp(argv[1], "--capture-draw-index")) route = DRAW_INDEX;
+  if (argc > 1 && !strcmp(argv[1], "--capture-point-size")) route = DRAW_SIZE;
+  if (argc > 1 && !strcmp(argv[1], "--capture-clip-distance")) route = DRAW_CLIP;
+  if (argc > 1 && !strcmp(argv[1], "--capture-cull-distance")) route = DRAW_CULL;
+  const int needs_parameters = route == DRAW_BASE_VERTEX || route == DRAW_BASE_INSTANCE || route == DRAW_INDEX;
+  const int capture = route == DRAW_VERTICES || route == DRAW_INSTANCES || needs_parameters || capture_extra(route);
   const int standard_samples = argc > 1 && !strcmp(argv[1], "--draw-standard-samples");
   const int multisample = standard_samples || (argc > 1 && !strcmp(argv[1], "--draw-samples"));
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
-  const int geometry_shader = colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
+  const int extra = capture || multisample;
+  const int draw_parameters = capture && argc >= 8 && !strcmp(argv[argc - 1], "--draw-parameters");
+  if (capture_extra(route) && draw_parameters) {
+    printf("error unexpected draw parameters for vertex output capture\n");
+    return 1;
+  }
+  if (needs_parameters && !draw_parameters) {
+    printf("error this vertex capture requires --draw-parameters\n");
+    return 1;
+  }
+  if (draw_parameters) --argc;
+  const int geometry_shader = !capture && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
   if (geometry_shader) --argc;
-  const int vulkan_memory_model = colors && argc == 7 + multisample && !strcmp(argv[argc - 1], "--vulkan-memory-model");
+  const int vulkan_memory_model = colors && argc == 7 + extra && !strcmp(argv[argc - 1], "--vulkan-memory-model");
   if (vulkan_memory_model) --argc;
-  if (colors ? (argc != 6 + multisample || !*argv[4] || !*argv[5] || (multisample && !*argv[6])) : argc < 7) {
+  if (colors ? (argc != 6 + extra || !*argv[4] || !*argv[5] || (extra && !*argv[6])) : argc < 7) {
     printf("error usage\n");
     return 1;
   }
-  const char *unpack = multisample ? argv[--argc] : NULL;
+  const char *extra_stage = extra ? argv[--argc] : NULL;
   const char *spv_path = argv[1], *entry = argv[2];
   uint32_t gx = 0, gy = 0, gz = 0;
   if (!colors) {
@@ -831,10 +963,21 @@ int main(int argc, char **argv) {
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, NULL);
   VkExtensionProperties *dprops = calloc(n_dext ? n_dext : 1, sizeof *dprops);
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, dprops);
-  int has_subset = 0;
-  for (uint32_t i = 0; i < n_dext; i++)
+  int has_subset = 0, stencil_export = 0;
+  for (uint32_t i = 0; i < n_dext; i++) {
     if (!strcmp(dprops[i].extensionName, "VK_KHR_portability_subset")) has_subset = 1;
-  const char *dexts[] = {"VK_KHR_portability_subset"};
+    if (!strcmp(dprops[i].extensionName, "VK_EXT_shader_stencil_export")) stencil_export = 1;
+  }
+  const char *dexts[2];
+  uint32_t enabled = 0;
+  if (has_subset) dexts[enabled++] = "VK_KHR_portability_subset";
+  if (route == DRAW_STENCIL) {
+    if (!stencil_export) {
+      printf("unavailable the device has no shader stencil export\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    dexts[enabled++] = "VK_EXT_shader_stencil_export";
+  }
   VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
@@ -857,6 +1000,20 @@ int main(int argc, char **argv) {
                       !props.limits.maxPerStageDescriptorInputAttachments)) {
     printf("unavailable the device cannot read four individual color samples\n");
     return VKRUN_UNAVAILABLE;
+  }
+  if (route == DRAW_VIEWS) {
+    // This runner enables Vulkan 1.1 feature bits through the Vulkan 1.2 feature chain.
+    if (!f11.multiview) {
+      printf("unavailable the device does not enable multiview\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    VkPhysicalDeviceMultiviewProperties views = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &views};
+    vkGetPhysicalDeviceProperties2(pd, &properties);
+    if (views.maxMultiviewViewCount < 3 || props.limits.maxImageArrayLayers < 3) {
+      printf("unavailable the device cannot draw three views\n");
+      return VKRUN_UNAVAILABLE;
+    }
   }
   // The vertex fixture routes primitives directly. Below Vulkan 1.2 the runner does not request
   // VK_EXT_shader_viewport_index_layer, so both of these output features are unavailable.
@@ -881,9 +1038,35 @@ int main(int argc, char **argv) {
     }
   }
   // PrimitiveId and some Layer inputs require Geometry even without a geometry stage.
-  if (geometry_shader && !features.features.geometryShader) {
+  if ((geometry_shader || capture) && !features.features.geometryShader) {
     printf("unavailable the device has no geometry shader support\n");
     return VKRUN_UNAVAILABLE;
+  }
+  if (capture) {
+    if ((route == DRAW_CLIP && !features.features.shaderClipDistance) ||
+        (route == DRAW_CULL && !features.features.shaderCullDistance)) {
+      printf("unavailable the device cannot pass the requested clip or cull distance\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    if (route == DRAW_SIZE && (!features.features.shaderTessellationAndGeometryPointSize ||
+                               !features.features.largePoints || props.limits.pointSizeRange[1] < 2.0f)) {
+      printf("unavailable the device cannot pass the point size to geometry\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    if (route == DRAW_INDEX && (!features.features.multiDrawIndirect || props.limits.maxDrawIndirectCount < 4)) {
+      printf("unavailable the device cannot execute four indirect draws\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    if (draw_parameters && !f11.shaderDrawParameters) {
+      printf("unavailable the device lacks shader draw parameters\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    VkFormatProperties format;
+    vkGetPhysicalDeviceFormatProperties(pd, VK_FORMAT_R32G32B32A32_SFLOAT, &format);
+    if (!(format.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
+      printf("unavailable the device lacks RGBA32F vertex attributes\n");
+      return VKRUN_UNAVAILABLE;
+    }
   }
   // Below API 1.2 the runner does not request VK_KHR_vulkan_memory_model.
   if (vulkan_memory_model && !f12.vulkanMemoryModel) {
@@ -906,7 +1089,7 @@ int main(int argc, char **argv) {
   dci.pNext = props.apiVersion >= VK_API_VERSION_1_1 ? &features : NULL;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = has_subset ? 1 : 0;
+  dci.enabledExtensionCount = enabled;
   dci.ppEnabledExtensionNames = dexts;
   VkDevice dev;
   CHECK(vkCreateDevice(pd, &dci, NULL, &dev));
@@ -914,7 +1097,8 @@ int main(int argc, char **argv) {
   vkGetDeviceQueue(dev, qfi, 0, &q);
 
   if (colors) {
-    draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], colors, depth, route, unpack);
+    draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], colors, depth, route,
+         multisample ? extra_stage : NULL, capture ? extra_stage : NULL);
     return finish(pd, props, 0);
   }
   size_t spv_n = 0;

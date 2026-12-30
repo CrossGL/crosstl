@@ -178,7 +178,7 @@ def run(items: list[tuple[int, Result]], root: Path, workers: int):
 
     # Draw on the fresh worker before any compute program can be marked for
     # deletion while still current. The original result indexes remain intact.
-    ordered = sorted(items, key=lambda item: item[1].feature.stage != "fragment")
+    ordered = sorted(items, key=lambda item: item[1].feature.stage == "compute")
     yield from linking.readbacks(ordered, root, workers)
 
 
@@ -193,14 +193,16 @@ def _interface(source: str, count: int) -> bool:
     )
 
 
-def _dispatch(context, shader, inputs, initial, constants, *, groups=None):
+def _dispatch(
+    context, shader, inputs, initial, constants, *, groups=None, first_binding=0
+):
     """Keep fresh storage for every dispatch, including the reference."""
     from . import execution
 
     buffers = []
     uniform = None
     try:
-        for slot, data in enumerate((*inputs, initial)):
+        for slot, data in enumerate((*inputs, initial), start=first_binding):
             buffer = context.buffer(data)
             buffers.append(buffer)
             buffer.bind_to_storage_buffer(slot)
@@ -240,6 +242,8 @@ def _readbacks(
     sampled=None,
     driver=None,
     output=False,
+    first_binding=0,
+    groups=None,
 ):
     import moderngl
 
@@ -258,7 +262,14 @@ def _readbacks(
                     driver,
                     sampled,
                     slots,
-                    lambda: _dispatch(context, shader, inputs, initial, None),
+                    lambda: _dispatch(
+                        context,
+                        shader,
+                        inputs,
+                        initial,
+                        None,
+                        first_binding=first_binding,
+                    ),
                 ),
                 size,
             )
@@ -276,7 +287,16 @@ def _readbacks(
             ):
                 raise _UniformMismatch(f"unexpected uniform block size of {size} bytes")
         return [
-            _dispatch(context, shader, inputs, initial, values) for values in constants
+            _dispatch(
+                context,
+                shader,
+                inputs,
+                initial,
+                values,
+                first_binding=first_binding,
+                groups=groups,
+            )
+            for values in constants
         ], size
     finally:
         shader.release()

@@ -18,6 +18,7 @@ from . import (
     constructs,
     execution,
     extended_arithmetic,
+    float_predicates,
     float_results,
     glam_arrays,
     lanes,
@@ -484,13 +485,17 @@ class _Builder:
         address_query: bool = False,
         keep_high_word: bool = False,
         webgl_draw: bool = False,
+        keep_webgl_arguments: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
+        vector_mask: bool = False,
         paired_stores=None,
     ) -> tuple[list[str], Type]:
         """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
         arguments, output = self._arguments(signature, array_result=bool(array_shape))
+        if keep_webgl_arguments:
+            webgl_draw = False
         if webgl_draw and name.endswith("Offset"):
             if not signature.params or signature.params[-1] != Param(
                 Type("int", (2,)), "const"
@@ -503,8 +508,9 @@ class _Builder:
                 raise ProbeError("expected a vec3 derivative input")
             # A derivative of a uniform alone is always zero. Give each pixel
             # a different position on a plane with two independent slopes.
-            a = arguments[0]
-            arguments[0] = f"{a} * gl_FragCoord.x + {a}.yzx * vec3(-2.0, 0.5, 4.0) * gl_FragCoord.y"
+            from .webgl_vectors import gradient
+
+            arguments[0] = gradient(arguments[0])
         if (
             name.startswith(("vload", "vstore"))
             and len(signature.params) >= 2
@@ -645,6 +651,12 @@ class _Builder:
             ]
         else:
             output, stores = self._kept(result, call)
+            if vector_mask:
+                # X stays at outp[i]. Give each additional component its own
+                # disjoint block of one word per invocation.
+                for index, axis in enumerate("yz"[: result.shape[0] - 1], 1):
+                    value = dialect.to_int(f"r.{axis}")
+                    stores.append(f"outp[i + {index * execution.THREADS}] = {value};")
         if baseline:
             keep = dialect.keep(atomic)
             stores = []
@@ -750,6 +762,7 @@ def build(
     *,
     baseline: bool = False,
     uniforms: bool = False,
+    keep_webgl_arguments: bool = False,
     fragment_color: str = "",
     keep_high_word: bool = False,
 ) -> Probe:
@@ -757,6 +770,7 @@ def build(
     ``crossgl-es``) for the output direction, the feature's own language for input and for lowering to SPIR-V.
 
     With ``uniforms``, the probe of a function or a method is uniform-shaped (:mod:`.uniform_probes`).
+    Set ``keep_webgl_arguments`` for a projection that preserves the original arguments.
     The WebGL row passes ``fragment_color`` to make local results observable in a draw.
     The OpenCL row uses ``keep_high_word`` to observe the entire 64-bit result.
     """
@@ -857,11 +871,15 @@ def build(
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
-    if lanes.glsl_collective(feature) and dialect.language in {
+    if (
+        lanes.glsl_collective(feature) or lanes.checked_group_barrier(feature)
+    ) and dialect.language in {
         feature.language,
         "crossgl",
     }:
-        source, reads = lanes.glsl_kernel(feature, dialect, execution.THREADS, baseline)
+        source, reads = lanes.collective_kernel(
+            feature, dialect, execution.THREADS, baseline
+        )
         return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if lanes.rust_group_barrier(feature) and dialect.language in {"rust", "crossgl"}:
         from . import rust_sync
@@ -910,7 +928,11 @@ def build(
         signature = feature.counterpart
     paired = None
     if not uniforms:
-        if language in ("glsl", "gles", "crossgl") and extended_arithmetic.accepts(
+        if language in ("rust", "crossgl") and glam_arrays.matrix_result(
+            feature, execution.WORDS
+        ):
+            paired = glam_arrays.matrix_stores
+        elif language in ("glsl", "gles", "crossgl") and extended_arithmetic.accepts(
             feature, building=True
         ):
             paired = extended_arithmetic.stores
@@ -938,6 +960,7 @@ def build(
             if feature.language == "rust" and dialect.language in {"rust", "crossgl"}
             else ()
         ),
+        keep_webgl_arguments=keep_webgl_arguments,
         address_query=(
             dialect.language in {"rust", "crossgl"}
             and ray_addresses.synthetic_address(feature)
@@ -950,6 +973,9 @@ def build(
             and feature.name in _BIT_QUERIES.get(feature.language, ())
             and language in (feature.language, "crossgl")
         ),
+        vector_mask=not uniforms
+        and language in (feature.language, "crossgl")
+        and float_predicates.vector_mask(feature),
         paired_stores=paired,
     )
     buffers = [

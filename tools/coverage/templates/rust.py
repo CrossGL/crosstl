@@ -313,7 +313,7 @@ RUST = {
         program=_RUST_STAGE.format(
             stage="vertex",
             params="position: Vec4, #[spirv(position)] out_position: &mut Vec4",
-            body="    *out_position = position;\n",
+            body="    *out_position = position * 2.0;\n",
         ),
         entry="main",
     ),
@@ -367,5 +367,5 @@ RUST = {
 }
 
 # Keep the compiler target visible to validation, execution and the report.
-for _name, _profile in rustgpu.FRAGMENT_PROFILES.items():
+for _name, _profile in rustgpu.DRAW_PROFILES.items():
     RUST[_name] = replace(RUST[_name], target=_profile)

@@ -135,6 +135,7 @@ from .sparse_color import (
 )
 from .texture_atomics import mark_atomic_textures
 from .texture_levels import reads_texture_levels
+from .type_named_functions import rename_type_named_functions
 from .unreachable_recursion import drop_unused_recursive_functions
 
 __all__ = [
@@ -508,6 +509,7 @@ class MetalToCrossGLConverter(
         :class:`.array_pointers.MetalArrayPointerError` for a use of a pointer to an array CrossGL has no form for.
         """
         resolve_namespace_scope_variables(ast)
+        rename_type_named_functions(ast)
         bind_function_arguments(ast)
         drop_unused_recursive_functions(ast)
         share_switch_declarations(ast)

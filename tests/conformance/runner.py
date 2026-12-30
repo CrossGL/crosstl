@@ -177,6 +177,12 @@ def prepare(
                 )
             abi = word_interface(artifact, case.address_word)
         else:
+            if case.d3d12_queue is not None and (
+                case.threads != 1 or case.writable_inputs != (1, 2)
+            ):
+                raise InterfaceChanged(
+                    "Expected one HLSL invocation with a writable queue and counter"
+                )
             abi = interface(
                 artifact,
                 target,
@@ -187,6 +193,7 @@ def prepare(
                 omitted_input=case.omitted_input,
                 spec_id_zero=case.spec_id_zero,
                 specialize_group_x=case.specialize_group_x,
+                d3d12_queue=case.d3d12_queue,
             )
             if case.specialize_group_x and (
                 case.threads <= 0 or case.threads % abi["group"][0]
@@ -232,7 +239,7 @@ def prepare(
                 )
             else:
                 cell.expected_storage = vulkan_resources.after_store(
-                    resources, *case.storage_write
+                    resources, *case.storage_write, positions=case.storage_positions
                 )
         except InterfaceChanged as error:
             cell.outcome = "interface-changed"
@@ -242,6 +249,13 @@ def prepare(
             return cell
         abi["read_storage"] = True
     binary = directory / ("shader" + BINARIES[target])
+    guard = {}
+    if case.dxil_barrier is not None:
+        if target != "hlsl" or route != "reference":
+            cell.outcome = "harness-error"
+            base["message"] = "DXIL barrier checks require a direct HLSL reference."
+            return cell
+        guard["dxil_barrier"] = case.dxil_barrier
     validations, reflection = validate(
         artifact,
         target,
@@ -250,18 +264,33 @@ def prepare(
         config=config,
         environment=environment,
         profile=profile,
+        **guard,
     )
     base["validation"] = [item.to_json() for item in validations]
     failed = next((item for item in validations if item.status != "accepted"), None)
     if failed:
         cell.outcome = {"rejected": "invalid"}.get(failed.status, failed.status)
         return cell
+    if guard:
+        base["dxilBarrier"] = reflection.get("dxilBarrier")
+        if base["dxilBarrier"] is not True:
+            cell.outcome = "withheld"
+            base["message"] = "Cannot verify workgroup synchronization in DXIL."
+            return cell
     if "metal_language" in reflection:
         # The driver compiles the artifact under the MSL version the offline check accepted it under.
         abi["metal_language"] = reflection["metal_language"]
     if target == "hlsl":
         try:
             abi["resources"] = _resources(abi, reflection)
+            if queue := abi.get("d3d12_queue"):
+                if (
+                    any(item["stride"] != 4 for item in abi["resources"])
+                    or reflection.get("strides", {}).get(queue["name"], 4) != 4
+                ):
+                    raise InterfaceChanged(
+                        "Expected four-byte HLSL queue probe elements"
+                    )
         except InterfaceChanged as error:
             cell.outcome, base["message"] = "harness-error", str(error)
             return cell

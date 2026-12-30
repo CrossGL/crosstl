@@ -172,7 +172,7 @@ extern "C" __global__ void k(const int* in, const float* x, float* out) {
     if target == "vulkan":
         assert re.search(r"OpConstant %\w+ 7\n", code)
     else:
-        assert re.search(r"pick_plain\(in_?\w*\[", code), code
+        assert re.search(r"\bpick\(in_?\w*\[", code), code
         assert re.search(r"\* 7", code), code
 
 

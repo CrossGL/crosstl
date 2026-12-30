@@ -1,0 +1,1 @@
+HLSL, WGSL and GLSL output accept entry points that take or return a structure without members, such as `Inputs _in [[stage_in]]` with `struct Inputs {};` in Skia's Metal shaders. The output had a member without a semantic or location, or the shader was refused.

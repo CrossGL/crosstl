@@ -1,5 +1,7 @@
 """Slang rendering of the CrossGL expression nodes that need more than one step: array accesses and literals, member accesses, constructors, and unary and ternary operators."""
 
+import re
+
 from ..ast import (
     BinaryOpNode,
     IdentifierNode,
@@ -27,6 +29,10 @@ from .slang_value_calls import (
     slang_empty_value_constructor,
 )
 from .slang_value_resizes import slang_resize_constructor
+
+_NUMBER_VECTOR = re.compile(
+    r"(?:u?int|half|float|double)(?P<lanes>[234])|vector<(?!bool)\w+, (?P<count>[234])>"
+)
 
 HIT_TRIANGLE_VERTEX_POSITIONS = "gl_HitTriangleVertexPositionsEXT"
 
@@ -195,7 +201,24 @@ class SlangExpressionNodeMixin:
             operand = f"({operand})"
         if getattr(node, "is_postfix", False):
             return f"{postfix_operand(operand)}{node.op}"
+        if node.op == "!":
+            operand_type = self.expression_result_type(node.operand)
+            if self.slang_number_vector_lanes(operand_type):
+                # slangc writes ``!`` of a vector of numbers as ``~`` of its bits.
+                return f"({postfix_operand(operand)} == {self.convert_type(operand_type)}(0))"
         return f"{node.op}{prefix_unary_operand(node.op, operand)}"
+
+    def slang_number_vector_lanes(self, type_name):
+        """The number of components of a vector of integers or floats, or ``None`` for any other type."""
+        if type_name is None:
+            return None
+        found = _NUMBER_VECTOR.fullmatch(str(self.convert_type(type_name)))
+        return int(found["lanes"] or found["count"]) if found else None
+
+    def slang_not_type(self, operand_type):
+        """The type of ``!`` of an operand: ``bool``, or a vector of as many."""
+        lanes = self.slang_number_vector_lanes(operand_type)
+        return f"bool{lanes}" if lanes else operand_type
 
     def generate_slang_ternary_expression(
         self,

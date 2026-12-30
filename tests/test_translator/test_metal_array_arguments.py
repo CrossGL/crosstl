@@ -194,20 +194,35 @@ def test_programs_without_copies_omit_the_template(tmp_path):
     assert "crosstl_array_value" not in code
 
 
-def test_arguments_with_effects_are_refused(tmp_path):
-    source = textwrap.dedent("""
-        shader S {
-            float pick(float a[3]) { return a[1]; }
-            compute {
-                buffer float data[];
-                layout(local_size_x = 1) in;
-                shared float g[2][3];
-                void main() {
-                    int k = 0;
-                    data[0] = pick(g[k++]);
-                }
-            }
+ARGUMENT_WITH_EFFECTS = """
+shader S {
+    float pick(float a[3]) { return a[1]; }
+    compute {
+        buffer float data[];
+        layout(local_size_x = 1) in;
+        shared float g[2][3];
+        void main() {
+            int k = 0;
+            data[0] = pick(g[k++]);
         }
-        """)
+    }
+}
+"""
+
+
+def test_arguments_with_effects_are_evaluated_once(tmp_path):
+    code = _compact(_translate(tmp_path, ARGUMENT_WITH_EFFECTS))
+
+    assert "intcgl_result_0=k++;" in code
+    assert "{{g[cgl_result_0][0],g[cgl_result_0][1],g[cgl_result_0][2]}}" in code
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["float(k) + pick(g[k++])", "k > 1 ? pick(g[k++]) : 0.0"],
+    ids=["read before", "not always evaluated"],
+)
+def test_arguments_that_cannot_be_evaluated_in_front_are_refused(tmp_path, value):
+    source = ARGUMENT_WITH_EFFECTS.replace("pick(g[k++])", value)
     with pytest.raises(MetalLoweringRefused, match="array argument to 'pick'"):
         _translate(tmp_path, source)

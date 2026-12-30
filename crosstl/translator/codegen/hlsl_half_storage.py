@@ -48,6 +48,8 @@ class HLSLHalfStorage:
         self.structures = {}
         self.resources = {}
         self.updates = {}
+        # The function that converts each array type, by its type and direction.
+        self.arrays = {}
         self.constant_types = {}
         self.reserved = (
             {
@@ -134,20 +136,26 @@ class HLSLHalfStorage:
         self.visiting.add(mapped)
         try:
             members = [
-                (member.name, self.member_type(member))
+                (
+                    member.name,
+                    self.member_type(member),
+                    g.hlsl_matrix_orientation_prefix(member),
+                )
                 for member in declaration.members
                 if not g.hlsl_static_struct_member(member)
             ]
             fields = [
-                (name, logical, self.physical_type(logical))
-                for name, logical in members
+                (name, logical, self.physical_type(logical), orientation)
+                for name, logical, orientation in members
             ]
         finally:
             self.visiting.remove(mapped)
-        if all(g.map_type(logical) == physical for _, logical, physical in fields):
+        if all(g.map_type(logical) == physical for _, logical, physical, _ in fields):
             self.unchanged_structures.add((mapped, id(declaration)))
             return mapped
-        if any(g.hlsl_struct_member_is_resource(logical) for _, logical, _ in fields):
+        if any(
+            g.hlsl_struct_member_is_resource(logical) for _, logical, _, _ in fields
+        ):
             raise DirectXHalfStorageError(
                 "Half buffer structures cannot contain resource handles",
                 reason="resource-storage-member-unsupported",
@@ -195,7 +203,7 @@ class HLSLHalfStorage:
             and bool(record["fields"])
             and all(
                 self.generator.map_type(logical) == "float16_t"
-                for _, logical, _ in record["fields"]
+                for _, logical, _, _ in record["fields"]
             )
         )
 
@@ -222,12 +230,25 @@ class HLSLHalfStorage:
         if record is not None:
             return f"{record['encode' if encode else 'decode']}({rendered})"
         if self.lowered(value_type):
-            raise DirectXHalfStorageError(
-                "Half storage arrays require element-wise access or a containing structure value",
-                reason="array-storage-value-unsupported",
-                source_type=g.type_name_string(value_type),
-            )
+            return self.convert_array(value_type, rendered, encode)
         return rendered
+
+    def convert_array(self, value_type, rendered, encode):
+        """An array through a function that returns it in a structure, since HLSL functions return no arrays."""
+        g = self.generator
+        source = str(g.type_name_string(value_type))
+        if "[]" in source.replace(" ", ""):
+            raise DirectXHalfStorageError(
+                "Half storage arrays need a size to be converted as one value",
+                reason="array-storage-value-unsupported",
+                source_type=source,
+            )
+        name = self.arrays.get((source, encode))
+        if name is None:
+            name = self.arrays[source, encode] = self.name(
+                f"__crossgl_half_{'store' if encode else 'load'}_array"
+            )
+        return f"{name}({rendered}).elements"
 
     def binding_type(self, binding):
         if binding is None or binding.get("kind") == "workgroup-pointer":
@@ -240,6 +261,29 @@ class HLSLHalfStorage:
             return None
         logical = binding.get("source_element_type") or binding.get("element_type")
         return logical if self.lowered(logical) else None
+
+    def holds(self, expression):
+        """Whether ``expression`` names a place in a buffer that is read and written through a conversion."""
+        g = self.generator
+        node = expression
+        while True:
+            if isinstance(node, ArrayAccessNode):
+                pointer = node.array
+            elif isinstance(node, MemberAccessNode):
+                pointer = node.object
+            elif isinstance(node, SwizzleNode):
+                pointer = node.vector_expr
+            elif isinstance(node, PointerAccessNode):
+                pointer = node.pointer_expr
+            elif isinstance(node, UnaryOpNode) and node.op == "*":
+                pointer = node.operand
+            else:
+                return False
+            if not isinstance(node, (MemberAccessNode, SwizzleNode)):
+                binding = g.hlsl_resource_pointer_binding(pointer)
+                if self.binding_type(binding) is not None:
+                    return self.lowered(g.hlsl_source_expression_type(expression))
+            node = pointer
 
     def access(self, expression, *, write=False):
         """Return the physical lvalue and its logical type without copying storage."""
@@ -523,12 +567,15 @@ class HLSLHalfStorage:
                     + f"{lhs} = {self.convert(logical, rhs, encode=encode)};"
                 )
 
+        def declared(type_text, name):
+            base, *suffix = str(type_text).split("[", 1)
+            return f"{base} {name}{'[' + suffix[0] if suffix else ''}"
+
         for logical, record in list(self.structures.items()):
             physical = record["physical"]
             lines.append(f"struct {physical} {{")
-            for name, _, field_type in record["fields"]:
-                base, *suffix = field_type.split("[", 1)
-                lines.append(f"    {base} {name}{'[' + suffix[0] if suffix else ''};")
+            for name, _, field_type, orientation in record["fields"]:
+                lines.append(f"    {orientation}{declared(field_type, name)};")
             lines.append("};")
             for encode in (False, True):
                 source, target = (logical, physical) if encode else (physical, logical)
@@ -538,9 +585,23 @@ class HLSLHalfStorage:
                         f"    {target} result;",
                     ]
                 )
-                for name, field_logical, _ in record["fields"]:
+                for name, field_logical, _, _ in record["fields"]:
                     assignment(field_logical, f"result.{name}", f"value.{name}", encode)
                 lines.extend(["    return result;", "}"])
+        for (logical, encode), name in self.arrays.items():
+            source, target = g.map_type(logical), self.physical_type(logical)
+            if not encode:
+                source, target = target, source
+            box = f"{name}_result"
+            lines += [
+                f"struct {box} {{",
+                f"    {declared(target, 'elements')};",
+                "};",
+                f"{box} {name}({declared(source, 'value')}) {{",
+                f"    {box} result;",
+            ]
+            assignment(logical, "result.elements", "value", encode)
+            lines += ["    return result;", "}"]
         for (logical, operator, postfix), name in self.updates.items():
             if self.bfloat_lanes(logical) is not None:
                 continue

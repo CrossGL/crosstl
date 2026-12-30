@@ -45,6 +45,7 @@ from .hlsl_buffer_layout import (
 from .metal_compare_exchange import compare_exchange_loop
 from .metal_hlsl_buffer_layout import LAYOUT_LABELS, MetalHlslBufferLayouts
 from .metal_packed_pointer_locals import plan_packed_pointer_locals
+from .metal_unbounded_arrays import BLOCK_ELEMENT, BUFFER_ELEMENT, BUFFER_MEMBER
 from .push_constant_blocks import is_push_constant, push_constant_block_layout
 
 # Element layouts of structured buffers and buffer pointers that Metal declarations reproduce: HLSL's, and the
@@ -224,6 +225,9 @@ class MetalHlslResourceMixin:
         # Subscripts that reach a structured buffer through its resource arrays: ``bufs[2]`` has one.
         self.metal_hlsl_structured_buffer_ranks = {}
         self.metal_hlsl_pointer_parameters = {}
+        self.metal_hlsl_buffer_slots = {}
+        # The matrix storage that a slot structure points to, declared before the structure.
+        self.metal_hlsl_slot_definitions = {}
         self.metal_packed_pointer_locals = {}
         self.metal_hlsl_cbuffer_array_members = {}
         planner = MetalHlslBufferLayouts(
@@ -267,7 +271,7 @@ class MetalHlslResourceMixin:
             self.plan_metal_push_constant_struct(planner, node)
             layout = declared_buffer_layout(getattr(node, "attributes", None))
             element = (
-                node.get_annotation("metal.constant_buffer_element")
+                node.get_annotation(BLOCK_ELEMENT)
                 if isinstance(node, VariableNode)
                 else None
             )
@@ -276,7 +280,7 @@ class MetalHlslResourceMixin:
                 layout = layout or STD140_LAYOUT
                 if layout != METAL_LAYOUT:
                     self.plan_metal_constant_struct(
-                        planner, node, element, layout, "constant buffer array"
+                        planner, node, element, layout, "buffer array"
                     )
                 continue
             if layout not in ELEMENT_LAYOUTS:
@@ -286,6 +290,14 @@ class MetalHlslResourceMixin:
                 "var_type",
                 getattr(node, "vtype", getattr(node, "param_type", None)),
             )
+            slots = (
+                node.get_annotation(BUFFER_ELEMENT)
+                if isinstance(node, VariableNode)
+                else None
+            )
+            if slots is not None:
+                self.plan_metal_buffer_slots(planner, ast, node, slots, layout)
+                continue
             if isinstance(vtype, PointerType):
                 # A helper's buffer pointer: its pointee gets the storage of the buffers passed to it.
                 self.metal_hlsl_pointer_parameters[id(node)] = (
@@ -381,6 +393,20 @@ class MetalHlslResourceMixin:
                 layout,
             ) from exc
 
+    def plan_metal_buffer_slots(self, planner, ast, node, element, layout):
+        """Give the buffers behind an argument buffer (:mod:`.metal_unbounded_arrays`) the layout ``node`` declares."""
+        storage = self.metal_hlsl_pointer_storage(
+            planner, node, element, "structured buffer", layout
+        )
+        slot = node.var_type.generic_args[0].name
+        for struct in ast.structs:
+            if struct.name == slot:
+                self.metal_hlsl_pointer_parameters[id(struct.members[0])] = storage
+        self.metal_hlsl_buffer_slots[node.name] = storage
+        self.metal_hlsl_slot_definitions[slot] = planner.matrix_storages.get(
+            storage[0], ""
+        )
+
     def metal_hlsl_pointer_storage(
         self, planner, node, element_type, kind, layout=HLSL_STRUCTURED_LAYOUT
     ):
@@ -452,6 +478,20 @@ class MetalHlslResourceMixin:
         return plans.get(struct_name)
 
     def metal_hlsl_structured_buffer_storage(self, array_expr):
+        slots = getattr(self, "metal_hlsl_buffer_slots", None)
+        if (
+            slots
+            and isinstance(array_expr, MemberAccessNode)
+            and array_expr.member == BUFFER_MEMBER
+            and isinstance(array_expr.object, ArrayAccessNode)
+        ):
+            # ``b[i].elements``: a buffer of an array whose length the host decides.
+            name = self.expression_name(array_expr.object.array)
+            local_type = self.local_variable_types.get(name)
+            if local_type is None or self.is_structured_buffer_type(
+                self.type_name_string(local_type)
+            ):
+                return slots.get(name)
         storages = getattr(self, "metal_hlsl_structured_buffers", None)
         if not storages:
             return None
@@ -484,9 +524,14 @@ class MetalHlslResourceMixin:
         storages += list(
             (getattr(self, "metal_hlsl_pointer_parameters", None) or {}).values()
         )
+        declared = set(self.metal_hlsl_slot_definitions.values())
         names = []
         for storage in storages:
-            if storage[0] in planner.matrix_storages and storage[0] not in names:
+            if (
+                storage[0] in planner.matrix_storages
+                and storage[0] not in names
+                and planner.matrix_storages[storage[0]] not in declared
+            ):
                 names.append(storage[0])
         return "".join(planner.matrix_storages[name] for name in names)
 

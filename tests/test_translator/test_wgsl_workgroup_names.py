@@ -30,3 +30,22 @@ def test_each_kernel_keeps_its_own_memory(tmp_path):
     if validators.command("naga"):
         result = validators.validate("wgsl", code, "compute")
         assert result.accepted, result.log
+
+
+def test_variables_named_like_address_spaces_get_other_names(tmp_path):
+    path = tmp_path / "names.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+constant int function[2] = {1, 2};
+constant int storage[2] = {3, 4};
+kernel void k(device int* x [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  threadgroup int workgroup[2];
+  workgroup[i & 1] = 1;
+  x[i] = storage[i & 1] + function[i & 1] + workgroup[i & 1];
+}
+""")
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "var<workgroup> workgroup_:" in code and "storage_" in code
+    if validators.command("naga"):
+        result = validators.validate("wgsl", code, "compute")
+        assert result.accepted, result.log

@@ -11,6 +11,7 @@ from crosstl.backend.Metal.preprocessor import (
     MetalPreprocessor,
     MetalTemplateSpecializationError,
 )
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 SOURCE = """#include <metal_stdlib>
 using namespace metal;
@@ -107,19 +108,21 @@ template [[host_name("keys_l")]] kernel void keys<long>(device const long*, devi
     assert "to_key(v, false)" in kernels["keys_l"]
 
 
-def test_non_template_overload_of_an_enclosing_namespace_is_not_selected():
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_non_template_overload_of_an_enclosing_namespace_is_not_selected(
+    target, tmp_path
+):
     """The template hides it, so an exact match there proves nothing."""
-    source = """
+    source = """#include <metal_stdlib>
     int pick(int value) { return 2; }
     namespace inner {
     template <typename T, metal::enable_if_t<metal::is_integral_v<T>, bool> = true>
     int pick(T value) { return 1; }
     int use(int value) { return pick(value); }
     }
-    kernel void k(device int* out [[buffer(0)]]) { out[0] = inner::use(3); }
+    kernel void k(device int* out [[buffer(0)]]) { out[0] = inner::use(3) + 10 * pick(3); }
     """
-    with pytest.raises(MetalTemplateSpecializationError, match="unproven precedence"):
-        MetalPreprocessor().preprocess(source)
+    assert list(kernel_values(tmp_path, source, target, [("i", [0])], 1)[0]) == [21]
 
 
 @pytest.mark.parametrize(

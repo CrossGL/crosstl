@@ -89,12 +89,19 @@ class Case:
     omitted_input: bool = False
     # A one-word load or store through the first input's Vulkan device address.
     address_word: str = ""
+    # Opt-in preflight for HLSL exchanges. Only a positive check on the
+    # signed module permits a possibly cross-invocation read to run.
+    dxil_barrier: Callable[[str], bool | None] | None = field(
+        default=None, kw_only=True
+    )
     # Input indices whose final contents are also results. A custom check receives their
     # bytes after the ordinary output, in input order and viewed as out_dtype.
     writable_inputs: tuple[int, ...] = ()
-    # A single write to the first texel of a storage image layer or texel buffer.
-    # The tuple gives the dimension, format, layer and packed little-endian texel.
+    # A write to the first texel of a layer or buffer, or to each supplied 2D coordinate.
+    # The tuple gives the dimension, format, layer and packed little-endian texels.
     storage_write: tuple[str, str, int, bytes] | None = None
+    # One distinct pixel per invocation of an imageStore or textureStore probe.
+    storage_positions: tuple[tuple[int, int], ...] = field(default=(), kw_only=True)
     # Add the increment to image zero's first texel and write it to the last image.
     # The pair gives the descriptor count and the increment.
     image_update: tuple[int, float] | None = None
@@ -106,6 +113,9 @@ class Case:
     spec_id_zero: bool | int | float | None = None
     # Opt in only when ID 0 controls the workgroup's X dimension.
     specialize_group_x: bool = False
+    # HLSL structured UAV type and register. The queue and its attached
+    # counter are the second and third inputs, both checked after dispatch.
+    d3d12_queue: tuple[str, int] | None = None
 
     @property
     def input_buffers(self):

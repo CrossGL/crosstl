@@ -13,6 +13,7 @@ from .hub_types import HubType
 
 __all__ = [
     "LANE_READ_TYPES",
+    "folded_type_spelling",
     "lane_read",
     "parse_helper_function",
     "type_spelling",
@@ -24,16 +25,28 @@ _SCALAR_NAMES = {
     ("f", 16): "half",
     ("f", 32): "float",
     ("f", 64): "double",
+    ("i", 8): "int8_t",
+    ("i", 16): "int16_t",
     ("i", 32): "int",
+    ("i", 64): "int64_t",
+    ("u", 8): "uint8_t",
+    ("u", 16): "uint16_t",
     ("u", 32): "uint",
+    ("u", 64): "uint64_t",
     ("b", 1): "bool",
 }
 _VECTOR_PREFIXES = {
     ("f", 16): "f16vec",
     ("f", 32): "vec",
     ("f", 64): "dvec",
+    ("i", 8): "i8vec",
+    ("i", 16): "i16vec",
     ("i", 32): "ivec",
+    ("i", 64): "i64vec",
+    ("u", 8): "u8vec",
+    ("u", 16): "u16vec",
     ("u", 32): "uvec",
+    ("u", 64): "u64vec",
 }
 # The (kind, bits) pairs whose scalars helpers can spell; vectors exist for every pair but bool.
 LANE_READ_TYPES = frozenset(_SCALAR_NAMES)
@@ -67,6 +80,11 @@ def type_spelling(value: HubType) -> str | None:
         return _SCALAR_NAMES.get(key)
     prefix = _VECTOR_PREFIXES.get(key)
     return f"{prefix}{value.lanes}" if prefix else None
+
+
+def folded_type_spelling(value: HubType) -> str | None:
+    """:func:`type_spelling` for a helper that also adds or compares values: it takes integers of 32 bits only."""
+    return None if value.kind in "iu" and value.bits != 32 else type_spelling(value)
 
 
 def lane_read(value: HubType, spelling: str, operand="value", lane="lane") -> str:

@@ -31,7 +31,9 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .builtin_result_types import (
+    COMPONENTWISE_BUILTINS,
     GLSL_FAMILY,
+    SCALAR_RESULT_BUILTINS,
     builtin_call_result_type,
     component_access_type,
     type_shape,
@@ -69,6 +71,15 @@ from .opengl_values import (
     OpenGLReferenceParameterError,
     OpenGLWorkgroupPointerError,
 )
+
+
+def _subscripted_type(type_name):
+    """``mat2`` for a reference ``mat2&``, whose columns a subscript selects; a reference to anything else stays."""
+    type_name = type_name.rstrip()
+    value = type_name[:-1].strip()
+    if type_name.endswith("&") and component_access_type(value, GLSL_FAMILY):
+        return value
+    return type_name
 
 
 class OpenGLCallArgumentMixin:
@@ -151,8 +162,9 @@ class OpenGLCallArgumentMixin:
             if outer_array is not None:
                 _extent, element_type = outer_array
                 return element_type
-            if type_name.rstrip().endswith(("*", "&")):
-                return type_name.rstrip()[:-1].strip()
+            type_name = _subscripted_type(type_name)
+            if type_name.endswith(("*", "&")):
+                return type_name[:-1].strip()
             if self.is_structured_buffer_type(type_name):
                 element_type = self.structured_buffer_source_element_type(type_name)
                 if element_type is not None:
@@ -366,18 +378,51 @@ class OpenGLCallArgumentMixin:
             if boolean_reduction_type is not None:
                 return boolean_reduction_type
             if function_name not in self.function_return_types:
-                # Typed by its operands' source types, so ``transpose(W)`` of a uniform or built-in matrix is typed.
-                builtin_type = builtin_call_result_type(
-                    function_name,
-                    [
-                        self.glsl_builtin_operand_type_name(argument)
-                        for argument in expression.arguments or []
-                    ],
-                    GLSL_FAMILY,
+                builtin_type = self.glsl_source_builtin_type(
+                    function_name, expression.arguments or []
                 )
                 if builtin_type is not None:
                     return builtin_type
         return self.expression_result_type(expression)
+
+    def glsl_source_builtin_type(self, function_name, arguments):
+        """The source type of a built-in's result, typed by its operands' source types.
+
+        So ``transpose(W)`` of a uniform or built-in matrix is typed.
+        """
+        narrow_type = self.glsl_narrow_builtin_type(function_name, arguments)
+        if narrow_type is not None:
+            return narrow_type
+        return builtin_call_result_type(
+            function_name,
+            [self.glsl_builtin_operand_type_name(argument) for argument in arguments],
+            GLSL_FAMILY,
+        )
+
+    def glsl_narrow_builtin_type(self, function_name, arguments):
+        """The type of ``max(h, x)`` or ``dot(h, x)`` whose operands are all halves, or all one 8- or 16-bit integer.
+
+        GLSL computes them in ``float`` and ``int``, so arithmetic on the result has to be rounded or wrapped as on
+        any other value of the type.
+        """
+        if not arguments or not (
+            function_name in COMPONENTWISE_BUILTINS
+            or function_name in SCALAR_RESULT_BUILTINS
+        ):
+            return None
+        types = [self.glsl_source_expression_type(argument) for argument in arguments]
+        reduces = function_name in SCALAR_RESULT_BUILTINS
+        widths = [self.glsl_half_width(type_name) for type_name in types]
+        if None not in widths:
+            return "half" if reduces else types[widths.index(max(widths))]
+        shapes = [self.glsl_narrow_value_shape(argument) for argument in arguments]
+        if (
+            None in shapes
+            or reduces
+            or len({(shape.signed, shape.bits) for shape in shapes}) > 1
+        ):
+            return None
+        return max(shapes, key=lambda shape: shape.lanes).type_name
 
     def glsl_builtin_operand_type_name(self, argument):
         """The source type of a built-in's operand, a WGSL-style ``u32`` or ``vec2<i32>`` spelled ``uint`` or ``ivec2``.

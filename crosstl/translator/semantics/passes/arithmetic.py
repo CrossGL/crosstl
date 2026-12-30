@@ -27,6 +27,7 @@ from ..libm_binary64 import lower_binary64_math
 from ..literal_arguments import type_literal_arguments
 from ..lower import Lowerer
 from ..metal_double_copies import copy_double_words
+from ..metal_integer_reciprocals import preserve_integer_reciprocals
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
@@ -48,6 +49,7 @@ from ..warp_barrier_checks import check_warp_barriers
 from ..webgl_bit_functions import lower_webgl_bit_functions
 from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
+from ..wide_lane_moves import move_wide_lanes_as_words
 from ..wide_switches import lower_wide_switches
 
 __all__ = ["run"]
@@ -68,6 +70,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part(*WAVE_WORDS):
         lower_partitioned_wave_operations(program, report.target)
         lower_wave_rotations(program, report.target)
+        move_wide_lanes_as_words(program, report.target)
     widen_mixed_operands(program)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
@@ -119,9 +122,10 @@ def run(program, report, entry_point=None) -> None:
         limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
+    preserve_integer_reciprocals(program, report)
     if (
         report.target == "metal"
         and report.source in {"cuda", "hip"}
         and report.may_use_part("double", "f64")
     ):
-        copy_double_words(program)
+        copy_double_words(program, report.source)

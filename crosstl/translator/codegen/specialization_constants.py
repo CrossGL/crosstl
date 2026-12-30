@@ -30,9 +30,10 @@ __all__ = [
     "case_labels_reading",
     "declares_specialization_id",
     "identifier_names",
-    "walk_nodes",
+    "module_constant_names",
     "specialization_constant_ids",
     "specialization_dependent_constants",
+    "walk_nodes",
 ]
 
 # The CrossGL attribute and its Metal spelling; a ``glsl_``, ``metal_`` or ``msl_`` prefix names the same attribute.
@@ -77,6 +78,23 @@ def declares_specialization_id(node) -> bool:
         _attribute_name(attribute) in SPECIALIZATION_ID_ATTRIBUTES
         for attribute in getattr(node, "attributes", None) or []
     )
+
+
+def module_constant_names(program) -> set[str]:
+    """The names of the constants that ``program`` declares at module scope, the host's included."""
+    names = {
+        getattr(c, "name", None) for c in getattr(program, "constants", None) or []
+    }
+    for variable in getattr(program, "global_variables", None) or []:
+        qualifiers = {
+            str(q).lower() for q in getattr(variable, "qualifiers", None) or []
+        }
+        if declares_specialization_id(variable) or (
+            qualifiers & {"const", "constant"}
+            and getattr(variable, "initial_value", None) is not None
+        ):
+            names.add(variable.name)
+    return {name for name in names if isinstance(name, str)}
 
 
 def _integer_id(argument) -> int | None:

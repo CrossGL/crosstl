@@ -248,6 +248,12 @@ jobs:
           CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: python -m tools.pytest_required -q -rs tests/coverage/test_webgl_readback.py
 
+      - name: Check Chromium WebGL 2 pairs against both Mesa contexts
+        timeout-minutes: 3
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+        run: python -m tools.pytest_required -q -rs tests/coverage/test_webgl_pair_readback.py
+
       # The verdicts of the last run on main, so that only sources CrossTL now writes differently are checked again
       # (tools/coverage/runner.py) and run again (tools/coverage/executed.py). The key changes with the pinned tools and
       # the code that runs them.
@@ -394,6 +400,7 @@ jobs:
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_point_coordinates
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_keeps_each_sample
           tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_routes_both_halves
+          tests/conformance/test_vulkan_draw.py::test_lavapipe_captures_vertex_positions
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes

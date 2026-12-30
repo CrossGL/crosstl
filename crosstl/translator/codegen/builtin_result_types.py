@@ -134,7 +134,7 @@ def swizzle_access_type(type_name, length):
 
 # Componentwise functions whose genType parameters share one type and whose scalar parameters broadcast, so the
 # result has the first argument's scalar and the widest argument's width (GLSL 4.60 sections 8.1-8.5, 8.8 and 8.14).
-_COMPONENTWISE = frozenset(
+COMPONENTWISE_BUILTINS = frozenset(
     {
         "abs", "sign", "floor", "trunc", "round", "roundEven", "ceil", "fract", "frac", "mod", "fmod",
         "min", "max", "clamp", "mix", "lerp", "step", "smoothstep", "saturate", "fma", "ldexp", "frexp", "modf",
@@ -149,7 +149,7 @@ _COMPONENTWISE = frozenset(
 # Functions that keep a matrix argument's type (sections 8.6).
 _MATRIX_PRESERVING = frozenset({"inverse", "matrixCompMult"})
 # Functions whose result is the scalar of their first argument (sections 8.5 and 8.6).
-_SCALAR_OF_FIRST = frozenset({"length", "distance", "dot", "determinant"})
+SCALAR_RESULT_BUILTINS = frozenset({"length", "distance", "dot", "determinant"})
 # Componentwise relational functions return a bool vector of their arguments' width (section 8.7).
 _BOOL_VECTOR = frozenset(
     {"lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual", "equal", "notEqual", "not", "isnan", "isinf"}
@@ -164,7 +164,12 @@ _FLOAT_ONLY = frozenset(
     {"log10", "fmod", "ldexp", "step", "smoothstep", "length", "distance", "pow", "faceforward", "refract"}
 )  # fmt: skip
 # Built-ins that the HLSL generator types with builtin_call_result_type.
-_HLSL_TYPED = _LOGICAL | _FLOAT_ONLY | {"f16tof32", "f32tof16"}
+_HLSL_TYPED = (
+    _LOGICAL
+    | _FLOAT_ONLY
+    | {"abs", "bitfieldExtract", "bitfieldInsert", "f16tof32", "f32tof16", "fma"}
+)
+_HLSL_HALF = re.compile(r"(float16_t|min16float|min10float)([234]?)")
 # Functions with a fixed result scalar and their argument's width (sections 8.3 and 8.8).
 _FIXED_SCALAR = {
     "floatBitsToInt": "int",
@@ -226,7 +231,14 @@ def hlsl_typed_result(codegen, name, arguments):
         codegen.map_type(codegen.expression_result_type(argument))
         for argument in arguments
     ]
-    return builtin_call_result_type(name, types, C_FAMILY)
+    # HLSL's 16-bit types under the name this module knows them by.
+    halves = [_HLSL_HALF.fullmatch(str(value)) for value in types]
+    types = [f"half{half[2]}" if half else value for half, value in zip(halves, types)]
+    result = builtin_call_result_type(name, types, C_FAMILY)
+    if result and result.startswith("half"):
+        spellings = [half[1] for half in halves if half]
+        result = (spellings or ["float16_t"])[0] + result[len("half") :]
+    return result
 
 
 def packing_result_type(name, family):
@@ -272,7 +284,7 @@ def builtin_call_result_type(name, argument_types, family):
         )
     if any(shape is not None and shape.matrix is not None for shape in shapes):
         return None
-    if name in _SCALAR_OF_FIRST:
+    if name in SCALAR_RESULT_BUILTINS:
         return format_type(first.scalar, 1, result_family)
     if name in _BOOL_SCALAR:
         return "bool"
@@ -285,7 +297,7 @@ def builtin_call_result_type(name, argument_types, family):
         return format_type("bool", first.width, result_family)
     if name in _FIXED_SCALAR:
         return format_type(_FIXED_SCALAR[name], first.width, result_family)
-    if name in _COMPONENTWISE:
+    if name in COMPONENTWISE_BUILTINS:
         if any(shape is None for shape in shapes):
             return None
         width = max(shape.width for shape in shapes)

@@ -3,7 +3,7 @@
 import pytest
 
 import crosstl
-from crosstl.project.pipeline import MetalSourceMaterializationError
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 SOURCE = """#include <metal_stdlib>
 using namespace metal;
@@ -24,17 +24,20 @@ def _translate(tmp_path, other, other_parameter, backend="directx"):
     return crosstl.translate(str(path), backend=backend, format_output=False)
 
 
-@pytest.mark.parametrize("backend", ("directx", "vulkan", "opengl"))
-def test_overloads_with_different_return_types_do_not_type_the_call(tmp_path, backend):
+@pytest.mark.parametrize("backend", ("directx", "opengl"))
+def test_overloads_with_different_return_types_type_the_call(tmp_path, backend):
     # f(float) is selected, so g is g<float>. The later f(half) definition used to
     # type the call as half, which materialized g<half> and rounded the value.
-    try:
-        output = _translate(tmp_path, "half", "half", backend)
-    except MetalSourceMaterializationError as error:
-        assert "g missing T" in str(error)
-    else:
-        assert "g_half" not in output
-        assert "g_float" in output
+    output = _translate(tmp_path, "half", "half", backend)
+    assert "g_half" not in output
+    assert "g_float" in output
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_the_selected_overload_gives_the_value(tmp_path, target):
+    source = SOURCE.format(other="int", other_parameter="int")
+    values = kernel_values(tmp_path, source, target, [("f", [1.25])], 1)[0]
+    assert list(values) == [3.5]
 
 
 def test_overloads_with_one_return_type_still_type_the_call(tmp_path):

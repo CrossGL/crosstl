@@ -22,6 +22,7 @@ import re
 
 from .. import ast as A
 from ..explicit_specializations import explicit_specializations
+from .generic_specificity import sized_vector
 from .hub_types import (
     HubType,
     _is_pointer,
@@ -41,6 +42,8 @@ _SCALAR_SPELLINGS = {
     ("f", 16): "half",
     ("f", 64): "double",
     ("b", 1): "bool",
+    ("i", 64): "i64",
+    ("u", 64): "u64",
 }
 _VECTOR_PREFIXES = {"int": "ivec", "uint": "uvec", "float": "vec", "bool": "bvec"}
 _TYPE_PARAMETER_FIELDS = ("generic_args",)
@@ -111,9 +114,20 @@ def _spelled_value(value: HubType):
     element = A.PrimitiveType(scalar)
     if value.lanes == 1:
         return element, scalar
+    if _is_narrow(value):
+        # Every generator knows the vectors by this name: ``u16vec3``.
+        name = f"{'u' if value.kind == 'u' else 'i'}{value.bits}vec{value.lanes}"
+        return A.NamedType(name), name
     prefix = _VECTOR_PREFIXES.get(scalar)
     spelling = f"{prefix}{value.lanes}" if prefix else f"vec{value.lanes}<{scalar}>"
     return A.VectorType(element, value.lanes), spelling
+
+
+def _vector_type(element, lanes):
+    value = type_from_node(element)
+    if _is_narrow(value) and value.lanes == 1:
+        return _spelled_value(value.with_lanes(lanes))[0]
+    return A.VectorType(element, lanes)
 
 
 def _binding_from_value(value):
@@ -142,10 +156,15 @@ def _substituted(node, bindings):
         concrete = [
             new if new is not None else old for new, old in zip(replaced, arguments)
         ]
+        if node.name == "vec" and len(concrete) == 2:
+            size = str(getattr(concrete[1], "value", getattr(concrete[1], "name", "")))
+            if size in {"2", "3", "4"}:
+                # ``vec<T, N>`` with ``T = float`` and ``N = 3``.
+                return _vector_type(concrete[0], int(size))
         match = re.fullmatch(r"vec([234])", str(node.name))
         if match and len(concrete) == 1:
             # ``vec2<T>`` with ``T = uint8`` is the vector type ``vec2<uint8>``.
-            return A.VectorType(concrete[0], int(match.group(1)))
+            return _vector_type(concrete[0], int(match.group(1)))
         duplicate = copy.copy(node)
         duplicate.generic_args = concrete
         return duplicate
@@ -179,6 +198,12 @@ def _substitute_callee(node, bindings):
             tail,
         )
         concrete = f"{head}<{tail}"
+        sized = re.fullmatch(r"vec<\s*(\w+)\s*,\s*([234])\s*>", concrete)
+        value = sized and type_from_node(f"{sized[1]}{sized[2]}")
+        spelled = _spelled_value(value) if value else None
+        if sized:
+            # ``vec<T, N>(x)`` with ``T = float`` and ``N = 3`` constructs a ``vec3``.
+            concrete = spelled[1] if spelled else f"vec{sized[2]}<{sized[1]}>"
     else:
         return
     if concrete != name:
@@ -309,6 +334,12 @@ class NarrowGenericCalls:
                 named = element_type_node(parameter_type)
                 self._deduce_node(named, pointee, parameters, bindings, node)
             return
+        sized = sized_vector(parameter_type)
+        if sized is not None:
+            found = self._argument_binding(argument)
+            if found is not None:
+                self._bind_sized(sized, found.value, parameters, bindings, node)
+            return
         if isinstance(parameter_type, A.VectorType):
             element = _type_spelling(parameter_type.element_type)
             if element not in parameters:
@@ -317,6 +348,19 @@ class NarrowGenericCalls:
             if found is None or found.value is None or found.value.lanes == 1:
                 return
             self._bind(bindings, element, _binding_from_value(found.value.scalar), node)
+
+    def _bind_sized(self, sized, value, parameters, bindings, node):
+        """Bind ``T`` and ``N`` of ``vec<T, N>`` from the vector type ``value``."""
+        if value is None or value.lanes == 1:
+            return
+        size = A.LiteralNode(value.lanes, A.PrimitiveType("int"))
+        found = (
+            _binding_from_value(value.scalar),
+            _Binding(None, size, str(value.lanes)),
+        )
+        for name, binding in zip(map(_type_spelling, sized), found):
+            if name in parameters and binding is not None:
+                self._bind(bindings, name, binding, node)
 
     def _pointee_of(self, argument):
         """The type node of what ``argument`` points to: a pointer or an array, or ``&place``."""
@@ -332,6 +376,11 @@ class NarrowGenericCalls:
     def _deduce_node(self, parameter_type, type_node, parameters, bindings, node):
         """Bind the type parameters ``parameter_type`` names from the type ``type_node`` in its place."""
         name = _type_spelling(parameter_type)
+        sized = sized_vector(parameter_type)
+        if sized is not None:
+            value = self._value_of(type_node)
+            self._bind_sized(sized, value, parameters, bindings, node)
+            return
         if name in parameters:
             found = self._type_binding(type_node)
         elif isinstance(parameter_type, A.VectorType):
