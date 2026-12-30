@@ -49,7 +49,7 @@ from .CudaAst import (
     UnaryOpNode,
     VariableNode,
 )
-from .deduced_types import DeducedTypes, refuse_unknown_types
+from .deduced_types import DeducedTypes
 from .directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -104,6 +104,7 @@ from .texture_elements import (
 from .texture_elements import TextureElementMixin, typed_texture_sampler
 from .type_traits import TRAITS
 from .union_layout_import import UnionLayoutContracts
+from .unknown_types import refuse_unknown_types
 from .unreferenced_functions import (
     drop_unreferenced_functions,
     drop_unused_static_variants,
@@ -396,7 +397,7 @@ class CudaToCrossGLConverter(
             )
         drop_unreferenced_functions(ast_node)
         if "decltype" in words:
-            refuse_unknown_types(ast_node, self.refuse_import)
+            refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import)
         if "numeric_limits" in words:
             resolve_numeric_limits(ast_node, self.parsed_functions)
         if any(MINIFLOAT.fullmatch(word) for word in words):

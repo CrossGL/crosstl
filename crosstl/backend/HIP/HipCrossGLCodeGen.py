@@ -15,7 +15,7 @@ from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
 from ..CUDA.callee_resource_hints import CalleeResourceHintMixin
-from ..CUDA.deduced_types import DeducedTypes, refuse_unknown_types
+from ..CUDA.deduced_types import DeducedTypes
 from ..CUDA.directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -53,6 +53,7 @@ from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
+from ..CUDA.unknown_types import refuse_unknown_types
 from ..CUDA.unreferenced_functions import (
     drop_unreferenced_functions,
     drop_unused_static_variants,
@@ -700,7 +701,7 @@ class HipToCrossGLConverter(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
         )
         drop_unreferenced_functions(ast_node)
-        refuse_unknown_types(ast_node, self.refuse_import)
+        refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import)
         resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
         define_library_functions(

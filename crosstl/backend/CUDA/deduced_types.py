@@ -33,12 +33,12 @@ from .function_templates import template_parameters
 from .record_types import parameter_name, parameter_type, walk
 from .type_spellings import composite_pointer, type_spelling
 from .type_traits import fold_traits
+from .unknown_types import names_unknown_type
 
-__all__ = ["DeducedTypes", "names_deduced_types", "refuse_unknown_types"]
+__all__ = ["DeducedTypes", "names_deduced_types"]
 
 _DECLTYPE = re.compile(r"\bdecltype\s*\(")
 _TYPEOF = re.compile(r"__typeof__\s*\((.*)\)", re.S)
-_FIELDS = ("vtype", "target_type")
 _ARRAY = re.compile(r"([^&*()\[\]]+?)\s*&?\s*\[[^\[\]]*\]")
 _REFERENCES = {"lvalue": "&", "xvalue": "&&", "prvalue": ""}
 _CATEGORIES = {reference: category for category, reference in _REFERENCES.items()}
@@ -69,27 +69,8 @@ def names_deduced_types(function):
     return (
         "auto" in returned.split()
         or "decltype" in returned
-        or any(
-            "decltype" in str(getattr(node, field, ""))
-            for node in walk(function.body)
-            for field in _FIELDS
-        )
+        or names_unknown_type(function)
     )
-
-
-def refuse_unknown_types(program, refuse):
-    """Call ``refuse`` for each variable of ``program`` whose ``decltype`` could not be told, outside of templates."""
-    for name in ("functions", "kernels", "statements"):
-        for function in getattr(program, name, None) or []:
-            if not isinstance(function, FunctionNode) or template_parameters(function):
-                continue
-            for node in walk(function.body):
-                vtype = getattr(node, "vtype", None)
-                if isinstance(vtype, str) and "decltype" in vtype:
-                    if "decltype(auto)" not in vtype:
-                        refuse(
-                            f"'{vtype} {node.name}': the type of the expression cannot be told"
-                        )
 
 
 def _is_null(node):

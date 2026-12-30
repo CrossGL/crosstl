@@ -53,7 +53,7 @@ TRAITS = frozenset(name + ending for name in _NAMES for ending in ("", "_v", "_t
 _TRAIT = re.compile(rf"{_QUALIFIED}(?P<name>{'|'.join(_NAMES)})(?P<short>_v|_t)?\s*<")
 _MEMBER = re.compile(r"\s*(?:::\s*(?:value|type)\b(?:\s*\(\s*\))?|\{\s*\}|\(\s*\))")
 # What stands for a type that could not be told.
-_UNKNOWN = re.compile(r"\bauto\b")
+_UNKNOWN = re.compile(r"\b(?:auto|decltype)\b")
 _TYPENAME = re.compile(r"\btypename\s+$")
 _STOPS = frozenset({"__trap", "abort", "exit", "std::abort", "std::exit"})
 

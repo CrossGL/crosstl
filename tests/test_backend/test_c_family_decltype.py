@@ -552,3 +552,154 @@ def test_traits_and_templates_tell_them_apart(tmp_path, suffix, cases, declarati
     body = f"{{ {LONGS} {checks} }}"
     answers = results(tmp_path, suffix, body, len(cases), declarations)
     assert dict(zip(cases, answers)) == cases
+
+
+# NVCC and Clang disagree on the type of ``true ? p : q`` for a ``short**`` and a ``const short**``.
+JOINED = "decltype(true ? p : q)"
+IS_JOINED = f"std::is_same_v<{JOINED}, const short* const*>"
+# Places for a type in a kernel. They have a known type where ``q`` is a ``const short* const*``.
+KERNEL_PLACES = {
+    "is_same": f"o[0] = std::is_same<{JOINED}, const short* const*>::value;",
+    "the second argument": (
+        f"o[0] = std::is_same<const short* const*, {JOINED}>::value;"
+    ),
+    "is_same_v": f"o[0] = {IS_JOINED};",
+    "cuda::std": f"o[0] = cuda::{IS_JOINED};",
+    "an object of a trait": f"o[0] = std::is_same<{JOINED}, const short* const*>{{}};",
+    "a nested trait": (
+        f"o[0] = std::is_same_v<std::remove_cv_t<{JOINED}>, const short* const*>;"
+    ),
+    "is_pointer": f"o[0] = std::is_pointer_v<{JOINED}>;",
+    "is_const": f"o[0] = std::is_const_v<std::remove_pointer_t<{JOINED}>>;",
+    "conditional": (
+        f"o[0] = std::is_same_v<std::conditional_t<true, {JOINED}, int>, const short* const*>;"
+    ),
+    "a condition": f"if ({IS_JOINED}) o[0] = 1; else o[0] = 2;",
+    "if constexpr": f"if constexpr ({IS_JOINED}) o[0] = 1; else o[0] = 2;",
+    "a constant": f"constexpr bool b = {IS_JOINED}; o[0] = b;",
+    "an argument": f"o[0] = twice({IS_JOINED}) - 1;",
+    "a template argument": f"o[0] = pick<{IS_JOINED}>();",
+    "a lambda": f"auto f = [&]() {{ return {IS_JOINED}; }}; o[0] = f();",
+    "a type argument": f"o[0] = size<{JOINED}>() / 8;",
+    "sizeof": f"o[0] = sizeof(std::remove_pointer_t<{JOINED}>) / 8;",
+    "a cast": f"o[0] = ({JOINED})p == nullptr;",
+    "static_cast": f"o[0] = static_cast<{JOINED}>(p) == nullptr;",
+    "a variable": f"{JOINED} r = nullptr; o[0] = r == nullptr;",
+    "an alias in a trait": (
+        f"using T = {JOINED}; o[0] = std::is_same_v<T, const short* const*>;"
+    ),
+    "an alias of an alias": (
+        f"using T = {JOINED}; using U = T; o[0] = std::is_same_v<U, const short* const*>;"
+    ),
+    "an alias of a variable": (
+        f"using T = {JOINED}; T r = nullptr; o[0] = r == nullptr;"
+    ),
+}
+# The same in declarations of the program.
+PROGRAM_PLACES = {
+    "a function": (
+        f"__device__ int g(short** p, const short** q) {{ return {IS_JOINED}; }}"
+    ),
+    "a result": (
+        f"extern short** p; extern const short** q; __device__ {JOINED} make() {{ return nullptr; }} "
+        "__device__ int g(short**, const short**) { return make() == nullptr; }"
+    ),
+    "a parameter": (
+        f"extern short** p; extern const short** q; __device__ int h({JOINED} r) {{ return r == nullptr; }} "
+        "__device__ int g(short**, const short**) { return h(nullptr); }"
+    ),
+    "a member function": (
+        f"struct S {{ int v; static __device__ int f(short** p, const short** q) {{ return {IS_JOINED}; }} }}; "
+        "__device__ int g(short** p, const short** q) { return S::f(p, q); }"
+    ),
+    "an alias": (
+        f"extern short** p; extern const short** q; using T = {JOINED}; "
+        "__device__ int g(short**, const short**) { return std::is_same_v<T, const short* const*>; }"
+    ),
+    "a constant of the program": (
+        f"extern short** p; extern const short** q; constexpr bool B = {IS_JOINED}; "
+        "__device__ int g(short**, const short**) { return B; }"
+    ),
+}
+HELPERS = """#include <type_traits>
+template <class T> __device__ int size() { return sizeof(T); }
+template <bool B> __device__ int pick() { return B ? 1 : 2; }
+__device__ int twice(int a) { return 2 * a; }
+"""
+
+
+def source_of(place, joined="const short**"):
+    if place in KERNEL_PLACES:
+        declarations, body = "", KERNEL_PLACES[place]
+    else:
+        declarations = PROGRAM_PLACES[place].replace("const short** q", f"{joined} q")
+        body = "o[0] = g(p, q);"
+    return (
+        f'{HELPERS}{declarations}\nextern "C" __global__ void k(int* o) {{ '
+        f"short** p = nullptr; {joined} q = nullptr; {body} }}"
+    )
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("backend", ["cgl", "cuda"])
+@pytest.mark.parametrize("place", [*KERNEL_PLACES, *PROGRAM_PLACES])
+def test_an_unknown_type_is_refused_everywhere(tmp_path, suffix, backend, place):
+    path = tmp_path / f"program{suffix}"
+    path.write_text(source_of(place), encoding="utf-8")
+    with pytest.raises(
+        ImportRefused, match="the type of the expression cannot be told"
+    ):
+        crosstl.translate(str(path), backend=backend, format_output=False)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("place", [*KERNEL_PLACES, *PROGRAM_PLACES])
+def test_a_known_type_is_not_refused(tmp_path, suffix, place):
+    path = tmp_path / f"program{suffix}"
+    path.write_text(source_of(place, "const short* const*"), encoding="utf-8")
+    code = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "decltype" not in code and "std_" not in code
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize(
+    "declarations, body",
+    [
+        ("int main() { decltype(open_file()) f = open_file(); return 0; }", ""),
+        ("struct Host { decltype(open_file()) f; };", ""),
+        (
+            "struct Timer { int v; int now() { decltype(tick()) t = tick(); return 1; } };",
+            "",
+        ),
+        (
+            "template <class A> __device__ int f(A a) { return sizeof(decltype(unknown(a))); }",
+            "",
+        ),
+        ("", "{ using T = decltype(unknown(1)); } "),
+        (
+            "",
+            "{ using T = decltype(unknown(1)); } { using T = int; T x = 3; o[0] = x; } ",
+        ),
+        ("", "{ using T = decltype(unknown(1)); } int T = 4; o[0] = T < 5; "),
+    ],
+    ids=[
+        "a host function",
+        "a host structure",
+        "a host member function",
+        "an unused template",
+        "an unused alias",
+        "an alias of another scope",
+        "a variable with the name of an alias",
+    ],
+)
+def test_an_unknown_type_that_no_kernel_uses_is_not_refused(
+    tmp_path, suffix, declarations, body
+):
+    path = tmp_path / f"program{suffix}"
+    path.write_text(
+        f'{declarations}\nextern "C" __global__ void k(int* o) {{ {body}o[1] = 1; }}',
+        encoding="utf-8",
+    )
+    assert "o[1] = 1;" in crosstl.translate(
+        str(path), backend="cgl", format_output=False
+    )
