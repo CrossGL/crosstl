@@ -47,7 +47,10 @@ from ..CUDA.single_precision_calls import narrow_single_precision_arguments
 from ..CUDA.standard_functions import name_standard_functions
 from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
-from ..CUDA.static_members import hoist_static_members_of_statements
+from ..CUDA.static_members import (
+    hoist_static_members_of_statements,
+    lower_member_enumerations,
+)
 from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
@@ -683,6 +686,7 @@ class HipToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.statements)
+        lower_member_enumerations(ast_node, self.evaluate_enum_constant_expression)
         name_standard_functions(ast_node)
         separate_local_types(ast_node)
         # A lambda expression takes the types of what it captures along.

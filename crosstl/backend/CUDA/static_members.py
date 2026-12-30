@@ -12,12 +12,16 @@ import re
 
 from ..common_ast import (
     BinaryOpNode,
+    EnumNode,
     ForNode,
     FunctionNode,
     MemberAccessNode,
     RangeForNode,
+    StructNode,
+    TypeAliasNode,
     VariableNode,
 )
+from .array_extents import IntegerConstants, fold_integer_constant
 from .keyword_renames import source_identifier_names
 from .record_types import base_names, parameter_name, parameter_type, type_words, walk
 
@@ -26,6 +30,7 @@ __all__ = [
     "hoist_static_members",
     "hoist_static_members_of_statements",
     "is_static_member",
+    "lower_member_enumerations",
 ]
 
 _NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
@@ -34,6 +39,7 @@ _WORDS = frozenset(
     "true false nullptr sizeof const constexpr static volatile auto void bool char short int long float double half "
     "signed unsigned struct".split()
 )
+_MAX_INT = 2**31 - 1
 # Fields that declare or select a name rather than read one.
 _DECLARING_FIELDS = frozenset({"name", "member"})
 
@@ -48,16 +54,59 @@ def enumerator_constants(enum):
     """The enumerators of the unscoped ``enum`` that a structure declares, as its static members."""
     if getattr(enum, "is_scoped", False):
         return []
-    constants, previous = [], None
+    values, previous = [], None
     for name, value in enum.members or []:
         if value is None:
             value = "0" if previous is None else BinaryOpNode(previous, "+", "1")
-        kind = getattr(enum, "underlying_type", None) or "int"
-        constants.append(
-            VariableNode(kind, name, value, qualifiers=["static", "constexpr"])
-        )
+        values.append((name, value))
         previous = name
-    return constants
+    kind = getattr(enum, "underlying_type", None) or _enumeration_type(values)
+    return [
+        VariableNode(kind, name, value, qualifiers=["static", "constexpr"])
+        for name, value in values
+    ]
+
+
+def _enumeration_type(values):
+    """The type that holds the ``(name, value)`` pairs of an enumeration ([dcl.enum]p7)."""
+    known = IntegerConstants()
+    for name, value in values:
+        known.declare(name, fold_integer_constant(value, known))
+    numbers = [known.lookup(name) for name, _value in values]
+    unsigned = any(number and number[0] > _MAX_INT for number in numbers)
+    return "unsigned int" if unsigned else "int"
+
+
+def lower_member_enumerations(program, evaluate) -> None:
+    """Declare the unscoped enumerations in the structures of a HIP ``program`` as the CUDA parser does.
+
+    The enumerators become static members, and the name of the enumeration one of its underlying type.
+    ``evaluate(value, known)`` gives the number that an initial value has, or ``None``.
+    """
+    for struct in program.statements:
+        if not isinstance(struct, StructNode):
+            continue
+        members, types = [], {}
+        for member in struct.members or []:
+            if not isinstance(member, EnumNode) or getattr(member, "is_scoped", False):
+                if isinstance(member, VariableNode) and str(member.vtype) in types:
+                    # ``enum E { A } e;`` gives the declarator this type.
+                    member.vtype = types[str(member.vtype)]
+                members.append(member)
+                continue
+            constants = enumerator_constants(member)
+            underlying = constants[0].vtype if constants else "int"
+            types[f"enum {member.name or '<anonymous>'}"] = underlying
+            known = {}
+            for constant in constants:
+                number = evaluate(constant.value, known)
+                if number is not None:
+                    known[constant.name] = number
+                    constant.value = str(number)
+                members.append(constant)
+            if member.name:
+                members.append(TypeAliasNode(underlying, member.name))
+        struct.members = members
 
 
 def hoist_static_members(program, builtin=()) -> None:
@@ -196,7 +245,7 @@ def _is_constant(member, declared):
 
 def _is_integer_literal(member):
     words = str(member.vtype).replace("const", " ").replace("constexpr", " ").split()
-    return words == ["int"] and str(member.value).isdigit()
+    return words == ["int"] and str(member.value).removeprefix("-").isdigit()
 
 
 def _strings(value):
