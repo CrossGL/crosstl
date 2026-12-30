@@ -35,6 +35,9 @@ _AFTER_PARAMETERS = (_BEFORE_BODY | {"->", "__attribute__"}) - {
     "&",
     "&&",
 }
+# What a declaration can have between its type and its name, and the words that take parentheses in a type.
+_POINTERS = frozenset({"*", "&", "&&", "const", "volatile", "__restrict__", "restrict"})
+_IN_TYPE = frozenset({"decltype", "typeof", "__typeof__", "alignas", "__attribute__"})
 _NOT_NAMED = frozenset({")", "=", "const", "override", "noexcept"})
 _STATEMENTS = frozenset({"for", "if", "while", "switch"})
 # Between a value and what follows it, and before the operand of a cast.
@@ -43,6 +46,10 @@ _BOTH = frozenset({"*", "&", "+", "-", "(", "[", "++", "--"})
 _ENDS = frozenset(
     ") ] } , ; : ? . -> / % < > <= >= == != << >> | ^ && || = += -= *= /= %= &= |= ^= <<= >>=".split()
 )
+
+
+# The scopes whose names cannot be meant outside of them.
+_LOCAL = frozenset({"template", "block", "open", "closed", "list"})
 
 
 def ends_expression(text):
@@ -199,8 +206,10 @@ class Declarations:
     # Reading the tokens
 
     def declare(self, name, place, is_value, scope=None):
-        (scope or self.scope.holder).declare(name, place, is_value)
-        (self.values if is_value else self.types).add(name)
+        scope = scope or self.scope.holder
+        scope.declare(name, place, is_value)
+        if scope.kind not in _LOCAL:
+            (self.values if is_value else self.types).add(name)
 
     def read(self):
         words, count = self.words, len(self.words)
@@ -273,12 +282,12 @@ class Declarations:
         if after == "(" and self.is_constructor(word):
             return
         if before in ("*", "&", "&&", ">"):
-            named = after != "(" and not (
-                after == "{" and self.lookup([word], self.scope, index) is False
-            )
+            named = after not in ("(", "{") or self.follows_type(index)
         elif before == ")":
             # ``decltype(a) N = 5;`` declares it, and ``if (c) N = 5;`` writes a value.
-            named = after in ("=", ";", ",", "[")
+            named = after in ("=", ";", ",", "[") or (
+                after in ("(", "{") and self.follows_type(index)
+            )
         elif before == "const":
             named = after not in (")", ",", ">")
         elif before == "...":
@@ -295,6 +304,46 @@ class Declarations:
         if named:
             self.declare(word, index, True)
             self.scope.holder.declaring = True
+
+    def follows_type(self, index):
+        """Whether the name at ``index`` in ``int& N(v)`` comes after a type, unlike the one in ``a & N(v)``."""
+        words, at = self.words, index - 1
+        while at >= 0 and words[at] in _POINTERS:
+            at -= 1
+        holder = self.scope.holder
+        if at >= 0 and words[at] == "," and at < index - 1:
+            return holder.declaring and (holder.kind != "open" or holder.of_statement)
+        path, plain = [], True
+        while at >= 0:
+            word = words[at]
+            if word == ")":
+                at = _opening(words, at) - 1
+                if at < 0 or words[at] not in _IN_TYPE:
+                    return False
+                plain = False
+            elif word in (">", ">>"):
+                at = _opening_angle(words, at)
+                if at < 1:
+                    return False
+                plain = False
+                continue
+            elif word in ("typename", "struct", "class", "union", "enum"):
+                plain = False
+            elif _NAME.fullmatch(word):
+                if word in _OTHER_WORDS:
+                    return False
+                if at + 1 < index and words[at + 1] == "::" or not path:
+                    path.insert(0, word)
+            elif word != "::":
+                break
+            at -= 1
+        if at >= 0 and words[at] not in ("{", "}", ";", ":"):
+            if words[at] != "(" or not holder.of_statement:
+                return False
+        if not path and plain:
+            return False
+        # ``c ? x : a & N(v)`` has the value ``a`` there.
+        return not plain or self.lookup(path, self.scope, index) is not True
 
     def is_constructor(self, word):
         scope = self.scope.holder
@@ -452,6 +501,33 @@ class Declarations:
         if len(names) == 1 and _NAME.fullmatch(words[start + 1]):
             named = start + 2 if words[start + 1] in _STRUCTURES else start + 1
             self.aliases.setdefault(names[0], words[named])
+
+
+def _opening(words, index):
+    """The place of the bracket that the one at ``index`` closes."""
+    depth = 0
+    while index >= 0:
+        depth += (words[index] in (")", "}", "]")) - (words[index] in ("(", "{", "["))
+        if depth == 0:
+            break
+        index -= 1
+    return index
+
+
+def _opening_angle(words, index):
+    """The place before the ``<`` that the ``>`` at ``index`` closes, or ``-1`` when it is an operator."""
+    depth = 0
+    while index >= 0:
+        word = words[index]
+        if word in (";", "{", "}"):
+            return -1
+        if word == ")":
+            index = _opening(words, index)
+        depth += {">": 1, ">>": 2, "<": -1}.get(word, 0)
+        if depth <= 0:
+            return index - 1
+        index -= 1
+    return -1
 
 
 def _closing(words, index):

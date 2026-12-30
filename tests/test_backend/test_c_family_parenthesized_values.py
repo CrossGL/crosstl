@@ -83,6 +83,8 @@ static float* result;
 void compute_main() { compute_main(result); }
 """
 # Names that stand for a value in one place and for a type in another ([basic.scope]).
+# Its parameter means nothing outside of it.
+UNRELATED = "template<class abs> struct S { abs x; };"
 SCOPES = {
     "a template parameter with the name of a variable": (
         "template<typename abs> struct S { abs x; };",
@@ -93,6 +95,46 @@ SCOPES = {
         "template<typename abs> struct S { abs x; };",
         "int a = 2; decltype(a) abs = 5; o[0] = (abs) - a; o[1] = abs;",
         [3, 5],
+    ),
+    "a reference to a variable in parentheses": (
+        UNRELATED,
+        "int a = 2, v = 5; int& abs(v); o[0] = (abs) - a; o[1] = abs;",
+        [3, 5],
+    ),
+    "a decltype variable in braces": (
+        UNRELATED,
+        "int a = 2; decltype(a) abs{5}; o[0] = (abs) - a; o[1] = abs;",
+        [3, 5],
+    ),
+    "a second declarator that is a reference": (
+        UNRELATED,
+        "int a = 2, v = 5, &abs(v); o[0] = (abs) - a; o[1] = (abs) * a;",
+        [3, 10],
+    ),
+    "references of a named type and an rvalue": (
+        UNRELATED + " struct W { using V = int; };",
+        "int a = 2, v = 5; const W::V& abs(v); o[0] = (abs) - a; { int&& abs(7); o[1] = (abs) - a; }",
+        [3, 5],
+    ),
+    "a reference that hides a type": (
+        "typedef short T;",
+        "int a = 70000, v = 5; { int& T(v); o[0] = (T) - a; } o[1] = (int)((T) - a);",
+        [-69995, -4464],
+    ),
+    "a type in another function": (
+        "__device__ int g(int a) { using abs = short; return (int)((abs) - a); }",
+        "int a = 2, v = 5; int& abs(v); o[0] = (abs) - a; o[1] = g(70000);",
+        [3, -4464],
+    ),
+    "a conversion after an operator": (
+        "typedef short T;",
+        "int a = 70000, v = 70001; o[0] = v & T(a); v & T(a); o[1] = (int)((T) - a);",
+        [4464, -4464],
+    ),
+    "a conversion in a condition": (
+        "typedef short T;",
+        "int a = 70000, v = 7; o[0] = v > 3 ? v : v & T(a); if (v > T(3)) T(a); o[1] = (int)((T) - a);",
+        [7, -4464],
     ),
     "members in one declaration": (
         "struct Config { static constexpr int X = 1, Size = 4; };",
@@ -291,6 +333,9 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
         ("auto [ a , b ] = p ; ( a ) - 1 ; ( b ) - 1 ;", [True, True]),
         ("S < ( 1 > 2 ) > x ; int N ; ( S < ( 1 > 2 ) > :: N ) - 1 ;", [True]),
         ("( M ) - 1 ; ( std :: size_t ) - 1 ;", [None, None]),
+        ("template < class T > struct S { } ; ( T ) - 1 ;", [None]),
+        ("typedef short T ; a & T ( b ) ; x = a > T { b } ; ( T ) - 1 ;", [False]),
+        ("typedef short T ; vector < int > & T ( b ) ; ( T ) - 1 ;", [True]),
     ],
 )
 def test_what_a_name_stands_for(source, answers):
