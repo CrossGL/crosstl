@@ -112,6 +112,22 @@ def vector_parts(name) -> tuple[str, str] | None:
     return None
 
 
+_MATRIX = re.compile(
+    r"((?:u?int|float)(?:8|16|32|64)_t|half|float|double|int|uint|bool)([1-4])x([1-4])"
+)
+
+
+def matrix_parts(name) -> tuple[str, str, str] | None:
+    """``("float", "3", "4")`` for ``float3x4`` and ``matrix<float, 3, 4>``."""
+    match = _MATRIX.fullmatch(str(name or ""))
+    if match:
+        return match.group(1), match.group(2), match.group(3)
+    generic, arguments = split_generic(name)
+    if generic == "matrix" and arguments and len(arguments) in (3, 4):
+        return arguments[0], arguments[1], arguments[2]
+    return None
+
+
 _GENERIC_VECTOR = re.compile(
     r"\bvector<\s*(bool|half|float|double|int|uint|(?:u?int|float)(?:8|16|32|64)_t)\s*,\s*([2-4])\s*>"
 )
@@ -277,12 +293,13 @@ def unify(pattern, actual, names, found: dict[str, str]) -> bool:
         return unify(pattern_element, actual_element, names, found) and unify(
             array_length(pattern), array_length(actual), names, found
         )
-    pattern_vector, actual_vector = vector_parts(pattern), vector_parts(actual)
-    if pattern_vector and actual_vector:
-        return all(
-            unify(left, right, names, found)
-            for left, right in zip(pattern_vector, actual_vector)
-        )
+    for parts in (vector_parts, matrix_parts):
+        pattern_parts, actual_parts = parts(pattern), parts(actual)
+        if pattern_parts and actual_parts:
+            return all(
+                unify(left, right, names, found)
+                for left, right in zip(pattern_parts, actual_parts)
+            )
     base, arguments = split_generic(pattern)
     other, values = split_generic(actual)
     if arguments is None or values is None or base != other:

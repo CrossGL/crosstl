@@ -1,0 +1,1 @@
+Declare the matching SPIR-V capability when a non-uniform index selects a storage buffer, sampled image, storage image, input attachment or texel buffer. Indexing elements inside one buffer keeps the original descriptor requirements.

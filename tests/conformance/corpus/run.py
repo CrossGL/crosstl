@@ -334,7 +334,7 @@ def check_translation(translation, artifact, target, stages):
     return {"verdict": "accepted", "commands": commands, "log": "\n".join(logs)}
 
 
-def classify(translation, verdict, artifact, target):
+def classify(translation, verdict, artifact, target, *, stages=(), entry=None):
     """Outcome of one cell from its translation result and native verdict."""
     status = translation["status"]
     if status != "translated":
@@ -343,7 +343,10 @@ def classify(translation, verdict, artifact, target):
         paths = translated_artifacts(translation, artifact)
         # Every artifact must declare its entry point.
         usable = all(
-            checks.count_entries(path.read_text(errors="replace"), target) > 0
+            checks.count_entries(
+                path.read_text(errors="replace"), target, stages=stages, entry=entry
+            )
+            > 0
             for path in paths
         )
         if translation.get("markers", 0) != 0 or not usable:
@@ -458,7 +461,14 @@ def measure(
             "target": target,
             "stages": list(unit.stages),
             "feasibility": checked_feasibility(unit.stages, target),
-            "outcome": classify(translation, verdict, artifact, target),
+            "outcome": classify(
+                translation,
+                verdict,
+                artifact,
+                target,
+                stages=unit.stages,
+                entry=unit.entry,
+            ),
             "seconds": translation.get("seconds"),
             "cpuSeconds": translation.get("cpuSeconds"),
             "entryWorkers": translation.get("entryWorkers", 1),

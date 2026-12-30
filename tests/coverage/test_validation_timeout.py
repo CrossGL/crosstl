@@ -5,8 +5,8 @@ import subprocess
 import pytest
 
 from tools.coverage import __main__ as cli
-from tools.coverage import pairs, report, runner, validators
-from tools.coverage.model import Feature, Param, Signature, Type
+from tools.coverage import pairs, report, runner, validators, wgsl_samples
+from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 
 
 def _abs(language):
@@ -74,3 +74,43 @@ def test_typed_failures_do_not_change_the_score(monkeypatch, capsys, native, rou
         assert rejected.rejected
     cli._validation_warnings([rejected])
     assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_companion_draw_compilation_preserves_the_target_timeout(monkeypatch, pair):
+    feature = wgsl_samples.PROBES["textureSampleBias"]
+    if pair:
+        word = Type("float", (3,))
+        feature = Feature(
+            "glsl",
+            "function",
+            "dFdx",
+            Signature(word, (Param(word),)),
+            crossgl="dFdx",
+            stage="fragment",
+        )
+    row = Result(
+        feature,
+        PAIR if pair else "output",
+        "supported",
+        into="wgsl" if pair else "",
+        validator="naga",
+    )
+    log = f"naga timed out after {validators.TIMEOUT} s"
+    monkeypatch.setattr(runner, "translate", lambda *args, **kwargs: "shader")
+
+    def result(native, timeout=True):
+        verdict = validators.Verdict(False, log, timed_out=timeout)
+        verdicts = [verdict] if native else [validators.Verdict(True), verdict]
+        monkeypatch.setattr(runner, "_validated", lambda *args: verdicts.pop(0))
+        checked = runner._varying_draw(row)
+        assert not verdicts and not checked.sources and not checked.runtime
+        return checked
+
+    unrun = result(True)
+    assert unrun.outcome == "supported" and log in unrun.unrun
+    failed = result(False)
+    assert failed.outcome == "wrong" and failed.into == row.into
+    assert report.timed_out({"language": "wgsl"}, report._verdict(failed)) == "naga"
+    rejected = result(False, timeout=False)
+    assert rejected.outcome == "wrong" and not rejected.validation_timeout

@@ -385,3 +385,92 @@ def test_glsl_entry_returning_a_call_copies_every_output(tmp_path):
     assert re.search(r"gl_ClipDistance\[1\] = \w+\[1\];", body)
     assert body.index(f"= {local}.Pos;") < body.index("gl_ClipDistance[0]")
     _glslang(tmp_path, code, "vert")
+
+
+STANDALONE_CGL = """shader Clip {
+    struct VertexInput { vec4 pos; }
+    struct VertexOutput {
+        vec4 pos @gl_Position;
+        float distance @gl_ClipDistance;
+    }
+    vertex {
+        VertexOutput main(VertexInput input) {
+            VertexOutput output;
+            output.pos = input.pos;
+            output.distance = input.pos.x;
+            return output;
+        }
+    }
+}
+"""
+
+
+def test_standalone_crossgl_clip_distance_only_clips(tmp_path):
+    code = _translate(tmp_path, STANDALONE_CGL, "clip.cgl", "metal", None)
+    assert "float distance [[clip_distance]];" in code
+    assert "output.distance = input.pos.x;" in code
+    assert "user(clip" not in code
+    compile_where_available(tmp_path, code)
+
+
+def test_saved_metal_clip_array_keeps_its_vertex_interface(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct In { float4 p [[attribute(0)]]; };
+struct Out { float4 p [[position]]; float clip [[clip_distance]] [2]; };
+vertex Out vs(In v [[stage_in]]) {
+    Out o; o.p = v.p; o.clip[0] = v.p.x; o.clip[1] = v.p.y; return o;
+}
+"""
+    saved = _translate(tmp_path, source, "clip.metal", "cgl", None)
+    code = _translate(tmp_path, saved, "clip.cgl", "metal", None)
+    assert code == _translate(tmp_path, source, "clip.metal", "metal", None)
+    assert "float clip [[clip_distance]][2];" in code
+    assert "user(clip" not in code
+    compile_where_available(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "name, source, count",
+    [("clip.hlsl", SCALAR_HLSL, 1), ("clip.vert", GLSL_VERTEX, 3)],
+)
+def test_saved_vertex_output_can_still_feed_a_separate_fragment(
+    tmp_path, name, source, count
+):
+    saved = _translate(tmp_path, source, name, "cgl", None)
+    code = _translate(tmp_path, saved, "clip.cgl", "metal", None)
+    assert code == _translate(tmp_path, source, name, "metal", None)
+    assert code.count("[[clip_distance]]") == 1
+    assert code.count("[[user(clip") == count
+    compile_where_available(tmp_path, code)
+
+
+def test_crossgl_clip_link_is_explicit_and_consumed(tmp_path):
+    linked = "#pragma cgl_clip_varyings\n" + STANDALONE_CGL
+    metal = _translate(tmp_path, linked, "linked.cgl", "metal", None)
+    assert "float clipDistances [[clip_distance]][1];" in metal
+    assert "float clipDistance0 [[user(clip0)]];" in metal
+    assert "stage_output.clipDistance0 = output.distance;" in metal
+    assert "cgl_clip_varyings" not in metal
+    compile_where_available(tmp_path, metal)
+    for target in ("opengl", "directx", "vulkan"):
+        code = _translate(tmp_path, linked, "linked.cgl", target, None)
+        assert code == _translate(tmp_path, STANDALONE_CGL, "clip.cgl", target, None)
+
+
+def test_crossgl_clip_reader_needs_no_separate_link_request(tmp_path):
+    saved = _translate(tmp_path, PARAMETERS_HLSL, "clip.hlsl", "cgl", None)
+    assert "cgl_clip_varyings" not in saved
+    code = _translate(tmp_path, saved, "clip.cgl", "metal", None)
+    for varying in VARYINGS:
+        assert code.count(varying) == 2
+    compile_where_available(tmp_path, code)
+
+
+def test_clip_spelling_outside_a_stage_output_does_not_request_a_link(tmp_path):
+    source = SCALAR_HLSL.replace("SV_ClipDistance0", "TEXCOORD0").replace(
+        "Clip", "gl_ClipDistanceScale"
+    )
+    saved = _translate(tmp_path, source, "scale.hlsl", "cgl", None)
+    assert "gl_ClipDistanceScale" in saved
+    assert "cgl_clip_varyings" not in saved

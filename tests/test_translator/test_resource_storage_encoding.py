@@ -180,7 +180,7 @@ def test_invalid_storage_json_is_rejected(payload):
         {"input_values": {**BINARY16_STORAGE, "encoding": "bfloat16-bits"}},
         {"input_values": {**BINARY16_STORAGE, "logicalElementType": "uint16"}},
         # Too many records for the header byte limit.
-        {f"value{i}": BINARY16_STORAGE for i in range(1000)},
+        {f"value{i}": BINARY16_STORAGE for i in range(16000)},
     ],
 )
 def test_invalid_storage_contracts_are_not_serialized(resources):
@@ -189,8 +189,11 @@ def test_invalid_storage_contracts_are_not_serialized(resources):
 
 
 def test_storage_contract_holds_as_many_records_as_its_byte_limit():
-    # A module with many entry points can declare hundreds of binary16 buffers.
-    many = {f"value{i}": dict(BINARY16_STORAGE) for i in range(800)}
+    # MLX's quantized_nax.metal has 1,152 binary16 buffers, each with the name of its kernel.
+    many = {
+        f"affine_qmm_t_nax_float16_{i}_scales": dict(BINARY16_STORAGE)
+        for i in range(1152)
+    }
     header = resource_storage_header(many)
     assert len(header.encode("utf-8")) <= MAX_RESOURCE_STORAGE_HEADER_BYTES
     assert parse_resource_storage_header(header + "void main() {}\n") == many

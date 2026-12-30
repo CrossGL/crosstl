@@ -43,6 +43,10 @@ Vertex main(Factors f, float3 at : SV_DomainLocation, const OutputPatch<Vertex, 
     v.position += patch[0].position * at.x + patch[1].position * at.y + patch[2].position * at.z;
     return v;
 }""",
+    "geometry": VERTEX + BUFFER + """[maxvertexcount(3)]
+void main(triangle Vertex input[3], inout TriangleStream<Vertex> stream) {
+    for (int i = 0; i < 3; i++) { Vertex v = input[i]; v.normal *= stored[i].normal; stream.Append(v); }
+}""",
     "mesh": VERTEX + BUFFER + """[outputtopology("triangle")] [numthreads(1, 1, 1)]
 void main(uint3 group : SV_GroupID, out indices uint3 triangles[1], out vertices Vertex corners[3]) {
     SetMeshOutputCounts(3, 1);
@@ -73,7 +77,8 @@ def test_the_stages_take_a_structure_of_their_own(tmp_path, stage):
         "packed_float4 position;",
         "packed_float3 normal;",
     ]
-    assert members(code, "VertexInterface") == [
+    own = "geometry_main_Vertex" if stage == "geometry" else "VertexInterface"
+    assert members(code, own) == [
         "float4 position [[position]];",
         "float3 normal [[user(NORMAL0)]];",
     ]

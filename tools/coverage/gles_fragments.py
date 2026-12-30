@@ -57,6 +57,19 @@ def _vertex(fragment, name):
     vec2 q = reverse ? {'vec2(1.0) - p' if partial else 'p.yx'} : p;
     uv = {'q.x + 2.0 * q.y' if scalar else 'q'};
     gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);"""
+    elif name == "early-fragment-tests":
+        body = """    int i = gl_VertexID;
+    vec2 p = vec2(float((i << 1) & 2), float(i & 2));
+    uv = reverse ? vec2(1.0) - p : p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);"""
+    elif name == "helper-invocation":
+        # One column of the 2x2 quad at (2, 2) is covered, then one row.
+        # Helper values form a plane in the quad, changing along just one axis.
+        body = """    uv = reverse ? vec2(0.75, 0.5) : vec2(0.25, 0.5);
+    vec2 p = vec2(-0.375, -0.5);
+    if (gl_VertexID == 1) p.x += 0.375;
+    if (gl_VertexID == 2) p.y += 1.5;
+    gl_Position = vec4(reverse ? p.yx : p, 0.0, 1.0);"""
     elif name == "point-coordinate":
         body = """    uv = reverse ? vec2(0.75, 0.5) : vec2(0.25, 0.5);
     gl_PointSize = reverse ? 2.0 : 4.0;
@@ -131,8 +144,9 @@ def _read(driver, fragment, name, output=False):
             texture, locations = gles_views.targets(driver, stack)
         else:
             locations = gles_draw.targets(driver, stack, count)
-        if name == "fragment-depth":
-            gles_draw.depth_columns(driver, stack)
+        early = name == "early-fragment-tests"
+        if name == "fragment-depth" or early:
+            gles_draw.depth_columns(driver, stack, writable=early)
         draw = gl("glDrawArrays", None, _U, _I, _I)
         for draw_index, frame in enumerate(result):
             reverse = draw_index % 2
@@ -147,6 +161,10 @@ def _read(driver, fragment, name, output=False):
             if texture is not None:
                 gles_views.attach(gl, texture, name)
             gl("glUniform1i", None, _I, _I)(loc, reverse)
+            if early:
+                # GL_ALWAYS writes 0.5 even where discard suppresses color.
+                # The mirrored GL_EQUAL pass must find those depth writes.
+                gl("glDepthFunc", None, _U)(0x0202 if reverse else 0x0207)
             if name == "fragment-depth":
                 # Every pixel must pass GL_EQUAL and fail GL_NOTEQUAL.
                 gl("glDepthFunc", None, _U)(0x0202 if draw_index < 2 else 0x0205)
@@ -187,6 +205,12 @@ def _expected(name, positions=None):
         if name in gles_views.PROBES:
             gles_views.expected(frame, name, reverse, u, v)
             continue
+        if name == "helper-invocation":
+            if reverse:
+                frame[0, 2, 2:4] = (0.75, 0.5, 0, 2)
+            else:
+                frame[0, 2:4, 2] = (0.25, 0.5, 0, 1)
+            continue
         pixels = frame[0, 1:-1, 1:-1]
         pixels[..., 0] = u
         pixels[..., 1] = v
@@ -202,8 +226,10 @@ def _expected(name, positions=None):
         if name in DERIVATIVES:
             pixels[..., :3] = DERIVATIVES[name]
             pixels[..., 3] = u * 0.5 + v
-        if name == "discard":
-            pixels[u < 0.5] = _CLEAR
+        if name in ("discard", "early-fragment-tests"):
+            if name == "early-fragment-tests" and reverse:
+                pixels[..., :2] = 1.0 - pixels[..., :2]
+            pixels[pixels[..., 0] < 0.5] = _CLEAR
         if name == "primitive-id":
             pixels[..., 2] = reverse
         if name == "point-coordinate":
@@ -313,6 +339,7 @@ def derivative_source(name, dialect):
 
 
 NATIVE_MISMATCH = "native fragment pixels differ from the expected framebuffer"
+_PIPELINE = ("helper-invocation", "early-fragment-tests")
 PROBES = {
     **gles_views.PROBES,
     **gles_samples.PROBES,
@@ -322,6 +349,7 @@ PROBES = {
     "discard": "control-flow",
     "fragment-coordinate": "graphics",
     "point-coordinate": "graphics",
+    **dict.fromkeys(_PIPELINE, "graphics"),
     "primitive-id": "graphics",
     "fragment-depth": "graphics",
     "front-facing": "graphics",
@@ -341,6 +369,13 @@ _EXTRA = re.compile(
 
 def _shape(text, name, output=False):
     versions = {"#version 300 es", "#version 320 es"}
+    if name in _PIPELINE:
+        versions = (
+            {"#version 310 es", "#version 320 es"} if output else {"#version 320 es"}
+        )
+        if name == "early-fragment-tests":
+            # Keep a lost execution mode runnable so the second draw exposes it.
+            text = text.replace("layout(early_fragment_tests) in;", "", 1)
     if name in gles_views.PROBES and not (name == "view-index" and output):
         versions = {"#version 320 es"}
     if name in gles_fragment_textures.SIGNATURES:
@@ -389,6 +424,16 @@ def _shape(text, name, output=False):
     )
 
 
+def pipeline(feature):
+    return (
+        feature.language == "gles"
+        and feature.name in _PIPELINE
+        and feature.category == "graphics"
+        and feature.stage == "fragment"
+        and _known(feature)
+    )
+
+
 def _known(feature):
     if feature.name in INTERPOLANTS:
         return interpolant(feature)
@@ -396,6 +441,7 @@ def _known(feature):
         feature.name in gles_views.PROBES
         or feature.name in gles_samples.PROBES
         or feature.name == "noperspective-interpolation"
+        or feature.name in _PIPELINE
     ) and (feature.spelling or feature.crossgl):
         return False
     if feature.name in DERIVATIVES:

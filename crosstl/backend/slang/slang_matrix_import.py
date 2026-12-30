@@ -32,6 +32,7 @@ from ..common_ast import (
     FunctionCallNode,
     InitializerListNode,
     MemberAccessNode,
+    MethodCallNode,
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
@@ -43,18 +44,31 @@ from ..DirectX.hlsl_matrix_import import (
 )
 from ..import_refusals import SlangImportRefused
 from ..matrix_component_writes import identifier_names, matrix_component_write
+from .slang_expression_types import OTHER_SCALAR_FUNCTIONS, SAME_TYPE_FUNCTIONS
 from .slang_pointers import pointee
+from .slang_type_names import vector_parts
 from .slang_value_casts import (
     UNSIGNED_BIT_QUERIES,
     integer_result_type,
 )
 
 _MATRIX_SCALARS = ("float", "half", "float16_t", "double", "int", "uint", "bool")
+# The element types for which a product with one is the number itself.
+_FLOATING_MATRIX_SCALARS = frozenset({"float", "half", "float16_t", "double"})
 _MATRIX_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])x([1-4])")
 _MATRIX_BUFFER = re.compile(
     r"(\w*(?:Buffer|ParameterBlock)<)((?:float16_t|float|half|double|int|uint|bool)([1-4])x([1-4]))((?:\[\d+\])*>)"
 )
-_VECTOR_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])")
+_SCALAR_TYPE = re.compile(
+    r"float|half|double|int|uint|bool|(?:u?int|float)(?:8|16|32|64)_t|min1[06]float|min1[26]int|min16uint"
+)
+_VECTOR_TYPE = re.compile(rf"({_SCALAR_TYPE.pattern})([1-4])")
+_TEXTURE_TYPE = re.compile(
+    r"(?:RW|RasterizerOrdered|WO|Feedback)?(?:Texture\w*|Buffer|Sampler\d\w*|SamplerCube\w*)"
+)
+_TEXTURE_READS = re.compile(
+    r"(?:Load|Sample)(?:Level|Bias|Grad)?|Gather(?:Red|Green|Blue|Alpha)?"
+)
 _ZERO_BASED_ELEMENTS = re.compile(r"(?:_m[0-3][0-3])+")
 _ONE_BASED_ELEMENTS = re.compile(r"(?:_[1-4][1-4])+")
 _BOOL_LITERALS = frozenset({"true", "false"})
@@ -67,8 +81,14 @@ _HIT_MATRIX_FUNCTIONS = {
     **RAYTRACING_MATRIX_INTRINSICS,
     "GetLssPositionsAndRadii": "float2x4",
 }
+_FOUR_COMPONENT_RESULTS = {
+    "dst": "float4",
+    "lit": "float4",
+    "WaveActiveBallot": "uint4",
+    "WaveMatch": "uint4",
+}
 # Componentwise intrinsics: the result has the shape of their matrix (or widest) argument.
-_ELEMENTWISE_INTRINSICS = frozenset(
+_ELEMENTWISE_INTRINSICS = SAME_TYPE_FUNCTIONS | frozenset(
     {
         "abs",
         "acos",
@@ -139,10 +159,13 @@ class SlangMatrixImportMixin:
     def reset_matrix_import_state(self, ast, structs):
         """Collect the array ranks and return types the shape analysis needs; forget earlier setters."""
         self.matrix_row_setters = {}
+        self.matrix_inferred_scopes = [{}]
+        self.matrix_method_return_types = {}
         self.matrix_source_names = identifier_names(ast)
         self.matrix_struct_member_ranks = {}
         for struct in structs:
             self._collect_matrix_member_ranks(struct)
+            self._collect_method_return_types(struct)
         for cbuffer in getattr(ast, "cbuffers", []) or []:
             self._collect_matrix_member_ranks(cbuffer)
         global_ranks = {}
@@ -192,6 +215,15 @@ class SlangMatrixImportMixin:
         for nested in getattr(struct, "structs", []) or []:
             self._collect_matrix_member_ranks(nested)
 
+    def _collect_method_return_types(self, struct):
+        for method in getattr(struct, "methods", None) or []:
+            types = self.matrix_method_return_types.setdefault(
+                (struct.name, method.name), set()
+            )
+            types.add(str(getattr(method, "return_type", None) or ""))
+        for nested in getattr(struct, "structs", []) or []:
+            self._collect_method_return_types(nested)
+
     def push_matrix_rank_scope(self, params):
         scope = {}
         for param in params or []:
@@ -199,10 +231,12 @@ class SlangMatrixImportMixin:
             if name is not None:
                 scope[name] = len(getattr(param, "array_sizes", None) or [])
         self.matrix_rank_scopes.append(scope)
+        self.matrix_inferred_scopes.append({})
 
     def pop_matrix_rank_scope(self):
         if len(self.matrix_rank_scopes) > 1:
             self.matrix_rank_scopes.pop()
+            self.matrix_inferred_scopes.pop()
 
     def record_matrix_rank(self, node):
         name = getattr(node, "name", None)
@@ -212,7 +246,10 @@ class SlangMatrixImportMixin:
             )
 
     def record_inferred_matrix_type(self, node):
-        """Give ``let m = <matrix>`` and ``var m = <matrix>`` the matrix type of their initializer."""
+        """Give ``let m = <matrix>`` and ``var m = <matrix>`` the matrix type of their initializer.
+
+        The type of any other initializer is kept for :meth:`matrix_value_type` alone.
+        """
         target = node.left
         if not (
             isinstance(target, VariableNode)
@@ -223,6 +260,8 @@ class SlangMatrixImportMixin:
         typed = self.matrix_value_type(node.right)
         if typed is not None and not typed[1] and self.slang_matrix_shape(typed[0]):
             self.variable_type_scopes[-1][target.name] = typed[0]
+        elif typed is not None:
+            self.matrix_inferred_scopes[-1][target.name] = typed
 
     def _variable_rank(self, name):
         for scope in reversed(self.matrix_rank_scopes):
@@ -289,6 +328,13 @@ class SlangMatrixImportMixin:
 
     def matrix_value_type(self, expr):
         """``(Slang type, remaining array rank)`` of the value of ``expr``, ``None`` when unknown."""
+        typed = self._value_type(expr)
+        if typed is None:
+            return None
+        name = "".join(vector_parts(self.resolve_type_alias(typed[0])) or ())
+        return (name, typed[1]) if _VECTOR_TYPE.fullmatch(name) else typed
+
+    def _value_type(self, expr):
         if isinstance(expr, str):
             scalar = _literal_scalar_type(expr)
             return None if scalar is None else (scalar, 0)
@@ -296,13 +342,22 @@ class SlangMatrixImportMixin:
             if expr.vtype:
                 return expr.vtype, len(getattr(expr, "array_sizes", None) or [])
             vtype = self.lookup_variable_type(expr.name)
+            if vtype in {"let", "var"}:
+                for scope in reversed(self.matrix_inferred_scopes):
+                    if expr.name in scope:
+                        return scope[expr.name]
+                return None
             if vtype:
                 return vtype, self._variable_rank(expr.name)
+            if expr.name in _BOOL_LITERALS:
+                return "bool", 0
             return self.matrix_cbuffer_member_types.get(expr.name)
         if isinstance(expr, MemberAccessNode):
             return self._member_value_type(expr)
         if isinstance(expr, ArrayAccessNode):
             return self._element_value_type(expr)
+        if isinstance(expr, MethodCallNode):
+            return self._method_value_type(expr)
         if isinstance(expr, VectorConstructorNode):
             return expr.type_name, 0
         if isinstance(expr, CastNode):
@@ -312,9 +367,9 @@ class SlangMatrixImportMixin:
         if isinstance(expr, BinaryOpNode):
             return self._binary_value_type(expr)
         if isinstance(expr, UnaryOpNode):
-            if expr.op == "!":
-                return "bool", 0
             typed = self.matrix_value_type(expr.operand)
+            if expr.op == "!":
+                return self._with_scalar(typed[0] if typed else "", "bool"), 0
             if expr.op == "*" and typed is not None:
                 element = pointee(typed[0])
                 return None if element is None else (element, 0)
@@ -322,12 +377,18 @@ class SlangMatrixImportMixin:
                 return f"{typed[0]}*", typed[1]
             return typed
         if isinstance(expr, TernaryOpNode):
-            return self.matrix_value_type(expr.true_expr) or self.matrix_value_type(
-                expr.false_expr
-            )
+            return self._wider_value_type([expr.true_expr, expr.false_expr])
         if isinstance(expr, AssignmentNode):
             return self.matrix_value_type(expr.left)
         return None
+
+    def _wider_value_type(self, choices):
+        """The type of a choice between two values: a number takes the shape of the other one."""
+        typed = [self.matrix_value_type(choice) for choice in choices]
+        for candidate in typed:
+            if candidate and not _SCALAR_TYPE.fullmatch(str(candidate[0])):
+                return candidate
+        return typed[0] or typed[1]
 
     def _member_value_type(self, expr):
         qualified_name = self.member_access_qualified_name(expr)
@@ -352,6 +413,9 @@ class SlangMatrixImportMixin:
         if members is not None and member in members:
             rank = self.matrix_struct_member_ranks.get(struct_type, {}).get(member, 0)
             return members[member], rank
+        if _SCALAR_TYPE.fullmatch(owner[0]) and re.fullmatch(r"x+|r+", member):
+            # ``x.xxx`` of a number.
+            return self._slang_vector_type(owner[0], len(member)), 0
         swizzled = self.vector_swizzle_type(self.resolve_type_alias(owner[0]), member)
         return None if swizzled is None else (swizzled, 0)
 
@@ -369,6 +433,8 @@ class SlangMatrixImportMixin:
         if base in _BUFFER_ELEMENT_RESOURCES:
             args = self.generic_type_arguments(vtype)
             return (str(args[0]).strip(), 0) if args else None
+        if _TEXTURE_TYPE.fullmatch(base):
+            return self._texel_type(vtype), 0
         shape = self.slang_matrix_shape(vtype)
         if shape is not None:
             return self._slang_vector_type(shape[0], shape[2]), 0
@@ -377,14 +443,49 @@ class SlangMatrixImportMixin:
             return vector.group(1), 0
         return None
 
+    def _texel_type(self, texture):
+        """What a read of the texture or typed buffer ``texture`` gives."""
+        elements = self.generic_type_arguments(texture)
+        return str(elements[0]).strip() if elements else "float4"
+
+    def _method_value_type(self, expr):
+        """The type that a structure's method returns, or a read of a buffer or texture."""
+        owner = self.matrix_value_type(expr.object)
+        if owner is None or owner[1]:
+            return None
+        base = str(owner[0]).split("<", 1)[0].strip()
+        returns = self.matrix_method_return_types.get((base, expr.method))
+        if returns is not None:
+            return (next(iter(returns)), 0) if len(returns) == 1 else None
+        method, _, loaded = str(expr.method).removesuffix(">").partition("<")
+        if base in _BUFFER_ELEMENT_RESOURCES and method == "Load":
+            elements = self.generic_type_arguments(owner[0])
+            return (str(elements[0]).strip(), 0) if elements else None
+        if base in self.BYTE_ADDRESS_BUFFER_RESOURCE_TYPES:
+            if loaded:
+                return loaded.strip(), 0
+            words = re.fullmatch(r"Load([234]?)", method)
+            return None if words is None else (f"uint{words.group(1)}", 0)
+        if _TEXTURE_TYPE.fullmatch(base) and _TEXTURE_READS.fullmatch(method):
+            element = self._texel_type(owner[0])
+            if method.startswith("Gather"):
+                return f"{self._slang_scalar_type(element)}4", 0
+            return element, 0
+        return None
+
     def _call_value_type(self, expr):
         name, _ = self.canonical_function_call_name(expr.name)
-        if expr.name in self.user_function_names:
+        receiver = self.lookup_variable_type("this")
+        returns = self.matrix_method_return_types.get((receiver, expr.name))
+        if returns is None and expr.name in self.user_function_names:
             returns = self.matrix_function_return_types.get(expr.name, set())
+        if returns is not None:
             return (next(iter(returns)), 0) if len(returns) == 1 else None
         if self.slang_matrix_shape(name) is not None:
             return name, 0
-        if name in self.struct_member_types:
+        if name in self.struct_member_types or _SCALAR_TYPE.fullmatch(name):
+            return name, 0
+        if _VECTOR_TYPE.fullmatch(name):
             return name, 0
         args = list(expr.args or [])
         if name in UNSIGNED_BIT_QUERIES and len(args) == 1:
@@ -410,10 +511,34 @@ class SlangMatrixImportMixin:
                     # A product with a scalar keeps the shape of the matrix.
                     return f"{right[0]}{right[1]}x{right[2]}", 0
                 return self._slang_vector_type(right[0], right[2]), 0
-            return None
+            if self.multiplies_vectors(args):
+                return self._slang_scalar_type(self.matrix_value_type(args[0])[0]), 0
+            # A product with a number keeps the vector.
+            counts = [self.matrix_component_count(arg) for arg in args]
+            if None in counts:
+                return None
+            return self.matrix_value_type(args[0 if counts[0] > 1 else 1])
         if name == "transpose" and len(args) == 1:
             shape = self.matrix_shape(args[0])
             return None if shape is None else (f"{shape[0]}{shape[2]}x{shape[1]}", 0)
+        if name in ("and", "or") and len(args) == 2:
+            return self.matrix_value_type(args[0])
+        if name == "select" and len(args) == 3:
+            return self._wider_value_type(args[1:])
+        if name in _FOUR_COMPONENT_RESULTS:
+            return _FOUR_COMPONENT_RESULTS[name], 0
+        if name == "asdouble" and len(args) == 2:
+            return (
+                self._with_scalar(
+                    (self.matrix_value_type(args[0]) or "?")[0], "double"
+                ),
+                0,
+            )
+        if name in OTHER_SCALAR_FUNCTIONS and len(args) == 1:
+            typed = self.matrix_value_type(args[0])
+            if typed is None or typed[1] or self.slang_matrix_shape(typed[0]):
+                return None
+            return self._with_scalar(typed[0], OTHER_SCALAR_FUNCTIONS[name]), 0
         if name in _ELEMENTWISE_INTRINSICS:
             typed = [self.matrix_value_type(arg) for arg in args]
             for candidate in typed:
@@ -462,21 +587,39 @@ class SlangMatrixImportMixin:
         vector = _VECTOR_TYPE.fullmatch(text)
         return vector.group(1) if vector is not None else text
 
+    def _with_scalar(self, vtype, scalar):
+        """``uint3`` for ``float3`` and ``uint``."""
+        vector = _VECTOR_TYPE.fullmatch(str(vtype).strip())
+        return scalar if vector is None else f"{scalar}{vector.group(2)}"
+
     def matrix_component_count(self, expr):
         """Scalar component count of a scalar or vector ``expr``; ``None`` for matrices and unknown types."""
         typed = self.matrix_value_type(expr)
         if typed is None or typed[1]:
             return None
         text = str(typed[0]).strip()
-        if text in _MATRIX_SCALARS or text == "half":
+        if _SCALAR_TYPE.fullmatch(text):
             return 1
         vector = _VECTOR_TYPE.fullmatch(text)
         return int(vector.group(2)) if vector is not None else None
+
+    def multiplies_vectors(self, args):
+        """Whether ``mul`` of the two ``args`` is the dot product of two vectors."""
+        types = [self.matrix_value_type(arg) for arg in args]
+        return all(
+            typed is not None
+            and not typed[1]
+            and (_VECTOR_TYPE.fullmatch(str(typed[0])) or vector_parts(typed[0]))
+            for typed in types
+        )
 
     def matrix_operand_is_pure(self, expr):
         """Whether ``expr`` can be evaluated twice: names, members, literals and side-effect-free indexing."""
         if isinstance(expr, (str, VariableNode)):
             return True
+        if isinstance(expr, FunctionCallNode) and expr.name in _MATRIX_SCALARS:
+            # ``half(x)`` converts a number.
+            return all(self.matrix_operand_is_pure(each) for each in expr.args or [])
         if isinstance(expr, MemberAccessNode):
             return self.matrix_operand_is_pure(expr.object)
         if isinstance(expr, ArrayAccessNode):
@@ -642,6 +785,12 @@ class SlangMatrixImportMixin:
                 "type the importer cannot determine"
             )
         if not self.matrix_operand_is_pure(value):
+            if shape[0] in _FLOATING_MATRIX_SCALARS:
+                # ``ones * transpose(row)``: each column is ``ones`` times the scalar, which is evaluated once.
+                ones, row = (
+                    self._crossgl_vector_type(shape[0], lanes) for lanes in shape[1:]
+                )
+                return f"outerProduct({ones}(1.0), {row}({rendered}))"
             _refuse(
                 f"Slang scalar-to-{shape[0]}{shape[1]}x{shape[2]} conversion of an "
                 "expression with side effects"

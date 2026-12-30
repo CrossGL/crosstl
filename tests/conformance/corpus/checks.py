@@ -23,6 +23,7 @@ from ..process import run
 from ..toolchains import tool
 from ..validators import dxil_is_signed, hlsl_arguments, spirv_layout_flags
 from .manifest import GLSLANG_STAGE, RAY_TRACING
+from .metal_entries import HIT_STAGES, has_hit_entry
 
 TIMEOUT = 120
 COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
@@ -80,8 +81,10 @@ ENTRY_PATTERNS = {
 SPIRV_ENVIRONMENT = {"1.4": "vulkan1.2", "1.5": "vulkan1.2", "1.6": "vulkan1.3"}
 
 
-def count_entries(text, target):
+def count_entries(text, target, *, stages=(), entry=None):
     """Entry points an artifact declares; an artifact without one is not a usable translation."""
+    if target == "metal" and len(stages) == 1 and stages[0] in HIT_STAGES:
+        return int(has_hit_entry(text, stages[0], entry))
     if target == "hlsl":
         text, graphics = hlsl_graphics_source(text)
         if graphics:

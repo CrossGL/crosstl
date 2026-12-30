@@ -853,6 +853,7 @@ class DirectXStatementMixin:
     def generate_for(self, node, indent):
         indent_str = "    " * indent
         previous_local_variable_types = dict(self.local_variable_types)
+        previous_local_variable_source_types = dict(self.local_variable_source_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
         previous_hlsl_implicit_builtin_aliases = set(
             self.current_hlsl_implicit_builtin_aliases
@@ -946,6 +947,7 @@ class DirectXStatementMixin:
             return code
         finally:
             self.local_variable_types = previous_local_variable_types
+            self.local_variable_source_types = previous_local_variable_source_types
             self.current_identifier_aliases = previous_identifier_aliases
             self.current_hlsl_implicit_builtin_aliases = (
                 previous_hlsl_implicit_builtin_aliases
@@ -973,6 +975,7 @@ class DirectXStatementMixin:
 
     def generate_scoped_statement_body(self, body, indent):
         previous_local_variable_types = dict(self.local_variable_types)
+        previous_local_variable_source_types = dict(self.local_variable_source_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
         previous_hlsl_implicit_builtin_aliases = set(
             self.current_hlsl_implicit_builtin_aliases
@@ -997,6 +1000,7 @@ class DirectXStatementMixin:
             return self.generate_statement_body(body, indent)
         finally:
             self.local_variable_types = previous_local_variable_types
+            self.local_variable_source_types = previous_local_variable_source_types
             self.current_identifier_aliases = previous_identifier_aliases
             self.current_hlsl_implicit_builtin_aliases = (
                 previous_hlsl_implicit_builtin_aliases

@@ -7,6 +7,8 @@
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
 //   --draw-viewports reads one color image split between two side-by-side viewports.
 //   --draw-views renders one pass into three views, leaving the last row of each image clear.
+// usage: vkrun --geometry-<input> <vertex.spv> <fragment.spv> <geometry-entry> <output> <geometry.spv> [--vulkan-memory-model]
+//   Draw four primitives. Each emits one point. A fixed fragment stage reads its position and reciprocal W.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
 //   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
 //   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
@@ -21,6 +23,8 @@
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
 //   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
 //   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
+//   A storage-buffer array binds consecutive elements as separate files, e.g. `1.7[0]:in:a 1.7[1]:in:b`.
+//   Start at [0] and supply every element in order. No array binding can share a job with an address table.
 //   An `addresses` buffer is a storage buffer that holds the 64-bit device address of every buffer, in the order of
 //   the arguments; its file is not read. `uniform-addresses` binds the same table as a uniform buffer.
 //   `spec0:<word>` overrides specialization ID 0 with eight hexadecimal digits (one 32-bit scalar).
@@ -59,7 +63,8 @@
   } while (0)
 
 typedef struct {
-  uint32_t set, binding;
+  uint32_t set, binding, element;
+  int array;
   int mode;  // 1 = in, 2 = out, 3 = inout
   int uniform, addresses;
   char path[1024];
@@ -151,6 +156,26 @@ static int descriptor_index(const char *text, uint32_t *out) {
   }
   *out = (uint32_t)value;
   return 1;
+}
+
+// Parse [set.]binding or [set.]binding[element]. An explicit [0] starts an array.
+static int buffer_binding(char *name, Buf *buf) {
+  char *dot = strchr(name, '.');
+  if (dot) {
+    *dot++ = '\0';
+    if (!descriptor_index(name, &buf->set)) return 0;
+    name = dot;
+  }
+  char *element = strchr(name, '[');
+  if (element) {
+    *element++ = '\0';
+    char *end = strchr(element, ']');
+    if (!end || end[1]) return 0;
+    *end = '\0';
+    if (!descriptor_index(element, &buf->element)) return 0;
+    buf->array = 1;
+  }
+  return descriptor_index(name, &buf->binding);
 }
 
 static Res *read_manifest(const char *path, int *n) {
@@ -394,20 +419,43 @@ typedef enum {
   DRAW_SIZE, DRAW_CLIP, DRAW_CULL, DRAW_STENCIL
 } DrawRoute;
 typedef struct {
+  const char *option;
+  VkPrimitiveTopology topology;
+  uint32_t vertices;
+} GeometryInput;
+
+static const GeometryInput *geometry_input(const char *option) {
+  static const GeometryInput inputs[] = {
+      {"--geometry-points", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1},
+      {"--geometry-lines", VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 2},
+      {"--geometry-triangles", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 3},
+      {"--geometry-lines-adjacency", VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, 4},
+      {"--geometry-triangles-adjacency", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, 6},
+  };
+  for (size_t i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i)
+    if (!strcmp(option, inputs[i].option)) return &inputs[i];
+  return NULL;
+}
+
+typedef struct {
   uint32_t colors;
   int depth;
   DrawRoute route;
   int multisample;
   VkPipelineLayout reader;
-  const char *capture;
+  const char *geometry;
+  const GeometryInput *primitive;
 } DrawPass;
 
 static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const char *fragment, const char *entry,
                                     VkRenderPass render, VkRect2D area, DrawPass pass) {
-  const char *paths[] = {vertex_path, fragment, pass.capture};
+  const char *paths[] = {vertex_path, fragment, pass.geometry};
+  const int capture = pass.geometry && !pass.primitive;
+  const VkShaderStageFlagBits probe = pass.primitive ? VK_SHADER_STAGE_GEOMETRY_BIT
+                                       : capture ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
   const VkShaderStageFlagBits kinds[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
                                          VK_SHADER_STAGE_GEOMETRY_BIT};
-  const uint32_t count = pass.capture ? 3 : 2;
+  const uint32_t count = pass.geometry ? 3 : 2;
   VkPipelineShaderStageCreateInfo stages[3] = {0};
   for (uint32_t i = 0; i < count; ++i) {
     VkShaderModuleCreateInfo module = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -418,8 +466,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     }
     stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[i].stage = kinds[i];
-    stages[i].pName = kinds[i] == (pass.capture ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT)
-                         ? entry : "main";
+    stages[i].pName = kinds[i] == probe ? entry : "main";
     CHECK(vkCreateShaderModule(dev, &module, NULL, &stages[i].module));
     free((void *)module.pCode);
   }
@@ -440,14 +487,15 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
                                                  viewport, windows, scissors};
   VkPipelineVertexInputStateCreateInfo vertex = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   VkPipelineInputAssemblyStateCreateInfo assembly = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-  assembly.topology = (pass.route == DRAW_POINT || pass.capture) ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
-                                                                : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  assembly.topology = pass.primitive ? pass.primitive->topology
+                      : (pass.route == DRAW_POINT || capture) ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                                                               : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
   VkVertexInputBindingDescription binding = {0, 4 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
   VkVertexInputAttributeDescription attribute = {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
   const VkDynamicState scissor = VK_DYNAMIC_STATE_SCISSOR;
   VkPipelineDynamicStateCreateInfo dynamic = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                               NULL, 0, 1, &scissor};
-  if (pass.capture) {
+  if (capture) {
     if (pass.route == DRAW_INSTANCES || pass.route == DRAW_BASE_INSTANCE)
       binding.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
     vertex.vertexBindingDescriptionCount = vertex.vertexAttributeDescriptionCount = 1;
@@ -481,7 +529,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
   }
   pipeline.renderPass = render;
   pipeline.stageCount = count;
-  if (pass.capture) pipeline.pDynamicState = &dynamic;
+  if (capture) pipeline.pDynamicState = &dynamic;
   pipeline.pStages = stages;
   pipeline.pVertexInputState = &vertex;
   pipeline.pInputAssemblyState = &assembly;
@@ -573,7 +621,7 @@ static void capture_positions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer
 // The multisample variant uses four single-sample outputs and one four-sample color input.
 static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi, const char *vertex_path,
                  const char *fragment, const char *entry, const char *output, uint32_t colors, int depth, DrawRoute route,
-                 const char *unpack, const char *capture) {
+                 const char *unpack, const char *geometry, const GeometryInput *primitive) {
   const VkExtent3D extent = {4, 4, 1};
   const VkDeviceSize plane = sizeof(float) * extent.width * extent.height;
   const uint32_t outputs = unpack ? 4 : colors;
@@ -700,7 +748,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkFramebuffer frame;
   CHECK(vkCreateFramebuffer(dev, &fbi, NULL, &frame));
   VkRect2D area = {{0, 0}, {extent.width, extent.height}};
-  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE, capture};
+  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE, geometry, primitive};
   VkPipeline pipe = graphics_pipeline(dev, vertex_path, fragment, entry, render, area, probe);
   SampleReader reader = {0};
   VkPipeline reader_pipe = VK_NULL_HANDLE;
@@ -724,7 +772,9 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkRenderPassBeginInfo start = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, render, frame, area, count, clear};
   vkCmdBeginRenderPass(cb, &start, VK_SUBPASS_CONTENTS_INLINE);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  if (capture) {
+  if (primitive) {
+    vkCmdDraw(cb, 4 * primitive->vertices, 1, 0, 0);
+  } else if (geometry) {
     capture_positions(pd, dev, cb, route);
   } else {
     // The vertex fixture draws one four-pixel point or two quads with opposite winding.
@@ -797,7 +847,9 @@ int main(int argc, char **argv) {
   const int multisample = standard_samples || (argc > 1 && !strcmp(argv[1], "--draw-samples"));
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
-  const int extra = capture || multisample;
+  const GeometryInput *primitive = argc > 1 ? geometry_input(argv[1]) : NULL;
+  if (primitive) colors = 1;
+  const int extra = capture || multisample || primitive;
   const int draw_parameters = capture && argc >= 8 && !strcmp(argv[argc - 1], "--draw-parameters");
   if (capture_extra(route) && draw_parameters) {
     printf("error unexpected draw parameters for vertex output capture\n");
@@ -808,7 +860,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (draw_parameters) --argc;
-  const int geometry_shader = !capture && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
+  const int geometry_shader = !capture && !primitive && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
   if (geometry_shader) --argc;
   const int vulkan_memory_model = colors && argc == 7 + extra && !strcmp(argv[argc - 1], "--vulkan-memory-model");
   if (vulkan_memory_model) --argc;
@@ -828,7 +880,7 @@ int main(int argc, char **argv) {
   Buf *bufs = calloc((size_t)(argc - 6), sizeof(Buf));
   const char *push_path = NULL, *readback = NULL;
   Res *res = NULL;
-  int nr = 0, use_addresses = 0, specialize = 0;
+  int nr = 0, use_addresses = 0, specialize = 0, buffer_arrays = 0;
   uint32_t word = 0;
   for (int a = 6; a < argc; a++) {
     if (!strncmp(argv[a], "spec0:", 6)) {
@@ -873,9 +925,7 @@ int main(int argc, char **argv) {
       return 1;
     }
     Buf *buf = &bufs[nb++];
-    char *dot = strchr(b, '.');
-    if (dot) *dot++ = '\0';
-    if ((dot && !descriptor_index(b, &buf->set)) || !descriptor_index(dot ? dot : b, &buf->binding)) {
+    if (!buffer_binding(b, buf)) {
       printf("error bad descriptor binding in %s\n", argv[a]);
       return 1;
     }
@@ -887,9 +937,20 @@ int main(int argc, char **argv) {
       return 1;
     }
     use_addresses |= buf->addresses;
+    buffer_arrays |= buf->array;
     buf->mode = buf->addresses ? 0 : !strcmp(m, "in") || buf->uniform ? 1 : !strcmp(m, "out") ? 2 : 3;
     strncpy(buf->path, p, sizeof buf->path - 1);
-    buf->size = s ? (VkDeviceSize)atoll(s) : 0;
+    if (buf->array) {
+      uint32_t bytes = 0;
+      if (strtok(NULL, ":") || argv[a][strlen(argv[a]) - 1] == ':' ||
+          (s && (!descriptor_index(s, &bytes) || !bytes)) || (buf->mode == 2 && !s)) {
+        printf("error bad array buffer size\n");
+        return 1;
+      }
+      buf->size = bytes;
+    } else {
+      buf->size = s ? (VkDeviceSize)atoll(s) : 0;
+    }
   }
 
   if (readback && (nr != 1 || res->levels != 1 || res->samples != 1 ||
@@ -898,10 +959,28 @@ int main(int argc, char **argv) {
     printf("error readback needs one single-sample, single-level storage image binding or one texel buffer\n");
     return 1;
   }
-  // Binding numbers may have gaps and repeat in different sets, but each pair must be unique.
+  if (buffer_arrays && use_addresses) {
+    printf("error buffer arrays cannot use address tables\n");
+    return 1;
+  }
+  // Each set and binding names exactly one scalar, one array or one manifest resource.
   for (int i = 0; i < nb + nr; i++) {
     uint32_t set = i < nb ? bufs[i].set : res[i - nb].set;
     uint32_t binding = i < nb ? bufs[i].binding : res[i - nb].binding;
+    if (i < nb && bufs[i].array) {
+      if (bufs[i].uniform) {
+        printf("error only storage buffers can use array elements\n");
+        return 1;
+      }
+      if (bufs[i].element) {
+        if (!i || !bufs[i - 1].array || bufs[i - 1].set != set || bufs[i - 1].binding != binding ||
+            bufs[i - 1].element + 1 != bufs[i].element) {
+          printf("error buffer array %u.%u must start at [0] and use consecutive elements\n", set, binding);
+          return 1;
+        }
+        continue;
+      }
+    }
     for (int j = 0; j < i; j++) {
       if (set == (j < nb ? bufs[j].set : res[j - nb].set) &&
           binding == (j < nb ? bufs[j].binding : res[j - nb].binding)) {
@@ -1038,7 +1117,10 @@ int main(int argc, char **argv) {
     }
   }
   // PrimitiveId and some Layer inputs require Geometry even without a geometry stage.
-  if ((geometry_shader || capture) && !features.features.geometryShader) {
+  // The point-emitting probes omit PointSize. Use Vulkan's fixed one-pixel
+  // size instead of enabling a feature that requires each vertex to write it.
+  if (primitive) features.features.shaderTessellationAndGeometryPointSize = VK_FALSE;
+  if ((geometry_shader || capture || primitive) && !features.features.geometryShader) {
     printf("unavailable the device has no geometry shader support\n");
     return VKRUN_UNAVAILABLE;
   }
@@ -1077,6 +1159,12 @@ int main(int argc, char **argv) {
     printf("unavailable the device has no buffer device addresses\n");
     return VKRUN_UNAVAILABLE;
   }
+  // The array fixtures use both runtime-sized tables and non-uniform storage-buffer indices.
+  if (buffer_arrays && (!f12.runtimeDescriptorArray || !f12.shaderStorageBufferArrayNonUniformIndexing ||
+                        !features.features.shaderStorageBufferArrayDynamicIndexing)) {
+    printf("unavailable the device lacks storage-buffer array indexing\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (!features.features.shaderStorageImageMultisample) {
     for (int i = 0; i < nr; i++) {
       if (res[i].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && res[i].samples > 1) {
@@ -1098,7 +1186,7 @@ int main(int argc, char **argv) {
 
   if (colors) {
     draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], colors, depth, route,
-         multisample ? extra_stage : NULL, capture ? extra_stage : NULL);
+         multisample ? extra_stage : NULL, (capture || primitive) ? extra_stage : NULL, primitive);
     return finish(pd, props, 0);
   }
   size_t spv_n = 0;
@@ -1143,9 +1231,16 @@ int main(int argc, char **argv) {
   for (int i = 0; i < nb; i++) {
     lb[i].binding = bufs[i].binding;
     lb[i].descriptorType = bufs[i].uniform ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    lb[i].descriptorCount = 1;
+    // A table has one layout entry but still consumes and writes one descriptor per element.
+    lb[i - bufs[i].element].descriptorCount++;
     lb[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pool[lb[i].descriptorType] += 1;
+  }
+  uint32_t storage_count = pool[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER];
+  if (buffer_arrays && (storage_count > props.limits.maxPerStageDescriptorStorageBuffers ||
+                        storage_count > props.limits.maxDescriptorSetStorageBuffers)) {
+    printf("unavailable too many storage-buffer descriptors\n");
+    return VKRUN_UNAVAILABLE;
   }
   for (int j = 0; j < nr; j++) {
     VkDescriptorSetLayoutBinding *l = &lb[nb + j];
@@ -1160,7 +1255,7 @@ int main(int argc, char **argv) {
   for (uint32_t set = 0; set < n_sets; set++) {
     uint32_t count = 0;
     for (int i = 0; i < nb + nr; i++)
-      if ((i < nb ? bufs[i].set : res[i - nb].set) == set) in_set[count++] = lb[i];
+      if (lb[i].descriptorCount && (i < nb ? bufs[i].set : res[i - nb].set) == set) in_set[count++] = lb[i];
     VkDescriptorSetLayoutCreateInfo dslci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, count, in_set};
     CHECK(vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl[set]));
   }
@@ -1193,6 +1288,10 @@ int main(int argc, char **argv) {
       if (!bufs[i].size) bufs[i].size = n;
     }
     if (bufs[i].addresses) bufs[i].size = 8 * (VkDeviceSize)nb;
+    if (bufs[i].array && bufs[i].size > props.limits.maxStorageBufferRange) {
+      printf("unavailable storage-buffer array element exceeds device limit\n");
+      return VKRUN_UNAVAILABLE;
+    }
     if (!bufs[i].size) {
       printf("error buffer %u.%u has no size\n", bufs[i].set, bufs[i].binding);
       return 1;
@@ -1266,6 +1365,7 @@ int main(int argc, char **argv) {
     w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w[i].dstSet = ds[bufs[i].set];
     w[i].dstBinding = bufs[i].binding;
+    w[i].dstArrayElement = bufs[i].element;
     w[i].descriptorCount = 1;
     w[i].descriptorType = lb[i].descriptorType;
     w[i].pBufferInfo = &dbi[i];

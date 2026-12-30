@@ -45,7 +45,7 @@ def c_casts(unsigned: str) -> dict[str, Template]:
             " + (a >= 2147483648u ? 2.0f : 0.0f) + (a > 5u ? 4.0f : 0.0f) + (a <= 2u ? 8.0f : 0.0f);"
         ),
         "float-comparison": Template(
-            "float f = (float)(iin[i] - 8) * 0.5f;\noutp[i] = (f < 0.25f ? 1.0f : 0.0f)"
+            "float f = (float)(iin[i] - 8) * 0.5f;\noutp[i] = (f < 0.5f ? 1.0f : 0.0f)"
             " + (f >= 1.0f ? 2.0f : 0.0f) + (f == 1.5f ? 4.0f : 0.0f) + (f != -2.0f ? 8.0f : 0.0f);"
         ),
         "boolean-logic": Template(
@@ -113,7 +113,7 @@ WGSL = {
         " + select(0.0, 4.0, a > 5u) + select(0.0, 8.0, a <= 2u);"
     ),
     "float-comparison": Template(
-        "let f = f32(iin[i] - 8) * 0.5;\noutp[i] = select(0.0, 1.0, f < 0.25) + select(0.0, 2.0, f >= 1.0)"
+        "let f = f32(iin[i] - 8) * 0.5;\noutp[i] = select(0.0, 1.0, f < 0.5) + select(0.0, 2.0, f >= 1.0)"
         " + select(0.0, 4.0, f == 1.5) + select(0.0, 8.0, f != -2.0);"
     ),
     "boolean-logic": Template(
@@ -184,7 +184,7 @@ MOJO = {
         " + (Float32(8.0) if a <= 2 else 0.0)"
     ),
     "float-comparison": Template(
-        "var f = Float32(iin[i] - 8) * 0.5\noutp[i] = (Float32(1.0) if f < 0.25 else 0.0)"
+        "var f = Float32(iin[i] - 8) * 0.5\noutp[i] = (Float32(1.0) if f < 0.5 else 0.0)"
         " + (Float32(2.0) if f >= 1.0 else 0.0) + (Float32(4.0) if f == 1.5 else 0.0)"
         " + (Float32(8.0) if f != -2.0 else 0.0)"
     ),
@@ -248,7 +248,7 @@ RUST = {
         " + (if a <= 2 { 8.0 } else { 0.0 });"
     ),
     "float-comparison": Template(
-        "let f = (iin[i] - 8) as f32 * 0.5;\noutp[i] = (if f < 0.25 { 1.0 } else { 0.0 })"
+        "let f = (iin[i] - 8) as f32 * 0.5;\noutp[i] = (if f < 0.5 { 1.0 } else { 0.0 })"
         " + (if f >= 1.0 { 2.0 } else { 0.0 }) + (if f == 1.5 { 4.0 } else { 0.0 })"
         " + (if f != -2.0 { 8.0 } else { 0.0 });"
     ),

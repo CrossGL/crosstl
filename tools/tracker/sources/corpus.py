@@ -741,6 +741,28 @@ def _repeated_costs(
     return repeated, uncertain
 
 
+def _checked(record: dict) -> bool:
+    """Outside the scored stages require evidence that the emitted shader was checked."""
+    outcome = record["outcome"]
+    if record["feasibility"] == "feasible":
+        return outcome in _VALIDATED
+    commands = record.get("commands")
+    if (
+        not isinstance(commands, list)
+        or not commands
+        or not all(isinstance(c, str) and c.strip() for c in commands)
+        or record.get("diagnosticCode")
+        or record.get("exception")
+    ):
+        return False
+    errors = any(error.strip() for error in record.get("errors", ())) or bool(
+        re.search(r"\berror\s*:", record.get("message") or "", re.IGNORECASE)
+    )
+    if outcome == "invalid":
+        return errors
+    return outcome == _GOOD and not errors and not record.get("markers")
+
+
 class _CorpusScan(Scan):
     """A complete success also settles older samples, even if the selection has changed."""
 
@@ -799,7 +821,7 @@ def _evidence(
         # refusal or crash has been fixed. Keep its time evidence below.
         if r["outcome"] not in _UNCHECKED and r["outcome"] not in _SLOW:
             observed.add(r["cell"])
-        if r["outcome"] in _VALIDATED:
+        if _checked(r):
             observed.add(_check(r))
         seconds = r.get("seconds")
         if r["outcome"] in _SLOW or _valid_time(seconds):
@@ -840,12 +862,18 @@ def scan(
         outcome = record["outcome"]
         if _band(record) >= SLOW_SECONDS:
             slow[record["language"]].append(record)
-        # An unsupported stage can justify a refusal. It never justifies a crash or timeout.
+        # An unsupported stage can justify a refusal. If CrossTL actually
+        # emits code, report a native rejection without counting the route
+        # in the source language's coverage totals.
         if (
             record["feasibility"] != "feasible"
             and outcome not in _CRASHES
             and outcome not in _SLOW
         ):
+            if outcome == "invalid" and _checked(record):
+                if not (record.get("message") or "").strip():
+                    record = dict(record, message=_diagnostic(record))
+                causes[_cause(record)].append(record)
             continue
         if outcome in _UNCHECKED:
             unchecked[(record["target"], outcome)].append(record)

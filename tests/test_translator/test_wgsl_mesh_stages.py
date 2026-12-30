@@ -129,3 +129,21 @@ def test_outputs_naga_lacks_are_refused(tmp_path, member, detail):
     source = HLSL.replace("float3 c : COLOR1", f"float3 c : COLOR1; {member}")
     with pytest.raises(WgslMeshStageUnsupportedError, match=detail):
         _translate(tmp_path, source, ".hlsl")
+
+
+def test_a_structure_that_both_stages_take_is_marked_once(tmp_path):
+    source = """
+struct V { float2 uv : UV; float4 pos : SV_Position; };
+struct P { float4 c : COLOR0; float2 size : SIZE; };
+[outputtopology("triangle")] [numthreads(1, 1, 1)]
+void MSMain(out indices uint3 tris[1], out vertices V verts[3], out primitives P prims[1]) {
+    SetMeshOutputCounts(3, 1);
+    for (uint i = 0; i < 3; i++) { verts[i].pos = float4(i == 2 ? 3 : -1, i == 1 ? 3 : -1, 0, 1); verts[i].uv = i; }
+    tris[0] = uint3(0, 1, 2);
+    prims[0].c = 3;
+    prims[0].size = float2(6, 20);
+}
+float4 PSMain(V v, P p) : SV_Target { return float4(v.uv, p.size + p.c.xy); }
+"""
+    code = _translate(tmp_path, source, ".hlsl")
+    assert "@per_primitive @location(1) size: vec2<f32>" in code

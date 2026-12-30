@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.semantics.bool_storage import BoolStorageError
 
 METAL = """#include <metal_stdlib>
 using namespace metal;
@@ -91,12 +92,12 @@ def test_flags_in_structures(tmp_path):
     assert "both: vec2<u32>" in code
 
 
-def test_whole_array_of_flags_is_refused(tmp_path):
+def test_a_long_array_of_flags_is_refused(tmp_path):
     source = """#version 450
 layout(local_size_x = 1) in;
-layout(std430, binding = 0) buffer Flags { bool flags[4]; int o; };
-void main() { bool copy[4] = flags; o = copy[gl_GlobalInvocationID.x] ? 1 : 2; }"""
-    with pytest.raises(Exception, match="one by one"):
+layout(std430, binding = 0) buffer Flags { bool flags[400]; int o; };
+void main() { bool copy[400] = flags; o = copy[gl_GlobalInvocationID.x] ? 1 : 2; }"""
+    with pytest.raises(BoolStorageError, match="one by one"):
         _translate(tmp_path, "in.comp", source)
 
 

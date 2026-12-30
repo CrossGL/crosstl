@@ -15,7 +15,6 @@ import textwrap
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 from tests.metal_compute_dispatch import compile_metal_library, dispatch_word_buffer
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_REFERENCE_ALIASING_EXECUTION"
@@ -172,9 +171,16 @@ def test_hlsl_structured_buffer_element_in_a_short_circuit_operand(tmp_path):
     compile_metal_library(code, tmp_path, REQUIRE_ENV)
 
 
-def test_byte_block_element_copied_in_a_conditional_arm_is_refused(tmp_path):
-    with pytest.raises(MetalLoweringRefused, match="buffer block held as bytes"):
-        _translate(tmp_path, BYTE_BLOCK)
+def test_byte_block_element_in_a_conditional_arm_is_copied_in_a_branch(tmp_path):
+    code = _translate(tmp_path, BYTE_BLOCK)
+    branch = code[code.index("if (yes) {") : code.index("} else {")]
+    load, called, stored = (
+        branch.index(text)
+        for text in ("= (*", "= bump(__crossgl_ref", ") = __crossgl_ref")
+    )
+    assert load < called < stored
+    assert branch.count("outp + 48") == 2
+    compile_metal_library(code, tmp_path, REQUIRE_ENV)
 
 
 def test_conditional_copies_match_glsl_on_metal(probe_metal, tmp_path):

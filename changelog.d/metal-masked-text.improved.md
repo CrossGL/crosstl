@@ -1,0 +1,1 @@
+- The Metal reader keeps the text without its comments and literals for each source instead of making it again for each question, which saves a tenth of the time that large libraries spend on their templates.
