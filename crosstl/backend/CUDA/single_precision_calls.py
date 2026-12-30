@@ -40,6 +40,8 @@ _FLOAT_SIGNATURES = {
     "floorf": ("float",),
     "ceilf": ("float",),
     "roundf": ("float",),
+    "sqrtf": ("float",),
+    "__fsqrt_rn": ("float",),
     "fminf": ("float", "float"),
     "fmaxf": ("float", "float"),
 }
