@@ -405,6 +405,7 @@ class CudaParser(
             renamed=lambda token, text: (token[0], text, *token[2:]),
         )
         self.source_type_names = {}
+        find_references = self.namespace_scopes.reference_finder(tokens)
         for name_records in (
             name_typedef_records,
             name_anonymous_members,
@@ -427,6 +428,10 @@ class CudaParser(
             tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
         )
         self.tokens = tokens
+        # The names in :attr:`tokens` that had the qualifier of a namespace, with its path.
+        self.namespace_references = find_references(tokens)
+        # The :class:`Declarations` of the program, once a cast asks for them.
+        self.names = None
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
         self.pragma_pack = PragmaPack()

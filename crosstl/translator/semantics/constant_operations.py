@@ -1,14 +1,17 @@
 """Operations on literals that WGSL rejects while other languages compute them.
 
 WGSL evaluates an operation on literals when the shader is created, and an infinity, a NaN or a shift by the width of
-the type or more is then an error (WGSL sections 8.7 and 15.7.1). ``1.0 / 0.0`` becomes the constant ``INFINITY`` and
-``0.0 / 0.0`` ``NAN``, which the WGSL generator reads from their bits at run time. A shift takes the lower five bits
-of its amount, as HLSL defines it for every amount.
+the type or more is then an error (WGSL sections 8.7 and 15.7.1). ``1.0 / 0.0`` and ``0.0 / 0.0`` become the bits of
+infinity and a quiet NaN, independent of any user declarations named ``INFINITY`` or ``NAN``. A shift takes the lower
+five bits of its amount, as HLSL defines it for every amount.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS
+from .function_name_collisions import rename_functions
+from .non_finite_constants import FLOAT_BIT_CASTS, float_from_bits
 from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
 
@@ -19,6 +22,9 @@ _SHIFTS = frozenset({"<<", ">>", "<<=", ">>="})
 
 def lower_constant_operations(program, target) -> None:
     if target == "wgsl" and isinstance(program, A.ShaderNode):
+        # Keep actual calls to user overloads separate from bit casts introduced here and from those
+        # read or introduced later by write_non_finite_constants.
+        rename_functions(program, FLOAT_BIT_CASTS, by_arity=True)
         _Operations(program).run_program()
 
 
@@ -73,7 +79,7 @@ class _Operations(ScopedWalker):
         if not isinstance(divisor, float) and not isinstance(dividend, float):
             return None
         if dividend == 0 or dividend != dividend:
-            return A.IdentifierNode("NAN")
-        constant = A.IdentifierNode("INFINITY")
+            return float_from_bits(FLOAT_LIMIT_CONSTANTS["NAN"].bits)
+        constant = float_from_bits(FLOAT_LIMIT_CONSTANTS["INFINITY"].bits)
         negative = (dividend < 0) != str(divisor).startswith("-")
         return A.UnaryOpNode("-", constant) if negative else constant

@@ -11,7 +11,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
-from tests.kernel_value_helpers import kernel_values
+from tests.kernel_value_helpers import kernel_values, vulkan_environment
 from tools.coverage import execution, lowering
 
 SOURCE = """#include <metal_stdlib>
@@ -108,7 +108,13 @@ def test_narrow_members_are_read_from_their_bytes(tmp_path, case, target):
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
     command = [env["CROSSTL_CONFORMANCE_VKRUN"], str(binary), entry, "1", "1", "1"]
     command += [f"0:inout:{out}", f"1:uniform:{block}"]
-    ran = subprocess.run(command, capture_output=True, text=True, timeout=120, env=env)
+    ran = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=vulkan_environment(env),
+    )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     values = struct.unpack("<6f", out.read_bytes())
     assert values == expected

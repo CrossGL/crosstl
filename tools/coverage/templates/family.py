@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from . import wraparound
 from .base import Template
 
 PAIR = "struct Pair {\n    float a;\n    float b;\n};"
@@ -70,7 +71,11 @@ OPERATORS = {
         "int a = iin[i] + 7;\noutp[i] = float(a / 3 + a % 5);"
     ),
     "unsigned-division": Template(
-        "uint a = uint(iin[i]) + 7u;\noutp[i] = float(a / 3u + a % 5u);"
+        # The high-bit witness adds 0xffffff00, divisible by both 3 and 5.
+        # XOR out its quotient (0x55555500) and toggle bit 4 so truncating
+        # the input also fails. Keep unit errors visible through float32.
+        "uint a = uint(iin[i]) + 7u;\nuint bias = (a >> 31u) * 1431655696u;\n"
+        "outp[i] = float(((a / 3u) ^ bias) + a % 5u);"
     ),
     # An arithmetic shift keeps the sign of a negative operand, and a logical one fills a set top bit with zeros.
     "signed-shift": Template(
@@ -119,11 +124,7 @@ OPERATORS = {
     "signed-to-unsigned": Template(
         "uint a = uint(iin[i] - 8);\noutp[i] = float(a >> 28u) + float(int(a) + 8);"
     ),
-    # Unsigned arithmetic wraps modulo 2^32: b comes back to the input, and c and d keep their wrapped top bits.
-    "unsigned-wraparound": Template(
-        "uint a = 4294967295u;\nuint n = uint(iin[i]);\nuint b = a + n + 1u;\nuint c = n * 2654435761u;\n"
-        "uint d = n - 16u;\noutp[i] = float(b) + float(c >> 28u) * 16.0 + float(d >> 28u) * 256.0;"
-    ),
+    "unsigned-wraparound": wraparound.probe(),
     "compound-assignment": Template(
         "int a = iin[i];\na += 3;\na -= 1;\na *= 5;\na /= 2;\na %= 7;\na <<= 2;\na >>= 1;\na &= 13;\na |= 16;\n"
         "a ^= 5;\noutp[i] = float(a);"

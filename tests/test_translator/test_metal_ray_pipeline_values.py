@@ -21,6 +21,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "metal_ray_pipelin
 
 _COMMON = """#version 460
 #extension GL_EXT_ray_tracing : require
+#extension GL_EXT_ray_tracing_position_fetch : require
 struct Payload { vec3 color; float distance; uint depth; uint any_hits; };
 struct SphereHit { vec3 normal; uint which; };
 struct CallData { vec3 value; uint kind; };
@@ -73,7 +74,7 @@ hitAttributeEXT vec2 barycentrics;
 vec3 shade(uint i, vec2 b) { return colors[i].xyz * (1.0 - b.x - b.y); }
 void main() {
     p.color = shade(gl_PrimitiveID + 10 * gl_InstanceCustomIndexEXT + 100 * gl_GeometryIndexEXT, barycentrics)
-        + vec3(gl_HitKindEXT, gl_InstanceID, gl_RayTminEXT);
+        + vec3(gl_HitKindEXT, gl_InstanceID, gl_RayTminEXT) + gl_HitTriangleVertexPositionsEXT[1] * 0.25;
     p.distance = gl_HitTEXT;
     if (p.depth < 1u) {
         q = Payload(vec3(0.0), 0.0, p.depth + 1u, 0u);

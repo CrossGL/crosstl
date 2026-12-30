@@ -119,6 +119,26 @@ def test_acyclic_call_chains_and_overloads_translate(tmp_path, target):
     assert ("OpFunctionCall" if target == "vulkan" else "helper(") in output
 
 
+def test_shared_declarations_keep_their_first_scope_and_all_overloads():
+    program = parse_cgl(
+        compute_cgl(
+            "float helper(float x) { return x; }\n"
+            "float helper(int x) { return float(x); }"
+        )
+    )
+    first, second = program.functions
+    (stage,) = program.stages.values()
+    entry = stage.entry_point
+    stage.local_functions = [second, first, entry, second]
+
+    graph = CallGraph(program)
+    assert [id(node) for node in graph.functions] == [id(first), id(second), id(entry)]
+    assert graph.by_name["helper"] == [0, 1]
+    assert graph.stage_of(0) is None and graph.stage_of(1) is None
+    assert graph.stage_of(2) is stage
+    assert list(graph.edges[2]) == [0]
+
+
 def test_overloads_with_equal_lanes_resolve_by_argument_type():
     ast = parse_cgl(
         compute_cgl(

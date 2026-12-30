@@ -127,3 +127,27 @@ def test_rename_keeps_the_type_arguments_of_an_explicit_generic_call():
     assert "quad_fn<float>" in names and "quad_fn" in names
     assert not any(name.partition("<")[0] == "quad" for name in names)
     assert "twice<T>" in names
+
+
+def test_renamed_calls_cannot_be_hidden_by_locals_or_parameters():
+    program = Parser(Lexer("""
+            shader main {
+                float twice(float x) { return x * 2.0; }
+                float caller(float twice_fn) {
+                    float twice_fn2 = twice_fn + 1.0;
+                    return twice(twice_fn2);
+                }
+                compute {
+                    layout(local_size_x = 1) in;
+                    buffer float* data;
+                    void main() {
+                        const float twice_fn3 = 2.0;
+                        data[0] = caller(data[0]) + twice(twice_fn3);
+                    }
+                }
+            }
+            """).get_tokens()).parse()
+
+    assert rename_functions(program, {"twice"}) == {"twice": "twice_fn4"}
+    names = _call_names(program) + _call_names(next(iter(program.stages.values())))
+    assert names.count("twice_fn4") == 2 and "twice" not in names

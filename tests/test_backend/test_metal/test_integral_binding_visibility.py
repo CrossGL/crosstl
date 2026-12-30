@@ -3,6 +3,7 @@
 import random
 
 from crosstl.backend.Metal import integral_binding_visibility
+from crosstl.backend.Metal.constexpr_branches import substitute_static_member_constants
 from crosstl.backend.Metal.integral_binding_visibility import (
     IntegralBindingTable,
     indexed_visible_bindings,
@@ -133,6 +134,45 @@ def test_repeated_queries_only_resolve_names_that_changed(monkeypatch):
     assert resolved == [added]
 
 
+def test_an_unknown_name_does_not_rewind_the_sweep(monkeypatch):
+    table = IntegralBindingTable()
+    for i in range(200):
+        table.add(f"v{i}", _binding(i, i, 200))
+    assert table.visible_at(199, {"v199"}) == {"v199": table["v199"][0]}
+    visits = []
+    advance = table._advance
+
+    def count(position):
+        visits.append(position)
+        advance(position)
+
+    monkeypatch.setattr(table, "_advance", count)
+    assert table.visible_at(1, set()) == {}
+    assert table.visible_at(0, iter(["external", "external"])) == {}
+    assert visits == []
+    added = _binding(199, 199, 200)
+    table.add("external", added)
+    assert table.visible_at(199, {"external"}) == {"external": added}
+    _assert_same(table, [20, 200, 199, 0], {"v0", "external"})
+
+
+def test_a_late_first_lookup_skips_already_closed_scopes(monkeypatch):
+    table = IntegralBindingTable()
+    for i in range(200):
+        table.add("v", _binding(i, i, i + 1))
+    events = []
+    push = integral_binding_visibility.heapq.heappush
+
+    def count(heap, event):
+        events.append(event)
+        push(heap, event)
+
+    monkeypatch.setattr(integral_binding_visibility.heapq, "heappush", count)
+    assert table.visible_at(199) == {"v": table["v"][199]}
+    assert len(events) == 1
+    _assert_same(table, [200, 0, 31, 131, 30, 199, 200])
+
+
 def test_a_late_scope_reopens_an_earlier_name_in_its_original_order():
     table = IntegralBindingTable()
     table.add("z", _binding(0, 0, 5, "early"))
@@ -236,3 +276,43 @@ def scan_values(bindings, position):
         for name, binding in scan(bindings, position).items()
         if binding.value is not None
     }
+
+
+def test_constant_initializers_only_need_declared_types_for_decltype(monkeypatch):
+    code = """
+void f() {
+    Tile outer;
+    constexpr int width = 8;
+    constexpr int count = width * 2;
+    constexpr int size = Tile::size;
+    constexpr int local = decltype(outer)::size;
+    {
+        Other outer;
+        constexpr int inner = decltype(outer)::size;
+    }
+}
+"""
+    queries = []
+    visible_at = IntegralBindingTable.visible_at
+
+    def visible(table, position, names=None):
+        if names is None:
+            queries.append(position)
+        return visible_at(table, position, names)
+
+    def fold(expression, types):
+        return substitute_static_member_constants(
+            expression,
+            types,
+            lambda owner, member: {"Tile": "4", "Other": "7"}.get(owner),
+        )
+
+    monkeypatch.setattr(IntegralBindingTable, "visible_at", visible)
+    bindings = MetalPreprocessor()._collect_local_integral_constant_bindings(
+        code, [(code.index("{"), code.rindex("}") + 1)], static_member_constants=fold
+    )
+    assert bindings["count"][0].value == "16"
+    assert bindings["size"][0].value == "4"
+    assert bindings["local"][0].value == "4"
+    assert bindings["inner"][0].value == "7"
+    assert not queries

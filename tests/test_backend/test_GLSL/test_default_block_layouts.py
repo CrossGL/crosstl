@@ -197,8 +197,12 @@ def test_default_buffer_matrix_order_reaches_storage_block_members():
         ("opengl", r"transpose\(src\.m\)\[0\]"),
         ("vulkan", r"OpTranspose"),
         ("metal", r"transpose\("),
-        # Byte-address buffers: the transposed member is loaded column by column, then transposed back.
-        ("directx", r"transpose\(transpose\("),
+        # Byte-address buffers: the member is made of the rows that are loaded, and its first column is read.
+        (
+            "directx",
+            r"float3x3\(asfloat\(src\.Load3\(0\)\), asfloat\(src\.Load3\(16\)\),"
+            r" asfloat\(src\.Load3\(32\)\)\)\)\._m00_m10_m20",
+        ),
     ],
 )
 def test_storage_block_matrix_order_reaches_every_target(

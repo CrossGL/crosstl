@@ -16,7 +16,6 @@ A program that uses one names the extension at its top, so another WGSL compiler
 from __future__ import annotations
 
 from .wgsl_ray_stages import RAY_INPUT_IDENTIFIERS, RAY_INPUT_TYPES
-from .wgsl_stage_io import WGSLStageIOUnsupportedError
 
 __all__ = [
     "RAY_PIPELINE_ENABLE_DIRECTIVE",
@@ -71,15 +70,6 @@ _DIRECTIVES = (
 def extension_input_directives(lines):
     """The ``enable`` directives that the declarations in ``lines`` of WGSL need, in a fixed order."""
     text = "\n".join(lines)
-    if (
-        "@builtin(barycentric)" in text
-        and "@builtin(barycentric_no_perspective)" in text
-        and text.count("@fragment") == 1
-    ):
-        raise WGSLStageIOUnsupportedError(
-            "WGSL target cannot read the perspective-correct and the linear barycentric weights in one fragment "
-            "shader: naga, which has them, takes one of the two (extension wgpu_per_vertex)"
-        )
     return list(
         dict.fromkeys(directive for use, directive in _DIRECTIVES if use in text)
     )

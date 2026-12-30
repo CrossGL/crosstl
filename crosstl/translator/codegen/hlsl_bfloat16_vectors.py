@@ -120,6 +120,11 @@ class HLSLBfloat16Vectors:
         if not isinstance(type_name, str) or not type_name.strip():
             return None
         aliases = getattr(self, "hlsl_type_aliases", {})
+        # Only aliases can spell a bfloat vector without the scalar's name.
+        if "bfloat" not in type_name and (
+            not aliases or (type_name.isidentifier() and type_name not in aliases)
+        ):
+            return None
         seen = set()
         normalized = _QUALIFIERS.sub("", type_name.strip())
         while normalized in aliases and normalized not in seen:

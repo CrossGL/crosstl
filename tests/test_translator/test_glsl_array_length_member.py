@@ -1,5 +1,6 @@
 """GLSL output: ``array.length()`` on an array of structures is the array's method, not a structure member."""
 
+import re
 import shutil
 import subprocess
 
@@ -59,3 +60,22 @@ def test_a_member_the_structure_does_not_declare_is_still_refused(tmp_path):
     text = SOURCE.replace("sum += lights[i].position;", "sum += lights[i].length;")
     with pytest.raises(LoweringRefused, match="member 'length' is not declared"):
         translate(tmp_path, text)
+
+
+def test_a_member_called_length_gets_another_name(tmp_path):
+    path = tmp_path / "ranges.hlsl"
+    path.write_text("""
+struct Range { float length; float length_; };
+struct Outer { Range range; float length; };
+cbuffer Params : register(b0) { float length; };
+RWStructuredBuffer<Outer> values : register(u1);
+[numthreads(1, 1, 1)] void main() {
+    Range r; r.length = 2.0; r.length_ = 3.0;
+    values[0].length = values[1].range.length * r.length + r.length_ + length;
+}
+""")
+    glsl = crosstl.translate(str(path), backend="opengl")
+    # glslang reads ``.length`` as the method of arrays. Members of the block are no members in GLSL.
+    assert "float length_2;" in glsl
+    assert not re.search(r"\.length\b", glsl)
+    validate(tmp_path, glsl)

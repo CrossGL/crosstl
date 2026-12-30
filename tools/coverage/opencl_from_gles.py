@@ -5,14 +5,23 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import gles_compute
+from . import (
+    gles_compute,
+)
 from . import gles_from_opencl as shared
 from . import gles_opencl_atomics
 from . import gles_opencl_buffers as records
 from . import gles_opencl_ids as ids
+from . import gles_opencl_images as images
 from . import gles_opencl_shared as exchanges
 from . import gles_opencl_uniforms as uniforms
-from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
+from . import (
+    opencl_atomics,
+    opencl_compute,
+    opencl_es_barrier,
+    opencl_es_unsigned,
+    opencl_es_vectors,
+)
 from .model import PAIR
 
 DEVICES = (gles_compute.RUNTIME, opencl_compute.RUNTIME)
@@ -24,6 +33,8 @@ _INDEX = "    uint i = ((uint)(get_global_id(0)));\n"
 
 
 def profile(name):
+    if name == "barrier":
+        return opencl_es_barrier
     if name in opencl_es_unsigned.FUNCTIONS:
         return opencl_es_unsigned
     if name in opencl_es_vectors.FUNCTIONS:
@@ -82,6 +93,10 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     """Only the expected positional arguments, accessed by the unchanged global ID."""
     if not source.startswith(_HEADER):
         return False
+    if name in images.GROUPS:
+        return (
+            not wide and names == ["fin"] and images.kernel(source, name, native=False)
+        )
     if name in uniforms.GROUPS:
         return (
             not wide
@@ -93,6 +108,12 @@ def _bounded(source, names, name="", *, wide=False, template=None):
             not wide
             and tuple(names) == records.LAYOUTS[name].inputs
             and records.kernel(source, name, native=False)
+        )
+    if name == "barrier":
+        return (
+            not wide
+            and names == ["uin"]
+            and opencl_es_barrier.bounded(source, native=False)
         )
     if name in exchanges.LANE_PROBES:
         return names == [exchanges.input_name(name, wide)] and exchanges.safe(
@@ -132,17 +153,21 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     if check:
         return (
             names == [check.layout(name)[0]]
-            and not prefix
+            and (not prefix or opencl_es_vectors.safe_prefix(name, prefix))
             and check.kernel_bounded(body, name)
         )
     # A logical && followed by a buffer read does not take its address.
     if re.search(r"(?<!&)&[\s(]*\bb[0-9]+\[", body):
         return False
     residue = body
+    if name == "unsigned-wraparound" and names == ["iin"]:
+        from . import scalar_operators
+
+        residue = scalar_operators.block_stores(body, name, "b1")
     for slot in range(len(names) + 1):
         residue = re.sub(rf"\bb{slot}\[i\]", "", residue)
     remaining = prefix + "\n" + residue
-    if name in ids.NAMES:
+    if name in ids.BUILTINS:
         remaining = re.sub(
             r"\bget_(?:(?:local|group|global)_id\([012]\)|local_linear_id\(\))",
             "",
@@ -176,8 +201,14 @@ def dispatch(queue, job, name, started):
 def _submit(queue, source, names, name, started, *, wide):
     import pyopencl as cl
 
-    from .execution import _BROKEN, REJECTED
+    from .execution import REJECTED
 
+    if name in images.GROUPS:
+        try:
+            if not images.available(queue.device, name):
+                return {"unrun": f"device lacks OpenCL image support for {name}"}
+        except cl.Error as error:
+            return {"unrun": f"cannot verify OpenCL image support: {error}"}
     check = profile(name)
     if name == "buffer-element-argument" and "void grow(float* x," in source:
         # A generic pointer can name global memory only on devices with
@@ -200,6 +231,9 @@ def _submit(queue, source, names, name, started, *, wide):
     started()
     version = queue.device.version
     try:
+        if name in images.GROUPS:
+            words = images.cl_launch(queue, source, name, native=False)
+            return _result(words, version, check, name)
         if name in uniforms.GROUPS:
             words = uniforms.cl_launch(queue, source, name, native=False)
         else:
@@ -209,7 +243,11 @@ def _submit(queue, source, names, name, started, *, wide):
                 else shared._inputs(names, name, wide=wide, from_es=True)
             )
             words = opencl_compute._dispatch(
-                queue, source, *inputs, grid=ids.grid(name, wide)
+                queue,
+                source,
+                *inputs,
+                local_size=opencl_es_barrier.LANES if check is opencl_es_barrier else 1,
+                grid=ids.grid(name, wide),
             )
     except cl.Error as error:
         if error.code in (
@@ -222,6 +260,14 @@ def _submit(queue, source, names, name, started, *, wide):
                 "log": str(error)[:350],
             }
         return {"failure": "runtime-error", "unrun": str(error)[:350]}
+    except images.UploadError as error:
+        return {"unrun": str(error)}
+    return _result(words, version, check, name)
+
+
+def _result(words, version, check, name):
+    from .execution import _BROKEN
+
     if words is None:
         return {"version": version, "wrong": _BROKEN["memory-corruption"]}
     if check:
@@ -240,6 +286,8 @@ def _unverified(row, native, *, wide=False, devices=DEVICES):
         return f"on {runtime}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
+    if row.feature.name in images.GROUPS:
+        expected = images.expected(row.feature.name)
     if row.feature.name in uniforms.GROUPS:
         expected = uniforms.samples(row.feature.name, True)[-1]
     if row.feature.name in records.GROUPS:

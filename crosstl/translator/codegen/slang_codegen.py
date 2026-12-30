@@ -100,6 +100,7 @@ from .global_specialization_constants import split_global_specialization_constan
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_image_formats import texel_shape
+from .hlsl_matrix_initializers import without_double_transpose
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .lowering_refusals import LoweringRefusalMixin
@@ -219,6 +220,7 @@ from .slang_workgroup_size import SlangWorkgroupSizeConstants
 from .spirv_union_storage import lower_union_storage
 from .storage_parameter_texels import StorageParameterTexels
 from .type_query_memo import scoped_type_query
+from .wgsl_comparison_samplers import declare_comparison_samplers
 
 _BOOLEAN_RESULT_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">=", "&&", "||"})
 
@@ -543,6 +545,7 @@ class SlangCodeGen(
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
         self.separate_texture_functions = functions_returning_separate_textures(ast)
         ast = canonicalize_separate_textures(ast, plain_for_reads=True)
+        declare_comparison_samplers(ast)
         ast = lower_slang_storage_instances(ast)
         lower_slang_glsl_ray_interfaces(ast, self)
         write_slang_hit_objects(ast)
@@ -1870,7 +1873,10 @@ class SlangCodeGen(
                 node.operation, node.query_expr, node.arguments
             )
         elif isinstance(node, FunctionCallNode):
-            return self.generate_slang_function_call_expression(node)
+            return without_double_transpose(
+                self.generate_slang_function_call_expression(node),
+                self.user_function_names,
+            )
         elif isinstance(node, ConstructorNode):
             return self.generate_slang_constructor_expression(node)
         elif isinstance(node, RayTracingOpNode):

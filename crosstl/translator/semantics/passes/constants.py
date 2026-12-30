@@ -8,6 +8,7 @@ from __future__ import annotations
 from ..binding_constants import fold_binding_constants
 from ..builtin_definitions import define_builtin_functions
 from ..compile_time_calls import fold_compile_time_calls
+from ..computed_constants import set_computed_constants
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..constant_memory import keep_host_bindings
@@ -22,7 +23,7 @@ from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
 from ..metal_math_spellings import SQUARED_LENGTHS, write_squared_lengths
-from ..predefined_constants import lower_predefined_constants
+from ..predefined_constants import PREDEFINED_CONSTANT_NAMES, lower_predefined_constants
 from ..runtime_global_initializers import assign_builtin_global_values
 from ..stage_constants import (
     hoist_stage_specialization_constants,
@@ -44,7 +45,9 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     keep_host_bindings(program, report.source, report.target)
     lower_constant_operations(program, report.target)
-    lower_predefined_constants(program, report.target)
+    # WGSL may acquire a non-finite constant from a quotient above, even when the input named none.
+    if report.target == "wgsl" or report.may_use(PREDEFINED_CONSTANT_NAMES):
+        lower_predefined_constants(program, report.target)
     hoist_stage_specialization_constants(program, report.target)
     rename_shared_stage_names(program, report.target)
     fold_constant_calls(program, report.target)
@@ -71,6 +74,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("gl_"):
         assign_builtin_global_values(program)
     assign_stage_values_in_entry_points(program, report.target)
+    set_computed_constants(program, report.target)
     assign_global_values_in_entry_points(program, report.target)
     if report.may_use_part("static"):
         hoist_static_locals(program, report.target)

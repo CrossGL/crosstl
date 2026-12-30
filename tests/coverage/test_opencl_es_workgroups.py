@@ -183,7 +183,7 @@ def test_no_success_if_either_launch_is_unavailable(monkeypatch, tmp_path):
 def test_both_raw_and_two_dimensional_readbacks_are_required(monkeypatch):
     rows = []
     for source, target in ROUTES:
-        for name in ids.NAMES:
+        for name in ids.BUILTINS:
             feature = _feature(source, name)
             partner = replace(feature, language=target)
             row = pairs.run_pair(feature, source, target, partner)
@@ -223,3 +223,92 @@ def test_both_raw_and_two_dimensional_readbacks_are_required(monkeypatch):
     for result in results:
         assert result.runtime and result.outcome == "wrong", result
         assert "Word 32:" in result.detail and "4 by 2 workgroup" in result.detail
+
+
+@pytest.mark.parametrize("source,target", ROUTES)
+def test_swizzle_companion_separates_all_lanes_and_ordered_component_pairs(
+    source, target
+):
+    feature = Feature(source, "type", "swizzle", None, group="OpVectorShuffle")
+    partner = replace(feature, language=target)
+    host = execution.DIRECT_PAIRS[source, target]
+    assert host.matches(feature, partner)
+    assert not host.matches(feature, replace(partner, category="compute"))
+    assert not host.matches(replace(feature, group=""), partner)
+    raw = probes.build(feature, source)
+    second = ids.larger_group(raw, source, swizzle=True)
+    assert "v.wzyx.x + v.xy.y" in raw.source
+    assert "v.wzyx.x + 4.0" in second and "* v.xy.y" in second
+    modified = replace(raw, source=raw.source.replace("v.wzyx.x", "v.xy.x"))
+    assert not ids.larger_group(modified, source, swizzle=True)
+    values, expected = ids.samples("swizzle", True)
+    _, first = ids.samples("swizzle", False)
+    assert set(first.view("float32")) == {4}
+    all_results = set()
+    for lane, word in zip(values, expected.view("float32")):
+        components = [lane + 64 * k for k in range(4)]
+        assert word == components[3] + 4 * components[1]
+        all_results.update(a + 4 * b for a in components for b in components)
+    assert len(all_results) == 64 * 16
+
+
+def _swizzle_controls(row):
+    src, out = row.sources
+    native, generated = row.direct.companion
+    assert "v.w" in generated and "v.y" in generated
+    yield row, ""
+    yield replace(row, sources=(src, out.replace("v.w", "v.z"))), "Word 0:"
+    yield replace(row, direct=replace(row.direct, companion=())), "missing companion"
+
+    def second(output, reference=native):
+        assert output != generated
+        return replace(row, direct=replace(row.direct, companion=(reference, output)))
+
+    for old, new in (("v.w", "v.x"), ("v.y", "v.z")):
+        yield second(generated.replace(old, new)), "Word 0:"
+    swapped = (
+        generated.replace("v.w", "v.x").replace("v.y", "v.w").replace("v.x", "v.y")
+    )
+    yield second(swapped), "Word 0:"
+    store = next(line for line in generated.splitlines() if "[i] = " in line)
+    lhs = store.split(" = ")[0]
+    yield second(generated.replace(store, f"{lhs} = 448.0f;")), "Word 1:"
+    yield second(generated.replace(store, "")), "Word 0:"
+    yield second(generated.replace("32u", "16u")), "unverified"
+    # Both programs select z instead of w. Neither can validate the other.
+    broken = native.replace("v.wzyx.x", "v.wzyx.y")
+    assert broken != native
+    yield second(generated.replace("v.w", "v.z"), broken), "native probe diverged"
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PoCL and llvmpipe"
+)
+def test_raw_and_input_dependent_swizzle_on_both_devices():
+    cases = []
+    for source, target in ROUTES:
+        feature = Feature(source, "type", "swizzle", None, "OpVectorShuffle")
+        probe = probes.build(feature, source)
+        assert validators.validate(
+            source, probe.source, "compute", probe.entry
+        ).accepted
+        row = pairs.run_pair(feature, source, target, replace(feature, language=target))
+        assert execution.executable(row) and row.sources[0] == probe.source, row
+        assert row.direct.companion and not row.direct.error
+        cases.extend(_swizzle_controls(row))
+    results, used = execution.run(
+        [row for row, _ in cases], ",".join(gles_from_opencl.DEVICES)
+    )
+    assert len(results) == len(cases) and set(used) == set(gles_from_opencl.DEVICES)
+    for (row, expected), result in zip(cases, results):
+        assert result.sources == row.sources
+        if expected in {"missing companion", "unverified", "native probe diverged"}:
+            assert not result.runtime and expected in result.unrun, result
+        else:
+            assert (
+                result.runtime == execution.DIRECT_PAIRS[
+                    row.feature.language, row.into
+                ].RUNTIME
+            )
+            assert result.outcome == ("wrong" if expected else "supported"), result
+            assert expected in result.detail

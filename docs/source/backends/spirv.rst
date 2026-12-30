@@ -37,6 +37,41 @@ The backend focuses on Vulkan shader module structure:
 * storage buffers whose 8- and 16-bit values take 32 bits, or keep the source's bytes
   with ``narrow_buffer_layout="source"`` (see :doc:`glsl`)
 
+Binding Nested Metal Argument Buffers
+-------------------------------------
+
+A read-only pointer in one element of a Metal argument-buffer array can
+select a second array of records that contain resources. For example, a
+kernel might read ``meshes[i].parts[j].image`` where each mesh has a different
+number of parts. To bind this kernel in Vulkan, concatenate the parts and
+use the bindings of the generated SPIR-V module.
+
+* Put one 32-bit unsigned starting index per mesh in the storage buffer
+  ``meshes_parts_offsets``. Count records from the start of the parts array.
+  For meshes with two, three and one parts, the offsets are ``[0, 2, 5]``.
+* Bind each part's data fields in ``meshes_parts`` if the record has data.
+  Bind its image at the same index in the descriptor array
+  ``meshes_parts_image``. For example, part 1 of mesh 1 uses index 3 for both.
+* Repeat this layout for each nested pointer. Keep every resulting record
+  index in range and representable as a 32-bit unsigned integer. Use the
+  actual binding numbers and names from the module, since a name can gain a
+  suffix to avoid a collision. Device support for nonuniform indexing is
+  required when threads select different descriptors.
+
+Other uses of such pointers have no table of starting indices: a chain that
+leads back to its own type, a pointer that a helper function follows, a
+writable one, and a null test. The module then reads the pointers themselves.
+Every member of the argument buffer keeps the place it has in Metal, and the
+host stores:
+
+* the ``VkDeviceAddress`` of a buffer where Metal's host stores its
+  ``gpuAddress``;
+* the 64-bit index of a texture or sampler in the descriptor heap where
+  Metal's host stores its ``gpuResourceID``.
+
+The module declares ``PhysicalStorageBufferAddresses`` when it follows an
+address. An array of pointers inside a record remains unsupported.
+
 Reading Colour Attachments
 --------------------------
 

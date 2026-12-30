@@ -52,9 +52,7 @@ from .slang_object_nodes import (
 )
 from .slang_object_statements import StatementImport
 from .slang_object_structures import StructureImport
-from .slang_object_values import (
-    ValueImport,
-)
+from .slang_object_values import ValueImport
 from .slang_pointers import pointee
 from .slang_type_names import (
     array_element,
@@ -65,6 +63,7 @@ from .slang_type_names import (
     vector_parts,
 )
 from .slang_type_queries import TYPE_QUERIES, type_query
+from .slang_value_lists import needs_member_values
 from .SlangAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -196,7 +195,9 @@ def _uses_objects(ast) -> bool:
         getattr(ast, "typedefs", None) or [],
         getattr(ast, "exports", None) or [],
     ]
-    if uses_interface_values(ast, declarations):
+    if uses_interface_values(ast, declarations) or needs_member_values(
+        structs, declarations
+    ):
         return True
     found = set(texts(declarations, set()))
     if any(_POINTER.search(text) or DERIVATIVE_NAMES.search(text) for text in found):
@@ -814,6 +815,10 @@ class _Importer(
         node.target_type = self.lower_type(node.target_type)
         if str(node.expression) == "0" and self.needs_construction(kind):
             return self.default_value(kind)
+        if self.struct_of(kind) is not None and str(node.expression) != "0":
+            found = self.type_of(node.expression)
+            if found is not None and self.struct_of(found) is None:
+                return self.from_list(kind, [node.expression])
         node.expression = self.expression(node.expression)
         return node
 
@@ -845,16 +850,15 @@ class _Importer(
         ):
             # ``{ value }`` around a value of the structure itself is that value.
             return self.expression(elements[0])
-        if not self.needs_construction(expected) and not self.holds_objects(expected):
+        if (
+            not self.needs_construction(expected)
+            and not self.holds_objects(expected)
+            and self.fills_in_order(expected, elements)
+        ):
             element = array_element(expected)
             node.elements = [self.expression(item, element) for item in elements]
             return node
-        made = self.initialized(expected, elements)
-        if elements:
-            raise ObjectProblem(
-                f"an initializer list with too many values for '{expected}'"
-            )
-        return made
+        return self.from_list(expected, elements)
 
     def holds_objects(self, kind):
         element = array_element(kind)
@@ -978,11 +982,11 @@ class _Importer(
         fields = self.fields(struct)
         if len(arguments) < len(fields) and (
             not arguments
+            or self.type_of(arguments[0]) not in (None, struct.name)
             or self.needs_construction(struct.name)
             and self.type_of(arguments[0]) != struct.name
         ):
-            made = self.initialized(struct.name, arguments)
-            return made
+            return self.from_list(struct.name, arguments)
         node.args = [
             self.expression(item, self.member_type(member))
             for item, member in zip(arguments, fields)

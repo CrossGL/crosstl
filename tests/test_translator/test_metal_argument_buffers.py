@@ -403,3 +403,96 @@ def test_pointer_to_texture_slots_keeps_the_wgsl_array_refusal(tmp_path):
         WGSLRefusal, match="sampled texture resource array scene_slots_tex"
     ):
         _translate(tmp_path, INDIRECT_SLOTS, "wgsl")
+
+
+MESH_PARTS = """
+#include <metal_stdlib>
+using namespace metal;
+struct Part { uint mode; constant uint *indices; };
+struct Mesh { constant Part *parts; };
+kernel void decode(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]],
+                   constant Mesh *meshes [[buffer(1)]]) {
+    out[i] = meshes[i].parts[i/2u].indices[i];
+}
+"""
+
+
+def test_vulkan_indexes_descriptors_with_the_loaded_record_offset(tmp_path):
+    assembly = _translate(tmp_path, MESH_PARTS, "vulkan")
+    assert "OpCapability StorageBufferArrayNonUniformIndexing" in assembly
+    assert re.search(r"OpAccessChain %\S+ %meshes_parts_offsets %int_0 %\S+", assembly)
+    assert "OpIAdd %uint" in assembly
+    assert re.search(r"OpAccessChain %\S+ %meshes_parts_indices %\S+", assembly)
+    _validate_spirv(tmp_path, assembly)
+
+
+def test_vulkan_nested_record_tables_avoid_local_names(tmp_path):
+    source = MESH_PARTS.replace(
+        "out[i] =", "uint meshes_parts_offsets = 2; out[i] = meshes_parts_offsets +"
+    )
+    assembly = _translate(tmp_path, source, "vulkan")
+    assert 'OpName %meshes_parts_offsets_ "meshes_parts_offsets_"' in assembly
+    assert "OpAccessChain %_ptr_Uniform_uint %meshes_parts_offsets_ " in assembly
+    _validate_spirv(tmp_path, assembly)
+
+
+def test_vulkan_record_paths_of_different_depths_can_share_a_type(tmp_path):
+    # The same Mesh type is reached directly and through five more arrays.
+    layers, previous = [], "Mesh"
+    for i in range(5):
+        layers.append(f"struct Layer{i} {{ constant {previous} *children; }};")
+        previous = f"Layer{i}"
+    source = MESH_PARTS.replace("kernel ", "\n".join(layers) + "\nkernel ")
+    source = source.replace(
+        "constant Mesh *meshes",
+        "constant Layer4 *tree [[buffer(2)]], constant Mesh *meshes",
+    )
+    source = source.replace(
+        "out[i] =", "out[i] = tree[i]" + ".children[0]" * 5 + ".parts[i].indices[0] +"
+    )
+    assembly = _translate(tmp_path, source, "vulkan")
+    assert "tree" + "_children" * 5 + "_parts_indices" in assembly
+    assert "meshes_parts_indices" in assembly
+    _validate_spirv(tmp_path, assembly)
+
+
+def test_vulkan_refuses_an_array_of_record_pointers(tmp_path):
+    source = MESH_PARTS.replace("constant Part *parts", "constant Part *parts[2]")
+    with pytest.raises(ArgumentBufferUnsupportedError, match="single read-only"):
+        _translate(tmp_path, source, "vulkan")
+
+
+READ_INDEX = (
+    "uint readIndex(constant Mesh& m, uint j) { return m.parts[j].indices[j]; }"
+)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {
+            "constant Part *parts": "constant Mesh *next; constant Part *parts",
+            "meshes[i].parts": "meshes[i].next->parts",
+        },
+        {"constant Part *parts": "device Part *parts"},
+        {"meshes[i]": "meshes[i++]"},
+        {"parts[i/2u]": "parts[i++]"},
+        {"meshes[i].parts[i/2u].indices[i]": "uint(meshes[i].parts != nullptr)"},
+        {
+            "kernel void": f"{READ_INDEX}\nkernel void",
+            "meshes[i].parts[i/2u].indices[i]": "readIndex(meshes[i], i)",
+        },
+    ],
+)
+def test_vulkan_follows_other_record_pointers_by_address(tmp_path, changes):
+    """No table of starting indices describes these pointers, so the module reads the address that the host stores."""
+    source = MESH_PARTS
+    for old, new in changes.items():
+        assert old in source
+        source = source.replace(old, new)
+    assembly = _translate(tmp_path, source, "vulkan")
+    # A null test reads the address and nothing behind it.
+    is_read = "nullptr" not in source
+    assert ("PhysicalStorageBufferAddresses" in assembly) is is_read
+    assert "OpTypeInt 64 0" in assembly and "_offsets" not in assembly
+    _validate_spirv(tmp_path, assembly)

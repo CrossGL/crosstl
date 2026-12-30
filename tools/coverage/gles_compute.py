@@ -14,6 +14,7 @@ from . import (
     float_results,
     gles_atomics,
     gles_counters,
+    gles_fences,
     gles_images,
     gles_samplers,
 )
@@ -109,7 +110,7 @@ def _constants(feature):
 
 def accepts(result: Result) -> bool:
     """Only kernels with a known storage layout and workgroup size have a reference."""
-    from . import comparison_masks, execution, gles_image_functions, gles_shared
+    from . import execution, gles_image_functions, gles_shared, scalar_operators
 
     if result.feature.name == "barrier":
         return (
@@ -122,6 +123,8 @@ def accepts(result: Result) -> bool:
             and gles_shared.barrier_schedule(result.sources[0]) is not None
         )
 
+    if result.feature.name in gles_fences.PROBES:
+        return gles_fences.accepts(result)
     if result.feature.name in gles_shared.PROBES:
         return gles_shared.accepts(result.feature) and gles_shared.safe(
             result.sources[0], result.feature.name
@@ -143,11 +146,11 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
-    if feature.name in comparison_masks.NAMES and (
+    if feature.name in scalar_operators.NAMES and (
         feature.language != "gles"
         or result.into
         or result.reference
-        or not comparison_masks.accepts(feature)
+        or not scalar_operators.accepts(feature)
         or inputs != ("iin",)
         or not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source)
         or not re.search(r"\bfloat\s+outp\s*\[\s*\]\s*;", source)
@@ -350,7 +353,7 @@ def compare(
     sources: list[str], names: list[str], feature: str, *, output=False, driver=None
 ) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
-    from . import comparison_masks, execution, gles_shared
+    from . import execution, gles_shared, scalar_operators
 
     try:
         import moderngl
@@ -437,6 +440,8 @@ def compare(
         # three-component vectors per invocation.
         if atomic:
             count = 2 * execution.THREADS
+        elif feature == "unsigned-wraparound":
+            count = 4 * execution.THREADS
         elif bit_reference is not None:
             count = bit_reference.size
         elif masks is not None:
@@ -478,9 +483,9 @@ def compare(
                             + detail["reason"]
                         )
                     }
-            elif feature in comparison_masks.NAMES:
+            elif feature in scalar_operators.NAMES:
                 values = np.frombuffer(inputs[0], dtype=np.int32)
-                reason = comparison_masks.mismatch(
+                reason = scalar_operators.mismatch(
                     feature, values, words, execution.THREADS
                 )
                 if reason:
@@ -563,7 +568,7 @@ def compare(
             continue
         expected = np.frombuffer(reference, dtype=np.uint32)
         observed = np.frombuffer(actual, dtype=np.uint32)
-        if _FLOAT.fullmatch(kind) and feature not in comparison_masks.NAMES:
+        if _FLOAT.fullmatch(kind) and feature not in scalar_operators.NAMES:
             # Only a floating-point output can contain equivalent NaNs with different payloads.
             detail = execution.difference(expected, observed)
             if detail:
@@ -608,6 +613,22 @@ def judge(linked: Result, comparison: dict) -> Result:
                 native and translated and set(comparison) in ({"matched"}, {"wrong"})
             ):
                 comparison = {}
+    if linked.feature.language == "gles" and linked.feature.name in gles_fences.PROBES:
+        if linked.linked != RUNTIME or not gles_fences.accepts(linked):
+            return linked
+        if comparison == {
+            "original": True,
+            "exchange": True,
+        } and gles_fences.known_target(linked):
+            detail = linked.detail
+            if (
+                linked.direction == "input"
+                and linked.feature.name == "memoryBarrierAtomicCounter"
+            ):
+                detail = "The round trip widens memoryBarrierAtomicCounter() to memoryBarrier()."
+            return replace(linked, runtime=linked.linked, detail=detail)
+        if set(comparison) not in ({"wrong"}, {"unrun"}):
+            comparison = {}
     if comparison.get("matched") is True:
         return replace(linked, runtime=linked.linked)
     if detail := comparison.get("wrong"):

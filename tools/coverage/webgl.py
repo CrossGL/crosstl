@@ -61,7 +61,7 @@ _POSITIONS = (
 
 
 _SCALARS = {
-    "operator": (webgl_operators.values, {}),
+    "operator": (webgl_operators.values, webgl_operators.WITNESSES),
     "control-flow": (webgl_control.values, webgl_control.WITNESSES),
     "type": (webgl_types.values, webgl_types.WITNESSES),
 }
@@ -209,7 +209,7 @@ def _function_input(feature):
 def _samples(feature):
     name = feature.name
     if feature.category == "operator" and name == "unsigned-comparison":
-        from .comparison_masks import TIE_INPUT, TIE_LANE
+        from .scalar_operators import TIE_INPUT, TIE_LANE
 
         # Only change the sample whose value is replaced. Keep every other
         # pixel and its unused array elements on the ordinary input ramp.

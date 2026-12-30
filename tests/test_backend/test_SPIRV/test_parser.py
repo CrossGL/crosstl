@@ -3150,6 +3150,27 @@ def test_spirv_assembly_function_only_module_is_preserved():
     assert ast.functions[0].spirv_raw_instructions[-1]["opcode"] == "OpFunctionEnd"
 
 
+def test_spirv_assembly_distinguishes_reserved_entry_names_from_identifiers():
+    code = """
+    OpCapability Shader
+    OpMemoryModel Logical GLSL450
+    OpEntryPoint GLCompute %job "compute"
+    OpExecutionMode %job LocalSize 1 1 1
+    %void = OpTypeVoid
+    %fn = OpTypeFunction %void
+    %job = OpFunction %void None %fn
+    %label = OpLabel
+    OpReturn
+    OpFunctionEnd
+    """
+
+    ast = parse_code(tokenize_code(code))
+    (entry,) = ast.spirv_entry_points
+    assert entry["name"] == "compute_"
+    assert entry["source_name"] == "compute"
+    assert ast.functions[0].spirv_entry_point == entry
+
+
 def test_spirv_assembly_execution_mode_metadata_is_preserved():
     code = """
     OpCapability Shader
