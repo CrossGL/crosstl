@@ -42,6 +42,7 @@ from .generic_pointer_spaces import (
 )
 from .generic_struct_utils import generic_struct_specialized_fields
 from .hlsl_buffer_layout import HLSL_CBUFFER_LAYOUT
+from .hlsl_entry_arguments import rename_entry_arguments
 from .metal_argument_tables import (
     assign_metal_argument_tables,
     drop_other_entry_arguments,
@@ -391,6 +392,9 @@ class MetalProgramEntryMixin:
         """
         lower_relational_builtins(ast)
         widen_const_views(ast)
+        if collect_cbuffer_member_global_conflicts(ast):
+            # One kernel's scalar may have the name of another kernel's buffer.
+            rename_entry_arguments(ast)
         select_narrowing_constructor_components(ast)
         self.indirect_resource_arrays = frozenset()
         while True:
