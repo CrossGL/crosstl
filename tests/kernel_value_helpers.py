@@ -1,5 +1,6 @@
 """The values that a compute kernel leaves in its buffers, run from a target's code on lavapipe."""
 
+import os
 import shutil
 
 import pytest
@@ -15,6 +16,19 @@ VALUE_TARGETS = {
     "slang": "slang",
     "rust": "rust",
 }
+
+
+def vulkan_environment(selected):
+    """Find private driver libraries and layers without passing the entire parent environment."""
+    paths = (
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "VK_LAYER_PATH",
+        "VK_ADD_LAYER_PATH",
+        "VK_INSTANCE_LAYERS",
+    )
+    return {key: os.environ[key] for key in paths if key in os.environ} | selected
 
 
 def kernel_values(

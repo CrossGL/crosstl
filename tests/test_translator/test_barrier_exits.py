@@ -9,7 +9,12 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
-from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values, run_code
+from tests.kernel_value_helpers import (
+    VALUE_TARGETS,
+    kernel_values,
+    run_code,
+    vulkan_environment,
+)
 from tools.coverage import execution, lowering, tint
 
 TARGETS = ("directx", "opengl", "vulkan", "wgsl", "slang", "rust", "opencl")
@@ -345,7 +350,7 @@ def test_the_invocations_that_stay_compute_what_they_did(tmp_path, target):
             capture_output=True,
             text=True,
             timeout=120,
-            env=env,
+            env=vulkan_environment(env),
         )
         assert ran.stdout.startswith("ok"), ran.stdout + ran.stderr
         results = list(struct.unpack("<24f", files[2].read_bytes()))

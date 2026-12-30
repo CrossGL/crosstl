@@ -11,6 +11,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.device_addresses import DeviceAddressError
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 HEADER = """#version 460
@@ -173,7 +174,7 @@ def _run(tmp_path, env, source, target, extension="comp"):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return [
