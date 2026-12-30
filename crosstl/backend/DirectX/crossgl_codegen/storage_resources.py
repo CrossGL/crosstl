@@ -109,7 +109,7 @@ class StorageResourceMixin:
 
     def generate_storage_image_access_parts(self, expr, is_main=False):
         image = self.generate_without_storage_index_lowering(expr.array, is_main)
-        coord = self.generate_expression(expr.index, is_main)
+        coord = self.subscript_text(expr.index, is_main)
         if self.is_storage_multisample_texture_type(
             self.expression_raw_type(expr.array)
         ):

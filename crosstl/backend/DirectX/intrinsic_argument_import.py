@@ -33,13 +33,18 @@ _FLOAT_INTRINSICS = frozenset(
         "ceil",
         "cos",
         "cosh",
+        "cross",
         "degrees",
         "distance",
         "exp",
         "exp2",
+        "faceforward",
         "floor",
         "fmod",
         "frac",
+        "isfinite",
+        "isinf",
+        "isnan",
         "length",
         "lerp",
         "log",
@@ -50,6 +55,7 @@ _FLOAT_INTRINSICS = frozenset(
         "radians",
         "rcp",
         "reflect",
+        "refract",
         "round",
         "rsqrt",
         "saturate",
@@ -63,20 +69,25 @@ _FLOAT_INTRINSICS = frozenset(
         "trunc",
     }
 )
+# Intrinsics that convert only their first argument here: the other one is written, or counts powers of two.
+_FLOAT_FIRST_INTRINSICS = frozenset({"frexp", "ldexp", "modf"})
 # Intrinsics that HLSL declares for every numeric type: integer operands stay integers.
 _NUMERIC_INTRINSICS = frozenset({"clamp", "dot", "max", "min"})
 # The arguments that CrossGL wants as wide as the widest one. Its built-ins take a scalar in the other positions.
 _WIDENED_ARGUMENTS = {
     "atan2": (0, 1),
     "clamp": (0,),
+    "cross": (0, 1),
     "distance": (0, 1),
     "dot": (0, 1),
+    "faceforward": (0, 1, 2),
     "fmod": (0, 1),
     "lerp": (0, 1),
     "max": (0,),
     "min": (0,),
     "pow": (0, 1),
     "reflect": (0, 1),
+    "refract": (0, 1),
     "smoothstep": (2,),
     "step": (1,),
 }
@@ -141,6 +152,8 @@ class HLSLIntrinsicArgumentMixin:
 
     def convert_intrinsic_arguments(self, name, args, rendered):
         """``rendered`` with the element type and width that HLSL's ``name`` converts ``args`` to."""
+        if name in _FLOAT_FIRST_INTRINSICS and args:
+            return [self.float_operand(args[0], rendered[0]), *rendered[1:]]
         if name not in _FLOAT_INTRINSICS and name not in _NUMERIC_INTRINSICS:
             return rendered
         if any(self.matrix_expression_shape(arg) is not None for arg in args):
@@ -169,6 +182,17 @@ class HLSLIntrinsicArgumentMixin:
                 zip(args, families, widths, rendered)
             )
         ]
+
+    def float_operand(self, arg, rendered):
+        """``rendered`` converted to ``float`` when ``arg`` is a scalar or vector of integers or booleans."""
+        family = self.hlsl_scalar_family(arg)
+        if family in {None, "float"} or self.matrix_expression_shape(arg) is not None:
+            return rendered
+        if family == "literal" and _INTEGER_LITERAL.fullmatch(rendered):
+            return f"{rendered}.0"
+        width = self.hlsl_component_width(arg) or 1
+        element = "float" if width == 1 else f"float{width}"
+        return f"{self.map_type(element)}({rendered})"
 
     def convert_select_values(self, args, rendered):
         """The two values of ``select(condition, a, b)`` in their common type, as wide as the widest argument."""

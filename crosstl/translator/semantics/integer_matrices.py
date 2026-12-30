@@ -400,7 +400,7 @@ class MatrixWalker(ScopedWalker):
             if name in ("transpose", "inverse") and operands and operands[0]:
                 first = operands[0]
                 return _Shape(first.kind, first.columns, first.rows)
-            return None
+            return operands[0] if name == "matrixCompMult" and operands else None
         if isinstance(node, A.UnaryOpNode) and node.op in ("-", "+"):
             return self.matrix(node.operand)
         if isinstance(node, A.TernaryOpNode):
@@ -929,12 +929,17 @@ def lower_integer_matrices(program, target) -> int:
 
 def declare_matrix_helpers(program, walker) -> int:
     """Put the helper functions that ``walker`` wrote in front of the functions of ``program``; returns their number."""
-    if walker.definitions:
+    # Two passes may need the same helper, such as ``any`` of a matrix of truth values.
+    written = {function.name for function in iter_functions(program)}
+    definitions = [
+        text for name, text in walker.definitions.items() if name not in written
+    ]
+    if definitions:
         from .helpers import _parse
 
-        text = "\n".join(walker.definitions.values())
+        text = "\n".join(definitions)
         functions = _parse(f"shader __cgl_rule_helpers {{\n{text}\n}}\n")
         for function in functions:
             function.annotations[HELPER_MARK] = _MARK
         program.functions[0:0] = functions
-    return len(walker.definitions)
+    return len(definitions)

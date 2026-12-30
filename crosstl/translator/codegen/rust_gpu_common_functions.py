@@ -266,7 +266,7 @@ def _float_unary(name, value, scalar, size):
         compare = "if c > 0.0 { 1.0 } else if c < 0.0 { -1.0 } else { 0.0 }"
         if size:
             return f"({value}).map(|c| {compare})"
-        return f"{{ let c = {value}; {compare} }}"
+        return f"{{ let c: {scalar} = {value}; let s: {scalar} = {compare}; s }}"
     if name == "isfinite":
         return f"({value}).is_finite_mask()" if size else f"({value}).is_finite()"
     if name in {"fract", "frac"}:
