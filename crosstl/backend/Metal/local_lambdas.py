@@ -535,6 +535,9 @@ class _FunctionRewrite:
         expression = self.with_declared_types(expression)
         declared = _DECLARATION.search(self.masked, 0, expression.start)
         invoked = re.compile(r"\s*\(").match(self.masked, expression.end)
+        if invoked:
+            # `auto n = [](int x) { ... }(3);` declares the result.
+            declared = None
         if declared:
             name = declared["name"]
             finish = re.compile(r"\s*;").match(self.masked, expression.end)

@@ -1265,6 +1265,7 @@ class MetalTemporaryFunctorMixin:
             instantiated_return = expand(instantiated_return)
             instantiated_parameters = expand(instantiated_parameters)
             instantiated_body = expand(instantiated_body)
+        instantiated_body = self._variable_values.expand(instantiated_body)
         if rewrite_structs_by_name:
             instantiated_return, instantiated_parameters, instantiated_body = (
                 canonicalize_materialized_template_ids(

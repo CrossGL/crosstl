@@ -15,6 +15,7 @@ from ..aggregate_scalar_conversions import (
 )
 from ..array_members import import_array_member_call
 from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
+from ..free_operator_names import STEP_OPERATORS
 from ..half_texels import render_half_texel_operand
 from ..imageblocks import import_imageblock_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
@@ -42,6 +43,7 @@ from ..static_member_calls import (
     refuse_dependent_member_call,
     unresolved_static_member_call_owner,
 )
+from ..structure_steps import render_structure_step
 from ..texture_atomics import render_texture_atomic
 from ..value_receiver_calls import subscript_operator_node
 from ..vote_masks import (
@@ -749,6 +751,10 @@ class MetalExpressionMixin:
         """Render a Metal unary operator expression as CrossGL syntax."""
         if expr.op in {"-", "+", "~"}:
             promote_bit_fields(self, expr, "operand")
+        if expr.op in STEP_OPERATORS:
+            step = render_structure_step(self, expr, is_main)
+            if step is not None:
+                return step
         free_operator_call = self.generate_metal_free_operator_call(
             expr.op,
             (expr.operand,),
@@ -764,7 +770,7 @@ class MetalExpressionMixin:
             converted = render_converted_operand(self, expr.operand, is_main)
         if converted is not None:
             return f"({expr.op}{converted})"
-        if expr.op in {"-", "+", "~", "!", "++", "--"}:
+        if expr.op in {"-", "+", "~", "!"}:
             refuse_structure_operator(
                 self, expr.op, (expr.operand,), getattr(expr, "source_location", None)
             )
@@ -809,6 +815,10 @@ class MetalExpressionMixin:
 
     def generate_postfix_expression(self, expr, is_main=False):
         """Render a Metal postfix increment or decrement as CrossGL syntax."""
+        if expr.op in STEP_OPERATORS:
+            step = render_structure_step(self, expr, is_main, postfix=True)
+            if step is not None:
+                return step
         if expr.op in {"++", "--"} and isinstance(expr.operand, ArrayAccessNode):
             component_update = self.generate_small_vector_component_update(
                 expr.operand, expr.op, postfix=True, is_main=is_main

@@ -26,10 +26,11 @@ from typing import Any, Sequence, Tuple
 
 from .concrete_free_operators import materialize_concrete_free_operators
 from .free_operator_names import (
-    COMPOUND_OPERATORS,
     OPERATOR_TOKEN,
+    STEP_OPERATORS,
     UNARY_OPERATORS,
     operator_label,
+    updates_its_operand,
 )
 
 __all__ = ["name_member_operators", "return_nothing_when_discarded"]
@@ -48,15 +49,18 @@ _LEFT = "crosstl_left"
 
 
 def _without_returned_object(
-    preprocessor: Any, return_type: str, body: str
+    preprocessor: Any, return_type: str, body: str, copied: str = ""
 ) -> str | None:
-    """``body`` returning nothing in place of ``*this``, or ``None`` when it returns anything else."""
+    """``body`` returning nothing in place of ``*this``, or ``None`` when it returns anything else.
+
+    ``copied`` is the structure when a copy of ``*this`` counts as well.
+    """
     if return_type == "void":
         return body
     masked = preprocessor._mask_comments_and_literals(body)
     returned = list(_RETURN_THIS_RE.finditer(masked))
     if (
-        "&" not in return_type
+        not ("&" in return_type or copied and return_type == copied)
         or not returned
         or masked[returned[-1].end() :].strip()
         or len(returned) != len(re.findall(r"\breturn\b", masked))
@@ -107,21 +111,31 @@ def _operator_edits(
         return None if free is None else ((head, finish, ""), free)
     if len(declared) > 1 or (not declared and operator not in UNARY_OPERATORS):
         return None
-    compound = operator in COMPOUND_OPERATORS
+    updating = updates_its_operand(operator, 1 + len(declared))
     if re.sub(r"\bconst\b|&", " ", _ADDRESS_SPACES_RE.sub(" ", tail)).strip():
         return None
     name = f"crosstl_operator_{operator_label(operator, 1 + len(declared))}"
+    if operator in STEP_OPERATORS and declared:
+        if "&" in return_type or re.search(r"\bconst\b", tail):
+            return None
+        member = f"{return_type} {name}() {{{body}}}"
+        free = (
+            f"inline {return_type} operator{operator}(thread {struct.name}& {_LEFT}, int crosstl_step) "
+            f"{{ return {_LEFT}.{name}(); }}"
+        )
+        return (head, finish, member), free
     names = preprocessor._parameter_identifier_names(parameters)
     if len(names) != len(declared):
         return None
-    if compound:
-        value = _without_returned_object(preprocessor, return_type, body)
+    if updating:
+        value = _without_returned_object(preprocessor, return_type, body, struct.name)
         if value is None:
             return None
         member = f"void {name}({parameters}) {{{value}}}"
         free = (
-            f"inline thread {struct.name}& operator{operator}(thread {struct.name}& {_LEFT}, {parameters}) "
-            f"{{ {_LEFT}.{name}({names[0]}); return {_LEFT}; }}"
+            f"inline thread {struct.name}& operator{operator}("
+            f"{', '.join([f'thread {struct.name}& {_LEFT}', *declared])}) "
+            f"{{ {_LEFT}.{name}({', '.join(names)}); return {_LEFT}; }}"
         )
         return (head, finish, member), free
     if "&" in return_type:

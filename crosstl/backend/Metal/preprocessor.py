@@ -241,6 +241,7 @@ from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
 from .raytracing_library import lower_raytracing_library
 from .redeclared_template_defaults import merge_redeclared_defaults
 from .reference_binding import member_call_result
+from .reference_casts import reference_casts_as_pointer_casts
 from .reference_locals import replace_reference_locals
 from .return_type_enablers import fold_concrete_enablers, spell_enablers_as_aliases
 from .selecting_alias_templates import expand_selecting_alias_templates
@@ -282,6 +283,7 @@ from .unused_specialization_members import prune_unreferenced_specialization_mem
 from .value_argument_callers import value_argument_caller_names
 from .value_receiver_calls import ValueMemberNames, functions_called_on_values
 from .variable_templates import (
+    VariableTemplateValues,
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
 )
@@ -423,6 +425,7 @@ class MetalPreprocessor(
         )
         self._known_member_function_return_types: Dict[str, str] = {}
         self._instantiated_aliases: Optional[InstantiatedAliasTypes] = None
+        self._variable_values = VariableTemplateValues(self)
         self._named_constant_types: Optional[NamedConstantTypes] = None
         self._expanded_pack_names: frozenset[str] = frozenset()
         self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
@@ -540,6 +543,7 @@ class MetalPreprocessor(
         code = merge_redeclared_defaults(self, code)
         code = expand_function_names(self, code)
         code = function_references_as_pointers(self, code)
+        code = reference_casts_as_pointer_casts(self, code)
         code = replace_reference_locals(self, code)
         code = self.name_function_specializations(code)
         code, self._expanded_pack_names = expand_parameter_packs(self, code)
@@ -552,6 +556,8 @@ class MetalPreprocessor(
         # each instantiation as it is materialized.
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
         code = self._instantiated_aliases.expand(code)
+        self._variable_values = VariableTemplateValues(self, code)
+        code = self._variable_values.expand(code)
         self._named_constant_types = NamedConstantTypes(self, code)
         self._enumerator_values = enumerator_values(self, code)
         self._enumerator_types = enumerator_types(code)
@@ -570,6 +576,7 @@ class MetalPreprocessor(
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
         self._instantiated_aliases = None
+        self._variable_values = VariableTemplateValues(self)
         self._named_constant_types = None
         self._expanded_pack_names = frozenset()
         self._namespaced_specializations = {}
@@ -2991,7 +2998,9 @@ class MetalPreprocessor(
             )
         else:
             materialized_source = template.source
-        materialized = self._replace_identifiers(materialized_source, substitutions)
+        materialized = self._variable_values.expand(
+            self._replace_identifiers(materialized_source, substitutions)
+        )
         materialized = (
             self._reconstruct_materialized_function_array_parameter_declarators(
                 materialized_source,

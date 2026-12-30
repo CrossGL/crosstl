@@ -625,7 +625,9 @@ class MetalTemplateInstantiationMixin:
         )
         if not substitutions:
             return ""
-        materialized = self._replace_identifiers(template.source, substitutions)
+        materialized = self._variable_values.expand(
+            self._replace_identifiers(template.source, substitutions)
+        )
         materialized = self._rename_injected_class_name(
             materialized,
             template.name,
@@ -656,7 +658,9 @@ class MetalTemplateInstantiationMixin:
     ) -> str:
         if not bindings:
             return ""
-        materialized = self._replace_identifiers(template.source, bindings)
+        materialized = self._variable_values.expand(
+            self._replace_identifiers(template.source, bindings)
+        )
         materialized = self._rename_struct_definition(
             materialized,
             template.name,

@@ -673,10 +673,16 @@ class MetalStatementParsingMixin:
         self.register_local_variable_name(name)
         if "const" in qualifiers or "constexpr" in qualifiers:
             declaration.is_const = True
-        if self.current_token[0] != "EQUALS":
+        if self.current_token[0] == "LPAREN":
+            value = self.parse_parenthesized_declaration_initializer(declared_type)
+        elif self.current_token[0] == "LBRACE":
+            value = self.parse_braced_declaration_initializer(declared_type)
+        elif self.current_token[0] == "EQUALS":
+            self.eat("EQUALS")
+            value = self.parse_expression()
+        else:
             return declaration
-        self.eat("EQUALS")
-        return AssignmentNode(declaration, self.parse_expression())
+        return AssignmentNode(declaration, value)
 
     def parse_return_statement(self):
         self.eat("RETURN")

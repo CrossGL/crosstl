@@ -37,6 +37,27 @@ _ALIAS_DECLARATION_RE = re.compile(
 )
 
 
+def _qualified_by_owner(structs: Sequence[Any], name: str, scope: str) -> str:
+    """``Owner::name`` for the struct ``name`` that a struct declares: a function has to name it that way.
+
+    Where several structures declare one of that name, as instances of a template do, ``scope`` is the one meant.
+    """
+    chains = []
+    for declared in structs:
+        if declared.name == name:
+            start, end = declared.span
+            owners = [
+                struct
+                for struct in structs
+                if struct.body_span[0] <= start and end <= struct.body_span[1]
+            ]
+            owners.sort(key=lambda struct: struct.body_span[0])
+            chains.append([owner.name for owner in owners])
+    if len(chains) > 1:
+        chains = [owners for owners in chains if owners[-1:] == [scope]]
+    return "::".join([*chains[0], name]) if len(chains) == 1 else name
+
+
 def resolve_qualified_struct_member_types(
     preprocessor: Any,
     code: str,
@@ -48,7 +69,7 @@ def resolve_qualified_struct_member_types(
 
     Named Metal vector widths in member parameters and concrete functions
     are resolved alongside the qualified names. For a qualified name,
-    only text inside non-template function bodies is considered, comments,
+    only text inside non-template function definitions is considered, comments,
     literals and local ``using``/``typedef`` alias declarations (which the
     alias bindings already resolve) are skipped, and a replacement is made only
     when the qualified name resolves to the name of one of ``structs``.  A qualified name followed
@@ -68,7 +89,7 @@ def resolve_qualified_struct_member_types(
     for function in preprocessor._find_non_template_function_definitions(
         code, list(excluded_spans)
     ):
-        body_start, body_end = function.body_span
+        body_start, body_end = function.span[0], function.body_span[1]
         alias_spans = [
             alias.span()
             for alias in _ALIAS_DECLARATION_RE.finditer(code, body_start, body_end)
@@ -108,8 +129,15 @@ def resolve_qualified_struct_member_types(
                 resolved, structs, rules
             )
             resolved = preprocessor._normalize_template_argument_text(resolved)
-            if resolved in struct_names and resolved != qualified:
-                replacements.append((match.start(), match.end(), resolved))
+            if resolved in struct_names:
+                scope = preprocessor._resolve_type_aliases_at(
+                    "".join(qualified.split()).rpartition("::")[0],
+                    type_aliases,
+                    match.start(),
+                )
+                resolved = _qualified_by_owner(structs, resolved, scope)
+                if resolved != "".join(qualified.split()):
+                    replacements.append((match.start(), match.end(), resolved))
     if not replacements:
         return code
     return preprocessor._apply_text_replacements(code, replacements)

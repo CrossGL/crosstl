@@ -4,27 +4,30 @@
 read as ``packing_size<uchar>`` once the enclosing template is concrete. CrossGL has no variable
 templates, so each concrete use becomes the definition's initializer with the template arguments
 substituted: a folded literal of the declared type when the initializer is an integral constant
-expression, and otherwise the initializer converted to the declared type.
+expression, and otherwise the initializer converted to the declared type. The declared type can name the
+template's parameters (``constexpr constant T two = T(2)``), and a specialization
+(``template <> constexpr constant int two<int> = 5``) gives the value for the arguments that it matches.
 
 A boolean variable template (``is_complex_v<T>``) also selects constrained overloads, and its definition stays for
-that; ``fold_boolean_variable_templates`` writes ``true`` or ``false`` for its uses in concrete code. A name with a partial or explicit
-specialization, or with more than one primary definition, is left untouched for the existing
-fail-closed paths, as is every use that still sits inside an unmaterialized template.
+that; ``fold_boolean_variable_templates`` writes ``true`` or ``false`` for its uses in concrete code. A name with
+more than one primary definition, or arguments that several specializations match equally well, are left untouched for
+the existing fail-closed paths, as is every use that still sits inside an unmaterialized template.
 """
 
 import re
-from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
 
 from crosstl.translator.refusals import TranslationRefusal
 
 from .constraint_variables import ConstraintVariables, variable_template_condition
 from .name_patterns import any_name
+from .preprocessing.support import _MetalTemplateStruct
 
 _DEFINITION = re.compile(
-    r"\s*(?:static\s+)?constexpr\s+(?:static\s+)?(?:constant\s+)?(?:const\s+)?"
-    r"(?P<type>(?:unsigned\s+(?:int|long|short|char)|unsigned|[A-Za-z_]\w*))\s+"
-    r"(?P<name>[A-Za-z_]\w*)\s*(?P<partial><)?"
+    r"\s*(?:(?:static|inline)\s+)*constexpr\s+(?:(?:static|inline|constant|const)\s+)*"
+    r"(?P<type>(?:unsigned\s+(?:int|long|short|char)|unsigned|(?:metal\s*::\s*)?vec\s*<[^<>;=]*>|[A-Za-z_]\w*))\s*"
+    r"(?<!\w)(?P<name>[A-Za-z_]\w*)\s*(?P<partial><)?"
 )
 
 # Declared type -> literal suffix for a folded integral value.
@@ -62,7 +65,9 @@ _SPELLING = {
     "unsigned short": "ushort",
     "unsigned long": "ulong",
 }
-_ONE_TOKEN_TYPE = re.compile(r"[A-Za-z_]\w*")
+_ONE_TOKEN_TYPE = re.compile(r"[A-Za-z_]\w*|(?:metal::)?vec<[\w, ]+>")
+# How many values can stand inside each other, `fact<5>` through `fact<4>` and so on.
+_NESTED_VALUES = 64
 
 
 class MetalValueVariableTemplateError(TranslationRefusal):
@@ -94,13 +99,29 @@ class ValueVariableTemplate:
     parameters: Tuple[str, ...]
     expression: str
     span: Tuple[int, int]
+    # The arguments that a specialization is written for, None for the primary template.
+    patterns: Optional[Tuple[str, ...]] = None
+    defaults: Dict[str, str] = field(default_factory=dict)
+
+    @property
+    def template(self) -> _MetalTemplateStruct:
+        """This template as the choice among specializations of structure templates reads one."""
+        return _MetalTemplateStruct(
+            name=self.name,
+            template_parameters=list(self.parameters),
+            span=self.span,
+            source="",
+            template_parameter_defaults=self.defaults,
+        )
 
 
-def find_value_variable_templates(preprocessor, code: str):
-    """Return the primary value variable templates that have one definition."""
+def find_value_variable_templates(
+    preprocessor, code: str
+) -> Dict[str, List[ValueVariableTemplate]]:
+    """The value variable templates that have one primary definition, which comes first, with their specializations."""
     ignored = preprocessor._find_comment_and_literal_spans(code)
     definitions: Dict[str, List[ValueVariableTemplate]] = {}
-    specialized = set()
+    unread = set()
     for match in re.finditer(r"\btemplate\s*<", code):
         start = match.start()
         if preprocessor._containing_span(start, ignored) is not None:
@@ -114,24 +135,37 @@ def find_value_variable_templates(preprocessor, code: str):
             continue
         value_type = " ".join(header.group("type").split())
         name = header.group("name")
-        if header.group("partial"):
-            specialized.add(name)
-            continue
         if value_type in {"bool", "struct", "class", "union", "enum", "auto"}:
             continue
         equals = header.end()
+        patterns = None
+        if header.group("partial"):
+            pattern_end = preprocessor._find_matching_angle(code, equals - 1)
+            if pattern_end is None:
+                unread.add(name)
+                continue
+            patterns = tuple(
+                preprocessor._split_top_level_commas(code[equals:pattern_end])
+            )
+            equals = pattern_end + 1
         while equals < len(code) and code[equals].isspace():
             equals += 1
-        if equals >= len(code) or code[equals] != "=":
-            continue
         semicolon = code.find(";", equals)
-        if semicolon == -1:
+        if semicolon == -1 or code[equals] != "=":
+            if patterns is not None:
+                unread.add(name)
             continue
         expression = code[equals + 1 : semicolon].strip()
-        parameters = tuple(
-            preprocessor._template_parameter_names(code[angle_start + 1 : angle_end])
+        records = preprocessor._parse_template_parameter_list(
+            code[angle_start + 1 : angle_end]
         )
-        if not expression or not parameters:
+        parameters = tuple(record.name for record in records if record.name)
+        if (
+            not expression
+            or not (parameters or patterns)
+            or any(record.is_variadic for record in records)
+        ):
+            unread.add(name)
             continue
         definitions.setdefault(name, []).append(
             ValueVariableTemplate(
@@ -140,41 +174,129 @@ def find_value_variable_templates(preprocessor, code: str):
                 parameters=parameters,
                 expression=expression,
                 span=(start, semicolon + 1),
+                patterns=patterns,
+                defaults={
+                    record.name: record.default
+                    for record in records
+                    if record.name and record.default is not None
+                },
             )
         )
-    for match in re.finditer(r"\btemplate\s*<\s*>", code):
-        header = _DEFINITION.match(code, match.end())
-        if header is not None and header.group("partial"):
-            specialized.add(header.group("name"))
-    return {
-        name: candidates[0]
-        for name, candidates in definitions.items()
-        if len(candidates) == 1 and name not in specialized
-    }
+    found = {}
+    for name, candidates in definitions.items():
+        primaries = [
+            candidate for candidate in candidates if candidate.patterns is None
+        ]
+        if len(primaries) == 1 and name not in unread:
+            found[name] = primaries + [
+                candidate for candidate in candidates if candidate.patterns is not None
+            ]
+    return found
+
+
+def _chosen_definition(
+    preprocessor,
+    candidates: List[ValueVariableTemplate],
+    arguments: List[str],
+    code: str,
+    position: int,
+):
+    """The definition that ``name<arguments>`` means with the values of its parameters, or None.
+
+    An explicit specialization comes first, then the most specialized partial one, then the primary template
+    ([temp.spec.partial.match]).
+    """
+    primary, *specializations = candidates
+    completed = preprocessor._template_arguments_with_resolved_defaults(
+        primary.template, arguments
+    )
+    if completed is None:
+        return None
+    wanted = preprocessor._struct_specialization_comparison_key(primary.name, completed)
+    partial = []
+    for candidate in specializations:
+        if candidate.parameters:
+            partial.append(candidate)
+        elif (
+            preprocessor._struct_specialization_comparison_key(
+                primary.name, list(candidate.patterns)
+            )
+            == wanted
+        ):
+            return candidate, {}
+    matches = []
+    for candidate in partial:
+        bindings = preprocessor._partial_struct_specialization_bindings(
+            candidate.template,
+            list(candidate.patterns),
+            completed,
+            code=code,
+            position=position,
+        )
+        if bindings is not None:
+            matches.append((candidate, bindings))
+    if not matches:
+        return primary, dict(zip(primary.parameters, completed))
+    best = preprocessor._most_specialized_struct_partials(
+        primary.name,
+        completed,
+        [(candidate.template, bindings) for candidate, bindings in matches],
+        [list(candidate.patterns) for candidate, _bindings in matches],
+        code=code,
+        position=position,
+    )[0]
+    return next(
+        (candidate, bindings)
+        for candidate, bindings in matches
+        if candidate.span == best[0].span
+    )
+
+
+def _is_construction_of(preprocessor, expression: str, value_type: str) -> bool:
+    """Whether ``expression`` is ``value_type(...)`` or ``value_type{...}`` and nothing else."""
+    rest = expression[len(value_type) :].lstrip()
+    if not expression.startswith(value_type) or rest[:1] not in ("(", "{"):
+        return False
+    closer = ")" if rest[0] == "(" else "}"
+    end = preprocessor._find_matching_delimiter(rest, 0, rest[0], closer)
+    return end == len(rest) - 1
 
 
 def _render_value(
-    preprocessor, definition: ValueVariableTemplate, arguments, array_bound=False
-):
-    expression = preprocessor._replace_identifiers(
-        definition.expression, dict(zip(definition.parameters, arguments))
+    preprocessor,
+    definition: ValueVariableTemplate,
+    bindings: Dict[str, str],
+    array_bound=False,
+    before_instantiation=False,
+) -> Optional[str]:
+    """The value as an expression.
+
+    ``before_instantiation``, None for a number that is not known yet and that names no member: the size of a
+    structure is known once every structure template has its instances.
+    """
+    expression = preprocessor._replace_identifiers(definition.expression, bindings)
+    declared_type = preprocessor._normalize_template_argument_text(
+        preprocessor._replace_identifiers(definition.value_type, bindings)
     )
-    value_type = _cast_spelling(definition.value_type)
-    integral = (
-        definition.value_type in _LITERAL_SUFFIX
-        or definition.value_type in _INTEGRAL_TYPES
-    )
+    value_type = _cast_spelling(declared_type)
+    if expression.startswith("{"):
+        return f"{value_type}{expression}"
+    integral = declared_type in _LITERAL_SUFFIX or declared_type in _INTEGRAL_TYPES
     if integral:
         ok, value = preprocessor._evaluate_static_integral_expression(expression)
         if ok and isinstance(value, int) and not isinstance(value, bool):
             if array_bound and value > 0:
                 # An array bound converts to the size type; only its value matters.
                 return str(value)
-            suffix = _LITERAL_SUFFIX.get(definition.value_type)
+            suffix = _LITERAL_SUFFIX.get(declared_type)
             if suffix is not None and (suffix == "" or value >= 0):
                 literal = f"{value}{suffix}"
                 return f"({literal})" if value < 0 else literal
             return f"{value_type}({value})"
+        if before_instantiation and "::" not in expression and "<" not in expression:
+            return None
+    if _is_construction_of(preprocessor, expression, value_type):
+        return expression
     return f"{value_type}({expression})"
 
 
@@ -217,25 +339,72 @@ def fold_boolean_variable_templates(preprocessor, code: str) -> str:
     return preprocessor._apply_text_replacements(code, replacements)
 
 
+class VariableTemplateValues:
+    """The value variable templates of a program, for the text of each template instance as it is written.
+
+    ``rank<T>`` with ``Rank<T>::value`` as its value needs an instance of ``Rank``, and ``if constexpr (rank<T> > 1)``
+    needs the number, so neither can wait until every template has its instances.
+    """
+
+    def __init__(self, preprocessor, code: str = ""):
+        self.preprocessor = preprocessor
+        self.templates = (
+            find_value_variable_templates(preprocessor, code) if code else {}
+        )
+        self._use = _uses_of(self.templates) if self.templates else None
+
+    def expand(self, text: str) -> str:
+        if self._use is None:
+            return text
+        for _ in range(_NESTED_VALUES):
+            if self._use.search(text) is None:
+                break
+            expanded = _materialize_values_once(
+                self.preprocessor, text, self.templates, before_instantiation=True
+            )
+            if expanded == text:
+                break
+            text = expanded
+        return text
+
+
 def materialize_value_variable_templates(preprocessor, code: str) -> str:
-    templates = find_value_variable_templates(preprocessor, code)
-    if not templates:
-        return code
-    ignored = preprocessor._find_comment_and_literal_spans(code)
-    template_spans = preprocessor._find_template_declaration_spans(code)
-    pattern = re.compile(
+    """``code`` with each concrete use of its value variable templates replaced by the value it has there."""
+    # A value can name the next one, as `fact<N - 1>` in `fact<N>` does.
+    for _ in range(_NESTED_VALUES):
+        templates = find_value_variable_templates(preprocessor, code)
+        if not templates:
+            break
+        materialized = _materialize_values_once(preprocessor, code, templates)
+        if materialized == code:
+            break
+        code = materialized
+    return code
+
+
+def _uses_of(templates: Dict[str, List[ValueVariableTemplate]]) -> "re.Pattern[str]":
+    return re.compile(
         r"(?<![\w.])(?:(?:[A-Za-z_]\w*)?\s*::\s*)*\b(?P<name>"
         + any_name(sorted(templates))
         + r")\s*<"
     )
+
+
+def _materialize_values_once(
+    preprocessor,
+    code: str,
+    templates: Dict[str, List[ValueVariableTemplate]],
+    before_instantiation: bool = False,
+) -> str:
+    ignored = preprocessor._find_comment_and_literal_spans(code)
+    template_spans = preprocessor._find_template_declaration_spans(code)
     replacements = []
-    for match in pattern.finditer(code):
+    for match in _uses_of(templates).finditer(code):
         start = match.start()
         if preprocessor._containing_span(start, ignored) is not None:
             continue
         if preprocessor._containing_span(start, template_spans) is not None:
             continue
-        definition = templates[match.group("name")]
         angle_start = match.end() - 1
         angle_end = preprocessor._find_matching_angle(code, angle_start)
         if angle_end is None:
@@ -245,19 +414,19 @@ def materialize_value_variable_templates(preprocessor, code: str) -> str:
             for argument in preprocessor._split_top_level_commas(
                 code[angle_start + 1 : angle_end]
             )
+            if argument.strip()
         ]
-        if len(arguments) != len(definition.parameters) or not all(arguments):
+        chosen = _chosen_definition(
+            preprocessor, templates[match.group("name")], arguments, code, start
+        )
+        if chosen is None:
             continue
         before = code[:start].rstrip()
         after = code[angle_end + 1 :].lstrip()
         array_bound = before.endswith("[") and after.startswith("]")
-        replacements.append(
-            (
-                start,
-                angle_end + 1,
-                _render_value(preprocessor, definition, arguments, array_bound),
-            )
-        )
+        value = _render_value(preprocessor, *chosen, array_bound, before_instantiation)
+        if value is not None:
+            replacements.append((start, angle_end + 1, value))
     if not replacements:
         return code
     return preprocessor._apply_text_replacements(code, replacements)

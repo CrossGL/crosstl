@@ -35,6 +35,7 @@ from ..metadata_preconditions import (
 from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
+from ..semantics.hub_types import iter_functions
 from ..semantics.opengl_nonuniform_blocks import select_nonuniform_blocks
 from ..semantics.pointer_addresses import refuse_left_addresses
 from ..semantics.structured_buffer_counters import (
@@ -1452,7 +1453,39 @@ class OpenGLProgramStructureMixin:
                 names.add(generic_function_definition_name(self, name))
         return names
 
+    def uncalled_functions_of_skipped_members(self, program):
+        """The names of functions that no stage reaches and that call a member function which is left out for that."""
+        reachable_names = self.glsl_stage_reachable_function_names
+        if reachable_names is None:
+            return set()
+        functions = [
+            function
+            for function in iter_functions(program)
+            if function.name not in reachable_names
+            and not function_stage_name(function)
+        ]
+        skipped = {
+            function.name
+            for function in functions
+            if self.should_skip_unreachable_lowered_member_helper(function)
+        }
+        callers = {}
+        for function in functions if skipped else ():
+            for node in self.entry_code_nodes(function):
+                if isinstance(node, FunctionCallNode):
+                    callers.setdefault(self.function_call_name(node), set()).add(
+                        function.name
+                    )
+        found, pending = set(), list(skipped)
+        while pending:
+            for name in callers.get(pending.pop(), set()) - found:
+                found.add(name)
+                pending.append(name)
+        return found
+
     def should_skip_unreachable_lowered_member_helper(self, func):
+        if getattr(func, "name", None) in self.glsl_functions_of_skipped_members:
+            return True
         reachable_names = self.glsl_stage_reachable_function_names
         if reachable_names is None:
             return False

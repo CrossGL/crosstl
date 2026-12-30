@@ -370,8 +370,8 @@ def evaluate_literal_int_expression(
 
     if "Constructor" in class_name:
         return _evaluate_literal_int_constructor(
-            getattr(expr, "constructor_type", None),
-            getattr(expr, "arguments", []),
+            getattr(expr, "constructor_type", getattr(expr, "vector_type", None)),
+            getattr(expr, "arguments", getattr(expr, "args", [])),
             constants,
         )
 
@@ -592,6 +592,13 @@ def _coerce_literal_int(type_name, value) -> Optional[int]:
     """Return an integer value when the target type preserves integer indexing."""
     if value is None:
         return None
+    if type_name == "bool":
+        return int(value != 0)
+    bits = _narrow_integer_bits(type_name)
+    if bits is not None:
+        signed = _is_signed_integer_scalar_type(type_name)
+        if not -(signed << (bits - 1)) <= value < 1 << (bits - signed):
+            return None
     if isinstance(value, _UnsignedLiteralInt) and type_name in ("int", "i32"):
         return int(value) if value < 2**31 else None
     if _is_signed_integer_scalar_type(type_name):
@@ -600,6 +607,18 @@ def _coerce_literal_int(type_name, value) -> Optional[int]:
         # Preserve unsigned provenance for direct fixed extents. Arithmetic
         # has a value only where no unsigned type wraps.
         return _UnsignedLiteralInt(value) if value >= 0 else None
+    return None
+
+
+def _narrow_integer_bits(type_name) -> Optional[int]:
+    """The width of an 8- or 16-bit integer type, whose values a cast can change."""
+    normalized = "".join(str(type_name or "").split()).lower()
+    if normalized in ("i8", "u8", "int8_t", "uint8_t") or normalized.endswith("char"):
+        return 8
+    if normalized in ("i16", "u16", "int16_t", "uint16_t") or normalized.endswith(
+        "short"
+    ):
+        return 16
     return None
 
 

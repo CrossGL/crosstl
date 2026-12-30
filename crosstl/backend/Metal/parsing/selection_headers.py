@@ -99,12 +99,17 @@ class MetalSelectionHeaderMixin:
             self.current_token = self.tokens[position]
 
     def is_condition_declaration(self):
-        """Whether the condition is ``T x = ...``: a name after a type, not the assignment ``x = ...``."""
-        equals = self.selection_header_token("EQUALS")
+        """Whether the condition is ``T x = ...`` or ``T x{...}``: a name after a type, not the assignment ``x = ...``."""
+        name_end = self.selection_header_token("EQUALS")
+        operators = _MEMBER_ACCESS
+        if name_end is None:
+            name_end = self.selection_header_token("LBRACE")
+            # ``flags & Mask{1}.bits`` is an expression.
+            operators = _MEMBER_ACCESS | {"MULTIPLY", "BITWISE_AND"}
         return (
-            equals is not None
-            and equals - self.pos >= 2
-            and self.tokens[equals - 2][0] not in _MEMBER_ACCESS
+            name_end is not None
+            and name_end - self.pos >= 2
+            and self.tokens[name_end - 2][0] not in operators
             and self.is_declaration_start()
         )
 

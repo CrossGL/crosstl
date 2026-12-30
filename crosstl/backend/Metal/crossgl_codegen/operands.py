@@ -22,6 +22,7 @@ from ..MetalAst import (
 )
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
+from ..scoped_member_types import member_alias_target
 from .support import MetalAddressProvenanceError
 
 
@@ -494,12 +495,13 @@ class MetalOperandMixin:
             if struct_name in self.ambiguous_struct_names:
                 return None
             struct_node = self.struct_declarations.get(struct_name)
-            aliases = [
-                alias
-                for alias in getattr(struct_node, "type_aliases", None) or ()
-                if getattr(alias, "name", None) == member
-            ]
-            if len(aliases) != 1:
+            target = member_alias_target(struct_node, member)
+            if target is None:
                 return None
-            current = str(self.resolve_type_alias(aliases[0].alias_type)).strip()
+            nested = f"{struct_name}::{target}"
+            current = (
+                nested
+                if nested in self.struct_declarations
+                else str(self.resolve_type_alias(target)).strip()
+            )
         return current

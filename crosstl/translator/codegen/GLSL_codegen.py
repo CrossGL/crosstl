@@ -2910,8 +2910,12 @@ class GLSLCodeGen(
             )
         self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
+        self.glsl_functions_of_skipped_members = set()
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
             ast, target_stage
+        )
+        self.glsl_functions_of_skipped_members = (
+            self.uncalled_functions_of_skipped_members(ast)
         )
         self.global_type_aliases = self.collect_glsl_type_aliases(ast)
         self.current_type_aliases = dict(self.global_type_aliases)

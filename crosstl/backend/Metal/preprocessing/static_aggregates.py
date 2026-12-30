@@ -13,10 +13,10 @@ from typing import (
 
 from ..concrete_free_operators import materialize_concrete_free_operators
 from ..free_operator_names import (
-    COMPOUND_OPERATORS,
     OPERATOR_HELPER_PREFIX,
     OPERATOR_TOKEN,
     operator_label,
+    updates_its_operand,
 )
 from ..generic_free_operators import generic_operand_structures
 from ..integral_constant_locals import (
@@ -1018,7 +1018,7 @@ class MetalStaticAggregateMixin:
         parameter_types: Sequence[str],
         body: str,
     ) -> Optional[Tuple[str, str, Tuple[str, ...]]]:
-        """Return a materialized ``operator op=`` that updates and returns a copy.
+        """Return a materialized ``operator op=``, or a prefix ``operator++``, that updates and returns a copy.
 
         MLX's complex ``operator+=`` takes ``thread complex_t<T>& a`` and a
         value ``b``, updates ``a`` member by member and returns ``a``. With a
@@ -1035,12 +1035,13 @@ class MetalStaticAggregateMixin:
         declarations = [
             item.strip() for item in self._split_top_level_commas(parameters)
         ]
-        if len(names) != 2 or len(declarations) != 2 or len(parameter_types) != 2:
+        if not len(names) == len(declarations) == len(parameter_types) in (1, 2):
             return None
         reference = re.fullmatch(
             r"(?:thread\s+)?(?P<type>[A-Za-z_]\w*)\s*&", parameter_types[0].strip()
         )
-        if reference is None or "&" in parameter_types[1] or "*" in parameter_types[1]:
+        values = parameter_types[1:]
+        if reference is None or any("&" in v or "*" in v for v in values):
             return None
         value_type = reference.group("type")
         returned = re.fullmatch(
@@ -1058,8 +1059,8 @@ class MetalStaticAggregateMixin:
         if re.search(rf"&\s*{re.escape(names[0])}\b", masked):
             # A body that takes the parameter's address could leak the copy.
             return None
-        rendered = f"{value_type} {names[0]}, {declarations[1]}"
-        return value_type, rendered, (value_type, parameter_types[1])
+        rendered = ", ".join([f"{value_type} {names[0]}", *declarations[1:]])
+        return value_type, rendered, (value_type, *values)
 
     def _free_operator_helper_name(
         self, operator: str, parameter_types: Sequence[str]
@@ -1234,7 +1235,9 @@ class MetalStaticAggregateMixin:
                         rf"\b{re.escape(source_name)}\s*<", parameter_type
                     ):
                         continue
-                    if definition.operator in COMPOUND_OPERATORS:
+                    if updates_its_operand(
+                        definition.operator, len(definition.parameter_types)
+                    ):
                         # ``thread complex_t<T>& a`` binds ``T`` through the
                         # referenced type; the value form drops the reference.
                         parameter_type = re.sub(
@@ -1310,7 +1313,9 @@ class MetalStaticAggregateMixin:
                 )
                 if _FREE_OPERATOR_NAME_RE.search(body):
                     continue
-                if definition.operator in COMPOUND_OPERATORS:
+                if updates_its_operand(
+                    definition.operator, len(definition.parameter_types)
+                ):
                     value_form = self._compound_free_operator_value_form(
                         return_type, parameters, parameter_types, body
                     )

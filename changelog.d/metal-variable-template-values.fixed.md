@@ -1,0 +1,3 @@
+- Metal: read variable templates with any declared type, default arguments, partial and explicit specializations, and values that name other variable templates, such as `rank<T>` and `factorial<N>`. They were refused, or left as undeclared names.
+- Metal: read `Rank<float3>::value` where a partial specialization `Rank<vec<T, N>>` gives the value.
+- Evaluate casts of numbers in constant conditions, such as `if constexpr (int(2) > 1)`.
