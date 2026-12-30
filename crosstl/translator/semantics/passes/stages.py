@@ -47,6 +47,7 @@ from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_triangle_corners import write_hlsl_triangle_corners
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
+from ..host_found_functions import drop_host_function_attributes
 from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
 from ..inout_stage_parameters import (
@@ -121,6 +122,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
+    drop_host_function_attributes(program, report.target)
     drop_empty_stage_structures(program, report.target)
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)

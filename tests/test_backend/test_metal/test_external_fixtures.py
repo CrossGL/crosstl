@@ -2239,12 +2239,14 @@ EXTERNAL_FIXTURES = [
         "source_path": "MetalRipple/RippleEffect/Ripple.metal",
         "roundtrip": True,
         "contains": [
-            "sampler2D layer",
-            "f16vec4 color = texture(layer, newPosition);",
+            "SwiftUI_Layer layer",
+            # A layer turns a position in its view into one in its texture.
+            "vec2 uv = clamp(fma(vec2(p.x), self.info[0], fma(vec2(p.y), self.info[1], self.info[2])), self.info[3], self.info[4]);",
+            "f16vec4 color = SwiftUI_Layer__sample(layer, newPosition);",
         ],
         "not_contains": [
             "SwiftUI::Layer",
-            "texture(layer, newPosition, )",
+            "#include <SwiftUI",
         ],
         "source": (
             """

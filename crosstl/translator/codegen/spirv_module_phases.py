@@ -21,6 +21,7 @@ from .generic_function_utils import (
 from .spirv_entry_bindings import entry_buffer_table_bindings
 from .spirv_entry_workgroup_sizes import plan_entry_workgroup_sizes
 from .spirv_fragment_interlock import plan_fragment_interlock
+from .spirv_library_linkage import external_function_names
 from .spirv_mesh_builtins import is_glsl_mesh_builtin_output_declaration
 from .workgroup_size_extents import EXTENT_CONSTANT_ATTRIBUTE, WORKGROUP_SIZE_BUILTIN
 
@@ -39,6 +40,7 @@ class SpirvModulePhaseMixin:
         self.emit("; Schema: 0")
 
         self.emit("OpCapability Shader")
+        self.external_function_names = external_function_names(ast)
 
         self.glsl_std450_id = self.get_id()
         self.emit(f'%{self.glsl_std450_id} = OpExtInstImport "GLSL.std.450"')

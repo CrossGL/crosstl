@@ -44,7 +44,7 @@ from .metal_array_copies import (
 )
 from .metal_grid_quads import metal_grid_quad_lane_requirements
 from .metal_imageblocks import metal_pixel_format_type, with_raster_order_group
-from .metal_library_structs import is_metal_library_struct
+from .metal_library_structs import SWIFT_UI_LAYER, is_metal_library_struct
 from .metal_member_attributes import attach_member_attributes
 from .metal_nested_stage_io import collect_metal_nested_stage_io_member_lowerings
 from .metal_render_walks import names_identifier_class
@@ -148,6 +148,9 @@ class MetalStageIOStructMixin:
         if is_metal_library_struct(node):
             # <metal_stdlib> declares it; a second declaration is ambiguous.
             return None
+        if node.name == SWIFT_UI_LAYER and self.takes_swift_ui_layers:
+            alias = f"using {node.name} = SwiftUI::Layer;\n"
+            return {"name": node.name, "dependencies": set(), "code": alias}
         if node.name in self.glsl_buffer_block_struct_names:
             code = self.glsl_buffer_block_diagnostic("Metal", node.name, None, None)
             code += self.unsupported_glsl_buffer_block_struct_placeholder(

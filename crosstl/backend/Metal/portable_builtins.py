@@ -32,7 +32,10 @@ from typing import Any
 
 from ...translator.semantics.metal_half_unpacks import METAL_HALF_UNPACKS
 from .library_call_result_types import PACKING_RESULT_TYPES
-from .scalar_library_arguments import convert_scalar_library_arguments
+from .scalar_library_arguments import (
+    convert_scalar_library_arguments,
+    widen_scalar_library_arguments,
+)
 
 __all__ = [
     "METAL_RENAMED_FUNCTIONS",
@@ -92,6 +95,13 @@ def renamed_metal_function(converter: Any, name: Any) -> str | None:
     """The CrossGL name of a Metal library function CrossGL spells differently, or None."""
     library_name = _library_name(converter, name)
     return None if library_name is None else METAL_RENAMED_FUNCTIONS.get(library_name)
+
+
+def with_vector_arguments(converter: Any, expr: Any) -> Any:
+    """The call ``expr`` with a vector for each number that a Metal library function takes as one."""
+    return widen_scalar_library_arguments(
+        converter, _library_name(converter, expr.name), expr
+    )
 
 
 def _median_helper(converter: Any, expr: Any) -> str:

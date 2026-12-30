@@ -219,9 +219,6 @@ METAL_TO_CROSSGL_TYPES = {
     "depth2d_ms<float>": "texture2DMS",
     "depth2d_ms_array": "texture2DMSArray",
     "depth2d_ms_array<float>": "texture2DMSArray",
-    # SwiftUI layer-effect shaders expose the rendered layer as a
-    # sampler-like object with sample(coord) syntax.
-    "SwiftUI::Layer": "sampler2D",
     # RealityKit custom material shaders use framework-scoped opaque
     # parameter types with no direct CrossGL namespace syntax.
     "realitykit::surface_parameters": "surface_parameters",
