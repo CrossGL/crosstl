@@ -1,4 +1,4 @@
-"""The output structure an entry point writes through an ``out`` parameter, returned for GLSL.
+"""The output structure an entry point writes through an ``out`` parameter, returned for GLSL, SPIR-V, Metal and WGSL.
 
 HLSL and CrossGL let an entry point deliver its outputs through a parameter:
 
@@ -11,8 +11,8 @@ HLSL and CrossGL let an entry point deliver its outputs through a parameter:
                                                            return o;
                                                        }
 
-GLSL output declares the members of a returned structure as ``out`` variables, but it took those of every structure
-parameter as inputs. For the GLSL targets, a vertex or fragment entry that returns nothing and has one such parameter
+Their generators declare the members of a returned structure as outputs, but they took those of every structure
+parameter as inputs. For these targets, a vertex or fragment entry that returns nothing and has one such parameter
 returns the structure instead.
 """
 
@@ -20,14 +20,17 @@ from __future__ import annotations
 
 from .. import ast as A
 from .rewrite import child_slots, get_child
+from .stage_varyings import SPIRV_TARGETS
 from .written_stage_inputs import TARGETS, _entries, _lower_names
 
 __all__ = ["return_output_structures"]
 
+_TARGETS = TARGETS | SPIRV_TARGETS | {"metal", "wgsl"}
+
 
 def return_output_structures(program, target) -> None:
-    """Return the ``out`` structure of each entry point of ``program`` for the GLSL targets."""
-    if str(target or "").lower() not in TARGETS or not isinstance(
+    """Return the ``out`` structure of each entry point of ``program`` for the targets that need it so."""
+    if str(target or "").lower() not in _TARGETS or not isinstance(
         program, A.ShaderNode
     ):
         return
