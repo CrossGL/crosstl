@@ -397,6 +397,9 @@ class Result:
     sources: tuple[str, str] = field(default=(), compare=False, repr=False)
     # The runtime :mod:`.execution` ran both on, when it did.
     runtime: str = ""
+    # A verified native run where the compiler listing proved the translation
+    # unsafe before dispatch. It cannot contribute a paired execution.
+    withheld: str = field(default="", kw_only=True)
     # The language a cell of the translation matrix (:mod:`.pairs`) translates the feature's native probe into; empty
     # for a row's result, whose translation is in the feature's own language.
     into: str = ""
