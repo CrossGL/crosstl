@@ -78,7 +78,7 @@ struct float3x4 {
 };
 
 inline bool all(int3 v) { return v.x && v.y && v.z; }
-inline float abs(float a) { return std::fabs(a); }
+using std::abs;
 inline float3 abs(float3 a) { return float3{std::fabs(a.x), std::fabs(a.y), std::fabs(a.z)}; }
 inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }

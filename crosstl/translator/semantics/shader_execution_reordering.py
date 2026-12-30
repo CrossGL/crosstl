@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .hlsl_ray_interfaces import _transform
 from .hub_types import call_name, iter_functions
 from .rewrite import is_pure, pure_user_function_names
 
@@ -114,24 +115,39 @@ def _called_outside_ray_generation(program) -> bool:
 def _leave_out_reorder_calls(program):
     """Remove the reorder calls of ``program``, and keep what their operands do besides having a value."""
     pure = pure_user_function_names(list(iter_functions(program)))
+
+    def effects(call):
+        if (
+            isinstance(call, A.FunctionCallNode)
+            and call_name(call) in REORDER_THREAD_CALLS
+        ):
+            return [
+                argument for argument in call.arguments if not is_pure(argument, pure)
+            ]
+        return None
+
     for block in list(program.walk()):
         if not isinstance(block, A.BlockNode):
             continue
         statements = []
         for statement in block.statements:
-            call = getattr(statement, "expression", None)
-            if (
-                isinstance(call, A.FunctionCallNode)
-                and call_name(call) in REORDER_THREAD_CALLS
-            ):
-                statements.extend(
-                    A.ExpressionStatementNode(argument)
-                    for argument in call.arguments
-                    if not is_pure(argument, pure)
-                )
+            arguments = effects(getattr(statement, "expression", None))
+            if arguments is not None:
+                statements.extend(A.ExpressionStatementNode(arg) for arg in arguments)
             else:
                 statements.append(statement)
         block.statements[:] = statements
+
+    # Calls in a loop update or comma expression must stay at their evaluation site.
+    def keep_effects(node):
+        arguments = effects(node)
+        if arguments is None:
+            return None
+        if not arguments:
+            return A.LiteralNode(0, A.PrimitiveType("int"))
+        return arguments[0] if len(arguments) == 1 else A.CommaExpressionNode(arguments)
+
+    _transform(program, keep_effects)
 
 
 def refuse_shader_execution_reordering(program, target) -> None:

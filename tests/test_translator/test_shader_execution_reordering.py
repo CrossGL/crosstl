@@ -130,6 +130,34 @@ void main() {
     assert "twice(" not in kernel and "Reorder" not in kernel
 
 
+@pytest.mark.parametrize("saved", [False, True])
+def test_metal_keeps_reorder_effects_in_loop_updates_and_comma_expressions(
+    tmp_path, saved
+):
+    path = tmp_path / "reorder.hlsl"
+    path.write_text(
+        """RWStructuredBuffer<uint> outp : register(u0);
+[shader("raygeneration")]
+void main() {
+    uint i = 0, sum = 0;
+    for (; i < 3; dx::MaybeReorderThread(i++, 1)) sum += i;
+    sum += (dx::MaybeReorderThread(i++, 1), i);
+    outp[0] = sum;
+}
+""",
+        encoding="utf-8",
+    )
+    if saved:
+        source = crosstl.translate(str(path), backend="cgl", format_output=False)
+        path = path.with_suffix(".cgl")
+        path.write_text(source, encoding="utf-8")
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "MaybeReorderThread" not in metal
+    assert "for (; i < 3; i++)" in metal
+    assert "sum += ((i++), i);" in metal
+    assert metal.count("i++") == 2
+
+
 def test_metal_refuses_a_reorder_call_in_another_stage(tmp_path):
     path = tmp_path / "reorder.hlsl"
     path.write_text(
