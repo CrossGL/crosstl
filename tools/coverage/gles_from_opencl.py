@@ -15,7 +15,7 @@ from . import gles_opencl_functions
 from . import gles_opencl_ids as ids
 from . import gles_opencl_shared as exchanges
 from . import gles_opencl_uniforms as uniforms
-from . import opencl_atomics, opencl_compute, webgl
+from . import opencl_atomics, opencl_compute, scalar_operators, webgl
 from .model import PAIR, Feature
 
 DEVICES = (opencl_compute.RUNTIME, gles_compute.RUNTIME)
@@ -121,6 +121,9 @@ def accepts(row):
     if row.feature.category != "function":
         if not row.direct or row.direct.feature != row.feature:
             return False
+        # Validate the extra wraparound stores as fixed per-invocation
+        # blocks. Both workers still receive the original source.
+        native = scalar_operators.block_stores(native, row.feature.name)
         # Only a standalone scalar kernel admits a different expression
         # for an independently checked readback. A program with a prelude
         # must keep every helper and constant, even if the entry alone fits.
@@ -155,6 +158,8 @@ def _per_invocation(body):
 
 
 def _interface(source, name, *, wide=False):
+    if name == "unsigned-wraparound":
+        return opencl_compute._interface(_entry(source), name=name)
     if name in uniforms.GROUPS:
         return uniforms.inputs(name), "float"
     if name in records.GROUPS:
@@ -200,6 +205,8 @@ def _interface(source, name, *, wide=False):
 def _count(name):
     from .execution import THREADS
 
+    if name == "unsigned-wraparound":
+        return 4 * THREADS
     if name in uniforms.GROUPS:
         return uniforms.UPLOADS * THREADS
     if name in records.GROUPS:
@@ -244,8 +251,6 @@ def _inputs(names, name, *, wide=False, from_es=False):
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
         f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
         if name in {"unsigned-comparison", "unsigned-division"}:
-            from . import scalar_operators
-
             scalar_operators.seed(name, k, execution.THREADS)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
     return buffers, initial
@@ -282,9 +287,7 @@ def scalar_words(feature):
 
     from . import execution
 
-    if feature.name == "unsigned-division":
-        from . import scalar_operators
-
+    if feature.name in ("unsigned-division", "unsigned-wraparound"):
         (samples,), _ = _inputs(("iin",), feature.name)
         return scalar_operators.expected(feature.name, samples, execution.THREADS)
 
@@ -456,6 +459,7 @@ def dispatch(driver, identity, job):
     if wide:
         address = ids.ES_INDEX if job.get("native") else ids.ES_TRANSLATED_INDEX
     before, index, body = source.partition(address)
+    body = scalar_operators.block_stores(body, job["feature"])
     if (
         not index
         or not before.startswith(version_line)

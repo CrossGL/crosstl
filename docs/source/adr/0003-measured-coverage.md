@@ -127,6 +127,13 @@ independently computes the small quotient and remainder, adding 16 only for a
 negative signed input. A raster row without a repeated sample keeps its original
 inputs.
 
+Unsigned wraparound reads the full sum, product and difference through four
+exact 24-bit integers. The first component preserves the old answer on all
+sixteen inputs. The remaining components expose the low 24 bits of each of
+the product and difference, and the remaining high bits. The compute rows
+use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
+input. The host computes each result modulo 2³² before checking every word.
+
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
 Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
