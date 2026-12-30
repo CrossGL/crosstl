@@ -308,7 +308,9 @@ def carry_clip_distances(program, source, target) -> None:
         interfaces.role = role
         for function, functions, structs in _entries(program, frozenset({stage})):
             if function.body is not None:
-                interfaces.flatten(function, functions, structs, parameters=role == "input")
+                interfaces.flatten(
+                    function, functions, structs, parameters=role == "input"
+                )
                 _separate_parameters(function, role, interfaces.varyings)
     interfaces.role = "output"
     for stage in stages(program):
