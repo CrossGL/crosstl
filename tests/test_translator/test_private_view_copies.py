@@ -6,7 +6,11 @@ See :mod:`crosstl.translator.semantics.private_view_copies`.
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.directx_values import (
+    DirectXPrivatePointerParameterError,
+)
 from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParameterError
+from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from tests.kernel_value_helpers import kernel_values
 
 HELPERS = """
@@ -20,6 +24,11 @@ __device__ int last(const uint8_t* bytes) { const uint8_t* end = bytes + 3; retu
 __device__ int through(const uint8_t* bytes) { return last(bytes) + bytes[0]; }
 __device__ void clear(uint8_t* bytes) { bytes[1] = 0; }
 __global__ void k(float* o, const uint32_t* x) { int i = blockIdx.x; int v[2]; v[0] = 1; v[1] = 10; """
+REFUSALS = (
+    DirectXPrivatePointerParameterError,
+    OpenGLPrivatePointerParameterError,
+    PointerReinterpretationError,
+)
 # ``x`` holds the bytes 0 to 7, and four groups run.
 CASES = {
     "pointers beside one another": (
@@ -90,6 +99,23 @@ def test_a_view_that_shares_a_write_is_no_copy(tmp_path, body):
     assert "aux_view" not in code
 
 
+def _saved_address(before, after):
+    helpers = """
+    __device__ void put(uint32_t& a, uint32_t v) { a = v; }
+    __device__ void change(uint32_t* a, uint32_t v) { a[0] = v; }
+    """
+    source = HELPERS.replace("__global__", helpers + "__global__")
+    return source + f"""
+        uint32_t aux[1]; aux[0] = x[0];
+        {before}
+        const uint8_t* sc = (const uint8_t*) aux;
+        {after}
+        o[i] = through(sc);
+    }}
+    """
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "slang", "vulkan", "wgsl"])
 @pytest.mark.parametrize(
     "before, after",
     [
@@ -98,28 +124,23 @@ def test_a_view_that_shares_a_write_is_no_copy(tmp_path, body):
         ("uint32_t* saved = &aux[0];", "*saved = x[1];"),
         ("uint32_t* saved; saved = aux;", "*saved = x[1];"),
         ("uint32_t* a = aux; uint32_t* saved = a + 0;", "saved[0] = x[1];"),
-        ("uint8_t* saved = (uint8_t*) aux;", "saved[0] = 18;"),
         ("uint32_t* saved = aux;", "change(saved, x[1]);"),
         ("", "put(aux[0], x[1]);"),
     ],
 )
-def test_a_saved_address_can_change_the_view(tmp_path, before, after):
-    helpers = """
-    __device__ void put(uint32_t& a, uint32_t v) { a = v; }
-    __device__ void change(uint32_t* a, uint32_t v) { a[0] = v; }
-    """
-    source = HELPERS.replace("__global__", helpers + "__global__")
-    source += f"""
-        uint32_t aux[1]; aux[0] = x[0];
-        {before}
-        const uint8_t* sc = (const uint8_t*) aux;
-        {after}
-        o[i] = through(sc);
-    }}
-    """
+def test_a_saved_address_can_change_the_view(tmp_path, before, after, target):
+    source = _saved_address(before, after)
+    buffers = [("f", [0.0] * 4), ("I", [0x03020100, 0x07060504])]
+    values = kernel_values(tmp_path, source, target, buffers, 4, suffix=".cu")
+    # A snapshot of the array would give 3, the sum before the write.
+    assert values[0] == [11.0] * 4
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "slang", "vulkan", "wgsl"])
+def test_two_views_of_which_one_writes_are_refused(tmp_path, target):
     path = tmp_path / "kernel.cu"
-    path.write_text(source)
-    # A snapshot here used to return 3, the sum before the write. Without
-    # the copy the ordinary pointer pass reports the unsupported escape.
-    with pytest.raises(OpenGLPrivatePointerParameterError, match="last.bytes"):
-        crosstl.translate(str(path), backend="opengl", format_output=False)
+    path.write_text(
+        _saved_address("uint8_t* saved = (uint8_t*) aux;", "saved[0] = 18;")
+    )
+    with pytest.raises(REFUSALS):
+        crosstl.translate(str(path), backend=target, format_output=False)

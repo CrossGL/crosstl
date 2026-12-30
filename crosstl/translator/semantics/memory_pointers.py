@@ -94,6 +94,7 @@ from .memory_places import (
 )
 from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
+from .memory_pointer_views import local_words
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
 from .memory_views import (
@@ -715,7 +716,7 @@ class PointerLowering:
                     for i, other in given.items()
                     if other is not None and callee.kinds[i] == "pointer"
                 ]
-                if roots.count(place.root) > 1:
+                if place.viewed or roots.count(place.root) > 1:
                     bound = self._bind_shared(instance, callee, name, place, holders)
                     bindings[name], types[name], places[index] = bound
                     continue
@@ -867,7 +868,10 @@ class PointerLowering:
         return binding, declared, place
 
     def _bind_shared(self, instance, callee, name, place, holders):
-        """Bind one of several pointers into one local variable: the first passes the variable, each its indices."""
+        """Bind a pointer that views a local variable as another type, or one of several into it.
+
+        The first passes the variable, each its indices.
+        """
         value_type = self._typed(instance, place.root, ())
         if (
             value_type is None
@@ -876,6 +880,8 @@ class PointerLowering:
             and not self.has_constant_size(value_type)
         ):
             raise _Unlowerable(name)
+        if place.viewed and word_kind(value_type) is None:
+            value_type = local_words(self, name, value_type)
         holder = holders.setdefault(place.root, name)
         binding = Binding("shared", holder, place.shape, self.types.key(value_type))
         binding = binding._replace(fixed=instance.is_fixed(place))

@@ -33,6 +33,7 @@ from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
 from ..empty_constructors import fill_empty_constructors
 from ..endless_generic_structs import refuse_endless_generic_structs
+from ..entry_named_structs import rename_entry_named_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
@@ -173,6 +174,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("SwitchNode",)):
         declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
+    rename_entry_named_structs(program, report.target)
     rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
