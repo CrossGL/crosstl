@@ -101,11 +101,18 @@ GEOMETRY_PROFILES = dict.fromkeys(
     ),
     GEOMETRY_CORE,
 )
-# Only three patch inputs are live. Optimize both sides before validating
-# so rust-gpu can fold a whole [Vec4; 32] parameter into three direct reads.
+# Optimize both sides before validation so rust-gpu can narrow a whole
+# [Vec4; 32] load to the two, three or four supplied patch inputs.
 EVALUATION_CORE = "vulkan1.1-tessellation-evaluation-opt1"
 EVALUATION_PROFILES = dict.fromkeys(
-    ("tessellation-evaluation", "tessellation-level-input", "tessellation-winding-cw"),
+    (
+        "tessellation-evaluation",
+        "tessellation-level-input",
+        "tessellation-winding-cw",
+        "tessellation-domain-quads",
+        "tessellation-domain-isolines",
+        "tessellation-point-mode",
+    ),
     EVALUATION_CORE,
 )
 DRAW_PROFILES = {

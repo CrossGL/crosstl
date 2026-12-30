@@ -9,7 +9,8 @@
 //   --draw-views renders one pass into three views, leaving the last row of each image clear.
 //   --draw-mesh runs one workgroup of a mesh shader, whose entry point is main too, in place of <vertex.spv>.
 // usage: vkrun --evaluate-triangles <vertex.spv> <fragment.spv> <evaluation-entry> <output> <control.spv> <evaluation.spv> <geometry.spv> [--vulkan-memory-model]
-//   Draw four patches with one triangle each. The geometry reader forwards the three evaluated positions.
+//   --evaluate-quads and --evaluate-isolines take the same arguments. Each draw supplies four
+//   three-point input patches. The control fixture determines the output count for each domain.
 // usage: vkrun --geometry-<input> <vertex.spv> <fragment.spv> <geometry-entry> <output> <geometry.spv> [--vulkan-memory-model]
 //   Draw four primitives. Each emits one point. A fixed fragment stage reads its position and reciprocal W.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
@@ -881,7 +882,8 @@ int main(int argc, char **argv) {
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
   const GeometryInput *primitive = argc > 1 ? geometry_input(argv[1]) : NULL;
-  const int evaluate = argc > 1 && !strcmp(argv[1], "--evaluate-triangles");
+  const int evaluate = argc > 1 && (!strcmp(argv[1], "--evaluate-triangles") ||
+      !strcmp(argv[1], "--evaluate-quads") || !strcmp(argv[1], "--evaluate-isolines"));
   if (primitive || evaluate) colors = 1;
   const int extra = evaluate ? 3 : capture || multisample || primitive;
   const int draw_parameters = capture && argc >= 8 && !strcmp(argv[argc - 1], "--draw-parameters");
