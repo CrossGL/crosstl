@@ -56,3 +56,20 @@ def test_a_late_use_does_not_rescan_the_same_statement_for_each_name(monkeypatch
     monkeypatch.setattr(uses, "identifier_uses", count)
     assert uses.unused_locals([*(local(name) for name in names), statement]) == {}
     assert calls == [statement]
+
+
+def test_a_shared_operand_is_visited_once_in_an_expression():
+    value = A.IdentifierNode("x")
+    for _ in range(12):
+        value = A.BinaryOpNode(value, "+", value)
+    assert list(uses.identifier_uses(value)) == ["x"]
+    assert uses.unused_locals([local("x"), local("y"), value]) == {1: "y"}
+
+
+def test_a_shared_operand_can_refer_to_different_declarations():
+    operand = A.IdentifierNode("x")
+    left = A.BlockNode([local("x"), local("a", operand)])
+    right = A.BlockNode([local("b", operand)])
+    branch = A.IfNode(A.IdentifierNode("flag"), left, right)
+    assert "x" not in uses.identifier_uses(left)
+    assert uses.unused_locals([local("x"), branch]) == {}

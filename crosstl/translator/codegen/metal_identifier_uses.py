@@ -50,39 +50,50 @@ def _block_uses(statements):
 
 
 def identifier_uses(node):
-    """Yield variable names, including words in expressions kept as text."""
-    if node is None:
-        return
-    if isinstance(node, str):
-        yield from _WORD.findall(node)
-    elif isinstance(node, IdentifierNode):
-        yield node.name
-    elif isinstance(node, VariableNode):
-        value = getattr(node, "initial_value", None)
-        if value is not None:
-            yield from identifier_uses(value)
-        elif (
-            getattr(node, "var_type", None) is None
-            and getattr(node, "vtype", None) is None
-        ):
-            yield node.name
-    elif isinstance(node, ArrayNode):
-        return
-    elif isinstance(node, dict):
-        for value in node.values():
-            yield from identifier_uses(value)
-    elif isinstance(node, (list, tuple, set)):
-        for value in node:
-            yield from identifier_uses(value)
-    elif hasattr(node, "__dict__"):
-        for key, value in vars(node).items():
-            if key in {"name", "type_name", "var_type", "vtype", "parent"}:
-                continue
-            if key in {"body", "if_body", "else_body", "statements"}:
-                if hasattr(value, "statements"):
-                    yield from _block_uses(value.statements)
+    """Yield names from one statement, including words in expressions kept as text.
+
+    A lowered expression can have several paths to the same operand. Visit
+    each node once here. Each nested statement starts a fresh walk because
+    the same operand can occur under a different declaration there.
+    """
+    pending = [node]
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if value is None:
+            continue
+        if isinstance(value, str):
+            yield from _WORD.findall(value)
+            continue
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, IdentifierNode):
+            yield value.name
+        elif isinstance(value, VariableNode):
+            initial = getattr(value, "initial_value", None)
+            if initial is not None:
+                pending.append(initial)
+            elif (
+                getattr(value, "var_type", None) is None
+                and getattr(value, "vtype", None) is None
+            ):
+                yield value.name
+        elif isinstance(value, ArrayNode):
+            continue
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple, set)):
+            pending.extend(value)
+        elif hasattr(value, "__dict__"):
+            for key, child in vars(value).items():
+                if key in {"name", "type_name", "var_type", "vtype", "parent"}:
                     continue
-                if isinstance(value, list):
-                    yield from _block_uses(value)
-                    continue
-            yield from identifier_uses(value)
+                if key in {"body", "if_body", "else_body", "statements"}:
+                    if hasattr(child, "statements"):
+                        yield from _block_uses(child.statements)
+                        continue
+                    if isinstance(child, list):
+                        yield from _block_uses(child)
+                        continue
+                pending.append(child)
