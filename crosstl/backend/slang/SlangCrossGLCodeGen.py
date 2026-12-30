@@ -1984,6 +1984,7 @@ class SlangToCrossGLConverter(
             function_names = self.function_name_map
             self.function_name_map = {**function_names, method.name: method.name}
             self.push_variable_type_scope(node.members)
+            self.variable_type_scopes[-1]["this"] = node.name
             try:
                 method_code = self.generate_function(method, indent=1)
             finally:
@@ -2723,6 +2724,8 @@ class SlangToCrossGLConverter(
 
         left = self.generate_expression(expr.args[0], is_main)
         right = self.generate_expression(expr.args[1], is_main)
+        if self.multiplies_vectors(expr.args):
+            return f"dot({left}, {right})"
         left = self.maybe_parenthesize_expression(expr.args[0], left)
         right = self.maybe_parenthesize_expression(expr.args[1], right)
         return f"({left} * {right})"
