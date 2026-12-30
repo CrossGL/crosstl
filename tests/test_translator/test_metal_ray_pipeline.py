@@ -205,6 +205,8 @@ def test_an_intersection_shader_returns_the_closest_hit_it_reports(tmp_path, nam
     ) in code
     assert "crossgl_report_hit(crossgl_ray, " in code
     assert "return crossgl_reported_hit(crossgl_carried, crossgl_ray);" in code
+    if name == "shader.cgl":
+        assert "main_report(lo, hi, id, crossgl_ray);" in code
     assert "ReportHit(" not in code
 
 

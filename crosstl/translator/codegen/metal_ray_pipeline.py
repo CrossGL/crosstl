@@ -674,7 +674,11 @@ class _Lowering:
             entry,
             [
                 _assign(_identifier(_STATE), _identifier(_INCOMING)),
-                _statement(_call(shader.name)),
+                _statement(
+                    _call(
+                        shader.name, *(_identifier(p.name) for p in shader.parameters)
+                    )
+                ),
                 A.ReturnNode(
                     _call(
                         "crossgl_reported_hit",
