@@ -49,6 +49,7 @@ _COMPARISONS = {
     "<=": lambda a, b: a <= b,
     ">=": lambda a, b: a >= b,
 }
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 _MAX_CALLS = 64
 
 
@@ -58,8 +59,8 @@ class _Unknown(Exception):
 
 def _bits(vtype):
     """``(bits, signed)`` of an integral type."""
-    words = [word for word in str(vtype).split() if word not in _QUALIFIERS]
-    name = " ".join(words)
+    name = _unqualified(vtype)
+    words = name.split()
     if name == "bool":
         return 1, False
     kind = promoted_type(name)
@@ -79,6 +80,10 @@ def _bits(vtype):
     if narrow is not None:
         return narrow, not any(word.startswith("u") for word in words)
     return 64 if "long" in kind else 32, not kind.startswith("unsigned")
+
+
+def _unqualified(vtype):
+    return " ".join(word for word in str(vtype).split() if word not in _QUALIFIERS)
 
 
 def is_integral(vtype):
@@ -133,23 +138,32 @@ def _computed(number, vtype):
     return convert(number, vtype), vtype
 
 
-def evaluate(node, lookup, functions=None):
+def evaluate(node, lookup, function=None):
     """``(value, type)`` of ``node``, an expression of the source program.
 
     ``None`` when it is not constant or names something that is not known here. ``lookup(name)`` gives the same for a
-    name. ``functions`` has the ``constexpr`` functions by name.
+    name. ``function(name)`` gives a ``constexpr`` function with the ``lookup`` and ``function`` of the place where it
+    is defined, or ``None``.
     """
     try:
-        return _Evaluator(lookup, functions or {}, 0).value(node)
+        return _Evaluator(lookup, function or (lambda name: None), 0).value(node)
     except _Unknown:
         return None
 
 
 class _Evaluator:
-    def __init__(self, lookup, functions, depth):
+    def __init__(self, lookup, function, depth, names=None):
         if depth > _MAX_CALLS:
             raise _Unknown
-        self.lookup, self.functions, self.depth = lookup, functions, depth
+        self.outer, self.function, self.depth = lookup, function, depth
+        # The parameters and variables of the function that is evaluated, for each block that is open.
+        self.scopes = [names or {}]
+
+    def lookup(self, name):
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope[name]
+        return self.outer(name)
 
     def value(self, node):
         if isinstance(node, bool):
@@ -162,10 +176,9 @@ class _Evaluator:
             return self.binary(node.op, node.left, node.right)
         if isinstance(node, TernaryOpNode):
             condition = self.value(node.condition)[0]
-            taken = self.value(node.true_expr if condition else node.false_expr)
-            return self.conditional(
-                taken, node.false_expr if condition else node.true_expr
-            )
+            number = self.value(node.true_expr if condition else node.false_expr)[0]
+            vtype = self.type_of(node)
+            return convert(number, vtype), vtype
         if isinstance(node, CastNode):
             return self.cast(node.target_type, node.expression)
         if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
@@ -244,23 +257,61 @@ class _Evaluator:
             raise _Unknown
         return _computed(results[operator], vtype)
 
-    def conditional(self, taken, other):
-        """The value ``taken`` in the type that it has together with the operand that is not evaluated."""
-        number, vtype = taken
-        try:
-            other_type = self.value(other)[1]
-        except _Unknown:
-            # ``c ? 1 / 0 : 5``: the type matters only where the value would change with it.
-            other_type = vtype
-            if number < 0 or number > 0x7FFFFFFF:
-                raise
-        if other_type == vtype:
-            return taken
-        common = arithmetic_type(vtype, other_type)
-        return convert(number, common), common
+    def type_of(self, node):
+        """The type of ``node``, which is not evaluated: ``true ? 0 : 1u / 0`` is an ``unsigned int`` ([expr.cond]p7)."""
+        if isinstance(node, UnaryOpNode):
+            if node.op == "!":
+                return "bool"
+            return self.arithmetic(self.type_of(node.operand))
+        if isinstance(node, BinaryOpNode):
+            if node.op in ("&&", "||") or node.op in _COMPARISONS:
+                return "bool"
+            if node.op not in _ARITHMETIC:
+                raise _Unknown
+            left = self.type_of(node.left)
+            if node.op in ("<<", ">>"):
+                return self.arithmetic(left)
+            return self.arithmetic(left, self.type_of(node.right))
+        if isinstance(node, TernaryOpNode):
+            left, right = self.type_of(node.true_expr), self.type_of(node.false_expr)
+            return left if left == right else self.arithmetic(left, right)
+        if isinstance(node, CastNode):
+            return _unqualified(node.target_type)
+        if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
+            name = node.name.strip()
+            if name in ("sizeof", "alignof"):
+                return UNSIGNED_LONG
+            known = self.function(name)
+            if known is not None:
+                return _unqualified(known[0].return_type)
+            return self.converted_type(node)
+        if isinstance(node, str) and self.lookup(node.strip()) is None:
+            kind = literal_type(node.strip())
+            if kind is not None:
+                return kind
+        return self.value(node)[1]
+
+    @staticmethod
+    def arithmetic(*types):
+        """The type of an operation on operands of ``types`` after their conversions."""
+        kinds = [promoted_type(vtype) for vtype in types]
+        kind = None if None in kinds else kinds[0]
+        for other in kinds[1:]:
+            kind = kind and arithmetic_type(kind, other)
+        if kind is None:
+            raise _Unknown
+        return kind
+
+    @staticmethod
+    def converted_type(node):
+        """The type that ``node``, written as a call such as ``short(3)``, converts its operand to."""
+        cast = _CAST_NAME.fullmatch(node.name.strip())
+        if cast is None or len(node.args or []) != 1:
+            raise _Unknown
+        return _unqualified(cast["cast"] or cast["name"])
 
     def cast(self, vtype, operand):
-        vtype = " ".join(word for word in str(vtype).split() if word not in _QUALIFIERS)
+        vtype = _unqualified(vtype)
         return convert(self.value(operand)[0], vtype), vtype
 
     def call(self, node):
@@ -275,46 +326,50 @@ class _Evaluator:
             if folded is None:
                 raise _Unknown
             return folded[0], UNSIGNED_LONG
-        function = self.functions.get(name.rsplit("::", 1)[-1])
-        if function is not None:
-            return self.returned(function, [self.value(item) for item in arguments])
-        cast = _CAST_NAME.fullmatch(name)
-        if cast is None or len(arguments) != 1:
-            raise _Unknown
-        return self.cast(cast["cast"] or cast["name"], arguments[0])
+        known = self.function(name)
+        if known is not None:
+            return self.returned(*known, [self.value(item) for item in arguments])
+        return self.cast(self.converted_type(node), arguments[0])
 
-    def returned(self, function, arguments):
-        """The value that a ``constexpr`` function returns ([dcl.constexpr])."""
+    def returned(self, function, lookup, functions, arguments):
+        """The value that a ``constexpr`` function returns ([dcl.constexpr]), whose names are those of its own place."""
         parameters = function.params or []
         if len(parameters) != len(arguments) or function.body is None:
             raise _Unknown
         names = {}
         for parameter, (number, _) in zip(parameters, arguments):
             vtype = parameter_type(parameter)
-            names[parameter_name(parameter)] = convert(number, vtype), vtype
-        inner = _Evaluator(
-            lambda name: names.get(name) or self.lookup(name),
-            self.functions,
-            self.depth + 1,
-        )
-        found = inner.run(function.body, names)
+            names[parameter_name(parameter)] = (
+                convert(number, vtype),
+                _unqualified(vtype),
+            )
+        found = _Evaluator(lookup, functions, self.depth + 1, names).run(function.body)
         if found is None:
             raise _Unknown
-        return convert(found[0], function.return_type), str(function.return_type)
+        return convert(found[0], function.return_type), _unqualified(
+            function.return_type
+        )
 
-    def run(self, statements, names):
-        """The value of the first ``return`` that ``statements`` reach. ``names`` are the variables of the function."""
+    def run(self, statements):
+        """The value of the first ``return`` that ``statements``, those of one block, reach."""
+        self.scopes.append({})
+        found = self.first_return(statements)
+        self.scopes.pop()
+        return found
+
+    def first_return(self, statements):
         for statement in statements if isinstance(statements, list) else [statements]:
             if isinstance(statement, ReturnNode):
                 return self.value(statement.value)
-            if isinstance(statement, VariableNode) and statement.name not in names:
+            if isinstance(statement, VariableNode) and statement.value is not None:
                 number, vtype = self.value(statement.value)
                 vtype = vtype if "auto" in str(statement.vtype) else statement.vtype
-                names[str(statement.name)] = convert(number, vtype), str(vtype)
+                declared = convert(number, vtype), _unqualified(vtype)
+                self.scopes[-1][str(statement.name)] = declared
             elif isinstance(statement, IfNode) and not statement.if_chain:
                 taken = self.value(statement.condition)[0]
                 branch = statement.if_body if taken else statement.else_body
-                found = None if branch is None else self.run(branch, names)
+                found = None if branch is None else self.run(branch)
                 if found is not None:
                     return found
             else:

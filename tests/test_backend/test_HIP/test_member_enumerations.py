@@ -95,6 +95,125 @@ CASES = {
         [240, 15],
     ),
 }
+
+# Where names are looked up ([basic.lookup]), and the type of an operand that is not evaluated ([expr.cond]p7).
+CASES |= {
+    "a name of the program beside a member": (
+        "constexpr int M = 6; struct S { int a = 1; enum { M = 3, C = ::M + 1 }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [7, 7],
+    ),
+    "a function that reads a name of the program": (
+        "constexpr int M = 6; constexpr int readM(int x) { return M + x; } struct S { int a = 1; enum { M = 3, C = readM(1) }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [7, 7],
+    ),
+    "a function named by the program scope": (
+        "constexpr int M = 6; constexpr int readM(int x) { return ::M + x; } struct S { int a = 1; enum { M = 3, C = ::readM(1) }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [7, 7],
+    ),
+    "an enumerator of the program beside a member": (
+        "enum G { M = 6 }; struct S { int a = 1; enum { M = 3, C = ::M + G::M + ::G::M }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [18, 18],
+    ),
+    "casts of a name of the program": (
+        "constexpr int M = 6; struct S { int a = 1; enum { M = 3, C = (short)::M + int(::M) }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [12, 12],
+    ),
+    "an unsigned operand that is not taken": (
+        "struct S { int a = 1; enum { C = (true ? 0 : 1u / 0) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "an unsigned first operand that is not taken": (
+        "struct S { int a = 1; enum { C = (false ? 1u / 0 : 0) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "a signed operand that is not taken": (
+        "struct S { int a = 1; enum { C = (true ? 0 : 1 / 0) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [0, 0],
+    ),
+    "a constant in an operand that is not taken": (
+        "constexpr unsigned U = 3; struct S { int a = 1; enum { C = (true ? 0 : U / 0) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "a shift that is not taken": (
+        "struct S { int a = 1; enum { C = (true ? 0 : 1u << 40) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "a choice that is not taken": (
+        "struct S { int a = 1; enum { C = (true ? 0 : false ? 1u / 0 : 3) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "a negation that is not taken": (
+        "struct S { int a = 1; enum { C = (true ? 0 : !(1u / 0)) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [0, 0],
+    ),
+    "a cast that is not taken": (
+        "struct S { int a = 1; enum { C = (true ? 0 : (unsigned)(1 / 0)) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "a size that is not taken": (
+        "struct S { int a = 1; enum { C = (true ? 0 : sizeof(int) / 0) - 2 > 0, D = 1 }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "a call that is not taken": (
+        "constexpr unsigned d(int x) { return 1u / x; } struct S { int a = 1; enum { C = (true ? 0 : d(0)) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "a recursive function": (
+        "constexpr unsigned d(int x) { return x == 0 ? 1 : 2 * d(x - 1); } struct S { int a = 1; enum { C = d(3) - 9 > 0, D = 4 }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 4],
+    ),
+    "an earlier enumerator that is not taken": (
+        "struct S { int a = 1; enum { B = 1u, C = (true ? 0 : B) - 2, D = C > 0 }; __device__ int f() { return C > 0; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::D;",
+        [1, 1],
+    ),
+    "variables in blocks of a function": (
+        "constexpr int M = 6; constexpr int g(int x) { int N = M; if (x > 0) { int M = 2; return M + N; } return M; } struct S { int a = 1; enum { M = 3, C = g(1) * 10 + g(0) }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [86, 86],
+    ),
+    "a variable that ends with its block": (
+        "constexpr int M = 6; constexpr int g(int x) { if (x > 0) { int M = 2; if (M > 5) { return 1; } } return M; } struct S { int a = 1; enum { M = 3, C = g(1) }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [6, 6],
+    ),
+    "a parameter named like a constant": (
+        "constexpr int M = 6; constexpr int g(int M) { return M + ::M; } struct S { int a = 1; enum { M = 3, C = g(1) }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [7, 7],
+    ),
+    "a function of another structure": (
+        "constexpr int g() { return 5; } struct O { int b; static constexpr int g() { return 9; } }; struct S { int a = 1; enum { M = 3, C = O::g() }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [9, 9],
+    ),
+    "a constant of the base and of the program": (
+        "constexpr int M = 6; struct B { int b = 1; enum { M = 8 }; }; struct S : B { int a = 1; enum { C = M * 10 + ::M }; __device__ int f() { return C; } };",
+        "S s{}; o[0] = s.f(); o[1] = S::C;",
+        [86, 86],
+    ),
+    "a template parameter named like a constant": (
+        "constexpr int M = 6; constexpr int g(int x) { return M + x; } template <int M> struct S { int a = 1; enum { C = ::M + M, D = g(M) }; __device__ int f() { return C; } };",
+        "S<4> s{}; o[0] = s.f(); o[1] = S<4>::D;",
+        [10, 10],
+    ),
+}
 RANGE = "return (A > 28) * 100 + (int)(C >> 28);"
 
 

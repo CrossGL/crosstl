@@ -125,6 +125,8 @@ class _Enumerations:
         self.program, self.refuse = program, refuse
         self.structs = _structures(program)
         self.functions, self.declared, self.members = {}, {}, {}
+        # The member functions of each structure, and those that it has from its bases.
+        self.methods, self.inherited = {}, {}
         self.values, self.pending = {}, set()
         # The enumerators of an enumeration, by the ``id`` of each of them.
         self.groups = {}
@@ -133,8 +135,23 @@ class _Enumerations:
                 self.declare(item)
         for struct in self.structs:
             own = self.members.setdefault(str(struct.name), {})
+            methods = self.methods.setdefault(str(struct.name), {})
             for base in base_names(struct):
                 own.update(self.members.get(base, {}))
+                # The names in a function of the base are those of the base, which are not kept here.
+                methods.update(dict.fromkeys(self.methods.get(base, ())))
+            self.inherited[str(struct.name)] = dict(methods)
+            declared = [
+                item
+                for field in ("members", "methods", "static_methods")
+                for item in getattr(struct, field, None) or []
+                if isinstance(item, FunctionNode)
+            ]
+            names = [str(item.name) for item in declared]
+            methods.update(
+                (name, item if _is_constant(item) and names.count(name) == 1 else None)
+                for name, item in zip(names, declared)
+            )
             for member in struct.members or []:
                 if isinstance(member, VariableNode):
                     own[str(member.name)] = (struct, member)
@@ -143,8 +160,8 @@ class _Enumerations:
 
     def declare(self, item):
         if isinstance(item, FunctionNode):
-            if "constexpr" in (getattr(item, "qualifiers", None) or ()):
-                name = str(item.name).rsplit("::", 1)[-1]
+            if _is_constant(item):
+                name = str(item.name)
                 self.functions[name] = None if name in self.functions else item
         elif isinstance(item, EnumNode):
             group = _constants(item)
@@ -236,8 +253,7 @@ class _Enumerations:
         else:
             found = evaluate(
                 item.value,
-                lambda name: self.lookup(name, struct, group),
-                self.functions,
+                *self.names_in(struct, group),
             )
         if (
             found is None
@@ -264,12 +280,43 @@ class _Enumerations:
             vtype = integer_type(number)
         return None if vtype is None else (number, vtype)
 
-    def lookup(self, name, struct, group):
+    def names_in(self, struct, group=None, scope=None):
+        """The constants and functions that a name in ``struct``, or in the namespace ``scope``, stands for."""
+        if scope is None:
+            scope = str(struct.name) if struct is not None else ""
+        return (
+            lambda name: self.lookup(name, struct, group, scope),
+            lambda name: self.function(name, scope, struct),
+        )
+
+    def function(self, name, scope, inside):
+        """The ``constexpr`` function ``name`` seen from ``scope``, with the names where it is defined, or ``None``.
+
+        ``inside`` is the structure whose own constants name it: its functions cannot be called before its end.
+        """
+        name, scope = _seen_from(name, scope)
+        owner, _, member = name.rpartition("::")
+        for outer in _scopes(scope):
+            holder = _joined(outer, owner)
+            methods = self.methods.get(holder, {})
+            if inside is not None and holder == str(inside.name):
+                methods = self.inherited[holder]
+            if member in methods:
+                item = methods[member]
+                return item and (item, *self.names_in(None, scope=holder))
+            found = _joined(outer, name)
+            if found in self.functions:
+                item = self.functions[found]
+                place = found.rpartition("::")[0]
+                return item and (item, *self.names_in(None, scope=place))
+        return None
+
+    def lookup(self, name, struct, group, scope):
         """The constant that ``name`` names in an initial value in ``struct``, seen from the enumeration ``group``."""
         parameters = template_parameters(struct) if struct is not None else None
         if any(parameter_name(item) == name for item in parameters or ()):
-            return None
-        found = self.declaration(name.removeprefix("::"), struct)
+            return None  # not known before the template has its arguments
+        found = self.declaration(name, scope)
         if found is None:
             return None
         owner, item = found
@@ -281,17 +328,36 @@ class _Enumerations:
         kind = self.type_of_group(owner, other)
         return None if kind is None else (value[0], promoted_type(kind))
 
-    def declaration(self, name, struct):
-        scope = str(struct.name) if struct is not None else ""
+    def declaration(self, name, scope):
+        name, scope = _seen_from(name, scope)
         owner, _, member = name.rpartition("::")
-        if not owner and scope and name in self.members[scope]:
-            return self.members[scope][name]
-        while True:
-            outer = f"{scope}::" if scope else ""
-            if owner and member in self.members.get(outer + owner, {}):
-                return self.members[outer + owner][member]
-            if outer + name in self.declared:
-                return self.declared[outer + name]
-            if not scope:
-                return None
-            scope = scope.rpartition("::")[0]
+        for outer in _scopes(scope):
+            # The members of a structure hide the names around it, and those of a named one come first.
+            holder = _joined(outer, owner)
+            if member in self.members.get(holder, {}):
+                return self.members[holder][member]
+            found = _joined(outer, name)
+            if found in self.declared:
+                return self.declared[found]
+        return None
+
+
+def _is_constant(function):
+    return "constexpr" in (getattr(function, "qualifiers", None) or ())
+
+
+def _joined(scope, name):
+    return f"{scope}::{name}" if scope and name else scope or name
+
+
+def _seen_from(name, scope):
+    """``name`` and the scope to look it up in: ``::M`` is a name of the program ([basic.lookup.qual])."""
+    return (name[2:].strip(), "") if name.startswith("::") else (name, scope)
+
+
+def _scopes(scope):
+    """``scope`` and those around it."""
+    while scope:
+        yield scope
+        scope = scope.rpartition("::")[0]
+    yield ""
