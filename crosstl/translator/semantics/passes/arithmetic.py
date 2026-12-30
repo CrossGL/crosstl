@@ -80,7 +80,7 @@ def run(program, report, entry_point=None) -> None:
     narrow_double_arithmetic(program, report.target)
     if report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
-    convert_overloaded_arguments(program, report.target)
+    convert_overloaded_arguments(program, report.target, report.source)
     convert_overload_arguments(program, report.target)
     rename_small_overloads(program, report.target)
     legalize_bfloat16(program, report.source, report.target)

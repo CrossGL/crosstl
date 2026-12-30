@@ -103,3 +103,48 @@ def test_numbers_call_the_function_for_their_type(tmp_path, target):
     # HLSL finds f(-1) and f(b) ambiguous, and Slang takes f(uint) for an 8-bit number.
     values = kernel_values(tmp_path, NUMBERS, target, [("i", [0] * 14)], 1)[0]
     assert values == [1, 1, 1, 3, 2, 10, 20, 1, 1, 60, 7, 1, 1, 0]
+
+
+SMALL_NUMBERS = """
+int f(int a) { return 1; }
+int f(uint a) { return 2; }
+int f(float a) { return 3; }
+int g(int a) { return 4; }
+int g(float a) { return 5; }
+"""
+SMALL_CUDA = (
+    SMALL_NUMBERS.replace("uint", "unsigned").replace("int f", "__device__ int f") + """
+__global__ void k(int* o) {
+  unsigned char c = (unsigned char)(o[6] + 3);
+  unsigned short s = (unsigned short)(o[6] + 3);
+  signed char d = (signed char)(o[6] + 3);
+  o[0] = f(c); o[1] = f(s); o[2] = f(d); o[3] = g(c); o[4] = g(s); o[5] = 0;
+}
+"""
+).replace("int g", "__device__ int g")
+SMALL_SLANG = SMALL_NUMBERS + """
+[[vk::binding(0)]] RWStructuredBuffer<int> o;
+[numthreads(1, 1, 1)]
+void main() {
+  uint8_t c = uint8_t(o[6] + 3);
+  uint16_t s = uint16_t(o[6] + 3);
+  int8_t d = int8_t(o[6] + 3);
+  o[0] = f(c); o[1] = f(s); o[2] = f(d); o[3] = g(c); o[4] = g(s); o[5] = g(uint(s));
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize(
+    "source, suffix, expected",
+    [
+        (SMALL_CUDA, ".cu", [1, 1, 1, 4, 4, 0]),
+        (SMALL_SLANG, ".slang", [2, 2, 1, 4, 4, 4]),
+    ],
+    ids=["cuda", "slang"],
+)
+def test_small_numbers_without_a_sign(tmp_path, target, source, suffix, expected):
+    # C++ promotes them to int; slangc keeps the sign, and takes a uint for an int rather than a float.
+    buffers = [("i", [0] * 7)]
+    values = kernel_values(tmp_path, source, target, buffers, 1, suffix=suffix)[0]
+    assert values == [*expected, 0]

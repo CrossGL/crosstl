@@ -4,6 +4,8 @@ CrossGL chooses among functions of one name as GLSL does (GLSL 4.60 section 6.1)
 of the arguments, the one is called whose conversions are the nearest. With ``float over(float)`` and ``float
 over(vec2)``, ``over(1)`` calls the first function and ``over(ivec2(1, 2))`` the second. The target languages choose by
 rules of their own, and WGSL has no overloads and no conversions, so its output took the first function of the name.
+A small integer without a sign becomes an ``int`` before a ``uint``, as in C++ and MSL. For Slang input the ``uint``
+comes first, and a ``uint`` becomes an ``int`` before a ``float``.
 
 :func:`convert_overloaded_arguments` writes the conversion out, ``over(vec2(ivec2(1, 2)))``. A call whose arguments have
 no known type, or that fits several functions equally well, stays as it is.
@@ -24,13 +26,13 @@ _KEEPING_TARGETS = frozenset({"", "cgl", "crossgl"})
 _WRITTEN = frozenset({"out", "inout"})
 
 
-def convert_overloaded_arguments(program, target) -> int:
+def convert_overloaded_arguments(program, target, source=None) -> int:
     """Convert the arguments of calls that only fit an overload through conversions; returns how many calls changed."""
     if str(target or "").lower() in _KEEPING_TARGETS or not isinstance(
         program, A.ShaderNode
     ):
         return 0
-    walker = _OverloadedCalls(program)
+    walker = _OverloadedCalls(program, str(source or "").lower() == "slang")
     if walker.shared or any(walker.local.values()):
         walker.run_program()
     return walker.converted
@@ -39,8 +41,9 @@ def convert_overloaded_arguments(program, target) -> int:
 class _OverloadedCalls(ScopedWalker):
     infers_locals = True
 
-    def __init__(self, program):
+    def __init__(self, program, slang):
         super().__init__(program)
+        self.slang = slang
         self.shared = _overloads(program.functions or [])
         self.local = {
             id(stage): _overloads(getattr(stage, "local_functions", None) or [])
@@ -64,7 +67,7 @@ class _OverloadedCalls(ScopedWalker):
         given = [_argument_type(argument, self.scope) for argument in arguments]
         if None in given:
             return
-        chosen = _nearest(given, group)
+        chosen = _nearest(given, group, self.slang)
         if chosen is None:
             return
         conversions = {
@@ -80,7 +83,7 @@ class _OverloadedCalls(ScopedWalker):
         self.converted += 1
 
 
-def _nearest(given, group):
+def _nearest(given, group, slang):
     """The function of ``group`` that a call with arguments of the types ``given`` reaches by converting some."""
     ranked = {}
     for function in group:
@@ -90,7 +93,7 @@ def _nearest(given, group):
         if list(types) == given:
             return None
         ranks = [
-            _rank(found, wanted, parameter)
+            _rank(found, wanted, parameter, slang)
             for found, wanted, parameter in zip(given, types, function.parameters)
         ]
         if None not in ranks:
@@ -106,7 +109,7 @@ def _nearest(given, group):
     return best[0] if len(best) == 1 else None
 
 
-def _rank(found, wanted, parameter):
+def _rank(found, wanted, parameter, slang):
     """How far the conversion of ``found`` to ``wanted`` is, or ``None`` where CrossGL makes none.
 
     An integer rather stays an integer than becomes a float.
@@ -127,7 +130,9 @@ def _rank(found, wanted, parameter):
     if wanted.kind == "f":
         # An integer becomes a float rather than a double.
         return 3 if wanted.bits <= 32 else 4
-    if wanted.bits < found.bits or (found.kind, wanted.kind) == ("u", "i"):
+    if wanted.bits < found.bits:
         return None
-    # A narrow integer becomes an int first.
-    return 1 if found.bits < 32 and wanted.kind == "i" and wanted.bits == 32 else 2
+    if (found.kind, wanted.kind) == ("u", "i") and found.bits == wanted.bits:
+        return 2.5 if slang else None
+    first = "u" if slang and found.kind == "u" else "i"
+    return 1 if found.bits < 32 and (wanted.kind, wanted.bits) == (first, 32) else 2
