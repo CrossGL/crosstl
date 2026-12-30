@@ -93,6 +93,7 @@ _INSTANTIATED = re.compile(
     r"\b(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*?)>\s*\(", re.S
 )
 _EXTENT = re.compile(r"\[\s*([^\]]*?)\s*\]")
+_DECLVAL = re.compile(r"(?:::)?std::declval\s*<(.*)>", re.S)
 _ARRAY_SUFFIX = re.compile(r"\[[^\[\]]*\]\s*$")
 _TRUTH_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
@@ -1150,12 +1151,25 @@ class TypeReader:
         self.functions, self.members, self.methods = {}, {}, {}
         self._declarations, self._deducing = {}, set()
         self.aliases, self.owners = {}, {}
+        # What DeducedTypes looks up besides: variables of the program, enumerators, and the declaration it rewrites.
+        self.variables, self.enumerators, self.integers = {}, {}, {}
+        self.place = None
         for name in (*_PROGRAM_LISTS, "structs"):
             for item in getattr(program, name, None) or []:
                 if isinstance(item, FunctionNode):
                     self.functions.setdefault(str(item.name), []).append(item)
                 elif isinstance(item, StructNode):
                     self.add_record(item)
+
+    @staticmethod
+    def canonical(text):
+        """One spelling for the type ``text``, to compare types with."""
+        text = re.sub(r"\s*::\s*", "::", " ".join(text.split()))
+        return _CANONICAL.get(text) or text
+
+    def is_type_name(self, text):
+        """Whether ``text`` is the name of a type."""
+        return text in _TYPE_NAMES or text in self.members or text == "char"
 
     def add_record(self, record):
         """Know the members and member functions of the structure ``record``."""
@@ -1187,6 +1201,28 @@ class TypeReader:
         }
         return results.pop() if len(results) == 1 else None
 
+    def overload_type(self, node, caller):
+        """The type as declared that the function called by ``node`` returns, or ``None`` for an operator of the language."""
+        if isinstance(node, FunctionCallNode):
+            if not isinstance(node.name, MemberAccessNode):
+                return self.type_of(node, caller)
+            owner = self.type_of(node.name.object, caller)
+            name, count = str(node.name.member), len(node.args or [])
+        elif isinstance(node, ArrayAccessNode):
+            owner, name, count = self.type_of(node.array, caller), "operator[]", 1
+        else:
+            owner = self.type_of(node.operand, caller)
+            name, count = f"operator{node_operator(node)}", 0
+        words = _type_words(owner or "")
+        if "*" in words[1:]:
+            return None
+        results = {
+            str(item.return_type)
+            for item in self.methods.get(words[0] if words else "", {}).get(name, ())
+            if len(item.params or []) == count
+        }
+        return min(results, key=lambda text: "const" in text, default=None)
+
     def operator_result(self, node, types):
         """The type of an operator on structures, or ``None`` when no structure is an operand."""
         if not self.members or not any(
@@ -1216,6 +1252,7 @@ class TypeReader:
             return (
                 literal_type(text)
                 or self.declared_type(text, caller)
+                or self.enumerators.get(text)
                 or ("double" if text in _DOUBLE_CONSTANTS else None)
             )
         if isinstance(node, CastNode):
@@ -1230,15 +1267,20 @@ class TypeReader:
                 return self.members[name].get(str(node.member))
             return component_type(name, str(node.member)) if len(owner) == 1 else None
         if isinstance(node, TernaryOpNode):
-            return self.type_of(node.true_expr, caller)
+            return self.common_type(node.true_expr, node.false_expr, caller)
+        if isinstance(node, AssignmentNode):
+            return self.type_of(node.left, caller)
         if isinstance(node, FunctionCallNode):
             return self.result_type(node, caller)
         # Re-walking the operands after an unsuccessful overload lookup
         # doubles the work at each level of a nested arithmetic expression.
         # Keep types only for this query: another pass can change a declaration.
+        if isinstance(node, BinaryOpNode) and node.op == ",":
+            return self.type_of(node.right, caller)
         if isinstance(node, BinaryOpNode):
             left = self.type_of(node.left, caller)
             right = self.type_of(node.right, caller)
+            left, right = self.integer_of(left), self.integer_of(right)
             if node.op != "&":
                 result = self.operator_result(node, (left, right))
                 if result is not None:
@@ -1256,6 +1298,8 @@ class TypeReader:
                 return None if inner is None else f"{inner} *"
             if node.op == "!":
                 return "bool"
+            if node.op in ("-", "+", "~"):
+                inner = self.integer_of(inner)
             if "++" in str(node.op) or "--" in str(node.op):
                 return inner
             return (
@@ -1264,6 +1308,21 @@ class TypeReader:
         if isinstance(node, PostfixOpNode):
             return self.type_of(node.operand, caller)
         return None
+
+    def common_type(self, first, second, caller):
+        """The type of a conditional expression with the operands ``first`` and ``second``, or ``None``."""
+        left, right = self.type_of(first, caller), self.type_of(second, caller)
+        if left is None or right is None or _record_words(left) == _record_words(right):
+            return left
+        # Two different scalars are converted to one type ([expr.cond]p7).
+        converted = arithmetic_type(self.integer_of(left), self.integer_of(right))
+        return converted or left
+
+    def integer_of(self, text):
+        """The integer that a value of the enumeration ``text`` without a scope is promoted to, or ``text``."""
+        if not self.integers or text is None:
+            return text
+        return self.integers.get(" ".join(_record_words(text)), text)
 
     @staticmethod
     def operation_type(node, left, right):
@@ -1275,7 +1334,12 @@ class TypeReader:
         if node.op in ("+", "-"):
             pointer = _pointee(left) is not None and left is not None
             if pointer:
-                return "long long" if right == left else left
+                if right == left:
+                    return "long long"
+                # An array is a pointer to its first element here ([conv.array]).
+                return f"{_pointee(left)} *" if left.count("[") == 1 else left
+            if node.op == "+" and right is not None and right.endswith("*"):
+                return right
             if left == right and promoted_type(left) is None:
                 return left
         if node.op in _ARITHMETIC_OPERATORS:
@@ -1337,7 +1401,7 @@ class TypeReader:
                 if "auto" in _parameter(item)[1].split()
                 else _parameter(item)[1]
             )
-            for item in known[1].get(name, ())
+            for item in self.visible(known[1].get(name), name, caller)
         }
         if len(found) != 1:
             return None
@@ -1351,6 +1415,15 @@ class TypeReader:
         if vtype in self.aliases:
             vtype = self.aliases[vtype]
         return None if "auto" in vtype.split() else vtype
+
+    def visible(self, declarations, name, caller):
+        """Those of the ``declarations`` of ``name`` in ``caller`` that :attr:`place` sees, or the one of the program."""
+        if not declarations:
+            return [self.variables[name]] if name in self.variables else []
+        if len(declarations) == 1 or self.place is None:
+            return declarations
+        seen = visible_declaration(caller, declarations, self.place)
+        return declarations if seen is None else [seen]
 
     def initializer_type(self, item, caller):
         """The type of the structure that ``auto c = a + b;`` declares, or ``None``."""
@@ -1394,6 +1467,15 @@ class TypeReader:
                 owner, str(node.name.member), len(node.args or [])
             )
         name = str(node.name)
+        if name == "cuda_comma_expression":
+            return self.type_of(node.args[-1], caller)
+        if name in ("sizeof", "alignof"):
+            return "size_t"
+        if name == "__typeof__":
+            return (self.type_of(node.args[0], caller) or "").rstrip("& ") or None
+        declared = _DECLVAL.fullmatch(name)
+        if declared is not None:
+            return declared[1].strip()
         if name in self.members:
             return name
         owner, _, member = name.rpartition("::")
@@ -1413,6 +1495,8 @@ class TypeReader:
             return function_type(
                 name, [self.type_of(item, caller) for item in node.args or []]
             )
+        if any(template_parameters(item) for item in functions):
+            return self.template_result(functions, node, caller)
         results = {self.returned_type(item) for item in functions}
         if len(results) > 1:
             given = [self.type_of(item, caller) for item in node.args]
@@ -1425,6 +1509,63 @@ class TypeReader:
                 )
             }
         return results.pop() if len(results) == 1 else None
+
+    def template_result(self, functions, node, caller):
+        """The type of a call of the function template in ``functions``, where its arguments tell it, or ``None``."""
+        template = functions[0]
+        parameters = template_parameters(template)
+        if len(functions) > 1 or not parameters:
+            return None
+        bound = {}
+        for parameter, argument in zip(template.params or [], node.args or []):
+            declared = _parameter(parameter)[1].replace("*", " * ").split()
+            given = " ".join(_record_words(self.type_of(argument, caller)))
+            words = [word for word in declared if word not in ("const", "&", "&&")]
+            if words[1:] == ["*"] and _pointee(given):
+                given = _pointee(given)
+            elif len(words) != 1:
+                continue
+            bound.setdefault(words[0], given)
+        names = {item.name for item in parameters if item.name}
+        returned = str(template.return_type)
+        used = names.intersection(re.findall(r"\w+", returned))
+        if (
+            {"auto", "decltype", "typename"}.intersection(re.findall(r"\w+", returned))
+            or not all(bound.get(name) for name in used)
+            or any("[" in bound[name] for name in used)
+        ):
+            return None
+        return _replace_words(returned, {name: bound[name] for name in used})
+
+
+def visible_declaration(function, declarations, place):
+    """The one of ``declarations`` in ``function`` that a use at the node ``place`` names, or ``None``."""
+    wanted = {id(item) for item in declarations}
+    found = []
+
+    def search(value, seen):
+        """Whether ``place`` is in ``value``, where the declaration ``seen`` is visible at its start."""
+        if value is place:
+            found.append(seen)
+            return True
+        if isinstance(value, (list, tuple)):
+            items = value
+        elif isinstance(value, ASTNode):
+            items = vars(value).values()
+        else:
+            return False
+        for item in items:
+            if search(item, seen):
+                return True
+            # Declarators that share a type can be a list of their own.
+            for declared in item if isinstance(item, list) else [item]:
+                if id(declared) in wanted:
+                    seen = declared
+        return False
+
+    first = next((item for item in function.params or [] if id(item) in wanted), None)
+    search(getattr(function, "body", None), first)
+    return found[0] if found else None
 
 
 def _type_words(text):
@@ -1445,7 +1586,8 @@ def _record_words(text):
 def _pointee(text):
     if text is None:
         return None
-    text = text.replace("__restrict__", "").replace("__restrict", "").strip()
+    text = text.replace("__restrict__", "").replace("__restrict", "")
+    text = text.strip().rstrip("& ")
     if text.endswith("*"):
         return text[:-1].strip()
     if _ARRAY_SUFFIX.search(text):

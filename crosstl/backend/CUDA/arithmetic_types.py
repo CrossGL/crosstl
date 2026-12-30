@@ -18,6 +18,7 @@ _INTEGER = re.compile(r"(?:0[xX][0-9A-Fa-f']+|0[bB][01']+|\d[\d']*)[uUlL]*")
 _FLOAT = re.compile(
     r"(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][-+]?\d+)?(?P<suffix>[fFlL]?)"
 )
+_CHARACTER = re.compile(r"(?:u8)?'(?:\\(?:x[0-9A-Fa-f]+|[0-7]{1,3}|.)|[^'\\])'")
 _LITERALS = {
     "int": "int",
     "uint": "unsigned int",
@@ -45,6 +46,7 @@ _FLOAT_FUNCTIONS = re.compile(
     r"(?:a?(?:sin|cos|tan)h?|atan2|sinpi|cospi|r?sqrt|r?cbrt|exp(?:2|10|m1)?|log(?:2|10|1p)?|pow|fabs|fma|fmod|floor"
     r"|ceil|round|rint|trunc|fmin|fmax|hypot|erfc?|copysign|ldexp|remainder|saturate)f"
 )
+_FUNCTIONS = re.compile(_FLOAT_FUNCTIONS.pattern.removesuffix("f"))
 _VECTOR_MAKERS = re.compile(
     r"make_((?:float|double|u?int|u?char|u?short|u?long|u?longlong|half)[1-4])"
 )
@@ -60,9 +62,11 @@ _SAME_AS_ARGUMENTS = frozenset({"min", "max", "abs"})
 
 
 def literal_type(text):
-    """The type of the literal ``text``, or ``None`` when it is not one of a number or of ``true`` and ``false``."""
+    """The type of the literal ``text``, or ``None`` when it is not one of a number, a character or a ``bool``."""
     if text in ("true", "false"):
         return "bool"
+    if _CHARACTER.fullmatch(text):
+        return "char"
     number = _FLOAT.fullmatch(text)
     if number is not None:
         return "float" if number["suffix"] in ("f", "F") else "double"
@@ -129,6 +133,12 @@ def function_type(name, arguments):
     name = re.sub(r"^(?:::)?(?:std::)?", "", name)
     if _FLOAT_FUNCTIONS.fullmatch(name):
         return "float"
+    if _FUNCTIONS.fullmatch(name) and arguments:
+        # An integer is converted to double ([c.math]).
+        kinds = {_scalar(argument) for argument in arguments}
+        if None in kinds:
+            return None
+        return "float" if kinds == {"float"} else "double"
     maker = _VECTOR_MAKERS.fullmatch(name)
     if maker is not None:
         return maker[1]

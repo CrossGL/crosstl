@@ -310,7 +310,7 @@ def place_records(
             source_names[text] = value(token)
         return renamed_token(token, text)
 
-    tokens = spell_typeof(tokens, value, renamed_token)
+    tokens = spell_typeof(tokens, value, renamed_token, lexed)
     tokens = call_statement_expressions(tokens, value, lexed)
     tokens = split_record_declarations(tokens, value, lexed, plain=plain)
     tokens = order_memory_spaces(order_integer_words(tokens, value), value)
