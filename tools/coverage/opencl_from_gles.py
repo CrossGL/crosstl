@@ -178,14 +178,15 @@ def dispatch(queue, job, name, started):
     return {"words": words.tolist(), "version": version}
 
 
-def _unverified(row, native, *, wide=False):
+def _unverified(row, native, *, wide=False, devices=DEVICES):
     from . import execution
 
+    runtime = "-to-".join(devices)
     if (
         native.get("version")
         and native.get("wrong") == execution._BROKEN["memory-corruption"]
     ):
-        return f"on {RUNTIME}, its native probe changed an input or the output guard"
+        return f"on {runtime}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
     if row.feature.name in gles_opencl_atomics.CELLS:
@@ -200,8 +201,11 @@ def _unverified(row, native, *, wide=False):
             native, row.feature.name, count=len(expected) if check else None
         )
     ):
-        message = native.get("unrun") or native.get("log") or "no native ES readback"
-        return f"on {gles_compute.RUNTIME}, {message}"
+        language = "ES" if devices == DEVICES else "GLSL"
+        message = (
+            native.get("unrun") or native.get("log") or f"no native {language} readback"
+        )
+        return f"on {devices[0]}, {message}"
     words = native["words"]
     if row.feature.name == "short-circuit-logic":
         if execution.short_circuit_writes("float", words):
@@ -216,7 +220,7 @@ def _unverified(row, native, *, wide=False):
                 break
         else:
             return ""
-    return f"on {RUNTIME}, its native probe diverged from the expected output\n{detail} {native['version']}."
+    return f"on {runtime}, its native probe diverged from the expected output\n{detail} {native['version']}."
 
 
 def run(items, root):
