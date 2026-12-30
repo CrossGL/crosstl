@@ -60,11 +60,11 @@ from ..linked_varyings import locate_tessellation_varyings
 from ..loose_composite_varyings import gather_composite_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
+from ..mesh_output_values import mesh_parts_linked_apart, store_whole_mesh_values
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_clip_distances import carry_clip_distances
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
-from ..metal_mesh_values import store_whole_mesh_values
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
@@ -133,6 +133,7 @@ def run(program, report, entry_point=None) -> None:
     apart = link_stage_varyings(program, report.source, report.target)
     gather_composite_varyings(program, report.target)
     pack_shared_locations(program, report.target)
+    apart |= mesh_parts_linked_apart(program, report.target)
     flatten_nested_stage_interfaces(program, report.target, apart)
     carry_clip_distances(program, report.source, report.target)
     widen_fragment_positions(program, report.target)

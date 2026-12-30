@@ -4608,7 +4608,13 @@ class HLSLCodeGen(
                         p, param_type, semantic, emitted_param_names
                     )
                 )
-            if dispatch_thread_id_bridge is None and effective_shader_type == "compute":
+            if dispatch_thread_id_bridge is None and effective_shader_type in (
+                "compute",
+                "mesh",
+                "task",
+                "amplification",
+                "object",
+            ):
                 dispatch_thread_id_bridge = hlsl_narrow_compute_system_value_bridge(
                     self, p, param_type, semantic, emitted_param_names
                 )

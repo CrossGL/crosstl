@@ -269,6 +269,10 @@ class ElementWrites:
             if isinstance(child, A.ASTNode):
                 yield from self._uses(child)
 
+    def uses(self):
+        """``(place, element, how)`` of each use of the output; ``None`` where the function uses the whole array."""
+        return None if self.writes is None else list(self._uses(self.body))
+
     def writes_wholes(self):
         """Whether each use is a statement that stores a whole element."""
         stores = {

@@ -39,7 +39,7 @@ from ..stage_utils import normalize_stage_name
 from .argument_buffer_data import _type_names
 from .composite_varyings import composite_parts, structures_used_whole
 from .compute_entry_values import _unique
-from .hub_types import call_name, type_from_node
+from .hub_types import call_name, iter_structs, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
 from .stage_varyings import (
     attribute_text,
@@ -312,14 +312,12 @@ class StageInterfaces:
     def nested(self, type_node, structs):
         """The structure ``type_node`` names if it contains a structure that the target cannot take there."""
         struct = structs.get(getattr(type_node, "name", None))
-        if (
-            struct is None
-            or not isinstance(type_node, A.NamedType)
-            or self.target in _NESTING_TARGETS
-        ):
+        if struct is None or not isinstance(type_node, A.NamedType):
             return None
         if struct.name in self.split:
             return struct
+        if self.target in _NESTING_TARGETS:
+            return None
         return (
             struct
             if any(
@@ -497,6 +495,15 @@ class StageInterfaces:
             ]
             for name in _type_names(kind)
         }
+        # An entry point that keeps a nested structure reads the semantics in the inner ones.
+        structs = {struct.name: struct for struct in iter_structs(self.program)}
+        found = list(taken)
+        while found:
+            struct = structs.get(found.pop())
+            for member in getattr(struct, "members", None) or []:
+                inner = set(_type_names(member.member_type)) - taken
+                taken |= inner
+                found += inner
         for struct in self.visited.values():
             if struct.name not in taken:
                 for member in struct.members:
@@ -523,7 +530,7 @@ class StageInterfaces:
                 flat,
                 places,
                 lambda preferred, names=names: _unique(preferred, names),
-                _copies,
+                copies_of,
             )
             if use is not None:
                 self.refuse(
@@ -539,7 +546,9 @@ class StageInterfaces:
 
         def change(separate, function):
             used = self.used | _declared_names(function)
-            separate(function, structs, self, lambda name: _unique(name, used), _copies)
+            separate(
+                function, structs, self, lambda name: _unique(name, used), copies_of
+            )
 
         if stage == "geometry":
             for function in [entry, *functions]:

@@ -845,24 +845,6 @@ class OpenGLStageFunctionMixin:
             for arg in getattr(type_node, "generic_args", []) or []
         )
 
-    def statement_declares_type(self, statement, struct_name):
-        if isinstance(statement, VariableNode) and self.type_node_references_name(
-            getattr(statement, "var_type", None), struct_name
-        ):
-            return True
-        for child_name in ("body", "else_body", "cases", "default", "statements"):
-            child = getattr(statement, child_name, None)
-            if child is None:
-                continue
-            if isinstance(child, list):
-                if any(
-                    self.statement_declares_type(item, struct_name) for item in child
-                ):
-                    return True
-            elif self.statement_declares_type(child, struct_name):
-                return True
-        return False
-
     def function_signature_references_type(self, func, struct_name):
         if self.type_node_references_name(
             getattr(func, "return_type", None), struct_name
@@ -876,10 +858,12 @@ class OpenGLStageFunctionMixin:
         )
 
     def function_body_declares_type(self, func, struct_name):
-        body = getattr(func, "body", [])
-        statements = getattr(body, "statements", body if isinstance(body, list) else [])
         return any(
-            self.statement_declares_type(stmt, struct_name) for stmt in statements
+            isinstance(node, VariableNode)
+            and self.type_node_references_name(
+                getattr(node, "var_type", None), struct_name
+            )
+            for node in self.walk_ast(getattr(func, "body", None))
         )
 
     def struct_member_references_type(self, struct, struct_name):

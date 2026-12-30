@@ -15,7 +15,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.metal_mesh_values import MetalMeshValueError
+from crosstl.translator.semantics.mesh_output_values import MeshValueError
 
 STAND_INS = r"""
 #include <condition_variable>
@@ -244,8 +244,9 @@ def _reference(name, structures, threads, body, vertex, primitive):
     """A C++ function that runs ``body`` for each invocation, one after the other, and prints the outputs."""
     shows = "".join(f" show(v[i].{part});" for part in vertex.split())
     shown = "".join(f" show(prim[i].{part});" for part in primitive.split())
+    declared = re.sub(r"SEMANTIC[(]\w+[)]", "", _as_cpp(structures))
     return f"""namespace source_{name} {{
-{re.sub(r"SEMANTIC[(]\w+[)]", "", _as_cpp(structures))}
+{declared}
 static V v[6]; static uint3 tri[2]; {"static P prim[2];" if primitive else ""}
 void invocation(uint t) {{ {_as_cpp(body)} }}
 void run() {{
@@ -389,13 +390,13 @@ def test_a_local_collects_the_parts_of_one_element(tmp_path):
 def test_more_memory_than_a_threadgroup_has_is_refused(tmp_path):
     body = "for (uint i = 0; i < 6; i++) v[i].p = 1; for (uint j = 0; j < 6; j++) v[j].k[t] = 2;"
     large = "struct V { float4 p SEMANTIC(SV_Position); float4 k[400] SEMANTIC(K); };\n"
-    with pytest.raises(MetalMeshValueError, match="38496 bytes to collect"):
+    with pytest.raises(MeshValueError, match="38496 bytes to collect"):
         _translated(tmp_path, large, 2, body, "")
 
 
 def test_a_return_inside_a_loop_is_refused(tmp_path):
     body = "v[(t + 1) % 6].uv = 1; for (uint i = 0; i < 6; i++) { if (i == t) return; v[i].p = 1; }"
-    with pytest.raises(MetalMeshValueError, match="returns from inside a loop"):
+    with pytest.raises(MeshValueError, match="returns from inside a loop"):
         _translated(tmp_path, SIMPLE, 6, body, "")
 
 

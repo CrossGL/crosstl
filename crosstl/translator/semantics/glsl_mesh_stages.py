@@ -64,6 +64,7 @@ from ..codegen.host_workgroup_size_ids import (
 )
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..host_workgroup_size import HOST_WORKGROUP_SIZE_KEY
+from .hub_types import iter_structs
 from .mesh_output_helpers import inline_mesh_output_helpers
 from .rewrite import set_child
 from .stage_varyings import (
@@ -340,6 +341,15 @@ def _names(node):
     return names
 
 
+def _is_per_primitive(node):
+    """Whether a declaration holds values of primitives; an interface block says so before its ``out``."""
+    names = {
+        str(getattr(argument, "name", argument)).lower()
+        for argument in _attribute_arguments(node, "glsl_interface_block") or []
+    }
+    return bool((names | _names(node)) & _PER_PRIMITIVE)
+
+
 def _identifier_names(root):
     return {
         node.name
@@ -570,14 +580,14 @@ class _MeshRaising:
         indices = self.fresh("meshIndices")
         vertex_members, vertex_nodes = self.structure(
             vertex_outputs,
-            [block for block in blocks if not _names(block) & _PER_PRIMITIVE],
+            [block for block in blocks if not _is_per_primitive(block)],
             _VERTEX_BUILTINS,
             used,
             _VERTICES,
         )
         primitive_members, primitive_nodes = self.structure(
             primitive_outputs,
-            [block for block in blocks if _names(block) & _PER_PRIMITIVE],
+            [block for block in blocks if _is_per_primitive(block)],
             _PRIMITIVE_BUILTINS,
             used,
             _PRIMITIVES,
@@ -723,7 +733,7 @@ class _MeshRaising:
                 self.refuse(
                     f"mesh output '{variable.name}' is not an array", "output-array"
                 )
-            if _names(variable) & _PER_PRIMITIVE:
+            if _is_per_primitive(variable):
                 primitive_outputs.append(variable)
             else:
                 vertex_outputs.append(variable)
@@ -811,12 +821,10 @@ class _MeshRaising:
         location of ``located`` (the block or the output variable).
         """
         block_location = explicit_location(located)
+        structs = {each.name: each for each in iter_structs(self.program)}
         mapped = {}
         for block_member in struct.members or []:
-            if (
-                _names(block_member) & _PER_PRIMITIVE
-                and not _names(located) & _PER_PRIMITIVE
-            ):
+            if _is_per_primitive(block_member) and not _is_per_primitive(located):
                 self.refuse(
                     f"mesh output '{struct.name}' mixes per-vertex and per-primitive members",
                     "output-block",
@@ -833,7 +841,9 @@ class _MeshRaising:
                 )
             )
             if location is not None:
-                block_location = location + location_span(block_member.member_type)
+                block_location = location + location_span(
+                    block_member.member_type, structs
+                )
         return mapped
 
     def taken(self, preferred, taken):
@@ -977,7 +987,7 @@ class _BodyRewriter:
             and parent.target is top
             and parent.operator == "="
         )
-        # An HLSL mesh output is write-only. For Metal, :mod:`.metal_mesh_values` reads and writes the parts elsewhere.
+        # An HLSL mesh output is write-only. For Metal, :mod:`.mesh_output_values` reads and writes the parts elsewhere.
         if not is_store and self.raising.target != "metal":
             self.refuse(f"the mesh stage reads its output {name}", "output-read")
         return parent if is_store else None
