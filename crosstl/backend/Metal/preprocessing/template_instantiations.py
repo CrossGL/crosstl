@@ -18,7 +18,7 @@ from ..identifier_scan import named_identifiers
 from ..namespaced_specializations import specialization_namespaces
 from ..return_type_enablers import return_type_enabler_condition
 from ..struct_head_specifiers import skip_struct_head_specifiers
-from ..text_scanners import next_template_head
+from ..text_scanners import next_template_head, trailing_name_start
 from .support import (
     IDENTIFIER_RE,
     MLX_HOST_NAME_DECL_RE,
@@ -566,14 +566,11 @@ class MetalTemplateInstantiationMixin:
         parameter_start = self._function_parameter_start(header)
         if parameter_start is None:
             return None
-        name_match = re.search(
-            rf"\b{re.escape(template.name)}\s*$",
-            header[:parameter_start],
-        )
-        if name_match is None:
+        name_start = trailing_name_start(header[:parameter_start], template.name)
+        if name_start is None:
             return None
         return_type = self._replace_identifiers(
-            self._strip_template_argument_comments(header[: name_match.start()]),
+            self._strip_template_argument_comments(header[:name_start]),
             substitutions,
         )
         return_type = re.sub(r"\[\[[^\]]*\]\]", " ", return_type)

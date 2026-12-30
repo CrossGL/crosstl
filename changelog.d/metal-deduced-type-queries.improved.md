@@ -1,0 +1,1 @@
+- Metal files with many kernels translate faster: a variable `auto size = short2(...)` is no longer looked up among the functions of the program, and the types of local variables are only read in functions with a type to deduce. MLX's attention kernels take a quarter less time.
