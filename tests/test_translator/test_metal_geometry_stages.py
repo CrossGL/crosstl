@@ -16,12 +16,14 @@ from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.hlsl_geometry_streams import (
     HlslGeometryStreamUnsupportedError,
 )
+from tests.metal_compiler import compile_where_available
 
 
 def translate(tmp_path, source, name="shader.hlsl"):
     path = tmp_path / name
     path.write_text(source, encoding="utf-8")
     code = crosstl.translate(str(path), backend="metal", format_output=False)
+    compile_where_available(tmp_path, code)
     return re.sub(r"\s+", " ", re.sub(r"\s*([*&])\s*", r"\1 ", code))
 
 
@@ -131,6 +133,67 @@ void Faces(triangle V input[3], inout TriangleStream<V> stream) {
 }
 [shader("pixel")] float4 PSMain(V v) : SV_Target { return v.colour; }
 """
+
+
+VIEWS = """#version 460
+#extension GL_EXT_multiview : require
+layout(points, invocations = 2) in;
+layout(points, max_vertices = 1) out;
+layout(location = 0) out vec4 parts[2][2];
+float eye() { return float(gl_ViewIndex) * 0.1; }
+void main() {
+    parts[0][0] = parts[0][1] = parts[1][0] = vec4(1.0);
+    parts[1][1] = vec4(gl_InvocationID);
+    gl_Position = gl_in[0].gl_Position + vec4(eye(), 0.0, 0.0, 0.0);
+    EmitVertex();
+}
+"""
+
+
+def test_the_view_and_arrays_of_arrays(tmp_path):
+    code = translate(tmp_path, VIEWS, "shader.geom")
+
+    assert "uint view [[amplification_id]]" in code
+    assert "float eye(uint viewIndex) { return float(int(viewIndex))* 0.1; }" in code
+    # An output of a mesh is a vector.
+    for index, part in enumerate(("0_0", "0_1", "1_0", "1_1")):
+        assert f"float4 parts_{part} [[user(locn{index})]];" in code
+
+
+LOOSE = """
+shader Loose {
+    struct Corner { vec4 position @ gl_Position; };
+    struct Out { vec4 position @ gl_Position; float copy; };
+    geometry {
+        void main(triangle Corner input[3], inout TriangleStream<Out> stream, uint run @ gl_InvocationID)
+            @maxvertexcount(3) {
+            for (int i = 0; i < 3; i++) {
+                Out o;
+                o.position = input[i].position;
+                o.copy = float(gl_InvocationID) + float(gl_PrimitiveIDIn);
+                stream.Append(o);
+            }
+        }
+    }
+}
+"""
+
+
+def test_glsls_names_of_the_inputs_beside_a_stream(tmp_path):
+    code = translate(tmp_path, LOOSE, "shader.cgl")
+
+    assert "o.copy = float(run) + float(PrimitiveIDIn);" in code
+    assert "geometry_main_invocation(points, strip, group.x, int(group.y));" in code
+
+
+def test_a_function_that_reads_an_input_by_name_is_refused(tmp_path):
+    source = LOOSE.replace(
+        "        void main(",
+        "        float run_of() { return float(gl_InvocationID); }\n        void main(",
+    ).replace("float(gl_InvocationID) +", "run_of() +")
+    with pytest.raises(MetalGeometryError) as raised:
+        translate(tmp_path, source, "shader.cgl")
+    assert raised.value.reason_code == "stage-input"
 
 
 def test_a_library_keeps_each_of_its_geometry_shaders(tmp_path):
