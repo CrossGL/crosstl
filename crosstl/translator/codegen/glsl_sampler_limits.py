@@ -657,6 +657,8 @@ def _eval_binary_op(
             lval = int(_wrap_int(left, bits=bits, unsigned=unsigned))
             rval = int(_wrap_int(right, bits=bits, unsigned=unsigned))
             return (lval == rval) if operator == "==" else (lval != rval)
+        if _is_numeric(left) and _is_numeric(right):
+            left, right = float(left), float(right)
         return (left == right) if operator == "==" else (left != right)
     if operator in {"<", "<=", ">", ">="}:
         if not (_is_numeric(left) and _is_numeric(right)):
@@ -666,6 +668,9 @@ def _eval_binary_op(
             unsigned = _is_unsigned_int(left) or _is_unsigned_int(right)
             left = int(_wrap_int(left, bits=bits, unsigned=unsigned))
             right = int(_wrap_int(right, bits=bits, unsigned=unsigned))
+        else:
+            left = float(left)
+            right = float(right)
         if operator == "<":
             return left < right
         if operator == "<=":

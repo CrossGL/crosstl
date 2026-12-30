@@ -948,3 +948,61 @@ void main() {{
             OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
         ):
             _translate(tmp_path, template.format(expr=refused_expr))
+
+
+def test_mixed_float_int_comparison_uses_common_double_type(tmp_path):
+    template = """#version 460
+#extension GL_ARB_gpu_shader_int64 : require
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = {expr};
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {{
+    color = texture(tex[0], uv);
+}}
+"""
+    for accepted_expr in (
+        "80 + int((sign(uint64_t(1u)) + 9007199254740992ul) < 9007199254740993ul)",
+        "80 + int((sign(uint64_t(1u)) + 9007199254740992ul) < double(9007199254740993ul))",
+    ):
+        ok_code = _translate(tmp_path, template.format(expr=accepted_expr))
+        assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in ok_code
+        _assert_glslang_accepts(tmp_path, ok_code)
+
+    for refused_expr in (
+        "80 + int(!((sign(uint64_t(1u)) + 9007199254740992ul) < 9007199254740993ul))",
+        "80 + int((sign(uint64_t(1u)) + 9007199254740992ul) >= 9007199254740993ul)",
+        "80 + int((sign(uint64_t(1u)) + 9007199254740992ul) >= double(9007199254740993ul))",
+        "80 + int(9007199254740992ul < 9007199254740993ul)",
+    ):
+        with pytest.raises(
+            OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+        ):
+            _translate(tmp_path, template.format(expr=refused_expr))
+
+    # Exercise ==/!= directly because the CrossGL importer rejects untyped uint64_t equality;
+    # string-mode constant evaluation uses uint64_t(...) constructors rather than ul suffixes.
+    assert (
+        evaluate_glsl_constant_int(
+            "80 + int((sign(uint64_t(1u)) + uint64_t(9007199254740992)) == uint64_t(9007199254740993))"
+        )
+        == 81
+    )
+    assert (
+        evaluate_glsl_constant_int(
+            "80 + int((sign(uint64_t(1u)) + uint64_t(9007199254740992)) != uint64_t(9007199254740993))"
+        )
+        == 80
+    )
+    assert (
+        evaluate_glsl_constant_int(
+            "80 + int(uint64_t(9007199254740992) == uint64_t(9007199254740993))"
+        )
+        == 80
+    )
+    assert (
+        evaluate_glsl_constant_int(
+            "80 + int(uint64_t(9007199254740992) != uint64_t(9007199254740993))"
+        )
+        == 81
+    )
