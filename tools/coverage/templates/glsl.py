@@ -163,15 +163,7 @@ GLSL = {
     "global-constant": Template(
         "outp[i] = fin[i] * SCALE;", "const float SCALE = 2.0;"
     ),
-    # Each scale is nonnegative. Restore the input sign if a zero product
-    # was folded to +0, but leave every bit of nonzero products observable.
-    "array": Template(
-        "float values[4];\nuint signBit = floatBitsToUint(fin[i]) & 0x80000000u;\n"
-        "for (int k = 0; k < 4; k++) {\n"
-        "    uint product = floatBitsToUint(fin[i] * float(k));\n"
-        "    values[k] = uintBitsToFloat((product & 0x7fffffffu) == 0u ? signBit : product);\n}\n"
-        "outp[i] = values[iin[i] & 3];"
-    ),
+    "array": aggregates.private_array("floatBitsToUint", "uintBitsToFloat"),
     "runtime-array-length": Template("outp[i] = float(fin.length());"),
     "half": scalar("float16_t", "fin", _glsl_extension("float16")),
     "double": scalar("double", "fin"),

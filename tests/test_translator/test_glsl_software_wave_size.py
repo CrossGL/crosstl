@@ -72,3 +72,40 @@ def test_equal_wave_size_output_compiles(tmp_path):
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _query_shader(expression):
+    return f"""
+    shader Width {{
+        buffer uint* data;
+        uint width() {{ return {expression}; }}
+        compute {{
+            layout(local_size_x = 35, local_size_y = 1, local_size_z = 1) in;
+            void main() {{
+                uint i = gl_LocalInvocationIndex;
+                if ((i & 1u) != 0u) {{
+                    data[i] = width();
+                }}
+            }}
+        }}
+    }}
+    """
+
+
+def test_query_in_a_divergent_helper_reads_the_configured_width_without_barriers():
+    program = crosstl.translator.parse(_query_shader("WaveGetLaneCount()"))
+    software = GLSLCodeGen(software_subgroup_width=32).generate(program)
+    assert "#define CROSSTL_SOFTWARE_SUBGROUP_WIDTH 32u" in software
+    assert "return CROSSTL_SOFTWARE_SUBGROUP_WIDTH;" in software
+    for spelling in ("gl_Subgroup", "GL_KHR_shader_subgroup", "barrier(", "shared "):
+        assert spelling not in software
+
+    hardware = GLSLCodeGen().generate(program)
+    assert "return gl_SubgroupSize;" in hardware
+    assert "#extension GL_KHR_shader_subgroup_basic : require" in hardware
+
+
+def test_width_query_with_arguments_is_not_folded():
+    program = crosstl.translator.parse(_query_shader("WaveGetLaneCount(7u)"))
+    with pytest.raises(OpenGLSoftwareSubgroupError, match="WaveGetLaneCount"):
+        GLSLCodeGen(software_subgroup_width=32).generate(program)

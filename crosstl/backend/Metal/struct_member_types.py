@@ -60,7 +60,7 @@ class StructMemberTypes:
         definitions = preprocessor._explicit_struct_specialization_definitions(
             self._code, self._primaries
         )
-        for key, (header, _keyword, _has_methods) in definitions.items():
+        for key, (header, _keyword, _has_members) in definitions.items():
             opening = self._code.index("{", header[1])
             closing = preprocessor._find_matching_delimiter(
                 self._code, opening, "{", "}"

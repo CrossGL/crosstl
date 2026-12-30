@@ -298,6 +298,7 @@ from crosstl.translator.entry_discovery import (
     SourceEntryDiscoveryDiagnostic,
     SourceEntryLocation,
 )
+from crosstl.translator.entry_names import entry_name
 from crosstl.translator.frozen_specializations import (
     fold_frozen_specialization_branches,
     frozen_specialization_header,
@@ -14463,6 +14464,33 @@ def _is_template_hostile_target(target: str) -> bool:
     return not _is_crossgl_target(target)
 
 
+def _expand_metal_unit_for_discovery(
+    preprocessor_kwargs: Mapping[str, Any],
+    source: str,
+    file_path: str,
+    defines: Mapping[str, str],
+) -> tuple[Any, str]:
+    """The preprocessor and the text of a unit whose template parameters are looked up.
+
+    The host's macros are left out, since one with the name of a template parameter gives that parameter a value. A
+    unit that has no meaning without them (``#error "define WIDTH"``) is read with all of them.
+    """
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    def expanded(macros: Mapping[str, str]) -> tuple[Any, str]:
+        preprocessor = MetalPreprocessor(**preprocessor_kwargs, defines=dict(macros))
+        return preprocessor, _metal_preprocess_without_template_materialization(
+            preprocessor, source, file_path=file_path
+        )
+
+    try:
+        return expanded({})
+    except Exception:  # noqa: BLE001
+        if not defines:
+            raise
+        return expanded({name: str(value) for name, value in defines.items()})
+
+
 def _metal_preprocess_without_template_materialization(
     preprocessor: Any, code: str, *, file_path: str
 ) -> str:
@@ -22971,14 +22999,8 @@ def _project_template_materialization_for_artifact(
     )
 
     try:
-        discovery_preprocessor = MetalPreprocessor(
-            **base_preprocessor_kwargs,
-            defines={},
-        )
-        discovery_source = _metal_preprocess_without_template_materialization(
-            discovery_preprocessor,
-            source,
-            file_path=str(unit.path),
+        discovery_preprocessor, discovery_source = _expand_metal_unit_for_discovery(
+            base_preprocessor_kwargs, source, str(unit.path), defines
         )
         expanded_discovery_source = discovery_source
         discovery_preprocessor._configure_integral_constant_contracts(discovery_source)
@@ -28086,6 +28108,7 @@ def _crossgl_stage_name(stage: Any) -> str:
 def _crossgl_compute_stages(ast: Any, entry_point: str | None) -> list[Any]:
     stages = getattr(ast, "stages", None)
     stage_items = stages.items() if hasattr(stages, "items") else []
+    entry_point = entry_name(ast, entry_point)
     return [
         stage_node
         for stage_name, stage_node in stage_items

@@ -2,8 +2,14 @@
 
 from collections import Counter
 
+import pytest
+
 from crosstl.translator import parse
-from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
+from crosstl.translator.codegen.GLSL_codegen import (
+    GLSLCodeGen,
+    OpenGLWorkgroupPointerError,
+)
+from tests.test_translator.test_memory_views import _results
 
 
 def test_no_aggregate_owner_needs_no_argument_type_queries(monkeypatch):
@@ -152,3 +158,61 @@ def test_unbounded_loop_skips_aggregate_replay_queries(monkeypatch):
     generator.annotate_glsl_control_flow_intervals(run)
     assert queries == []
     assert "sum" not in run.body.statements[-1]._glsl_control_flow_intervals
+
+
+CALLS = """shader Calls {
+    uint bounded(uint x) { return x & 3u; }
+    uint add(uint x, uint y) { return x + y; }
+    uint update(threadgroup uint* values, threadgroup uint* extra, uint index) {
+        values[index] = add(extra[index], 1u);
+        return values[index];
+    }
+    compute {
+        layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;
+        buffer uint* output_;
+        void main(uint lid @ gl_LocalInvocationIndex) {
+            threadgroup uint storage[16];
+            threadgroup uint* tile = storage + 12u;
+            threadgroup uint* left = storage + 4u;
+            left[lid] = lid;
+            uint observed = update(tile, left, bounded(lid));
+            output_[lid] = add(observed, 1u);
+        }
+    }
+}"""
+
+
+def test_only_bound_resources_request_specialization_intervals(monkeypatch):
+    generator = GLSLCodeGen()
+    intervals = generator.glsl_workgroup_call_parameter_intervals
+    queries = []
+
+    def record(callee, args):
+        proved = intervals(callee, args)
+        queries.append((callee.name, proved.copy()))
+        return proved
+
+    monkeypatch.setattr(generator, "glsl_workgroup_call_parameter_intervals", record)
+    generator.generate(parse(CALLS))
+    # The scalar helpers still participate in proving the index, but neither
+    # has a resource binding that could use a separate specialization proof.
+    assert queries
+    assert all(query == ("update", {"index": (0, 3)}) for query in queries)
+
+
+@pytest.mark.parametrize(
+    "pointers, parameter", [("tile, left", "values"), ("left, tile", "extra")]
+)
+def test_workgroup_alias_still_rejects_an_out_of_bounds_argument(pointers, parameter):
+    source = CALLS.replace("tile, left", pointers)
+    source = source.replace("bounded(lid)", "bounded(lid) + 1u")
+    with pytest.raises(OpenGLWorkgroupPointerError) as caught:
+        GLSLCodeGen().generate(parse(source))
+    assert caught.value.reason == "view-out-of-bounds"
+    assert caught.value.parameter_name == parameter
+
+
+def test_scalar_calls_keep_their_operands_on_both_sides_of_a_shared_write(tmp_path):
+    guard = 0xA5A5A5A5
+    (result,) = _results(tmp_path, "opengl", CALLS, ".cgl", [[guard] * 6])
+    assert result == [2, 3, 4, 5, guard, guard]

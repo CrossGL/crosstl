@@ -185,7 +185,41 @@ Compute shaders read the dispatch dimensions directly through Vulkan's
 Project reports record ``hlsl-vulkan`` in ``provenance.targetProfile``. The
 generated source requires DXC's ``-spirv`` option. The DirectX loader reports
 a ``compile-vulkan-hlsl`` action and leaves the artifact unavailable for DXIL
-execution. Standard DirectX targets continue to reject point coordinates.
+execution. Standard DirectX targets use a geometry shader instead (see below).
+
+Point sprites in Direct3D
+-------------------------
+
+Direct3D 10 and later draw a point as one pixel. They have no counterpart for
+``gl_PointSize`` and ``gl_PointCoord``. For a fragment shader that reads
+``gl_PointCoord``, the ``directx`` output therefore has a third stage, a geometry
+shader that turns each point into two triangles of ``gl_PointSize`` pixels:
+
+.. code-block:: console
+
+   $ dxc -T vs_6_0 -E VSMain sprite.hlsl -Fo sprite.vs.dxil
+   $ dxc -T gs_6_0 -E GSMain sprite.hlsl -Fo sprite.gs.dxil
+   $ dxc -T ps_6_0 -E PSMain sprite.hlsl -Fo sprite.ps.dxil
+
+The first lines of the output have a ``// crosstl-point-sprites:`` record. It
+names each geometry shader with its pixel shader, and the register of the
+constant buffer ``PointSpriteViewport``. The host does three things:
+
+* It adds the geometry shader to the pipeline that draws the points, with
+  ``D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT``.
+* It stores the width and the height of the viewport, in pixels, as two floats
+  in ``PointSpriteViewport``.
+* It keeps ``FrontCounterClockwise`` at ``FALSE``, or turns culling off: the
+  triangles are clockwise.
+
+A size under one pixel becomes one pixel, as in Vulkan. Clip distances,
+``gl_PrimitiveID`` and the layer reach the pixel shader through the new stage.
+When the vertex shader is in a file of its own, as in GLSL, it has to write
+``gl_PointSize``. A program with a geometry, tessellation or mesh stage of its
+own is still refused when it reads ``gl_PointCoord``.
+
+A program that writes ``gl_PointSize`` and never reads ``gl_PointCoord`` gets no
+such stage. Its size is a ``PSIZE`` output, which Direct3D ignores.
 
 Vulkan device addresses in HLSL
 ---------------------------------

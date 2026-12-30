@@ -1,5 +1,7 @@
 """Mesh and task stages in WGSL, with wgpu's extension ``wgpu_mesh_shader``."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -118,17 +120,21 @@ def test_metal_object_and_mesh_functions(tmp_path):
     assert "].color = primitive_value.color;" in code
 
 
-@pytest.mark.parametrize(
-    "member, detail",
-    [
-        ("uint layer : SV_RenderTargetArrayIndex", "no built-in value"),
-        ("float2x2 m : M", "an array or a matrix"),
-    ],
-)
-def test_outputs_naga_lacks_are_refused(tmp_path, member, detail):
-    source = HLSL.replace("float3 c : COLOR1", f"float3 c : COLOR1; {member}")
-    with pytest.raises(WgslMeshStageUnsupportedError, match=detail):
+def _with_member(member):
+    return HLSL.replace("float3 c : COLOR1", f"float3 c : COLOR1; {member}")
+
+
+def test_outputs_naga_lacks_are_refused(tmp_path):
+    source = _with_member("uint layer : SV_RenderTargetArrayIndex")
+    with pytest.raises(WgslMeshStageUnsupportedError, match="no built-in value"):
         _translate(tmp_path, source, ".hlsl")
+
+
+@pytest.mark.parametrize("member", ["float2x2 m : M", "float2 m[2] : M"])
+def test_matrices_and_arrays_are_written_as_vectors(tmp_path, member):
+    code = _translate(tmp_path, _with_member(member), ".hlsl")
+    written = re.findall(r"@per_primitive @location\((\d+)\) m_[01]: vec2<f32>", code)
+    assert written == ["3", "4"]
 
 
 def test_a_structure_that_both_stages_take_is_marked_once(tmp_path):

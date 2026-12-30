@@ -45,6 +45,7 @@ from .metal_texture_subscripts import metal_texture_subscript_refusal
 from .relational_builtins import (
     metal_logical_not_operand,
 )
+from .signed_input_reads import plain_signed_input
 from .storage_image_texels import (
     is_whole_texel_load,
 )
@@ -353,7 +354,7 @@ class MetalExpressionFormMixin:
             ),
         ):
             array = f"({array})"
-        index = self.generate_expression(expr.index)
+        index = plain_signed_input(expr.index, self.generate_expression(expr.index))
         return f"{array}[{index}]"
 
     def metal_struct_constructor(self, expr):

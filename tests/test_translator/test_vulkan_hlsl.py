@@ -159,8 +159,8 @@ def test_point_sprites_require_an_explicit_vulkan_target(tmp_path):
     assert "-spirv" not in dxc_compiler_arguments_for_source(code)
     assert not dxc_validation_arguments_for_source("/*\n" + code + "*/")
     for target in ("hlsl", "directx", "dx11", "dx12"):
-        with pytest.raises(BuiltinValueUnsupportedError, match="gl_PointCoord"):
-            translate(tmp_path, "sample.frag", FRAGMENT, target)
+        code = translate(tmp_path, "sample.frag", FRAGMENT, target)
+        assert "ext_builtin_input" not in code and " : POINTCOORD" in code
 
 
 def test_only_point_size_gets_the_vulkan_attribute(tmp_path):
@@ -193,8 +193,8 @@ def test_raw_ast_and_structured_point_input_keep_other_fields(tmp_path):
     assert member.attributes[0].name == "builtin"
     assert member.attributes[0].arguments[0].name == "point_coord"
     assert get_codegen(PROFILE).generate_stage(ast, "fragment") == code
-    with pytest.raises(BuiltinValueUnsupportedError):
-        translate(tmp_path, "plain.cgl", POINTS, "directx")
+    plain = translate(tmp_path, "plain.cgl", POINTS, "directx")
+    assert "ext_builtin_input" not in plain and "TriangleStream<" in plain
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@
 import re
 from decimal import Decimal, InvalidOperation
 
+from crosstl.translator.entry_names import stage_entry_attribute
 from crosstl.translator.integer_literals import crossgl_legacy_octal
 from crosstl.translator.renames import renamed
 from crosstl.translator.stage_utils import requested_stage_name
@@ -1574,7 +1575,8 @@ class SlangToCrossGLConverter(
         )
         semantic_suffix = f" {semantic}" if semantic else ""
         if self.should_preserve_slang_stage_entry_name(func, function_qualifier):
-            semantic_suffix += " @ stage_entry"
+            written = self.format_function_name(func.name)
+            semantic_suffix += f" @ {stage_entry_attribute(func.name, written)}"
         code += (
             f"    {self.map_type(func.return_type)} "
             f"{self.format_function_name(func.name)}"

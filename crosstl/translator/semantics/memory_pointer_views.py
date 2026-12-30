@@ -115,6 +115,25 @@ def _repeatable(term):
     )
 
 
+def local_words(lowering, name, declared):
+    """The array of 32-bit words that holds the local variable ``name`` of type ``declared``."""
+    types, element, count = lowering.types, declared, 1
+    if types.is_array(declared):
+        element = types.element(declared)
+        count = literal_int(declared.size)
+    if count is None or element is None:
+        raise _PointerFormError(name)
+    views = lowering.views
+    try:
+        size = count * views.stride(views.shape(element))
+    except _ViewError as error:
+        raise _PointerFormError(name) from error
+    scalar = type_from_node(element)
+    one_word = scalar is not None and scalar.bits == 32
+    word = {"f": "float", "i": "int"}.get(scalar.kind if one_word else "")
+    return A.ArrayType(A.PrimitiveType(word or "uint"), _int(-(-size // 4)))
+
+
 def _is_plain(term):
     """Whether the index ``term`` reads no memory and has no side effects, so that it may be written twice."""
     if isinstance(term, Scaled):
@@ -229,12 +248,12 @@ class ViewWriter:
             # Several pointer arguments into one local array share a single inout parameter. Its
             # declaration and every access must use the same storage as the caller.
             declared = self.instance.types[place.root]
-            if not self.lowering.types.is_array(declared):
-                # Keep addresses into vectors for targets that can take them directly.
-                raise _PointerFormError(place.root)
             if word_kind(declared) is not None:
                 return declared
-            return self._words(place.root, declared)
+            if isinstance(declared, A.VectorType):
+                # Keep addresses into vectors for targets that can take them directly.
+                raise _PointerFormError(place.root)
+            return local_words(self.lowering, place.root, declared)
         if place.root not in self.info.storage:
             # A parameter that takes an array of the caller, which keeps the caller's type.
             raise _PointerFormError(place.root)
@@ -243,7 +262,7 @@ class ViewWriter:
             return declared
         if any(parameter.name == place.root for parameter in self.info.parameters):
             raise _PointerFormError(place.root)
-        return self._words(place.root, declared)
+        return local_words(self.lowering, place.root, declared)
 
     def _kind(self, place):
         if place.space == "entry":
@@ -259,20 +278,6 @@ class ViewWriter:
         """Ask for words where the 32-bit scalar ``leaf`` is in a buffer that keeps its own smaller elements."""
         if ViewWords.is_word(leaf) and not isinstance(kind, str):
             raise _WordsNeeded(place.root)
-
-    def _words(self, name, declared):
-        """The array of 32-bit words that holds the local variable ``name`` of type ``declared``."""
-        types, element, count = self.lowering.types, declared, 1
-        if types.is_array(declared):
-            element = types.element(declared)
-            count = literal_int(declared.size)
-        scalar = type_from_node(element)
-        if count is None or scalar is None:
-            raise _PointerFormError(name)
-        views = self.lowering.views
-        size = count * views.stride(views.shape(element))
-        word = {"f": "float", "i": "int"}.get(scalar.kind if scalar.bits == 32 else "")
-        return A.ArrayType(A.PrimitiveType(word or "uint"), _int(-(-size // 4)))
 
     def declared_words(self, node):
         """The statements that declare a viewed variable whose elements are no words, or ``None`` for another."""
@@ -451,7 +456,9 @@ class ViewWriter:
         place = self.viewed_place(target)
         if place is None:
             return None
-        copied = value is not None and not operator and self._copied_union(place, value)
+        copied = (
+            value is not None and not operator and self._copied_in_pieces(place, value)
+        )
         if copied:
             return [_statement(copied)] if statement else [copied]
         value = _int(1) if value is None else self.node(value)
@@ -501,14 +508,20 @@ class ViewWriter:
             return A.UnaryOpNode(node.operator, word, node.is_postfix)
         return A.AssignmentNode(word, self.node(node.value), node.operator)
 
-    def _copied_union(self, place, value):
+    def _copied_in_pieces(self, place, value):
         """The block that writes the structure ``value`` of a view to ``place``, or ``None`` if a value can hold it.
 
-        A target may have no declaration for a union, so a structure with one is copied piece by piece, where a piece
-        is as large as the structure's alignment.
+        A target may have no declaration for a union, and the functions that store a structure write to buffers, not
+        to the words of a local variable. Such a structure is copied piece by piece, where a piece is as large as its
+        alignment.
         """
         source = self.viewed_place(value)
-        if source is None or not holds_union(self._leaf(place).shape):
+        if source is None:
+            return None
+        whole = self._leaf(place).shape
+        if not holds_union(whole) and (
+            place.space != "local" or whole.form != "struct"
+        ):
             return None
         views, shape = self.lowering.views, self._leaf(source).shape
         if shape != self._leaf(place).shape:
@@ -586,7 +599,9 @@ class ViewWriter:
         declarations, stores, arguments = [], [], list(node.arguments)
         for index in written:
             place = self.viewed_place(arguments[index])
-            if not isinstance(place.type, A.TypeNode):
+            if not isinstance(place.type, A.TypeNode) or isinstance(
+                place.type, A.ArrayType
+            ):
                 raise _PointerFormError(str(call_name(node)))
             copied = A.IdentifierNode(self._unique("passed", used))
             if place.members:

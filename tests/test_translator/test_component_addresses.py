@@ -3,9 +3,6 @@
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.pointer_reinterpret import (
-    PointerReinterpretationError,
-)
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 KERNEL = """
@@ -54,7 +51,7 @@ def test_no_address_of_a_component_is_left(tmp_path, target):
     assert "&from" not in code and "&lo" not in code
 
 
-KEPT = """
+SWAPPED = """
 __device__ void swap(float* a, float* b) { float t = *a; *a = *b; *b = t; }
 __global__ void k(float* o, float4* s) {
   float3 v = make_float3(1, 2, 3);
@@ -66,28 +63,24 @@ __global__ void k(float* o, float4* s) {
 """
 
 
-@pytest.mark.parametrize(
-    "target, second, last",
-    (
-        ("opencl", "(float*)((&v))) + 2", "(__global float*)((&s[0]))) + 3"),
-        ("mojo", ".bitcast[Float32]() + 2", ".bitcast[Float32]() + 3"),
-    ),
-)
-def test_a_kept_address_is_one_into_the_vector(tmp_path, target, second, last):
+@pytest.mark.parametrize("target", ["opencl", "mojo"])
+def test_two_addresses_into_one_vector(tmp_path, target):
+    """A helper gets the vector as an array and the places in it as numbers."""
     path = tmp_path / "kernel.cu"
-    path.write_text(KEPT)
+    path.write_text(SWAPPED)
     code = crosstl.translate(str(path), backend=target, format_output=False)
-    assert second in code
-    assert last in code
+    assert "swap_local(v, 2)" in code
+    assert "swap_s(3, s)" in code
 
 
-def test_components_of_three_in_a_buffer_are_not_read_as_an_array(tmp_path):
-    """The next vector of the buffer lies elsewhere in OpenCL C than in CUDA."""
+def test_components_of_three_are_read_as_an_array(tmp_path):
+    """The next vector lies elsewhere in OpenCL C than in CUDA, so the structure becomes an array of numbers."""
     path = tmp_path / "kernel.cu"
     path.write_text(
         "__device__ float sum(const float* p, int n) { float t = 0; for (int i = 0; i < n; ++i) t += p[i]; return t; }"
         "struct Pair { float3 a, b; };"
         "__global__ void k(float* o, int n) { Pair v[2]; v[0].a.x = o[1]; o[0] = sum(&v[0].a.x, n); }"
     )
-    with pytest.raises(PointerReinterpretationError):
-        crosstl.translate(str(path), backend="opencl")
+    code = crosstl.translate(str(path), backend="opencl", format_output=False)
+    assert "uint v[12];" in code
+    assert "o[0] = sum(v, n);" in code

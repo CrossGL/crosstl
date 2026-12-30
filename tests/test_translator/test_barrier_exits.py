@@ -15,6 +15,7 @@ from tests.kernel_value_helpers import (
     run_code,
     vulkan_environment,
 )
+from tests.test_translator.test_memory_views import _results
 from tools.coverage import execution, lowering, tint
 
 TARGETS = ("directx", "opengl", "vulkan", "wgsl", "slang", "rust", "opencl")
@@ -176,17 +177,34 @@ def test_the_targets_whose_barrier_needs_every_invocation(tmp_path, target, guar
         "uint group = gl_WorkGroupID.x; if (group > params.count) { return; } barrier(); results[id] = 1.0;",
         # No barrier follows the return.
         "lanes[lane] = 1.0; barrier(); if (id >= params.count) { return; } results[id] = lanes[0];",
-        # The barrier's loop differs between the invocations: nothing can be shown.
-        "if (lane == 1u) { return; } for (uint i = 0u; i < lane; ++i) { barrier(); } results[id] = 1.0;",
         # A workgroup that left as a whole would never leave this loop when `rounds` is 0.
         "if (lane >= params.rounds) { return; } for (uint i = 0u; i < 9u; i += params.rounds) { barrier(); }",
     ],
-    ids=(
-        "uniform-parameter uniform-group after-the-barrier varying-loop endless-loop"
-    ).split(),
+    ids=("uniform-parameter uniform-group after-the-barrier endless-loop").split(),
 )
-def test_other_returns_stay(tmp_path, body):
-    assert FLAG not in _translate(tmp_path, body, "wgsl")
+@pytest.mark.parametrize("target", ["opengl", "wgsl"])
+def test_other_returns_stay(tmp_path, body, target):
+    assert FLAG not in _translate(tmp_path, body, target)
+
+
+VARYING_LOOP = "if (lane == 1u) { return; } for (uint i = 0u; i < lane; ++i) { barrier(); } results[id] = 1.0;"
+
+
+def test_only_the_converged_loop_needs_the_early_return_guard(tmp_path):
+    assert FLAG not in _translate(tmp_path, VARYING_LOOP, "opengl")
+    code = _translate(tmp_path, VARYING_LOOP, "wgsl")
+    assert FLAG in code
+    assert "workgroupUniformLoad(" in code
+
+
+def test_return_before_an_uneven_loop_keeps_the_inactive_lane_out_of_the_store(
+    tmp_path,
+):
+    code = _translate(tmp_path, VARYING_LOOP, "wgsl")
+    guard = -99.0
+    buffers = [("f", [0.0] * 8), ("I", [0] * 4), ("f", [guard] * 8)]
+    _, _, results = run_code(tmp_path, "wgsl", code, buffers, 1)
+    assert results == [1.0, guard, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 
 
 @pytest.mark.parametrize("target, changes", [("directx", False), ("wgsl", True)])
@@ -256,7 +274,9 @@ def test_functions_with_barriers_are_told_which_invocations_still_run(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "body, functions", [(SMOOTH, ""), (CALLS, PASSES)], ids=["exits", "calls"]
+    "body, functions",
+    [(SMOOTH, ""), (CALLS, PASSES), (VARYING_LOOP, "")],
+    ids=["exits", "calls", "uneven-loop"],
 )
 def test_tint_accepts_the_barriers(tmp_path, body, functions):
     """Tint refuses a module whose barrier not every invocation can be shown to reach (WGSL section 15.2)."""
@@ -474,3 +494,24 @@ def test_partial_columns_keep_the_entire_group_at_the_barrier(
     assert source == data
     assert params == shape
     assert sums == expected
+
+
+RETURNS = """shader main { shared bool marks[8];
+  compute { layout(local_size_x = 8) in; buffer int* o; void main() {
+    int id = int(gl_LocalInvocationID.x);
+    if (o[id] > 7) { return; }
+    if (o[id] == 0) { marks[id] = false; barrier(); return; }
+    marks[id] = true;
+    barrier();
+    int n = 0;
+    for (int i = 0; i < 8; i++) { if (marks[i]) n += 1; }
+    o[id] = n;
+  } }
+}"""
+
+
+@pytest.mark.parametrize("target", ["slang", "vulkan", "wgsl"])
+def test_a_branch_that_returns_behind_its_barrier(tmp_path, target):
+    buffers = [[0, 1, 2, 3, 0, 5, 6, 7]]
+    (counts,) = _results(tmp_path, target, RETURNS, ".cgl", buffers)
+    assert counts == [0, 6, 6, 6, 0, 6, 6, 6]
