@@ -108,6 +108,7 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
+    comparison_masks,
     executed,
     float_predicates,
     float_results,
@@ -778,6 +779,12 @@ def probe_inputs(feature: Feature, buffer: str):
         ):
             return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
+    if (
+        buffer == "iin"
+        and feature.name == "unsigned-comparison"
+        and comparison_masks.accepts(feature)
+    ):
+        comparison_masks.seed_unsigned(data)
     if (
         buffer == "fin"
         and feature.language == "rust"
@@ -1911,6 +1918,23 @@ def _execute(
                     # The native shader still has to pass an independent readback.
                     rebound[index] = LOST_BARRIER
         if word_reference is not None:
+            within, floating = None, False
+        elif comparison_masks.accepts(result.feature):
+            if names != ("iin",):
+                skipped[index] = "the comparison needs a single integer input"
+                continue
+            word_reference = comparison_masks.reference(
+                result.feature.name,
+                data[0],
+                THREADS,
+                WORDS,
+                _UNWRITTEN,
+                native=(
+                    (result.sources[0], texts[0])
+                    if runtime == "vulkan-lavapipe" and not result.reference
+                    else None
+                ),
+            )
             within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax

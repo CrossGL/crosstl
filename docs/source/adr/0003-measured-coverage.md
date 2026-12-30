@@ -104,6 +104,14 @@ CUDA and Slang reports identify nvcc by its release and build. An unreadable rel
 checker from reusing a cached compiler verdict. When the Slang worker checks an OptiX probe, the
 report also records the SHA-256 digest of the SDK headers used for that check.
 
+The scalar comparison probes encode four predicates as separate bits of a small integer.
+Use a reachable threshold of 0.5 for the strict comparison on half-integers. For unsigned
+comparisons, replace a repeated input with one that becomes exactly 2³¹ after subtraction
+and conversion. Both changes preserve the original result of every invocation. On the
+conformance runtimes, verify the native masks and untouched padding against the host
+before comparing the translated words exactly. A target probe standing in for another
+language still verifies only the target's behavior.
+
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
 Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
