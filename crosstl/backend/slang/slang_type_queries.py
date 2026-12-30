@@ -19,7 +19,7 @@ from .slang_type_names import (
 )
 from .SlangAst import ArrayAccessNode
 
-__all__ = ["TYPE_QUERIES", "string_hash", "type_query"]
+__all__ = ["TYPE_QUERIES", "has_three_components", "string_hash", "type_query"]
 
 _SIZES = {
     "bool": 1,
@@ -197,6 +197,12 @@ def _spelled(node):
     return node_name(node) or str(node)
 
 
+def has_three_components(kind):
+    """Whether the type is ``float3`` or a matrix with such rows or columns, whose size differs between languages."""
+    parts = vector_parts(kind)
+    return parts[1] == "3" if parts else 3 in (_matrix(str(kind)) or ())
+
+
 def type_query(importer, node):
     """The literal a call of one of these functions stands for, or ``None`` for any other call."""
     name, types = split_generic(node.name)
@@ -216,7 +222,10 @@ def type_query(importer, node):
         written = [_spelled(item) for item in node.args]
         kind = importer.type_of(node.args[0]) or written[0]
         if name == "sizeof" and len(written) == 1:
-            if importer.struct_of(strip_array(importer.resolved(kind))) is None:
+            element = strip_array(importer.resolved(kind))
+            if importer.struct_of(element) is None and not has_three_components(
+                element
+            ):
                 return None
         layout = _LAYOUTS.get(written[1] if len(written) > 1 else "DefaultDataLayout")
         if layout is None:

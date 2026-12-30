@@ -41,6 +41,10 @@ from .pointer_reinterpret import PointerReinterpretationError
 class OpenGLLocalIdentifierMixin:
     """Local identifier members of ``GLSLCodeGen``."""
 
+    # The names with overloads and the calls that reach their own function, from the program's call graph.
+    glsl_overloaded_names = frozenset()
+    glsl_self_calls = {}
+
     def glsl_scalar_array_view_locals(self, function, *, lexical=None):
         # Only bare address arguments can create a one-element view.
         # Find them before building the call-site and declaration maps.
@@ -624,6 +628,11 @@ class OpenGLLocalIdentifierMixin:
             for node in self.walk_ast(getattr(function, "body", []))
             if isinstance(node, FunctionCallNode)
             and self.function_call_name(node) == source_name
+            # ``put(int v)`` that ends with ``put(float(v))`` calls another function.
+            and (
+                source_name not in self.glsl_overloaded_names
+                or id(node) in self.glsl_self_calls
+            )
         }
         if not recursive_calls:
             return set()

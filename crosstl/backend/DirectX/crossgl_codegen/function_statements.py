@@ -12,6 +12,7 @@ from ...common_ast import (
     CastNode,
     ContinueNode,
 )
+from ...paired_results import store_both_results
 from ..declared_conditions import declared_condition_statement, declares_condition
 from ..DirectxAst import (
     AssignmentNode,
@@ -488,17 +489,26 @@ class FunctionStatementMixin:
         if len(stmt.args) != 3:
             return None
         value = self.generate_expression(stmt.args[0], is_main)
-        sine = f"sin({value})"
-        cosine = f"cos({value})"
-        if "sincos" not in self.source_function_names:
-            sine = self.trigonometric_call("sin", stmt.args[0], value)
-            cosine = self.trigonometric_call("cos", stmt.args[0], value)
-        sine_target = self.generate_expression(stmt.args[1], is_main)
-        cosine_target = self.generate_expression(stmt.args[2], is_main)
-        indent_text = "    " * indent
-        return (
-            f"{indent_text}{sine_target} = {sine};\n"
-            f"{indent_text}{cosine_target} = {cosine};\n"
+        raw_type = self.expression_value_raw_type(stmt.args[0])
+
+        def result(function):
+            if "sincos" in self.source_function_names:
+                return lambda operand: f"{function}({operand})"
+            return lambda operand: self.trigonometric_call(
+                function,
+                stmt.args[0] if operand == value else VariableNode(raw_type, operand),
+                operand,
+            )
+
+        return store_both_results(
+            "    " * indent,
+            (stmt.args[0], value),
+            raw_type and self.map_type(raw_type),
+            [
+                (target, self.generate_expression(target, is_main), result(function))
+                for target, function in zip(stmt.args[1:], ("sin", "cos"))
+            ],
+            self.source_function_names,
         )
 
     def generate_asuint_double_statement(self, stmt, indent=0, is_main=False):
@@ -507,17 +517,24 @@ class FunctionStatementMixin:
             or self.normalize_hlsl_intrinsic_name(stmt.name) != "asuint"
         ):
             return None
-        if len(stmt.args) != 3:
-            return None
-        if self.raw_type_base(self.expression_value_raw_type(stmt.args[0])) != "double":
+        if len(stmt.args) != 3 or "asuint" in self.source_function_names:
             return None
         value = self.generate_expression(stmt.args[0], is_main)
-        low_target = self.generate_expression(stmt.args[1], is_main)
-        high_target = self.generate_expression(stmt.args[2], is_main)
-        indent_text = "    " * indent
-        return (
-            f"{indent_text}{low_target} = unpackDouble2x32({value}).x;\n"
-            f"{indent_text}{high_target} = unpackDouble2x32({value}).y;\n"
+        if self.raw_type_base(self.expression_value_raw_type(stmt.args[0])) != "double":
+            value = f"double({value})"
+        return store_both_results(
+            "    " * indent,
+            (stmt.args[0], value),
+            "double",
+            [
+                (
+                    target,
+                    self.generate_expression(target, is_main),
+                    f"unpackDouble2x32({{}}).{word}".format,
+                )
+                for target, word in zip(stmt.args[1:], "xy")
+            ],
+            self.source_function_names,
         )
 
     def generate_clip_condition(self, operand_expr, is_main=False):

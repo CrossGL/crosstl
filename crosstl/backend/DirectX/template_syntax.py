@@ -8,6 +8,8 @@ dependent member name tell a C++ parser what the name is; they change nothing he
 
 from __future__ import annotations
 
+from ...translator.declared_values import names_a_value
+
 __all__ = [
     "declared_template_names",
     "template_argument_list_end",
@@ -142,5 +144,7 @@ def template_argument_list_end(parser):
         elif kind in _JOINS_COMPARISONS and not named:
             break
         if depth == 0:
+            if has_comma and not named and names_a_value(tokens, start - 1):
+                break  # ``f(a < b, c > (d))``
             return index + 1, has_comma
     return None, False
