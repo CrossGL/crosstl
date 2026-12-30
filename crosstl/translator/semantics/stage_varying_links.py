@@ -51,7 +51,7 @@ from .stage_varyings import (
     type_name,
 )
 
-__all__ = ["link_stage_varyings"]
+__all__ = ["is_loose_varying", "link_stage_varyings"]
 
 # In CrossGL too, members that state no location link by name: GLSL output has always read it so.
 _NAMES_LINK = frozenset({"metal", "cgl", "crossgl"})
@@ -124,7 +124,7 @@ def _named_location(member, key):
 class _Interface:
     """The user varyings that a stage writes, or that it reads."""
 
-    def __init__(self, parts, structs, by_name, by_semantic, positions):
+    def __init__(self, parts, structs, by_name, by_semantic, positions, target):
         members = []
         for part in parts:
             loose = isinstance(part, A.ParameterNode)
@@ -137,8 +137,10 @@ class _Interface:
             for member in itertools.chain.from_iterable(filter(None, members))
             if not _is_built_in(member) and id(member) not in positions
         ]
+        # slangc counts on from member to member, whatever their semantics are.
+        fixed = explicit_location if target == "slang" else _stated_location
         locations = allocate_locations(
-            [(_stated_location(member), _span(member)) for member in placed]
+            [(fixed(member), _span(member)) for member in placed]
         )
         self.varyings = [
             _Varying(
@@ -246,17 +248,22 @@ def _structures(types, structs):
     return [structs[name] for name in names]
 
 
-def _is_loose(parameter):
-    """Whether ``parameter`` is one varying by itself: ``float2 uv : UV`` instead of a structure's member."""
+def is_loose_varying(parameter, built_in=False):
+    """Whether ``parameter`` is one varying by itself: ``float2 uv : UV`` instead of a structure's member.
+
+    With ``built_in``, a value like ``SV_Position`` is one too.
+    """
     kind = parameter.param_type
     while isinstance(kind, A.ArrayType):
         kind = kind.element_type
     return (
         isinstance(kind, (A.PrimitiveType, A.VectorType, A.MatrixType))
-        and not _is_built_in(parameter)
+        and (built_in or not _is_built_in(parameter))
         and semantic(parameter) is not None
         and not any(
-            str(getattr(attribute, "name", "")) in _BOUND or attribute.arguments
+            str(getattr(attribute, "name", "")) in _BOUND
+            or attribute.arguments
+            and attribute.name not in ("component", "location")
             for attribute in parameter.attributes or []
         )
     )
@@ -266,7 +273,7 @@ def _parts(parameters, structs):
     """The structures and the loose varyings that ``parameters`` exchange, in their order."""
     parts = []
     for parameter in parameters:
-        if _is_loose(parameter):
+        if is_loose_varying(parameter):
             parts.append(parameter)
         else:
             found = _structures([parameter.param_type], structs)
@@ -310,7 +317,7 @@ def _exchanged(name, entry, structs, by_semantic):
     return None, None
 
 
-def _interfaces(program, by_name, by_semantic):
+def _interfaces(program, by_name, by_semantic, target):
     """The interfaces of the stages that write varyings, and of those that read them."""
     writing, reading, bound, positions = [], [], set(), set()
     for stage in stages(program):
@@ -349,7 +356,7 @@ def _interfaces(program, by_name, by_semantic):
     found = []
     for stage_parts in (writing, reading):
         interfaces = [
-            _Interface(parts, structs, by_name, by_semantic, positions)
+            _Interface(parts, structs, by_name, by_semantic, positions, target)
             for parts, structs in stage_parts
         ]
         found.append([item for item in interfaces if item.varyings and item.settled])
@@ -479,9 +486,20 @@ def _place(interfaces):
         classic = semantic_location(f"{run.name}{run.first}")
         if run.place is None and classic is not None and run.is_free(classic):
             run.place = classic, 0
+    allocated = []
     for run in runs:
         if run.place is None:
-            run.place = next(filter(run.is_free, itertools.count())), 0
+            # As :func:`allocate_locations` counts, which places the structures of another file.
+            start = max(
+                [
+                    other.place[0] + other.span
+                    for other in run.beside
+                    if other in allocated
+                ],
+                default=0,
+            )
+            run.place = next(filter(run.is_free, itertools.count(start))), 0
+            allocated.append(run)
     return of
 
 
@@ -507,7 +525,7 @@ def link_stage_varyings(program, source, target) -> None:
     ):
         return
     writers, readers = _interfaces(
-        program, source in _NAMES_LINK, source in _SEMANTICS_LINK
+        program, source in _NAMES_LINK, source in _SEMANTICS_LINK, target
     )
     interfaces = [*writers, *readers]
     seeds = [
@@ -522,6 +540,12 @@ def link_stage_varyings(program, source, target) -> None:
             interface
             for interface in interfaces
             if interface.overlaps()
+            # The generators number parameters one after the other, without the fixed locations of later ones.
+            or interface.loose
+            and target not in GLSL_TARGETS
+            and any(
+                _stated_location(item.member) is None for item in interface.varyings
+            )
             or any(
                 item.named and item.named != (item.location, 0)
                 for item in interface.varyings

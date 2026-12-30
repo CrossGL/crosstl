@@ -56,6 +56,7 @@ from ..inout_stage_parameters import (
 )
 from ..interface_block_instances import declare_interface_block_instances
 from ..linked_varyings import locate_tessellation_varyings
+from ..loose_composite_varyings import gather_composite_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
 from ..mesh_primitive_inputs import mark_primitive_inputs
@@ -127,6 +128,7 @@ def run(program, report, entry_point=None) -> None:
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)
     link_stage_varyings(program, report.source, report.target)
+    gather_composite_varyings(program, report.target)
     pack_shared_locations(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     widen_fragment_positions(program, report.target)

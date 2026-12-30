@@ -2,7 +2,7 @@
 
 The other targets link by location. A member without one took the next location of its own structure, so a fragment
 function whose structure orders its members differently, or omits one, read another member's values. See
-:mod:`crosstl.translator.semantics.metal_varying_links`.
+:mod:`crosstl.translator.semantics.stage_varying_links`.
 """
 
 import re
