@@ -155,6 +155,60 @@ class ArgumentCountError(TranslationDiagnostic):
         )
 
 
+def _argument_count_error(call, name, accepted, target):
+    # Keep the public CUDA and HIP reflection diagnostics even when a call
+    # is rejected before the generator runs.
+    if target in {"cuda", "hip"}:
+        from ..codegen.vector_arithmetic import reflection_argument_count_reason
+
+        reason = reflection_argument_count_reason(name, len(call.arguments or ()))
+        if reason:
+            if target == "cuda":
+                from ..codegen.cuda_refusals import CudaLoweringRefused
+
+                return CudaLoweringRefused([reason])
+            from ..codegen.hip_refusals import HipLoweringRefused
+
+            return HipLoweringRefused([reason])
+    return ArgumentCountError(call, name, accepted, target)
+
+
+def _storage_buffer(type_):
+    if isinstance(type_, A.ReferenceType):
+        type_ = type_.referenced_type
+    return isinstance(type_, A.PointerType) or (
+        isinstance(type_, A.NamedType)
+        and type_.name in {
+            "StructuredBuffer",
+            "RWStructuredBuffer",
+            "AppendStructuredBuffer",
+            "ConsumeStructuredBuffer",
+            "ByteAddressBuffer",
+            "RWByteAddressBuffer",
+        }
+    )
+
+
+def _may_pass_buffer_scratch(scope, parameters, arguments):
+    """Leave storage-buffer argument alignment to Vulkan only when it can apply."""
+    from .structured_buffer_counters import argument_has_side_effects
+
+    needed = sum(_storage_buffer(parameter_type(p)) for p in parameters)
+    if not needed:
+        return False
+    # The inliner can skip scratch locals and evaluates unbound side
+    # effects in source order. A buffer is still needed for each binding.
+    buffers = extras = 0
+    for arg in arguments:
+        if _storage_buffer(scope.node_type(arg)):
+            buffers += 1
+        elif isinstance(arg, A.IdentifierNode):
+            extras += scope.is_declared(arg.name)
+        elif argument_has_side_effects(arg):
+            extras += 1
+    return buffers >= needed and extras >= len(arguments) - len(parameters)
+
+
 def _accepted_counts(overloads):
     """All positional lengths allowed by trailing defaults, when known."""
     counts = set()
@@ -392,7 +446,7 @@ class _CheckedValues(ShapeWalker):
             ):
                 count = len(call.arguments or ())
                 if count not in accepted:
-                    raise ArgumentCountError(call, name, accepted, self.target)
+                    raise _argument_count_error(call, name, accepted, self.target)
                 if count == _MATCHED_VECTOR_ARITIES.get(name):
                     self._check_vector_widths(call, name)
             return
@@ -410,6 +464,15 @@ class _CheckedValues(ShapeWalker):
         candidates = []
         for function in overloads:
             params = function.parameters or []
+            # Vulkan storage-buffer inlining aligns the parameters with a
+            # subsequence of the arguments. A generated call may also pass
+            # scratch locals that have no parameter of their own.
+            if (
+                count > len(params)
+                and self.target == "vulkan"
+                and _may_pass_buffer_scratch(self.scope, params, call.arguments)
+            ):
+                return
             if count <= len(params) and all(
                 getattr(p, "default_value", None) is not None for p in params[count:]
             ):

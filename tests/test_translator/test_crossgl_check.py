@@ -328,3 +328,91 @@ def test_math_calls_report_the_same_counts_before_generation(
 
 def test_atan_takes_one_or_two_arguments():
     crosstl.check(program("fin[i] = atan(fin[i]) + atan(fin[i], 1.0);"))
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_preserve_reflection_error_before_codegen(tmp_path, monkeypatch, target):
+    from crosstl import _crosstl
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("reflection arity should have been checked before generation")
+
+    monkeypatch.setattr(_crosstl, "_generate_target_code", unexpected)
+    path = tmp_path / "reflection.cgl"
+    path.write_text(program("outp[i] = reflect(outp[i]);"))
+    with pytest.raises(
+        TranslationDiagnostic, match="reflect takes 2 arguments, got 1"
+    ) as error:
+        crosstl.translate(path, backend=target)
+    assert error.value.code == f"project.translate.{target}-lowering-unsupported"
+
+
+@pytest.mark.parametrize("arguments", ["", "fin[i], 1.0"])
+def test_vulkan_still_checks_scalar_reference_counts(tmp_path, arguments):
+    path = tmp_path / "reference.cgl"
+    path.write_text(program(f"take({arguments});", "void take(float& x) { x = 1.0; }"))
+    with pytest.raises(TranslationDiagnostic) as error:
+        crosstl.translate(path, backend="vulkan")
+    assert error.value.code == "project.translate.crossgl-argument-count"
+
+
+@pytest.mark.parametrize(
+    "arguments", ["", "keys, 2u", "keys, keys", "keys, (i + 2u)", "keys, i, 7u", "i, i"]
+)
+def test_vulkan_rejects_buffer_calls_without_enough_scratch_values(tmp_path, arguments):
+    path = tmp_path / "reference.cgl"
+    path.write_text(
+        program(
+            f"take({arguments});",
+            "void take(StructuredBuffer<uint>& values) {uint n=values.Load(0u);}",
+            "StructuredBuffer<uint> keys @binding(4);",
+        )
+    )
+    with pytest.raises(TranslationDiagnostic) as error:
+        crosstl.translate(path, backend="vulkan")
+    assert error.value.code == "project.translate.crossgl-argument-count"
+
+
+def test_vulkan_preserves_the_order_of_unbound_storage_call_effects(tmp_path):
+    path = tmp_path / "effects.cgl"
+    path.write_text("""
+    shader Storage {
+        RWStructuredBuffer<int> values @binding(0);
+        void writeFixed(RWStructuredBuffer<int> data) { data.Store(0, 7); }
+        compute { void main() {
+            writeFixed(atomicAdd(values[1], 1), values, atomicAdd(values[2], 2));
+        }}
+    }
+    """)
+    code = crosstl.translate(path, backend="vulkan")
+    constants = {
+        line.split()[0]: line.split()[-1]
+        for line in code.splitlines()
+        if " = OpConstant " in line
+    }
+    adds = [line for line in code.splitlines() if "OpAtomicIAdd" in line]
+    assert [constants[line.split()[-1]] for line in adds] == ["1", "2"]
+    assert code.index(adds[-1]) < code.index("OpStore")
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx"])
+def test_only_vulkan_can_align_pointer_calls_with_scratch(tmp_path, target):
+    path = tmp_path / "pointer.cgl"
+    path.write_text("""
+    shader Storage {
+        compute {
+            layout(set = 0, binding = 0) buffer float* values;
+            void storeOne(float* data, uint index) { data[index] = 1.0; }
+            void main() {
+                uint scratch = 0u;
+                storeOne(values, 1u, scratch);
+            }
+        }
+    }
+    """)
+    if target == "vulkan":
+        assert "OpStore" in crosstl.translate(path, backend=target)
+    else:
+        with pytest.raises(TranslationDiagnostic) as error:
+            crosstl.translate(path, backend=target)
+        assert error.value.code == "project.translate.crossgl-argument-count"
