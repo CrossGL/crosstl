@@ -41,6 +41,7 @@ from .match_utils import (
     infer_match_expression_result_type,
     is_switch_lowerable_match,
 )
+from .signed_input_reads import plain_signed_input
 from .slang_bound_uniforms import constant_buffer_structure
 from .slang_constant_references import slang_constant_value
 from .slang_switch_cases import (
@@ -138,7 +139,7 @@ class SlangControlFlowMixin:
     def format_array_access_index(self, index):
         if isinstance(index, BinaryOpNode):
             return self.format_array_size_expression(index)
-        return self.generate_expression(index)
+        return plain_signed_input(index, self.generate_expression(index))
 
     def generate_if(self, node):
         condition_node = getattr(node, "condition", getattr(node, "if_condition", None))

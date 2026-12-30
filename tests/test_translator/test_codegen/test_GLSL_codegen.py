@@ -24841,15 +24841,15 @@ def test_glsl_ray_query_methods_lower_to_ext_functions():
         in generated_code
     )
     assert (
-        "uint primitiveIndex = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);"
+        "uint primitiveIndex = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));"
         in generated_code
     )
     assert (
-        "uint instanceId = rayQueryGetIntersectionInstanceIdEXT(rq, true);"
+        "uint instanceId = uint(rayQueryGetIntersectionInstanceIdEXT(rq, true));"
         in generated_code
     )
     assert (
-        "uint geometryIndex = rayQueryGetIntersectionGeometryIndexEXT(rq, false);"
+        "uint geometryIndex = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));"
         in generated_code
     )
     assert (
@@ -25078,7 +25078,8 @@ def test_glsl_generic_ray_query_member_calls_lower_to_ext_functions():
     assert "float tMin = rayQueryGetRayTMinEXT(rq);" in generated_code
     assert (
         "uint customIndex = "
-        "rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);" in generated_code
+        "uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));"
+        in generated_code
     )
     assert (
         "uint sbtOffset = "
@@ -25313,7 +25314,7 @@ def test_glsl_ray_query_in_compute_shader_emits_ray_query_extension():
     assert "bool active_ = rayQueryProceedEXT(rq);" in generated_code
     assert "if (active_)" in generated_code
     assert (
-        "uint primitiveIndex = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);"
+        "uint primitiveIndex = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));"
         in generated_code
     )
     assert "rayQueryTerminateEXT(rq);" in generated_code

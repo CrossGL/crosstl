@@ -641,7 +641,7 @@ class OpenGLStageMemberMixin:
             return None
 
         # Built-ins GLSL declares as bool or int that HLSL delivers as uint: SV_InnerCoverage (gl_FullyCoveredEXT),
-        # SV_ShadingRate, SV_RenderTargetArrayIndex and SV_ViewportArrayIndex.
+        # SV_ShadingRate, SV_RenderTargetArrayIndex, SV_ViewportArrayIndex and SV_ViewID.
         glsl_type = GLSL_CONVERTED_FRAGMENT_BUILTIN_TYPES.get(builtin)
         if glsl_type is not None and mapped_type in {"uint", "int"}:
             return None if mapped_type == glsl_type else f"{mapped_type}({builtin})"

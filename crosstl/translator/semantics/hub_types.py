@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from ..ray_query_vocabulary import canonical_ray_query_type, ray_query_result_type
 from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_value, matrix_vector_product
@@ -156,9 +157,37 @@ _BUILTIN_VARIABLES = {
     "gl_Position": FLOAT32.with_lanes(4),
     "gl_PointCoord": FLOAT32.with_lanes(2),
     "gl_TessCoord": FLOAT32.with_lanes(3),
+    # GLSL_EXT_ray_tracing.
+    "gl_LaunchIDEXT": UINT32.with_lanes(3),
+    "gl_LaunchSizeEXT": UINT32.with_lanes(3),
+    "gl_WorldRayOriginEXT": FLOAT32.with_lanes(3),
+    "gl_WorldRayDirectionEXT": FLOAT32.with_lanes(3),
+    "gl_ObjectRayOriginEXT": FLOAT32.with_lanes(3),
+    "gl_ObjectRayDirectionEXT": FLOAT32.with_lanes(3),
     "gl_HitTEXT": FLOAT32,
     "gl_RayTminEXT": FLOAT32,
     "gl_RayTmaxEXT": FLOAT32,
+    "gl_HitKindEXT": UINT32,
+    "gl_IncomingRayFlagsEXT": UINT32,
+    "gl_InstanceCustomIndexEXT": INT32,
+    "gl_GeometryIndexEXT": INT32,
+}
+# The ray tracing intrinsics of HLSL (DirectX Raytracing specification, "Shader intrinsics").
+_RAY_VALUE_CALLS = {
+    "DispatchRaysIndex": UINT32.with_lanes(3),
+    "DispatchRaysDimensions": UINT32.with_lanes(3),
+    "WorldRayOrigin": FLOAT32.with_lanes(3),
+    "WorldRayDirection": FLOAT32.with_lanes(3),
+    "ObjectRayOrigin": FLOAT32.with_lanes(3),
+    "ObjectRayDirection": FLOAT32.with_lanes(3),
+    "RayTMin": FLOAT32,
+    "RayTCurrent": FLOAT32,
+    "RayFlags": UINT32,
+    "HitKind": UINT32,
+    "InstanceIndex": UINT32,
+    "InstanceID": UINT32,
+    "PrimitiveIndex": UINT32,
+    "GeometryIndex": UINT32,
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
 # The boolean calls whose result has the lanes of their operands.
@@ -636,7 +665,11 @@ class TypeScope:
             return type_from_node(expr.target_type)
         if isinstance(expr, A.ConstructorNode):
             return type_from_node(expr.constructor_type)
+        if isinstance(expr, A.RayQueryOpNode):
+            return type_from_name(ray_query_result_type(expr.operation) or "")
         if isinstance(expr, A.FunctionCallNode):
+            if isinstance(expr.function, A.MemberAccessNode):
+                return self._infer_method(expr.function)
             return self._infer_call(expr)
         if isinstance(expr, A.WaveOpNode):
             arguments = expr.arguments or []
@@ -724,6 +757,13 @@ class TypeScope:
             return value.with_lanes(len(member)) if len(member) > 1 else value.scalar
         return None
 
+    def _infer_method(self, access):
+        """The type of a call of ``access``, when it is a method of a ray query."""
+        declared = self.node_type(access.object_expr)
+        if canonical_ray_query_type(str(getattr(declared, "name", ""))) is None:
+            return None
+        return type_from_name(ray_query_result_type(access.member) or "")
+
     def _infer_call(self, expr):
         carried = expr.annotations.get("cgl_rule_type")
         if carried is not None:
@@ -746,12 +786,8 @@ class TypeScope:
         direct = type_from_name(name)
         if direct is not None:
             return direct
-        if (
-            not arguments
-            and name in ("DispatchRaysIndex", "DispatchRaysDimensions")
-            and name not in self.functions
-        ):
-            return UINT32.with_lanes(3)
+        if not arguments and name in _RAY_VALUE_CALLS and name not in self.functions:
+            return _RAY_VALUE_CALLS[name]
         if name in WORKGROUP_COLLECTIVES and name not in self.functions:
             # A workgroup vote is a bool; every other collective has its first operand's type.
             if name in WORKGROUP_VOTES:

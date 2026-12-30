@@ -18239,7 +18239,7 @@ def test_hlsl_vertex_index_identifier_adds_sv_vertex_id_parameter():
 
     assert "SV_VertexID" in generated
     assert "uint gl_VertexIndex : SV_VertexID" in generated
-    assert "__crossgl_uint_to_float1(gl_VertexIndex)" in generated
+    assert "float(int(gl_VertexIndex))" in generated
     assert "gl_VertexID" not in generated
 
 

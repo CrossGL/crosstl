@@ -110,6 +110,7 @@ from .relational_builtins import lower_relational_builtins
 from .rust_gpu_subset import program_stage_names
 from .sampler_pairs import canonicalize_separate_textures
 from .selected_operands import computes_with_selection
+from .signed_input_reads import plain_signed_input
 from .slang_block_registers import SlangBlockRegisters
 from .slang_bound_uniforms import bind_uniform_structures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
@@ -1414,6 +1415,7 @@ class SlangCodeGen(
             self.slang_stage_builtin_return_aliases(builtin_return_rewrite)
         )
         self.identifier_aliases = identifier_aliases
+        self.read_slang_signed_inputs(body_statements, shader_type, stage_role)
         self.current_hull_output_rewrite = hull_output_rewrite
 
         result = self.slang_function_definition_text(
@@ -1838,6 +1840,11 @@ class SlangCodeGen(
                     return enum_value
             # ``identifier_aliases`` holds the stage system values an entry renames; other names keep theirs.
             name = renamed(self.identifier_aliases, node.name)
+            if node.annotations.get("unsigned_input") or (
+                node is self.slang_expected_value_node
+                and self.current_expression_expected_type in {"uint", "float"}
+            ):
+                name = plain_signed_input(node, name)
             if name == node.name:
                 refusal = slang_unbound_builtin(self, name)
                 if refusal is not None:
