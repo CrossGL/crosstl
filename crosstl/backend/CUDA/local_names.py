@@ -12,7 +12,10 @@ import re
 
 from .record_declarations import _SPECIFIERS
 
-__all__ = ["outer_uses", "visible_names"]
+__all__ = ["RECORD", "outer_uses", "visible_names"]
+
+# What a name is: a variable or a function is no type, and a structure with a body is a type of its own.
+RECORD = "structure"
 
 _WORD = re.compile(r"[A-Za-z_]\w*")
 _RECORDS = ("struct", "class", "union")
@@ -24,6 +27,7 @@ _BEFORE_TYPES = _SPECIFIERS | set(
     "__global__ __kernel kernel".split()
 )
 _ATTRIBUTES = ("alignas", "__align__", "__attribute__", "__declspec")
+_TYPE_OF = ("decltype", "typeof", "__typeof__", "__typeof")
 _BUILTIN = frozenset(
     "unsigned signed char short int long float double bool void auto half".split()
 )
@@ -38,14 +42,17 @@ _BEFORE_BLOCKS = frozenset(
 
 
 class _Frame:
-    """A part of the text with declarations: ``names`` maps each name to whether it is a type."""
+    """A part of the text with declarations: ``names`` maps each to :data:`RECORD` or to whether it is a type."""
 
     def __init__(self, kind, names=None, statement=0):
         self.kind, self.names, self.statement = kind, names or {}, statement
 
 
 def visible_names(source, start, end, record_at) -> dict:
-    """The names that the function whose declaration is at ``start`` declares and that are in scope at ``end``."""
+    """The names that the function whose declaration is at ``start`` declares and that are in scope at ``end``.
+
+    Each comes with what it is there, as in :class:`_Frame`.
+    """
     walk = _Walk(source, record_at, None)
     walk.frames = [_Frame("record", None, start)]
     walk.run(start, end)
@@ -103,7 +110,7 @@ class _Walk:
                 )
             elif word in _RECORDS and (record := self.record_at(self.source, index)):
                 self.records[record.opened] = record
-                frame.names[text[record.name]] = True
+                frame.names[text[record.name]] = RECORD
                 index = record.name
             elif word == "enum" and (enum := _enum(self.source, index)):
                 name, opened, scoped = enum
@@ -153,7 +160,7 @@ class _Walk:
         header = frame
         if frame.kind == "statement" and len(self.frames) > 1:
             header = self.frames[-2]
-        if header.kind != "record" or before in (*_ATTRIBUTES, "decltype", "noexcept"):
+        if header.kind != "record" or before in (*_ATTRIBUTES, *_TYPE_OF, "noexcept"):
             return False
         head = text[frame.statement : index]
         if "operator" in head:
@@ -319,8 +326,10 @@ def _behind_type(source, at, index):
         at += 1
         if attribute and text[at : at + 1] == ["("]:
             at = source.closing(at) or index
-    if at < index and text[at] == "decltype":
+    if at < index and text[at] in _TYPE_OF:
         at = source.closing(at + 1) or index + 1
+        while at + 1 < index and text[at] == "::":
+            at += 2
         return at if at <= index else None
     if at >= index or not _WORD.fullmatch(text[at]) or text[at] in _NO_TYPES:
         return None

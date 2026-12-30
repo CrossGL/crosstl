@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import StructNode
-from .local_names import outer_uses, visible_names
+from .local_names import RECORD, outer_uses, visible_names
 from .member_definitions import Tokens, _is_scope
 from .static_local_memory import _nodes
 
@@ -32,6 +32,12 @@ def place_local_records(tokens, value, renamed_token, record_at, start_of):
     ``record_at(source, index)`` is the structure whose keyword is at ``index``, and ``start_of(source, tokens, index)``
     the index of the token that starts the declaration at ``index``.
     """
+
+    def definition_at(source, index):
+        record = record_at(source, index)
+        # ``struct Sum total{};`` declares a variable.
+        return None if record is None or _names_a_type(source, record) else record
+
     for _level in range(_LEVELS):
         source = Tokens(tokens, value)
         if not _RECORDS & set(source.text) or not _DEVICE & set(source.text):
@@ -40,15 +46,15 @@ def place_local_records(tokens, value, renamed_token, record_at, start_of):
             (
                 (name, start, found[0], _block_end(source, found[0]))
                 for name, start, opened, closed in _device_functions(source)
-                if (found := _records(source, opened, closed, record_at))
+                if (found := _records(source, opened, closed, definition_at))
                 and any(_needs_program_scope(source, record) for record in found)
-                and not _uses_local_names(source, start, name, found, record_at)
+                and not _uses_local_names(source, start, found, definition_at)
             ),
             None,
         )
         if found is None:
             break
-        tokens = _place(source, tokens, renamed_token, start_of, record_at, *found)
+        tokens = _place(source, tokens, renamed_token, start_of, definition_at, *found)
     return tokens
 
 
@@ -63,6 +69,19 @@ def refuse_local_records(functions, refuse) -> None:
                     f"the structure '{node.name}' in the function '{function.name}' has member functions or initial "
                     "values and names something that the function declares; declare it at namespace scope"
                 )
+
+
+def _names_a_type(source, record) -> bool:
+    """Whether another name comes between the keyword of ``record`` and its own."""
+    text, index = source.text, record.keyword + 1
+    while index < record.name:
+        if _WORD.fullmatch(text[index]) and text[index + 1] != "(":
+            return True
+        opened = index + 1 if _WORD.fullmatch(text[index]) else index
+        index = source.closing(opened) if text[opened] in ("(", "[") else index + 1
+        if index is None:
+            return True
+    return False
 
 
 def _has_more_than_members(record) -> bool:
@@ -136,21 +155,21 @@ def _needs_program_scope(source, record) -> bool:
     return bool(record.bases or {"(", "=", "{"} & set(body))
 
 
-def _uses_local_names(source, start, name, records, record_at) -> bool:
-    """Whether a structure of the function ``name`` at ``start`` names something that the function declares.
+def _uses_local_names(source, start, records, record_at) -> bool:
+    """Whether a structure of the function at ``start`` names something that the function declares.
 
     The other structures move with it.
     """
-    moved = {source.text[record.name] for record in records} | {name}
     for record in records:
-        names = visible_names(source, start, record.keyword, record_at)
+        names = {
+            name
+            for name, kind in visible_names(
+                source, start, record.keyword, record_at
+            ).items()
+            if kind != RECORD and name != source.text[record.name]
+        }
         if outer_uses(
-            source,
-            record.name + 1,
-            record.closed + 1,
-            record_at,
-            set(names) - moved,
-            [record],
+            source, record.name + 1, record.closed + 1, record_at, names, [record]
         ):
             return True
     return False

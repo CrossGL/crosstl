@@ -84,6 +84,18 @@ BODIES |= {
         "struct S { int a = 1; int get() { return SIZE + a; } }; constexpr int SIZE = 5; S s{}; o[0] = s.get();",
         [21, 4],
     ),
+    "variable declared with the keyword": (
+        "struct V { int a = 4; }; struct V v{}, w; o[0] = v.a + w.a;",
+        [8, 4],
+    ),
+    "variable of a deduced type with the name of the structure": (
+        "short n = 1; struct V { int a = 4; }; { decltype(n) V = 3; o[1] = V; } V v{}; o[0] = v.a;",
+        [4, 3],
+    ),
+    "structure with the name of a constant in an ended block": (
+        "{ struct SIZE { int x = 2; }; SIZE c{}; o[1] = c.x; } struct S { int a = SIZE; }; S s{}; o[0] = s.a;",
+        [20, 2],
+    ),
     "constant of a block before the structure": (
         "{ constexpr int SIZE = 5; o[1] = SIZE; } struct S { int a = SIZE; }; S s{}; o[0] = s.a;",
         [20, 5],
@@ -199,6 +211,26 @@ def test_a_constant_that_moving_would_replace_is_refused(translate, constant, me
     )
     with pytest.raises(Exception, match="names something that the function declares"):
         translate(source + in_a_kernel(body))
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        "struct C { int x = 2; }; C c{}; o[1] = c.x;",
+        "struct k { int x = 2; }; struct k c{}; o[1] = c.x;",
+        "enum { C = 9 }; o[1] = C;",
+    ],
+)
+def test_a_later_type_with_the_name_of_a_constant_changes_nothing(translate, later):
+    for name in ("C", "k"):
+        body = (
+            f"constexpr int {name} = 5; struct S {{ int a = 1; int value() {{ return {name} + a; }} }};"
+            f"S s{{}}; o[0] = s.value(); {{ {later} }}"
+        )
+        with pytest.raises(
+            Exception, match="names something that the function declares|anonymous_enum"
+        ):
+            translate(f"constexpr int {name} = 20;\n" + in_a_kernel(body))
 
 
 @pytest.mark.parametrize(
