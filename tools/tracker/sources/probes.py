@@ -27,12 +27,14 @@ from tools.coverage import (
     ir,
     linking,
     pairs,
+    rust_matrices,
     storage_writes,
     validators,
 )
 from tools.coverage.model import Feature
 from tools.coverage.report import (
     execution_verdicts,
+    independently_unrun,
     link_verdicts,
     successful_executions,
     timed_out,
@@ -163,13 +165,20 @@ class _Probe:
     def checker(self) -> str:
         if self.shared_mask:
             return self.source
-        # The Vulkan image-store oracle checks the source image independently
-        # of the target. Each target must still supply its own comparison to recover.
+        # These Vulkan checks verify the native output independently of the
+        # target. Each target still needs its own comparison to recover.
         if (
             self.runtime == "vulkan-lavapipe"
             and execution.runs_pair(self.source, self.language)
-            and storage_writes.image_store(
-                Feature(self.source, self.category, self.name, None)
+            and (
+                storage_writes.image_store(
+                    Feature(self.source, self.category, self.name, None)
+                )
+                or (
+                    self.source == "rust"
+                    and self.category == "function"
+                    and self.name in rust_matrices.CHECKED
+                )
             )
             and _reference_check(self.reason, output_only=True)
         ):
@@ -842,6 +851,7 @@ def rows(
             and row.get("validator") == "metal"
             and any(device == "metal-apple" for _, device in successful_executions(row))
         )
+        other_device = independently_unrun(row)
         # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
         for field, verdicts in (
             ("runtime", execution_verdicts),
@@ -896,7 +906,10 @@ def rows(
                 continue
             if feature["outcome"] in _MEASURED:
                 probe.observe(row, feature, observed)
-                if feature["outcome"] == "supported" and feature.get("unrun"):
+                if (
+                    feature["outcome"] == "supported"
+                    or (feature["category"], name) in other_device
+                ) and feature.get("unrun"):
                     for missing in _missing_checks(
                         feature,
                         probe,

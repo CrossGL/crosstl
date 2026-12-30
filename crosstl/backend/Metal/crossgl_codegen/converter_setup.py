@@ -288,6 +288,7 @@ class MetalConverterSetupMixin:
         self.current_variable_type_qualifiers = {}
         self.metal_source_overload_groups = {}
         self.metal_source_overload_output_names = {}
+        self.metal_source_overload_declarations = {}
         self.out_of_line_call_operator_replacements = {}
         self.suppressed_out_of_line_call_operator_ids = set()
         self.storage_texture_declaration_ids = set()

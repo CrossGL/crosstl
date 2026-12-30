@@ -12,7 +12,8 @@ once: an index in it that is not a literal goes into a local before the loop. Th
 element that the body changes is read changed. A binding declared as a reference is another name of the element, so
 the body uses the element in its place; a constant reference of another type binds a converted copy.
 
-Metal has such a loop, and the HLSL and GLSL generators write it themselves. WGSL and OpenCL C output has no form of
+Metal has such a loop, but not over an array parameter, which is a pointer in C++, so only those loops change there.
+The HLSL and GLSL generators write the index loop themselves. WGSL and OpenCL C output has no form of
 ``for ... in``, so there a loop that counts (``for i in n``, ``for i in 1..4``) becomes an index loop too, with its
 end evaluated once.
 """
@@ -243,11 +244,33 @@ class _ResourceLoops(_Loops):
         return super().indexed(loop) if is_resource_array(declared) else loop
 
 
+class _ParameterLoops(_Loops):
+    """The loops over the array parameters of a function only."""
+
+    def run(self, function, stage):
+        self.parameters = {
+            parameter.name for parameter in getattr(function, "parameters", None) or []
+        }
+        super().run(function, stage)
+
+    def indexed(self, loop):
+        array = loop.iterable
+        if not (isinstance(array, A.IdentifierNode) and array.name in self.parameters):
+            return loop
+        declared = self.scope.node_type(array)
+        while isinstance(declared, A.ReferenceType):
+            declared = declared.referenced_type
+        known = isinstance(declared, A.ArrayType) and declared.size is not None
+        return super().indexed(loop) if known else loop
+
+
 def index_array_element_loops(program, target) -> None:
     """Write each loop over the elements of an array as a loop over its indices."""
     target = str(target or "").lower()
-    if target not in _NATIVE and _has_element_loops(program):
-        _Loops(program, target).run_program()
+    if (target in _NATIVE and target != "metal") or not _has_element_loops(program):
+        return
+    loops = _ParameterLoops if target == "metal" else _Loops
+    loops(program, target).run_program()
 
 
 def index_resource_array_loops(program, target) -> None:
