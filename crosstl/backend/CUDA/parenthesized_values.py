@@ -112,15 +112,10 @@ class Declarations:
         self.root = self.scope = _Scope("namespace", None)
         # The scope of each parenthesis that may hold only a name.
         self.scopes = {}
-        self.namespaces, self.aliases = [self.root], {}
-        self.read()
+        self.aliases = {}
         # The namespaces that declare a name, and the structures and namespaces in them by name.
         self.declared_in, self.inner = {}, {}
-        for item in self.namespaces:
-            for name in item.names:
-                self.declared_in.setdefault(name, []).append(item)
-            for name, scopes in item.inner.items():
-                self.inner.setdefault(name, scopes)
+        self.read()
 
     def is_value(self, index):
         """Whether the ``N`` in ``(N) - 1``, at the parenthesis ``index``, is a value, or ``None`` when that is not told."""
@@ -222,8 +217,17 @@ class Declarations:
 
     # Reading the tokens
 
+    def add_inner(self, outer, name, scope):
+        scopes = outer.inner.setdefault(name, [])
+        scopes.append(scope)
+        if outer.kind == "namespace":
+            self.inner.setdefault(name, scopes)
+
     def declare(self, name, place, is_value, scope=None):
-        (scope or self.scope.holder).declare(name, place, is_value)
+        scope = scope or self.scope.holder
+        if scope.kind == "namespace" and name not in scope.names:
+            self.declared_in.setdefault(name, []).append(scope)
+        scope.declare(name, place, is_value)
 
     def read(self):
         words, count = self.words, len(self.words)
@@ -478,7 +482,6 @@ class Declarations:
             self.open_named(index)
         elif before == '"C"':
             self.scope = _Scope("namespace", self.scope)
-            self.namespaces.append(self.scope)
         elif before in _BEFORE_BODY or self.arrow or index - 1 in self.lambdas:
             self.scope = _Scope("block", self.scope)
         else:
@@ -520,14 +523,12 @@ class Declarations:
                 if not is_value or place < self.keyword
             ]
         scope = _Scope(kind, self.scope, parts[-1] if parts else "")
-        if kind == "namespace":
-            self.namespaces.append(scope)
         for part in parts[:-1]:
             between = _Scope("namespace", outer, part)
-            outer.inner.setdefault(part, []).append(between)
+            self.add_inner(outer, part, between)
             outer = between
         if parts:
-            outer.inner.setdefault(parts[-1], []).append(scope)
+            self.add_inner(outer, parts[-1], scope)
         if kind == "structure":
             scope.bases = [
                 word
