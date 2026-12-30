@@ -15,6 +15,7 @@ __all__ = ["run_metal_kernel"]
 
 STAND_INS = r"""
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 using std::abs; using std::exp; using std::fabs;
@@ -22,9 +23,13 @@ typedef unsigned int uint;
 typedef unsigned char uchar;
 #define VECTORS(T) typedef T T##2 __attribute__((ext_vector_type(2))); typedef T T##3 __attribute__((ext_vector_type(3))); \
     typedef T T##4 __attribute__((ext_vector_type(4)));
-typedef long int64_t;
-typedef unsigned long ulong;
-typedef unsigned long uint64_t;
+// Metal's long has 64 bits, that of Windows 32, and int64_t is another type on each system.
+typedef long long long_;
+typedef unsigned long long ulong_;
+#define long long_
+#define ulong ulong_
+#define int64_t long_
+#define uint64_t ulong_
 VECTORS(float) VECTORS(uint) VECTORS(int) VECTORS(long) VECTORS(ulong)
 typedef signed char bool2 __attribute__((ext_vector_type(2)));
 typedef signed char bool3 __attribute__((ext_vector_type(3)));
