@@ -1,7 +1,7 @@
 """Native compute adapters for the harness's ordered storage-buffer ABI.
 
 Each adapter binds the input files at slots 0 through n-1 and ``output.bin`` at slot n of the job directory,
-dispatches ``ceil(threads / group)`` one-dimensional workgroups, and writes every buffer back so the runner can
+dispatches ``ceil(threads / group)`` workgroups along X, and writes every buffer back so the runner can
 check the output and confirm that every input buffer and the output guard words were not overwritten. When the job
 has a constants block, ``constants.bin`` is bound read-only as that API's uniform or constant buffer at the slot
 discovered in the artifact, or pushed as push constants. Every adapter reports the identity of the device that ran
@@ -250,10 +250,33 @@ def execute_opengl(job):
         context.release()
 
 
+def _vulkan_grid(job):
+    """Keep multidimensional local sizes separate from dispatch dimensions."""
+    x, y, z = job["group"]
+    if "dispatch_groups" not in job:
+        if (y, z) != (1, 1):
+            raise ValueError("Missing explicit dispatch for a 2D local size")
+        return _groups(job), 1, 1
+    groups = tuple(job["dispatch_groups"])
+    if (
+        len(groups) != 3
+        or groups[1:] != (1, 1)
+        or any(type(n) is not int or n < 1 for n in (*groups, x, y, z))
+        or y == 1
+        or z != 1
+        or x * y > 128
+        or type(job["threads"]) is not int
+        or groups[0] * x * y != job["threads"]
+        or "specialization" in job
+    ):
+        raise ValueError("Invalid dispatch for a fixed 2D local size")
+    return groups
+
+
 def execute_vulkan(job):
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     directory = Path(job["directory"])
-    args = [executable, job["binary"], job["entry"], _groups(job), 1, 1]
+    args = [executable, job["binary"], job["entry"], *_vulkan_grid(job)]
     if "specialization" in job:
         args.append(f"spec0:{job['specialization']:08x}")
     for binding, filename in zip(
