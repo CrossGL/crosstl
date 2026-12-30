@@ -229,6 +229,8 @@ SAME_AS_ARGUMENTS = frozenset(
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {f"atomic{name}" for name in ("Load", "Add", "Sub", "Min", "Max", "And", "Or")}
+    | {"atomicXor", "atomicExchange", "atomicCompSwap", "atomicCompareExchange"}
     | {
         f"{name}{detail}"
         for name in ("dFdx", "dFdy", "fwidth")
