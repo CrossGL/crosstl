@@ -671,7 +671,7 @@ def lower_metal_geometry(ast, codegen, target_stage=None):
     :class:`..semantics.hlsl_geometry_streams.HlslGeometryStreamUnsupportedError` for one that a mesh function can't
     run.
     """
-    stages = ast.stages or {}
+    stages = getattr(ast, "stages", None) or {}
     keys = [
         key
         for key, stage in stages.items()
