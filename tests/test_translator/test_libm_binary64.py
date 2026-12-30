@@ -494,6 +494,14 @@ def _calls(text, name):
     return re.findall(rf"(?<![\w.]){name}\s*\(", text)
 
 
+def test_erfc_shares_the_tail_between_positive_and_negative_inputs():
+    from crosstl.translator.semantics.libm_binary64 import helper_program_source
+
+    source = helper_program_source([FUNCTIONS["erfc"][0]])
+    # One definition and one call, including after either saturation branch.
+    assert len(_calls(source, "cgl_rule_libm64_erfc_tail")) == 2
+
+
 @pytest.mark.parametrize("backend", ["opengl", "directx", "slang", "rust"])
 def test_cuda_binary64_math_calls_the_helpers(tmp_path, backend):
     code = translate(tmp_path, CUDA, backend, ".cu")
