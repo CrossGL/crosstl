@@ -68,11 +68,17 @@ def test_keep_a_user_defined_bit_search_out_of_the_rounding_helper(tmp_path, suf
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_only_retry_the_selected_entry(tmp_path, suffix):
-    unsupported = SOURCE.replace("addsub", "product").replace("x + y", "x * y")
-    both = SOURCE + unsupported
-    assert "cgl_binary64_add(" in _translate(tmp_path, suffix, both, "addsub")
+    product = SOURCE.replace("addsub", "product").replace("x + y", "x * y")
+    unsupported = SOURCE.replace("addsub", "fused").replace("x + y", "x * y + x")
+    kernels = SOURCE + product + unsupported
+    code = _translate(tmp_path, suffix, kernels, "addsub")
+    assert "cgl_binary64_add(" in code
+    assert "cgl_binary64_mul(" not in code
+    mixed = _translate(tmp_path, suffix, kernels, "product")
+    assert "dst[i] = cgl_binary64_mul(x, y);" in mixed
+    assert "dst[i + 64] = cgl_binary64_add(x, y, true);" in mixed
     with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, both, "product")
+        _translate(tmp_path, suffix, kernels, "fused")
 
 
 _SIGN = 1 << 63

@@ -8,6 +8,7 @@ from .. import ast as A
 from .builtin_definitions import parsed_function
 from .compute_entry_values import _unique
 from .integral_types import INTEGER_REPRESENTATIONS
+from .metal_double_multiplication import SIGNIFICAND_PRODUCT
 from .rewrite import call
 
 __all__ = ["UNSIGNED64_NAMES", "convert_double_words", "conversion_operand"]
@@ -225,7 +226,8 @@ def _to_integer(scalar):
 # Subtract both exponent biases (2 * 1023). Powers below -2 cannot
 # reach one even after normalization and rounding. The remaining
 # integer shift removes the 52 fraction bits and applies that power.
-_SCALED_INDEX = """
+_SCALED_INDEX = (
+    """
 uint64_t NAME(uint64_t coordinate_bits, uint64_t scale_bits) {
     uint scale_power = uint(scale_bits >> 52u) & 2047u;
     uint64_t implicit = uint64_t(1u) << 52u;
@@ -240,14 +242,9 @@ uint64_t NAME(uint64_t coordinate_bits, uint64_t scale_bits) {
 
     uint64_t x = implicit | (coordinate_bits & mask);
     uint64_t y = implicit | (scale_bits & mask);
-    uint64_t lo_x = uint64_t(uint(x));
-    uint64_t lo_y = uint64_t(uint(y));
-    uint64_t hi_x = x >> 32u;
-    uint64_t hi_y = y >> 32u;
-    uint64_t bottom = lo_x * lo_y;
-    uint64_t middle = hi_x * lo_y + hi_y * lo_x + (bottom >> 32u);
-    uint64_t low = (middle << 32u) | uint64_t(uint(bottom));
-    uint64_t high = hi_x * hi_y + (middle >> 32u);
+"""
+    + SIGNIFICAND_PRODUCT
+    + """
 
     uint extra = uint(high >> 41u);
     power += int(extra);
@@ -265,6 +262,7 @@ uint64_t NAME(uint64_t coordinate_bits, uint64_t scale_bits) {
     return kept >> uint(52 - power);
 }
 """
+)
 
 
 def convert_double_words(program, conversions, source_backend, scaled_indices):

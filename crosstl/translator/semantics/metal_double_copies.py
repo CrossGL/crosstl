@@ -13,8 +13,8 @@ from copy import copy
 from math import copysign
 
 from .. import ast as A
-from .hub_types import call_name, element_type_node, iter_functions
-from .metal_double_addition import add_double_words
+from .hub_types import call_name, element_type_node, iter_functions, type_from_node
+from .metal_double_arithmetic import OPERATIONS, combine_double_words
 from .metal_double_calls import drop_unused_double_overloads
 from .metal_double_comparisons import COMPARISONS, compare_double_words
 from .metal_double_conversions import (
@@ -30,7 +30,7 @@ __all__ = ["copy_double_words"]
 _VALUE = "value"
 _BUFFER = "buffer"
 _STORE = "store"
-_SUM = "sum"
+_ARITHMETIC = "arithmetic"
 _INDEX_PRODUCT = "index_product"
 _FLOAT_CASTS = {"float", "f32"}
 _WIDENING_BUILTINS = {"findMSB", "clz", "crosstl_findMSB_uint"}
@@ -91,7 +91,10 @@ class _Copies(ScopedWalker):
         self.types = set()
         self.stores = 0
         self.comparisons = {}
-        self.sums = {}
+        self.arithmetic = {}
+        self.local_indices = {}
+        self.pending_indices = {}
+        self.saved_indices = []
         self.extrema = {}
         self.seed_types = {}
         self.updated = {}
@@ -195,6 +198,19 @@ class _Copies(ScopedWalker):
                 if name in self.forwarders:
                     self.kinds[id(node)] = _VALUE
                 return
+        if isinstance(node, A.BlockNode) and self.pending_indices:
+            saves = {}
+            for statement in node.statements:
+                store = statement
+                if isinstance(statement, A.ExpressionStatementNode):
+                    if statement.is_tail_expression:
+                        continue
+                    store = statement.expression
+                index_type = self.pending_indices.pop(id(store), None)
+                if index_type is not None:
+                    saves[id(statement)] = (store, index_type)
+            if saves:
+                self.saved_indices.append((node, saves))
         if not any(self.kind(child) for child in node.child_nodes()):
             return
         if (
@@ -249,7 +265,7 @@ class _Copies(ScopedWalker):
                     self.kinds[id(node)] = _INDEX_PRODUCT
                     return
             if (
-                node.operator in {"+", "-"}
+                node.operator in OPERATIONS
                 and left == right == _VALUE
                 and isinstance(node.left, A.IdentifierNode)
                 and isinstance(node.right, A.IdentifierNode)
@@ -257,8 +273,8 @@ class _Copies(ScopedWalker):
             ):
                 # Both operands are already materialized. Only a direct store
                 # may consume this result, so no conversion or surrounding
-                # expression can change its rounding or fuse it with a product.
-                self.kinds[id(node)] = _SUM
+                # expression can change its rounding or fuse operations.
+                self.kinds[id(node)] = _ARITHMETIC
                 return
             if node.operator in COMPARISONS and left == right == _VALUE:
                 self.comparisons[id(node)] = node
@@ -280,17 +296,23 @@ class _Copies(ScopedWalker):
                 self.kinds[id(node)] = _VALUE
                 return
         if isinstance(node, A.AssignmentNode):
-            if node.operator != "=":
-                raise _NotACopy
             target, source = self.kind(node.target), self.kind(node.value)
-            if isinstance(node.target, A.IdentifierNode):
+            if node.operator in {"+=", "-="} and target == source == _VALUE:
+                if not self.function_names.isdisjoint(_WIDENING_BUILTINS):
+                    raise _NotACopy
+                self.private_index(node.value)
+                self.pending_indices[id(node)] = self.private_index(node.target)
+                self.arithmetic[id(node)] = node
+            elif node.operator != "=":
+                raise _NotACopy
+            elif isinstance(node.target, A.IdentifierNode):
                 if target != _VALUE or source != _VALUE:
                     raise _NotACopy
                 self.accumulate(node.target, node.value)
             elif not isinstance(node.target, A.ArrayAccessNode):
                 raise _NotACopy
-            elif target == _VALUE and source == _SUM:
-                self.sums[id(node)] = node
+            elif target == _VALUE and source == _ARITHMETIC:
+                self.arithmetic[id(node)] = node
             elif target == _VALUE and self.is_scalar_call(
                 node.value, {"double", "f64"}
             ):
@@ -321,8 +343,34 @@ class _Copies(ScopedWalker):
     def declare(self, node):
         if id(node) in self.seed_types:
             self.scope.declare(node.name, self.seed_types[id(node)])
-        else:
-            super().declare(node)
+            return
+        # Only named, materialized local indices are eligible. Keep a
+        # distinct binding even if two declarations share a type object.
+        if (
+            isinstance(node.var_type, A.PrimitiveType)
+            and node.initial_value is not None
+            and not node.qualifiers
+            and not node.resource_qualifiers
+        ):
+            scalar = type_from_node(node.var_type)
+            if scalar is not None and scalar.kind in {"i", "u"} and scalar.lanes == 1:
+                local = copy(node.var_type)
+                self.local_indices[id(local)] = local
+                self.scope.declare(node.name, local)
+                return
+        super().declare(node)
+
+    def private_index(self, access):
+        if (
+            not isinstance(access, A.ArrayAccessNode)
+            or not isinstance(access.array_expr, A.IdentifierNode)
+            or not isinstance(access.index_expr, A.IdentifierNode)
+        ):
+            raise _NotACopy
+        index = self.scope.lookup(access.index_expr.name)
+        if id(index) not in self.local_indices:
+            raise _NotACopy
+        return index
 
     def accumulate(self, target, value):
         """Permit a first load and same-local extrema updates in a reduction."""
@@ -426,7 +474,11 @@ def copy_double_words(program, source_backend):
         check.run_program()
         # All double types need proof. A zero-initialized local must
         # participate in at least one validated minimum or maximum.
-        if check.types != doubles or not all(check.updated.values()):
+        if (
+            check.types != doubles
+            or check.pending_indices
+            or not all(check.updated.values())
+        ):
             raise _NotACopy
     except _NotACopy:
         # Another entry in the translation unit may require unsupported
@@ -435,7 +487,7 @@ def copy_double_words(program, source_backend):
         return
     if check.stores or check.comparisons or check.conversions or check.scaled_indices:
         check.rewrite()
-        add_double_words(program, check.sums)
+        combine_double_words(program, check.arithmetic, check.saved_indices)
         compare_double_words(program, check.comparisons)
         select_double_words(program, check.extrema)
         convert_double_words(

@@ -1,4 +1,4 @@
-"""Round an isolated sum or difference of two binary64 words on Metal."""
+"""Store directly rounded operations on two binary64 words in Metal."""
 
 from __future__ import annotations
 
@@ -7,10 +7,14 @@ from copy import deepcopy
 from .. import ast as A
 from .builtin_definitions import parsed_function
 from .compute_entry_values import _unique
-from .rewrite import call
+from .metal_double_division import QUOTIENT
+from .metal_double_multiplication import PRODUCT
+from .rewrite import call, clone
+
+OPERATIONS = {"+": "add", "-": "add", "*": "mul", "/": "div"}
 
 
-def _definition(name):
+def _sum(name):
     # Keep three bits below the significand. Alignment shifts a nonzero
     # discarded tail into the low bit, even when the kept part is zero.
     # Cancellation can need many left shifts only at exponent gaps 0 and 1,
@@ -78,7 +82,7 @@ uint64_t {name}(uint64_t a, uint64_t b, bool subtract) {{
 """))
 
 
-def add_double_words(program, stores):
+def combine_double_words(program, stores, saved_indices):
     """Keep both operands in the original store, passing each once."""
     if not stores:
         return
@@ -87,9 +91,42 @@ def add_double_words(program, stores):
         for node in program.walk()
         if isinstance(getattr(node, "name", None), str)
     }
-    name = _unique("cgl_binary64_add", taken)
+    # A compound assignment evaluates its destination index just once.
+    # Insert the private copy at the store, inside its original branch or loop.
+    for block, saves in saved_indices:
+        statements = []
+        for statement in block.statements:
+            if id(statement) in saves:
+                store, index_type = saves[id(statement)]
+                name = _unique("cgl_binary64_index", taken)
+                target = store.target
+                statements.append(A.VariableNode(name, index_type, target.index_expr))
+                target.index_expr = target.index = A.IdentifierNode(name)
+                store.value = A.BinaryOpNode(
+                    clone(target), store.operator[0], store.value
+                )
+                store.operator = "="
+            statements.append(statement)
+        block.statements = statements
+    helpers = {}
+    definitions = []
     for store in stores.values():
         expr = store.value
-        subtract = A.LiteralNode(expr.operator == "-", A.PrimitiveType("bool"))
-        store.value = call(name, [expr.left, expr.right, subtract])
-    program.functions = [_definition(name)] + list(program.functions or [])
+        operation = OPERATIONS[expr.operator]
+        if operation not in helpers:
+            name = _unique("cgl_binary64_" + operation, taken)
+            helpers[operation] = name
+            if operation == "add":
+                definitions.append(_sum(name))
+            else:
+                body = {"mul": PRODUCT, "div": QUOTIENT}[operation]
+                definitions.append(
+                    deepcopy(parsed_function(body.replace("NAME", name)))
+                )
+        arguments = [expr.left, expr.right]
+        if operation == "add":
+            arguments.append(
+                A.LiteralNode(expr.operator == "-", A.PrimitiveType("bool"))
+            )
+        store.value = store.right = call(helpers[operation], arguments)
+    program.functions = definitions + list(program.functions or [])

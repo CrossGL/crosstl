@@ -1,9 +1,12 @@
-"""Select a single exact overload when the others bring unused doubles to Metal."""
+"""Resolve exact scalar calls before Metal changes the representation of doubles."""
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .. import ast as A
 from ..host_workgroup_size import is_compute_function_entry
+from .compute_entry_values import _unique
 from .hub_types import HubType, call_name, iter_functions, type_from_node
 from .metal_double_minmax import EXTREMA
 from .scoped_walk import ScopedWalker
@@ -67,11 +70,13 @@ def _extremum_return(function, signature):
 
 
 class _ExactCalls(ScopedWalker):
-    def __init__(self, program, overloads):
+    def __init__(self, program, overloads, singletons):
         super().__init__(program)
         self.overloads = overloads
-        self.selected = {}
+        self.singletons = singletons
+        self.sites = {}
         self.proven = set()
+        self.unresolved = False
 
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode):
@@ -80,8 +85,12 @@ class _ExactCalls(ScopedWalker):
         if name not in self.overloads:
             return
         match = self._match(node, name)
-        if match is None or self.selected.setdefault(name, match) is not match:
-            self.selected[name] = None
+        if match is None:
+            self.unresolved = True
+            return
+        # A shared call node needs the same exact match in every scope.
+        if self.sites.setdefault(id(node), (node, match))[1] is not match:
+            self.unresolved = True
             return
         self.proven.update((id(node.function), id(node)))
 
@@ -93,6 +102,11 @@ class _ExactCalls(ScopedWalker):
             or name in self.scope.structs
         ):
             return
+        if name in self.singletons:
+            # A direct call to the sole void helper needs no overload
+            # decision. The word pass checks all of its scalar and buffer
+            # arguments against the declared parameter types.
+            return self.singletons[name]
         types = []
         for arg in node.arguments:
             # Arithmetic can promote its operands. Only match a declared
@@ -120,6 +134,8 @@ def drop_unused_double_overloads(program):
         return
     if not program.stages and not any(is_compute_function_entry(f) for f in functions):
         return
+    counts = Counter(f.name for f in functions if isinstance(f, A.FunctionNode))
+    singletons = {}
     helpers = {id(f) for f in functions}
     forwarders = {}
     for function in iter_functions(program):
@@ -129,6 +145,13 @@ def drop_unused_double_overloads(program):
             continue
         if id(function) not in helpers or is_compute_function_entry(function):
             return
+        if (
+            counts[function.name] == 1
+            and isinstance(function.return_type, A.PrimitiveType)
+            and function.return_type.name == "void"
+        ):
+            singletons[function.name] = function
+            continue
         signature = _signature(function)
         choices = overloads[function.name]
         if signature is None or signature in choices:
@@ -144,18 +167,25 @@ def drop_unused_double_overloads(program):
                 forwarders[function.name] = (function, returned)
     # Replacing a return type also requires proving every use of a
     # non-overloaded helper, including that its address is never taken.
-    if any(
-        len(group) < 2 and name not in forwarders for name, group in overloads.items()
+    if len(singletons) == len(overloads) or any(
+        len(group) < 2 and name not in forwarders and name not in singletons
+        for name, group in overloads.items()
     ):
         return
 
-    calls = _ExactCalls(program, overloads)
+    calls = _ExactCalls(program, overloads, singletons)
     calls.run_program()
-    if any(calls.selected.get(name) is None for name in overloads):
+    selected = {id(function): function for _, function in calls.sites.values()}
+    selected.update((id(f), f) for f in singletons.values())
+    called = {function.name for function in selected.values()}
+    if calls.unresolved or called != overloads.keys():
         return
+    taken = set() if len(selected) > len(overloads) else None
     for node in program.walk():
-        # A global initializer, a second signature or an address taken
-        # outside a call must keep the overload set intact.
+        if taken is not None and isinstance(getattr(node, "name", None), str):
+            taken.add(node.name)
+        # A global initializer, an unproved argument conversion, or a
+        # function reference outside a call keeps the overload set intact.
         if isinstance(node, A.IdentifierNode) and node.name in overloads:
             if id(node) not in calls.proven:
                 return
@@ -167,11 +197,27 @@ def drop_unused_double_overloads(program):
         if isinstance(node, A.FunctionCallNode) and call_name(node) in overloads:
             if id(node) not in calls.proven:
                 return
-    # Keeping other unused overloads can still give two definitions the
-    # same Metal signature after narrow integer parameters are widened.
-    program.functions = [f for f in functions if calls.selected.get(f.name, f) is f]
+    # Narrow integers can widen to the same Metal type, and a double
+    # becomes indistinguishable from a 64-bit unsigned integer. Bind all
+    # exact calls before either change. Keep the first used name in source
+    # order and avoid every existing name, including locals at call sites.
+    kept = []
+    assigned = set()
+    for function in functions:
+        if function.name in overloads:
+            if id(function) not in selected:
+                continue
+            if function.name in assigned:
+                function.name = _unique(function.name, taken)
+            else:
+                assigned.add(function.name)
+        kept.append(function)
+    for node, function in calls.sites.values():
+        if call_name(node) != function.name:
+            node.function = node.name = A.IdentifierNode(function.name)
+    program.functions = kept
     return {
-        name: returned
-        for name, (function, returned) in forwarders.items()
-        if calls.selected[name] is function
+        function.name: returned
+        for function, returned in forwarders.values()
+        if id(function) in selected
     }
