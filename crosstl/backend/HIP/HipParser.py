@@ -17,6 +17,7 @@ from ..CUDA.namespace_qualifiers import (
 from ..CUDA.nested_records import name_typedef_records, place_records
 from ..CUDA.pragma_pack import PragmaPack
 from ..CUDA.record_types import ANONYMOUS_PREFIXES
+from ..CUDA.template_type_names import TemplateTypeNames
 from .HipAst import ASTNode, BreakNode, ContinueNode
 from .HipLexer import HipLexer, Token
 from .parsing.aliases import HipAliasMixin
@@ -31,6 +32,7 @@ from .parsing.macros import HipMacroMixin
 from .parsing.records import HipRecordMixin
 from .parsing.special_statements import HipSpecialStatementMixin
 from .parsing.types import HipTypeMixin
+from .parsing.value_names import ValueNames
 from .parsing.variable_declarations import HipVariableDeclarationMixin
 
 
@@ -502,6 +504,8 @@ class HipParser(
         self.block_depth = 0
         self.namespace_depth = 0
         self.type_aliases = set()
+        self.template_types = TemplateTypeNames([str(token.value) for token in tokens])
+        self.value_names = ValueNames()
         self.namespace_aliases = {}
         self.pragma_pack = PragmaPack()
         self.user_function_names = self.collect_user_function_names()

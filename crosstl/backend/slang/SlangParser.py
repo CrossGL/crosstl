@@ -12,6 +12,7 @@ from .slang_spirv_assembly import has_counterparts, parse_spirv_assembly
 from .slang_stage_switch import StageSwitchNode
 from .slang_strings import print_arguments, string_literal
 from .slang_target_switch import TargetSwitchNode
+from .slang_unnamed_enums import enumerator_constants, enumerator_members
 from .SlangAst import *
 from .SlangLexer import *
 
@@ -292,7 +293,11 @@ class SlangParser:
             elif self.is_standalone_layout_declaration_start():
                 self.skip_semicolon_terminated_declaration()
             elif declaration_token == "ENUM":
-                enums.append(self.parse_enum(pending_attributes))
+                enum = self.parse_enum(pending_attributes)
+                if enum.name is None:
+                    global_variables.extend(enumerator_constants(enum))
+                else:
+                    enums.append(enum)
             elif (
                 declaration_token in {
                     "TYPEDEF",
@@ -1794,7 +1799,11 @@ class SlangParser:
                 typedefs.append(self.parse_typedef())
                 continue
             if declaration_token == "ENUM":
-                enums.append(self.parse_enum(pending_attributes))
+                enum = self.parse_enum(pending_attributes)
+                if enum.name is None:
+                    members.extend(enumerator_members(enum))
+                else:
+                    enums.append(enum)
                 continue
             if (
                 declaration_token == "STRUCT"
@@ -2419,8 +2428,10 @@ class SlangParser:
         if self.current_token == ("IDENTIFIER", "class"):
             enum_kind = "class"
             self.eat("IDENTIFIER")
-        name = self.current_token[1]
-        self.eat("IDENTIFIER")
+        name = None
+        if enum_kind or self.current_token[0] not in {"LBRACE", "COLON"}:
+            name = self.current_token[1]
+            self.eat("IDENTIFIER")
         generic_parameters = None
         if self.current_token[0] == "LESS_THAN":
             generic_parameters = self.parse_generic_type_suffix()

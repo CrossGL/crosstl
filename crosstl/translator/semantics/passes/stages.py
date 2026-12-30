@@ -56,6 +56,7 @@ from ..inout_stage_parameters import (
 )
 from ..interface_block_instances import declare_interface_block_instances
 from ..linked_varyings import locate_tessellation_varyings
+from ..local_case_labels import write_local_case_labels
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
 from ..mesh_primitive_inputs import mark_primitive_inputs
@@ -82,7 +83,6 @@ from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
 from ..single_mesh_dispatch import join_mesh_dispatches
 from ..single_mesh_output_counts import join_mesh_output_counts
-from ..slang_case_labels import write_local_case_labels
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices

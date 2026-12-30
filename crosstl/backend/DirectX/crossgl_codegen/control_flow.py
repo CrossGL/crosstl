@@ -168,9 +168,9 @@ class ControlFlowMixin:
         previous_dims = self.current_resource_array_dims
         self.current_variable_types = dict(previous_types)
         self.current_resource_array_dims = dict(previous_dims)
-        expression = getattr(node, "expression", None) or getattr(
-            node, "condition", None
-        )
+        expression = getattr(node, "expression", None)
+        if expression is None:
+            expression = getattr(node, "condition", None)
         code = (
             "    " * indent
             + f"switch ({self.generate_expression(expression, is_main)}) {{\n"

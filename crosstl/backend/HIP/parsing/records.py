@@ -176,6 +176,7 @@ class HipRecordMixin:
                 continue
 
             member_name = self.current_token.value
+            self.value_names.declare(member_name)
             self.advance()
 
             member_value = None

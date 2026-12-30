@@ -15,6 +15,7 @@ from ..HipAst import (
     SyncNode,
     WhileNode,
 )
+from .value_names import with_own_scope
 
 
 class HipControlFlowMixin:
@@ -89,6 +90,7 @@ class HipControlFlowMixin:
             return [*init, statement] if isinstance(init, list) else [init, statement]
         return statement
 
+    @with_own_scope
     def parse_for_statement(self):
         self.consume("FOR")
         self.consume("LPAREN")
@@ -188,6 +190,7 @@ class HipControlFlowMixin:
         self.consume("COLON")
         self.skip_newlines()
         iterable = self.parse_expression()
+        self.value_names.declare(name)
         self.consume("RPAREN")
 
         self.skip_newlines()
@@ -401,6 +404,7 @@ class HipControlFlowMixin:
             return BlockNode(self.parse_block())
         return self.parse_statement()
 
+    @with_own_scope
     def parse_block(self):
         self.consume("LBRACE")
         statements = []
