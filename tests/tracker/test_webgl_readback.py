@@ -45,6 +45,13 @@ def test_browser_rejection_requires_both_webgl_readbacks_to_recover():
     assert "ternary operator is not allowed" in finding.body
     issue = Issue(1, finding.key, "open", finding.title, finding.body, finding.labels)
     passed = [replace(row, runtime=webgl.RUNTIME) for row in rows]
+    # A legal output reference recovers only the output. A rejection of
+    # the original WebGL source still belongs to the same open issue.
+    (edit,) = engine.plan([_scan(failures[0], passed[1])], [issue])[0]
+    assert edit.kind == "edit" and edit.key == issue.key
+    assert items_of(edit.body) == {
+        f"runtime/{webgl.RUNTIME}/webgl/input/control-flow/struct-conditional"
+    }
     for reason in (
         "missing browser",
         "browser process timed out",

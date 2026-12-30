@@ -10,18 +10,28 @@ buffer stores a scalarized copy of the struct instead: vectors become arrays
 of scalars and ``bool`` becomes ``uint``, which std430 places exactly like HLSL.
 Reads and writes of the buffer convert between that storage and the logical
 types; a scalar member keeps direct access, so atomics and compound
-assignments on it still work in place.
+assignments on it still work in place. A write to a vector, to several of its
+components or to a structure calls a function that stores each scalar, and
+returns the value where an expression uses it.
 """
 
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, VariableNode
+from ..ast import (
+    ArrayAccessNode,
+    BinaryOpNode,
+    IdentifierNode,
+    MemberAccessNode,
+    VariableNode,
+)
 from ..refusals import TranslationRefusal
+from ..semantics.rewrite import clone, is_pure
 from .hlsl_buffer_layout import HLSL_STRUCTURED_LAYOUT, buffer_layout_from_attributes
 
 SCALARS = {"int": "int", "uint": "uint", "float": "float", "bool": "bool"}
 VECTOR_SCALARS = {"": "float", "i": "int", "u": "uint", "b": "bool"}
+_VECTOR_PREFIXES = {scalar: prefix for prefix, scalar in VECTOR_SCALARS.items()}
 SWIZZLE_LANES = {"x": 0, "y": 1, "z": 2, "w": 3, "r": 0, "g": 1, "b": 2, "a": 3}
 
 
@@ -280,7 +290,8 @@ class GLSLHlslStructuredBuffers:
         lanes = None
         for kind, value in steps:
             if lanes is not None:
-                self.glsl_hlsl_structured_error(buffer, "nested-component-access")
+                lanes = self.glsl_hlsl_lanes_of_lanes(buffer, lanes, kind, value)
+                continue
             if member is not None and member.kind == "vector":
                 if kind == "member" and all(ch in SWIZZLE_LANES for ch in value):
                     lanes = [SWIZZLE_LANES[ch] for ch in value]
@@ -300,6 +311,21 @@ class GLSLHlslStructuredBuffers:
                 self.glsl_hlsl_structured_error(buffer, f"unknown-member-{value}")
             chain.append(member)
         return chain, lanes
+
+    def glsl_hlsl_lanes_of_lanes(self, buffer, lanes, kind, value):
+        """The components that ``.yx.x`` or ``.zw[1]`` selects among the selected ``lanes``."""
+        if kind == "index":
+            index = getattr(value, "value", None)
+            selected = [index] if type(index) is int else None
+        else:
+            selected = [SWIZZLE_LANES.get(ch) for ch in value]
+        if (
+            not isinstance(lanes, list)
+            or not selected
+            or any(lane not in range(len(lanes)) for lane in selected)
+        ):
+            self.glsl_hlsl_structured_error(buffer, "nested-component-access")
+        return [lanes[lane] for lane in selected]
 
     def glsl_hlsl_structured_error(self, buffer, reason):
         raise OpenGLStructuredLayoutError(
@@ -409,51 +435,116 @@ class GLSLHlslStructuredBuffers:
         buffer, element, steps = located
         chain, lanes = self.glsl_hlsl_resolve_path(buffer, steps)
         member = chain[-1] if chain else buffer.plan
-        reference = self.glsl_hlsl_storage_reference(buffer, element, chain)
         logical_type = self.glsl_source_expression_type(target)
-        rendered = self.generate_expression_with_expected(value, logical_type)
         is_bool = isinstance(member, StorageMember) and member.scalar == "bool"
-        if lanes is not None:
-            if isinstance(lanes, list) and len(lanes) != 1:
-                self.glsl_hlsl_structured_error(buffer, "swizzle-store")
-            lane = (
-                lanes[0] if isinstance(lanes, list) else self.generate_expression(lanes)
-            )
-            reference = f"{reference}[{lane}]"
-            if is_bool:
-                if op != "=":
-                    self.glsl_hlsl_structured_error(buffer, "boolean-compound-store")
-                return f"{reference} = uint({rendered})"
-            return f"{reference} {op} {rendered}"
-        if isinstance(member, StorageMember) and member.kind == "scalar":
-            if is_bool:
-                if op != "=":
-                    self.glsl_hlsl_structured_error(buffer, "boolean-compound-store")
-                return f"{reference} = uint({rendered})"
-            return f"{reference} {op} {rendered}"
-        if op != "=":
-            self.glsl_hlsl_structured_error(buffer, "aggregate-compound-store")
-        if not statement_context:
-            self.glsl_hlsl_structured_error(buffer, "aggregate-store-value-used")
+        is_scalar = isinstance(member, StorageMember) and member.kind == "scalar"
+        single = is_scalar or lanes is not None and self.glsl_hlsl_one_lane(lanes)
+        if op != "=" and (is_bool or not single):
+            if not is_pure(target):
+                self.glsl_hlsl_structured_error(buffer, "compound-store-index-effects")
+            value, op = BinaryOpNode(clone(target), op[:-1], value), "="
+        rendered = self.generate_expression_with_expected(value, logical_type)
+        if single:
+            reference = self.glsl_hlsl_storage_reference(buffer, element, chain)
+            if lanes is not None:
+                lane = (
+                    lanes[0]
+                    if isinstance(lanes, list)
+                    else self.generate_expression(lanes)
+                )
+                reference = f"{reference}[{lane}]"
+            if not is_bool:
+                return f"{reference} {op} {rendered}"
+            store = f"{reference} = uint({rendered})"
+            return store if statement_context else f"(({store}) != 0u)"
+        name = self.glsl_hlsl_store_helper(
+            buffer, chain, member, lanes, "store" if statement_context else "assign"
+        )
+        index = self.glsl_resource_array_index_expression(element)
+        return f"{name}(uint({index}), {rendered})"
+
+    def generate_glsl_hlsl_structured_step(self, node, operator):
+        """``++`` or ``--`` of a stored vector, which its scalar elements cannot take, or ``None`` for another operand."""
+        located = self.glsl_hlsl_structured_path(node.operand)
+        if located is None:
+            return None
+        buffer, element, steps = located
+        chain, lanes = self.glsl_hlsl_resolve_path(buffer, steps)
+        member = chain[-1] if chain else buffer.plan
+        if not isinstance(member, StorageMember) or member.kind != "vector":
+            return None
+        if lanes is not None and self.glsl_hlsl_one_lane(lanes):
+            return None
+        verb = "increment" if operator == "++" else "decrement"
+        name = self.glsl_hlsl_store_helper(
+            buffer,
+            chain,
+            member,
+            lanes,
+            f"post_{verb}" if getattr(node, "is_postfix", False) else verb,
+        )
+        index = self.glsl_resource_array_index_expression(element)
+        return f"{name}(uint({index}))"
+
+    @staticmethod
+    def glsl_hlsl_one_lane(lanes):
+        return not isinstance(lanes, list) or len(lanes) == 1
+
+    def glsl_hlsl_store_helper(self, buffer, chain, member, lanes, verb):
+        """The function that stores a vector, some of its lanes or a structure; returns its name.
+
+        ``store`` returns nothing and ``assign`` the ``value`` that it is given. The steps read the old value first,
+        and ``post_increment`` and ``post_decrement`` return it.
+        """
         if isinstance(member, StoragePlan):
             value_type = member.logical_name
         elif member.kind == "struct":
             value_type = member.struct.logical_name
-        else:
+        elif lanes is None:
             value_type = self.map_type(member.logical_type)
-        suffix = self.glsl_hlsl_helper_suffix(chain)
-        name = f"crossgl_hlsl_store_{buffer.glsl_name}{suffix}"
+        else:
+            value_type = self.map_type(
+                f"{_VECTOR_PREFIXES[member.scalar]}vec{len(lanes)}"
+            )
         path = "".join(f".{item.name}" for item in chain)
-        statements = self.glsl_hlsl_store_statements(
-            member, f"{buffer.glsl_name}[index]{path}", "value"
-        )
-        body = "".join(f"    {statement}\n" for statement in statements)
+        reference = f"{buffer.glsl_name}[index]{path}"
+        suffix = self.glsl_hlsl_helper_suffix(chain)
+        if lanes is None:
+            stores = self.glsl_hlsl_store_statements(member, reference, "value")
+        else:
+            suffix += "_" + "".join("xyzw"[lane] for lane in lanes)
+            stores = self.glsl_hlsl_lane_stores(member, reference, lanes)
+        name = f"crossgl_hlsl_{verb}_{buffer.glsl_name}{suffix}"
+        parameters, result = f"uint index, {value_type} value", "value"
+        if verb not in ("store", "assign"):
+            old = self.glsl_hlsl_value_from_storage(member, reference)
+            if lanes is not None:
+                old += "." + "".join("xyzw"[lane] for lane in lanes)
+            operator = "+" if verb.endswith("increment") else "-"
+            parameters = "uint index"
+            stores = [
+                f"{value_type} old = {old};",
+                f"{value_type} value = old {operator} {value_type}(1);",
+                *stores,
+            ]
+            result = "old" if verb.startswith("post_") else "value"
+        if verb != "store":
+            stores = [*stores, f"return {result};"]
+        body = "".join(f"    {statement}\n" for statement in stores)
         self.glsl_hlsl_structured_helpers.setdefault(
             name,
-            f"void {name}(uint index, {value_type} value) {{\n{body}}}\n",
+            f"{'void' if verb == 'store' else value_type} {name}({parameters}) {{\n{body}}}\n",
         )
-        index = self.glsl_resource_array_index_expression(element)
-        return f"{name}(uint({index}), {rendered})"
+        return name
+
+    @staticmethod
+    def glsl_hlsl_lane_stores(member, reference, lanes):
+        """The statements that store each component of ``value`` in one of ``lanes``."""
+        value = "uint(value[{}])" if member.scalar == "bool" else "value[{}]"
+        return [
+            f"{reference}[{lane}] = {value.format(place)};"
+            for place, lane in enumerate(lanes)
+        ]
 
     def generate_glsl_hlsl_structured_helpers(self):
         helpers = getattr(self, "glsl_hlsl_structured_helpers", {}) or {}

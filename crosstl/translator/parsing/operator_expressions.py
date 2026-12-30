@@ -40,7 +40,18 @@ BINARY_LEVELS = {
     "DIVIDE": 10,
     "MOD": 10,
 }
-_LOGICAL_OPERATORS = {"LOGICAL_OR": "||", "LOGICAL_XOR": "^^", "LOGICAL_AND": "&&"}
+# Operators that join comparisons: ``a < b && c > (d)`` and ``a < b == c > (d)`` hold no generic argument list. An
+# argument with one of them is written in parentheses, ``f<(N & 3)>(x)``.
+_JOINING_OPERATORS = {
+    "LOGICAL_OR": "||",
+    "LOGICAL_XOR": "^^",
+    "LOGICAL_AND": "&&",
+    "EQUAL": "==",
+    "NOT_EQUAL": "!=",
+    "BITWISE_AND": "&",
+    "BITWISE_OR": "|",
+    "BITWISE_XOR": "^",
+}
 # Operators whose result is a boolean.
 _BOOLEAN_OPERATORS = frozenset({"&&", "||", "==", "!=", "<", ">", "<=", ">="})
 
@@ -262,9 +273,9 @@ class ParserOperatorExpressionMixin:
             if found is None or found < level:
                 return left
             kind, op = self.current_token[0], self.current_token[1]
-            if reject_logical_at_top_level and kind in _LOGICAL_OPERATORS:
+            if reject_logical_at_top_level and kind in _JOINING_OPERATORS:
                 raise CrossGLSyntaxError(
-                    f"Top-level '{_LOGICAL_OPERATORS[kind]}' is not allowed in a generic argument list in "
+                    f"Top-level '{_JOINING_OPERATORS[kind]}' is not allowed in a generic argument list in "
                     "expression context"
                 )
             self.eat(kind)

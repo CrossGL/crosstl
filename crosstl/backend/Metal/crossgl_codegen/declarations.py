@@ -91,6 +91,7 @@ class MetalDeclarationMixin:
         self.current_variable_type_qualifiers = {}
         self.metal_source_overload_groups = {}
         self.metal_source_overload_output_names = {}
+        self.metal_source_overload_declarations = {}
         self.global_storage_texture_names = set()
         self.current_storage_texture_names = set()
         self.global_structured_buffer_names = set()

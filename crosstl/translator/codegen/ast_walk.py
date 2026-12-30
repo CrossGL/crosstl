@@ -19,6 +19,7 @@ just received.
 
 from typing import Any, Iterator
 
+from .. import ast as A
 from ..ast import FunctionNode, NodeFacts
 
 _SCALARS = (str, int, float, bool)
@@ -131,3 +132,31 @@ class WalkedProgram:
                 return iter(nodes)
             self._walks[key] = nodes
         return iter(self._walks[key])
+
+
+def continues_loop(body: Any) -> bool:
+    """Whether a continue targets this loop, including from a nested switch."""
+    pending = [body]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if isinstance(current, A.ContinueNode):
+            return True
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+        elif isinstance(current, A.ASTNode) and id(current) not in seen:
+            if isinstance(
+                current,
+                (
+                    A.ForNode,
+                    A.WhileNode,
+                    A.DoWhileNode,
+                    A.LoopNode,
+                    A.LambdaNode,
+                    A.FunctionNode,
+                ),
+            ):
+                continue
+            seen.add(id(current))
+            pending.extend(current.child_nodes())
+    return False

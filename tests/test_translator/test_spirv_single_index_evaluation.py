@@ -208,3 +208,37 @@ def test_vector_buffer_reads_evaluate_the_index_call_and_increment_once(tmp_path
     )
     assert list(result) == [6.0, 1.0, 9.0, 2.0, -1.0]
     assert list(unchanged) == rows
+
+
+NESTED = """shader main {
+    struct Row { float v[3]; };
+    compute {
+        @ stage_entry
+        void main0(StructuredBuffer<float> in_ @buffer(0), RWStructuredBuffer<float> out_ @buffer(1), uint i @gl_GlobalInvocationID) {
+            Row r[2];
+            for (int k = 0; k < 6; k++) { r[k / 3].v[k % 3] = in_[k]; }
+            int n = 0;
+            out_[0] = r[n++].v[n];
+            n = 0;
+            r[n++].v[n] = 3.0;
+            out_[1] = r[0].v[1];
+            n = 0;
+            out_[2] = r[n].v[n++];
+            n = 0;
+            out_[3] = r[n++].v[n++];
+            float t[2][2][2];
+            for (int k = 0; k < 8; k++) { t[k / 4][(k / 2) % 2][k % 2] = in_[k]; }
+            n = 0;
+            float x = t[n++][n--][n];
+            out_[4] = x;
+        }
+    }
+}
+"""
+
+
+def test_subscripts_of_one_access_are_evaluated_from_left_to_right(tmp_path):
+    buffers = [("f", [5, 6, 7, 8, 9, 10, 11, 12]), ("f", [0] * 5)]
+    values = kernel_values(tmp_path, NESTED, "vulkan", buffers, 1, suffix=".cgl")
+
+    assert values[1] == [6, 3, 5, 3, 7]

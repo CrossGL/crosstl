@@ -68,13 +68,38 @@ def audit_event(event, cache=None, *, native=True):
             and event["initialValues"] == guard_words(dtype, threads),
             "Arange readback extent differs",
         )
-        uploads = [*event["inputs"].values()]
-        for value in (
-            *(packet(dtype, target, values[name]) for name in SCALARS),
-            packet(dtype, target, guard_words(dtype, threads) + guard_words(dtype)),
-        ):
-            require(value in uploads, "Arange upload differs from its values")
         expected = expected_words(dtype, values["start"][0], values["step"][0], threads)
+        inputs = event["inputs"]
+        uploads = list(inputs.values())
+        packed = (
+            target == "opengl"
+            and dtype in ("int8", "uint8", "int16", "uint16")
+            and any(
+                inputs.get(f"{entry}_{name}_Args", {}).get("shape") == [4]
+                for name in SCALARS
+            )
+        )
+        for name in SCALARS:
+            if packed:
+                # Derive the low bits and all three padding words independently
+                # of the block packer, keeping each value on its own binding.
+                low, high = integer_bounds(dtype)
+                word = values[name][0] & (high - low)
+                upload = {"dtype": "uint32", "shape": [4], "values": [word, 0, 0, 0]}
+                require(
+                    inputs.get(f"{entry}_{name}_Args") == upload,
+                    "Arange upload differs from its values",
+                )
+            else:
+                upload = packet(dtype, target, values[name])
+            require(upload in uploads, "Arange upload differs from its values")
+            uploads.remove(upload)
+        require(
+            uploads == [
+                packet(dtype, target, guard_words(dtype, threads) + guard_words(dtype))
+            ],
+            "Arange upload differs from its values",
+        )
         for index, (actual, wanted) in enumerate(zip(outputs, expected)):
             require(
                 actual == wanted,

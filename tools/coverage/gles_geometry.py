@@ -4,6 +4,8 @@ import ctypes
 import re
 from typing import NamedTuple
 
+from .model import VOID, Signature
+
 _POINTS, _LINES, _LINE_STRIP, _TRIANGLES, _TRIANGLE_STRIP = 0, 1, 3, 4, 5
 _LINES_ADJACENCY, _TRIANGLES_ADJACENCY = 10, 12
 
@@ -28,10 +30,55 @@ _LAYOUTS = {
         _POINTS, 1, topology=_TRIANGLE_STRIP, vertices=3
     ),
     "geometry-invocations": Layout(_POINTS, 1, invocations=2),
+    "EmitVertex": Layout(_POINTS, 1, vertices=2),
+    "EndPrimitive": Layout(_POINTS, 1, topology=_LINE_STRIP, vertices=4),
 }
 PROBES = {name: "stage" if name == "geometry" else "graphics" for name in _LAYOUTS}
+EMISSIONS = {"EmitVertex", "EndPrimitive"}
+PROBES.update(dict.fromkeys(EMISSIONS, "function"))
 NATIVE_MISMATCH = "native geometry feedback differs from the expected values"
 _INPUT = re.compile(r"layout\(location = 0\) in vec4 \w+\[(\d*)\];")
+
+
+def emission(feature):
+    return (
+        feature.language == "gles"
+        and feature.category == "function"
+        and feature.stage == "geometry"
+        and feature.name in EMISSIONS
+        and feature.crossgl == feature.name
+        and feature.signature == Signature(VOID, ())
+        and not (
+            feature.counterpart
+            or feature.target
+            or feature.extension
+            or feature.spelling
+        )
+    )
+
+
+def _defined_outputs(text, capacity):
+    # Output variables become undefined after EmitVertex. Require a fresh
+    # position before each call and never exceed the linked vertex count.
+    _, start, body = text.partition("void main() {")
+    if not start or not body.rstrip().endswith("}"):
+        return False
+    initialized = False
+    emitted = 0
+    for statement in body.rstrip()[:-1].split(";"):
+        statement = statement.strip()
+        if statement.startswith("gl_Position = "):
+            if not initialized and "gl_Position" in statement.split("=", 1)[1]:
+                return False
+            initialized = True
+        elif statement == "EmitVertex()":
+            if not initialized:
+                return False
+            initialized = False
+            emitted += 1
+        elif statement and statement != "EndPrimitive()":
+            return False
+    return emitted <= capacity
 
 
 def shape(text, name):
@@ -41,6 +88,7 @@ def shape(text, name):
         and len(re.findall(r"\bin\b", text)) == 2
         and len(re.findall(r"\bout\b", text)) == 1
         and _INPUT.findall(text) in ([""], [str(_LAYOUTS[name].width)])
+        and (name not in EMISSIONS or _defined_outputs(text, _LAYOUTS[name].vertices))
     )
 
 

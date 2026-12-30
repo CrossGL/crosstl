@@ -2987,13 +2987,22 @@ in the summary. Generated GPU Erf must preserve the input sign as the source
 Metal implementation does. Both references check zero bits exactly; no readback
 is corrected to make the two paths agree.
 
-Another 59 records check 461 view and chained-unary values against independently
+Another 68 records check 519 view and chained-unary values against independently
 constructed NumPy arrays, including offsets, reversed/gapped strides, zero-stride
 broadcasts, split outputs, empty shapes, source preservation and exact 64-bit
 integers. Positive, reversed, nested, transposed and broadcast slices feed
-translated square kernels, including row slices and empty slices. Twenty-five
-square dispatches, eight materialization copies and one dependency negation
-check execution through views. Broadcast dispatch sizes use stored elements
+translated square kernels, including row slices and empty slices. Dtype views
+check shared storage and byte offsets, adjacent halfwords on singleton axes,
+transposed copies, float32 NaN payloads, bfloat16 bits and reuse of a kernel
+result after its original handle is released. Pinned MLX's CPU view retains
+the last stride of a singleton when splitting a word into two halfwords.
+For these three CPU references only, we squeeze and reinsert that axis at
+unit stride before the split. The native path receives the original negative,
+zero and gapped strides. Both paths must share the original allocation and
+offset, expose adjacent halfwords and agree with independent NumPy values.
+Twenty-seven square dispatches,
+nine materialization copies and one dependency negation check execution
+through views. Broadcast dispatch sizes use stored elements
 rather than the larger logical shape. Views that only change metadata do not
 count as kernel execution.
 
@@ -3075,10 +3084,12 @@ refuses float64 on a GPU stream before a primitive reaches the host. The unary,
 copy, binary, cast and full dtype processes therefore require that refusal, and
 like the unsupported-primitive and arange processes they fail if any native
 dispatch ran.
-Full also rejects complex64 storage, excessive output size and a source
-view extending before its allocation.
+Dtype views must reject views starting before or extending past an allocation,
+as well as byte counts incompatible with the requested element width, without
+dispatching. Widening an offset slice is legal if its last axis packs exactly.
+Full also rejects a source view extending before its allocation.
 The native worker has a hard 900-second process-tree deadline; the CPU reference
-and eighteen negative processes each retain a 180-second deadline. All are
+and twenty negative processes each retain a 180-second deadline. All are
 attempted so a failure does not discard the other diagnostic results. The former
 300-second native limit expired on hosted macOS after 801 completed dispatches,
 before all workloads and upstream tests finished. A timed-out worker remains a
@@ -3100,7 +3111,7 @@ The evidence directory retains before/after adaptation hashes, command status,
 stdout/stderr, upstream test logs, dispatch traces and numerical results. The
 schema-version-2 summary records both upstream test-file hashes and is written
 only after source and result checks pass,
-including explicit rejection messages from all eighteen negative cases. Source
+including explicit rejection messages from all twenty base negative cases. Source
 identity checks do not attest to a separately supplied binary; CI builds MLX from
 the verified sources and retains its build log. `fullUpstreamSuite` and
 `fullTranslatedBackend` remain `false`: extending primitive coverage and then
@@ -3394,8 +3405,8 @@ missing reduction package before copying the base. The earlier dispatch-only
 registration entry point remains available, but cannot enable slice reductions.
 The Python adapter and prepared MLX build must be regenerated together.
 
-`verify_slice_updates` requires 304 existing and 16 allocation-capacity CPU/native
-workloads, the unchanged
+`verify_slice_updates` requires 304 slice cases, 36 Boolean cases and 16
+allocation-capacity cases on CPU and the native host, the unchanged
 `test_array_at_slice_update_extensive` method and eight isolated rejection
 checks. It checks exact result storage, source preservation, native copy
 and reduction readbacks, destination metadata, guards and artifact hashes.
@@ -3405,9 +3416,17 @@ broadcasts, aliasing, rank-three arrays and the old allocation boundary. Each
 batch's uploaded values and complete intermediate destination are checked
 against an independent flattened selection, including ordered exact coverage.
 The verifier checks retained compiled modules, source identities, entry points
-and actual dispatch geometry. Boolean full-region arithmetic can be simplified
-into binary operations before reaching the slice hook; that separate host gap
-is tracked in [#2149](https://github.com/CrossGL/crosstl/issues/2149).
+and actual dispatch geometry.
+
+MLX simplifies a full Boolean slice reduction to a binary operation before
+the slice hook. The verifier checks [#2149](https://github.com/CrossGL/crosstl/issues/2149)
+against the original Boolean truth tables. Addition and maximum take the
+logical OR, while multiplication and minimum take the logical AND. A matching
+proper subregion must use the slice kernel and preserve its surrounding values.
+The full-region checks require the corresponding binary specialization from the
+pinned `binary.metal` source, including vector, scalar and strided operands.
+The native host translates these entries on demand using the MLX source root.
+
 The separate three-OS slice-update job requires the same verifier after building
 its matching host adapter and downloading the same-run integer64 packages.
 

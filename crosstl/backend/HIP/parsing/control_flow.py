@@ -1,5 +1,12 @@
 """Control-flow, synchronization, inline assembly, block and expression statements in the HIP parser."""
 
+from ...CUDA.declared_conditions import (
+    for_with_test,
+    has_outside_brackets,
+    in_block,
+    loop_test,
+    loop_with_test,
+)
 from ..HipAst import (
     BlockNode,
     CaseNode,
@@ -39,32 +46,7 @@ class HipControlFlowMixin:
         if is_constexpr:
             self.advance()
             self.skip_newlines()
-        self.consume("LPAREN")
-
-        condition_or_init = None
-        if not self.match("SEMICOLON"):
-            if self.is_variable_declaration():
-                init_declarations = self.parse_variable_declaration_list(
-                    consume_semicolon=False
-                )
-                condition_or_init = (
-                    init_declarations
-                    if len(init_declarations) > 1
-                    else init_declarations[0]
-                )
-            else:
-                condition_or_init = self.parse_expression()
-
-        init = None
-        if self.match("SEMICOLON"):
-            self.advance()
-            init = condition_or_init
-            self.skip_newlines()
-            condition = self.parse_expression()
-        else:
-            condition = condition_or_init
-
-        self.consume("RPAREN")
+        leading, condition = self.parse_selection_header()
 
         if_body = None
         self.skip_newlines()
@@ -85,9 +67,37 @@ class HipControlFlowMixin:
 
         statement = IfNode(condition, if_body, else_body)
         statement.is_constexpr = is_constexpr
-        if init is not None:
-            return [*init, statement] if isinstance(init, list) else [init, statement]
-        return statement
+        return in_block(leading, statement)
+
+    def parse_selection_header(self):
+        """Parse ``(init-statement? condition)`` and return ``(leading statements, condition)``."""
+        self.consume("LPAREN")
+        leading = []
+        if self.header_has("SEMICOLON"):
+            if not self.match("SEMICOLON"):
+                leading = (
+                    self.parse_variable_declaration_list(consume_semicolon=False)
+                    if self.is_variable_declaration()
+                    else [self.parse_expression()]
+                )
+            self.consume("SEMICOLON")
+            self.skip_newlines()
+        declarations, condition = self.parse_condition()
+        self.consume("RPAREN")
+        return [*leading, *declarations], condition
+
+    def parse_condition(self):
+        """``(declarations, condition)`` of ``int x = f()`` or of an expression."""
+        if self.header_has("ASSIGN", "LBRACE") and self.is_variable_declaration():
+            declarations = self.parse_variable_declaration_list(consume_semicolon=False)
+            return declarations, declarations[-1].name
+        return [], self.parse_expression()
+
+    def header_has(self, *wanted):
+        """Whether the rest of the statement's header has one of these tokens outside nested brackets."""
+        return has_outside_brackets(
+            (self.tokens[i].type for i in range(self.pos, len(self.tokens))), wanted
+        )
 
     def parse_for_statement(self):
         self.consume("FOR")
@@ -112,9 +122,9 @@ class HipControlFlowMixin:
         self.consume("SEMICOLON")
         self.skip_newlines()
 
-        condition = None
+        declarations, condition = [], None
         if not self.match("SEMICOLON"):
-            condition = self.parse_expression()
+            declarations, condition = self.parse_condition()
         self.consume("SEMICOLON")
         self.skip_newlines()
 
@@ -125,7 +135,11 @@ class HipControlFlowMixin:
 
         self.skip_newlines()
         body = self.parse_statement()
-
+        if declarations:
+            used_names = {token.value for token in self.tokens}
+            return for_with_test(
+                init, declarations, condition, update, body, used_names
+            )
         return ForNode(init, condition, update, body)
 
     def parse_for_update_expression(self):
@@ -198,11 +212,11 @@ class HipControlFlowMixin:
     def parse_while_statement(self):
         self.consume("WHILE")
         self.consume("LPAREN")
-        condition = self.parse_expression()
+        leading, condition = loop_test(*self.parse_condition())
         self.consume("RPAREN")
 
         self.skip_newlines()
-        body = self.parse_statement()
+        body = loop_with_test(leading, self.parse_statement())
 
         return WhileNode(condition, body)
 
@@ -223,9 +237,7 @@ class HipControlFlowMixin:
 
     def parse_switch_statement(self):
         self.consume("SWITCH")
-        self.consume("LPAREN")
-        expression = self.parse_expression()
-        self.consume("RPAREN")
+        leading, expression = self.parse_selection_header()
         self.skip_newlines()
         self.consume("LBRACE")
 
@@ -271,7 +283,7 @@ class HipControlFlowMixin:
         self.consume("RBRACE")
         switch = SwitchNode(expression, cases, default_case)
         switch.ordered_cases = ordered_cases
-        return switch
+        return in_block(leading, switch)
 
     def parse_sync_statement(self):
         sync_type = self.current_token.value

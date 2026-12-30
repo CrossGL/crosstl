@@ -16,6 +16,13 @@ from ..semantics.hub_types import type_from_name as hub_type_from_name
 from .image_access_contracts import numeric_expression_component_count
 from .operator_spellings import c_family_operator_spelling
 
+# Integer arithmetic of a GLSL program is written with these, which wrap around like GLSL's integers.
+_BIT_CASTS = frozenset(
+    {
+        "asint", "asuint", "asfloat", "floatBitsToInt", "floatBitsToUint", "intBitsToFloat", "uintBitsToFloat",
+    }
+)  # fmt: skip
+
 _SCALAR_TYPES = frozenset(
     {"float", "double", "half", "float16_t", "int", "uint", "bool"}
 )
@@ -142,9 +149,8 @@ class SlangValueTypesMixin:
             func_expr = getattr(expr, "function", getattr(expr, "name", None))
             func_name = getattr(func_expr, "name", func_expr)
             args = getattr(expr, "arguments", getattr(expr, "args", [])) or []
-            return self.is_scalar_value_type(func_name) and all(
-                self.hlsl_expression_is_repeatable(arg) for arg in args
-            )
+            pure = self.is_scalar_value_type(func_name) or func_name in _BIT_CASTS
+            return pure and all(self.hlsl_expression_is_repeatable(arg) for arg in args)
         return False
 
     def hlsl_matrix_shape(self, vtype):

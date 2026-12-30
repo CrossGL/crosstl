@@ -8,8 +8,9 @@ the identifiers outside literals and comments in source order, so that a pass on
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
+from itertools import accumulate
 
 from .identifier_scan import SKIPPED_TEXT
 from .source_analysis_cache import FRAGMENT_LENGTH_LIMIT
@@ -63,6 +64,21 @@ class IdentifierIndex:
                 found += [(place, name) for place in places[first:last]]
         found.sort()
         return found
+
+    def outside_ranges(self, spans):
+        """Prepare repeated subrange scans excluding the same declarations."""
+        spans = sorted(spans)
+        starts = [start for start, _ in spans]
+        # Nested declarations need not end in order. A short inner span
+        # must not hide an enclosing one that still covers the argument.
+        ends = list(accumulate((end for _, end in spans), max))
+
+        def within(start: int, end: int):
+            first = bisect_right(ends, start)
+            last = bisect_left(starts, end, first)
+            return self.outside(spans[first:last], start, end)
+
+        return within
 
     def outside(self, spans, start: int = 0, end: int | None = None):
         """Yield ``(start, name)`` of the identifiers from ``start`` to ``end`` that no span of ``spans`` holds."""

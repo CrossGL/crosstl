@@ -68,6 +68,7 @@ COMMON_FUNCTION_NAMES = frozenset(
         "doubleBitsToLong",
         "longBitsToDouble",
         "bitCount",
+        "findMSB",
         "bitfieldReverse",
     }
 )
@@ -196,6 +197,8 @@ def _bit_function(name, value, scalar, size):
 
 
 def _integer_call(name, shapes, values, scalar, size):
+    if name == "findMSB" and scalar == "u32" and not size and len(values) == 1:
+        return f"(31i32 - u32::leading_zeros({values[0]}) as i32)"
     if name in {"bitCount", "bitfieldReverse"} and len(values) == 1:
         return _bit_function(name, values[0], scalar, size)
     if name == "sign" and len(values) == 1 and scalar == "i32":
@@ -266,7 +269,7 @@ def _float_unary(name, value, scalar, size):
         compare = "if c > 0.0 { 1.0 } else if c < 0.0 { -1.0 } else { 0.0 }"
         if size:
             return f"({value}).map(|c| {compare})"
-        return f"{{ let c = {value}; {compare} }}"
+        return f"{{ let c: {scalar} = {value}; let s: {scalar} = {compare}; s }}"
     if name == "isfinite":
         return f"({value}).is_finite_mask()" if size else f"({value}).is_finite()"
     if name in {"fract", "frac"}:

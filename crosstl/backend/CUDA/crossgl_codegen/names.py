@@ -12,6 +12,7 @@ from ..array_extents import (
     extent_identifier,
     undeclared_extent_names,
 )
+from ..enumerator_names import is_enumeration_hidden
 from ..generated_matrix_functions import is_generated_matrix_function
 from ..keyword_renames import unused_identifier_name
 
@@ -110,6 +111,12 @@ class CudaImportNameMixin:
     def output_identifier_name(self, name):
         if not self.is_simple_identifier(name):
             return name
+        if is_enumeration_hidden(self.identifier_name_scopes, name):
+            return self.refuse_import(
+                f"CUDA '{name}' is an enumerator of an enumeration that an 'enum class' of the same name hides, and "
+                "CrossGL names an enumerator through its enumeration; give the two different names",
+                name,
+            )
         for scope in reversed(self.identifier_name_scopes):
             if name in scope:
                 return scope[name]

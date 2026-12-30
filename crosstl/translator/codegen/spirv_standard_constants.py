@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 
-from ..float_limit_constants import float_limit_constant
+from ..float_limit_constants import FLOAT_OVERFLOW, float_limit_constant
 from ..standard_constants import standard_math_constant
 
 # SPIR-V assembly writes infinities and NaNs as hexadecimal floats whose
@@ -36,7 +36,12 @@ def spirv_standard_float_constant(generator, name):
 
 def spirv_non_finite_float_literal(value, type_name):
     """Return the SPIR-V assembly text for a non-finite float, or ``None``."""
-    if not isinstance(value, float) or math.isfinite(value):
+    if not isinstance(value, float):
+        return None
+    if type_name == "float" and abs(value) >= FLOAT_OVERFLOW:
+        # ``1e40`` rounds to an infinity.
+        value = math.copysign(math.inf, value)
+    if math.isfinite(value):
         return None
     exponent = _NON_FINITE_EXPONENTS.get(type_name)
     if exponent is None:

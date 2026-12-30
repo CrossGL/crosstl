@@ -214,7 +214,7 @@ def test_bit_functions_of_narrow_buffer_elements(tmp_path, name, element):
     }}
     """
     output = translate(tmp_path, source, "metal")
-    assert re.search(rf"p\[i\] = {name}\(({element}\()?p\[i\]", output)
+    assert re.search(rf"p\[i\] = (int\()?{name}\(({element}\()?p\[i\]", output)
 
 
 @pytest.mark.parametrize("layout", (", imageblock_layout_implicit", ""))
