@@ -11225,7 +11225,7 @@ def test_slang_matrix_constructors_match_hlsl_orientation():
     generated_code = generate_code(ast)
 
     assert "float2x2 a = float2x2(2.0, 0.0, 0.0, 2.0);" in generated_code
-    assert "float2x2 b = transpose(float2x2(fin[i], 1.0, 2.0, 3.0));" in generated_code
+    assert "float2x2 b = float2x2(fin[i], 2.0, 1.0, 3.0);" in generated_code
     assert (
         "float3x4 c = float3x4(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);"
         in generated_code
@@ -11345,7 +11345,7 @@ def test_matrix_multiply_and_inverse_lower_to_slang_helpers():
         generated_code
     )
     assert (
-        "return mul(transpose(float2x2(cos(angle), -sin(angle), sin(angle), cos(angle))), "
+        "return mul(float2x2(cos(angle), sin(angle), -sin(angle), cos(angle)), "
         "direction);" in generated_code
     )
     assert "return mul(modelView, float4(position + normal, 1.0));" in generated_code

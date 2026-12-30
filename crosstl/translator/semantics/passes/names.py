@@ -46,6 +46,7 @@ from ..local_constants import keep_local_constants
 from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
+from ..matrix_row_arguments import pass_matrices_of_rows
 from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
 from ..module_requirements import (
     EXECUTION_MODES,
@@ -62,7 +63,7 @@ from ..overloaded_functions import (
 )
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
-from ..program_words import STATIC_ASSERTIONS
+from ..program_words import MATRIX_TYPE_WORDS, STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..reference_call_order import evaluate_writes_before_references
@@ -264,6 +265,8 @@ def run(program, report, entry_point=None) -> None:
     fill_empty_constructors(program, report.target)
     pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        pass_matrices_of_rows(program, report.target)
     rename_enum_overloads(program, report.target)
     if report.source == "slang":
         # The pass below chooses as C++ does, which slangc does not.

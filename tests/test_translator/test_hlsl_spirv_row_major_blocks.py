@@ -108,8 +108,8 @@ def _assert_rows_by_row(code):
     # m[0][1] is row 1, column 0: byte 8 of the 24-byte element, not byte 4 as in a column-major mat2.
     assert re.search(r"\.Store\(\(i \* 24 \+ 8\), asuint\(", flat), code
     assert not re.search(r"\.Store\(\(i \* 24 \+ 4\)", flat), code
-    # The matrix is stored and read through its transpose's columns, which are its rows.
-    assert "transpose(transpose(" in flat, code
+    # The matrix is made of the rows that are read.
+    assert re.search(r" \w+ = float2x2\(asfloat\(\w+\.Load2\(", flat), code
     assert "row_major" not in flat, code
 
 
