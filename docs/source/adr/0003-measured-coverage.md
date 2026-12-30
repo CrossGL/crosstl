@@ -262,6 +262,13 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
+GLSL and GLSL ES storage fences leave the same zero in the output even when the call is missing.
+For the six direct memory-control functions, inspect glslang's intermediate tree under the same
+GL profile before accepting that result. Require the original operation in the native entry and
+at least its memory classes and scope before the translated store. For example, the full
+memory fence covers atomic counters too. A missing native operation or an unrecognized tree
+leaves the check unmeasured. This compile check confers no additional device coverage.
+
 The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
 `OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
 SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the

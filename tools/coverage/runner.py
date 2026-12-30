@@ -17,6 +17,7 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    glsl_fences,
     linking,
     lowering,
     metal_reflection,
@@ -469,7 +470,55 @@ def _missing_validator(language: str, target: str) -> str:
     return f"{tool} is not installed"
 
 
+def _check_glsl_fence(result: Result, text: str, *, native: bool) -> Result | None:
+    """A missing reference cannot prove a translation lost a fence."""
+    tree = glsl_fences.compile_tree(text)
+    if tree.timed_out:
+        return validation_timeout(
+            result.feature,
+            result.direction,
+            result.feature.language,
+            tree,
+            native=native,
+            semantic=result.semantic,
+        )
+    name = result.feature.name
+    ordered = (
+        glsl_fences.ordered(name, tree.log, native=native) if tree.accepted else None
+    )
+    if ordered:
+        return None
+    if native or ordered is None:
+        subject = "the native probe" if native else "the translation"
+        reason = (
+            f"missing {name} in main"
+            if ordered is False
+            else "no recognized glslang intermediate tree"
+        )
+        return replace(
+            result,
+            outcome="untested",
+            validator="",
+            detail=f"{glsl_fences.UNKNOWN} {subject}: {reason}",
+        )
+    prefix = "after the round trip: " if result.direction == "input" else ""
+    return replace(
+        result,
+        outcome="wrong",
+        detail=(
+            f"{prefix}{decorations.LOSES} the memory ordering of {name}\n"
+            "The glslang intermediate tree for main lacks a sufficient fence before the store."
+        ),
+    )
+
+
 def _with_sources(result: Result, native: str, translated: str) -> Result:
+    if glsl_fences.applies(result.feature):
+        gap = _check_glsl_fence(result, native, native=True) or _check_glsl_fence(
+            result, translated, native=False
+        )
+        if gap:
+            return gap
     if result.feature.language == "opencl" and (
         detail := opencl_output_difference(native, translated, result.feature)
     ):
