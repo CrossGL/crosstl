@@ -156,6 +156,24 @@ class DirectXResourceGlobalMixin:
             | TEXTURE_QUERY_LOD_INTRINSIC_NAMES
         )
 
+    def has_sampling_calls(self, root):
+        """Can any call in the current program seed a sampler role?
+
+        Helpers can pass a sampler through several parameters or structure
+        members. A chain still has to end in a sampling operation. Look for
+        it on the shared program walk before building any function scopes.
+        """
+        names = (
+            self.comparison_texture_function_names()
+            | self.regular_texture_function_names()
+        )
+        return any(
+            self.expression_name(getattr(node, "function", getattr(node, "name", None)))
+            in names
+            for node in self.walk_ast(root)
+            if isinstance(node, FunctionCallNode)
+        )
+
     def collect_regular_sampler_parameters(self, root):
         regular_params = {}
         functions = self.collect_functions(root)

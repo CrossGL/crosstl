@@ -542,6 +542,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native signed integer conversion differs from the expected binary32 words",
         ),
         (
+            "round",
+            "math",
+            "floor",
+            "native rounded value differs from the expected binary32 word\n"
+            "Native word 66 is 0x00000000, expected 0x3f800000.",
+        ),
+        (
+            "rint",
+            "math",
+            "trunc",
+            "native rounded value differs from the expected binary32 word",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",
@@ -636,6 +649,57 @@ def _runtime_cell(target, *features, source="spirv"):
         "executed": row["executed"],
         "executions": row["executions"],
     }
+
+
+def test_a_failed_native_mat4_keeps_all_six_target_measurements_together():
+    host = "vulkan-lavapipe"
+    targets = ("gles", "glsl", "hlsl", "slang", "spirv", "wgsl")
+    reason = (
+        f"on {host}, its native probe diverged from the expected output\n"
+        "the native Mat4::abs wrote 0xbf800000 at word 15, expected 0x3f800000 (all four columns)"
+    )
+    failed = _supported("Mat4::abs", unrun=[reason])
+
+    def scan(*features):
+        return _matrix(
+            *(_runtime_cell(t, f, source="rust") for t, f in zip(targets, features))
+        )
+
+    report = scan(*([failed] * len(targets)))
+    (finding,) = report.findings
+    assert finding.key == f"pair-check/rust/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/rust/{target}/function/Mat4::abs" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(report, issue)
+    ok = _supported("Mat4::abs", runtime=host)
+    measured = [ok] * (len(targets) - 1)
+    assert not _plan(scan(*measured), issue)
+    assert not _plan(scan(*measured, _supported("Mat4::abs")), issue)
+    assert not _plan(
+        scan(*measured, _supported("Mat4::abs", runtime="d3d12-warp")), issue
+    )
+    (closed,) = _plan(scan(*measured, ok), issue)
+    assert closed.kind == "close"
+
+    for feature in (
+        failed | {"category": "construct"},
+        failed | {"name": "Mat4::inverse"},
+        failed | {"unrun": [reason.replace(host, "d3d12-warp")]},
+        failed | {
+            "unrun": [
+                f"on {host}, its native probe changed an input or the output guard"
+            ]
+        },
+        failed | {
+            "unrun": [
+                f"on {host}, the translation did not run (invalid)\ninvalid layout"
+            ]
+        },
+    ):
+        (other,) = scan(feature).findings
+        assert other.key.startswith("pair-check/gles/runtime/")
 
 
 def test_one_slang_reference_failure_keeps_every_affected_matrix_route():

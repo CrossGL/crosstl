@@ -21,6 +21,7 @@ from .CudaAst import (
     TypeAliasNode,
 )
 from .CudaLexer import CudaLexer
+from .distinct_locals import separate_default_names
 from .matrix_library import matrix_library_tokens
 from .namespace_qualifiers import (
     parse_step_declarations,
@@ -542,6 +543,7 @@ class CudaParser(
         shader.namespace_aliases = dict(self.namespace_aliases)
         shader.struct_method_names = sorted(self.struct_method_names)
         shader.explicit_instantiations = list(self.explicit_instantiations)
+        separate_default_names(shader)
         return shader
 
     def eat(self, expected_type):

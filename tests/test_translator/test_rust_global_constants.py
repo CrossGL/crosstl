@@ -114,3 +114,53 @@ def test_narrow_globals_keep_their_converted_values(tmp_path):
 
     (output,) = kernel_values(tmp_path, _NARROW, "rust", [("i", [99] * 5)], 1)
     assert output == [44, -5536, 37, 36, 99]
+
+
+SHADOWS = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer B { int o[]; };
+const int SHIFT = 5;
+const int scale = 7;
+const int SCALE_3 = 12;
+
+int adjust(int SCALE) {
+    int SCALE_2 = SCALE + scale;
+    return SCALE_2 + scale;
+}
+
+void main() {
+    int i = o[0];
+    o[0] = i + SHIFT;
+    {
+        int SHIFT = i + 1;
+        o[1] = SHIFT;
+        o[2] = adjust(SHIFT);
+    }
+    o[3] = SHIFT;
+    o[4] = scale + SCALE_3;
+}
+"""
+
+
+def test_constant_symbols_leave_local_and_parameter_patterns_free(tmp_path):
+    rust = translate(tmp_path, "shadows.comp", SHADOWS)
+    # The first two uppercase spellings are bindings. The next two are
+    # separate constants, whichever is encountered first.
+    assert "const SHIFT:" not in rust and "let SHIFT:" in rust
+    assert "const SCALE:" not in rust and "adjust(SCALE: i32)" in rust
+    assert "const SCALE_2:" not in rust
+    assert "const SCALE_3:" in rust and "const SCALE_4:" in rust
+
+
+def test_constant_uses_before_and_after_a_nested_binding(tmp_path):
+    from tests.kernel_value_helpers import kernel_values
+
+    (values,) = kernel_values(
+        tmp_path,
+        SHADOWS,
+        "rust",
+        [("i", [3] + [-7] * 5)],
+        1,
+        suffix=".comp",
+    )
+    assert list(values) == [8, 4, 18, 5, 19, -7]

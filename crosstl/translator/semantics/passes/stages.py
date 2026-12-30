@@ -104,7 +104,11 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
-from ..threadgroup_memory import name_group_memory_apart, place_threadgroup_memory
+from ..threadgroup_memory import (
+    name_group_memory_apart,
+    place_threadgroup_memory,
+    share_function_memory,
+)
 from ..triangle_corners import read_triangle_corners
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
@@ -119,6 +123,7 @@ from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
+from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = ["run"]
 
@@ -178,7 +183,12 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
+    if report.source == "cuda" and report.target == "metal":
+        # The helper still owns its static arrays here. Replace its pointer
+        # outputs before those declarations move to module scope.
+        pass_workgroup_arrays(program)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    share_function_memory(program, report.target, report.source)
     rename_workgroup_shadows(program, report.target)
     if report.target == "rust":
         place_threadgroup_memory(program, report.target)
