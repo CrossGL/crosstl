@@ -41,6 +41,12 @@ _TYPE_FUNCTION = re.compile(r"\bdecltype\b|_reference")
 _FIRST_EXTENT = re.compile(r"\[[^\[\]]*\]")
 _VECTOR = re.compile(r"[a-z]+[1-4]")
 _COMMA = "cuda_comma_expression"
+_NUMBER = re.compile(r"\d[\w.]*")
+# The words of a type of numbers.
+_NUMBERS = frozenset(
+    "const volatile constexpr static signed unsigned bool char short int long float double size_t ptrdiff_t int8_t "
+    "int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t".split()
+)
 # The type of a member whose declaration is not known.
 _UNKNOWN = "?[]"
 # Functions of the C++ library that take their argument by reference.
@@ -185,6 +191,13 @@ def _memory_type(vtype) -> str | None:
     return None
 
 
+def _is_pointer_type(vtype) -> bool | None:
+    """Whether ``vtype`` is a pointer or an array, or ``None`` for a type that is not a built-in one."""
+    if "[" in (_memory_type(vtype) or ""):
+        return True
+    return False if set(_WORD.findall(vtype)) <= _NUMBERS else None
+
+
 class ObjectChanges:
     """What the ``functions`` of ``program`` may do to the objects they name."""
 
@@ -245,6 +258,7 @@ class _Uses:
     def __init__(self, changes, function, name, vtype):
         self.changes, self.function = changes, function
         self.name, self.vtype = name, vtype
+        self.named = {}
 
     def change(self) -> bool:
         if any(map(self._changed_by, nodes(self.function.body))):
@@ -402,45 +416,59 @@ class _Uses:
 
     def _is_distance(self, expression) -> bool:
         """Whether ``expression`` is a number, the distance between two pointers."""
-        return expression.op == "-" and self._is_pointer(expression.right)
+        return expression.op == "-" and self._is_pointer(expression.right) is True
 
-    def _is_pointer(self, expression) -> bool:
-        """Whether ``expression`` is known to be a pointer or an array."""
-        if "[" in (self._part(expression) or ""):
-            return True
+    def _is_pointer(self, expression) -> bool | None:
+        """Whether ``expression`` is a pointer or an array, or ``None`` when that is not known."""
+        part = self._part(expression)
+        if part is not None:
+            return None if part == _UNKNOWN else "[" in part
         if isinstance(expression, str):
-            return expression in self._pointers
+            number = _NUMBER.fullmatch(expression)
+            return False if number else self._names_pointer(expression)
         if isinstance(expression, CastNode):
-            target = _memory_type(self._spelled(expression.target_type, expression))
-            return "[" in (target or "")
+            return _is_pointer_type(self._spelled(expression.target_type, expression))
         if isinstance(expression, UnaryOpNode):
-            return expression.op == "&"
+            return expression.op == "&" or None
         if isinstance(expression, TernaryOpNode):
-            return self._is_pointer(expression.true_expr)
-        if isinstance(expression, BinaryOpNode) and expression.op in ("+", "-"):
-            return not self._is_distance(expression) and any(
-                map(self._is_pointer, (expression.left, expression.right))
+            return self._same(
+                map(self._is_pointer, (expression.true_expr, expression.false_expr))
             )
-        return False
+        if isinstance(expression, BinaryOpNode) and expression.op in ("+", "-"):
+            left, right = map(self._is_pointer, (expression.left, expression.right))
+            if None in (left, right):
+                return None
+            return left != right if expression.op == "-" else left or right
+        return None
+
+    def _names_pointer(self, name) -> bool | None:
+        """Whether every declaration of ``name`` in the function gives it a pointer or an array."""
+        if name not in self.named:
+            # An initial value can use another variable of the same name.
+            self.named[name] = None
+            self.named[name] = self._same(
+                self._is_pointer(value) if "auto" in vtype else _is_pointer_type(vtype)
+                for vtype, value in self._declarations.get(name, ())
+            )
+        return self.named[name]
+
+    @staticmethod
+    def _same(answers) -> bool | None:
+        answers = set(answers)
+        return answers.pop() if len(answers) == 1 else None
 
     @cached_property
-    def _pointers(self):
-        """The names that every declaration in the function gives a pointer or an array."""
-        types = {}
+    def _declarations(self):
+        """The type and the initial value of each declaration in the function, by its name."""
+        found = {}
         for parameter in getattr(self.function, "params", None) or []:
             name, vtype = _name_and_type(parameter)
-            types.setdefault(name, []).append(self.changes.spelled(vtype))
+            found.setdefault(name, []).append((self.changes.spelled(vtype), None))
         for node in nodes(self.function.body):
             if isinstance(node, ASTNode) and hasattr(node, "vtype"):
-                vtype = self._spelled(node.vtype, node)
-                if "auto" in vtype:
-                    vtype = self._part(getattr(node, "value", None)) or vtype
-                types.setdefault(node.name, []).append(vtype)
-        return {
-            name
-            for name, spelled in types.items()
-            if all("[" in (_memory_type(vtype) or "") for vtype in spelled)
-        }
+                declared = self._spelled(node.vtype, node), getattr(node, "value", None)
+                found.setdefault(node.name, []).append(declared)
+        return found
 
     def _element(self, array) -> str | None:
         part = self._part(array)
