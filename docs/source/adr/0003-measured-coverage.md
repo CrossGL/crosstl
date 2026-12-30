@@ -953,6 +953,9 @@ For instance, the first three columns of `Mat4::from_translation` are constant a
 only the fourth observes the input. Each invocation gets a disjoint range of up to
 16 words. A `Mat3` column preserves the padding word in its own slot. For double
 matrices each column uses the same float-buffer conversion as the first.
+The four `Mat4` constructors that require a unit axis or quaternion read
+overlapping inputs. The host cycles component magnitudes and preserves the
+seeded signs so that every lane receives a normalized vector.
 
 The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
 a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
