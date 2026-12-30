@@ -986,6 +986,104 @@ def test_resume_requires_the_requested_kernel_sample(
     assert measured == [request_count]
 
 
+def test_resumed_samples_keep_the_request_and_only_reuse_intact_selections(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+
+    source = tmp_path / "many.metal"
+    source.write_text("// fixture")
+    unit = Unit(
+        "mlx",
+        "metal",
+        "compute",
+        source.name,
+        "a" * 64,
+        ("compute",),
+        source,
+        kernel_samples={"glsl": 2},
+    )
+    launches = []
+    status = "translated"
+    total = 8
+
+    def translate(self, request):
+        launches.append(request["kernelSample"])
+        if status != "translated":
+            return {"status": status}
+        outputs = []
+        for name in ("one", "last"):
+            path = tmp_path / f"{name}.comp"
+            path.write_text(COMPUTE_GLSL)
+            outputs.append({"entry": name, "artifact": str(path), "stage": "compute"})
+        return {
+            "status": "translated",
+            **({"kernels": total} if total > len(outputs) else {}),
+            "entryArtifacts": outputs,
+            "markers": 0,
+        }
+
+    monkeypatch.setattr(run.Worker, "translate", translate)
+    monkeypatch.setattr(
+        checks, "check", lambda *_: {"verdict": "accepted", "commands": [], "log": ""}
+    )
+
+    def measure(u):
+        (row,) = run.measure([u], ["glsl"], tmp_path, 1, 120, resume=True)
+        return row
+
+    first = measure(unit)
+    assert first["outcome"] == "sampled"
+    assert first["sample"] == {
+        "count": 2,
+        "sha256": unit.sha256,
+        "entries": ["one", "last"],
+    }
+    assert measure(unit) == first
+    assert launches == [2]
+    journal = tmp_path / "translations.jsonl"
+    recorded = json.loads(journal.read_text())
+    entries = recorded["entryArtifacts"]
+    damaged = [
+        {"entryArtifacts": entries[:1]},
+        {"entryArtifacts": [entries[0], entries[0]]},
+        {"entryArtifacts": [entries[0], dict(entries[1], entry="unselected")]},
+        {
+            "entryArtifacts": [
+                entries[0],
+                dict(entries[1], artifact=entries[0]["artifact"]),
+            ]
+        },
+        {"kernels": None},
+        {"kernels": 7},
+    ]
+    for n, change in enumerate(damaged, start=2):
+        journal.write_text(json.dumps({**recorded, **change}) + "\n")
+        assert measure(unit) == first
+        assert launches == [2] * n
+    (tmp_path / "last.comp").unlink()
+    assert measure(unit) == first
+    assert launches == [2] * (len(damaged) + 2)
+    changed = replace(unit, sha256="b" * 64)
+    status = "translator-error"
+    failed = measure(changed)
+    assert failed["outcome"] == status
+    assert failed["sample"] == {"count": 2, "sha256": changed.sha256, "entries": []}
+    assert measure(changed) == failed
+    assert launches == [2] * (len(damaged) + 3)
+    whole = replace(changed, kernel_samples={})
+    assert measure(whole)["sample"] is None
+    assert launches == [2] * (len(damaged) + 3) + [None]
+
+    # A request covering every kernel still measures a full file.
+    status = "translated"
+    total = 2
+    complete = measure(changed)
+    assert complete["sample"] is None and complete["outcome"] == "usable"
+    assert measure(changed) == complete
+    assert launches[-2:] == [None, 2]
+
+
 def test_interrupted_translation_resumes_from_its_journal(tmp_path):
     source = tmp_path / "add.comp"
     source.write_text(COMPUTE_GLSL)

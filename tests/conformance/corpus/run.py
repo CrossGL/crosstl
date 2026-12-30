@@ -20,6 +20,7 @@ is worse than recorded, a cell cannot be checked, or a latency budget is exceede
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -203,6 +204,37 @@ def load_translations(journal):
     return done
 
 
+def _sample_receipt(entry, request):
+    """A changed or incomplete selection must never resume as the whole file."""
+    selection = (
+        request.get("sampleSource"),
+        request["kernelSample"],
+        entry["status"],
+        entry.get("kernels"),
+        entry.get("entryArtifacts"),
+    )
+    return hashlib.sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
+
+
+def _same_selection(entry, request):
+    count = request.get("kernelSample")
+    if entry.get("kernelSample") != count:
+        return False
+    if count:
+        return entry.get("sampleReceipt") == _sample_receipt(entry, request)
+    # Older samples recorded only the total kernel count. Older failures
+    # did not record whether the worker was sampling.
+    return (
+        entry.get("kernels") is None
+        and "sampleReceipt" not in entry
+        and (
+            entry.get("status") == "translated"
+            or "kernelSample" in entry
+            or "kernelSample" not in request
+        )
+    )
+
+
 def translate_all(jobs, workers, timeout, progress=None, journal=None):
     """Run every job on ``workers`` persistent processes; the longest-expected jobs start first.
 
@@ -218,10 +250,7 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
         for identity, entry in results.items()
         if identity in artifacts
         and entry.get("entryWorkers", 1) == requests[identity].get("entryWorkers", 1)
-        # A change of profile can switch the same cell from a sample to the
-        # whole file. Older sampled entries recorded only the total kernel count.
-        and entry.get("kernelSample") == requests[identity].get("kernelSample")
-        and (not entry.get("kernels") or entry.get("kernelSample") is not None)
+        and _same_selection(entry, requests[identity])
         and (
             entry.get("status") != "translated"
             or all(
@@ -255,8 +284,10 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
                 result = worker.translate(job)
                 if "entryWorkers" in job:
                     result["entryWorkers"] = job["entryWorkers"]
-                if job.get("kernelSample"):
+                if "kernelSample" in job:
                     result["kernelSample"] = job["kernelSample"]
+                    if job["kernelSample"]:
+                        result["sampleReceipt"] = _sample_receipt(result, job)
                 with lock:
                     results[job["id"]] = result
                     if handle is not None:
@@ -356,6 +387,7 @@ def translation_job(unit, target, output, *, entry_workers=1):
             else {}
         ),
         "kernelSample": unit.kernel_samples.get(target),
+        **({"sampleSource": unit.sha256} if target in unit.kernel_samples else {}),
     }
 
 
@@ -403,6 +435,20 @@ def measure(
             if translation["status"] == "translated"
             else {"verdict": None, "commands": [], "log": ""}
         )
+        # Record the request even if the worker failed before it could name
+        # its selected entries. A selection that spans the whole file still
+        # gives a full verdict, as in classify().
+        sample = None
+        if translation.get("kernelSample") and (
+            translation["status"] != "translated" or translation.get("kernels")
+        ):
+            sample = {
+                "count": translation["kernelSample"],
+                "sha256": unit.sha256,
+                "entries": [
+                    entry["entry"] for entry in translation.get("entryArtifacts", ())
+                ],
+            }
         record = {
             "cell": identity,
             "slice": unit.slice,
@@ -419,6 +465,7 @@ def measure(
             "markers": translation.get("markers"),
             # Of a file that is measured by a sample: the kernels it holds.
             "kernels": translation.get("kernels"),
+            "sample": sample,
             "diagnosticCode": translation.get("diagnosticCode"),
             "exception": translation.get("exception"),
             # A diagnostic starts with its reason; a checker's log ends with its errors.

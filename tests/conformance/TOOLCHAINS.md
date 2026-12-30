@@ -109,6 +109,12 @@ the checker. A sample never counts as a usable file. If the selected scoreboard 
 file for that target, the host continues translating and checking every kernel, including on a timing retry.
 Other targets and profiles can still use the configured sample. `summary.json` reports the
 usable share per (source, target) pair over feasible cells and the p50/p95/max latency per source language.
+
+For a partial check, `results.jsonl` records the requested count, source SHA-256 and selected entry names
+in `sample`. A worker that fails before returning its selection leaves the names empty. A full check writes
+`sample: null`. A passing sample can resolve a failure of that request or a checker failure on those exact
+entries. The tracker keeps earlier whole-file failures open until the whole file is checked again.
+
 The GLSL share includes ray, mesh and task stages checked with glslang's Vulkan 1.2 profile. A typed refusal
 on one of these inputs counts against the share even when it prevents the checker from running. The desktop
 OpenGL and WebGL 2 stage limits still apply to their respective profiles.
