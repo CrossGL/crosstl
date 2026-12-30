@@ -115,7 +115,7 @@ def run(program, report, entry_point=None) -> None:
     wrap_nested_arrays(program, report.target)
     if report.may_use_part("volatile"):
         drop_atomic_volatile(program, report.target)
-        drop_value_volatile(program, report.target)
+        drop_value_volatile(program, report.target, report.source)
     if report.may_use_part("atomic"):
         run_atomics_ahead(program, report.target)
     if report.may_use(("unroll",)):
