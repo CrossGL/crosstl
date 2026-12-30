@@ -59,10 +59,20 @@ def name_pointed_locals(program, target) -> int:
 
 
 def _pointed_names(function, called):
-    """The pointers of ``function`` and what they may point at, the names it declares twice, and if it calls ``called``."""
+    """The pointers of ``function`` and what they may point at, the names it declares twice, and if it calls ``called``.
+
+    Two declarations of one name in one block are an error of the source, which stays for the generators to report.
+    """
     declared = Counter(parameter.name for parameter in function.parameters or ())
-    pointed, calls = set(), False
+    pointed, wrong, calls = set(), set(), False
     for node in iter_subtree_nodes(function.body):
+        if isinstance(node, A.BlockNode):
+            names = Counter(
+                item.name
+                for item in node.statements or ()
+                if isinstance(item, A.VariableNode)
+            )
+            wrong |= {name for name, count in names.items() if count > 1}
         if isinstance(node, A.VariableNode):
             declared[node.name] += 1
             if isinstance(node.var_type, A.PointerType):
@@ -72,7 +82,7 @@ def _pointed_names(function, called):
         elif isinstance(node, A.FunctionCallNode):
             calls = calls or call_name(node) in called
     repeated = {name for name, count in declared.items() if count > 1}
-    return pointed - {None}, repeated, calls
+    return pointed - {None}, repeated - wrong, calls
 
 
 def _array_name(address):
