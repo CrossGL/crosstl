@@ -804,7 +804,6 @@ class MetalCodeGen(
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_reasons = {}
@@ -1845,13 +1844,6 @@ class MetalCodeGen(
                 "ray_generation",
             },
         )
-        if shader_type == "mesh" and self.current_metal_mesh_output_config is not None:
-            self.current_metal_mesh_output_accumulators = (
-                self.collect_metal_mesh_output_accumulators(
-                    func, reserved_parameter_names
-                )
-            )
-            code += self.generate_metal_mesh_output_accumulator_declarations()
         for diagnostic in unsupported_metal_ray_function_table_parameter_diagnostics:
             code += f"    {diagnostic}\n"
         for declaration in self.metal_entry_buffer_array_declarations:

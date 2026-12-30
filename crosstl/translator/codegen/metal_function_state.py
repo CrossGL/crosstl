@@ -34,7 +34,6 @@ METAL_FUNCTION_STATE_ATTRIBUTES = (
     "current_metal_mesh_grid_properties_parameter",
     "current_metal_mesh_payload_parameter",
     "current_metal_mesh_payload_type",
-    "current_metal_mesh_output_accumulators",
     "current_metal_non_thread_payload_parameters",
     "current_readonly_metal_mesh_payload_parameters",
     "current_readonly_metal_mesh_payload_reasons",

@@ -554,8 +554,8 @@ def _mark_primitive_inputs(program, locations):
                     declaration.attributes.append(
                         _attribute("location", int_literal(location))
                     )
-                    if per_primitive:
-                        declaration.attributes.append(_attribute("perprimitiveEXT"))
+                if per_primitive:
+                    declaration.attributes.append(_attribute("perprimitiveEXT"))
                 if _names(declaration) & _PER_PRIMITIVE:
                     declaration.attributes = [
                         attribute
