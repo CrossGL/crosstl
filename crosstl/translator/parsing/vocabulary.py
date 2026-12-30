@@ -6,6 +6,9 @@ from ..wave_operations import (
     WAVE_ROTATE_OPERATIONS,
 )
 
+# What follows a type to make it a pointer, a reference or (``**``, one token) a pointer to a pointer.
+POINTER_SUFFIXES = frozenset({"MULTIPLY", "BITWISE_AND", "POWER"})
+
 WAVE_INTRINSICS = {
     "WaveGetLaneCount",
     "WaveGetLaneIndex",

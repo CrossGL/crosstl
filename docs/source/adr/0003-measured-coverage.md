@@ -332,6 +332,12 @@ native run and an invalid reference use their existing checks. Only a
 comparison on the affected device can resolve its mismatch. Older reports
 with a single diagnostic do not establish success on another device.
 
+When a verified native exchange exposes an unsafe translation, `withheld`
+identifies the device that stopped before the second dispatch. The report
+keeps that diagnostic alongside results from other devices. Only completed
+comparisons appear in `runtime` and the execution totals. Neither a withheld
+shader nor a compiler-only pass can close a device mismatch.
+
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
 WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).

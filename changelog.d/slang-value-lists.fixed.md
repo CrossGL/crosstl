@@ -1,0 +1,1 @@
+Slang initializer lists, `S(a)` and `(S)a` give members the values that slangc gives them. `A v = {1, 2}` with a `float2` and an `int` member fills the vector with 1, members that the list leaves out keep their defaults, and lists for matrices and structures with matrices are translated.

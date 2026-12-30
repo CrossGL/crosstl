@@ -245,6 +245,8 @@ def test_signed_and_unsigned_workgroup_expressions_execute_after_specialization(
 ):
     import struct
 
+    from tests.kernel_value_helpers import vulkan_environment
+
     from .test_memory_views import _vulkan_runtime
 
     if not shutil.which("spirv-opt"):
@@ -281,7 +283,7 @@ def test_signed_and_unsigned_workgroup_expressions_execute_after_specialization(
             ],
             check=True,
             timeout=120,
-            env=env,
+            env=vulkan_environment(env),
         )
         assert struct.unpack("<7Q", output.read_bytes()) == (
             x,

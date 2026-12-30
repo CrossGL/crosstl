@@ -182,10 +182,10 @@ def _deduced(unit: Unit, template: Any, candidates: list, value: str, position: 
 
 def _edits(unit: Unit, templates: dict) -> Iterator[tuple[int, int, str]]:
     preprocessor, masked = unit.preprocessor, unit.masked
-    pattern = re.compile(rf"(?<![\w.])({any_name(sorted(templates))})\b(?!\s*(?:<|::))")
     candidates: dict[str, list] = {}
-    for _start, body, end in unit.functions():
-        for match in pattern.finditer(masked, body, end):
+    sites = []
+    for start, body, end in unit.functions():
+        for match in unit.pattern.finditer(masked, body, end):
             name = match.group(1)
             if _BEFORE.search(masked, 0, match.start()):
                 continue
@@ -209,7 +209,6 @@ def _edits(unit: Unit, templates: dict) -> Iterator[tuple[int, int, str]]:
                     *_guides(preprocessor, masked, name),
                 ]
             value = unit.code[opening + 1 : close]
-            found = None
             whole = re.match(rf"\s*{name}\s*([({{])", value)
             if masked[opening] == "=" and whole:
                 # `Pair p = Pair(1, 2);`
@@ -221,11 +220,13 @@ def _edits(unit: Unit, templates: dict) -> Iterator[tuple[int, int, str]]:
                     value = unit.code[inner + 1 : last]
             elif masked[opening] == "=" and value.strip().startswith("{"):
                 value = value.strip()[1:-1]
-            found = _deduced(
-                unit, templates[name], candidates[name], value, match.start()
-            )
-            if found is not None:
-                yield match.start(), match.end(), found
+            sites.append((match, value))
+            unit.read.add((start, end))
+    for match, value in sites:
+        name = match.group(1)
+        found = _deduced(unit, templates[name], candidates[name], value, match.start())
+        if found is not None:
+            yield match.start(), match.end(), found
 
 
 def write_deduced_class_arguments(preprocessor: Any, code: str) -> str:
@@ -242,7 +243,8 @@ def write_deduced_class_arguments(preprocessor: Any, code: str) -> str:
         rf"\b(?:{any_name(sorted(templates))})\s*(?:[A-Za-z_]\w*\s*)?[({{=]", code
     ):
         return code
-    edits = list(_edits(Unit(preprocessor, code), templates))
+    pattern = re.compile(rf"(?<![\w.])({any_name(sorted(templates))})\b(?!\s*(?:<|::))")
+    edits = list(_edits(Unit(preprocessor, code, pattern), templates))
     for start, end, written in sorted(edits, reverse=True):
         code = code[:start] + written + code[end:]
     return code
