@@ -1308,6 +1308,27 @@ class SpirvTypeConstantMixin:
         self.vector_constants[key] = spirv_id
         return spirv_id
 
+    def _zero_integer_array(
+        self, result_type: SpirvId, component_ids: Tuple[int, ...]
+    ) -> bool:
+        # Stay within the array length the SPIR-V reader expands for OpConstantNull.
+        if not 1 <= len(component_ids) <= 4096:
+            return False
+        first = component_ids[0]
+        # Only ordinary scalar constants have entries here. A specialization
+        # constant with a zero default must keep its original operands.
+        if self.constant_values_by_id.get(first) != 0:
+            return False
+        element = self.value_types[first]
+        if element.type.base_type not in ("int", "uint", "i64", "u64"):
+            return False
+        array = self.array_types.get((element.id, len(component_ids)))
+        return (
+            array is not None
+            and array.id == result_type.id
+            and component_ids.count(first) == len(component_ids)
+        )
+
     def register_composite_constant(
         self, composite_type: SpirvId, components: List[SpirvId]
     ) -> SpirvId:
@@ -1316,17 +1337,25 @@ class SpirvTypeConstantMixin:
         components = self.coerce_composite_components(
             composite_type, components, constant=True
         )
-        key = (composite_type.id, tuple(component.id for component in components))
+        component_ids = tuple(component.id for component in components)
+        key = (composite_type.id, component_ids)
         if key in self.composite_constants:
             return self.composite_constants[key]
 
         id_value = self.get_id()
-        is_specialized = any(
-            self.is_specialization_constant_value(component) for component in components
-        )
-        opcode = "OpSpecConstantComposite" if is_specialized else "OpConstantComposite"
-        component_list = " ".join(f"%{component.id}" for component in components)
-        self.emit(f"%{id_value} = {opcode} %{composite_type.id} {component_list}")
+        if self._zero_integer_array(composite_type, component_ids):
+            is_specialized = False
+            self.emit(f"%{id_value} = OpConstantNull %{composite_type.id}")
+        else:
+            is_specialized = any(
+                self.is_specialization_constant_value(component)
+                for component in components
+            )
+            opcode = (
+                "OpSpecConstantComposite" if is_specialized else "OpConstantComposite"
+            )
+            component_list = " ".join(f"%{component}" for component in component_ids)
+            self.emit(f"%{id_value} = {opcode} %{composite_type.id} {component_list}")
 
         spirv_id = SpirvId(id_value, composite_type.type)
         self.value_types[id_value] = composite_type
