@@ -375,7 +375,9 @@ class _Uses:
                     return word[:-1]
             return _UNKNOWN
         if isinstance(expression, ArrayAccessNode):
-            return self._element(expression.array)
+            # ``0[hits]`` is ``hits[0]``, and an element that is only the index stays as it is.
+            array = self._element(expression.array)
+            return self._element(expression.index) if array is None else array
         if isinstance(expression, UnaryOpNode):
             return self._element(expression.operand) if expression.op == "*" else None
         if isinstance(expression, CastNode):
