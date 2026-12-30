@@ -61,6 +61,7 @@ from .generic_pointer_spaces import (
     refuse_written_generic_pointers,
 )
 from .hlsl_builtin_input_members import lower_hlsl_builtin_input_members
+from .hlsl_conservative_depth import interpolate_conservative_position
 from .hlsl_entry_arguments import (
     drop_other_entry_arguments,
     entry_argument_names,
@@ -604,8 +605,10 @@ class DirectXProgramOptionMixin:
         ast = lower_hlsl_fragment_interlocks(ast)
         lower_relational_builtins(ast)
         select_narrowing_constructor_components(ast)
-        code = merge_adjacent_hlsl_barriers(
-            self.refusals.run(self.render_program, ast, target_stage)
+        code = interpolate_conservative_position(
+            merge_adjacent_hlsl_barriers(
+                self.refusals.run(self.render_program, ast, target_stage)
+            )
         )
         code = link_registers(code)
         return SPIRV_GUARD + code if vulkan else code

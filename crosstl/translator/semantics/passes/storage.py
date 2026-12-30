@@ -8,6 +8,7 @@ from ..agreeing_constant_buffers import release_agreeing_constant_buffers
 from ..aligned_structures import align_first_members
 from ..array_element_buffers import wrap_array_elements
 from ..array_parameters import copy_written_array_parameters
+from ..array_result_structures import wrap_array_results
 from ..array_values import hoist_array_constructors
 from ..block_array_arguments import copy_block_arrays
 from ..block_buffers import declare_blocks_as_buffers
@@ -152,6 +153,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_unplaced_packed_members(program, report.target)
     refuse_function_table_calls(program, report.target)
     hoist_array_constructors(program, report.target)
+    wrap_array_results(program, report.target)
     copy_written_array_parameters(program, report.target)
     copy_written_stage_inputs(program, report.target)
     settle_per_vertex_inputs(program, report.target)

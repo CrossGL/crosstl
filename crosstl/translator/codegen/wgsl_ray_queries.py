@@ -31,7 +31,10 @@ _COMMANDS = {
     "Proceed": "rayQueryProceed(&{0})",
     "Abort": "rayQueryTerminate(&{0})",
     "CommitNonOpaqueTriangleHit": "rayQueryConfirmIntersection(&{0})",
-    "CommitProceduralPrimitiveHit": "rayQueryGenerateIntersection(&{0}, {1})",
+    # naga refuses a distance that the call itself loads from a variable.
+    "CommitProceduralPrimitiveHit": (
+        "{{ let hit_t = {1}; rayQueryGenerateIntersection(&{0}, hit_t); }}"
+    ),
 }
 _MEMBERS = {
     "InstanceID": "instance_custom_data",

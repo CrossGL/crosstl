@@ -742,7 +742,7 @@ class SlangRayTracingMixin:
                     visited_helpers | {helper_name},
                 )
         finally:
-            self.variable_types = saved_variable_types
+            self.variable_types = self.local_variable_types = saved_variable_types
             self.buffer_resource_types = saved_buffer_resource_types
             self.buffer_resource_accesses = saved_buffer_resource_accesses
 
@@ -1096,7 +1096,7 @@ class SlangRayTracingMixin:
                     operation, query_expr, args, shader_type
                 )
         finally:
-            self.variable_types = saved_variable_types
+            self.variable_types = self.local_variable_types = saved_variable_types
             self.buffer_resource_types = saved_buffer_resource_types
             self.buffer_resource_accesses = saved_buffer_resource_accesses
 

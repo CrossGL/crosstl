@@ -1067,6 +1067,15 @@ def iter_functions(program):
             yield stage.entry_point
 
 
+def resource_declarations(program):
+    """The global variables of ``program``, those of its stages, and the parameters of its functions."""
+    yield from getattr(program, "global_variables", None) or []
+    for stage in _stages(program):
+        yield from getattr(stage, "local_variables", None) or []
+    for function in iter_functions(program):
+        yield from function.parameters or []
+
+
 def _stages(program):
     stages = getattr(program, "stages", None) or {}
     return list(stages.values()) if isinstance(stages, dict) else list(stages)

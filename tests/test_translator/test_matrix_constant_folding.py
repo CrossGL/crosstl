@@ -27,6 +27,7 @@ from crosstl.translator.codegen.scalar_constant_folding import (
     fold_math_builtin,
 )
 from crosstl.translator.codegen.vector_constant_folding import VectorConstant
+from tests.kernel_value_helpers import kernel_values
 
 _KINDS = {"float", "double", "int", "uint", "bool"}
 
@@ -218,10 +219,31 @@ def test_spirv_module_scope_holds_no_matrix_instructions(tmp_path):
 
 def test_matrix_initializers_without_a_value_are_refused(tmp_path):
     program = (
-        "shader S { const mat2 M = mat2(1.0); const float E = determinant(M);"
+        "shader S { const mat2 M = mat2(1.0); const float E = M[2][0];"
         " compute { void main() {} } }"
     )
     with pytest.raises(ValueError, match="E has an initializer that is not a constant"):
+        _raw_spirv(tmp_path, program)
+
+
+def test_functions_of_matrices_are_computed_where_they_are_read(tmp_path):
+    program = (
+        "shader S { const mat2 M = mat2(1.0, 2.0, 3.0, 5.0); const mat2 I = inverse(M);"
+        " const float E = determinant(M); RWStructuredBuffer<float> o;"
+        " compute { void main() { o[0] = E; o[1] = I[0].y; o[2] = I[1].y; } } }"
+    )
+    buffers = [("f", [0.0] * 3)]
+    (written,) = kernel_values(tmp_path, program, "vulkan", buffers, 1, suffix=".cgl")
+    assert [*written] == pytest.approx([-1.0, 2.0, -1.0])
+
+
+def test_a_function_that_returns_a_matrix_is_no_constructor(tmp_path):
+    program = (
+        "shader S { mat2 f(float a, float b, float c, float d) {"
+        " return mat2(b, a, d, c); } const mat2 M = f(1.0, 2.0, 3.0, 4.0);"
+        " RWStructuredBuffer<float> o; compute { void main() { o[0] = M[0].x; } } }"
+    )
+    with pytest.raises(ValueError, match="Cannot lower call to 'f' to SPIR-V"):
         _raw_spirv(tmp_path, program)
 
 

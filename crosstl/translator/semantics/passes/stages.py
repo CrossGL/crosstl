@@ -34,6 +34,7 @@ from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..empty_stage_structures import drop_empty_stage_structures
 from ..fragment_colour_outputs import name_fragment_colour_outputs
+from ..fragment_input_structures import separate_fragment_inputs
 from ..fragment_positions import widen_fragment_positions
 from ..fragment_rate_barycentrics import (
     lower_shading_rate_flags,
@@ -57,6 +58,7 @@ from ..inout_stage_parameters import (
 )
 from ..interface_block_instances import declare_interface_block_instances
 from ..invariant_outputs import compute_invariant_outputs_precisely
+from ..joined_distances import join_distance_members
 from ..linked_varyings import locate_tessellation_varyings
 from ..local_case_labels import write_local_case_labels
 from ..loose_composite_varyings import gather_composite_varyings
@@ -88,6 +90,7 @@ from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
 from ..single_mesh_dispatch import join_mesh_dispatches
 from ..single_mesh_output_counts import join_mesh_output_counts
+from ..slang_linear_centroids import evaluate_linear_inputs
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
@@ -147,8 +150,11 @@ def run(program, report, entry_point=None) -> None:
     settle_post_depth_coverage(program, report.target)
     separate_inout_sample_masks(program, report.target)
     pass_distance_arrays(program, report.target)
+    join_distance_members(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
+    evaluate_linear_inputs(program, report.target)
+    separate_fragment_inputs(program, report.target)
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_quad_inputs(program, report.target)

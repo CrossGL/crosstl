@@ -47,7 +47,7 @@ parameters instead::
 A task stage's ``taskPayloadSharedEXT`` variable becomes ``groupshared`` storage that each ``DispatchMesh(x, y, z)``
 passes as its payload, which is how HLSL amplification shaders and the Metal emitter's object functions take it.
 
-Built-ins that the HLSL or Metal output does not carry yet (``gl_PointSize``, clip and cull distances,
+Built-ins that the HLSL or Metal output does not carry yet (``gl_PointSize`` in HLSL,
 ``gl_PrimitiveShadingRateEXT``), other uses of the output arrays, helpers that use the
 mesh interface, a payload shared by a task and a mesh stage, and layouts with no HLSL or Metal form are refused
 with :class:`GlslMeshStageUnsupportedError`.
@@ -66,6 +66,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..host_workgroup_size import HOST_WORKGROUP_SIZE_KEY
 from .mesh_output_helpers import inline_mesh_output_helpers
 from .rewrite import set_child
+from .stage_distances import distance_sizes
 from .stage_varyings import (
     INTERPOLATION,
     FreshNames,
@@ -509,7 +510,20 @@ def _named_type(type_node):
     )
 
 
+def _vertex_builtins(program, target):
+    """The built-in members of a mesh vertex that ``target`` takes, with the sizes of the distances ``program`` gives."""
+    members = dict(_VERTEX_BUILTINS)
+    if target in {"metal", "slang"}:
+        members["gl_PointSize"] = ("pointSize", "float", False)
+    names = {"gl_ClipDistance": "clipDistances", "gl_CullDistance": "cullDistances"}
+    for builtin, size in distance_sizes(program).items():
+        members[builtin] = (names[builtin], f"float[{size}]", False)
+    return members
+
+
 def _builtin_type(type_name):
+    if type_name.startswith("float["):
+        return A.ArrayType(A.PrimitiveType("float"), int(type_name[6:-1]))
     if type_name == "vec4":
         return A.VectorType(A.PrimitiveType("float"), 4)
     return A.PrimitiveType(type_name)
@@ -571,7 +585,7 @@ class _MeshRaising:
         vertex_members, vertex_nodes = self.structure(
             vertex_outputs,
             [block for block in blocks if not _names(block) & _PER_PRIMITIVE],
-            _VERTEX_BUILTINS,
+            _vertex_builtins(self.program, self.target),
             used,
             _VERTICES,
         )

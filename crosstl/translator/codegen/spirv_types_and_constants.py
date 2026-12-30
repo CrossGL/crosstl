@@ -21,7 +21,10 @@ from ..ast import (
 from ..refusals import VulkanRefusal
 from ..semantics.switched_off_constants import switched_off_reason
 from .array_utils import evaluate_literal_int_expression
-from .spirv_constant_folding import spirv_evaluated_scalar_initializer
+from .spirv_constant_folding import (
+    spirv_computable_initializer,
+    spirv_evaluated_scalar_initializer,
+)
 from .spirv_image_texels import SHADER_IMAGE_FORMATS
 from .spirv_placed_blocks import matrix_from_column_array
 from .spirv_refusals import SpirvRefusals
@@ -107,6 +110,8 @@ class SpirvTypeConstantMixin:
         self.stage_global_variables = {}
         self.local_variables = {}
         self.named_constants = {}
+        self.computed_constants = {}
+        self.computed_initializers = []
         self.named_constant_debug_ids = set()
         self.resource_alias_variables = set()
         self.variable_value_types = {}
@@ -262,6 +267,9 @@ class SpirvTypeConstantMixin:
         self.cbuffer_members = {}
         self.entry_cbuffer_members = {}
         self.push_constant_block_name = None
+        self.push_constants_of_stages = False
+        # The structures that arrays among the global variables hold (uniform_struct_block_type).
+        self.array_element_struct_names = frozenset()
 
         self.inputs = []
         self.outputs = []
@@ -1438,6 +1446,14 @@ class SpirvTypeConstantMixin:
             return float(value)
         return int(value)
 
+    def drop_computations(self, start):
+        """Remove the instructions written since ``start`` that belong into a function; types and constants stay."""
+        self.code_lines[start:] = [
+            line
+            for line in self.code_lines[start:]
+            if re.search(r"= Op(?:Spec)?(?:Constant|Type|Undef)", line)
+        ]
+
     def process_named_constant_declaration(self, node) -> Optional[SpirvId]:
         """Register a CrossGL named constant for expression lookup."""
         name = getattr(node, "name", getattr(node, "variable_name", None))
@@ -1481,8 +1497,18 @@ class SpirvTypeConstantMixin:
             self.literal_scalar_constants[name] = scalar_value
             return constant_id
 
+        written = len(self.code_lines)
         constant_id = self.process_constant_expression(value, type_id)
         if constant_id is None:
+            if value is not None and spirv_computable_initializer(self, value):
+                # SPIR-V has no such constant instruction, such as a product of floating-point specialization
+                # constants (SPIR-V 1.6, OpSpecConstantOp), so each function that reads the constant computes it.
+                self.computed_constants[name] = value, type_id
+                computed = self.computed_constant_value(name)
+                self.drop_computations(written)
+                if computed.type.base_type == type_id.type.base_type:
+                    return None
+                del self.computed_constants[name]
             if value is not None:
                 self.refuse_lowering(
                     f"SPIR-V module-scope constant {name} has an initializer "
