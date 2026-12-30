@@ -477,7 +477,46 @@ def _with_sources(result: Result, native: str, translated: str) -> Result:
         return replace(
             result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
         )
-    return replace(result, sources=(native, translated))
+    row = replace(result, sources=(native, translated))
+    if execution.opengl_sampler_pairs.direct(row):
+        return _sampler_draw(row)
+    return row
+
+
+def _sampler_draw(row: Result) -> Result:
+    """Retain both storage programs and independently translate their varying UV companion."""
+    from . import gles_fragment_textures as textures
+
+    f = row.feature
+    native = textures.source(f.name, probes.DIALECTS["glsl"])
+    _keep(f, row.direction, "glsl", "gradient.frag", native)
+    verdict = _validated("glsl", native, "fragment", "main")
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"the native gradient failed validation\n{verdict.log}"
+        )
+    try:
+        if row.direction == "input":
+            crossgl = translate(
+                native, ".frag", "cgl", INPUT_BACKENDS["glsl"], **probe_options(f)
+            )
+        else:
+            crossgl = textures.source(f.name, probes.DIALECTS["crossgl"])
+        _keep(f, row.direction, "glsl", "gradient.cgl", crossgl)
+        if row.direction == "output":
+            probe = probes.Probe("crossgl", crossgl, "main", ".cgl")
+            translated = _checked_translation(probe, OUTPUT_BACKENDS["glsl"])
+        else:
+            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS["glsl"], "cgl")
+    except (Broken, Refused) as error:
+        return replace(row, unrun=f"the gradient probe did not translate\n{error}")
+    _keep(f, row.direction, "glsl", "translated-gradient.frag", translated)
+    verdict = _validated("glsl", translated, "fragment")
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"the translated gradient failed validation\n{verdict.log}"
+        )
+    return replace(row, sampler_colors=(native, translated))
 
 
 def _varying_draw(result: Result) -> Result:

@@ -554,6 +554,14 @@ guards and the unchanged input buffer. A separate translation of a four-pixel-wi
 checks mip selection, projected coordinates and signed offsets. Both programs must run on each
 API before the pair can pass. Each feature still counts once.
 
+The direct desktop GLSL rows use both checks as well. The native fragment and its
+round trip through CrossGL sample from texture unit eight. An independently written
+CrossGL probe assigns its first sampler to OpenGL unit zero. The worker verifies
+the linked sampler on each program and checks two texture uploads. A matching
+link alone cannot give execution credit. Select the desktop draw with
+`--runtimes opengl-llvmpipe`. The driver replays GLSL 4.60 as 4.50 after glslang
+validates the original programs.
+
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
 the uploaded data, every returned word and all image contents after the dispatch. A write to a
