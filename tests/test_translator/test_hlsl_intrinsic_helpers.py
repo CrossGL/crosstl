@@ -106,8 +106,13 @@ def test_every_intrinsic_translates(tmp_path, backend):
 @pytest.mark.parametrize("backend", ["directx", "slang", "cgl"])
 def test_targets_that_have_the_intrinsics_keep_them(tmp_path, backend):
     code = translate(tmp_path, backend)
-    assert PREFIX not in code
-    assert "msad4(" in code and "D3DCOLORtoUBYTE4(" in code
+    assert "D3DCOLORtoUBYTE4(" in code
+    if backend == "slang":
+        # slangc's own msad4 also counts the bytes that the reference masks.
+        assert f"{PREFIX}msad4" in code
+    else:
+        assert PREFIX not in code
+        assert "msad4(" in code
 
 
 def test_a_helper_is_added_once_and_only_when_needed(tmp_path):

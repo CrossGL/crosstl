@@ -253,7 +253,7 @@ def run(program, report, entry_point=None) -> None:
     pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)
-    rename_overloaded_functions(program, report.target)
+    rename_overloaded_functions(program, report.target, report.source)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

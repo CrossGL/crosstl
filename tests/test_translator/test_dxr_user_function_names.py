@@ -14,9 +14,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.semantics.dxr_ray_interfaces import DXR_SYSTEM_VALUE_CALLS
-from crosstl.translator.semantics.metal_ray_dispatch import (
-    MetalRayDispatchUnsupportedError,
-)
 from tests.spirv_friendly_names import friendly_spirv
 
 NAMES = sorted(DXR_SYSTEM_VALUE_CALLS)
@@ -231,8 +228,8 @@ def test_hlsl_overload_with_parameters_keeps_the_intrinsic_call(
 
 
 @pytest.mark.parametrize("name, source, source_backend", OVERLOADS)
-def test_metal_overload_with_parameters_still_refuses_the_ray_state_read(
+def test_metal_overload_with_parameters_keeps_the_ray_state_read(
     tmp_path, name, source, source_backend
 ):
-    with pytest.raises(MetalRayDispatchUnsupportedError, match=r"WorldRayOrigin\(\)"):
-        _translate(tmp_path, source, name, "metal", source_backend)
+    code = _translate(tmp_path, source, name, "metal", source_backend)
+    assert "crossgl_ray.origin + WorldRayOrigin(2.0)" in code

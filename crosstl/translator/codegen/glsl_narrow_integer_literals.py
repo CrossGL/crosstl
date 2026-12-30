@@ -42,7 +42,7 @@ def _integer_literal(expr):
 
 
 def narrowed_integer_literal(generator, expr, expected_type):
-    """``expr`` spelled as a ``uint``/``int`` literal when it is a 64-bit literal.
+    """``expr`` spelled as a ``uint``/``int``/``float`` literal of the converted value when it is a 64-bit literal.
 
     A value that the type cannot hold wraps: ``int x = 4294967295`` is -1.
     """
@@ -52,6 +52,9 @@ def narrowed_integer_literal(generator, expr, expected_type):
     value, literal_type = literal
     if literal_type not in _WIDE_LITERAL_TYPES:
         return None
+    if generator.map_type(expected_type) == "float":
+        # GLSL converts 64-bit integers to ``double`` only.
+        return f"{value}.0"
     target = _RANGES.get(generator.map_type(expected_type))
     if target is None:
         return None

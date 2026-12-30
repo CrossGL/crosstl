@@ -43,7 +43,7 @@ pipeline's ``maxTessellationFactor`` carries, so the kernel drops them. Metal te
 patches into triangles, so an isoline domain and a point or line output topology are refused with
 :class:`MetalTessellationControlError`, as are entries and patch-constant functions of other shapes. A tessellation
 control stage in the GLSL form, whose invocations write ``gl_out`` and synchronise with ``barrier()``, has no
-patch-constant function and stays refused (:mod:`.metal_stage_refusals`). The input AST is not modified.
+patch-constant function and becomes a kernel of :mod:`.metal_glsl_tessellation_control`. The input AST is not modified.
 """
 
 from __future__ import annotations
@@ -54,31 +54,27 @@ from ..ast import (
     ArrayAccessNode,
     ArrayType,
     AssignmentNode,
-    AttributeNode,
     BinaryOpNode,
     BlockNode,
     ExpressionStatementNode,
     ForNode,
     FunctionCallNode,
-    FunctionNode,
     IdentifierNode,
-    LayoutQualifierNode,
     LiteralNode,
     MemberAccessNode,
     NamedType,
     PointerType,
     PrimitiveType,
     ShaderStage,
-    StageNode,
     StructMemberNode,
     StructNode,
     UnaryOpNode,
     VariableNode,
     VectorType,
 )
-from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import normalize_stage_name
-from .metal_library_structs import METAL_LIBRARY_STRUCTS, is_metal_library_struct
+from .hlsl_glsl_tessellation import is_glsl_form
+from .metal_glsl_tessellation_control import lower_glsl_tessellation_control
 from .metal_post_tessellation import (
     _interface_struct_names,
     _literal_int,
@@ -87,17 +83,19 @@ from .metal_post_tessellation import (
     _strip_plain_semantics,
     _structs,
 )
+from .metal_tessellation_factors import (
+    FACTOR_COUNTS,
+    FACTOR_STRUCTS,
+    MAX_PATCH_POINTS,
+    PATCH_TYPES,
+    MetalTessellationControlError,
+    compute_stage,
+    factor_structs,
+)
 
 __all__ = ["MetalTessellationControlError", "lower_metal_tessellation_control"]
 
 _STAGE = "tessellation_control"
-_PATCH_TYPES = {"tri": "triangle", "triangle": "triangle", "quad": "quad"}
-_FACTOR_STRUCTS = {
-    "triangle": "MTLTriangleTessellationFactorsHalf",
-    "quad": "MTLQuadTessellationFactorsHalf",
-}
-# The tessellation factors of each patch type: (edge count, inside count or None for a scalar).
-_FACTOR_COUNTS = {"triangle": (3, None), "quad": (4, 2)}
 _OUTER = frozenset({"gl_tesslevelouter", "sv_tessfactor"})
 _INNER = frozenset({"gl_tesslevelinner", "sv_insidetessfactor"})
 _POINT_IDS = frozenset({"gl_invocationid", "sv_outputcontrolpointid"})
@@ -105,22 +103,6 @@ _PATCH_IDS = frozenset({"gl_primitiveid", "sv_primitiveid"})
 _PARTITIONINGS = frozenset({"integer", "fractional_odd", "fractional_even", "pow2"})
 _WINDINGS = frozenset({"triangle_cw", "triangle_ccw"})
 _FACTOR_ELEMENTS = frozenset({"float", "half"})
-# gl_MaxPatchVertices and Direct3D's 32 control points; Metal's patches hold at most 32 too.
-_MAX_PATCH_POINTS = 32
-
-
-class MetalTessellationControlError(TranslationDiagnostic):
-    """A tessellation control entry that has no Metal compute kernel."""
-
-    code = CODE_PREFIX + "metal-tessellation-control-unsupported"
-
-    def __init__(self, entry: str, reason: str):
-        self.entry = entry
-        super().__init__(
-            f"tessellation control entry '{entry}': {reason} (Metal Shading Language Specification 2.18 and "
-            "5.1.5)",
-            target="metal",
-        )
 
 
 def _attribute_name(attribute):
@@ -179,18 +161,6 @@ def _all_names(ast):
     return names
 
 
-def _library_struct(name):
-    members = []
-    for element, member, length in METAL_LIBRARY_STRUCTS[name]:
-        member_type = PrimitiveType(element)
-        if length is not None:
-            member_type = ArrayType(
-                member_type, LiteralNode(length, PrimitiveType("int"))
-            )
-        members.append(StructMemberNode(member, member_type))
-    return StructNode(name, members)
-
-
 class _HullLowering:
     """Rewrites one HLSL-form tessellation control stage into a compute stage."""
 
@@ -232,7 +202,7 @@ class _HullLowering:
                 self.refuse(f"it states @{name} twice")
             found[name] = _argument(attribute)
         domain = (found.pop("domain", None) or "").lower()
-        patch_type = _PATCH_TYPES.get(domain)
+        patch_type = PATCH_TYPES.get(domain)
         if patch_type is None:
             self.refuse(
                 f"Metal tessellates only triangle and quad patches, not the '{domain or 'unstated'}' domain"
@@ -247,7 +217,7 @@ class _HullLowering:
             )
         found.pop("maxtessfactor", None)
         count = _literal_int(found.pop("outputcontrolpoints", None))
-        if count is None or not 0 < count <= _MAX_PATCH_POINTS:
+        if count is None or not 0 < count <= MAX_PATCH_POINTS:
             self.refuse("@outputcontrolpoints does not give 1 to 32 control points")
         function = found.pop("patchconstantfunc", None)
         if not function:
@@ -283,7 +253,7 @@ class _HullLowering:
             self.refuse("it takes no InputPatch")
         point_type, count_node = patch
         count = _literal_int(count_node)
-        if count is None or not 0 < count <= _MAX_PATCH_POINTS:
+        if count is None or not 0 < count <= MAX_PATCH_POINTS:
             self.refuse("its InputPatch does not hold 1 to 32 control points")
         self.struct(point_type, "input control point")
         return point_type, count, kinds
@@ -328,12 +298,16 @@ class _HullLowering:
         return kinds
 
     def factor_member(self, member, count, role):
+        """The number of ``member``'s factors, ``None`` for a scalar: at least ``count``.
+
+        Vulkan's levels have the sizes of a quad's in every domain, so a hull written for it may have too many.
+        """
         member_type = getattr(member, "member_type", None)
         element, length = member_type, None
         if isinstance(member_type, (ArrayType, VectorType)):
             element, length = member_type.element_type, _literal_int(member_type.size)
         if getattr(element, "name", None) not in _FACTOR_ELEMENTS or (
-            length != count and not (count is None and length in (None, 1))
+            count is not None and (length or 0) < count
         ):
             shape = "a float" if count is None else f"an array of {count} floats"
             self.refuse(
@@ -360,7 +334,7 @@ class _HullLowering:
             self.refuse(
                 "its patch constants lack the edge or the inside tessellation factors Metal's tessellator reads"
             )
-        edges, insides = _FACTOR_COUNTS[patch_type]
+        edges, insides = FACTOR_COUNTS[patch_type]
         self.factor_member(outer, edges, "edge")
         inner_length = self.factor_member(inner, insides, "inside")
         return outer, inner, inner_length, data
@@ -374,7 +348,7 @@ class _HullLowering:
             names["constants"],
         )
         record = ArrayAccessNode(IdentifierNode(factors), IdentifierNode(patch))
-        edges, insides = _FACTOR_COUNTS[patch_type]
+        edges, insides = FACTOR_COUNTS[patch_type]
         stores = []
 
         def half(member, index):
@@ -391,7 +365,9 @@ class _HullLowering:
             stores.append(_store(target, half(outer, index)))
         if insides is None:
             target = MemberAccessNode(record, "insideTessellationFactor")
-            stores.append(_store(target, half(inner, 0 if inner_length == 1 else None)))
+            stores.append(
+                _store(target, half(inner, None if inner_length is None else 0))
+            )
         else:
             for index in range(insides):
                 target = ArrayAccessNode(
@@ -516,39 +492,6 @@ class _HullLowering:
         ]
         return struct, stores
 
-    def factor_structs(self, factor_struct):
-        """The Metal library's factor structure to declare, unless the program declares it as the library does."""
-        declared = self.structs.get(factor_struct)
-        if declared is None:
-            return [_library_struct(factor_struct)]
-        if not is_metal_library_struct(declared):
-            self.refuse(
-                f"the program declares a '{factor_struct}' other than the one the Metal library declares"
-            )
-        return []
-
-    def compute_stage(self, body, buffers, kept_locals):
-        kernel = FunctionNode(self.name, PrimitiveType("void"), [], BlockNode(body))
-        kernel.preserve_stage_entry_name = True
-        variables = [
-            VariableNode(name, PointerType(NamedType(type_name)), qualifiers=["buffer"])
-            for name, type_name in buffers
-        ]
-        size = [
-            AttributeNode(f"local_size_{axis}", [LiteralNode(1, PrimitiveType("int"))])
-            for axis in "xyz"
-        ]
-        return StageNode(
-            ShaderStage.COMPUTE,
-            kernel,
-            local_variables=variables + kept_locals,
-            local_functions=[],
-            local_structs=[],
-            execution_config={f"local_size_{axis}": "1" for axis in "xyz"},
-            layout_qualifiers=[LayoutQualifierNode(size, direction="in")],
-            local_cbuffers=list(getattr(self.stage, "local_cbuffers", None) or []),
-        )
-
     def run(self):
         """Return the compute stage that replaces the hull stage and the structures whose semantics go."""
         patch_type, output_count, constant_name = self.attributes()
@@ -607,9 +550,9 @@ class _HullLowering:
             new_structs.append(struct)
             buffers.append((self.names["patch_data"], struct.name))
             body += stores
-        factor_struct = _FACTOR_STRUCTS[patch_type]
+        factor_struct = FACTOR_STRUCTS[patch_type]
         buffers.append((self.names["tessellation_factors"], factor_struct))
-        new_structs += self.factor_structs(factor_struct)
+        new_structs += factor_structs(self.ast, factor_struct, self.refuse)
         self.ast.functions = [
             *(getattr(self.ast, "functions", None) or []),
             *(getattr(self.stage, "local_functions", None) or []),
@@ -620,17 +563,29 @@ class _HullLowering:
             *(getattr(self.stage, "local_structs", None) or []),
             *new_structs,
         ]
-        compute = self.compute_stage(body, buffers, kept_locals)
+        variables = [
+            VariableNode(name, PointerType(NamedType(type_name)), qualifiers=["buffer"])
+            for name, type_name in buffers
+        ]
+        compute = compute_stage(self.name, body, variables + kept_locals, self.stage)
         return compute, {point_type.name, output_type.name, constants_struct.name}
 
 
+def _hlsl_form(stage):
+    return any(
+        _attribute_name(attribute) == "patchconstantfunc"
+        for attribute in getattr(stage.entry_point, "attributes", None) or []
+    )
+
+
 def lower_metal_tessellation_control(ast, codegen, target_stage=None):
-    """Return ``(ast, target_stage)`` with each HLSL-form tessellation control stage written as a compute stage.
+    """Return ``(ast, target_stage)`` with each tessellation control stage written as a compute stage.
 
     ``codegen`` is the Metal emitter, whose ``semantic_from_node`` reads semantics. A requested
     ``tessellation_control`` stage becomes ``compute``. Returns ``ast`` itself when it has no such stage; raises
-    :class:`MetalTessellationControlError` for an entry Metal cannot write. A GLSL-form stage, which names no
-    patch-constant function, is left for :func:`.metal_stage_refusals.refuse_metal_stages`.
+    :class:`MetalTessellationControlError` for an entry Metal cannot write. A stage that is neither in the HLSL form,
+    with a patch-constant function, nor in the GLSL form, a ``void`` function without parameters, is left for
+    :func:`.metal_stage_refusals.refuse_metal_stages`.
     """
     stages = getattr(ast, "stages", None) or {}
     keys = [
@@ -638,17 +593,14 @@ def lower_metal_tessellation_control(ast, codegen, target_stage=None):
         for key, stage in stages.items()
         if normalize_stage_name(key) == _STAGE
         and getattr(stage, "entry_point", None) is not None
-        and any(
-            _attribute_name(attribute) == "patchconstantfunc"
-            for attribute in getattr(stage.entry_point, "attributes", None) or []
-        )
+        and (_hlsl_form(stage) or is_glsl_form(stage))
     ]
     if not keys or target_stage not in (None, _STAGE):
         return ast, target_stage
     if any(normalize_stage_name(key) == "compute" for key in stages):
         raise MetalTessellationControlError(
             stages[keys[0]].entry_point.name,
-            "the program has a compute stage too, and the hull becomes a Metal compute kernel",
+            "the program has a compute stage too, and the control stage becomes a Metal compute kernel",
         )
     ast = deepcopy(ast)
     rebuilt, plain = {}, set()
@@ -656,7 +608,10 @@ def lower_metal_tessellation_control(ast, codegen, target_stage=None):
         if key not in keys:
             rebuilt[key] = stage
             continue
-        compute, names = _HullLowering(ast, stage, codegen).run()
+        if _hlsl_form(stage):
+            compute, names = _HullLowering(ast, stage, codegen).run()
+        else:
+            compute, names = lower_glsl_tessellation_control(ast, stage)
         rebuilt[ShaderStage.COMPUTE] = compute
         plain |= names
     ast.stages = rebuilt

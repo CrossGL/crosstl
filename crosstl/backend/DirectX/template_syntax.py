@@ -15,6 +15,11 @@ __all__ = [
 ]
 
 _ENDS_EXPRESSION = frozenset({"SEMICOLON", "RPAREN", "RBRACE"})
+# Operators that stand between comparisons, as in ``a < b && c > (d)``, and in the arguments of a declared template only.
+_JOINS_COMPARISONS = frozenset(
+    """LOGICAL_AND LOGICAL_OR QUESTION EQUAL NOT_EQUAL LESS_EQUAL GREATER_EQUAL BITWISE_AND BITWISE_OR BITWISE_XOR
+    EQUALS""".split()
+)
 
 
 def _is_word(token, word):
@@ -133,6 +138,8 @@ def template_argument_list_end(parser):
         elif kind == "COMMA" and depth == 1:
             has_comma = True
         elif kind == "EOF" or (depth == 1 and kind in _ENDS_EXPRESSION):
+            break
+        elif kind in _JOINS_COMPARISONS and not named:
             break
         if depth == 0:
             return index + 1, has_comma

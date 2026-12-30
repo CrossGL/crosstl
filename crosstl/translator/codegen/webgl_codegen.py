@@ -848,6 +848,10 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             self.validate_webgl_node_resource_support(node)
 
     def is_unsupported_webgl_resource(self, node):
+        # Renderers may share bindings with a fragment shader that traces rays.
+        # A live handle still reaches the ray-query diagnostic.
+        if self.is_acceleration_structure_type(self.resource_node_type(node)):
+            return True
         if getattr(node, "name", None) in self.webgl_buffer_texture_names:
             # The source has a buffer there, so the host does not expect a texture that the output does not read.
             return True

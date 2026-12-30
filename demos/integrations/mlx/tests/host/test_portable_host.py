@@ -1488,6 +1488,12 @@ def test_cpu_reference_profile_matches_pinned_build(
     assert unary_workloads.cpu_reference_profile() == expected
 
 
+@pytest.mark.parametrize("mode", ["view-before", "view-after", "view-width"])
+def test_invalid_dtype_views_must_fail_before_dispatch(mode):
+    assert mode in verify.NEGATIVE_CHECKS
+    assert mode in verify.UNDISPATCHED_CHECKS
+
+
 def test_view_adapter_preserves_upstream_shared_buffer_operations():
     source = (prepare.HERE / "backend.cpp").read_text()
     for name in prepare.VIEW_PRIMITIVES:
@@ -1509,6 +1515,34 @@ def test_view_adapter_preserves_upstream_shared_buffer_operations():
     assert "eval_cpu" not in source
 
 
+@pytest.mark.parametrize("cpu", [True, False])
+def test_only_cpu_reinserts_the_singleton_axis_before_splitting_words(cpu):
+    import numpy as np
+
+    # A transposed 3x4 array yields strides (1, 4) in uint32 elements.
+    source = np.arange(12, dtype=np.uint32).reshape(3, 4).T[1:3, :1]
+    seen = []
+
+    class WordView(np.ndarray):
+        def view(self, dtype):
+            seen.append(self.strides)
+            return super().view(dtype)
+
+    words = source.view(WordView)
+    mx = SimpleNamespace(
+        squeeze=np.squeeze, expand_dims=np.expand_dims, uint16=np.uint16
+    )
+    result = view_workloads._singleton_halfwords(mx, words, cpu=cpu)
+    assert seen == [(4, 4) if cpu else (4, 16)]
+    assert result.strides == (4, 2)
+    assert np.shares_memory(source, result)
+    assert result.ctypes.data == source.ctypes.data
+    assert (
+        result.tolist()
+        == np.array([1, 2], np.uint32).view(np.uint16).reshape(2, 2).tolist()
+    )
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -1524,14 +1558,24 @@ def test_view_adapter_preserves_upstream_shared_buffer_operations():
         "nonfinite",
         "slice-order",
         "strided-square",
+        "lost-sign",
+        "nan-payload",
+        "repeated-half",
+        "numeric-bfloat",
+        "kernel-roundtrip",
         "empty-square",
     ],
 )
 def test_view_verifier_requires_complete_independent_results(fault):
     records = view_workloads.expected_records()
-    assert len(records) == 59
-    assert sum(len(record["values"]) for record in records) == 461
-    assert len(view_workloads.dispatches()) == 34
+    assert len(records) == 68
+    assert sum(len(record["values"]) for record in records) == 519
+    assert len(view_workloads.dispatches()) == 37
+    assert view_workloads.dispatches()[-3:] == [
+        ("ggn2_dynamic_copyuint32uint32", 12),
+        ("v_Squarefloat32float32", 4),
+        ("v_Squarefloat32float32", 4),
+    ]
     assert view_workloads.dispatches()[8:11] == [
         ("v_Squarefloat32float32", 4),
         ("v_Squarefloat32float32", 1),
@@ -1561,6 +1605,25 @@ def test_view_verifier_requires_complete_independent_results(fault):
     elif fault == "slice-order":
         record = next(record for record in records if record["case"] == "slice-matrix")
         record["values"].reverse()
+    elif fault in {"lost-sign", "nan-payload"}:
+        record = next(record for record in records if record["case"] == "float-bits")
+        if fault == "lost-sign":
+            record["values"][2] = 0
+        else:
+            record["values"][4] ^= 1
+    elif fault == "repeated-half":
+        record = next(
+            record for record in records if record["case"] == "broadcast-singleton"
+        )
+        record["values"][1] = record["values"][0]
+    elif fault == "numeric-bfloat":
+        record = next(record for record in records if record["case"] == "bfloat-bits")
+        record["values"][0] = 1
+    elif fault == "kernel-roundtrip":
+        record = next(
+            record for record in records if record["case"] == "square-through-bits"
+        )
+        record["values"][-1] = 16
     elif fault == "strided-square":
         record = next(record for record in records if record["case"] == "gapped/square")
         record["values"][2] = 9.0
@@ -2036,7 +2099,7 @@ def test_full_references_require_exact_storage_and_broadcasts(fault):
     ],
 )
 def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
-    tmp_path, monkeypatch, fault
+    tmp_path, monkeypatch, capsys, fault
 ):
     source = tmp_path / "mlx/python/tests/test_ops.py"
     source.parent.mkdir(parents=True)
@@ -2225,6 +2288,8 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
         timed_out = fault == "command" or (
             fault == "native-timeout" and mode == "native"
         )
+        if timed_out:
+            kwargs["stderr"].write("beginning of log" + "." * 4096 + "\nfailed view\n")
         return SimpleNamespace(returncode=124 if timed_out else 0)
 
     monkeypatch.setattr(verify.subprocess, "run", run)
@@ -2280,7 +2345,7 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
         if fault in {"source-before", "test-source-before"}:
             assert calls == []
         if fault == "command":
-            assert len(calls) == 19
+            assert len(calls) == 22
             assert (
                 json.loads((args.output_dir / "cpu.command.json").read_text())[
                     "returncode"
@@ -2288,7 +2353,17 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
                 == 124
             )
         if fault == "native-timeout":
-            assert len(calls) == 19
+            stderr = capsys.readouterr().err
+            assert "MLX host native exited with 124" in stderr
+            assert "native stderr | failed view" in stderr
+            assert "beginning of log" not in stderr
+            assert "cpu stderr" not in stderr
+            assert (
+                (args.output_dir / "native.stderr")
+                .read_text()
+                .startswith("beginning of log")
+            )
+            assert len(calls) == 22
             for mode in ("cpu", "native", *verify.NEGATIVE_CHECKS):
                 command_result = json.loads(
                     (args.output_dir / f"{mode}.command.json").read_text()
@@ -2296,7 +2371,7 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
                 assert command_result["returncode"] == (124 if mode == "native" else 0)
     else:
         evidence = verify.verify(args)
-        assert len(calls) == 19 and evidence["dispatchCount"] == 533 + len(
+        assert len(calls) == 22 and evidence["dispatchCount"] == 536 + len(
             boolean_workloads.dispatches()
         )
         assert evidence["lazyEntries"] == [lazy_entry]

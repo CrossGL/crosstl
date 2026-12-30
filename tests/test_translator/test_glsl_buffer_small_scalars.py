@@ -106,7 +106,7 @@ def test_slang_moves_each_member_at_its_own_width(tmp_path):
 
     assert "items_2.Store<uint16_t>((index * 24), uint16_t(uint16_t(index)));" in slang
     assert (
-        "items_2.Store<int64_t>((index * 24 + 8), int64_t(items_2.Load<int64_t>((index * 24 + 8)) * 3));"
+        "items_2.Store<int64_t>((index * 24 + 8), int64_t(items_2.Load<int64_t>((index * 24 + 8)) * 3ll));"
         in slang
     )
     assert "outb.Store<uint64_t>(16, uint64_t((outb.Load<uint64_t>(16) + (" in slang

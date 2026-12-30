@@ -359,3 +359,27 @@ def test_value_result_parameters_of_glsl_copy(tmp_path, target):
     )
     code = crosstl.translate(str(path), backend=target, format_output=False)
     assert "overlapping" not in code
+
+
+def test_overlapping_helpers_reserve_program_names_in_one_walk(tmp_path, monkeypatch):
+    from crosstl.translator.semantics import declaration_scopes
+    from crosstl.translator.semantics.passes import expressions
+
+    share = expressions.share_overlapping_references
+    names = declaration_scopes._names
+    scans = []
+
+    def tracked(program, target):
+        def count(node, *, reads, declarations):
+            if node is program:
+                scans.append((reads, declarations))
+            return names(node, reads=reads, declarations=declarations)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(declaration_scopes, "_names", count)
+            return share(program, target)
+
+    monkeypatch.setattr(expressions, "share_overlapping_references", tracked)
+    code = _written(tmp_path, "grow(s, s.a); grow(s, s.b); grow(s, s.v[i])", "directx")
+    assert len(set(re.findall(r"void (grow_overlapping\w*)\(", code))) == 3
+    assert scans == [(True, True)]

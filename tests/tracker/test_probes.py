@@ -638,6 +638,57 @@ def _runtime_cell(target, *features, source="spirv"):
     }
 
 
+def test_a_failed_native_mat4_keeps_all_six_target_measurements_together():
+    host = "vulkan-lavapipe"
+    targets = ("gles", "glsl", "hlsl", "slang", "spirv", "wgsl")
+    reason = (
+        f"on {host}, its native probe diverged from the expected output\n"
+        "the native Mat4::abs wrote 0xbf800000 at word 15, expected 0x3f800000 (all four columns)"
+    )
+    failed = _supported("Mat4::abs", unrun=[reason])
+
+    def scan(*features):
+        return _matrix(
+            *(_runtime_cell(t, f, source="rust") for t, f in zip(targets, features))
+        )
+
+    report = scan(*([failed] * len(targets)))
+    (finding,) = report.findings
+    assert finding.key == f"pair-check/rust/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/rust/{target}/function/Mat4::abs" for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(report, issue)
+    ok = _supported("Mat4::abs", runtime=host)
+    measured = [ok] * (len(targets) - 1)
+    assert not _plan(scan(*measured), issue)
+    assert not _plan(scan(*measured, _supported("Mat4::abs")), issue)
+    assert not _plan(
+        scan(*measured, _supported("Mat4::abs", runtime="d3d12-warp")), issue
+    )
+    (closed,) = _plan(scan(*measured, ok), issue)
+    assert closed.kind == "close"
+
+    for feature in (
+        failed | {"category": "construct"},
+        failed | {"name": "Mat4::inverse"},
+        failed | {"unrun": [reason.replace(host, "d3d12-warp")]},
+        failed | {
+            "unrun": [
+                f"on {host}, its native probe changed an input or the output guard"
+            ]
+        },
+        failed | {
+            "unrun": [
+                f"on {host}, the translation did not run (invalid)\ninvalid layout"
+            ]
+        },
+    ):
+        (other,) = scan(feature).findings
+        assert other.key.startswith("pair-check/gles/runtime/")
+
+
 def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "hlsl", "rust")
@@ -1496,6 +1547,133 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
         failed | {"unrun": [failed["unrun"][0].replace(host, other)]}
     ).findings
     assert finding.key == f"pair-check/wgsl/runtime/{other}"
+
+
+def _mask_failure():
+    return _supported(
+        "unsigned-comparison",
+        category="operator",
+        unrun=[
+            "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+            "the native unsigned-comparison wrote 0x40800000 at word 3, "
+            f"expected 0x40c00000 (comparison mask, reference {'a' * 64})"
+        ],
+    )
+
+
+def test_one_hlsl_reference_preserves_each_blocked_comparison_until_measured():
+    host = "vulkan-lavapipe"
+    targets = ("gles", "glsl", "rust", "slang", "spirv", "wgsl")
+
+    def scan(*features):
+        return _matrix(
+            *(
+                _runtime_cell(target, feature, source="hlsl")
+                for target, feature in zip(targets, features)
+            )
+        )
+
+    failed = _mask_failure()
+    initial = scan(*[failed] * len(targets))
+    (finding,) = initial.findings
+    assert finding.key == f"pair-check/hlsl/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/hlsl/{target}/operator/unsigned-comparison"
+        for target in targets
+    }
+    issue = _issue(finding)
+    assert not _plan(initial, issue)
+    (unseen,) = _plan(scan(failed), issue)
+    assert unseen.kind == "edit" and unseen.key == finding.key
+    assert items_of(unseen.body) == items_of(issue.body)
+    # The only remaining failing target retains the original report key.
+    passed = _supported("unsigned-comparison", category="operator", runtime=host)
+    partial = [passed] * (len(targets) - 1)
+    (edited,) = _plan(scan(*partial, failed), issue)
+    assert edited.kind == "edit" and edited.key == finding.key
+    assert items_of(edited.body) == {
+        f"runtime/{host}/hlsl/wgsl/operator/unsigned-comparison"
+    }
+    assert not _plan(scan(*partial), issue)
+    assert not _plan(scan(*partial, passed | {"runtime": ""}), issue)
+    assert not _plan(scan(*partial, passed | {"runtime": "d3d12-warp"}), issue)
+    (closed,) = _plan(scan(*partial, passed), issue)
+    assert closed.kind == "close"
+
+
+def test_comparison_causes_and_compiler_errors_stay_separate():
+    failed = _mask_failure()
+    reason = failed["unrun"][0]
+
+    def keys(*features):
+        return {
+            f.key
+            for f in _matrix(
+                *(
+                    _runtime_cell(target, feature, source="hlsl")
+                    for target, feature in zip(("gles", "glsl", "wgsl"), features)
+                )
+            ).findings
+        }
+
+    for changed in (
+        reason.replace("a" * 64, "b" * 64),
+        reason.replace("word 3", "word 4"),
+        reason.replace("40800000", "40800001"),
+        reason.replace("40c00000", "40c00001"),
+    ):
+        assert keys(failed, failed | {"unrun": [changed]}) == {
+            "pair-check/gles/runtime/vulkan-lavapipe",
+            "pair-check/glsl/runtime/vulkan-lavapipe",
+        }
+    assert keys(failed, failed, failed | {"unrun": [TRANSLATED]}) == {
+        "pair-check/hlsl/runtime/vulkan-lavapipe",
+        "pair-check/wgsl/runtime/vulkan-lavapipe",
+    }
+
+
+def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
+    failed = _mask_failure()
+    diagnosed = set()
+    probes.rows(
+        coverage_report(_row(failed, language="hlsl")), "o/r", diagnosed=diagnosed
+    )
+
+    def blocked(feature):
+        cell = _runtime_cell("wgsl", feature, source="hlsl")
+        report = coverage_report() | {"pairs": [cell]}
+        return probes.matrix(report, "o/r", diagnosed=diagnosed).findings
+
+    assert not blocked(failed)
+    other = failed["unrun"][0].replace("a" * 64, "b" * 64)
+    (finding,) = blocked(failed | {"unrun": [other]})
+    assert finding.key == "pair-check/hlsl/runtime/vulkan-lavapipe"
+
+
+def test_comparison_group_needs_a_direct_vulkan_source_and_a_complete_proof():
+    failed = _mask_failure()
+    reason = failed["unrun"][0]
+
+    def checker(feature, source="hlsl"):
+        (finding,) = _matrix(_runtime_cell("wgsl", feature, source=source)).findings
+        return finding.key
+
+    target_key = "pair-check/wgsl/runtime/vulkan-lavapipe"
+    for changed in (
+        reason.replace(", reference " + "a" * 64, ""),
+        reason[:-1],
+        reason.replace("word 3", "word 64"),
+        reason.replace("40800000", "40c00000"),
+        reason.replace("unsigned-comparison", "signed-comparison"),
+    ):
+        assert checker(failed | {"unrun": [changed]}) == target_key
+    assert checker(failed, source="cuda") == target_key
+    assert checker(failed | {"category": "function"}) == target_key
+    other = reason.replace("vulkan-lavapipe", "opengl-llvmpipe")
+    assert (
+        checker(failed | {"unrun": [other]})
+        == "pair-check/wgsl/runtime/opengl-llvmpipe"
+    )
 
 
 def test_reference_reports_distinguish_sources_and_require_consistent_evidence():

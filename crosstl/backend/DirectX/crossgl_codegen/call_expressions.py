@@ -170,6 +170,9 @@ class CallExpressionMixin:
                     expr.args, self.source_parameter_types(func_name, expr.args)
                 )
             ]
+            rendered_args = self.truncated_call_arguments(
+                func_name, expr.args, rendered_args
+            )
         texel_call = self.texel_out_argument_call(func_name, expr.args)
         if texel_call is not None:
             return texel_call
@@ -189,6 +192,12 @@ class CallExpressionMixin:
         if func_name == "select" and len(rendered_args) == 3:
             if func_name in self.source_function_names:
                 raise HLSLSelectOverloadError()
+            chosen = expr.args[1:]
+            if any(self.matrix_expression_shape(value) for value in chosen):
+                values = self.matrix_choices(*chosen, is_main) or rendered_args[1:]
+                if self.matrix_expression_shape(expr.args[0]) is None:
+                    return f"({rendered_args[0]} ? {values[0]} : {values[1]})"
+                return f"select({values[1]}, {values[0]}, {rendered_args[0]})"
             condition, true_value, false_value = self.convert_select_values(
                 expr.args, rendered_args
             )
@@ -213,6 +222,8 @@ class CallExpressionMixin:
             left = self.maybe_parenthesize(expr.args[0], rendered_args[0])
             right = self.maybe_parenthesize(expr.args[1], rendered_args[1])
             addend = self.maybe_parenthesize(expr.args[2], rendered_args[2])
+            if all(self.matrix_expression_shape(factor) for factor in expr.args[:2]):
+                return f"(matrixCompMult({left}, {right}) + {addend})"
             return f"(({left} * {right}) + {addend})"
         if func_name == "dst" and len(expr.args) == 2:
             src0 = self.maybe_parenthesize(expr.args[0], rendered_args[0])
