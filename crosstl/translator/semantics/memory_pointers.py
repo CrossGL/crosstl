@@ -1294,6 +1294,42 @@ def _reads_a_sum(node):
     )
 
 
+def _shared_memories(program):
+    """The names of the buffers and arrays that ``program`` declares."""
+    return {
+        variable.name
+        for variable in program.global_variables or []
+        if storage_buffer(variable, "var_type")
+        or isinstance(variable.var_type, A.ArrayType)
+    }
+
+
+def _memory_parameters(function):
+    return {
+        parameter.name
+        for parameter in function.parameters or []
+        if memory_parameter_kind(parameter, True)
+    }
+
+
+def _keeps_a_choice(program):
+    """Whether a variable holds a pointer to one of several buffers, which the HLSL and GLSL generators refuse."""
+    shared = _shared_memories(program)
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        for node in function_body_nodes(function):
+            if (
+                isinstance(node, A.VariableNode)
+                and isinstance(node.initial_value, A.TernaryOpNode)
+                and _space(node.var_type) in _BUFFER_SPACES
+            ):
+                memories = shared | _memory_parameters(function)
+                if len(memories & _pointed_names(node.initial_value)) > 1:
+                    return True
+    return False
+
+
 def _uses_a_choice(program, target):
     """Whether ``program`` uses one of several pointers to buffers or tables where it chooses it.
 
@@ -1301,12 +1337,7 @@ def _uses_a_choice(program, target):
     HLSL output itself writes ``(i > 0 ? a : a + 1)[n]``, whose pointers are into one buffer.
     """
     fewest = 2 if target == "directx" else 1
-    shared = {
-        variable.name
-        for variable in program.global_variables or []
-        if storage_buffer(variable, "var_type")
-        or isinstance(variable.var_type, A.ArrayType)
-    }
+    shared = _shared_memories(program)
     pointed = {}
     for function in program_function_nodes(program):
         pointed.setdefault(function.name, set()).update(
@@ -1321,11 +1352,7 @@ def _uses_a_choice(program, target):
         for node in function_body_nodes(function):
             for chosen in _chosen_pointers(node, pointed):
                 if memories is None:
-                    memories = shared.union(
-                        parameter.name
-                        for parameter in function.parameters or []
-                        if memory_parameter_kind(parameter, True)
-                    )
+                    memories = shared | _memory_parameters(function)
                 if len(memories & _pointed_names(chosen)) >= fewest:
                     return True
     return False
@@ -2015,6 +2042,34 @@ def _misread(program, target, source):
     return None
 
 
+def _walks_padded_vectors(program, source):
+    """Whether an entry point has a pointer variable into a buffer whose three-component vectors take 16 bytes.
+
+    An HLSL structured buffer holds them in 12. :mod:`.padded_layouts` pads the elements of such a buffer and refuses a
+    pointer to them, so the first form of the program would be left after most of the passes ran on it.
+    """
+    views = ViewWords(program, layout_rules(source))
+    for function in program_function_nodes(program):
+        if not _is_entry(program, function) or function.body is None:
+            continue
+        for node in function_body_nodes(function):
+            if (
+                not isinstance(node, A.VariableNode)
+                or _space(node.var_type) not in _BUFFER_SPACES
+                or getattr(pointee_type(node, "var_type"), "size", None) != 3
+            ):
+                continue
+            own = _entry_element(program, function, node.initial_value)
+            if not isinstance(own, A.VectorType) or own.size != 3:
+                continue
+            try:
+                if views.stride(views.shape(own)) == 16:
+                    return True
+            except _ViewError:
+                continue
+    return False
+
+
 def _entry_element(program, function, pointer, known=()):
     """The element type of the buffer parameters of an entry point that ``pointer`` points into, or ``None``.
 
@@ -2295,7 +2350,14 @@ def lower_memory_pointers(program, target, source="") -> None:
     lost = _lost_reference(program, target) if views_only else None
     opened = _opened_unions(program)
     asked = program.annotations.get(WORD_VIEWS)
-    walks = not asked and target in _ONE_OBJECT_NAMES and moves_through_members(program)
+    walks = not asked and (
+        target in _ONE_OBJECT_NAMES
+        and moves_through_members(program)
+        or target == "directx"
+        and _walks_padded_vectors(program, source)
+        or target in _ON_REQUEST
+        and _keeps_a_choice(program)
+    )
     if walks:
         asked = program.annotations[WORD_VIEWS] = True
     if not asked and not any(_is_view(node) for node in program.walk()):
@@ -2364,7 +2426,7 @@ def lower_memory_pointers(program, target, source="") -> None:
     refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
-    elif walks and target == "directx":
+    elif walks and target in _ON_REQUEST:
         program.annotations[WORD_VIEWS] = False  # Its generator writes some of them.
     elif program.annotations.get(WORD_VIEWS) is False:
         return  # The generator has its own refusal.
