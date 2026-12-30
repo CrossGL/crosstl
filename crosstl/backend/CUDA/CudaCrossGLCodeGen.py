@@ -50,6 +50,7 @@ from .CudaAst import (
     VariableNode,
 )
 from .deduced_types import DeducedTypes
+from .device_traps import check_kernel_traps
 from .directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -381,6 +382,7 @@ class CudaToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
+        check_kernel_traps(ast_node, getattr(self, "whole_program_target", None))
         words = source_identifier_names(ast_node)
         if not words.isdisjoint(ARRAY_WORDS):
             lower_std_arrays(ast_node, TypeReader(ast_node))

@@ -552,6 +552,9 @@ class MetalStatementMixin:
             if component_info is not None
             else self.generate_expression(node.left, is_main)
         )
+        if lhs is not None and isinstance(node.left, AssignmentNode):
+            # `(a += b) *= c` changes `a` twice; without the parentheses it would change `b`.
+            lhs = f"({lhs})"
         pushed_context = bool(
             self.is_supported_constexpr_local_declaration(node)
             and self.push_materialized_constexpr_expression_context(

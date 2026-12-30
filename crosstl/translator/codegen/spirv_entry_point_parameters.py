@@ -12,6 +12,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import VulkanRefusal
+from .clip_position_defaults import is_default_clip_position_name
 from .image_access_contracts import PACKED_IMAGE_FORMAT_CHANNEL_COUNTS
 from .interface_qualifiers import INTERFACE_QUALIFIER_ATTRIBUTES
 from .spirv_argument_tables import plan_entry_descriptor_slots
@@ -1504,7 +1505,10 @@ class SpirvEntryPointParameterMixin:
         if (
             storage_class == "Output"
             and execution_model in {"Vertex", "TessellationEvaluation"}
-            and normalized_member in {"position", "pos"}
+            and (
+                is_default_clip_position_name(normalized_member)
+                or normalized_member == "pos"
+            )
             and self.vector_component_type_and_count(type_id.type.base_type)
             == ("float", 4)
         ):

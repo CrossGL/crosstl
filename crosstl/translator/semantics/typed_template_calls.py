@@ -23,6 +23,7 @@ function that shares its name with none, for every target.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from itertools import chain
 
 from .. import ast as A
@@ -77,6 +78,27 @@ _TYPES = {
 _KEEP_GENERICS = frozenset({"", "cgl", "crossgl"})
 
 
+def _metal_double_overloads(functions):
+    """Names that need exact argument types before Metal can remove an unused double overload."""
+    helpers = [
+        f
+        for f in functions
+        if isinstance(f, A.FunctionNode) and not f.generic_params and f.body is not None
+    ]
+    counts = Counter(f.name for f in helpers)
+    double = HubType("f", 64)
+    return {
+        f.name
+        for f in helpers
+        if counts[f.name] > 1
+        and any(
+            isinstance(getattr(p, "param_type", None), A.PrimitiveType)
+            and type_from_node(p.param_type) == double
+            for p in f.parameters or ()
+        )
+    }
+
+
 def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
     """Give calls of generic functions for a type that a pass for ``target`` rewrites instances of their own.
 
@@ -96,7 +118,12 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
     unresolved = set()
     if target not in _KEEP_GENERICS:
         functions = [f for found, _ in _function_lists(program) for f in found]
-        unresolved = generics_to_instantiate(functions)
+        required = (
+            _metal_double_overloads(functions)
+            if uses_types and target == "metal" and source in {"cuda", "hip"}
+            else frozenset()
+        )
+        unresolved = generics_to_instantiate(functions, required)
     enumerations = enumeration_types(program)
     if constructs or any(
         separates_overloads(functions, target, enumerations)

@@ -119,3 +119,71 @@ void main() {
 """
     with pytest.raises(TranslationDiagnostic, match="ray queries"):
         _translate(tmp_path, source, "query.frag", "webgl")
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        (
+            "scene.vert",
+            """#version 460
+#extension GL_EXT_ray_query : require
+layout(binding = 0) uniform accelerationStructureEXT scene;
+layout(binding = 1) uniform Camera { mat4 view; };
+layout(location = 0) in vec3 pos;
+void main() { gl_Position = view * vec4(pos, 1.0); }
+""",
+        ),
+        (
+            "scene.vert.hlsl",
+            """RaytracingAccelerationStructure scene : register(t0);
+cbuffer Camera : register(b1) { float4x4 view; };
+float4 main(float3 pos : POSITION) : SV_POSITION {
+    return mul(view, float4(pos, 1.0));
+}
+""",
+        ),
+    ],
+)
+def test_vertex_shader_omits_unused_acceleration_structure(tmp_path, name, source):
+    code = _translate(tmp_path, source, name, "webgl", format_output=False)
+    assert "accelerationStructureEXT" not in code
+    assert "GL_EXT_ray_query" not in code
+    assert "scene" not in code
+    assert "mat4 view;" in code
+    assert "gl_Position" in code and "view *" in code
+    _glslang(tmp_path, code, "vert")
+
+
+def test_live_acceleration_structure_in_a_helper_still_requires_ray_queries(tmp_path):
+    source = """#version 460
+#extension GL_EXT_ray_query : require
+layout(binding = 0) uniform accelerationStructureEXT scene;
+layout(location = 0) in vec3 pos;
+void castRay(vec3 origin) {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, scene, 0u, 0xffu, origin, 0.0, vec3(0, 0, 1), 1.0);
+}
+void trace() { castRay(pos); }
+void main() { trace(); gl_Position = vec4(pos, 1.0); }
+"""
+    with pytest.raises(TranslationDiagnostic, match="ray queries"):
+        _translate(tmp_path, source, "query.vert", "webgl")
+    for backend in ("opengl-es", "opengl"):
+        code = _translate(tmp_path, source, "query.vert", backend, format_output=False)
+        assert "#extension GL_EXT_ray_query : require" in code
+        assert "accelerationStructureEXT scene" in code
+        assert "rayQueryInitializeEXT(" in code
+
+    dead = source.replace("trace(); ", "")
+    code = _translate(tmp_path, dead, "unused.vert", "webgl", format_output=False)
+    for unused in (
+        "trace(",
+        "castRay",
+        "scene",
+        "GL_EXT_ray_query",
+        "rayQuery",
+        "accelerationStructureEXT",
+    ):
+        assert unused not in code
+    _glslang(tmp_path, code, "vert")

@@ -16,6 +16,7 @@ from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
 from ..CUDA.callee_resource_hints import CalleeResourceHintMixin
 from ..CUDA.deduced_types import DeducedTypes
+from ..CUDA.device_traps import check_kernel_traps
 from ..CUDA.directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -692,6 +693,7 @@ class HipToCrossGLConverter(
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
+        check_kernel_traps(ast_node, getattr(self, "whole_program_target", None))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         narrow_single_precision_arguments(ast_node, TypeReader(ast_node))

@@ -16,12 +16,14 @@ WGSL output.
 from __future__ import annotations
 
 from .spirv_stage_distances import entry_point_distance_layout
-from .stage_io_semantic_locations import allocate_locations
+from .stage_io_semantic_locations import allocate_locations, semantic_location
 
 __all__ = [
     "is_builtin_interface_value",
+    "mesh_output_component",
     "nested_struct_location_span",
     "plan_entry_input_locations",
+    "plan_mesh_output_locations",
     "plan_struct_member_locations",
 ]
 
@@ -76,6 +78,46 @@ def plan_entry_input_locations(codegen, parameters, execution_model):
         entries.append((fixed, codegen.interface_location_span(param)))
     planned.update(zip(keys, allocate_locations(entries, taken)))
     return planned
+
+
+def plan_mesh_output_locations(codegen, outputs):
+    """``(role, member name) -> location`` of the user varyings a mesh entry point writes.
+
+    ``outputs`` describe its output parameters. The members of the vertices come first and those of the primitives
+    after them, as in GLSL and HLSL output, whatever the order in which the entry point writes them.
+    """
+    keys, entries = [], []
+    for role in ("vertices", "primitives"):
+        for output in outputs:
+            if output["role"] != role:
+                continue
+            for name, member in output["members"].items():
+                semantic = member["semantic"]
+                node = _mesh_member_node(codegen, output, name)
+                if node is None or codegen.mesh_output_member_builtin(role, semantic):
+                    continue
+                fixed = codegen.explicit_location_attribute(node)
+                if fixed is None:
+                    fixed = semantic_location(semantic)
+                keys.append((role, name))
+                entries.append(
+                    (fixed, codegen.struct_member_interface_location_span(node))
+                )
+    occupied = _occupied_locations(codegen, "Output")
+    return dict(zip(keys, allocate_locations(entries, occupied)))
+
+
+def mesh_output_component(codegen, output, member_name):
+    """The first component of its location that a mesh output member takes, or ``None`` when it states none."""
+    node = _mesh_member_node(codegen, output, member_name)
+    if node is None:
+        return None
+    return codegen.explicit_interface_integer_attribute(node, "component")
+
+
+def _mesh_member_node(codegen, output, member_name):
+    metadata = codegen.struct_member_metadata.get(output.get("element_type_name"), {})
+    return metadata.get(member_name, {}).get("node")
 
 
 def _struct_entries(

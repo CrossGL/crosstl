@@ -23,7 +23,7 @@ from ..ast import (
 )
 from .array_utils import evaluate_literal_int_expression
 from .spirv_byte_address_atomics import process_byte_address_member_min_max
-from .spirv_single_evaluation import evaluate_subscript_index
+from .spirv_single_evaluation import evaluate_subscript_index, evaluates_in_order
 from .spirv_values import (
     SpirvId,
     UnsupportedSPIRVFeatureError,
@@ -1230,6 +1230,7 @@ class SpirvBufferMethodMixin:
             )
         return False
 
+    @evaluates_in_order
     def variable_pointer_from_expression(self, expr) -> Optional[SpirvId]:
         if isinstance(expr, PointerReinterpretNode):
             return self.variable_pointer_from_expression(expr.expression)
