@@ -9,6 +9,7 @@ from crosstl.translator.refusals import HipSyntaxError
 from ..CUDA.anonymous_members import name_anonymous_members
 from ..CUDA.block_collectives import block_collective_tokens
 from ..CUDA.comparison_tokens import mark_comparisons
+from ..CUDA.distinct_locals import separate_default_names
 from ..CUDA.namespace_qualifiers import (
     refuse_namespace_member_collisions,
     step_declarations,
@@ -642,6 +643,7 @@ class HipParser(
         refuse_namespace_member_collisions(self.namespace_declarations)
         program = HipProgramNode(statements)
         program.namespace_aliases = dict(self.namespace_aliases)
+        separate_default_names(program)
         return program
 
     def parse_statement(self):

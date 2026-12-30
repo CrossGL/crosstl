@@ -1,5 +1,6 @@
 """``for e in a`` over the elements of an array, on the targets whose generators only count to an integer."""
 
+import re
 import shutil
 import subprocess
 
@@ -7,6 +8,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.semantics.array_element_loops import ArrayElementLoopError
+from tests.metal_compiler import compile_where_available
 from tests.test_translator.test_range_bindings import CASES
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
@@ -183,3 +185,27 @@ def test_other_values_are_refused(tmp_path, backend, value):
     )
     with pytest.raises(ArrayElementLoopError, match="for e in"):
         _translate(tmp_path, source, backend)
+
+
+METAL_PARAMETERS = """#include <metal_stdlib>
+using namespace metal;
+float total(thread const float (&v)[3]) { float s = 0; for (float x : v) s += x; return s; }
+void grow(thread float (&v)[3]) { for (thread float& x : v) x += 1; }
+float sum(array<float, 3> v) { float s = 0; for (float x : v) s += x; return s; }
+kernel void f(device float* o [[buffer(0)]]) {
+    float a[3] = {1, 2, 3};
+    grow(a);
+    array<float, 3> b = {{4, 5, 6}};
+    o[0] = total(a);
+    o[1] = sum(b);
+    for (float x : a) o[2] += x;
+}
+"""
+
+
+def test_metal_loops_over_array_parameters_use_an_index(tmp_path):
+    """An array parameter is a pointer in Metal, and a range-based ``for`` takes none."""
+    code = _translate(tmp_path, METAL_PARAMETERS, "metal", "metal")
+    assert re.findall(r"for \(([^;)]*) : (\w+)\)", code) == [("float x", "a")]
+    assert re.search(r"v\[(\w+)\] \+= 1;", code)
+    compile_where_available(tmp_path, code)

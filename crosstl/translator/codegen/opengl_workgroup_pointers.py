@@ -972,7 +972,7 @@ class OpenGLWorkgroupPointerMixin:
 
         for func in self.glsl_emitted_functions_for_shared_lowering(ast, target_stage):
             func_name = getattr(func, "name", None) or "shader"
-            payload_names = dispatch_mesh_payload_names(getattr(func, "body", None))
+            payload_names = None
             for node in self.walk_ast(getattr(func, "body", [])):
                 if not isinstance(node, VariableNode):
                     continue
@@ -985,6 +985,11 @@ class OpenGLWorkgroupPointerMixin:
                 if not name:
                     continue
 
+                # Only a local shared declaration can need task-payload storage.
+                if payload_names is None:
+                    payload_names = dispatch_mesh_payload_names(
+                        getattr(func, "body", None)
+                    )
                 alias = self.glsl_unique_shared_identifier(
                     f"{func_name}_{name}", used_names
                 )

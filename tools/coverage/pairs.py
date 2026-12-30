@@ -38,6 +38,7 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    gles_opencl_calls,
     gles_opencl_exchange,
     gles_opencl_ids,
     gles_opencl_shared,
@@ -50,7 +51,7 @@ from . import (
     spirv_input,
     storage_writes,
     validators,
-    vulkan_derivatives,
+    vulkan_projections,
 )
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 from .webgl_textures import NAMES as WEBGL_TEXTURES
@@ -737,6 +738,9 @@ def _direct_compute(row, probe):
         )
     if templates or feature.name in gles_opencl_ids.NAMES:
         companion, error = _workgroup_programs(feature, row.into, probe)
+    elif feature.name in gles_opencl_calls.GROUPS:
+        target = probes.build(replace(feature, language=row.into), row.into)
+        templates = (target.source, "")
     return replace(
         row,
         direct=model.DirectCompute(feature, probe.source, companion, error, templates),
@@ -937,9 +941,9 @@ def run_pair(
         if (
             feature.language == source
             and partner.language == target
-            and vulkan_derivatives.partners(feature, partner)
+            and vulkan_projections.partners(feature, partner)
         ):
-            return runner._derivative_draw(checked)
+            return runner._varying_draw(checked)
         if (
             execution.vulkan_draws.accepts(checked)
             and execution.vulkan_draws.supports(partner)

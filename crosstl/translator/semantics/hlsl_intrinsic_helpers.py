@@ -93,13 +93,14 @@ _RESULTS = {
     "asdouble": HubType("f", 64),
     "AddUint64": _UINT,
 }
-# Slang has no ``AddUint64``, and slangc fails on a call of its own ``dst`` outside HLSL output. Its ``msad4`` for SPIR-V
-# also counts the bytes that Direct3D masks.
+# Slang has no ``AddUint64``, and slangc fails on a call of its own ``dst`` outside HLSL output.
+# Its native ``msad4`` on SPIR-V differs from Direct3D on both the mask and the byte windows.
 _NATIVE["slang"] = (frozenset(_PARAMETERS) | frozenset(_BY_LANES)) - {
     "AddUint64",
     "dst",
     "msad4",
 }
+_SLANG_NATIVE = _NATIVE["slang"] | {"msad4"}
 
 # Helper -> the helpers its body calls, and its CrossGL source. ``@`` stands for the reserved prefix.
 _SOURCES = {
@@ -328,6 +329,10 @@ def lower_hlsl_intrinsics(program, target, *, source=None) -> int:
     """Rewrite HLSL intrinsics that ``target`` lacks in place; returns how many calls were rewritten."""
     target = str(target or "").lower()
     native = _NATIVE.get(target, frozenset())
+    # Slang and unqualified CrossGL calls use the target's own intrinsic.
+    # HLSL input needs the Direct3D helper even when the target is Slang.
+    if target == "slang" and source in ("slang", "cgl", "crossgl"):
+        native = _SLANG_NATIVE
     if native is _EVERYTHING or not isinstance(program, A.ShaderNode):
         return 0
     # Compare these emitters with DXC on Vulkan. DirectX and Slang keep
