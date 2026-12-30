@@ -11,6 +11,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 MASK = (1 << 64) - 1
@@ -134,7 +135,13 @@ def _run(tmp_path, code, *buffers):
         files.append(tmp_path / f"buffer{binding}.bin")
         files[-1].write_bytes(data)
         command.append(f"{binding}:{kind}:{files[-1]}")
-    ran = subprocess.run(command, capture_output=True, text=True, timeout=120, env=env)
+    ran = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=vulkan_environment(env),
+    )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return files[0].read_bytes()
 

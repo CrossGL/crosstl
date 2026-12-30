@@ -9,6 +9,7 @@ from crosstl.translator.stage_utils import requested_stage_name
 
 from ..bit_field_members import BitFieldRun
 from ..import_refusals import SlangImportRefused
+from ..paired_results import store_both_results
 from ..storage_image_texels import (
     IMAGE_FORMAT_ATTRIBUTES,
     crossgl_image_format,
@@ -1836,9 +1837,9 @@ class SlangToCrossGLConverter(
             if is_slang_marker_statement(stmt, self.user_function_names):
                 # unused(x) and unmodified(x) are empty functions that only silence slangc's warnings.
                 continue
-            sincos_statement = self.generate_sincos_statement(stmt, indent, is_main)
-            if sincos_statement is not None:
-                code += sincos_statement
+            paired_statement = self.generate_paired_statement(stmt, indent, is_main)
+            if paired_statement is not None:
+                code += paired_statement
                 continue
             lowered_sequence = self.generate_function_call_statement_sequence(
                 stmt, indent
@@ -1992,6 +1993,7 @@ class SlangToCrossGLConverter(
             function_names = self.function_name_map
             self.function_name_map = {**function_names, method.name: method.name}
             self.push_variable_type_scope(node.members)
+            self.variable_type_scopes[-1]["this"] = node.name
             try:
                 method_code = self.generate_function(method, indent=1)
             finally:
@@ -2128,21 +2130,35 @@ class SlangToCrossGLConverter(
         indent_text = "    " * indent
         return "".join(f"{indent_text}{func_name}();\n" for func_name in sequence)
 
-    def generate_sincos_statement(self, stmt, indent=0, is_main=False):
+    def generate_paired_statement(self, stmt, indent=0, is_main=False):
         if not isinstance(stmt, FunctionCallNode):
             return None
         function_name, _ = self.canonical_function_call_name(stmt.name)
-        if function_name != "sincos":
+        stored = {
+            "sincos": ("sin({})", "cos({})"),
+            "asuint": ("unpackDouble2x32({}).x", "unpackDouble2x32({}).y"),
+        }.get(function_name)
+        if (
+            stored is None
+            or len(stmt.args) != 3
+            or stmt.name in self.user_function_names
+        ):
             return None
-        if len(stmt.args) != 3:
-            return None
-        value = self.generate_expression(stmt.args[0], is_main)
-        sine_target = self.generate_expression(stmt.args[1], is_main)
-        cosine_target = self.generate_expression(stmt.args[2], is_main)
-        indent_text = "    " * indent
-        return (
-            f"{indent_text}{sine_target} = sin({value});\n"
-            f"{indent_text}{cosine_target} = cos({value});\n"
+        # Slang declares the operand of ``sincos`` with the type of its results.
+        raw_type = None
+        if function_name == "asuint":
+            raw_type = "double"
+        elif isinstance(stmt.args[1], (VariableNode, MemberAccessNode)):
+            raw_type = self.expression_type(stmt.args[1])
+        return store_both_results(
+            "    " * indent,
+            (stmt.args[0], self.generate_expression(stmt.args[0], is_main)),
+            raw_type and self.map_type(raw_type),
+            [
+                (target, self.generate_expression(target, is_main), result.format)
+                for target, result in zip(stmt.args[1:], stored)
+            ],
+            self.user_function_names,
         )
 
     def generate_for_loop(self, node, indent, is_main, deferred_scopes=None):
@@ -2749,6 +2765,8 @@ class SlangToCrossGLConverter(
 
         left = self.generate_expression(expr.args[0], is_main)
         right = self.generate_expression(expr.args[1], is_main)
+        if self.multiplies_vectors(expr.args):
+            return f"dot({left}, {right})"
         left = self.maybe_parenthesize_expression(expr.args[0], left)
         right = self.maybe_parenthesize_expression(expr.args[1], right)
         return f"({left} * {right})"

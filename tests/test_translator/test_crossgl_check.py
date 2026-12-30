@@ -416,3 +416,92 @@ def test_only_vulkan_can_align_pointer_calls_with_scratch(tmp_path, target):
         with pytest.raises(TranslationDiagnostic) as error:
             crosstl.translate(path, backend=target)
         assert error.value.code == "project.translate.crossgl-argument-count"
+
+
+@pytest.mark.parametrize(
+    "body, parameter, actual",
+    [
+        ("float x = pick(mat3(1.0));", "mat2", "mat3"),
+        ("float x = pick(1.0);", "mat2", "float"),
+        ("mat3x2 a; float x = pick(a);", "mat2x3", "mat3x2"),
+        ("float x = pick(mat2(1.0));", "vec2", "mat2"),
+        ("float x = pick(outp[i]);", "mat3", "vec3"),
+        ("float x = pick(mat3(1.0));", "float", "mat3"),
+        ("float x = pick(mat2x3(1.0) * mat4x2(1.0));", "mat2x3", "mat4x3"),
+    ],
+)
+def test_call_rejects_incompatible_matrix_arguments_before_generation(
+    tmp_path, body, parameter, actual
+):
+    source = program(body, f"float pick({parameter} x) {{ return 1.0; }}")
+    path = tmp_path / "wrong_matrix.cgl"
+    path.write_text(source)
+    for check in (
+        lambda: crosstl.check(source),
+        lambda: crosstl.translate(str(path), backend="opengl"),
+        lambda: crosstl.translate(str(path), backend="directx"),
+    ):
+        with pytest.raises(TranslationDiagnostic) as failure:
+            check()
+        error = failure.value
+        assert (
+            error.project_diagnostic_code
+            == "project.translate.crossgl-invalid-argument"
+        )
+        assert error.argument_position == 1
+        assert error.function_name == "pick"
+        assert error.source_type == actual
+
+
+def test_the_same_overload_must_match_matrix_and_vector_arguments():
+    helpers = """
+        float pick(mat2x3 x, vec3 y) { return y.x; }
+        float pick(mat3x2 x, vec2 y) { return y.x; }
+    """
+    with pytest.raises(TranslationDiagnostic) as failure:
+        crosstl.check(program("float x = pick(mat2x3(1.0), vec2(1.0));", helpers))
+    assert (
+        failure.value.project_diagnostic_code
+        == "project.translate.crossgl-invalid-argument"
+    )
+    assert failure.value.argument_position == 2
+    crosstl.check(program("float x = pick(mat3x2(1.0), vec2(1.0));", helpers))
+
+
+def test_matrix_arguments_keep_constructors_products_and_scalar_splats():
+    helpers = """
+        float pick(mat2x3 x, vec3 y) { return y.x; }
+        mat2x3 matrixValue() { return mat2x3(1.0); }
+    """
+    crosstl.check(
+        program(
+            """
+        float a = pick(mat3(1.0) * mat2x3(1.0), 1.0);
+        float b = pick(matrixValue(), vec3(1.0));
+        float c = pick(mat2x3(1.0), vec3(2.0));
+    """,
+            helpers,
+        )
+    )
+
+
+def test_global_matrix_argument_and_default_parameter():
+    helpers = "float pick(mat2x3 x, float scale = 1.0) { return scale; }"
+    crosstl.check(program("float x = pick(m);", helpers, "mat2x3 m;"))
+    with pytest.raises(TranslationDiagnostic) as failure:
+        crosstl.check(program("float x = pick(m);", helpers, "mat3x2 m;"))
+    assert (
+        failure.value.project_diagnostic_code
+        == "project.translate.crossgl-invalid-argument"
+    )
+    assert failure.value.argument_position == 1
+    assert failure.value.source_type == "mat3x2"
+
+
+def test_overloads_with_different_shapes_can_return_a_matrix():
+    helpers = """
+        mat3 makeMatrix(float value) { return mat3(value); }
+        mat2 makeMatrix(vec2 value) { return mat2(value.x); }
+        float pick(mat3 x) { return 1.0; }
+    """
+    crosstl.check(program("float x = pick(makeMatrix(1.0));", helpers))

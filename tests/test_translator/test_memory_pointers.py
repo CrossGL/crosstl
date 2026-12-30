@@ -18,6 +18,7 @@ import crosstl
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 from tools.coverage import execution, lowering
 
 LOCAL = """shader Probe {
@@ -151,6 +152,29 @@ def test_a_pointer_to_a_buffer_element_is_its_offset(tmp_path):
     assert "outp[uint(p)] += outp[uint(p)] * 4.0 + 1.0;" in lines
     assert "float*" not in code and "*p" not in code
     _compile(tmp_path, code)
+
+
+def test_pointer_definition_does_not_resolve_the_address_twice(tmp_path, monkeypatch):
+    from unittest.mock import call, patch
+
+    from crosstl.translator.semantics.memory_pointers import PointerLowering
+
+    resolutions = []
+    defined = PointerLowering.defined
+
+    def track(self, instance, name, value):
+        # Both settling and rewriting a definition need its address. Neither
+        # should walk the initializer again just to find out if it is null.
+        with patch.object(self, "pointer", wraps=self.pointer) as pointer:
+            place = defined(self, instance, name, value)
+        if name == "p":
+            resolutions.append(pointer.call_args_list.count(call(instance, value)))
+        return place
+
+    monkeypatch.setattr(PointerLowering, "defined", track)
+    code = _translate(tmp_path, LOCAL)
+    assert "int p = int(i);" in _lines(code)
+    assert resolutions and set(resolutions) == {1}
 
 
 def test_pointer_arithmetic_moves_the_offset(tmp_path):
@@ -441,7 +465,7 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
         capture_output=True,
         text=True,
         timeout=120,
-        env=env,
+        env=vulkan_environment(env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return [

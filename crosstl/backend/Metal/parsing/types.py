@@ -10,6 +10,7 @@ from ..signed_type_spellings import fold_signed_type_spellings
 from .parser_tables import (
     IDENTIFIER_PREFIX_TYPE_QUALIFIERS,
     IDENTIFIER_TYPE_QUALIFIERS,
+    OTHER_ADDRESS_SPACES,
     QUALIFIER_TOKENS,
     RAYTRACING_TYPE_QUALIFIERS,
     SCOPED_IDENTIFIER_PART_TOKENS,
@@ -266,6 +267,12 @@ class MetalTypeParsingMixin:
             "pointee": tuple(dict.fromkeys(pointee_qualifiers)),
             "indirection": tuple(dict.fromkeys(indirection_qualifiers)),
         }
+        if "thread" in indirection_qualifiers and OTHER_ADDRESS_SPACES & set(
+            pointee_qualifiers
+        ):
+            # ``device T* thread& p``, ``device T* thread* p``: the address space of a pointer is its pointee's, and
+            # where the pointer itself is kept needs no name when that is thread memory.
+            qualifiers = [q for q in qualifiers if q != "thread"]
         return base_type + pointer_suffix, qualifiers
 
     def is_post_type_qualifier_start(self):

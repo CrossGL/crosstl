@@ -21,8 +21,8 @@ _MODES = {
 }
 
 
-def _emission(text, definitions, entry_id, output, block):
-    """Prove the position is written before the single emission, including DXC's entry wrapper."""
+def require_position(text, definitions, entry_id, output, block, *, emit):
+    """Prove a complete position write, before the single emission for a geometry shader."""
     from tests.conformance.interface import InterfaceChanged
 
     # A single unconditional call is how DXC forwards the entry's input
@@ -40,16 +40,14 @@ def _emission(text, definitions, entry_id, output, block):
         r"\bOp(?:Branch\w*|Switch|FunctionCall|CopyMemory\w*|EmitStreamVertex|Unreachable)\b",
         body,
     ):
-        raise vertices.IndirectOutput(
-            "Could not prove a single straight-line geometry emission"
-        )
+        raise vertices.IndirectOutput("Could not prove a straight-line position write")
 
     written = False
     emitted = False
     for line in body.splitlines():
         op, *args = line.split() or [""]
         if op == "OpEmitVertex":
-            if not written or emitted:
+            if not emit or not written or emitted:
                 raise InterfaceChanged(
                     "Expected one geometry point with a written position"
                 )
@@ -71,28 +69,40 @@ def _emission(text, definitions, entry_id, output, block):
                     "Expected only a gl_PerVertex position write"
                 )
         elif target != output:
-            raise vertices.IndirectOutput("Expected a full geometry position write")
+            raise vertices.IndirectOutput("Expected a full position write")
         written = definitions[value][0] != "OpUndef"
-    if not emitted:
+    if emit and not emitted:
         raise InterfaceChanged("Expected one geometry point emission")
+    if not emit and not written:
+        raise InterfaceChanged("Expected a written evaluation position")
+    return body
 
 
-def entry(text: str, name: str, language: str) -> str:
-    """Check a validated geometry module before using the fixed inputs and point reader."""
+def position_block(output, target, definitions, decorations, members):
+    """Return the complete gl_PerVertex block length, or zero for a standalone Position."""
     from tests.conformance.interface import InterfaceChanged
 
-    entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
-    if len(entries) != 1 or entries[0][0] != "Geometry":
-        raise InterfaceChanged("Expected one geometry shader")
-    _, entry_id, symbol, slots = entries[0]
-    mode, count = _MODES[TOPOLOGIES[name]]
-    required = [mode, "OutputPoints", "OutputVertices 1", "Invocations 1"]
-    modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\w+ (.+)$", text, re.M)
-    if sorted(modes) != sorted(required):
-        raise InterfaceChanged(f"Expected geometry modes {required}")
-    decorations, members, definitions = vertices._annotations(text)
-    interface = set(slots.split())
-    variables = {}
+    op, fields = definitions[target]
+    block = op == "OpTypeStruct"
+    if block:
+        if decorations.pop(target, []) != ["Block"] or not vertices._per_vertex(
+            fields, definitions
+        ):
+            raise InterfaceChanged("Expected a gl_PerVertex output block")
+        for index, builtin in enumerate(vertices._PER_VERTEX[: len(fields)]):
+            if members.pop((target, str(index)), []) != ["BuiltIn", builtin]:
+                raise InterfaceChanged("Unexpected position block member")
+    elif decorations.pop(output, []) != ["BuiltIn", "Position"] or not vertices._vec4(
+        target, definitions
+    ):
+        raise InterfaceChanged("Expected a vec4 position output")
+    return len(fields) if block else 0
+
+
+def interface_pointers(text, definitions, decorations, interface, language):
+    """Inspect each stage variable, including declarations outside the active interface."""
+    from tests.conformance.interface import InterfaceChanged
+
     for key, (op, words) in definitions.items():
         if op != "OpVariable" or words[1] in ("Private", "Function"):
             continue
@@ -114,16 +124,38 @@ def entry(text: str, name: str, language: str) -> str:
             del decorations[key]
             continue
         if (
-            key not in interface
-            or storage not in ("Input", "Output")
-            or storage in variables
+            storage not in ("Input", "Output")
             or opcode != "OpTypePointer"
             or args[0] != storage
         ):
+            raise InterfaceChanged("Expected a descriptor-free graphics stage")
+        yield key, storage, args[1]
+
+
+def entry(text: str, name: str, language: str) -> str:
+    """Check a validated geometry module before using the fixed inputs and point reader."""
+    from tests.conformance.interface import InterfaceChanged
+
+    entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
+    if len(entries) != 1 or entries[0][0] != "Geometry":
+        raise InterfaceChanged("Expected one geometry shader")
+    _, entry_id, symbol, slots = entries[0]
+    mode, count = _MODES[TOPOLOGIES[name]]
+    required = [mode, "OutputPoints", "OutputVertices 1", "Invocations 1"]
+    modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\w+ (.+)$", text, re.M)
+    if sorted(modes) != sorted(required):
+        raise InterfaceChanged(f"Expected geometry modes {required}")
+    decorations, members, definitions = vertices._annotations(text)
+    interface = set(slots.split())
+    variables = {}
+    for key, storage, target in interface_pointers(
+        text, definitions, decorations, interface, language
+    ):
+        if key not in interface or storage in variables:
             raise InterfaceChanged(
                 "Expected descriptor-free geometry inputs and outputs"
             )
-        variables[storage] = (key, args[1])
+        variables[storage] = (key, target)
     if set(variables) != {"Input", "Output"} or len(interface) != 2:
         raise InterfaceChanged("Expected one geometry input and one position output")
     source, array = variables["Input"]
@@ -148,21 +180,8 @@ def entry(text: str, name: str, language: str) -> str:
             ):
                 del decorations[key]
     output, target = variables["Output"]
-    op, fields = definitions[target]
-    block = op == "OpTypeStruct"
-    if block:
-        if decorations.pop(target, []) != ["Block"] or not vertices._per_vertex(
-            fields, definitions
-        ):
-            raise InterfaceChanged("Expected a gl_PerVertex output block")
-        for index, builtin in enumerate(vertices._PER_VERTEX[: len(fields)]):
-            if members.pop((target, str(index)), []) != ["BuiltIn", builtin]:
-                raise InterfaceChanged("Unexpected geometry block member")
-    elif decorations.pop(output, []) != ["BuiltIn", "Position"] or not vertices._vec4(
-        target, definitions
-    ):
-        raise InterfaceChanged("Expected a vec4 geometry position output")
+    block = position_block(output, target, definitions, decorations, members)
     if members or decorations:
         raise InterfaceChanged("Unexpected geometry decoration")
-    _emission(text, definitions, entry_id, output, block)
+    require_position(text, definitions, entry_id, output, block, emit=True)
     return symbol

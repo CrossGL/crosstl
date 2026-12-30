@@ -532,15 +532,20 @@ class PointerLowering:
                 return True
         return False
 
-    def _given_null(self, instance, value):
-        """Whether ``value``, which gives a pointer its memory, is always null."""
+    def _pointer_value(self, instance, value):
+        """The place the initializer points at, and whether it is known to be null."""
         if is_null_pointer(value):
-            return True
+            return None, True
+        place = self.pointer(instance, value)
+        return place, place is not None and place.space == NULL
+
+    def _given_null(self, instance, value):
+        """Whether the pointer value is known to be null while settling the other pointers."""
         try:
-            place = self.pointer(instance, value)
+            _, null = self._pointer_value(instance, value)
         except _Unsettled:
             return False
-        return place is not None and place.space == NULL
+        return null
 
     def _define(self, instance, name, place):
         if place is None or not self.types.same(
@@ -575,7 +580,8 @@ class PointerLowering:
     def defined(self, instance, name, value):
         """The place the value ``value`` of the pointer variable ``name`` points at."""
         known = instance.places.get(name)
-        if self._given_null(instance, value):
+        place, null = self._pointer_value(instance, value)
+        if null:
             if known is None:
                 raise _Unsettled(name)
             if known.space == NULL:
@@ -584,9 +590,7 @@ class PointerLowering:
                 self._point_at_several(instance, name, (known,), null=True)
             return self._null(known)
         info = instance.info
-        place = self._untyped(
-            instance, info.pointers[name], self.pointer(instance, value)
-        )
+        place = self._untyped(instance, info.pointers[name], place)
         if place is not None and (
             name in info.stepped or place.viewed and self.moves(info, name)
         ):

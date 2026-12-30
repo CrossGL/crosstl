@@ -228,8 +228,12 @@ def fresh_warp_name(stem, taken, next_index):
 class HelperInliner:
     """Writes the calls of selected functions out where they stand (module docstring).
 
-    :mod:`.pointer_members` selects the functions that return a structure with pointers.
+    :mod:`.pointer_members` selects the functions that return a structure with pointers, and :mod:`.pointer_outputs`
+    those that assign a pointer of their caller.
     """
+
+    # Whether a ``return`` inside a loop may end the loop by itself.
+    leaves_loops = False
 
     def __init__(self, program, is_intrinsic, refuse, names):
         self.program = program
@@ -405,7 +409,11 @@ class HelperInliner:
                 replacement = self.expression(child, prelude, results, stack)
                 if replacement is not child:
                     set_child(owner, field, None, replacement)
-        if results and not self.off_path_pure(owner, results):
+        if results and not all(
+            self.off_path_pure(getattr(owner, field), results)
+            for field in fields
+            if getattr(owner, field, None) is not None
+        ):
             self.refuse(
                 "a call to a device function that uses CUDA warp intrinsics in a statement whose other "
                 "operands have side effects",
@@ -464,6 +472,10 @@ class HelperInliner:
     def names_storage(self, parameter):
         """Whether ``parameter`` stands for its argument's name in the body, rather than for a local copy."""
         return _is_reference(parameter)
+
+    def names_variable(self, parameter, argument):
+        """Whether ``parameter`` stands for the variable ``argument``, whose changes the body makes in place."""
+        return False
 
     def is_repeatable(self, node):
         """Whether evaluating ``node`` before or after the body of a call makes no difference."""
@@ -570,6 +582,7 @@ class HelperInliner:
             function,
             _statements_of(function.body),
             self.fresh,
+            leaves_loops=self.leaves_loops,
         )
         if body is None:
             _refuse_early_return(self.refuse, function)
@@ -585,6 +598,11 @@ class HelperInliner:
         for parameter, argument in zip(function.parameters or [], arguments):
             kind = self.substituted(clone(parameter.param_type), bound)
             qualifiers = set(getattr(parameter, "qualifiers", None) or [])
+            if isinstance(argument, A.IdentifierNode) and self.names_variable(
+                parameter, argument
+            ):
+                renames[parameter.name] = argument.name
+                continue
             if self.names_storage(parameter):
                 named = isinstance(argument, A.IdentifierNode)
                 if named and assigned is None:

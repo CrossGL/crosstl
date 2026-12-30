@@ -1,0 +1,1 @@
+HLSL and Slang output ran the subscript of a GLSL buffer element once for each member it stored, so `list[atomicAdd(count, 1u)] = item` counted several times and scattered the item. A subscript with side effects now runs once in every target, for structures, matrices, compound assignments, steps, whole arrays and `inout` arguments, on buffers, group memory and locals.

@@ -1,0 +1,1 @@
+Functions that hand pointers back through their arguments (`T**`, `T*&`, and Metal's `device T* thread&` and `device T* thread*`) now translate from CUDA, HIP, OpenCL C and Metal to every target. Most targets refused them.

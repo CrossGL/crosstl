@@ -7,8 +7,8 @@ branch that does not return::
     dst[row] = sum(row);                  else { dst[row] = sum(row); }
 
 Where several branches go on, a flag that every ``return`` sets guards what follows instead. A function that returns a
-value stores it in a local first. Nothing is written twice. A function that returns from inside a loop or a ``switch``
-has no such form.
+value stores it in a local first. Nothing is written twice. A ``return`` inside a loop or a ``switch`` becomes the flag
+and a ``break`` where the caller asks for that (``leaves_loops``); otherwise such a function has no such form.
 """
 
 from __future__ import annotations
@@ -27,10 +27,14 @@ class _NeedsFlag(Exception):
     """No branch can hold what follows an ``if``."""
 
 
-def single_exit_body(function, statements, fresh):
+_LOOPS = (A.ForNode, A.ForInNode, A.WhileNode, A.DoWhileNode, A.LoopNode)
+
+
+def single_exit_body(function, statements, fresh, *, leaves_loops=False):
     """The statements of ``function`` with one ``return`` at the end, or ``None`` when they have no such form.
 
-    ``statements`` is its body, which is not changed. ``fresh(stem)`` gives the new locals their names.
+    ``statements`` is its body, which is not changed. ``fresh(stem)`` gives the new locals their names. With
+    ``leaves_loops`` a ``return`` inside a loop or a ``switch`` ends that statement with a ``break``.
     """
     final = statements[-1] if statements else None
     if not any(_returns(item) for item in statements if item is not final) and (
@@ -42,10 +46,12 @@ def single_exit_body(function, statements, fresh):
     flag = None
     try:
         try:
-            placed = _Placement(value).place([clone(item) for item in statements])
+            placement = _Placement(value, leaves_loops=leaves_loops)
+            placed = placement.place([clone(item) for item in statements])
         except _NeedsFlag:
             flag = fresh("has_returned")
-            placed = _Placement(value, flag).place([clone(i) for i in statements])
+            placement = _Placement(value, flag, leaves_loops=leaves_loops)
+            placed = placement.place([clone(item) for item in statements])
     except _NoSingleExit:
         return None
     body, leaves = placed
@@ -88,8 +94,9 @@ def _returns(node):
 class _Placement:
     """Moves what follows a ``return`` out of its way; ``flag``, when there is one, says that a ``return`` was met."""
 
-    def __init__(self, value, flag=None, *, check_only=False):
+    def __init__(self, value, flag=None, *, check_only=False, leaves_loops=False):
         self.check_only = check_only
+        self.leaves_loops = leaves_loops
         self.value = value
         self.flag = flag
 
@@ -100,12 +107,7 @@ class _Placement:
             if isinstance(statement, A.ReturnNode):
                 if self.check_only:
                     return result, True
-                if statement.value is not None:
-                    result.append(_store(self.value, statement.value))
-                if self.flag is not None:
-                    literal = A.LiteralNode(True, A.PrimitiveType("bool"))
-                    result.append(_store(self.flag, literal))
-                return result, True
+                return [*result, *self.stored(statement)], True
             if not _returns(statement):
                 result.append(statement)
                 continue
@@ -117,10 +119,67 @@ class _Placement:
                     moved, leaves = self.guarded(moved, rest)
             elif isinstance(statement, A.IfNode):
                 moved, leaves = self.after_branches(statement, rest)
+            elif self.leaves_loops and isinstance(statement, (*_LOOPS, A.SwitchNode)):
+                if self.flag is None:
+                    raise _NeedsFlag
+                self.leave(statement)
+                moved, leaves = [statement], False
+                if rest:
+                    moved, leaves = self.guarded(moved, rest)
             else:
                 raise _NoSingleExit
             return [*result, *moved], leaves
         return result, False
+
+    def stored(self, node):
+        """The statements that keep what the ``return`` ``node`` says."""
+        found = []
+        if node.value is not None:
+            found.append(_store(self.value, node.value))
+        if self.flag is not None:
+            literal = A.LiteralNode(True, A.PrimitiveType("bool"))
+            found.append(_store(self.flag, literal))
+        return found
+
+    def leave(self, node):
+        """Make each ``return`` in the loop or ``switch`` ``node`` end it, with the flag set."""
+        if isinstance(node, A.SwitchNode):
+            for case in node.cases or []:
+                case.statements = self.leaving(case.statements or [])
+            if node.default_case is not None:
+                node.default_case = self.left_branch(node.default_case)
+        else:
+            node.body = self.left_branch(node.body)
+
+    def left_branch(self, branch):
+        left = self.leaving(_statements(branch))
+        return left if isinstance(branch, list) else A.BlockNode(left)
+
+    def leaving(self, statements):
+        result = []
+        for statement in statements:
+            if isinstance(statement, A.ReturnNode):
+                return [*result, *self.stored(statement), A.BreakNode()]
+            result.append(statement)
+            if not _returns(statement):
+                continue
+            if isinstance(statement, A.BlockNode):
+                statement.statements = self.leaving(statement.statements)
+            elif isinstance(statement, A.IfNode):
+                bodies = [statement.then_branch, *(statement.else_if_bodies or [])]
+                left = [self.left_branch(body) for body in bodies]
+                statement.then_branch = statement.if_body = left[0]
+                statement.else_if_bodies = left[1:]
+                if statement.else_branch is not None:
+                    statement.else_branch = self.left_branch(statement.else_branch)
+                    statement.else_body = statement.else_branch
+            elif isinstance(statement, (*_LOOPS, A.SwitchNode)):
+                self.leave(statement)
+                went = A.IdentifierNode(self.flag)
+                result.append(A.IfNode(went, A.BlockNode([A.BreakNode()])))
+            else:
+                raise _NoSingleExit
+        return result
 
     def guarded(self, statements, rest):
         """``statements``, then ``rest`` where they met no ``return``."""

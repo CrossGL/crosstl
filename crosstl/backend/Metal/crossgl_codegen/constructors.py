@@ -1511,9 +1511,18 @@ class MetalConstructorMixin:
                 name,
             ) = self.pending_constructor_factories[index]
             index += 1
-            factory = self.build_constructor_factory_function(
-                struct_node, constructor, name
-            )
+            # `values{list[0], list[1]}` initializes an array member from parameters.
+            saved_types = self.current_variable_types
+            self.current_variable_types = saved_types | {
+                parameter.name: self.metal_declaration_expression_type(parameter)
+                for parameter in constructor.params
+            }
+            try:
+                factory = self.build_constructor_factory_function(
+                    struct_node, constructor, name
+                )
+            finally:
+                self.current_variable_types = saved_types
             generated.append(
                 self.generate_function(
                     factory,

@@ -18,7 +18,6 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import (
-    comparison_masks,
     opencl_atomics,
     opencl_bitcasts,
     opencl_conversions,
@@ -34,6 +33,7 @@ from . import (
     opencl_rounding,
     opencl_subgroups,
     opencl_wide,
+    scalar_operators,
 )
 from .model import Feature, Result
 
@@ -206,11 +206,11 @@ def accepts(result: Result) -> bool:
     if not re.search(r"\b[ifu]in\[", native):
         return False
     layout, translated = _layout_and_entry(native, translated, f)
-    if f.name in comparison_masks.NAMES and (
+    if f.name in scalar_operators.NAMES and (
         f.language != "opencl"
         or result.into
         or result.reference
-        or not comparison_masks.accepts(f)
+        or not scalar_operators.accepts(f)
         or layout != (("iin",), "float")
     ):
         return False
@@ -285,18 +285,37 @@ def _kernel(queue, source):
 def _dispatch(
     queue, source, inputs, initial, local_size=1, *, grid=None, by_value=None
 ):
-    import numpy as np
-    import pyopencl as cl
-
     from . import execution
 
-    output = initial.copy()
-    flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
-    buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
+    output, buffers = _prepare_buffers(queue, inputs, initial)
     kernel = _kernel(queue, source)
     global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
     arguments = buffers if by_value is None else [*buffers, by_value]
     kernel(queue, global_shape, local_shape, *arguments)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _run_buffers(queue, kernel, inputs, initial, grid, *, prefix=(), suffix=()):
+    """Launch with the image arguments on the declared side of the buffers."""
+    output, buffers = _prepare_buffers(queue, inputs, initial)
+    kernel(queue, *grid, *prefix, *buffers, *suffix)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _prepare_buffers(queue, inputs, initial):
+    import pyopencl as cl
+
+    output = initial.copy()
+    flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
+    buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
+    return output, buffers
+
+
+def _read_buffers(queue, inputs, initial, output, buffers):
+    """Read the full output and check every input and trailing guard."""
+    import numpy as np
+    import pyopencl as cl
+
     cl.enqueue_copy(queue, output, buffers[-1]).wait()
     for data, buf in zip(inputs, buffers[:-1]):
         after = np.empty_like(data)
@@ -467,8 +486,8 @@ def _compare(queue, name, group, sources, started):
                     f"{int(reference[i]):#010x}, expected {int(expected[i]):#010x}."
                 )
             return {"unrun": reason}
-    elif name in comparison_masks.NAMES:
-        reason = comparison_masks.mismatch(
+    elif name in scalar_operators.NAMES:
+        reason = scalar_operators.mismatch(
             name, inputs[0], reference, execution.THREADS
         )
         if reason:
@@ -500,7 +519,7 @@ def _compare(queue, name, group, sources, started):
         return {"wrong": execution._BROKEN["memory-corruption"]}
     if grouped:
         actual = opencl_groups.words(name, actual, execution._UNWRITTEN)
-    if kind == "float" and not scalar and name not in comparison_masks.NAMES:
+    if kind == "float" and not scalar and name not in scalar_operators.NAMES:
         detail = execution.difference(reference, actual)
     else:
         # Integers can have the bit patterns of NaNs. Scalar selectors and

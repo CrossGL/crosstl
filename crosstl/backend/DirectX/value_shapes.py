@@ -19,12 +19,15 @@ from ..common_ast import (
     FunctionCallNode,
     MemberAccessNode,
     TernaryOpNode,
+    TextureSampleNode,
     UnaryOpNode,
     VariableNode,
     VectorConstructorNode,
 )
 from .struct_templates import templated_struct_type
 from .subpass_inputs import subpass_input_crossgl_type
+
+_FOUR_COMPONENT_INTRINSICS = frozenset({"dst", "lit", "WaveActiveBallot", "WaveMatch"})
 
 
 def _combined_component_width(widths):
@@ -365,6 +368,8 @@ class HLSLValueShapeMixin:
                 return 1
             if callee == "cross":
                 return 3
+            if callee in _FOUR_COMPONENT_INTRINSICS:
+                return 4
             if len(expr.args) == {"select": 3, "and": 2, "or": 2}.get(callee):
                 return _combined_component_width(
                     [self.hlsl_component_width(arg) for arg in expr.args]
@@ -372,7 +377,26 @@ class HLSLValueShapeMixin:
             if callee in self.HLSL_COMPONENTWISE_INTRINSICS and expr.args:
                 widths = [self.hlsl_component_width(arg) for arg in expr.args]
                 return _combined_component_width(widths)
-        return None
+        return self.sampled_component_width(expr)
+
+    def sampled_component_width(self, expr):
+        """Component count of what ``texture.Sample`` and its relatives give, or ``None`` for other values."""
+        if isinstance(expr, TextureSampleNode):
+            texture, member = expr.texture, "Sample"
+        elif isinstance(expr, FunctionCallNode) and isinstance(
+            expr.name, MemberAccessNode
+        ):
+            texture, member = expr.name.object, str(expr.name.member)
+        else:
+            return None
+        texel = self.resource_element_raw_type(self.expression_raw_type(texture))
+        if texel is None:
+            return None
+        if re.fullmatch(r"Sample(?:Level|Bias|Grad)?", member):
+            return self.raw_type_component_width(texel)
+        if member.startswith("SampleCmp"):
+            return 1
+        return 4 if member.startswith("Gather") else None
 
     def is_swizzle_object(self, expr):
         """Whether a ``.xyzw``-style member of ``expr`` must be a swizzle.
@@ -411,6 +435,10 @@ class HLSLValueShapeMixin:
             rows, cols = (int(value) for value in dimensions.groups())
             # mul(v, M) is a row vector times M; mul(M, v) a column vector.
             return cols if matrix_index == 1 else rows
+        if None in shapes:
+            # An operand without a matrix's or a vector's type here can still have a width.
+            widths = [self.hlsl_component_width(arg) for arg in args]
+            return None if None in widths or 1 not in widths else max(widths)
         if "scalar" in shapes:
             return self.hlsl_component_width(
                 args[1] if shapes[0] == "scalar" else args[0]

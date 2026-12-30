@@ -270,6 +270,23 @@ def strip_comments_outside_strings(value: str, read_string: ReadString) -> str:
     return "".join(pieces)
 
 
+# A string or character literal, or a comment; a block comment the text does not close runs to its end.
+_LITERAL_OR_COMMENT = re.compile(
+    r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?(?:\*/|\Z)", re.S
+)
+
+
+def blank_comments(text: str) -> str:
+    """``text`` with every comment's characters but its line breaks replaced by spaces: a ``#`` in a
+    comment starts no directive ([lex.phases]/1.3)."""
+
+    def blank(match: re.Match) -> str:
+        found = match.group(0)
+        return re.sub(r"[^\n]", " ", found) if found.startswith("/") else found
+
+    return _LITERAL_OR_COMMENT.sub(blank, text)
+
+
 _MASK_STARTS = re.compile(r"//|/\*|[\"']")
 _NOT_NEWLINE = re.compile(r"[^\n]")
 

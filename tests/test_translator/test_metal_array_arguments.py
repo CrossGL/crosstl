@@ -14,7 +14,6 @@ import textwrap
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
 CROSSGL = textwrap.dedent("""
     shader S {
@@ -217,12 +216,16 @@ def test_arguments_with_effects_are_evaluated_once(tmp_path):
     assert "{{g[cgl_result_0][0],g[cgl_result_0][1],g[cgl_result_0][2]}}" in code
 
 
-@pytest.mark.parametrize(
-    "value",
-    ["float(k) + pick(g[k++])", "k > 1 ? pick(g[k++]) : 0.0"],
-    ids=["read before", "not always evaluated"],
-)
-def test_arguments_that_cannot_be_evaluated_in_front_are_refused(tmp_path, value):
-    source = ARGUMENT_WITH_EFFECTS.replace("pick(g[k++])", value)
-    with pytest.raises(MetalLoweringRefused, match="array argument to 'pick'"):
-        _translate(tmp_path, source)
+def test_an_operand_in_front_is_read_before_an_argument_with_effects(tmp_path):
+    source = ARGUMENT_WITH_EFFECTS.replace("pick(g[k++])", "float(k) + pick(g[k++])")
+    code = _compact(_translate(tmp_path, source))
+
+    assert "floatoperand_0=float(k);intindex_0=k++;" in code
+    assert "operand_0+pick(" in code
+
+
+def test_an_argument_with_effects_is_evaluated_only_when_it_is_chosen(tmp_path):
+    source = ARGUMENT_WITH_EFFECTS.replace("pick(g[k++])", "k > 1 ? pick(g[k++]) : 0.0")
+    code = _compact(_translate(tmp_path, source))
+
+    assert "if(k>1){intindex_0=k++;chosen_0=pick(" in code

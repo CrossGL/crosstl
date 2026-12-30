@@ -9,6 +9,9 @@ GLSL and WGSL output hold ``bfloat16`` in ``float``.
 its underlying type in the output for most targets, where ``f(Mode)`` and ``f(int)`` are one function, or ``f(Max)``
 calls the second one; :func:`rename_enum_overloads` tells those apart.
 
+SPIR-V output writes a function with a reference parameter into its callers, and looks for the overload there by types
+that it derives again. :func:`rename_reference_overloads` tells it which one a call takes.
+
 CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
 call's arguments. Rust allows one function of a name in a scope, and C one in a program (C17 6.9 paragraph 5).
 :func:`rename_overloaded_functions` keeps the name of the first overload, numbers the others (``f_2``), and gives each
@@ -46,6 +49,7 @@ __all__ = [
     "fitting_overloads",
     "rename_enum_overloads",
     "rename_overloaded_functions",
+    "rename_reference_overloads",
     "rename_small_overloads",
     "rename_wide_overloads",
     "separates_overloads",
@@ -58,6 +62,8 @@ _MATRIX_PREFIXES = {FLOAT32: "", _FLOAT64: "d"}
 _EXACT, _PROMOTED, _CONVERTED, _UNKNOWN = 2, 1.5, 1, 0
 # Their output has the enumerations of the source, which choose between overloads there too.
 _ENUM_TARGETS = frozenset({"", "cgl", "crossgl", "cuda"})
+_INLINES_REFERENCES = frozenset({"spirv", "vulkan"})
+_WRITTEN = frozenset({"inout", "out"})
 _NUMBER_OPERATORS = frozenset("+ - * / % & | ^ << >>".split())
 
 
@@ -171,6 +177,33 @@ def _differs_in_wide_sign(group):
         for signature in signatures
     }
     return len(unsigned) < len(signatures)
+
+
+def rename_reference_overloads(program, target, source=None) -> int:
+    """Give overloads their own names where one takes a reference, for SPIR-V; returns how many were renamed.
+
+    A name keeps its overloads where a call does not say which of them it takes.
+    """
+    if target not in _INLINES_REFERENCES or not isinstance(program, A.ShaderNode):
+        return 0
+    return _rename_overloads(
+        program,
+        target,
+        _takes_references,
+        resolver_type=_LenientResolver,
+        promotes=source in _CPP_SOURCES,
+    )
+
+
+def _takes_references(group):
+    return any(
+        isinstance(parameter_type(parameter), A.ReferenceType)
+        or not _WRITTEN.isdisjoint(
+            str(qualifier).lower() for qualifier in parameter.qualifiers or []
+        )
+        for function in group
+        for parameter in function.parameters or []
+    )
 
 
 def separates_overloads(functions, target, enumerations=None) -> bool:
@@ -313,7 +346,12 @@ def _has_small_unsigned(program):
 
 
 def _rename_overloads(
-    program, target, wanted=None, enumerations=({}, {}), promotes=False
+    program,
+    target,
+    wanted=None,
+    enumerations=({}, {}),
+    resolver_type=None,
+    promotes=False,
 ):
     renames = 0
     names = None
@@ -328,7 +366,7 @@ def _rename_overloads(
         if not groups:
             continue
         names = _declared_names(program) if names is None else names
-        resolver = _OverloadResolver(program, target, groups, names)
+        resolver = (resolver_type or _OverloadResolver)(program, target, groups, names)
         resolver.scope.enumerations = enumerations
         resolver.scope.promotes_unsigned = promotes
         resolver.run_program()
@@ -462,6 +500,37 @@ class _OverloadResolver(ScopedWalker):
                 renamed += function.name != self.new_names[id(function)]
                 function.name = self.new_names[id(function)]
         return renamed
+
+
+class _LenientResolver(_OverloadResolver):
+    """Leaves the overloads of a name alone where one of its calls does not resolve."""
+
+    def __init__(self, program, target, groups, taken):
+        super().__init__(program, target, groups, taken)
+        self.renamed_calls = []  # (call, its function and name before)
+        self.unresolved = set()
+
+    def visit(self, node):
+        if isinstance(node, A.FunctionCallNode) and call_name(node) in self.groups:
+            self.renamed_calls.append((node, node.function, node.name))
+        super().visit(node)
+
+    def _overload(self, call, name):
+        try:
+            overload = super()._overload(call, name)
+        except OverloadedCallAmbiguousError:
+            overload = None
+        if overload is None:
+            self.unresolved.add(name)
+        return overload
+
+    def rename(self):
+        for call, function, name in self.renamed_calls:
+            if call_name(A.FunctionCallNode(function, [])) in self.unresolved:
+                call.function, call.name = function, name
+        for name in self.unresolved:
+            del self.groups[name]
+        return super().rename()
 
 
 class _Enumeration(str):
