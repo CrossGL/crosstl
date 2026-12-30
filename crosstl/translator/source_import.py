@@ -29,15 +29,22 @@ def imported_crossgl(
     source_options=None,
     target=None,
     ast=None,
+    whole_program=False,
 ):
     """The CrossGL text of ``source``, or None for a language without an importer.
 
     ``target`` is the language to write next, which Slang and OpenCL C round trips can use. ``ast`` is the parsed source of a
-    caller that has read it already; the importer changes it.
+    caller that has read it already; the importer changes it. Only when the caller needs every
+    kernel may a trap in any one of them reject the translation before import finishes.
     """
     if source_spec.reverse_codegen_factory is None:
         return None
     options = source_spec.frontend_source_options(source_options)
+    # A device trap can stop an import early. It never changes the text we
+    # cache. A cache hit goes through the same check on the CrossGL tree.
+    kernel_target = (
+        target if whole_program and source_spec.name in {"cuda", "hip"} else None
+    )
     # Keep work-item queries and AMD scheduling hints on native round trips.
     # Other destinations can still share the portable import.
     native = source_spec.name == target and target in {"opencl", "mojo"}
@@ -59,6 +66,8 @@ def imported_crossgl(
             return None
         if target is not None:
             importer.target = target
+        if kernel_target is not None:
+            importer.whole_program_target = kernel_target
         lower_default_arguments(program)
         return importer.generate(program)
 
