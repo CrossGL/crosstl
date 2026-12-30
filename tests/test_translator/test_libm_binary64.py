@@ -570,6 +570,20 @@ def _words(value):
     return (raw >> 32, raw & 0xFFFFFFFF)
 
 
+def test_trigonometric_reduction_uses_integer_chunk_indices(tmp_path):
+    code = crossgl(tmp_path, "data[i] = sin(x) + cos(x);", "vulkan")
+    assert "OpUDiv" in code and "OpFDiv" not in code
+
+    # e0 is the unbiased exponent minus 23. Probe both sides of the
+    # initial e0 > 3 guard and every 24-bit step through the 2/pi table.
+    boundaries = np.ldexp(1.0, [27, *range(50, 1024, 24)])
+    values = libm64_accuracy._neighbours(boundaries, count=1)
+    operands = np.concatenate([values, -values])
+    for function in ("sin", "cos", "tan"):
+        worst, where = libm64_accuracy.max_error(function, operands)
+        assert worst < 1.0, (function, worst, where)
+
+
 def test_trigonometric_reduction_keeps_the_hardest_cancellations():
     # Operands within 2^-58 of a multiple of pi/2, where the reduction cancels the most leading bits, including the
     # closest binary64 one; the medium-size reduction's second and third parts of pi/2, and the Payne-Hanek one.
