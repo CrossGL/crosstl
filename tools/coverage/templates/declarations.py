@@ -9,7 +9,7 @@ asked to, accepts no ``0X`` prefix or bare ``.5``, and declares several variable
 
 from __future__ import annotations
 
-from . import wraparound
+from . import integer_outputs
 from .base import ABSENT, Template
 from .family import C_FAMILY, FIND
 
@@ -37,7 +37,7 @@ CUDA = {
         "float2 r = iin[i] > 7 ? a : b;\noutp[i] = r.x * 16.0f + r.y;"
     ),
     "loop-return": Template(C_FAMILY["loop-return"].body, f"__device__ {FIND}"),
-    "unsigned-wraparound": wraparound.probe("cuda"),
+    "unsigned-wraparound": integer_outputs.wraparound("cuda"),
     "numeric-literals": Template(
         _c_casts("numeric-literals").replace("uint", "unsigned int")
     ),
@@ -49,7 +49,7 @@ OPENCL = {
         "float2 r = iin[i] > 7 ? a : b;\noutp[i] = r.x * 16.0f + r.y;"
     ),
     "loop-return": Template(C_FAMILY["loop-return"].body, _C_FIND),
-    "unsigned-wraparound": wraparound.probe("opencl"),
+    "unsigned-wraparound": integer_outputs.wraparound("opencl"),
     "numeric-literals": Template(_c_casts("numeric-literals")),
     "struct-array-member": Template(_c_casts("struct-array-member"), _C_BINS),
     "multiple-declarators": Template(_c_casts("multiple-declarators")),
@@ -65,7 +65,7 @@ WGSL = {
         "fn find(n: i32, x: f32) -> f32 {\n    for (var k = 0; k < 8; k++) {\n        if (k == n) {\n"
         "            return x + f32(k);\n        }\n    }\n    return -1.0;\n}",
     ),
-    "unsigned-wraparound": wraparound.probe("wgsl"),
+    "unsigned-wraparound": integer_outputs.wraparound("wgsl"),
     "numeric-literals": Template(
         "let h = 0x1F + 0X0a;\nlet m = 0xFFu & u32(iin[i] * 37);\nlet e = 2.5e-1 + 1E2 + .5;\n"
         "outp[i] = f32(h) + f32(m) * 64.0 + e * 4.0;"
@@ -88,7 +88,7 @@ RUST = {
         "fn find(n: i32, x: f32) -> f32 {\n    for k in 0..8 {\n        if k == n {\n"
         "            return x + k as f32;\n        }\n    }\n    -1.0\n}",
     ),
-    "unsigned-wraparound": wraparound.probe("rust"),
+    "unsigned-wraparound": integer_outputs.wraparound("rust"),
     "numeric-literals": Template(
         "let h: i32 = 0x1F + 0x0a;\nlet m = 0xFFu32 & (iin[i] * 37) as u32;\nlet e: f32 = 2.5e-1 + 1E2 + 0.5;\n"
         "outp[i] = h as f32 + m as f32 * 64.0 + e * 4.0;"
@@ -115,7 +115,7 @@ MOJO = {
         "def find(n: Int32, x: Float32) -> Float32:\n    for k in range(8):\n        if k == Int(n):\n"
         "            return x + Float32(k)\n    return -1.0",
     ),
-    "unsigned-wraparound": wraparound.probe("mojo"),
+    "unsigned-wraparound": integer_outputs.wraparound("mojo"),
     "numeric-literals": Template(
         "var h: Int32 = 0x1F + 0X0a\nvar m = UInt32(0xFF) & UInt32(iin[i] * 37)\nvar e: Float32 = 2.5e-1 + 1E2 + .5\n"
         "outp[i] = Float32(h) + Float32(m) * 64.0 + e * 4.0"
