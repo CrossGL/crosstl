@@ -259,10 +259,13 @@ class _TypeRenamer:
     def _sequence(self, items, scope):
         """Visit siblings in order; returns the scope after them."""
         for item in items:
-            if item is self.declaration:
+            if item is self.declaration and not isinstance(item, A.EnumNode):
                 # Its own members may refer to it (``struct Node { Node* next; }``).
-                scope = True, _enumerators(item)
+                scope = True, frozenset()
                 self._node(item, scope)
+                continue
+            if isinstance(item, A.EnumNode) and item.name == self.old:
+                scope = self._enumeration(item, scope)
                 continue
             if not isinstance(item, A.ASTNode):
                 continue
@@ -272,14 +275,28 @@ class _TypeRenamer:
             scope = behind
         return scope
 
+    def _enumeration(self, node, scope):
+        """Visit an enumeration with the renamed name; returns the scope after it.
+
+        An initial value sees the enumerators before it, and an outer ``Mode::Low`` until ``Low`` is declared here.
+        """
+        own = node is self.declaration
+        found = frozenset() if own else scope[1]
+        if own:
+            self._rename_fields(node)
+        for variant in node.variants or []:
+            self._node(variant, (own, found))
+            found = found | {variant.name} if own else found - {variant.name}
+        return own, found
+
     def _behind(self, node, scope):
         """The scope behind the statement ``node``."""
         if (
-            not isinstance(node, (A.StructNode, A.EnumNode, A.VariableNode))
+            not isinstance(node, (A.StructNode, A.VariableNode))
             or getattr(node, "name", None) != self.old
         ):
             return scope
-        return False, scope[1] - _enumerators(node)
+        return False, scope[1]
 
     def _rename_fields(self, node):
         if isinstance(node, (A.IdentifierNode, A.NamedType)) and node.name == self.old:
