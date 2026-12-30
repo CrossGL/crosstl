@@ -1215,6 +1215,57 @@ def test_gles_counter_report_requires_a_confirmed_mismatch(reason):
 TRANSLATED = INVALID.replace("its native probe", "the translation")
 
 
+def test_matrix_keeps_a_failed_check_beside_an_independent_wrong_result():
+    mixed = "vulkan-lavapipe-to-webgpu-vulkan"
+    name = "specialization-array-size"
+    source = _supported(name, category="compute", runtime=mixed)
+    wrong = {
+        **source,
+        "outcome": "wrong",
+        "detail": (
+            f"on {mixed}, the translation computes different results from the native probe\n64 output words differ."
+        ),
+        "unrun": [TRANSLATED],
+    }
+
+    def scan(feature, **fields):
+        return _matrix(_runtime_cell("wgsl", feature, source="glsl") | fields)
+
+    (same_check,) = scan(dict(source, unrun=[TRANSLATED])).findings
+    dual = scan(wrong)
+    assert dual.findings == [same_check]
+    assert same_check.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert items_of(same_check.body) == {
+        f"runtime/vulkan-lavapipe/glsl/wgsl/compute/{name}"
+    }
+    assert "--runtimes vulkan-lavapipe " in same_check.body
+    assert f"runtime/{mixed}/glsl/wgsl/compute/{name}" in dual.observed
+    issue = _issue(same_check)
+    assert _plan(dual, issue) == []
+    assert _plan(scan(source), issue) == []
+    (close,) = _plan(scan(dict(source, runtime="vulkan-lavapipe")), issue)
+    assert close.kind == "close"
+
+    for unverified in (
+        scan(wrong, executed=0),
+        scan(wrong, executions={mixed: 2}),
+        scan(dict(wrong, runtime="vulkan-lavapipe")),
+        scan(dict(wrong, detail="the target compiler rejects this shader")),
+        scan(dict(wrong, runtime_failures={"vulkan-lavapipe": "timeout"})),
+        scan(dict(wrong, unrun=[TRANSLATED, f"on {mixed}, timeout"])),
+        scan(
+            dict(
+                wrong,
+                unrun=[
+                    "on vulkan-lavapipe, its native probe did not run (driver-rejected)"
+                ],
+            )
+        ),
+    ):
+        assert not unverified.findings
+        assert _plan(unverified, issue) == []
+
+
 def test_invalid_reference_spirv_follows_the_source_checker_across_targets():
     reason = INVALID.replace(
         "invalid layout", "error: line 33: Invalid explicit layout decorations"

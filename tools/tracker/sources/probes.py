@@ -1050,6 +1050,9 @@ def matrix(
             )
             observed.add(measured.item)
         executing = _executing(cell)
+        # Dawn can produce a mismatch while spirv-val rejects Naga's
+        # module on the independent Vulkan path.
+        other_device = independently_unrun(cell)
         for feature in cell["features"]:
             reason = _stable(feature.get("detail") or "")
             probe = _Probe(
@@ -1070,8 +1073,11 @@ def matrix(
                 probe.observe(cell, feature, observed)
                 if (
                     executing
-                    and feature["outcome"] == "supported"
                     and feature.get("unrun")
+                    and (
+                        feature["outcome"] == "supported"
+                        or (feature["category"], feature["name"]) in other_device
+                    )
                 ):
                     for failure in _missing_checks(feature, probe, observed=observed):
                         if diagnosed and failure.diagnostic in diagnosed:
