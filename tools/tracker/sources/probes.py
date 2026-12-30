@@ -630,14 +630,21 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
             and message
             == "native shared atomic results differ from the expected values"
         )
-    if name in gles_shared.PROBES:
+    if name in gles_shared.PROBES or name == "barrier":
+        if name == "barrier":
+            if probe.category != "function" or probe.group != gles_shared.BARRIER.group:
+                return False
+            if message == gles_shared.NO_BARRIER and not detail:
+                return True
+            mismatch = gles_shared.WORD_MISMATCH
+        elif probe.category == "compute":
+            mismatch = gles_shared.MISMATCH
+        else:
+            return False
         check = "native shared probe failed the host check: "
-        return probe.category == "compute" and (
-            (message == check + execution._BROKEN["memory-corruption"] and not detail)
-            or (
-                message == check + execution.DIVERGED and detail == gles_shared.MISMATCH
-            )
-        )
+        return (
+            message == check + execution._BROKEN["memory-corruption"] and not detail
+        ) or (message == check + execution.DIVERGED and detail == mismatch)
     if name in gles_counters.PROBES:
         check = "native counter probe failed the host check: "
         return probe.category == "function" and (

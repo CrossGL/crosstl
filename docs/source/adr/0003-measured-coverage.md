@@ -301,6 +301,12 @@ wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+For the direct GLSL ES `barrier()` rows, llvmpipe runs this exchange twice with different inputs.
+Both programs must link in the same ES context. The host requires a single in-bounds publisher
+and an unconditional barrier before any shared read. It checks every word, the input and the
+output guard. A missing barrier on the translated read is reported only after both native
+checks pass. The unsafe program is withheld and earns no execution credit. Unrecognized layouts
+keep only their link result.
 Direct HLSL checks on WARP inspect DXC's listing of each signed DXIL module before dispatch.
 Both storage views must be four-byte UAVs at the expected bindings. The writer must
 rejoin all lanes before they read its words, with group synchronization and the
