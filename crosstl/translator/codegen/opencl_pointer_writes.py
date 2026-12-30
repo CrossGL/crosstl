@@ -10,7 +10,7 @@ from .. import ast as A
 from .opencl_refusals import OpenCLLoweringRefused
 from .opencl_resources import _walk, call_name
 
-__all__ = ["written_pointer_parameters"]
+__all__ = ["pointer_sources", "written_pointer_parameters"]
 
 _READING_CALLS = frozenset({"buffer_load", "buffer_length", "length", "arrayLength"})
 _WRITTEN_MODES = frozenset({"out", "inout"})
@@ -53,6 +53,24 @@ def _values(function):
         for name, types in declared.items()
         if all(isinstance(kind, _VALUE_TYPES) for kind in types)
     }
+
+
+def pointer_sources(function):
+    """The variables whose addresses each variable of ``function`` is assigned, itself or through another one."""
+    sources = {}
+    for node in _walk(function.body):
+        if isinstance(node, A.AssignmentNode):
+            if isinstance(node.target, A.IdentifierNode):
+                sources.setdefault(node.target.name, set()).add(_root(node.value))
+        elif isinstance(node, A.VariableNode) and node.initial_value is not None:
+            sources.setdefault(node.name, set()).add(_root(node.initial_value))
+    for name in sources:
+        pending = list(sources[name])
+        while pending:
+            new = sources.get(pending.pop(), set()) - sources[name]
+            sources[name] |= new
+            pending.extend(new)
+    return {name: roots - {name, None} for name, roots in sources.items()}
 
 
 def _writes(function, functions, written):
