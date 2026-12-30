@@ -79,7 +79,7 @@ _SCALAR_CHECKS = (
 )
 
 
-def _interface(source: str, *, require_store: bool = True):
+def _interface(source: str, *, require_store: bool = True, name=""):
     kernel = _KERNEL.fullmatch(source)
     if not kernel:
         return None
@@ -88,9 +88,9 @@ def _interface(source: str, *, require_store: bool = True):
     names = tuple(_INPUTS.get(p) for p in parameters[:-1])
     if not output or not names or None in names or len(set(names)) != len(names):
         return None
-    body = kernel[3]
+    body = scalar_operators.block_stores(kernel[3], name)
     if (
-        (require_store and "outp[i] = " not in body)
+        (require_store and "outp[i] = " not in kernel[3])
         or _REINDEX.search(body)
         or _BUFFER.search(_INDEX.sub("", body))
     ):
@@ -108,7 +108,7 @@ def scalar_check(name, group):
 
 def _layout_and_entry(native: str, translated: str, feature: Feature | None):
     """Recognize two-word outputs only for the matching scalar operation."""
-    layout = _interface(native)
+    layout = _interface(native, name=feature.name if feature else "")
     if feature and opencl_results.checked(feature.name, feature.group):
         if not opencl_results.accepts(feature) or layout != (("fin",), "float2"):
             return None, translated
@@ -227,7 +227,9 @@ def accepts(result: Result) -> bool:
             return False
         translated = check.entry(translated)
     # A missing translated store leaves a measurable sentinel in each unwritten lane.
-    return layout is not None and layout == _interface(translated, require_store=False)
+    return layout is not None and layout == _interface(
+        translated, require_store=False, name=f.name
+    )
 
 
 def _input(name, group, buffer):
@@ -342,6 +344,8 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
     )
     scalar = scalar_check(name, group)
     count = execution.THREADS * (2 if paired or prior or scalar is opencl_wide else 1)
+    if name == "unsigned-wraparound":
+        count = execution.THREADS * 4
     initial = np.full(count + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
     expected = None
     repeat = None
@@ -407,7 +411,7 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
         kind = _interface(native)[1]
         inputs, expected = scalar.prepare(name, execution.THREADS + execution.SPAN)
     else:
-        names, kind = _interface(native)
+        names, kind = _interface(native, name=name)
         inputs = [_input(name, group, buffer) for buffer in names]
         if scalar is opencl_wide:
             expected = opencl_wide.prepare(name, inputs)

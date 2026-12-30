@@ -160,6 +160,10 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     if re.search(r"(?<!&)&[\s(]*\bb[0-9]+\[", body):
         return False
     residue = body
+    if name == "unsigned-wraparound" and names == ["iin"]:
+        from . import scalar_operators
+
+        residue = scalar_operators.block_stores(body, name, "b1")
     for slot in range(len(names) + 1):
         residue = re.sub(rf"\bb{slot}\[i\]", "", residue)
     remaining = prefix + "\n" + residue
