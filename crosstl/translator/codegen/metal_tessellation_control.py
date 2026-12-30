@@ -66,6 +66,7 @@ from ..ast import (
     PointerType,
     PrimitiveType,
     ShaderStage,
+    StageMap,
     StructMemberNode,
     StructNode,
     UnaryOpNode,
@@ -603,16 +604,17 @@ def lower_metal_tessellation_control(ast, codegen, target_stage=None):
             "the program has a compute stage too, and the control stage becomes a Metal compute kernel",
         )
     ast = deepcopy(ast)
-    rebuilt, plain = {}, set()
+    # A library may have several control stages, so a plain dictionary would keep the last one only.
+    rebuilt, plain = StageMap(), set()
     for key, stage in ast.stages.items():
         if key not in keys:
-            rebuilt[key] = stage
+            rebuilt.append(key, stage)
             continue
         if _hlsl_form(stage):
             compute, names = _HullLowering(ast, stage, codegen).run()
         else:
             compute, names = lower_glsl_tessellation_control(ast, stage)
-        rebuilt[ShaderStage.COMPUTE] = compute
+        rebuilt.append(ShaderStage.COMPUTE, compute)
         plain |= names
     ast.stages = rebuilt
     _patch_parameters_as_arrays(ast, set())
