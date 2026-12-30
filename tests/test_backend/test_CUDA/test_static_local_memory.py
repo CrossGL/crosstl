@@ -278,6 +278,18 @@ RECORD = "static P s = {7, {1, 2}}; "
         SCALAR + "int a[9]; a[s] = 9; return a[s];",
         SCALAR + "int a[9]; s[a] = 9; return s[a];",
         ARRAY + "int a[9]; a[s[0]]++; return a[1[s]];",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s + 1; return b[p - s]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s + 1; return b[s + 1 - p]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; return b[1 + (p - s)]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; return (b + (p - s))[1]++;",
+        ARRAY + "int b[2] = {7, 9}; auto p = s + 1; return b[p - s]++;",
+        ARRAY + "int b[2] = {7, 9}; auto p = s + 1; return b[s - p + 1]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; return b[p == s]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; return b[s < p]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; return b[p && s]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; return b[!s]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; return (p - s)[b]++;",
+        ARRAY + "int b[2] = {7, 9}; const int* p = s; b[p - s] = 5; return b[0];",
         ARRAY + "int x = 0; x = s[1] + 1; return plus(s[0]) + x;",
         ARRAY + "return sum(s) + total(s);",
         ARRAY + "const int* q = s; return q[1];",
@@ -324,6 +336,11 @@ def test_a_call_that_cannot_change_a_static_variable_leaves_it_in_its_function(
         ARRAY + "return 0[s]++;",
         ARRAY + "int i = 1; i[s] += 2; return i[s];",
         ARRAY + "return 0[s + 1]++;",
+        ARRAY + "return 0[1 + s]++;",
+        ARRAY + "int i = 1; return i[s + 1 - i]++;",
+        ARRAY + "int b[2] = {7, 9}; return (b - b)[s]++;",
+        ARRAY + "const int* p = s + 1; return (p - s)[s]++;",
+        ARRAY + "int* p = s + 1; return (p - 1)[0]++;",
         ARRAY + "int* p = &1[s]; return p[0]++;",
         TABLE + "return 1[0[s]]++;",
         ARRAY + "return write_first(s);",
@@ -397,6 +414,10 @@ def test_a_reference_member_can_change_a_static_variable(tmp_path, body):
         ("static int hits[2] = {7, 9}; return hits[0]++;", [7, 8]),
         ("static int hits[2] = {7, 9}; return 0[hits]++;", [7, 8]),
         ("static int hits[2] = {1, 9}; int a[2] = {7, 9}; return 0[a]++;", [7, 7]),
+        (
+            "static int hits[2] = {0, 1}; int b[2] = {7, 9}; const int* p = hits + 1; return b[p - hits]++;",
+            [9, 9],
+        ),
         ("static int hits = 7; return plus(hits);", [8, 8]),
         ("static int hits = 7; return by_ref(hits);", [7, 8]),
         ("static int hits = 7; typedef int& Mine; Mine p = hits; return p++;", [7, 8]),
@@ -413,6 +434,18 @@ def test_the_second_call_sees_what_the_first_one_wrote(
         "float* o; void compute_main() { int v[2]; k(v); o[0] = v[0]; o[1] = v[1]; }"
     )
     assert run_on_host(tmp_path, f"{code}\n{caller}", {"o": [0, 0]})["o"] == expected
+
+
+def test_a_distance_between_pointers_needs_no_device_memory(translate):
+    source = """
+__device__ int step() {
+    static int hits[2] = {0, 1};
+    int b[2] = {7, 9};
+    const int *cursor = hits + 1;
+    return b[cursor - hits]++;
+}
+"""
+    assert translate(source + in_a_kernel("out[0] = step();"), "metal")
 
 
 @pytest.mark.parametrize("target", ["opengl", "metal", "directx", "spirv"])

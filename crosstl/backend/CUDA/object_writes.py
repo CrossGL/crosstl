@@ -394,9 +394,53 @@ class _Uses:
         if isinstance(expression, BinaryOpNode):
             if expression.op == ",":
                 return self._part(expression.right)
+            if expression.op not in ("+", "-") or self._is_distance(expression):
+                return None
             parts = map(self._part, (expression.left, expression.right))
             return next((part for part in parts if "[" in (part or "")), None)
         return None
+
+    def _is_distance(self, expression) -> bool:
+        """Whether ``expression`` is a number, the distance between two pointers."""
+        return expression.op == "-" and self._is_pointer(expression.right)
+
+    def _is_pointer(self, expression) -> bool:
+        """Whether ``expression`` is known to be a pointer or an array."""
+        if "[" in (self._part(expression) or ""):
+            return True
+        if isinstance(expression, str):
+            return expression in self._pointers
+        if isinstance(expression, CastNode):
+            target = _memory_type(self._spelled(expression.target_type, expression))
+            return "[" in (target or "")
+        if isinstance(expression, UnaryOpNode):
+            return expression.op == "&"
+        if isinstance(expression, TernaryOpNode):
+            return self._is_pointer(expression.true_expr)
+        if isinstance(expression, BinaryOpNode) and expression.op in ("+", "-"):
+            return not self._is_distance(expression) and any(
+                map(self._is_pointer, (expression.left, expression.right))
+            )
+        return False
+
+    @cached_property
+    def _pointers(self):
+        """The names that every declaration in the function gives a pointer or an array."""
+        types = {}
+        for parameter in getattr(self.function, "params", None) or []:
+            name, vtype = _name_and_type(parameter)
+            types.setdefault(name, []).append(self.changes.spelled(vtype))
+        for node in nodes(self.function.body):
+            if isinstance(node, ASTNode) and hasattr(node, "vtype"):
+                vtype = self._spelled(node.vtype, node)
+                if "auto" in vtype:
+                    vtype = self._part(getattr(node, "value", None)) or vtype
+                types.setdefault(node.name, []).append(vtype)
+        return {
+            name
+            for name, spelled in types.items()
+            if all("[" in (_memory_type(vtype) or "") for vtype in spelled)
+        }
 
     def _element(self, array) -> str | None:
         part = self._part(array)
