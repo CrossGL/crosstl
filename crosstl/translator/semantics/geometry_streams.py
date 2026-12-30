@@ -22,8 +22,8 @@ emitters lower that form. :func:`lower_geometry_streams` rewrites an HLSL-style 
   ``gl_PointSize`` members are read from ``gl_in[i]``. Reads ``input[i].member`` read those directly; any other use of
   the input array reads a local copy of it. A primitive of plain values (``line float4 position[2] : POSITION``)
   is one such member: each vertex is one element of its array;
-* ``SV_GSInstanceID`` and ``SV_PrimitiveID`` parameters become locals initialised from ``gl_InvocationID`` and
-  ``gl_PrimitiveIDIn``;
+* ``SV_GSInstanceID``, ``SV_PrimitiveID`` and ``SV_ViewID`` parameters become locals initialised from
+  ``gl_InvocationID``, ``gl_PrimitiveIDIn`` and ``gl_ViewIndex``;
 * each user member of the stream's vertex structure becomes a stage output; ``stream.Append(v)`` writes every output
   member, built-in ones (``gl_Position``, ``gl_PointSize``, ``gl_Layer``, ``gl_ViewportIndex``, ``gl_PrimitiveID``)
   included, and calls ``EmitVertex()``; ``stream.RestartStrip()`` becomes ``EndPrimitive()``. Helpers that take the
@@ -82,7 +82,12 @@ from .stage_varyings import stages as _stages
 from .stage_varyings import type_name as _type_name
 from .stage_varyings import varying_declaration
 
-__all__ = ["GeometryStreamUnsupportedError", "lower_geometry_streams"]
+__all__ = [
+    "GeometryEntry",
+    "GeometryStreamUnsupportedError",
+    "lower_geometry_streams",
+    "stream_method",
+]
 
 _INPUT_TOPOLOGIES = {
     "point": ("points", 1),
@@ -112,6 +117,7 @@ _OUTPUT_BUILTINS = {
 _PARAMETER_BUILTINS = {
     "gl_InvocationID": "gl_InvocationID",
     "gl_PrimitiveID": "gl_PrimitiveIDIn",
+    "gl_ViewIndex": "gl_ViewIndex",
 }
 
 
@@ -147,14 +153,15 @@ def lower_geometry_streams(program, target) -> int:
     return changed
 
 
-class _GeometryLowering:
+class GeometryEntry:
+    """An HLSL-style geometry entry: its input primitive, its output streams, its built-ins and its attributes."""
+
     def __init__(self, program, stage, target):
         self.program = program
         self.stage = stage
         self.entry = stage.entry_point
         self.target = target
         self.fresh = FreshNames(program)
-        self.multiple = False
         self.structs = {
             struct.name: struct
             for struct in list(getattr(program, "structs", None) or []) + list(
@@ -165,84 +172,6 @@ class _GeometryLowering:
 
     def refuse(self, detail, reason):
         raise GeometryStreamUnsupportedError(self.target, detail, reason=reason)
-
-    def run(self):
-        entry = self.entry
-        primitive, streams, builtins = self.classify_parameters(entry)
-        self.multiple = len(streams) > 1
-        if getattr(self.stage, "layout_qualifiers", None):
-            self.refuse(
-                f"geometry entry point '{entry.name}' takes HLSL stream parameters and also declares GLSL stage layouts",
-                "mixed-geometry-interface",
-            )
-        input_topology, vertex_count = self.input_topology(primitive)
-        elements = [self.stream_element(stream) for stream in streams]
-        if self.target in _GLSL_TARGETS:
-            self.place_linked_varyings(primitive, elements)
-        max_vertices = self.take_attribute(entry, "maxvertexcount", required=True)
-        invocations = self.take_attribute(entry, "instance", required=False)
-        in_entries = [A.AttributeNode(input_topology)]
-        if invocations is not None:
-            in_entries.append(A.AttributeNode("invocations", [_int(invocations)]))
-        out_entries = [
-            A.AttributeNode(_OUTPUT_TOPOLOGIES[_type_name(streams[0].param_type)]),
-            A.AttributeNode("max_vertices", [_int(max_vertices)]),
-        ]
-        self.stage.layout_qualifiers = [
-            A.LayoutQualifierNode(in_entries, "in"),
-            A.LayoutQualifierNode(out_entries, "out"),
-        ]
-
-        declarations = []
-        sources = self.input_sources(primitive, vertex_count, declarations)
-        outputs = self.output_targets(elements, declarations)
-        self.stage.local_variables = declarations + list(
-            getattr(self.stage, "local_variables", None) or []
-        )
-
-        prologue = []
-        for parameter, builtin in builtins:
-            prologue.append(
-                A.VariableNode(
-                    name=parameter.name,
-                    var_type=parameter.param_type,
-                    initial_value=A.FunctionCallNode(
-                        A.IdentifierNode(_type_name(parameter.param_type)),
-                        [A.IdentifierNode(builtin)],
-                    ),
-                )
-            )
-        prologue.extend(self.rewrite_input_reads(primitive, vertex_count, sources))
-        entry.parameters = []
-        entry.body.statements[0:0] = prologue
-
-        helpers = self.stream_helpers(elements)
-        stream_names = {stream.name: k for k, stream in enumerate(streams)}
-        self.rewrite_streams(entry, stream_names, elements, outputs, helpers)
-        for helper, (index, parameter, k) in helpers.items():
-            helper.parameters = [
-                p for i, p in enumerate(helper.parameters) if i != index
-            ]
-            self.rewrite_streams(
-                helper, {parameter.name: k}, elements, outputs, helpers
-            )
-            self.move_into_stage(helper)
-
-    def place_linked_varyings(self, primitive, elements):
-        """Make the varyings that link by name declarable next to each other and to this stage's functions."""
-        vertex = self.structs.get(_type_name(primitive.param_type.element_type))
-        received = [vertex] if vertex is not None else []
-        emitted = [self.structs[elements[0]]]
-        if not locate_geometry_varyings(self.program, self.structs, received, emitted):
-            self.refuse(
-                f"geometry entry point '{self.entry.name}' receives and emits a member of the same name whose "
-                "semantic has no GLSL location, so both would link by that name; translate it together with its "
-                "vertex and fragment stages, or give the members TEXCOORD semantics",
-                "unlocated-varying",
-            )
-        release_linked_names(self.program, self.stage, [*received, *emitted])
-
-    # Parameters and stage layouts.
 
     def classify_parameters(self, entry):
         primitive = None
@@ -264,7 +193,7 @@ class _GeometryLowering:
                 if builtin not in _PARAMETER_BUILTINS:
                     self.refuse(
                         f"geometry entry point parameter '{parameter.name}' ({builtin or 'no system value'}) "
-                        "is neither the input primitive, the output stream, SV_GSInstanceID nor SV_PrimitiveID",
+                        "is neither the input primitive, the output stream, SV_GSInstanceID, SV_PrimitiveID nor SV_ViewID",
                         "parameter",
                     )
                 if _type_name(parameter.param_type) not in {"int", "uint"}:
@@ -346,6 +275,84 @@ class _GeometryLowering:
             attr for attr in function.attributes if attr not in found
         ]
         return value
+
+
+class _GeometryLowering(GeometryEntry):
+    def run(self):
+        entry = self.entry
+        primitive, streams, builtins = self.classify_parameters(entry)
+        self.multiple = len(streams) > 1
+        if getattr(self.stage, "layout_qualifiers", None):
+            self.refuse(
+                f"geometry entry point '{entry.name}' takes HLSL stream parameters and also declares GLSL stage layouts",
+                "mixed-geometry-interface",
+            )
+        input_topology, vertex_count = self.input_topology(primitive)
+        elements = [self.stream_element(stream) for stream in streams]
+        if self.target in _GLSL_TARGETS:
+            self.place_linked_varyings(primitive, elements)
+        max_vertices = self.take_attribute(entry, "maxvertexcount", required=True)
+        invocations = self.take_attribute(entry, "instance", required=False)
+        in_entries = [A.AttributeNode(input_topology)]
+        if invocations is not None:
+            in_entries.append(A.AttributeNode("invocations", [_int(invocations)]))
+        out_entries = [
+            A.AttributeNode(_OUTPUT_TOPOLOGIES[_type_name(streams[0].param_type)]),
+            A.AttributeNode("max_vertices", [_int(max_vertices)]),
+        ]
+        self.stage.layout_qualifiers = [
+            A.LayoutQualifierNode(in_entries, "in"),
+            A.LayoutQualifierNode(out_entries, "out"),
+        ]
+
+        declarations = []
+        sources = self.input_sources(primitive, vertex_count, declarations)
+        outputs = self.output_targets(elements, declarations)
+        self.stage.local_variables = declarations + list(
+            getattr(self.stage, "local_variables", None) or []
+        )
+
+        prologue = []
+        for parameter, builtin in builtins:
+            prologue.append(
+                A.VariableNode(
+                    name=parameter.name,
+                    var_type=parameter.param_type,
+                    initial_value=A.FunctionCallNode(
+                        A.IdentifierNode(_type_name(parameter.param_type)),
+                        [A.IdentifierNode(builtin)],
+                    ),
+                )
+            )
+        prologue.extend(self.rewrite_input_reads(primitive, vertex_count, sources))
+        entry.parameters = []
+        entry.body.statements[0:0] = prologue
+
+        helpers = self.stream_helpers(elements)
+        stream_names = {stream.name: k for k, stream in enumerate(streams)}
+        self.rewrite_streams(entry, stream_names, elements, outputs, helpers)
+        for helper, (index, parameter, k) in helpers.items():
+            helper.parameters = [
+                p for i, p in enumerate(helper.parameters) if i != index
+            ]
+            self.rewrite_streams(
+                helper, {parameter.name: k}, elements, outputs, helpers
+            )
+            self.move_into_stage(helper)
+
+    def place_linked_varyings(self, primitive, elements):
+        """Make the varyings that link by name declarable next to each other and to this stage's functions."""
+        vertex = self.structs.get(_type_name(primitive.param_type.element_type))
+        received = [vertex] if vertex is not None else []
+        emitted = [self.structs[elements[0]]]
+        if not locate_geometry_varyings(self.program, self.structs, received, emitted):
+            self.refuse(
+                f"geometry entry point '{self.entry.name}' receives and emits a member of the same name whose "
+                "semantic has no GLSL location, so both would link by that name; translate it together with its "
+                "vertex and fragment stages, or give the members TEXCOORD semantics",
+                "unlocated-varying",
+            )
+        release_linked_names(self.program, self.stage, [*received, *emitted])
 
     # Stage interface variables.
 
@@ -559,7 +566,7 @@ class _GeometryLowering:
                 if getattr(node, "args", None) is not node.arguments:
                     node.args = node.arguments
                 continue
-            method = _stream_method(node, stream_names)
+            method = stream_method(node, stream_names)
             if method is None:
                 continue
             if not isinstance(parent, A.ExpressionStatementNode):
@@ -637,7 +644,7 @@ class _GeometryLowering:
 # Helpers.
 
 
-def _stream_method(node, stream_names):
+def stream_method(node, stream_names):
     if not isinstance(node, A.FunctionCallNode):
         return None
     callee = node.function

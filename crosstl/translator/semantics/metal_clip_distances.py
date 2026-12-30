@@ -45,6 +45,7 @@ __all__ = [
     "carry_clip_distances",
     "clip_distance_members",
     "clip_distances",
+    "fragment_takes_clip_distances",
 ]
 
 _CLIP = "gl_ClipDistance"
@@ -317,6 +318,24 @@ def carry_clip_distances(program, source, target) -> None:
         if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
             interfaces.separate_mesh_outputs(stage)
     interfaces.release_members()
+
+
+def fragment_takes_clip_distances(program):
+    """Whether a mesh or vertex function of ``program``, whose fragment shaders have their form, writes varyings."""
+    entries = _entries(program, frozenset({"fragment"}))
+    members = [
+        member
+        for function, _functions, structs in entries
+        for parameter in function.parameters or []
+        for struct in [structs.get(getattr(parameter.param_type, "name", None))]
+        for member in [parameter, *(struct.members if struct is not None else [])]
+    ]
+    return not entries or any(
+        attribute.name == "user"
+        and any(getattr(a, "name", None) == "clip0" for a in attribute.arguments or [])
+        for member in members
+        for attribute in member.attributes or []
+    )
 
 
 def _structs(program):

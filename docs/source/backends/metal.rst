@@ -262,6 +262,41 @@ Required native CI also exercises the unchanged pinned MLX integer
 negative indices and output guard regions. This kernel-level proof does not
 implement MLX's host ``ScatterAxis`` primitive or establish full-suite parity.
 
+Tessellation Control And Geometry Shaders
+-----------------------------------------
+
+Metal has neither stage. A tessellation control (hull) shader from HLSL, GLSL,
+SPIR-V or CrossGL becomes a compute kernel, and a geometry shader a mesh
+function (Metal 3). Both read what the vertex stage writes from a buffer, so the
+host first fills it with the results of the vertex shader, for example from a
+compute kernel. With ``<entry>`` for the name of the Metal function:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Buffer
+     - Contents
+   * - ``<entry>_input_points``
+     - the vertices of each patch or primitive, one after the other
+   * - ``<entry>_output_points``, ``<entry>_patch_data``
+     - what a tessellation control kernel writes for the post-tessellation vertex
+       function
+   * - ``<entry>_tessellation_factors``
+     - the factors that Metal's tessellator reads
+
+An element of a buffer is the structure that the HLSL shader declares. For GLSL
+and SPIR-V it has a member for each variable, by location, then the point size
+and the position. The function's signature has the indices of the buffers.
+
+A geometry shader runs in one mesh threadgroup of one thread for each input
+primitive and each of its own instances. The host draws them with
+``drawMeshThreadgroups`` and the threadgroup counts *(instances of the shader,
+input primitives, drawn instances)*. The function numbers the primitives of a
+strip as Direct3D and Vulkan do, keeps their winding order and their first
+vertex, and gives a primitive the layer, the viewport and the number of that
+vertex. A shader that appends more than 256 vertices, or that writes several
+vertex streams, is refused.
+
 Storage Image Formats
 ---------------------
 
