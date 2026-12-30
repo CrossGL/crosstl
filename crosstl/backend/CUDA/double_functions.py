@@ -159,8 +159,9 @@ def _series(order):
 
 def _modified_bessel(order):
     sign = "x < 0.0 ? -r : r" if order else "r"
+    exceptional = "isinf(ax) || ax == 0.0" if order else "isinf(ax)"
     return (
-        "if (isnan(x)) return x; double ax = fabs(x); if (isinf(ax)) return "
+        f"if (isnan(x)) return x; double ax = fabs(x); if ({exceptional}) return "
         f"{'x' if order else 'ax'}; double r; if (ax <= 8.0) {{ double z = ax * ax * 0.25; "
         f"r = {_series(order)}; }} else {{ if (ax <= 30.0) {{ double t = (1.0 / ax - {_CENTRE!r}) * {_SCALE!r}; "
         f"r = {_horner(f'i{order}a')}; }} else {{ double t = 60.0 / ax - 1.0; r = {_horner(f'i{order}b')}; }} "

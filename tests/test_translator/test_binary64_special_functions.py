@@ -222,3 +222,27 @@ def test_the_ends_of_the_domains(tmp_path):
     ]
     assert math.isnan(r[2]) and math.isnan(r[8])
     assert r[10:] == pytest.approx((math.sqrt(0.5), -math.sqrt(0.5)), rel=1e-15)
+
+
+@pytest.mark.parametrize("suffix, first", [(".cu", -0.0), (".hip", 0.0)])
+def test_signed_zeros_of_bessel_functions_and_underflowed_gamma(
+    tmp_path, suffix, first
+):
+    source = """__global__ void run(const double* a, double* r) {
+        for (int i = 0; i < 4; ++i) {
+            r[i] = j1(a[i]);
+            r[4 + i] = cyl_bessel_i1(a[i]);
+            r[8 + i] = tgamma(a[4 + i]);
+        }
+    }"""
+    limits = [-0.0, 0.0, -math.inf, math.inf]
+    tails = [-186.5, -187.5, -188.5, 186.5]
+    inputs = _words(limits + tails)
+    guard = [0xAABBCCDD, 0x11223344]
+    read, result = _results(
+        tmp_path, "vulkan", source, suffix, [inputs, [0xFF] * 24 + guard]
+    )
+    assert read == inputs
+    # The sign of gamma alternates across its negative poles even where the magnitude rounds to zero.
+    expected = [first, 0.0, -0.0, 0.0] + limits + [-0.0, 0.0, -0.0, math.inf]
+    assert result == _words(expected) + guard

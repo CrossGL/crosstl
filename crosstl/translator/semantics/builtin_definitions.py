@@ -810,12 +810,15 @@ def _core_definitions(text):
     return definitions
 
 
-def _component_definitions(name, value):
+def _component_definitions(name, value, source=None):
     """The sources of the helper of ``name`` for one component of ``value``, and for all of them."""
     _kinds, result, parameters, body = _COMPONENTS[name]
     prefix = _WRITING_PREFIX if "out " in parameters else PREFIX
     helper = f"{prefix}{name.replace('.', '_')}_{value.kind}{value.bits}"
     scalar = value_spelling(value.scalar)
+    if name == "j1.d":
+        # HIP's OCML applies the sign only for x < 0. CUDA preserves negative zero.
+        body = body.replace("$J1_ZERO", "0.0" if source == "hip" else "x")
     if name.startswith("findMSB"):
         folded = "x"
         if value.kind == "i":
@@ -989,6 +992,7 @@ class _Calls(ScopedWalker):
 
     def __init__(self, program, target, user_names, source):
         super().__init__(program)
+        self.source = source
         self.missing = MISSING[target]
         self.signed_modf = target == "opengl"
         if target == "directx" and source in ("directx", "hlsl"):
@@ -1237,7 +1241,7 @@ class _Calls(ScopedWalker):
                 argument = call(value_spelling(wanted), [argument])
                 argument.annotations["cgl_rule_type"] = wanted
             operands.append(argument)
-        helper, definitions = _component_definitions(name, common)
+        helper, definitions = _component_definitions(name, common, self.source)
         if self.keeps_order and (
             name in SPECIAL_FUNCTIONS
             or name in SPECIAL_BINARY64

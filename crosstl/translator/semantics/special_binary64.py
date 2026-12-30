@@ -580,7 +580,11 @@ def _bessel(order, second):
         value = f"{{p}}first{order}(a)" + (" * a" if order else "")
         body = f"double value = a < 2.0 ? {value} : {{p}}waves{order}(a, false);"
         result = "x < 0.0 ? -value : value" if order else "value"
-        infinite = "0.0"
+        if order:
+            zero += "\n    if (a == 0.0) {\n        return $J1_ZERO;\n    }"
+            infinite = "packDouble2x32(uvec2(0u, unpackDouble2x32(x).y & 0x80000000u))"
+        else:
+            infinite = "0.0"
     else:
         zero += f"\n    if (a <= 0.0) {{\n        return a == 0.0 ? -{_INFINITY} : {_NAN};\n    }}"
         near = (
@@ -656,16 +660,19 @@ SPECIAL_BINARY64 = {
         double t = 2.0 * y - 3.0;
         return over * {_horner("gam")} / under;
     }}
-    if (a > 186.0) {{
-        return x > 0.0 ? {_INFINITY} : 0.0;
+    if (x > 186.0) {{
+        return {_INFINITY};
     }}
-    double t = 40.0 / a - 1.0;
-    double series = {_ROOT_TAU} * {_horner("stg")};
-    double power = pow(a, 0.5 * a - 0.25);
-    if (x > 0.0) {{
-        return series * power * exp(-a) * power;
+    double value = 0.0;
+    if (a <= 186.0) {{
+        double t = 40.0 / a - 1.0;
+        double series = {_ROOT_TAU} * {_horner("stg")};
+        double power = pow(a, 0.5 * a - 0.25);
+        if (x > 0.0) {{
+            return series * power * exp(-a) * power;
+        }}
+        value = {_PI} / (a * {{p}}wave_of_pi(a)) / (series * power) * exp(a) / power;
     }}
-    double value = {_PI} / (a * {{p}}wave_of_pi(a)) / (series * power) * exp(a) / power;
     return floor(a) * 0.5 == floor(floor(a) * 0.5) ? -value : value;""",
     ),
     "remainder.d": (_KIND, "T", "T x, T y", _remainder()),
