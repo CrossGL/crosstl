@@ -19,20 +19,20 @@ import copy
 from dataclasses import dataclass, field, replace
 
 from ..common_ast import (
-    ArrayAccessNode,
     AssignmentNode,
+    BlockNode,
     FunctionCallNode,
     FunctionNode,
     MemberAccessNode,
     PostfixOpNode,
     RangeForNode,
-    TernaryOpNode,
     UnaryOpNode,
     VariableNode,
 )
 from .array_extents import fold_integer_constant
 from .function_templates import TemplateParameter, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
+from .local_scopes import lvalue_roots, scoped_nodes
 from .parameter_packs import takes_arguments
 from .record_types import parameter_name, parameter_type, type_words, walk
 
@@ -69,17 +69,6 @@ def is_lambda(node):
     )
 
 
-def _root(node):
-    """The variable that the place ``node`` is a part of, as ``name[]`` for an element of it, or ``None``."""
-    element = ""
-    while isinstance(node, (MemberAccessNode, ArrayAccessNode)):
-        if isinstance(node, MemberAccessNode) and node.is_pointer:
-            return None
-        element = "[]" if isinstance(node, ArrayAccessNode) else ""
-        node = node.object if isinstance(node, MemberAccessNode) else node.array
-    return f"{node}{element}" if isinstance(node, str) else None
-
-
 def _names(node):
     """Every name that ``node`` uses."""
     found = set()
@@ -92,29 +81,62 @@ def _names(node):
     return found
 
 
-def _changed(node, functions):
-    """The variables that ``node`` assigns to, or gives to something that may, as :func:`_root` writes them."""
+def _free_names(statements, own):
+    """The names that the ``statements`` of a lambda with the parameters ``own`` use and do not declare."""
+    found = set()
+    for item, names in scoped_nodes(statements, own, lambda node, _names: node):
+        if isinstance(item, str):
+            texts = [item]
+        else:
+            declares = isinstance(item, (VariableNode, RangeForNode))
+            texts = [
+                value
+                for key, value in vars(item).items()
+                if isinstance(value, str)
+                and key not in _NO_NAMES
+                and not (declares and key == "name")
+            ]
+        found.update(text for text in texts if text not in names)
+    return found
+
+
+def _changed(statements, functions):
+    """The variables from outside of ``statements`` that these assign to, or give to something that may.
+
+    An element of ``name`` is written ``name[]``.
+    """
     found, references = set(), []
-    for item in walk(node):
-        if isinstance(item, (VariableNode, RangeForNode)) and "&" in str(item.vtype):
-            bound = item.iterable if isinstance(item, RangeForNode) else item.value
-            element = "[]" if isinstance(item, RangeForNode) else ""
-            sides = (
-                (bound.true_expr, bound.false_expr)
-                if isinstance(bound, TernaryOpNode)
-                else (bound,)
-            )
-            references += [(item.name, _root(side), element) for side in sides]
+
+    def places(node, names):
+        return {
+            f"{names[name] if name in names else name}{access}"
+            for name, access in lvalue_roots(node)
+            if access != "*"
+        }
+
+    def bind(node, names):
+        # No name of the program has a blank in it.
+        made = f"{node.name} {len(references)}"
+        bound, element = None, ""
+        if "&" in str(node.vtype):
+            if isinstance(node, RangeForNode):
+                bound, element = node.iterable, "[]"
+            else:
+                bound = node.value
+        references.append((made, places(bound, names), element))
+        return made
+
+    for item, names in scoped_nodes(statements, {}, bind):
         if isinstance(item, AssignmentNode):
-            found.add(_root(item.left))
+            found |= places(item.left, names)
         elif isinstance(item, PostfixOpNode) or (
             isinstance(item, UnaryOpNode)
             and any(sign in str(item.op) for sign in ("&", "++", "--"))
         ):
-            found.add(_root(item.operand))
+            found |= places(item.operand, names)
         elif isinstance(item, FunctionCallNode):
             if isinstance(item.name, MemberAccessNode):
-                found.add(_root(item.name.object))
+                found |= places(item.name.object, names)
             for index, argument in enumerate(item.args or []):
                 for function in functions.get(str(item.name), ()):
                     parameters = function.params or []
@@ -124,12 +146,12 @@ def _changed(node, functions):
                         else ""
                     )
                     if "&" in vtype and "const" not in vtype.split():
-                        found.add(_root(argument))
+                        found |= places(argument, names)
     # A change of a reference changes what it is bound to, which may be another reference.
-    for name, root, element in reversed(references):
-        if root and not found.isdisjoint((name, f"{name}[]")):
-            found.add(root if root.endswith("[]") else f"{root}{element}")
-    return found - {None}
+    for name, roots, element in reversed(references):
+        if not found.isdisjoint((name, f"{name}[]")):
+            found |= {f"{root.removesuffix(element)}{element}" for root in roots}
+    return found
 
 
 class _Lambdas:
@@ -267,13 +289,7 @@ class _Lambdas:
     def closure(self, node, scope, name, rest):
         """The closure for the lambda ``node`` and the copies it keeps, or ``None``."""
         function = scope.function
-        own = {parameter_name(item) for item in node.args[:-1]}
-        own |= {
-            str(item.name)
-            for item in walk(node.statements)
-            if isinstance(item, (VariableNode, RangeForNode))
-        }
-        captures = self.captures(node, function, own)
+        captures = self.captures(node, function)
         if captures is None:
             return None
         made_name = self.unused(f"{str(function.name).split('<')[0]}_{name}")
@@ -325,6 +341,11 @@ class _Lambdas:
         inherited = [
             item for item in template_parameters(function) or [] if not item.pack
         ]
+        if {item for item, _type in parameters} & {
+            str(item.name) for item in body if isinstance(item, VariableNode)
+        }:
+            # A variable of the body hides a captured one with its name.
+            body = [BlockNode(body)]
         made = FunctionNode(
             getattr(node, "return_type", None) or "auto",
             made_name,
@@ -368,7 +389,7 @@ class _Lambdas:
             return VariableNode(vtype, name)
         return {"type": vtype, "name": name}  # the form of the HIP parser
 
-    def captures(self, node, function, own):
+    def captures(self, node, function):
         """``(name, by reference, value)`` of each variable that ``node`` captures, or ``None``."""
         default, found = None, {}
         for item in getattr(node, "captures", None) or []:
@@ -389,7 +410,8 @@ class _Lambdas:
                 )
         if default is None:
             return list(found.values())
-        for name in sorted(_names(node.statements) - own - set(found)):
+        own = {parameter_name(item): item for item in node.args[:-1]}
+        for name in sorted(_free_names(node.statements, own) - set(found)):
             if self.types.declared_type(name, function) is not None:
                 found[name] = (name, default == "&", None)
         return list(found.values())

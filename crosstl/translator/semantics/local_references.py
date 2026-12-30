@@ -83,8 +83,8 @@ def _is_reference(node):
     )
 
 
-def _root(node):
-    """The variable that the lvalue or pointer ``node`` starts from, or ``None``."""
+def _roots(node):
+    """The variables that the lvalue or pointer ``node`` may start from: a conditional chooses one of two."""
     while node is not None and not isinstance(node, A.IdentifierNode):
         if isinstance(node, A.ArrayAccessNode):
             node = node.array_expr
@@ -96,9 +96,11 @@ def _root(node):
             node = node.vector_expr
         elif isinstance(node, A.UnaryOpNode):
             node = node.operand
+        elif isinstance(node, A.TernaryOpNode):
+            return _roots(node.true_expr) | _roots(node.false_expr)
         else:
-            return None
-    return getattr(node, "name", None)
+            return set()
+    return set() if node is None else {node.name}
 
 
 def _writable_positions(functions):
@@ -121,11 +123,11 @@ def _changed_names(body, writable):
     references = []
     for node in body.walk():
         if _is_reference(node):
-            references.append((node.name, _root(node.initial_value)))
+            references.append((node.name, _roots(node.initial_value)))
         elif isinstance(node, A.AssignmentNode):
-            changed.add(_root(node.target))
+            changed |= _roots(node.target)
         elif isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&"):
-            changed.add(_root(node.operand))
+            changed |= _roots(node.operand)
         elif isinstance(node, A.FunctionCallNode):
             name = call_name(node)
             if name in ("buffer_load", "buffer_store"):
@@ -134,11 +136,11 @@ def _changed_names(body, writable):
                 if index in writable.get(name, ()) or (
                     name not in writable and not is_pure_callee(name)
                 ):
-                    changed.add(_root(argument))
+                    changed |= _roots(argument)
     # `thread int& step = i; step += 1;` changes `i`. Later references can refer to earlier ones.
     for name, referenced in reversed(references):
         if name in changed:
-            changed.add(referenced)
+            changed |= referenced
     return changed
 
 
