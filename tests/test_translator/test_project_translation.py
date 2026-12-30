@@ -9667,12 +9667,17 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
     (repo / "dynamic_workgroup_pointer.cgl").write_text(
         textwrap.dedent("""
             shader DynamicWorkgroupPointerBacking {
+                void reset(threadgroup atomic_ulong values[8]) {
+                    atomicExchange(values[0], 0ul);
+                }
+
                 compute {
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
                         threadgroup atomic_ulong left;
                         threadgroup atomic_ulong right[8];
+                        reset(right);
                         threadgroup atomic_ulong* selected = (lid == 0u) ? &left : right;
                         atomicMax(selected[0], 1ul);
                     }
