@@ -3136,6 +3136,12 @@ count divided by 32 and rounded up, ``gl_LocalInvocationIndex / 32``,
 ``gl_LocalInvocationIndex % 32``. The one-subgroup case retains the simpler
 ``1u``, ``0u``, and ``gl_LocalInvocationIndex`` forms.
 
+For HLSL compute sources, set the same option in
+``[project.source_options.hlsl.target_options.opengl]``. Both
+``WaveGetLaneIndex()`` and ``WaveGetLaneCount()`` use the software layout and
+require no barriers. In a workgroup of 35 threads, the final three report lane
+indices 0, 1 and 2 and a width of 32.
+
 A fixed workgroup may end in a subgroup with fewer than 32 real invocations.
 Reductions combine only those invocations, scratch storage retains the exact
 workgroup size, and shuffle-down helpers use the calling value when their source
