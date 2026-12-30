@@ -332,6 +332,12 @@ native run and an invalid reference use their existing checks. Only a
 comparison on the affected device can resolve its mismatch. Older reports
 with a single diagnostic do not establish success on another device.
 
+When a verified native exchange exposes an unsafe translation, `withheld`
+identifies the device that stopped before the second dispatch. The report
+keeps that diagnostic alongside results from other devices. Only completed
+comparisons appear in `runtime` and the execution totals. Neither a withheld
+shader nor a compiler-only pass can close a device mismatch.
+
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
 WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).
@@ -824,6 +830,23 @@ every invocation on each launch. Both launches need a valid native readback,
 unchanged inputs and intact output guards. They contribute one result per pair.
 These cases establish the observed exchange on the selected devices. They
 do not measure visibility across workgroups.
+
+The sampled-image pairs run the original programs on PoCL and OpenGL ES.
+Each device gets two independent RGBA32F uploads. For 2D, array and 3D
+textures, 64 coordinates exercise every column, both sides of the normalized
+range and nearest sampling with repeat and clamp to edge. For a buffer texture
+the probes mask signed indices into all eight texels. The host checks every
+returned word for both uploads, input buffers and trailing guards. Reflected
+ES sampler units must match the language-specific binding. Separate
+texture and sampler declarations that require Vulkan remain outside this path.
+
+The OpenCL C and ES storage-image pairs write a fixed address. The runner
+dispatches exactly one work item per program to avoid competing writes.
+It checks the scalar result and the full image on each device, including
+neighboring texels, array layers, depth slices and raw normalized bytes.
+The read-write probe starts with a distinct value at each pixel. Unsupported
+3D writes, read-write access or unknown coordinates receive no execution
+credit. These measurements do not establish synchronization across invocations.
 
 The OpenCL C and ES storage-buffer pairs use the same 64 input records in
 both programs. A separate host calculation checks the native result before

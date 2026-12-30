@@ -8,6 +8,7 @@ from crosstl.formatter import CodeFormatter, ShaderLanguage
 from crosstl.translator.artifact_contracts import (
     ARTIFACT_CONTRACT_PREFIXES,
     MAX_ARTIFACT_CONTRACT_HEADER_BYTES,
+    RESOURCE_STORAGE_PREFIX,
     artifact_contract_headers,
     with_artifact_contract_header,
 )
@@ -21,6 +22,7 @@ from crosstl.translator.metadata_preconditions import (
 )
 from crosstl.translator.resource_storage import (
     BINARY16_STORAGE,
+    MAX_RESOURCE_STORAGE_HEADER_BYTES,
     parse_resource_storage_header,
     resource_storage_header,
 )
@@ -133,6 +135,16 @@ def test_duplicates_rejected_even_outside_the_leading_block(index, location):
         with_artifact_contract_header("".join(HEADERS) + BODY, extra)
 
 
+@pytest.mark.parametrize("prefix", ARTIFACT_CONTRACT_PREFIXES)
+def test_only_resource_storage_allows_large_headers(prefix):
+    limit = (1 << 20) if prefix == RESOURCE_STORAGE_PREFIX else 65536
+    # One non-ASCII character makes the byte limit distinct from a character limit.
+    line = prefix + "é" + "x" * (limit - len(prefix) - 2)
+    assert artifact_contract_headers(line + "\n" + BODY) == {prefix: line}
+    with pytest.raises(ValueError, match="exceeds the byte limit"):
+        artifact_contract_headers(line + "x\n" + BODY)
+
+
 @pytest.mark.parametrize("index", range(3))
 @pytest.mark.parametrize("fault", ["json", "version", "duplicate-key", "oversize"])
 def test_combined_records_retain_individual_validation(index, fault):
@@ -150,7 +162,12 @@ def test_combined_records_retain_individual_validation(index, fault):
     else:
         lines[index] = (
             ARTIFACT_CONTRACT_PREFIXES[index]
-            + " " * MAX_ARTIFACT_CONTRACT_HEADER_BYTES
+            + " "
+            * (
+                MAX_RESOURCE_STORAGE_HEADER_BYTES
+                if index == 1
+                else MAX_ARTIFACT_CONTRACT_HEADER_BYTES
+            )
             + "\n"
         )
     with pytest.raises(ValueError):

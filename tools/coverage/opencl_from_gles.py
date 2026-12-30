@@ -10,6 +10,7 @@ from . import gles_from_opencl as shared
 from . import gles_opencl_atomics
 from . import gles_opencl_buffers as records
 from . import gles_opencl_ids as ids
+from . import gles_opencl_images as images
 from . import gles_opencl_shared as exchanges
 from . import gles_opencl_uniforms as uniforms
 from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
@@ -82,6 +83,10 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     """Only the expected positional arguments, accessed by the unchanged global ID."""
     if not source.startswith(_HEADER):
         return False
+    if name in images.GROUPS:
+        return (
+            not wide and names == ["fin"] and images.kernel(source, name, native=False)
+        )
     if name in uniforms.GROUPS:
         return (
             not wide
@@ -176,8 +181,14 @@ def dispatch(queue, job, name, started):
 def _submit(queue, source, names, name, started, *, wide):
     import pyopencl as cl
 
-    from .execution import _BROKEN, REJECTED
+    from .execution import REJECTED
 
+    if name in images.GROUPS:
+        try:
+            if not images.available(queue.device, name):
+                return {"unrun": f"device lacks OpenCL image support for {name}"}
+        except cl.Error as error:
+            return {"unrun": f"cannot verify OpenCL image support: {error}"}
     check = profile(name)
     if name == "buffer-element-argument" and "void grow(float* x," in source:
         # A generic pointer can name global memory only on devices with
@@ -200,6 +211,9 @@ def _submit(queue, source, names, name, started, *, wide):
     started()
     version = queue.device.version
     try:
+        if name in images.GROUPS:
+            words = images.cl_launch(queue, source, name, native=False)
+            return _result(words, version, check, name)
         if name in uniforms.GROUPS:
             words = uniforms.cl_launch(queue, source, name, native=False)
         else:
@@ -222,6 +236,14 @@ def _submit(queue, source, names, name, started, *, wide):
                 "log": str(error)[:350],
             }
         return {"failure": "runtime-error", "unrun": str(error)[:350]}
+    except images.UploadError as error:
+        return {"unrun": str(error)}
+    return _result(words, version, check, name)
+
+
+def _result(words, version, check, name):
+    from .execution import _BROKEN
+
     if words is None:
         return {"version": version, "wrong": _BROKEN["memory-corruption"]}
     if check:
@@ -240,6 +262,8 @@ def _unverified(row, native, *, wide=False, devices=DEVICES):
         return f"on {runtime}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
+    if row.feature.name in images.GROUPS:
+        expected = images.expected(row.feature.name)
     if row.feature.name in uniforms.GROUPS:
         expected = uniforms.samples(row.feature.name, True)[-1]
     if row.feature.name in records.GROUPS:

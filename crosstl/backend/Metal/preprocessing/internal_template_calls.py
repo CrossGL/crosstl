@@ -930,6 +930,7 @@ class MetalInternalTemplateCallMixin:
                 )
             ),
         )
+        known_structs = self._known_structs(local_view, struct, rewrite_structs_by_name)
         concrete_argument_types: List[Optional[str]] = []
         for argument_index, argument in enumerate(call_arguments):
             inference_argument = self._substitute_template_argument_static_constants(
@@ -940,10 +941,7 @@ class MetalInternalTemplateCallMixin:
                 self, inference_argument, rewrite_structs_by_name
             )
             inferred = self._infer_argument_type(
-                inference_argument,
-                buffer_view,
-                local_view,
-                {},
+                inference_argument, buffer_view, local_view, *known_structs
             )
             if inferred is None:
                 if not self._template_member_argument_requires_inference(
@@ -999,6 +997,12 @@ class MetalInternalTemplateCallMixin:
         else:
             replacement = f"{free_name}(self)"
         return arg_close + 1, replacement
+
+    def _known_structs(self, local_view, struct, structs_by_name):
+        """The members of each local structure and of ``self``, with all structures, for ``_infer_argument_type``."""
+        structs = {**structs_by_name, struct.name: struct}
+        positioned = {name: [(0, type_)] for name, type_ in local_view.items()}
+        return self._lazy_struct_field_types_at(positioned, structs, 0), structs
 
     def _template_member_argument_requires_inference(
         self,
@@ -1146,6 +1150,7 @@ class MetalInternalTemplateCallMixin:
             arg_open,
             names=set(IDENTIFIER_RE.findall(raw_args)),
         )
+        known_structs = self._known_structs(local_view, struct, rewrite_structs_by_name)
         concrete_argument_types: List[str] = []
         for argument in call_arguments:
             inference_argument = self._substitute_template_argument_static_constants(
@@ -1156,10 +1161,7 @@ class MetalInternalTemplateCallMixin:
                 self, inference_argument, rewrite_structs_by_name
             )
             inferred = self._infer_argument_type(
-                inference_argument,
-                buffer_view,
-                local_view,
-                {},
+                inference_argument, buffer_view, local_view, *known_structs
             )
             if inferred is None:
                 raise MetalStructMethodError(

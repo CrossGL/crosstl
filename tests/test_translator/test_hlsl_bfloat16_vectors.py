@@ -74,6 +74,36 @@ def _generate(source, **options):
     )
 
 
+def test_bfloat16_recognition_follows_aliases_between_uses():
+    generator = HLSLCodeGen(target_profile="dx12")
+    scalar = generator.hlsl_bfloat16_scalar_type_name
+    vector = generator.hlsl_bfloat16_vector_lanes
+    assert scalar("Word") is None
+    assert vector("Pair") is None
+
+    generator.hlsl_type_aliases = {
+        "Word": "const metal::bfloat16_t",
+        "Pair": "thread Lanes",
+        "Lanes": "metal::vec<bfloat, 2>",
+        "bfloat": "float",
+        "bfloat4": "float4",
+    }
+    assert scalar("Word") == "bfloat16_t"
+    assert scalar("constant Word") == "bfloat16_t"
+    assert vector("Pair") == 2
+    assert vector("device const Pair") == 2
+    assert scalar("bfloat") is None
+    assert vector("bfloat4") is None
+
+    generator.hlsl_type_aliases["Lanes"] = "Pair"
+    assert vector("Pair") is None
+    generator.hlsl_type_aliases.clear()
+    assert scalar("Word") is None
+    assert vector("Pair") is None
+    assert scalar("bfloat") == "bfloat"
+    assert vector("bfloat4") == 4
+
+
 def test_bfloat16_vectors_travel_as_uint_payloads():
     hlsl = _generate(VECTOR_SHADER)
 

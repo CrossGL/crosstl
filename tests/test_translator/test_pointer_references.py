@@ -101,11 +101,29 @@ def test_a_pointer_keeps_the_changes_of_a_function(tmp_path, target, case):
 
 
 @pytest.mark.parametrize("target", TARGETS)
-def test_a_pointer_placed_in_another_buffer_is_refused(tmp_path, target):
+def test_a_function_places_a_pointer_in_another_buffer(tmp_path, target):
     place = (
         "void place(device const uint*& p, device const uint* start) { p = start + 1; }"
     )
-    body = "device const uint* q = data; place(q, other); outp[0] = q[0];"
+    body = (
+        "device const uint* q = data; outp[1] = q[0]; place(q, other); outp[0] = q[0];"
+    )
+    source = HELPERS[: HELPERS.index("void advance")] + place + KERNEL % body
+    buffers = [DATA, [1, 2, 3, 4], [0] * 4]
+    results = _results(tmp_path, target, source, ".metal", buffers)
+    assert results[2] == [2, DATA[0], 0, 0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_pointer_placed_by_a_condition_of_a_loop_is_refused(tmp_path, target):
+    place = (
+        "uint place(device const uint*& p, device const uint* start, uint n) "
+        "{ p = start + n; return p[0]; }"
+    )
+    body = (
+        "device const uint* q = data; uint n = 0; "
+        "while (n < 3 && place(q, other, n) < 3) n++; outp[0] = q[0];"
+    )
     source = HELPERS[: HELPERS.index("void advance")] + place + KERNEL % body
     refusals = (
         DirectXResourcePointerAliasError,

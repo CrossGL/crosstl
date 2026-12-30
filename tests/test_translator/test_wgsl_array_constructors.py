@@ -6,12 +6,14 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.wgsl_buffer_atomics import WGSLAtomicLoweringError
 from crosstl.translator.codegen.wgsl_struct_initializers import (
     WGSLStructInitializerError,
 )
 from crosstl.translator.codegen.wgsl_vector_initializers import (
     WGSLVectorInitializerError,
 )
+from crosstl.translator.semantics.opaque_structs import OpaqueStructUnsupportedError
 
 PROGRAM = """shader Probe {{
     const int COUNT = 3;
@@ -408,20 +410,31 @@ def test_module_scope_struct_braced_initializers(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "struct, reason",
+    "struct, read, error, reason",
     [
-        ("struct A { atomic_uint c; float w; };", "holds an atomic"),
-        ("struct A { float w; texture2D t; };", "holds a resource"),
+        (
+            "struct A { atomic_uint c; float w; };",
+            "float(atomicLoad(s.c))",
+            WGSLAtomicLoweringError,
+            "atomicLoad needs an integer in a storage buffer",
+        ),
+        (
+            "struct A { float w; texture2D t; };",
+            "texelFetch(s.t, ivec2(0), 0).x",
+            OpaqueStructUnsupportedError,
+            "wgsl cannot hold a sampler, texture or image inside a struct",
+        ),
     ],
 )
 def test_struct_braced_initializer_of_an_unconstructible_struct_is_refused(
-    tmp_path, struct, reason
+    tmp_path, struct, read, error, reason
 ):
-    with pytest.raises(WGSLStructInitializerError, match=reason) as raised:
+    with pytest.raises(error, match=reason):
         translate(
-            tmp_path, "A s = {x};\n values[i] = s.w;", functions=f"\n    {struct}"
+            tmp_path,
+            f"A s = {{x}};\n values[i] = s.w + {read};",
+            functions=f"\n    {struct}",
         )
-    assert raised.value.code == "project.translate.wgsl-struct-initializer-unsupported"
 
 
 def test_vector_and_matrix_braced_initializers_are_their_constructors(tmp_path):

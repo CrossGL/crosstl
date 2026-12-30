@@ -262,6 +262,8 @@ def _resolve_name(generator, name: str):
             tuple(ScalarConstant("uint", dimension) for dimension in size)
         )
     int_value = generator.active_literal_int_constants().get(name)
+    if int_value is None:
+        int_value = generator.enum_variant_values.get(name)
     if isinstance(int_value, int) and not isinstance(int_value, bool):
         return _integer_constant(int_value)
     limit = float_limit_constant(name)

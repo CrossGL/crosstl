@@ -405,6 +405,25 @@ def test_sizeof_compares_and_wraps_as_size_t(tmp_path, suffix, target):
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", ["cuda", "metal", "opengl"])
+@pytest.mark.parametrize(
+    "operand, size",
+    [("n", 2), ("-n", 4), ("+n", 4), ("~n", 4), ("i[0] ? -n : n", 4), ("(short)-n", 2)],
+)
+def test_sizeof_of_a_unary_operator_is_that_of_the_promoted_operand(
+    tmp_path, suffix, target, operand, size
+):
+    source = f"""
+    extern "C" __global__ void sizes(int *out_, const int *i) {{
+        short n = i[1];
+        out_[0] = sizeof({operand});
+    }}
+    """
+    code = _translate(tmp_path, source, target, suffix)
+    assert re.search(rf"= {size}u?;", code)
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
 def test_narrow_byte_counts_only_after_wide_arithmetic(tmp_path, suffix):
     source = """
     enum Mode : unsigned char { Off, On = 5 };
