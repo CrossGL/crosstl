@@ -9,7 +9,8 @@ A WGSL entry point structure holds scalars and vectors, and in a Metal ``[[stage
 SPIR-V one a structure's members have no semantics of their own. For those targets :func:`flatten_nested_stage_interfaces` gives
 each vertex and fragment entry point a structure with one member per innermost member (``VsOutInterface { uv; pos; }``).
 An input is copied into the declared structure at the start of the body, and an output out of it at every ``return``,
-so the rest of the program is unchanged.
+so the rest of the program is unchanged. The geometry and tessellation shaders between them take the same structures in
+their primitives, patches and streams (:mod:`.vertex_array_structures`).
 
 A structure that is both a vertex shader's input and an input or output between stages gets a second structure too on
 GLSL and Metal: a vertex attribute and a varying are declared differently there. The other targets need one when the
@@ -40,11 +41,21 @@ from .composite_varyings import composite_parts, structures_used_whole
 from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
-from .stage_varyings import explicit_location, literal_int, location_span, stages
+from .stage_varyings import (
+    attribute_text,
+    explicit_location,
+    literal_int,
+    location_span,
+    stages,
+)
 from .stored_stage_structures import (
     mesh_output_parameters,
     separate_mesh_outputs,
     stored_structures,
+)
+from .vertex_array_structures import (
+    separate_array_structures,
+    separate_stream_structures,
 )
 from .written_stage_inputs import (
     _declared_names,
@@ -109,7 +120,7 @@ class NestedStageInterfaceError(TranslationDiagnostic):
 
 
 def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
-    """Give the vertex and fragment entry points of ``program`` structures without nested ones, for ``target``.
+    """Give the entry points of ``program`` between its vertex and fragment stage structures without nested ones.
 
     Those in ``apart`` get a member for each element of an array and each column of a matrix, too.
     """
@@ -120,13 +131,11 @@ def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
     for function, _functions, structs in _entries(program):
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
-    if interfaces.stored:
-        # Metal's tessellated vertex function reads its patch in a form of its own, but returns an ordinary structure.
-        for function, _functions, structs in _entries(
-            program, frozenset({"tessellation_evaluation"})
-        ):
+    for stage in ("geometry", "tessellation_control", "tessellation_evaluation"):
+        for function, functions, structs in _entries(program, frozenset({stage})):
             if function.body is not None:
-                interfaces.flatten(function, structs, parameters=False)
+                interfaces.flatten_vertex_arrays(stage, function, functions, structs)
+    if interfaces.stored:
         for stage in stages(program):
             if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
                 interfaces.separate_mesh_outputs(stage)
@@ -517,6 +526,35 @@ class StageInterfaces:
                 )
 
     # Entry points ------------------------------------------------------------
+
+    def flatten_vertex_arrays(self, stage, entry, functions, structs):
+        """Give the vertices that a geometry, hull or domain shader takes and writes structures without nested ones."""
+
+        def change(separate, function):
+            used = self.used | _declared_names(function)
+            separate(function, structs, self, lambda name: _unique(name, used), _copies)
+
+        if stage == "geometry":
+            for function in [entry, *functions]:
+                if function.body is not None:
+                    change(separate_stream_structures, function)
+        if self.target == "metal":
+            # The host fills a buffer with the vertices, so they keep the declared structure. A tessellated vertex
+            # function reads its patch in a form of its own, but returns an ordinary structure.
+            if stage == "tessellation_evaluation":
+                self.flatten(entry, structs, parameters=False)
+            return
+        named = {
+            attribute_text(argument)
+            for attribute in entry.attributes or []
+            if str(attribute.name).lower() == "patchconstantfunc"
+            for argument in attribute.arguments or []
+        }
+        for function in [entry, *(f for f in functions if f.name in named)]:
+            if function.body is not None:
+                change(separate_array_structures, function)
+                if stage != "geometry":
+                    self.flatten(function, structs)
 
     def only_reads_members(self, function, parameter, structs):
         """Whether ``parameter`` is an input of a structure without nesting that is only used through its members."""

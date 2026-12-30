@@ -61,6 +61,7 @@ class MetalStatementMixin:
         self.current_variable_types = dict(previous_variable_types)
         self.current_variable_type_qualifiers = dict(previous_variable_type_qualifiers)
         self.template_binding_shadow_scopes.append(set())
+        names = self.saved_identifier_scope()
         try:
             for declaration, initializer in self.for_initializer_declarations(
                 node.init
@@ -89,6 +90,7 @@ class MetalStatementMixin:
             code += "    " * indent + "}\n"
             return code
         finally:
+            self.restore_identifier_scope(names)
             self.template_binding_shadow_scopes.pop()
             self.current_variable_types = previous_variable_types
             self.current_variable_type_qualifiers = previous_variable_type_qualifiers
@@ -1163,6 +1165,7 @@ class MetalStatementMixin:
             self.local_integral_constant_bindings
         )
         code = f"switch ({expression}) {{\n"
+        names = self.saved_identifier_scope()
         try:
             # The parser keeps each clause's own jumps, so a clause without one
             # still falls through into the next.
@@ -1178,6 +1181,7 @@ class MetalStatementMixin:
             code += "    " * indent + "}\n"
             return code
         finally:
+            self.restore_identifier_scope(names)
             self.current_variable_types = previous_variable_types
             self.current_variable_type_qualifiers = previous_variable_type_qualifiers
             self.current_storage_texture_names = previous_storage_texture_names

@@ -338,7 +338,7 @@ class HipTypeMixin:
             else:
                 break
 
-        return params
+        return self.value_names.note_parameters(params)
 
     def is_parameter_declarator_continuation(self):
         if self.match("ASTERISK", "STAR", *self.TYPE_REFERENCE_TOKENS):
