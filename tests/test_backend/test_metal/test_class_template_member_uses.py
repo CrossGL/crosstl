@@ -26,9 +26,6 @@ from pathlib import Path
 import pytest
 
 import crosstl
-from crosstl.backend.Metal.generic_local_aliases import (
-    MetalLocalTypeAliasResolutionError,
-)
 
 ROOT = Path(__file__).resolve().parents[3]
 REQUIRE_ENV = "CROSSTL_REQUIRE_CLASS_TEMPLATE_MEMBER_EXECUTION"
@@ -178,14 +175,12 @@ def test_template_called_only_by_specialization_members_has_no_generic_definitio
     assert "float theta = (-float(2)) * float(k) * float(M_PI_F) / float(p);" in code
 
 
-def test_generic_use_of_an_unspellable_definition_is_refused(tmp_path):
-    with pytest.raises(MetalLocalTypeAliasResolutionError) as caught:
-        _translate(tmp_path, GENERIC_CALLER)
+def test_generic_use_of_an_unspellable_definition_is_instantiated(tmp_path):
+    code = _translate(tmp_path, GENERIC_CALLER)
 
-    assert caught.value.alias_name == "phase_T"
-    assert caught.value.project_diagnostic_code == (
-        "project.translate.metal-local-type-alias-unresolved"
-    )
+    assert "float theta = " in code
+    assert "* float(k) * float(M_PI_F) / float(p);" in code
+    assert "phase_T" not in code
 
 
 def _metal_compiler():

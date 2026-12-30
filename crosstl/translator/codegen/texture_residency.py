@@ -280,16 +280,21 @@ def emit_metal_texture_residency_helpers(codegen):
     return "".join(codegen.__dict__.get("metal_texture_residency_helpers", {}).values())
 
 
-def _is_cube_array_shadow_read(codegen, read, glsl_arguments):
-    """Whether a GLSL ``texture`` call reads a ``samplerCubeArrayShadow``, whose third operand is the reference."""
-    if glsl_arguments and str(glsl_arguments[0]).startswith("samplerCubeArrayShadow"):
-        return True
+def _read_texture_type(codegen, read):
+    """The GLSL type of the texture that ``read`` reads, or an empty string."""
     resource_type = None
     lookup = getattr(codegen, "texture_argument_resource_type", None)
     read_args = list(getattr(read, "arguments", None) or [])
     if lookup is not None and read_args:
         resource_type = lookup(read_args[0])
-    return str(resource_type or "").split("[", 1)[0] == "samplerCubeArrayShadow"
+    return str(resource_type or "").split("[", 1)[0]
+
+
+def _is_cube_array_shadow_read(codegen, read, glsl_arguments):
+    """Whether a GLSL ``texture`` call reads a ``samplerCubeArrayShadow``, whose third operand is the reference."""
+    if glsl_arguments and str(glsl_arguments[0]).startswith("samplerCubeArrayShadow"):
+        return True
+    return _read_texture_type(codegen, read) == "samplerCubeArrayShadow"
 
 
 def glsl_texture_residency_call(codegen, args, call_node=None):
@@ -304,6 +309,15 @@ def glsl_texture_residency_call(codegen, args, call_node=None):
             "opengl",
             base_text,
             f"the read lowered to '{base_text}', which GL_ARB_sparse_texture2 has no sparse form of",
+            call_node,
+        )
+    texture_type = _read_texture_type(codegen, read)
+    if "1D" in texture_type or texture_type.endswith("Buffer"):
+        return _refuse(
+            codegen,
+            "opengl",
+            base_text,
+            "GL_ARB_sparse_texture2 has no functions for one-dimensional textures and texel buffers",
             call_node,
         )
     function, operands_before_trailer = entry

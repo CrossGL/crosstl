@@ -36,6 +36,7 @@ EXPONENT_FUNCTIONS = frozenset({"frexp", "modf", "ldexp"})
 _GLSL_PREFIX = {"float": "", "double": "d", "int": "i", "uint": "u", "bool": "b"}
 _GLSL_VECTOR = re.compile(r"([diub]?)vec([234])")
 _SIZED = re.compile(r"(float|double|half|int|uint|bool)([234]?)")
+_HALF = re.compile(r"(?:half|float16(?:_t)?|f16(?:vec)?)([234]?)")
 _PREFIX_COMPONENT = {"": "float", "d": "double", "i": "int", "u": "uint", "b": "bool"}
 _FLOATS = {"float", "double", "half"}
 _INTEGERS = {"int", "uint"}
@@ -51,6 +52,9 @@ def _shape(type_name):
     match = _SIZED.fullmatch(text)
     if match:
         return match.group(1), int(match.group(2) or 1)
+    match = _HALF.fullmatch(text)
+    if match:
+        return "half", int(match.group(1) or 1)
     return None
 
 
@@ -159,10 +163,12 @@ def glsl_exponent_call(codegen, name, args):
     if not isinstance(shapes, tuple):
         return shapes
     value, second = shapes
+    if name == "ldexp":
+        # GLSL output holds a half in a float.
+        value = ("float", value[1]) if value[0] == "half" else value
+        return _ldexp(codegen, args, value, second, _glsl_type)
     if value[0] == "half":
         return None
-    if name == "ldexp":
-        return _ldexp(codegen, args, value, second, _glsl_type)
     part = _output_part(name, value)
     if second == part:
         return None

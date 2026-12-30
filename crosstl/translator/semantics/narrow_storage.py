@@ -432,15 +432,11 @@ class _Words:
             ]
             return f"{shape.type_text()}({', '.join(columns)})"
         element = shape.element
-        if element.form == "array":
-            raise StructuredLayoutUnsupportedError(
-                "a storage-buffer member that is an array of arrays cannot be read whole"
-            )
         elements = [
             self.value(element, offset + index * element.stride)
             for index in range(shape.count)
         ]
-        return f"{element.type_text()}[{shape.count}]({', '.join(elements)})"
+        return f"{shape.array_text()}({', '.join(elements)})"
 
     def lanes(self, shape, offsets):
         lane = _component(shape)

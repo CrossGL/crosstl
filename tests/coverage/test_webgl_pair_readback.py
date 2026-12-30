@@ -1,0 +1,452 @@
+"""Compare Chromium WebGL 2 originals with real desktop and embedded GL targets."""
+
+import os
+from dataclasses import replace
+from functools import lru_cache
+
+import pytest
+
+from tools.coverage import execution, features, pairs, runner, webgl, webgl_textures
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get(webgl.PACKAGE), reason="WebGL 2 browser worker is not configured"
+)
+
+
+@lru_cache(maxsize=3)
+def _catalog(language):
+    return {f.name: f for f in features.load(language, offline=True)}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_compiler_cache(monkeypatch, tmp_path):
+    # Both GL targets compile the same native WebGL originals and projections.
+    # Use the normal source, compiler, stage and profile key for this test only.
+    # Every browser or Mesa batch still starts with a fresh context.
+    monkeypatch.setattr(runner, "_verdicts", str(tmp_path))
+
+
+def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
+    catalog = _catalog("webgl")
+    cases = []
+    expected = []
+    for target in ("glsl", "gles"):
+        partners = _catalog(target)
+
+        def add(row, expect):
+            cases.append(row)
+            expected.append((target, expect))
+
+        for name, old, changed in (
+            ("integer-arithmetic", "iin[i]", "iin[1]"),
+            ("matrix-product", "m * n", "n * m"),
+            ("conditional-side-effect", "float(k), r, s", "float(k), r, s + 1.0"),
+            ("early-return", "outp[i] = 0.0;", "outp[i] = 5.0;"),
+            ("short-circuit-logic", "(-99.0)", "(-98.0)"),
+            ("modf", "dot(a1,", "dot(a1.yxz,"),
+            ("outerProduct", "outp[0], r[1]", "outp[0], r[0]"),
+            ("isnan", "float(r.y)", "float(r.z)"),
+            ("unpackHalf2x16", "unpackHalf2x16(a0)", "unpackHalf2x16(a0).yx"),
+            # Destroy only the negative zero in the first lane.
+            (
+                "uintBitsToFloat",
+                "uintBitsToFloat(a0)",
+                "vec3(a0.x == 2147483648u ? 0.0 : uintBitsToFloat(a0.x), uintBitsToFloat(a0.yz))",
+            ),
+        ):
+            f = catalog[name]
+            row = pairs.run_pair(f, "webgl", target, partners[name])
+            assert execution.executable(row), row
+            add(row, "pass")
+            native, shader = row.sources
+            assert old in shader
+            add(
+                replace(row, sources=(native, shader.replace(old, changed))),
+                execution.DIVERGED,
+            )
+            if name == "integer-arithmetic":
+                for needle, value in (
+                    ("iin[32]", "iin[31]"),
+                    ("location = 0", "location = 1"),
+                ):
+                    assert needle in shader
+                    add(
+                        replace(row, sources=(native, shader.replace(needle, value))),
+                        execution.REBOUND,
+                    )
+                add(
+                    replace(row, sources=(native, shader + "invalid;")),
+                    execution.REJECTED,
+                )
+                add(
+                    replace(
+                        row,
+                        sources=(
+                            native.replace(old, changed),
+                            shader.replace(old, changed),
+                        ),
+                    ),
+                    "native",
+                )
+    _assert_draws(cases, expected)
+
+
+def test_highp_math_draws_the_original_on_both_devices():
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        for name in ("acos", "pow"):
+            row = pairs.run_pair(
+                _catalog("webgl")[name], "webgl", target, _catalog(target)[name]
+            )
+            assert execution.executable(row), row
+            native, shader = row.sources
+            store = "outp[i] = r;"
+            assert store in shader and store in native
+            # Rotate all three lanes in just the translation, then in both
+            # programs. Agreement between bad shaders cannot establish a pass.
+            bad = "outp[i] = r.zxy;"
+            changed = shader.replace(store, bad)
+            # A one-bit difference on only one component must also fail,
+            # even though it fits within the native reference bounds.
+            adjacent = shader.replace(
+                store, "r.x = uintBitsToFloat(floatBitsToUint(r.x) + 1u); " + store
+            )
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, changed)),
+                    replace(row, sources=(native, adjacent)),
+                    replace(row, sources=(native.replace(store, bad), changed)),
+                )
+            )
+            expected.extend(
+                (
+                    (target, "pass"),
+                    (target, execution.DIVERGED),
+                    (target, execution.DIVERGED),
+                    (target, "native"),
+                )
+            )
+    _assert_draws(cases, expected)
+
+
+def test_projected_parameter_blocks_on_the_real_browser_and_both_egl_contexts():
+    changes = (
+        ("uniform-buffer", "fin[i] * scale", "fin[i] + scale", execution.DIVERGED),
+        ("uniform-bool-vector", "!g.x", "g.x", execution.DIVERGED),
+        ("uniform-array", "w[k]", "w[0]", execution.DIVERGED),
+        (
+            "uniform-row-major-array",
+            "[crossgl_index * 2].x",
+            "[crossgl_index * 2].z",
+            execution.DIVERGED,
+        ),
+        ("uniform-struct-array", "lights[2]", "lights[3]", execution.REBOUND),
+        (
+            "uniform-row-major-matrix",
+            "layout(row_major) mat3 m",
+            "mat3 m",
+            execution.REBOUND,
+        ),
+        (
+            "uniform-cbuffer-vector",
+            "float b0;\n    float b1;",
+            "float b1;\n    float b0;",
+            execution.REBOUND,
+        ),
+        ("uniform-std140-array", "e[2]", "e[3]", execution.REBOUND),
+    )
+    _check_bindings(changes, "uniform-buffer")
+
+
+def test_projected_samplers_on_the_real_browser_and_both_egl_contexts():
+    changes = (
+        ("texture", "outp[i] = r;", "outp[i] = r.rgbb;", execution.DIVERGED),
+        ("textureGrad", "a2, a3", "a2, vec2(0.0)", execution.DIVERGED),
+        ("textureProjGrad", "a2, a3", "vec2(0.0), a3", execution.DIVERGED),
+        (
+            "textureProjLod",
+            "u0, a1, a2",
+            "u0, vec3(a1.xy * 0.5, a1.z), a2",
+            execution.DIVERGED,
+        ),
+        ("textureSize", "u0, a1", "u0, 3 - a1", execution.DIVERGED),
+        ("array-of-textures", ").y", ").x", execution.DIVERGED),
+        ("texture-2d-array", "0.5, 1.0", "0.5, 2.0", execution.DIVERGED),
+        ("texture-3d", "0.5, 0.5", "0.5, 0.125", execution.DIVERGED),
+        ("texture-cube", "0.5, 1.0", "0.5, -1.0", execution.DIVERGED),
+        ("texelFetch", "u0", "other", execution.REBOUND),
+    )
+    _check_bindings(changes, "array-of-textures")
+
+
+def test_projected_texture_offsets_require_both_draws_on_the_real_contexts():
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = _catalog(target)
+        for name, feature in _catalog("webgl").items():
+            if name not in webgl_textures.NAMES or not name.endswith("Offset"):
+                continue
+            row = pairs.run_pair(feature, "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            extra, shifted = row.companion_sources
+            assert "ivec2(0, 0)" in shader
+            assert "ivec2(1, (-1))" in shifted
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, shifted)),
+                    replace(row, companion_sources=(extra, shader)),
+                )
+            )
+            expected.extend(
+                (
+                    (target, "pass"),
+                    (target, execution.DIVERGED),
+                    (target, execution.DIVERGED),
+                )
+            )
+            if name == "texelFetchOffset":
+
+                def change(shader):
+                    assert "outp[i] = r;" in shader
+                    return shader.replace("outp[i] = r;", "outp[i] = r.bgra;")
+
+                cases.append(
+                    replace(
+                        row,
+                        sources=(change(native), change(shader)),
+                        companion_sources=(change(extra), change(shifted)),
+                    )
+                )
+                expected.append((target, "native"))
+    assert len(cases) == 44
+    _assert_draws(cases, expected)
+
+
+def test_projected_derivatives_on_the_real_browser_and_both_egl_contexts():
+    catalog = _catalog("webgl")
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = _catalog(target)
+        for name, wrong in (("dFdx", "dFdy"), ("dFdy", "dFdx"), ("fwidth", "dFdx")):
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            extra, varying = row.companion_sources
+            assert f"{name}(a0)" in shader and "gl_FragCoord" in varying
+            assert "outp[0], a0.x" in shader
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, shader.replace(f"{name}(a0)", "a0"))),
+                    replace(row, sources=(native, shader.replace("a0.x", "a0.y"))),
+                    replace(row, companion_sources=(extra, shader)),
+                    replace(
+                        row, companion_sources=(extra, varying.replace(name, wrong))
+                    ),
+                )
+            )
+            expected.append((target, "pass"))
+            expected.extend([(target, execution.DIVERGED)] * 4)
+
+            # The same fault in both programs agrees on zero derivatives
+            # but must fail the independent gradient check.
+            def swap(text):
+                assert "outp[i] = r;" in text
+                return text.replace("outp[i] = r;", "outp[i] = r.bgr;")
+
+            cases.append(
+                replace(
+                    row,
+                    sources=(swap(native), swap(shader)),
+                    companion_sources=(swap(extra), swap(varying)),
+                )
+            )
+            expected.append((target, "native"))
+    assert len(cases) == 36
+    _assert_draws(cases, expected)
+
+
+def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
+    catalog = _catalog("webgl")
+    mutations = {
+        "fragment": ("vec4(uv,", "vec4(uv.yx,"),
+        "fragment-coordinate": (
+            "gl_FragCoord.xy",
+            "vec2(gl_FragCoord.x, 4.0 - gl_FragCoord.y)",
+        ),
+        "front-facing": ("gl_FrontFacing", "true"),
+        "flat-interpolation": ("vec4(uv,", "vec4(uv.yx,"),
+        "discard": ("discard;", ";"),
+        "fragment-depth": ("0.25", "0.375"),
+        "multiple-render-targets": ("uv.y, uv.x", "uv.x, uv.y"),
+        "point-coordinate": ("gl_PointCoord", "gl_PointCoord.yx"),
+    }
+    more = {
+        "discard": [
+            (
+                "discard;",
+                "fragColor = vec4(-1.0, -2.0, -3.0, -4.0); return;",
+                execution.DIVERGED,
+            )
+        ],
+        "flat-interpolation": [("flat in", "in", execution.REJECTED)],
+        "fragment": [("location = 0", "location = 1", execution.REBOUND)],
+        "point-coordinate": [
+            (
+                "gl_PointCoord",
+                "vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y)",
+                execution.DIVERGED,
+            ),
+            ("uv.x", "uv.y", execution.DIVERGED),
+        ],
+        "fragment-depth": [
+            ("uv.x", "uv.y", execution.DIVERGED),
+            ("vec4(uv,", "vec4(uv.yx,", execution.DIVERGED),
+            ("gl_FragDepth =", "float removed =", execution.REBOUND),
+        ],
+        "multiple-render-targets": [
+            ("vec4(uv,", "vec4(uv.yx,", execution.DIVERGED),
+            ("uv.x, 1.0, 1.0", "uv.x, 1.0, 0.0", execution.DIVERGED),
+            ("location = 1", "location = 2", execution.REBOUND),
+        ],
+    }
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = _catalog(target)
+        for name, (before, after) in mutations.items():
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            assert before in native and before in shader
+            bad = shader.replace(before, after)
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, bad)),
+                    replace(row, sources=(native.replace(before, after), bad)),
+                )
+            )
+            expected.extend(
+                (
+                    (target, "pass"),
+                    (target, execution.DIVERGED),
+                    (target, "native"),
+                )
+            )
+            for original, changed, verdict in more.get(name, ()):
+                assert original in shader
+                cases.append(
+                    replace(row, sources=(native, shader.replace(original, changed)))
+                )
+                expected.append((target, verdict))
+    assert len(cases) == 70
+    _assert_draws(cases, expected)
+
+
+def test_webgl_vertex_feedback_on_the_real_browser_and_both_egl_contexts():
+    catalog = _catalog("webgl")
+    changes = {
+        "vertex": [
+            ("position * 2.0", "position * 1.0"),
+            ("position * 2.0", "position.zwxy * 2.0"),
+            ("position * 2.0", "vec4(position.xyz * 2.0, position.w)"),
+        ],
+        "point-size": [
+            ("gl_PointSize = 2.0", "gl_PointSize = 1.0"),
+            ("position * 2.0", "position * 1.0"),
+            ("gl_PointSize = 2.0", "gl_PointSize = 2.0 + float(gl_InstanceID)"),
+        ],
+        "vertex-index": [
+            ("gl_VertexID", x) for x in ("gl_InstanceID", "0", "gl_VertexID % 2")
+        ],
+        "instance-index": [
+            ("gl_InstanceID", x) for x in ("gl_VertexID", "0", "1 - gl_InstanceID")
+        ],
+    }
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = _catalog(target)
+        for name, mutations in changes.items():
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            cases.append(row)
+            expected.append((target, "pass"))
+            for before, after in mutations:
+                assert before in shader
+                cases.append(
+                    replace(row, sources=(native, shader.replace(before, after)))
+                )
+                expected.append((target, execution.DIVERGED))
+            moved = shader.replace("location = 0", "location = 1")
+            cases.append(replace(row, sources=(native, moved)))
+            expected.append((target, execution.REBOUND))
+            before, after = mutations[0]
+            assert before in native
+            cases.append(
+                replace(
+                    row,
+                    sources=(
+                        native.replace(before, after),
+                        shader.replace(before, after),
+                    ),
+                )
+            )
+            expected.append((target, "native"))
+    assert len(cases) == 48
+    _assert_draws(cases, expected)
+
+
+def _check_bindings(changes, bad_reference):
+    catalog = _catalog("webgl")
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = _catalog(target)
+        for name, old, changed, failure in changes:
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            assert old in shader
+            other = shader.replace(old, changed)
+            cases.extend((row, replace(row, sources=(native, other))))
+            expected.extend(((target, "pass"), (target, failure)))
+            if name == bad_reference:
+                assert old in native
+                cases.append(
+                    replace(row, sources=(native.replace(old, changed), other))
+                )
+                expected.append((target, "native"))
+    _assert_draws(cases, expected)
+
+
+def _assert_draws(cases, expected):
+    from tools.coverage import issues, webgl_pairs
+
+    results, used = execution.run(cases)
+    assert set(used) == {webgl.RUNTIME, *webgl_pairs.DEVICES.values()}
+    for row, (target, expect) in zip(results, expected, strict=True):
+        if expect == "native":
+            assert not row.runtime and "native probe diverged" in row.unrun, row
+            continue
+        assert row.runtime == webgl_pairs.device(target) and not row.linked, row
+        assert (
+            "Chromium" in row.detail
+            and "SwiftShader" in row.detail
+            and "Mesa" in row.detail
+        )
+        if expect == "pass":
+            assert row.outcome == "supported", row
+            if row.feature.name in {"acos", "pow"}:
+                assert "unchanged WebGL shader" in row.detail
+                assert "of 64 components" in row.detail
+            elif row.feature.name in {"dFdx", "dFdy", "fwidth"}:
+                assert "uniform derivative" in row.detail
+                assert "varying derivative" in row.detail
+            elif row.companion_sources:
+                assert "offset (0, 0)" in row.detail and "offset (1, -1)" in row.detail
+        else:
+            assert row.outcome == "wrong" and expect in row.detail, row
+            assert issues.device_check(row.detail) == ("runtime", row.runtime)

@@ -443,8 +443,14 @@ class _Sharing:
             if given.position != overlap.container
         }
         key = id(function), tuple(
-            (position, overlap.first, overlap.container, *map(_shape, rest))
-            for position, (overlap, rest, _pointer) in sorted(replaced.items())
+            (
+                position,
+                overlap.first,
+                overlap.container,
+                # Arrays of several lengths need a parameter each.
+                repr(overlap.whole),
+                *map(_shape, rest),
+            ) for position, (overlap, rest, _pointer) in sorted(replaced.items())
         )
         if key not in self.made:
             self.made[key] = self._share(function, replaced, types)

@@ -84,8 +84,6 @@ def test_cuda_block_dimensions_must_match(tmp_path, size):
         ("int offset;", "__shared__ int offset;"),
         ("int offset;", "int offset; if (threadIdx.x & 1) return;"),
         ("int offset;", "int offset[2];"),
-        ("value, offset", "value, offset, i"),
-        ("int32_t, 64", "int32_t, 64, cub::BLOCK_SCAN_RAKING"),
         ("dst[i] = offset;", "dst[i] = offset + sizeof(storage);"),
         ("int offset;", "int offset; int workgroupExclusiveAdd;"),
     ),

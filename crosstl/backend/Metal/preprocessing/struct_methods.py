@@ -369,11 +369,12 @@ class MetalStructMethodMixin:
     @staticmethod
     def _strip_trailing_metal_attributes(declaration: str) -> str:
         text = declaration.rstrip()
-        while True:
+        while text.endswith("]]"):
             match = re.search(r"\s*\[\[[^\[\]]*\]\]\s*$", text)
             if match is None:
-                return text
+                break
             text = text[: match.start()].rstrip()
+        return text
 
     def _declared_data_member_name(self, declaration: str) -> Optional[str]:
         # Extract the declared identifier from a data-member declaration such as

@@ -395,6 +395,12 @@ class OpenGLExpressionFormMixin:
         expr,
     ):
         """Render a subscript expression."""
+        # Keep the array and index types through the access checks as well
+        # as the final subscript rendering.
+        with glsl_expression_type_scope(self):
+            return self.generate_glsl_array_access_expression_in_scope(expr)
+
+    def generate_glsl_array_access_expression_in_scope(self, expr):
         if hasattr(expr, "array") and hasattr(expr, "index"):
             emulated_matrix_column = self.generate_glsl_emulated_matrix_index(expr)
             if emulated_matrix_column is not None:

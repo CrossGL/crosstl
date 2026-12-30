@@ -38,7 +38,9 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    gles_opencl_ids,
     ir,
+    model,
     placeholders,
     probes,
     runner,
@@ -48,6 +50,7 @@ from . import (
     validators,
 )
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
+from .webgl_textures import NAMES as WEBGL_TEXTURES
 
 DIRECTION = PAIR
 MAX_REPLAY_BYTES = 8192
@@ -572,7 +575,7 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
         return ""
 
 
-def _same_body(original, observed, name):
+def _same_body(original, observed, name, *, function=False):
     """Permit only the row template's color writes and its unwritten-value sentinel."""
     if name == "short-circuit-logic":
         observed, initialized = re.subn(
@@ -583,22 +586,28 @@ def _same_body(original, observed, name):
         )
         if not initialized:
             return False
-    body, count = re.subn(r"(?m)^ +color = vec4\(outp\[0\], [^;\n]+\);\n", "", observed)
+    if function and name in WEBGL_TEXTURES:
+        color = (
+            r"vec4\(vec2\(outp\[0\]\), 2\.0, 3\.0\)"
+            if name == "textureSize"
+            else r"outp\[0\]"
+        )
+    else:
+        first = r"(?:float\(\(?(?:uint\()?)?outp\[0\]" if function else r"outp\[0\], "
+        color = r"vec4\(" + first + r"[^;\n]+\)"
+    body, count = re.subn(r"(?m)^ +color = " + color + r";\n", "", observed)
     return body == original and count == (2 if name == "early-return" else 1)
 
 
-def _webgl_pair(row, probe, translated):
-    """Keep the original validation and independently translate a visible fragment."""
+def _webgl_projection(row, visible, label):
     feature, target = row.feature, row.into
     source, folder = feature.language, f"to-{target}"
-    visible = runner._row_probe(feature, source)
-    runner._keep(feature, folder, source, "projected.frag", visible.source)
-    for label, shader in (("original", probe), ("projected", visible)):
-        verdict = runner._validated(source, shader.source, "fragment", shader.entry)
-        if not verdict.accepted:
-            return replace(
-                row, unrun=f"native {label} fragment failed validation\n{verdict.log}"
-            )
+    runner._keep(feature, folder, source, f"{label}.frag", visible.source)
+    verdict = runner._validated(source, visible.source, "fragment", visible.entry)
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"native {label} fragment failed validation\n{verdict.log}"
+        )
     try:
         other = runner.translate(
             visible.source,
@@ -609,18 +618,53 @@ def _webgl_pair(row, probe, translated):
         )
     except (runner.Broken, runner.Refused) as error:
         return replace(row, unrun=f"projected fragment did not translate\n{error}")
-    runner._keep(feature, folder, source, "translated-projected.frag", other)
+    runner._keep(feature, folder, source, f"translated-{label}.frag", other)
     verdict = runner._validated(target, other, "fragment")
     if not verdict.accepted:
         return replace(
             row, unrun=f"translated projection failed validation\n{verdict.log}"
         )
+    return replace(row, sources=(visible.source, other))
+
+
+def _webgl_pair(row, probe, translated):
+    """Preserve the original body and separately validate any companion."""
+    feature = row.feature
+    source = feature.language
+    stage = "vertex" if feature.stage == "vertex" else "fragment"
+    verdict = runner._validated(source, probe.source, stage, probe.entry)
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"native original {stage} failed validation\n{verdict.log}"
+        )
+    if feature.name in execution.webgl_pairs.ORIGINALS:
+        return replace(row, sources=(probe.source, translated))
+    color = execution.webgl.projection(feature, pair=True)
+    visible = probes.build(
+        feature,
+        source,
+        fragment_color=color,
+        keep_webgl_arguments=True,
+    )
+    original = _webgl_projection(row, visible, "projected")
+    if original.unrun:
+        return original
+    function = feature.category == "function"
     if not (
-        _same_body(probe.source, visible.source, feature.name)
-        and _same_body(translated, other, feature.name)
+        _same_body(probe.source, visible.source, feature.name, function=function)
+        and _same_body(translated, original.sources[1], feature.name, function=function)
     ):
         return replace(row, unrun="projected fragment changes the original probe body")
-    return replace(row, sources=(visible.source, other))
+    kind = execution.webgl_pairs.companion_kind(feature)
+    if not kind:
+        return original
+    other = probes.build(feature, source, fragment_color=color)
+    if not execution.webgl_pairs.valid_companion(feature, visible.source, other.source):
+        return replace(row, unrun=f"unexpected WebGL {kind} companion")
+    companion = _webgl_projection(row, other, f"projected-{kind}")
+    if companion.unrun:
+        return companion
+    return replace(original, companion_sources=companion.sources)
 
 
 def _storage_offset(language: str, source: str) -> int:
@@ -642,6 +686,49 @@ def _storage_offset(language: str, source: str) -> int:
             for line in globals_text.splitlines()
         )
     return 0
+
+
+def _workgroup_programs(feature, target, probe):
+    language = feature.language
+    native = gles_opencl_ids.larger_group(probe, language)
+    if not native:
+        return (), "missing native workgroup or address"
+    if not validators.available(language) or not validators.available(target):
+        return (), "missing workgroup compiler"
+    reference = runner._validated(language, native, "compute", probe.entry)
+    if not reference.accepted:
+        return (), f"native compiler: {reference.log}"
+    try:
+        shader = runner.translate(
+            native,
+            probe.suffix,
+            runner.OUTPUT_BACKENDS[target],
+            runner.INPUT_BACKENDS[language],
+            **runner.probe_options(feature),
+        )
+    except (runner.Refused, runner.Broken) as error:
+        return (), str(error)
+    translated = runner._validated(target, shader, "compute")
+    if not translated.accepted:
+        return (), f"target compiler: {translated.log}"
+    return (native, shader), ""
+
+
+def _direct_compute(row, probe):
+    """Keep the original template and any second translation on the generation side.
+
+    Execution checks the exact template against the sources it receives and
+    reruns both launches. It does not rebuild probes or invoke the translator.
+    """
+    feature = row.feature
+    companion, error = (), ""
+    if feature.name in gles_opencl_ids.NAMES:
+        companion, error = _workgroup_programs(feature, row.into, probe)
+    return replace(
+        row,
+        direct=model.DirectCompute(feature, probe.source, companion, error),
+        storage_offset=_storage_offset(feature.language, probe.source),
+    )
 
 
 def run_pair(
@@ -782,8 +869,8 @@ def run_pair(
     if stage != "compute":
         checked = result("supported")
         if (
-            execution.vulkan_fragments.accepts(checked)
-            and execution.vulkan_fragments.supports(partner)
+            execution.vulkan_draws.accepts(checked)
+            and execution.vulkan_draws.supports(partner)
             and feature.language == source
             and partner.language == target
             and partner.name == feature.name
@@ -791,6 +878,16 @@ def run_pair(
         ):
             return replace(checked, sources=(probe.source, translated))
         return checked
+    if (
+        feature.language == source
+        and partner.language == target
+        and not driver
+        and (direct := execution.DIRECT_PAIRS.get((source, target)))
+        and direct.matches(feature, partner)
+    ):
+        return _direct_compute(
+            replace(result("supported"), sources=(probe.source, translated)), probe
+        )
     if execution.runs_pair(source, target):
         return replace(result("supported"), sources=(probe.source, translated))
     native = stand_in(feature, source, target, partner)

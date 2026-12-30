@@ -6,6 +6,7 @@ from ..CudaAst import (
     BlockNode,
     DeleteNode,
     FunctionCallNode,
+    GotoNode,
     VariableNode,
 )
 
@@ -296,13 +297,11 @@ class CudaStatementMixin:
 
     def parse_goto_statement(self):
         self.eat("GOTO")
-
-        if self.current_token[0] in self.NAME_COMPONENT_TOKENS:
+        target = []
+        while self.current_token[0] not in {"SEMICOLON", "EOF"}:
+            target.append(str(self.current_token[1]))
             self.eat(self.current_token[0])
-        else:
-            while self.current_token[0] not in {"SEMICOLON", "EOF"}:
-                self.eat(self.current_token[0])
 
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
-        return None
+        return GotoNode("".join(target))

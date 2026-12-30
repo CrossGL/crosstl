@@ -1,0 +1,1 @@
+- Metal functions keep their meaning when a function template of another namespace has the same name, and when they are named like a CrossGL type, such as a ported `vec3(...)`. Such calls silently reached the other function, or made a plain vector.

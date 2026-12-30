@@ -266,7 +266,7 @@ def _kernel(queue, source):
     return kernel
 
 
-def _dispatch(queue, source, inputs, initial, local_size=1):
+def _dispatch(queue, source, inputs, initial, local_size=1, *, grid=None):
     import numpy as np
     import pyopencl as cl
 
@@ -276,7 +276,8 @@ def _dispatch(queue, source, inputs, initial, local_size=1):
     flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
     buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
     kernel = _kernel(queue, source)
-    kernel(queue, (execution.THREADS,), (local_size,), *buffers)
+    global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
+    kernel(queue, global_shape, local_shape, *buffers)
     cl.enqueue_copy(queue, output, buffers[-1]).wait()
     for data, buf in zip(inputs, buffers[:-1]):
         after = np.empty_like(data)
@@ -468,11 +469,20 @@ def _serve(request: Path, answers: Path):
                 # Only a completed native launch makes a driver failure attributable to a translation.
                 print(json.dumps([index, {"started": True}]), file=output, flush=True)
 
-            verdict = (
-                _compare(queue, name, group, sources, started)
-                if queue is not None
-                else {"unrun": missing}
-            )
+            if queue is None:
+                verdict = {"unrun": missing}
+            elif isinstance(sources, dict) and "reference" in sources:
+                from . import gles_from_opencl
+
+                verdict = gles_from_opencl.reference(
+                    queue, sources["reference"], name, wide=sources.get("wide", False)
+                )
+            elif isinstance(sources, dict) and "translation" in sources:
+                from . import opencl_from_gles
+
+                verdict = opencl_from_gles.dispatch(queue, sources, name, started)
+            else:
+                verdict = _compare(queue, name, group, sources, started)
             print(json.dumps([i, verdict]), file=output, flush=True)
 
 

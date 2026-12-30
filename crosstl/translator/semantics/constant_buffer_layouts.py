@@ -26,31 +26,43 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
+from ..codegen.glsl_hlsl_cbuffer import holds_narrow_scalar
+from ..codegen.hlsl_buffer_layout import HlslLayoutError
+from .constant_buffer_targets import (
+    NO_CONSTANT_BUFFER,
+    TARGET_LAYOUTS,
+    WIDENING_TARGETS,
+)
 from .constant_buffers import constant_buffer_element
 from .hub_types import iter_functions
+from .member_placements import _element_struct, _Structs
 
-__all__ = ["TARGET_LAYOUTS", "hoist_constant_buffer_layouts"]
+__all__ = ["hoist_constant_buffer_layouts"]
 
-# WGSL has no ConstantBuffer<T>, so each one becomes a block, which holds its layout.
-_NO_CONSTANT_BUFFER = "none"
 
-# Each target's own constant-buffer layout: a buffer declared with it needs no block.
-TARGET_LAYOUTS = {
-    "opengl": "std140",
-    "glsl": "std140",
-    "webgl": "std140",
-    "vulkan": "std140",
-    "spirv": "std140",
-    "directx": "hlsl_cbuffer",
-    "hlsl": "hlsl_cbuffer",
-    "dx11": "hlsl_cbuffer",
-    "dx12": "hlsl_cbuffer",
-    "d3d11": "hlsl_cbuffer",
-    "d3d12": "hlsl_cbuffer",
-    "metal": "metal",
-    "slang": "std140",
-    "wgsl": _NO_CONSTANT_BUFFER,
-}
+class _Native:
+    """Which declared layouts the target's own constant buffers give the structures of ``program``."""
+
+    def __init__(self, program, target):
+        self.layout = TARGET_LAYOUTS.get(target)
+        self.structs = _Structs(program) if target in WIDENING_TARGETS else None
+
+    def gives(self, variable):
+        layout = declared_buffer_layout(getattr(variable, "attributes", None))
+        if self.layout == NO_CONSTANT_BUFFER or layout not in (None, self.layout):
+            return False
+        return not self.widens(variable)
+
+    def widens(self, variable):
+        struct = self.structs and _element_struct(self.structs, variable)
+        if not struct:
+            return False
+        try:
+            return holds_narrow_scalar(
+                self.structs.layout_type(struct.name, struct.members, False)
+            )
+        except HlslLayoutError:
+            return False
 
 
 def _stages(program):
@@ -98,10 +110,8 @@ def _hoisted(variables, native):
         element = constant_buffer_element(getattr(variable, "var_type", None))
         if element is None:
             continue
-        layout = declared_buffer_layout(getattr(variable, "attributes", None))
-        if native != _NO_CONSTANT_BUFFER and layout in (None, native):
-            continue
-        found.append((variable, element))
+        if not native.gives(variable):
+            found.append((variable, element))
     return found
 
 
@@ -148,9 +158,10 @@ def _shared(program, native):
 def hoist_constant_buffer_layouts(program, target) -> int:
     """Declare the ``ConstantBuffer<T>`` buffers whose declared layout ``target`` does not give as constant blocks
     holding one ``T``; returns how many were declared."""
-    native = TARGET_LAYOUTS.get(str(target or "").lower())
-    if native is None or not isinstance(program, A.ShaderNode):
+    target = str(target or "").lower()
+    if target not in TARGET_LAYOUTS or not isinstance(program, A.ShaderNode):
         return 0
+    native = _Native(program, target)
     taken = _module_names(program)
     count = 0
     globals_ = getattr(program, "global_variables", None)

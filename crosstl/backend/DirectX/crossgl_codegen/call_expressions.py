@@ -16,6 +16,7 @@ from ..DirectxParser import (
     TextureSampleNode,
     UnaryOpNode,
 )
+from ..expression_types import numeric_shape
 from ..function_templates import (
     templated_call_name,
 )
@@ -169,6 +170,9 @@ class CallExpressionMixin:
                     expr.args, self.source_parameter_types(func_name, expr.args)
                 )
             ]
+        texel_call = self.texel_out_argument_call(func_name, expr.args)
+        if texel_call is not None:
+            return texel_call
         converted_callee = self.converted_out_argument_callee(func_name, expr.args)
         if converted_callee is not None:
             return f"{converted_callee}({', '.join(rendered_args)})"
@@ -223,7 +227,9 @@ class CallExpressionMixin:
             return "clamp(0.0, 0.0, 1.0)"
         if func_name == "rcp" and len(expr.args) == 1:
             value = self.maybe_parenthesize(expr.args[0], rendered_args[0])
-            return f"(1.0 / {value})"
+            shape = numeric_shape(self.expression_value_raw_type(expr.args[0]))
+            is_half = shape is not None and shape[0] in {"half", "float16_t"}
+            return f"({'float16(1.0)' if is_half else '1.0'} / {value})"
         if (
             func_name in self.REVOLUTION_REDUCED_INTRINSICS
             and len(expr.args) == 1

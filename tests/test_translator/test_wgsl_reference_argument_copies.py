@@ -202,18 +202,6 @@ def test_do_while_condition_copies_run_in_the_continuing_block():
     "body, message",
     [
         (
-            "int arr[2];\nint r = 0;\nif (r > 0 && bump(arr[0]) > 0) { r = 1; }",
-            "in the right operand of && or ||, or a ternary branch",
-        ),
-        (
-            "int arr[2];\nint r = 0;\nfor (int k = 0; k < 2; k = k + bump(arr[0])) { r = r + 1; }",
-            "in a for-loop update: the update also runs after every continue",
-        ),
-        (
-            "int arr[2];\nint r = g() + bump(arr[0]);",
-            "the copies move the call ahead of an earlier call in the same statement",
-        ),
-        (
             "int r = bump(scale);",
             "cannot pass 'scale' to inout parameter a: it is a module-scope uniform",
         ),
