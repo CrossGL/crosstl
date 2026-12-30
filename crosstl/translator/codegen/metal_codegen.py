@@ -124,6 +124,7 @@ from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
 from .metal_program_state import MetalProgramStateMixin
+from .metal_ray_flags import HIT_KIND_CONSTANTS
 from .metal_ray_pipeline import MetalRayPipelineMixin, ray_shader_plan
 from .metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES, MetalRayQueryMixin
 from .metal_ray_tracing import MetalRayTracingMixin
@@ -635,11 +636,14 @@ class MetalCodeGen(
             "uint",
         ),
     }
-    # Ray flags and intersection kinds, in their DXR and GLSL spellings.
+    # Ray flags, intersection kinds and hit kinds, in their DXR and GLSL spellings.
     METAL_RAY_FLAG_VALUES = {
-        name: constant.value
-        for constant in RAY_QUERY_CONSTANTS
-        for name in (constant.hlsl, constant.glsl)
+        **HIT_KIND_CONSTANTS,
+        **{
+            name: constant.value
+            for constant in RAY_QUERY_CONSTANTS
+            for name in (constant.hlsl, constant.glsl)
+        },
     }
     METAL_RAY_QUERY_RETURN_TYPES = METAL_RAY_QUERY_RETURN_TYPES
 

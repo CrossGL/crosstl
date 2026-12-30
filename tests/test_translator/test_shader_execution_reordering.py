@@ -63,8 +63,8 @@ void main() {
 """
 
 TARGETS = ["metal", "opengl", "vulkan", "slang", "cuda", "hip", "rust", "mojo"]
-# GLSL lowers the (hint, bits) overload to reorderThreadEXT (test_glsl_invocation_reorder.py).
-LOWERING_TARGETS = {"opengl", "vulkan", "slang"}
+# GLSL lowers the (hint, bits) overload to reorderThreadEXT (test_glsl_invocation_reorder.py), and Metal leaves it out.
+LOWERING_TARGETS = {"opengl", "vulkan", "slang", "metal"}
 HINT_REFUSING_TARGETS = [t for t in TARGETS if t not in LOWERING_TARGETS]
 KERNEL_ONLY_TARGETS = {"cuda", "hip"}
 
@@ -96,6 +96,77 @@ def test_a_reorder_call_in_a_helper_function_is_refused(tmp_path):
     path = tmp_path / "reorder.hlsl"
     path.write_text(RAYGEN_REORDER_IN_HELPER, encoding="utf-8")
 
+    with pytest.raises(ShaderExecutionReorderingUnsupportedError):
+        crosstl.translate(str(path), backend="rust")
+
+
+@pytest.mark.parametrize("source", [RAYGEN_REORDER, RAYGEN_REORDER_IN_HELPER])
+def test_metal_leaves_the_reorder_call_out(tmp_path, source):
+    path = tmp_path / "reorder.hlsl"
+    path.write_text(source, encoding="utf-8")
+
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "MaybeReorderThread" not in metal
+    assert "kernel void" in metal
+
+
+def test_metal_keeps_what_the_operands_of_a_reorder_call_do(tmp_path):
+    path = tmp_path / "reorder.hlsl"
+    path.write_text(
+        """RWStructuredBuffer<uint> outp : register(u0);
+uint count(uint i) { outp[i] = 7; return i; }
+uint twice(uint i) { return 2 * i; }
+[shader("raygeneration")]
+void main() {
+    dx::MaybeReorderThread(count(1), 2);
+    dx::MaybeReorderThread(twice(1), 2);
+}
+""",
+        encoding="utf-8",
+    )
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    kernel = metal[metal.index("kernel void") :]
+    assert "count(1" in kernel
+    assert "twice(" not in kernel and "Reorder" not in kernel
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_metal_keeps_reorder_effects_in_loop_updates_and_comma_expressions(
+    tmp_path, saved
+):
+    path = tmp_path / "reorder.hlsl"
+    path.write_text(
+        """RWStructuredBuffer<uint> outp : register(u0);
+[shader("raygeneration")]
+void main() {
+    uint i = 0, sum = 0;
+    for (; i < 3; dx::MaybeReorderThread(i++, 1)) sum += i;
+    sum += (dx::MaybeReorderThread(i++, 1), i);
+    outp[0] = sum;
+}
+""",
+        encoding="utf-8",
+    )
+    if saved:
+        source = crosstl.translate(str(path), backend="cgl", format_output=False)
+        path = path.with_suffix(".cgl")
+        path.write_text(source, encoding="utf-8")
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert "MaybeReorderThread" not in metal
+    assert "for (; i < 3; i++)" in metal
+    assert "sum += ((i++), i);" in metal
+    assert metal.count("i++") == 2
+
+
+def test_metal_refuses_a_reorder_call_in_another_stage(tmp_path):
+    path = tmp_path / "reorder.hlsl"
+    path.write_text(
+        """struct P { float t; };
+[shader("miss")]
+void main(inout P p) { dx::MaybeReorderThread(1, 1); }
+""",
+        encoding="utf-8",
+    )
     with pytest.raises(ShaderExecutionReorderingUnsupportedError):
         crosstl.translate(str(path), backend="metal")
 
