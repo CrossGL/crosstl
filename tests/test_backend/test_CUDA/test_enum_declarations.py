@@ -369,6 +369,69 @@ def test_a_name_that_a_variable_has_too(tmp_path, translate, target, source, exp
     assert run_on_host(tmp_path, code, {"o": [0]})["o"] == [expected]
 
 
+# The size of the enumeration, that of the variable that hides it, and the variable. Metal output has no ``sizeof``
+# of an enumeration.
+SIZES = {
+    "decltype": (
+        MODE
+        + KERNEL
+        % "short s = 3; decltype(s) Mode = 7; o[0] = sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode;",
+        427,
+    ),
+    "decltype with qualifiers": (
+        MODE
+        + KERNEL
+        % "short s = 3; static const decltype(s) Mode = 7; o[0] = sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode;",
+        427,
+    ),
+    "decltype before const": (
+        MODE
+        + KERNEL
+        % "short s = 3; decltype(s) const Mode{7}; o[0] = sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode;",
+        427,
+    ),
+    "later variable of a decltype": (
+        MODE
+        + KERNEL
+        % "short s = 3; decltype(s) a = 1, Mode = 7; o[0] = sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode;",
+        427,
+    ),
+    "reference to a decltype": (
+        MODE
+        + KERNEL
+        % "short s = 7; decltype(s)& Mode = s; o[0] = sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode;",
+        427,
+    ),
+    "decltype in a loop": (
+        MODE
+        + KERNEL
+        % "short s = 3; o[0] = 0; for (decltype(s) Mode = 6; Mode < 8; Mode++) { o[0] += sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode; }",
+        853,
+    ),
+    "typeof": (
+        MODE
+        + KERNEL
+        % "short s = 3; __typeof__(s) Mode = 7; o[0] = sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode;",
+        427,
+    ),
+    "attribute before a list": (
+        MODE
+        + KERNEL
+        % "alignas(8) short a = 1, Mode = 7; o[0] = sizeof(enum Mode) * 100 + sizeof(Mode) * 10 + Mode;",
+        427,
+    ),
+}
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize("source, expected", SIZES.values(), ids=list(SIZES))
+def test_the_type_and_the_variable_have_their_own_size(
+    tmp_path, translate, target, source, expected
+):
+    code = translate(source, target) + CALLER
+    assert run_on_host(tmp_path, code, {"o": [0]})["o"] == [expected]
+
+
 @pytest.mark.parametrize("source, expected", HIDDEN.values(), ids=list(HIDDEN))
 def test_metal_reads_the_enumeration_too(translate, source, expected):
     code = translate(source, "metal")

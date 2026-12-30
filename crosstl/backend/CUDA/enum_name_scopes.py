@@ -31,6 +31,7 @@ _TYPES = re.compile(
     r"(unsigned|signed|u?(char|short|int|long|longlong)|bool|float|double|half|u?int(8|16|32|64)|size)([1-4]|_t)?"
     r"|auto|wchar_t|ptrdiff_t|uintptr_t|intptr_t"
 )
+_TYPE_OF = ("decltype", "typeof", "__typeof__", "__typeof")
 _CONTROL = ("for", "if", "while", "switch")
 # What comes before a declaration that starts a statement, and before one between brackets.
 _STATEMENT_STARTS = (";", "{", "}", ":")
@@ -264,13 +265,17 @@ class EnumNameScopes:
         text, at = self.text, start - 1
         if at >= 0 and text[at] == ">":
             at = self._before_angles(at)
+        at = self._type_of(at)
         if at < 0 or not _WORD.fullmatch(text[at]) or text[at] in _NOT_TYPES:
             return at >= 0 and text[at] in _SPECIFIERS and self._starts_with_type(at)
         if grouped and not self._is_type(text[at]):
             # ``change(Mode);`` and ``change(*Mode);``
             return False
-        while at > 1 and text[at - 1] == "::" and _WORD.fullmatch(text[at - 2]):
-            at -= 2
+        while at > 1 and text[at - 1] == "::":
+            scope = self._type_of(at - 2)
+            if not _WORD.fullmatch(text[scope]):
+                break
+            at = scope
         while at >= 0 and _WORD.fullmatch(text[at]):
             if text[at] in ("return", "case", "throw", "new", "goto", "using"):
                 return False
@@ -290,10 +295,18 @@ class EnumNameScopes:
         """Whether a type comes before the specifiers that end at ``at``: ``int const Mode``."""
         while at >= 0 and self.text[at] in _SPECIFIERS:
             at -= 1
-        return at >= 0 and self._is_type(self.text[at])
+        return at >= 0 and self._is_type(self.text[self._type_of(at)])
 
     def _is_type(self, word) -> bool:
-        return bool(_TYPES.fullmatch(word)) or word in self.types
+        return bool(_TYPES.fullmatch(word)) or word in self.types or word in _TYPE_OF
+
+    def _type_of(self, at) -> int:
+        """The index of ``decltype`` for the last bracket of ``decltype(first)`` at ``at``, and ``at`` otherwise."""
+        if at > 0 and self.text[at] == ")":
+            opened = self._opening(at)
+            if opened and self.text[opened - 1] in _TYPE_OF:
+                return opened - 1
+        return at
 
     def _is_later_declarator(self, index) -> bool:
         """Whether the comma before ``index`` separates the variables of a declaration: ``int first, *Mode;``."""
@@ -372,8 +385,19 @@ class EnumNameScopes:
     def _is_declaration(self, at) -> bool:
         """Whether the statement at ``at`` starts with a type and a name: ``int first`` and not ``first = 1``."""
         text = self.text
-        while text[at] in _SPECIFIERS or text[at] in _SCOPE_KEYWORDS + ("typename",):
-            at += 1
+        while True:
+            if text[at] in _ATTRIBUTES or text[at : at + 2] == ["[", "["]:
+                opened = at if text[at] == "[" else at + 1
+                at = self.source.closing(opened) or len(text) - 1
+            elif text[at] in (*_SPECIFIERS, *_SCOPE_KEYWORDS, "typename"):
+                at += 1
+            else:
+                break
+        if text[at] in _TYPE_OF:
+            at = (self.source.closing(at + 1) or len(text)) - 1
+            if text[at + 1 : at + 2] != ["::"]:
+                return True
+            at += 2
         if not _WORD.fullmatch(text[at]) or text[at] in _NOT_TYPES:
             return False
         known = self._is_type(text[at])
