@@ -10,6 +10,8 @@ types the location itself instead, and names the buffer variable whose access th
 
 from __future__ import annotations
 
+import re
+
 from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, VariableNode
 
 __all__ = [
@@ -19,6 +21,7 @@ __all__ = [
     "structured_buffer_atomic_location",
 ]
 
+_VECTOR = re.compile(r"u?int(?:64_t)?[234]")
 # The atomics slangc also declares for float memory (OpAtomicFAddEXT, OpAtomicFMinEXT, OpAtomicFMaxEXT).
 INTEGER_ATOMICS = frozenset({"int", "uint", "int64_t", "uint64_t"})
 FLOAT_ATOMICS = frozenset({"atomicAdd", "atomicExchange", "atomicMin", "atomicMax"})
@@ -47,6 +50,13 @@ def structured_buffer_atomic_location(gen, target, buffer_type):
         node = inner_place(node)
     name = node.name if isinstance(node, (IdentifierNode, VariableNode)) else None
     if not through_member:
-        return name, gen.structured_buffer_element_type(buffer_type)
+        element = gen.structured_buffer_element_type(buffer_type)
+        # ``buf[i][k]`` is one component of the vector ``buf[i]``.
+        vector = getattr(target, "array_expr", None)
+        if isinstance(vector, ArrayAccessNode) and _VECTOR.fullmatch(element or ""):
+            held = gen.expression_result_type(vector)
+            if held and gen.convert_type(held) == element:
+                element = element[:-1]
+        return name, element
     location_type = gen.expression_result_type(target)
     return name, gen.convert_type(location_type) if location_type else None

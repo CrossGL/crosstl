@@ -1036,7 +1036,10 @@ class DirectXNumericConversionMixin:
         owner = target
         while isinstance(owner, MemberAccessNode):
             owner = owner.object_expr
-        if not isinstance(owner, (IdentifierNode, VariableNode)):
+        if (
+            not isinstance(owner, (IdentifierNode, VariableNode))
+            or self.glsl_buffer_block_member_access(target) is not None
+        ):
             stored = hlsl_byte_element_update(self, node, target, operator, value)
             if stored is not None:
                 return stored
