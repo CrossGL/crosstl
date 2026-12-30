@@ -47,7 +47,7 @@ import re
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .dxr_ray_interfaces import declare_dxr_builtin_structs, defined_function_names
-from .hit_objects import makes_hit_objects
+from .hit_objects import names_hit_object
 from .hlsl_ray_interfaces import (
     _CONSTANTS,
     RayInterfaceUnsupportedError,
@@ -320,9 +320,8 @@ def uses_metal_ray_pipeline(program) -> bool:
     return any(is_shader_record_buffer(node) for node in _variables(program)) or any(
         isinstance(node, A.RayTracingOpNode)
         and node.operation in {"TraceRay", "CallShader"}
-        or makes_hit_objects(node)
-        for function in _functions(program)
-        for node in _walk(function)
+        or names_hit_object(node)
+        for node in program.walk()
     )
 
 

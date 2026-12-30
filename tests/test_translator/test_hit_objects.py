@@ -132,6 +132,32 @@ def test_metal_writes_hit_objects_as_structures(tmp_path):
     assert "crossgl_empty_hit().state.hit_kind" in nop
 
 
+@pytest.mark.parametrize("saved", [False, True])
+def test_metal_declares_a_hit_object_without_a_static_call(tmp_path, saved):
+    path = _write(tmp_path, "hit.hlsl", HLSL_HIT_OBJECT)
+    if saved:
+        path = _write(
+            tmp_path,
+            "hit.cgl",
+            crosstl.translate(path, backend="cgl", format_output=False),
+        )
+    metal = crosstl.translate(path, backend="metal", format_output=False)
+    assert "dx::" not in metal
+    assert "CrossGLHitObject obj;" in metal
+    assert "uint r = obj.state.hit_kind;" in metal
+
+
+def test_metal_refuses_a_hit_object_without_a_pipeline(tmp_path):
+    source = HLSL_HIT_OBJECT.replace(
+        '[shader("raygeneration")]', "[numthreads(1,1,1)]"
+    ).replace("dx::HitObject obj;", "dx::HitObject obj = dx::HitObject::MakeNop();")
+    with pytest.raises(
+        HitObjectUnsupportedError, match="ray tracing pipeline"
+    ) as raised:
+        crosstl.translate(_write(tmp_path, "hit.hlsl", source), backend="metal")
+    assert raised.value.code == "project.translate.metal-hit-object-unsupported"
+
+
 def test_metal_refuses_a_hit_object_of_a_ray_query(tmp_path):
     source = """RaytracingAccelerationStructure scene : register(t0);
 RWStructuredBuffer<uint> outp : register(u0);
