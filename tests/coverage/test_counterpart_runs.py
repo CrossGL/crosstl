@@ -64,7 +64,7 @@ def _metal(name: str) -> Feature:
 def _supported_everywhere(monkeypatch):
     monkeypatch.setattr(validators, "available", lambda language, target="": True)
     monkeypatch.setattr(
-        runner, "_native_rejection", lambda feature, language: (feature, "")
+        runner, "_output_verdict", lambda feature, language: (feature, None, None)
     )
 
     def translated(source, suffix, backend, source_backend):

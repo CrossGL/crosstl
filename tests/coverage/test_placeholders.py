@@ -60,7 +60,7 @@ def _accept_everything(monkeypatch, translations):
         runner, "_validated", lambda *args, **kwargs: validators.Verdict(True)
     )
     monkeypatch.setattr(
-        runner, "_native_rejection", lambda feature, language: (feature, "")
+        runner, "_output_verdict", lambda feature, language: (feature, None, None)
     )
     monkeypatch.setattr(
         runner, "translate", lambda source, suffix, backend, _: translations[backend]
