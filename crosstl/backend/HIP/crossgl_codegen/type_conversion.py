@@ -526,6 +526,10 @@ class HipTypeConversionMixin:
         # An enumerator is a constant an array extent can name (``float s[TILE * 2]``).
         declare_enumerators(self.integer_constants, node)
         members = getattr(node, "members", None) or getattr(node, "variants", [])
+        scoped = getattr(node, "is_scoped", False)
+        if scoped:
+            # Its enumerators are in scope in its own initial values, and nowhere else ([dcl.enum]/11).
+            self.push_identifier_name_scope()
         for member in members:
             if isinstance(member, tuple):
                 member_name, member_value = member
@@ -539,11 +543,14 @@ class HipTypeConversionMixin:
                 self.emit(f"{output_member} = {value},")
             else:
                 self.emit(f"{output_member},")
-            if not getattr(node, "is_scoped", False):
-                # An unscoped enumerator is in scope where its enum is ([dcl.enum]/11), and CrossGL names every
-                # enumerator through its enum: ``Low`` reads ``Mode::Low``. A later declaration of ``Low`` hides it.
-                self.register_enumerator_name(member_name, f"{name}::{output_member}")
+            # An unscoped enumerator is in scope where its enum is ([dcl.enum]/11), and CrossGL names every
+            # enumerator through its enum: ``Low`` reads ``Mode::Low``. A later declaration of ``Low`` hides it.
+            self.register_enumerator_name(
+                member_name, output_member if scoped else f"{name}::{output_member}"
+            )
 
+        if scoped:
+            self.pop_identifier_name_scope()
         self.indent_level -= 1
         self.emit("};")
 

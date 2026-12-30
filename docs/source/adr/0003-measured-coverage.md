@@ -238,7 +238,12 @@ its own block of 64 words. The host checks these masks against the binary32 inpu
 crediting the translation. A bad reference leaves the result unmeasured and directs the probe report
 to the first mismatched lane and component.
 
-On lavapipe the Rust scalar and Vec3 mask probes use these same boundaries. The Rust normal
+The GLSL and Rust comparisons of two float triples use the same three output blocks. Each
+component sees the two signs of zero, equal nonzero values and adjacent binary32 values.
+After the first nine values, the input stays random. The host checks each comparison so it
+can detect a strict comparison replaced by an inclusive one even when both shaders agree.
+
+On lavapipe the Rust scalar and Vec3 probes use the same classification boundaries. The Rust normal
 and subnormal checks also use both ends of the subnormal range. Vec3, Quat and Mat4 reductions
 read overlapping windows of 3, 4 or 16 floats starting at the invocation index. Isolated NaNs
 and infinities exercise every component of those windows. The expected result of `is_nan`

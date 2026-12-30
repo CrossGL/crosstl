@@ -6,6 +6,7 @@ arguments in ``bfloat(...)`` and declared 8- and 16-bit integer references in th
 (``constant uint&`` for a ``constant uchar&`` buffer), and both outputs failed to compile.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -92,3 +93,20 @@ def test_widened_program_scope_constant_cannot_bind_a_buffer_reference(tmp_path)
 
     assert refusal.value.code == "project.translate.metal-lowering-unsupported"
     assert "argument 2 of 'bump' is a program-scope uchar object" in str(refusal.value)
+
+
+def test_a_subscript_that_converts_its_index_is_copied_in_and_out(tmp_path):
+    path = tmp_path / "unit.cgl"
+    path.write_text(
+        "shader main {\n    buffer float* data;\n    compute {\n        layout(local_size_x = 1) in;\n"
+        "        void bump(inout float x) { x += 1.0; }\n"
+        "        void main() { int i = int(gl_GlobalInvocationID.x); bump(data[uint(i)]); bump(data[max(i, 3)]); }\n"
+        "    }\n}\n"
+    )
+    output = crosstl.translate(str(path), backend="metal", format_output=False)
+
+    for index in ("uint(i)", "max(i, 3)"):
+        held = re.search(rf"(\w+) = {re.escape(index)};", output)
+        assert held, output
+        assert output.count(f"data[{held[1]}]") == 2, output
+    _compile(tmp_path, output)

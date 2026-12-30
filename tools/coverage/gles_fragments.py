@@ -4,7 +4,7 @@ import ctypes
 import re
 from contextlib import ExitStack
 
-from . import gles_draw, gles_fragment_textures
+from . import gles_draw, gles_fragment_textures, gles_views
 from .model import Param, Signature, Type
 
 _U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
@@ -18,10 +18,16 @@ _CLEAR = (-8.0, -7.0, -6.0, -5.0)
 _POINTS, _TRIANGLES = 0, 4
 
 
+def _qualifier(fragment):
+    return "" if "CROSSGL_LOCATION(0)" in fragment else "layout(location = 0) "
+
+
 def _vertex(fragment, name):
     """Match the actual ES varying. CROSSGL_LOCATION is empty outside SPIR-V builds."""
     version = fragment.splitlines()[0]
-    qualifier = "" if "CROSSGL_LOCATION(0)" in fragment else "layout(location = 0) "
+    qualifier = _qualifier(fragment)
+    if name == "view-index":
+        version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
     if name == "flat-interpolation":
         qualifier += "flat "
     if name == "point-coordinate":
@@ -49,7 +55,10 @@ void main() {{
 
 def _program(driver, stack, fragment, name):
     vertex = _vertex(fragment, name)
-    program = gles_draw.program(driver, stack, vertex, fragment)
+    geometry = None
+    if name in ("layer", "viewport-index"):
+        geometry = gles_views.geometry(name, _qualifier(fragment))
+    program = gles_draw.program(driver, stack, vertex, fragment, geometry=geometry)
     loc = driver._gl("glGetUniformLocation", _I, _U, ctypes.c_char_p)(
         program, b"reverse"
     )
@@ -68,19 +77,33 @@ def _frames(name):
     return 4 if name == "fragment-depth" else 2
 
 
+def _count(name):
+    if name in gles_views.LAYERED:
+        return gles_views.LAYERS
+    return 2 if name == "multiple-render-targets" else 1
+
+
 def _read(driver, fragment, name, output=False):
     import numpy as np
 
     gl = driver._gl
-    count = 2 if name == "multiple-render-targets" else 1
+    count = _count(name)
     result = np.full((_frames(name), count, _SIDE, _SIDE, 4), np.nan, dtype=np.float32)
     with ExitStack() as stack:
+        if name in gles_views.PROBES:
+            gles_views.prepare(driver, stack, name)
         gles_draw.prepare(driver, stack)
+        if name == "viewport-index":
+            gles_views.narrow_second(gl)
         program, loc = _program(driver, stack, fragment, name)
         sampled = name in gles_fragment_textures.SIGNATURES
         if sampled:
             gles_fragment_textures.bind(driver, stack, program, output)
-        locations = gles_draw.targets(driver, stack, count)
+        texture = None
+        if name in gles_views.LAYERED:
+            texture, locations = gles_views.targets(driver, stack)
+        else:
+            locations = gles_draw.targets(driver, stack, count)
         if name == "fragment-depth":
             gles_draw.depth_columns(driver, stack)
         draw = gl("glDrawArrays", None, _U, _I, _I)
@@ -89,9 +112,13 @@ def _read(driver, fragment, name, output=False):
             if sampled:
                 gles_fragment_textures.upload(driver, draw_index)
             for index in range(count):
+                if texture is not None:
+                    gles_views.select(gl, texture, index)
                 gl("glClearBufferfv", None, _U, _I, _PTR)(
-                    _COLOR, index, (_F * 4)(*_CLEAR)
+                    _COLOR, 0 if texture is not None else index, (_F * 4)(*_CLEAR)
                 )
+            if texture is not None:
+                gles_views.attach(gl, texture, name)
             gl("glUniform1i", None, _I, _I)(loc, reverse)
             if name == "fragment-depth":
                 # Every pixel must pass GL_EQUAL and fail GL_NOTEQUAL.
@@ -100,7 +127,9 @@ def _read(driver, fragment, name, output=False):
                 draw(_POINTS, 0, 1)
             else:
                 draw(_TRIANGLES, 0, 6 if reverse and name == "primitive-id" else 3)
-            for location, image in zip(locations, frame):
+            for index, (location, image) in enumerate(zip(locations, frame)):
+                if texture is not None:
+                    gles_views.select(gl, texture, index)
                 gl("glReadBuffer", None, _U)(location)
                 gl("glReadPixels", None, _I, _I, _I, _I, _U, _U, _PTR)(
                     0, 0, _SIDE, _SIDE, _RGBA, _FLOAT, image.ctypes.data
@@ -119,10 +148,13 @@ def _expected(name):
 
     y, x = np.mgrid[:4, :4].astype(np.float32) + 0.5
     u, v = x / 4, y / 4
-    count = 2 if name == "multiple-render-targets" else 1
+    count = _count(name)
     result = np.full((_frames(name), count, _SIDE, _SIDE, 4), _CLEAR, np.float32)
     # Both depth comparisons with GL_NOTEQUAL leave the clear colour untouched.
     for reverse, frame in enumerate(result[:2]):
+        if name in gles_views.PROBES:
+            gles_views.expected(frame, name, reverse, u, v)
+            continue
         pixels = frame[0, 1:-1, 1:-1]
         pixels[..., 0] = u
         pixels[..., 1] = v
@@ -205,6 +237,7 @@ def derivative_source(name, dialect):
 
 NATIVE_MISMATCH = "native fragment pixels differ from the expected framebuffer"
 PROBES = {
+    **gles_views.PROBES,
     **dict.fromkeys(DERIVATIVES, "function"),
     **dict.fromkeys(gles_fragment_textures.SIGNATURES, "function"),
     "fragment": "stage",
@@ -228,6 +261,8 @@ _EXTRA = re.compile(
 
 def _shape(text, name, output=False):
     versions = {"#version 300 es", "#version 320 es"}
+    if name in gles_views.PROBES and not (name == "view-index" and output):
+        versions = {"#version 320 es"}
     if name in gles_fragment_textures.SIGNATURES:
         versions = {"#version 310 es"} if output else {"#version 320 es"}
         text = gles_fragment_textures.remaining(text, output)
@@ -251,6 +286,8 @@ def _shape(text, name, output=False):
 
 
 def _known(feature):
+    if feature.name in gles_views.PROBES and (feature.spelling or feature.crossgl):
+        return False
     if feature.name in DERIVATIVES:
         return derivative(feature)
     if feature.name in gles_fragment_textures.SIGNATURES:
