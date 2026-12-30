@@ -18,6 +18,8 @@ __all__ = ["drop_static_members"]
 
 # The languages whose generators write a static member as one.
 _KEPT_BY = frozenset({"", "metal", "cgl", "crossgl"})
+# The languages whose generators would write one in a structure that holds nothing else.
+_DROPPED_ALONE = frozenset({"wgsl", "webgpu", "slang"})
 
 
 def _is_constant(member):
@@ -56,7 +58,8 @@ def _names(size):
 
 def drop_static_members(program, target) -> None:
     """Remove the static members of ``program``'s structures that nothing reads."""
-    if str(target or "").lower() in _KEPT_BY:
+    target = str(target or "").lower()
+    if target in _KEPT_BY:
         return
     holders = [
         struct
@@ -70,8 +73,10 @@ def drop_static_members(program, target) -> None:
     }
     for struct in holders:
         needed = read | _write_sizes(struct)
-        struct.members = [
+        members = [
             member
             for member in struct.members
             if member.name in needed or not _is_constant(member)
         ]
+        if members or target in _DROPPED_ALONE:
+            struct.members = members

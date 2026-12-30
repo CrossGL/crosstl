@@ -36,7 +36,6 @@ from ..scoped_enumerators import (
 )
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
 from .support import (
-    MetalScalarAliasResolutionError,
     MetalStaticConstantResolutionError,
 )
 
@@ -689,22 +688,6 @@ class MetalDeclarationMixin:
         address_space = self.address_space_qualifier_prefix(var, is_buffer=is_buffer)
         qualifiers = set(self.effective_declaration_qualifiers(var))
         alias_name = str(getattr(var, "vtype", ""))
-        if (
-            "volatile" in qualifiers
-            and not self.declaration_has_resource_storage(var)
-            and (
-                self.scalar_alias_binding(alias_name) is not None
-                or alias_name in self.local_type_alias_names
-            )
-        ):
-            raise MetalScalarAliasResolutionError(
-                alias_name,
-                "volatile-qualified scalar aliases require resource storage",
-                source_location=getattr(var, "source_location", None)
-                or getattr(
-                    self.current_type_resolution_context, "source_location", None
-                ),
-            )
         resolved_effective_type = self.resolve_type_alias(
             self.effective_metal_variable_type(var)
         )

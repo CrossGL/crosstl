@@ -12,6 +12,9 @@ HEAD = "#include <metal_stdlib>\nusing namespace metal;\n"
 
 # As in Random123, whose typedefs keep `struct`.
 KEYWORDS = HEAD + """
+typedef unsigned char uchar;
+typedef unsigned uint;
+using uint32_t = uint;
 struct words { uint v[4]; };
 typedef struct words counter;
 enum Mode { FIRST = 1, LAST = 5 };

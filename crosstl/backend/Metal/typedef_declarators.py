@@ -16,7 +16,8 @@ declarations the C++ rules make it equal to:
 - a second name of an enumeration is spelled with its first one, since CrossGL aliases name no enumerations;
 - a name for an array type is replaced by the declarator it stands for, ``Weights w[2]`` by ``float w[2][4]`` and
   ``thread Weights& w`` by ``thread float (&w)[4]`` ([dcl.array]), because CrossGL aliases name types without extents.
-  A pointer to it, ``device Weights* w``, is ``device float (*w)[4]``, which :mod:`.array_pointers` lowers.
+  A pointer to it, ``device Weights* w``, is ``device float (*w)[4]``, which :mod:`.array_pointers` lowers;
+- a typedef that repeats one of Metal's own, ``typedef unsigned int uint;`` ([dcl.typedef]/3), is left out.
 
 A use of an array name that has no such spelling, a pointer to a pointer to it or a template argument, is refused with
 :class:`MetalArrayAliasUnsupportedError`; dropping the extents would read or write other elements.
@@ -65,6 +66,21 @@ _USING_NAME = re.compile(
 _TYPEDEF_NAME = re.compile(
     rf"(?<![\w.])typedef\s+(?:enum\s+)?(?P<type>{_IDENT})\s+(?P<name>{_IDENT})\s*;"
 )
+# Metal's own names for integers, each with the plain name of its type.
+_OWN_NAMES = {
+    **dict.fromkeys(("uchar", "uint8_t"), "unsigned char"),
+    **dict.fromkeys(("ushort", "uint16_t"), "unsigned short"),
+    **dict.fromkeys(("uint", "uint32_t"), "unsigned int"),
+    **dict.fromkeys(("ulong", "uint64_t", "size_t"), "unsigned long"),
+    **{"int8_t": "signed char", "int16_t": "short", "int32_t": "int"},
+    **dict.fromkeys(("int64_t", "ptrdiff_t"), "long"),
+}
+_REPEATED = re.compile(
+    r"(?<![\w.])(?:typedef\s+(?P<type>\w[\w\s]*?)\s+(?P<name>{names})\s*;"
+    r"|using\s+(?P<alias>{names})\s*=\s*(?P<aliased>\w[\w\s]*?)\s*;)".replace(
+        "{names}", "|".join(_OWN_NAMES)
+    )
+)
 _SPECIFIERS = re.compile(
     r"(?:\b(?:const|volatile|constexpr|static|thread|threadgroup|device|constant|mutable)\b\s*)*$"
 )
@@ -81,6 +97,7 @@ _ARRAY_USE = re.compile(
 
 def normalize_typedef_declarators(code: str) -> str:
     """Return ``code`` with one plain declarator per typedef and without names for array types."""
+    code = _without_repeated_names(code)
     if (
         _TYPEDEF.search(code) is None
         and _USING_ARRAY.search(code) is None
@@ -88,6 +105,33 @@ def normalize_typedef_declarators(code: str) -> str:
     ):
         return code
     return _expand_array_names(_rename_enumeration_aliases(_split_typedefs(code)))
+
+
+def _without_repeated_names(code: str) -> str:
+    if _REPEATED.search(code) is None:
+        return code
+    pieces: list[str] = []
+    cursor = 0
+    for match in _REPEATED.finditer(mask_comments_and_literals(code)):
+        name = match["name"] or match["alias"]
+        if _plain_integer(match["type"] or match["aliased"]) == _OWN_NAMES[name]:
+            pieces += [code[cursor : match.start()], "\n" * match.group().count("\n")]
+            cursor = match.end()
+    return "".join([*pieces, code[cursor:]])
+
+
+def _plain_integer(spelling: str) -> str:
+    """The plain name of the integer type ``spelling``: ``unsigned int`` for ``unsigned`` and ``uint32_t``."""
+    words = spelling.split()
+    if len(words) == 1 and words[0] in _OWN_NAMES:
+        return _OWN_NAMES[words[0]]
+    sizes = [word for word in words if word in ("char", "short", "long")]
+    sign = [word for word in words if word == "unsigned"]
+    if set(words) - {"char", "short", "long", "int", "signed", "unsigned"}:
+        return spelling
+    if sizes == ["char"] and "signed" in words:
+        sign = ["signed"]
+    return " ".join([*sign, *(sizes or ["int"])])
 
 
 def _split_typedefs(code: str) -> str:

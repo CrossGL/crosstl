@@ -10,7 +10,10 @@
   buffers at the wrong bytes, and SPIR-V and OpenCL C output refused such a structure in a constant buffer.
 - Metal input reads a structure specialized for one type that has members of its own, `template <> struct Cell<int> {
   int value; int extra[2]; };`, and types named with their keyword, `const device struct Ray* rays` or `typedef struct
-  Ray ray_t;`. Random123's Metal kernels translate to every target.
+  Ray ray_t;`. A typedef that repeats one of Metal's own, `typedef unsigned int uint;`, is left out. Random123's Metal
+  kernels translate to every target.
+- A parameter or local that is `volatile` through a scalar alias, `volatile const u32 x`, is read, and Metal output
+  keeps the qualifier.
 - A Metal source that stops with `#error` unless the host defines a macro is translated with the macros it is given, and
   `__METAL_MACOS__` is defined unless the host defines `__METAL_IOS__`.
 - GLSL and Metal output rename a variable with the name of a structure that is used after it.
