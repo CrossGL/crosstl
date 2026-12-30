@@ -224,6 +224,7 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
         "tests/test_translator/test_metal_double_conversions.py::test_metal_conversions",
         "tests/test_translator/test_metal_double_conversions.py::test_integer_rounding_and_truncation",
         "tests/test_translator/test_metal_double_half_conversions.py::test_half_conversion_boundaries_on_metal",
+        "tests/test_translator/test_metal_integer_reciprocals.py::test_integer_reciprocal_on_metal",
         "tests/test_translator/test_metal_double_float_casts.py::test_fp8_double_boundaries_on_metal",
         "tests/test_translator/test_metal_bound_array_widths.py::test_reverse_six_elements_without_touching_padding",
     }
