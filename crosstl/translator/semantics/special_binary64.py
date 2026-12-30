@@ -589,6 +589,10 @@ def _bessel(order, second):
             infinite = "0.0"
     else:
         zero += f"\n    if (a <= 0.0) {{\n        return a == 0.0 ? -{_INFINITY} : {_NAN};\n    }}"
+        if order:
+            # Here 1/a overflows but the leading term -2/(pi*a) can still fit.
+            # All terms of order a*log(a) or smaller round away at this scale.
+            zero += f"\n    if (a <= {constant(2.0**-1024)}) {{\n        return -{_TWO_OVER_PI} / a;\n    }}"
         near = (
             f"{_TWO_OVER_PI} * log(a) * {{p}}first0(a) + {{p}}second0(a)"
             if order == 0
