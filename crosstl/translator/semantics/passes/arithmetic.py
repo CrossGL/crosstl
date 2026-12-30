@@ -26,6 +26,7 @@ from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..literal_arguments import type_literal_arguments
 from ..lower import Lowerer
+from ..metal_double_calls import drop_unused_double_overloads
 from ..metal_double_copies import copy_double_words
 from ..metal_integer_reciprocals import preserve_integer_reciprocals
 from ..mixed_operands import widen_mixed_operands
@@ -77,7 +78,15 @@ def run(program, report, entry_point=None) -> None:
     narrow_double_arithmetic(program, report.target)
     if report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
-    rename_small_overloads(program, report.target)
+    copies_doubles = (
+        report.target == "metal"
+        and report.source in {"cuda", "hip"}
+        and report.may_use_part("double", "f64")
+    )
+    if copies_doubles:
+        # An overload that nothing calls does not keep the others from being told apart.
+        drop_unused_double_overloads(program)
+    rename_small_overloads(program, report.target, report.source)
     legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
@@ -123,9 +132,5 @@ def run(program, report, entry_point=None) -> None:
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
     preserve_integer_reciprocals(program, report)
-    if (
-        report.target == "metal"
-        and report.source in {"cuda", "hip"}
-        and report.may_use_part("double", "f64")
-    ):
+    if copies_doubles:
         copy_double_words(program, report.source)
