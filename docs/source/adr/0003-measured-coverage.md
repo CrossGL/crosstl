@@ -663,6 +663,15 @@ group count as well. Each direct or helper probe needs both readbacks, all 64
 input and output words and eight untouched guards. Failed native checks and
 missing companions leave the existing cell unmeasured.
 
+The OpenCL C and ES compute-stage pair copies 64 distinct words, including
+both signs of zero. The helper pairs read the global invocation ID, pass a
+buffer through nested calls or update an element twice. A separate host
+calculation checks every lane before comparing the unmodified translation.
+The target template bounds the accesses and never supplies a result. A
+translated OpenCL helper that accepts a generic pointer to a global element
+requires the device's optional generic address space support. Without it
+the pair receives no execution credit.
+
 The paired shared-memory probes also retain their original single-invocation
 program. A second translation runs 32 groups of two invocations. Each lane writes
 one private part of a shared tile, synchronizes, and reads its peer's element.

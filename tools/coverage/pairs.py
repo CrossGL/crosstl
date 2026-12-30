@@ -38,6 +38,7 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    gles_opencl_calls,
     gles_opencl_exchange,
     gles_opencl_ids,
     gles_opencl_shared,
@@ -737,6 +738,9 @@ def _direct_compute(row, probe):
         )
     if templates or feature.name in gles_opencl_ids.NAMES:
         companion, error = _workgroup_programs(feature, row.into, probe)
+    elif feature.name in gles_opencl_calls.GROUPS:
+        target = probes.build(replace(feature, language=row.into), row.into)
+        templates = (target.source, "")
     return replace(
         row,
         direct=model.DirectCompute(feature, probe.source, companion, error, templates),

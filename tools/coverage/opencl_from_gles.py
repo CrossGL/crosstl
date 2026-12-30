@@ -94,7 +94,7 @@ def _bounded(source, names, name="", *, wide=False, template=None):
             and tuple(names) == records.LAYOUTS[name].inputs
             and records.kernel(source, name, native=False)
         )
-    if name in exchanges.GROUPS:
+    if name in exchanges.LANE_PROBES:
         return names == [exchanges.input_name(name, wide)] and exchanges.safe(
             source, name, "opencl", wide, template
         )
@@ -165,6 +165,17 @@ def dispatch(queue, job, name, started):
     if not _bounded(source, names, name, wide=wide, template=job.get("template")):
         return {"unrun": "unverified OpenCL kernel arguments or storage indexing"}
     check = profile(name)
+    if name == "buffer-element-argument" and "void grow(float* x," in source:
+        # A generic pointer can name global memory only on devices with
+        # that optional OpenCL C 3.0 feature. The ES side still ran.
+        try:
+            generic = getattr(queue.device, "generic_address_space_support", False)
+        except cl.Error as error:
+            return {
+                "unrun": f"cannot verify OpenCL generic address space support: {error}"
+            }
+        if not generic:
+            return {"unrun": "device lacks OpenCL generic address space support"}
     if check is opencl_es_unsigned:
         try:
             opencl_atomics.check_layout(queue.context, unsigned=True)
@@ -220,7 +231,7 @@ def _unverified(row, native, *, wide=False):
         expected = records.samples(row.feature.name, from_es=True)[1]
     if row.feature.name in gles_opencl_atomics.CELLS:
         expected = gles_opencl_atomics.cell_samples(row.feature.name)[1]
-    if row.feature.name in exchanges.GROUPS:
+    if row.feature.name in exchanges.LANE_PROBES:
         expected = exchanges.samples(row.feature.name, wide)[1]
     if row.feature.name in ids.NAMES:
         expected = ids.samples(row.feature.name, wide)[1]

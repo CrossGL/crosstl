@@ -10,6 +10,7 @@ from . import (
     gles_opencl_atomics,
 )
 from . import gles_opencl_buffers as records
+from . import gles_opencl_calls as calls
 from . import gles_opencl_functions
 from . import gles_opencl_ids as ids
 from . import gles_opencl_shared as exchanges
@@ -47,11 +48,14 @@ def _construct(feature):
 
 
 RESOURCES = records.GROUPS | uniforms.GROUPS
-COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.GROUPS | RESOURCES
+COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.LANE_PROBES | RESOURCES
 
 
 def _known(feature):
-    category = "resource" if feature.name in RESOURCES else "compute"
+    if feature.name in calls.GROUPS:
+        category = calls.category(feature.name)
+    else:
+        category = "resource" if feature.name in RESOURCES else "compute"
     return feature.name in COMPUTE and feature == Feature(
         feature.language, category, feature.name, None, group=COMPUTE[feature.name]
     )
@@ -151,7 +155,7 @@ def _interface(source, name, *, wide=False):
     if name in records.GROUPS:
         layout = records.LAYOUTS[name]
         return layout.inputs, layout.output
-    if name in exchanges.GROUPS:
+    if name in exchanges.LANE_PROBES:
         return (exchanges.input_name(name, wide),), "float"
     if name in gles_opencl_atomics.CELLS:
         return ("iin",), "float"
@@ -195,7 +199,7 @@ def _inputs(names, name, *, wide=False, from_es=False):
         buffers, _ = gles_opencl_functions.samples(name)
     elif name in gles_opencl_atomics.CELLS:
         buffers = [gles_opencl_atomics.cell_samples(name)[0]]
-    elif name in exchanges.GROUPS:
+    elif name in exchanges.LANE_PROBES:
         buffers = [exchanges.samples(name, wide)[0]]
     elif name in ids.NAMES:
         buffers = [ids.samples(name, False)[0]]
@@ -219,7 +223,7 @@ def _expected(feature, values, *, wide=False):
         return np.array_equal(records.samples(feature.name)[1], values)
     if feature.name in gles_opencl_atomics.CELLS:
         return np.array_equal(gles_opencl_atomics.cell_samples(feature.name)[1], values)
-    if feature.name in exchanges.GROUPS:
+    if feature.name in exchanges.LANE_PROBES:
         return np.array_equal(exchanges.samples(feature.name, wide)[1], values)
     if feature.name in ids.NAMES:
         return np.array_equal(ids.samples(feature.name, wide)[1], values)
@@ -257,9 +261,11 @@ def reference(queue, source, name, *, wide=False, template=None):
             wide or not records.kernel(source, name, native=True)
         ):
             return {"unrun": "unverified native OpenCL storage layout or indexing"}
-        if name in exchanges.GROUPS and not exchanges.safe(
+        if name in exchanges.LANE_PROBES and not exchanges.safe(
             source, name, "opencl", wide, template, native=True
         ):
+            if name in calls.GROUPS:
+                return {"unrun": "unverified native OpenCL helper or stage"}
             return {"unrun": "unverified native OpenCL exchange"}
         if name in uniforms.GROUPS:
             if wide or not uniforms.layout.kernel(source, name, native=True):
@@ -311,7 +317,7 @@ def dispatch(driver, identity, job):
         if not valid:
             return {"version": version, "wrong": execution.REBOUND}
         return _read_es(job, version)
-    if name in exchanges.GROUPS:
+    if name in exchanges.LANE_PROBES:
         if (
             job["first_binding"] != 0
             or output != "float"
@@ -325,6 +331,12 @@ def dispatch(driver, identity, job):
                 native=job.get("native", False),
             )
         ):
+            if name in calls.GROUPS:
+                if not job.get("native") and calls.rebound(
+                    source, name, job.get("template")
+                ):
+                    return {"version": version, "wrong": execution.REBOUND}
+                return {"unrun": "unverified ES helper or stage"}
             return {"unrun": "unverified ES workgroup or shared storage"}
         return _read_es(job, version)
     types = {"iin": "int", "fin": "float", "uin": "uint", "outp": output}
@@ -517,7 +529,7 @@ def _launch(items, root, *, wide=False):
                 reason = record.get("unrun") or "no native OpenCL readback"
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
             elif not _expected(row.feature, record["words"], wide=wide):
-                kind = "storage" if row.feature.name in RESOURCES else "scalar"
+                kind = "storage" if row.feature.category == "resource" else "scalar"
                 yield i, replace(
                     row,
                     unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the {kind} probe.",
