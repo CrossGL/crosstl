@@ -13,6 +13,7 @@ from . import gles_opencl_buffers as records
 from . import gles_opencl_calls as calls
 from . import gles_opencl_functions
 from . import gles_opencl_ids as ids
+from . import gles_opencl_images as images
 from . import gles_opencl_shared as exchanges
 from . import gles_opencl_uniforms as uniforms
 from . import opencl_atomics, opencl_compute, webgl
@@ -47,7 +48,7 @@ def _construct(feature):
     )
 
 
-RESOURCES = records.GROUPS | uniforms.GROUPS
+RESOURCES = records.GROUPS | uniforms.GROUPS | images.GROUPS
 COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.LANE_PROBES | RESOURCES
 
 
@@ -157,6 +158,8 @@ def _per_invocation(body):
 def _interface(source, name, *, wide=False):
     if name in uniforms.GROUPS:
         return uniforms.inputs(name), "float"
+    if name in images.GROUPS:
+        return ("fin",), "float"
     if name in records.GROUPS:
         layout = records.LAYOUTS[name]
         return layout.inputs, layout.output
@@ -202,6 +205,8 @@ def _count(name):
 
     if name in uniforms.GROUPS:
         return uniforms.UPLOADS * THREADS
+    if name in images.GROUPS:
+        return len(images.expected(name))
     if name in records.GROUPS:
         return THREADS * records.LAYOUTS[name].words
     if name == "fract":
@@ -256,6 +261,8 @@ def _expected(feature, values, *, wide=False):
 
     from . import execution
 
+    if feature.name in images.GROUPS:
+        return np.array_equal(images.expected(feature.name), values)
     if feature.name in uniforms.GROUPS:
         return np.array_equal(uniforms.samples(feature.name, False)[-1], values)
     if feature.name in records.GROUPS:
@@ -321,7 +328,13 @@ def reference(queue, source, name, *, wide=False, template=None):
             if name in calls.GROUPS:
                 return {"unrun": "unverified native OpenCL helper or stage"}
             return {"unrun": "unverified native OpenCL exchange"}
-        if name in uniforms.GROUPS:
+        if name in images.GROUPS:
+            if wide or not images.kernel(source, name, native=True):
+                return {"unrun": "unverified native OpenCL image layout or indexing"}
+            if not images.available(queue.device, name):
+                return {"unrun": f"device lacks OpenCL image support for {name}"}
+            result = images.cl_launch(queue, source, name, native=True)
+        elif name in uniforms.GROUPS:
             if wide or not uniforms.layout.kernel(source, name, native=True):
                 return {"unrun": "unverified native OpenCL uniform layout or indexing"}
             result = uniforms.cl_launch(queue, source, name, native=True)
@@ -362,6 +375,8 @@ def dispatch(driver, identity, job):
         return {"version": version, "wrong": execution.REJECTED, "log": linked["log"]}
     output = job["output"]
     name, wide = job["feature"], job.get("wide", False)
+    if name in images.GROUPS:
+        return images.es_launch(driver, job, version)
     if name in uniforms.GROUPS:
         return uniforms.es_launch(job, version)
     if name in records.GROUPS:

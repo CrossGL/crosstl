@@ -285,18 +285,37 @@ def _kernel(queue, source):
 def _dispatch(
     queue, source, inputs, initial, local_size=1, *, grid=None, by_value=None
 ):
-    import numpy as np
-    import pyopencl as cl
-
     from . import execution
 
-    output = initial.copy()
-    flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
-    buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
+    output, buffers = _prepare_buffers(queue, inputs, initial)
     kernel = _kernel(queue, source)
     global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
     arguments = buffers if by_value is None else [*buffers, by_value]
     kernel(queue, global_shape, local_shape, *arguments)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _run_buffers(queue, kernel, inputs, initial, grid, *, prefix=(), suffix=()):
+    """Launch with the image arguments on the declared side of the buffers."""
+    output, buffers = _prepare_buffers(queue, inputs, initial)
+    kernel(queue, *grid, *prefix, *buffers, *suffix)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _prepare_buffers(queue, inputs, initial):
+    import pyopencl as cl
+
+    output = initial.copy()
+    flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
+    buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
+    return output, buffers
+
+
+def _read_buffers(queue, inputs, initial, output, buffers):
+    """Read the full output and check every input and trailing guard."""
+    import numpy as np
+    import pyopencl as cl
+
     cl.enqueue_copy(queue, output, buffers[-1]).wait()
     for data, buf in zip(inputs, buffers[:-1]):
         after = np.empty_like(data)
