@@ -94,6 +94,7 @@ class WGSLProgramSectionMixin:
     ):
         """Reset every per-program table before a new module is generated."""
         self._workgroup_size_overrides = WorkgroupSizeOverrides(ast)
+        self.expression_effects = LazyExpressionEffects(ast)
         self.pure_user_function_names = pure_user_function_names(
             node for node in walk_ast_values(ast) if isinstance(node, FunctionNode)
         )

@@ -15,9 +15,12 @@ such a template at the arguments of each reached call, as it does for the templa
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
+from functools import lru_cache
 from typing import Any, Mapping, NamedTuple, Sequence
 
 from .array_element_receivers import array_extents_at
+from .identifier_index import identifier_index
 from .struct_instance_parameters import template_parameter_list
 
 __all__ = [
@@ -38,7 +41,15 @@ _SUBSCRIPT = re.compile(r"(?P<array>.+?)\s*\[[^\[\]]*\]", re.DOTALL)
 _QUALIFIERS = re.compile(r"[*&]|\b(?:const|thread|device|constant|threadgroup)\b")
 _LIST_START = re.compile(r"(.*?[\w>])\s+[A-Za-z_]\w*\s*(?:\[|=|,)", re.DOTALL)
 _EXTENTS = re.compile(r"(?:\s*\[[^\[\]]*\])+\s*$")
+_BRACKET = re.compile(r"\s*(?=\[)")
+_REFERENCE_START = re.compile(r"\(\s*&\s*\Z")
+_REFERENCE_END = re.compile(r"\s*\)\s*(?=\[)")
+_COMMA = re.compile(r"\s*,")
+_NESTING = re.compile(r"[{}()]")
+_BRACE = re.compile(r"[{}]")
 _LAST_WORD = re.compile(r"(?:([A-Za-z_]\w*)|>)\s*$")
+# Characters that make the name behind them a part of another word or a member.
+_JOINED = frozenset("0123456789.")
 # Words that stand before the use of an array where a declaration has its type.
 _STATEMENT_WORDS = frozenset({"return", "else", "do", "case", "goto", "typename"})
 
@@ -150,31 +161,85 @@ def _counted(preprocessor, code, position, extents):
 
 def _declared_array(preprocessor, masked, name, position):
     """The array ``name`` that is visible at ``position``, or ``None``."""
-    declarator = re.compile(
-        rf"(?P<reference>\(\s*&\s*{name}\s*\)|(?<![\w.]){name})\s*(?=\[)"
-    )
-    for match in reversed(list(declarator.finditer(masked, 0, position))):
-        element = _declared_type(masked, match)
-        if element is None or not _visible(
-            preprocessor, masked, match.start(), position
-        ):
+    for declaration in _array_declarations(masked).before(name, position):
+        if not declaration.visible_at(position):
             continue
         # ``[[buffer(1)]]`` behind the declarator is no length.
         extents = [
             extent
-            for extent in array_extents_at(masked, match.end())
+            for extent in array_extents_at(masked, declaration.end)
             if not extent.startswith("[")
         ]
         if extents and not extents[0]:
-            extents[0] = _initialized_length(preprocessor, masked, match.end())
-        element = preprocessor._normalize_inferred_type(element)
+            extents[0] = _initialized_length(preprocessor, masked, declaration.end)
+        element = preprocessor._normalize_inferred_type(declaration.element)
         return ArrayArgument(extents, element or None) if all(extents) else None
     return None
 
 
-def _declared_type(masked, match):
-    """The type that stands before the name that ``match`` found, or ``None`` if that name is no declaration."""
-    statement = masked[_statement_start(masked, match.start()) : match.start()]
+class _ArrayDeclaration:
+    """A declarator ``name[`` or ``(&name)[`` of ``masked`` from ``start``, whose bracket is at ``end``."""
+
+    __slots__ = ("_masked", "_scope", "element", "end", "start")
+
+    def __init__(self, masked, start, end, element):
+        self._masked, self._scope = masked, None
+        self.start, self.end, self.element = start, end, element
+
+    def visible_at(self, position):
+        """Whether the block or function that holds the declaration holds the later ``position`` too."""
+        if self._scope is None:
+            self._scope = list(_scope(self._masked, self.start))
+        return any(first <= position < last for first, last in self._scope)
+
+
+class _ArrayDeclarations:
+    """The array declarations of one text, looked up once for each name."""
+
+    def __init__(self, masked):
+        self.masked = masked
+        self.of_name = {}
+
+    def before(self, name, position):
+        """The declarations of ``name`` that end before ``position``, the last one first."""
+        if name not in self.of_name:
+            found = list(self._find(name))
+            self.of_name[name] = [declaration.end for declaration in found], found
+        ends, declarations = self.of_name[name]
+        return reversed(declarations[: bisect_left(ends, position)])
+
+    def _find(self, name):
+        masked = self.masked
+        for start, _name in identifier_index(masked).places([name]):
+            subscript = _BRACKET.match(masked, start + len(name))
+            if subscript is not None and masked[start - 1 : start] not in _JOINED:
+                reference = None
+            else:
+                subscript = _REFERENCE_END.match(masked, start + len(name))
+                reference = _REFERENCE_START.search(masked, max(0, start - 80), start)
+                if subscript is None or reference is None:
+                    continue
+                start = reference.start()
+            element = _declared_type(masked, start)
+            if element is not None:
+                yield _ArrayDeclaration(masked, start, subscript.end(), element)
+
+
+# A round of the materialization asks about one text, and the next round about another one.
+_array_declarations = lru_cache(maxsize=4)(_ArrayDeclarations)
+
+
+def _declared_type(masked, start):
+    """The type that stands before the declarator at ``start``, or ``None`` if a use of the name stands there."""
+    before = start
+    while before and masked[before - 1].isspace():
+        before -= 1
+    last = masked[before - 1 : before]
+    if not (last.isalnum() or last and last in "_>,"):
+        return None
+    if masked.endswith("->", 0, before):
+        return None
+    statement = masked[_statement_start(masked, start) : start]
     # ``float a[4], b[2];``: the type stands before the first name of the list.
     while statement.rstrip().endswith(","):
         first = _LIST_START.match(statement)
@@ -189,47 +254,63 @@ def _declared_type(masked, match):
 
 def _statement_start(masked, position):
     """Where the statement of ``position`` starts; the lists of the declarators before it belong to it."""
-    depth = 0
-    for index in range(position - 1, -1, -1):
-        character = masked[index]
-        if character == "}":
+    depth, index = 0, position
+    while True:
+        # The nearest of the three, each looked for behind the one before.
+        end = index
+        index = masked.rfind(";", 0, end)
+        index = max(index, masked.rfind("{", index + 1, end))
+        index = max(index, masked.rfind("}", index + 1, end))
+        if index < 0:
+            return 0
+        if masked[index] == "}":
             # Only a list is followed by the next declarator.
-            if not depth and not masked[index + 1 : position].lstrip().startswith(","):
+            if not depth and _COMMA.match(masked, index + 1, position) is None:
                 return index + 1
             depth += 1
-        elif character == "{":
+        elif masked[index] == "{":
             if not depth:
                 return index + 1
             depth -= 1
-        elif character == ";" and not depth:
+        elif not depth:
             return index + 1
-    return 0
 
 
-def _visible(preprocessor, masked, declared, position):
-    """Whether the block or function that holds the declaration at ``declared`` holds ``position`` too."""
+def _scope(masked, declared):
+    """The spans of ``masked`` that see the declaration at ``declared``."""
     braces = parentheses = 0
-    for index in range(declared, position):
-        character = masked[index]
+    for match in _NESTING.finditer(masked, declared):
+        character, index = match.group(), match.start()
         if character == "{":
             braces += 1
         elif character == "}":
             braces -= 1
             if braces < 0:
-                return False
+                yield declared, index + 1
+                return
         elif character == "(":
             parentheses += 1
-        elif character == ")":
+        else:
             parentheses -= 1
             if parentheses < 0:
                 # A parameter: its function's body follows the list.
+                yield declared, index + 1
                 body = masked.find("{", index)
-                end = masked.find(";", index)
-                if body < 0 or 0 <= end < body:
-                    return False
-                close = preprocessor._find_matching_delimiter(masked, body, "{", "}")
-                return close is not None and body < position < close
-    return True
+                end = masked.find(";", index, body + 1)
+                if body >= 0 and end < 0:
+                    yield body + 1, _block_end(masked, body)
+                return
+    yield declared, len(masked) + 1
+
+
+def _block_end(masked, start):
+    """Where the block that opens at ``start`` closes; ``start`` if it does not."""
+    depth = 0
+    for match in _BRACE.finditer(masked, start):
+        depth += 1 if match.group() == "{" else -1
+        if not depth:
+            return match.start()
+    return start
 
 
 def _initialized_length(preprocessor, masked, position):

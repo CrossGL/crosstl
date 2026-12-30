@@ -185,6 +185,27 @@ def replaced(node, **fields):
 class WGSLValueSideEffectsMixin:
     """Statement lowering for side effects used as values; see the module docstring."""
 
+    # The names that the expressions of the program read and write, with those of the functions they call.
+    expression_effects = None
+
+    def runs_too_early(self, later, earlier):
+        """Whether ``earlier``, which the source evaluates first, has to be kept before the changes in ``later`` run."""
+        if changes_value(later, earlier):
+            return True
+        if self.expression_effects is None or not any(
+            isinstance(node, FunctionCallNode)
+            for operand in (later, earlier)
+            for node in operand.walk()
+        ):
+            return False
+        reads, writes = self.expression_effects.of(earlier)
+        for change in later.walk():
+            if is_value_side_effect(change):
+                read, written = self.expression_effects.of(change)
+                if written & (reads | writes) or read & writes:
+                    return True
+        return False
+
     def lower_value_side_effects(self, stmt):
         """The statements that replace ``stmt``, or None when it needs no lowering."""
         if isinstance(stmt, ExpressionStatementNode):
@@ -343,7 +364,7 @@ class WGSLValueSideEffectsMixin:
         if isinstance(expr, BinaryOpNode):
             left = hoist(expr.left, prelude, conditional)
             right_conditional = conditional or expr.operator in SHORT_CIRCUIT_OPERATORS
-            if not right_conditional and changes_value(expr.right, expr.left):
+            if not right_conditional and self.runs_too_early(expr.right, expr.left):
                 left = self._saved_operand(expr, 0, left, prelude)
             right = hoist(expr.right, prelude, right_conditional)
             return replaced(expr, left=left, right=right)
@@ -366,7 +387,7 @@ class WGSLValueSideEffectsMixin:
                 for index, earlier in enumerate(expr.arguments[: len(arguments)]):
                     if index in saved or conditional:
                         continue
-                    if changes_value(argument, earlier):
+                    if self.runs_too_early(argument, earlier):
                         arguments[index] = self._saved_operand(
                             expr, index, arguments[index], prelude
                         )

@@ -7,10 +7,8 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import (
-    RowMajorMemberError,
-    StructuredLayoutUnsupportedError,
-)
+from crosstl.translator.semantics import RowMajorMemberError
+from tests.kernel_value_helpers import kernel_values
 
 STRUCT = """shader P {
     struct S {
@@ -100,11 +98,56 @@ def test_spirv_and_wgsl_declare_the_transpose(tmp_path, backend):
     assert "Transpose" in code if backend == "vulkan" else "transpose(" in code
 
 
-def test_hlsl_refuses_a_row_major_member_whose_rows_std430_pads(tmp_path):
+VALUES = """shader P {
+    struct S { mat2x3 a; @row_major mat3x2 b; @row_major mat2 c[2]; };
+    RWStructuredBuffer<S> sb @binding(1);
+    RWStructuredBuffer<float> o @binding(2);
+    compute {
+        layout(local_size_x = 1) in;
+        void main() {
+            uint i = uint(o[7]);
+            S s = sb[0];
+            mat3x2 whole = s.b;
+            vec2 column = sb[1].b[2];
+            o[0] = whole[2][1];
+            o[1] = column.y;
+            o[2] = sb[1].b[i + 1][i];
+            o[3] = sb[1].c[1][1][0];
+            o[4] = s.a[1][2];
+            vec2 product = s.b * vec3(1.0, 2.0, 3.0);
+            o[5] = product.x;
+            o[6] = product.y;
+            sb[0].b = whole + whole;
+            sb[0].b[2][1] = 7.0;
+            sb[1].b[i + 1] = vec2(8.0, 9.0);
+            sb[1].c[0][0][1] = 5.0;
+            sb[1].b[0] += column;
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["directx", "slang", "vulkan", "opengl", "wgsl"])
+def test_a_row_major_member_whose_rows_std430_pads(tmp_path, target):
     # std430 stores the row-major mat3x2 'b' as two vec3 rows 16 bytes apart (32 bytes); an HLSL structured
-    # buffer packs 'row_major float2x3' into 24, so declaring the struct as it is would read other bytes.
-    with pytest.raises(StructuredLayoutUnsupportedError, match="structured buffer sb"):
-        _translate(tmp_path, STRUCT, "directx")
+    # buffer packs 'row_major float2x3' into 24, so HLSL output holds the buffer as words.
+    before = [float(value) for value in range(1, 49)]
+    after = list(before)
+    for index, value in {
+        **{8: 18.0, 9: 20.0, 10: 22.0, 12: 26.0, 13: 28.0, 14: 7.0},
+        **{32: 68.0, 33: 8.0, 36: 76.0, 37: 9.0, 42: 5.0},
+    }.items():
+        after[index] = value
+    assert kernel_values(
+        tmp_path,
+        VALUES,
+        target,
+        [("f", before), ("f", [0.0] * 8)],
+        1,
+        suffix=".cgl",
+        dx_layout=target == "directx",
+    ) == [after, [15.0, 39.0, 34.0, 46.0, 7.0, 62.0, 86.0, 0.0]]
 
 
 def test_hlsl_keeps_row_major_struct_members_with_the_same_layout(tmp_path):

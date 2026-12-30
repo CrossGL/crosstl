@@ -5,6 +5,7 @@ from ..HipAst import (
     FunctionCallNode,
     VariableNode,
 )
+from .value_names import with_own_scope
 
 
 class HipLambdaMixin:
@@ -82,6 +83,7 @@ class HipLambdaMixin:
             index += 1
         return index
 
+    @with_own_scope
     def parse_lambda_expression(self):
         captures = self.parse_lambda_captures()
         self.skip_newlines()
@@ -238,6 +240,7 @@ class HipLambdaMixin:
             param_name = self.consume("IDENTIFIER").value
             param_type += self.parse_array_suffix()
             self.skip_lambda_parameter_default()
+            self.value_names.declare(param_name)
             return VariableNode(param_type, param_name)
         except SyntaxError:
             self.pos = saved_pos

@@ -9,6 +9,7 @@ from crosstl.translator.refusals import HipSyntaxError
 from ..CUDA.anonymous_members import name_anonymous_members
 from ..CUDA.block_collectives import block_collective_tokens
 from ..CUDA.comparison_tokens import mark_comparisons
+from ..CUDA.distinct_locals import separate_default_names
 from ..CUDA.namespace_qualifiers import (
     refuse_namespace_member_collisions,
     step_declarations,
@@ -17,6 +18,7 @@ from ..CUDA.namespace_qualifiers import (
 from ..CUDA.nested_records import name_typedef_records, place_records
 from ..CUDA.pragma_pack import PragmaPack
 from ..CUDA.record_types import ANONYMOUS_PREFIXES
+from ..CUDA.template_type_names import TemplateTypeNames
 from .HipAst import ASTNode, BreakNode, ContinueNode
 from .HipLexer import HipLexer, Token
 from .parsing.aliases import HipAliasMixin
@@ -31,6 +33,7 @@ from .parsing.macros import HipMacroMixin
 from .parsing.records import HipRecordMixin
 from .parsing.special_statements import HipSpecialStatementMixin
 from .parsing.types import HipTypeMixin
+from .parsing.value_names import ValueNames
 from .parsing.variable_declarations import HipVariableDeclarationMixin
 
 
@@ -470,7 +473,12 @@ class HipParser(
         )
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
-            tokens, kind=lambda token: token.type, value=lambda token: token.value
+            tokens,
+            kind=lambda token: token.type,
+            value=lambda token: token.value,
+            renamed=lambda token, text: Token(
+                token.type, text, token.line, token.column
+            ),
         )
         self.source_type_names = {}
         for name_records in (name_typedef_records, name_anonymous_members):
@@ -502,6 +510,8 @@ class HipParser(
         self.block_depth = 0
         self.namespace_depth = 0
         self.type_aliases = set()
+        self.template_types = TemplateTypeNames([str(token.value) for token in tokens])
+        self.value_names = ValueNames()
         self.namespace_aliases = {}
         self.pragma_pack = PragmaPack()
         self.user_function_names = self.collect_user_function_names()
@@ -637,6 +647,7 @@ class HipParser(
         refuse_namespace_member_collisions(self.namespace_declarations)
         program = HipProgramNode(statements)
         program.namespace_aliases = dict(self.namespace_aliases)
+        separate_default_names(program)
         return program
 
     def parse_statement(self):

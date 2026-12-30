@@ -124,7 +124,7 @@ class _ByteShapes(_Shapes):
 
     unit = 1
 
-    def __init__(self, program, rules, bool_bits):
+    def __init__(self, program, rules, bool_bits=32):
         super().__init__(program, rules)
         self.bool_bits = bool_bits
 
@@ -147,6 +147,14 @@ class _ByteShapes(_Shapes):
         if bits not in (16, 32):
             return super().matrix(type_node, bits, rows, columns)
         return replace(shape, bits=bits)
+
+    def row_major(self, shape):
+        if shape.form == "array":
+            return replace(shape, element=self.row_major(shape.element))
+        if shape.form != "matrix":
+            return super().row_major(shape)
+        row = replace(shape, form="vector", lanes=shape.count, count=0)
+        return replace(shape, step=row.stride)
 
     def union(self, struct, context):
         return self.opaque(struct.name, "u", 8 * union_size(struct), 1)
@@ -415,8 +423,7 @@ class _Words:
         if shape.form == "scalar":
             return self.read(shape, offset)
         if shape.form == "vector":
-            lane = _component(shape)
-            step = lane.bits // 8
+            step = shape.lane_stride
             return self.lanes(shape, range(offset, offset + shape.lanes * step, step))
         if shape.form == "struct":
             members = [
@@ -425,7 +432,7 @@ class _Words:
             ]
             return f"{shape.name}({', '.join(members)})"
         if shape.form == "matrix":
-            column = _column(shape)
+            column = shape.column
             columns = [
                 self.value(column, offset + index * column.stride)
                 for index in range(shape.count)
@@ -494,16 +501,6 @@ def _bits(shape, value):
     return f"(uint({value}) & {(1 << shape.bits) - 1}u)"
 
 
-def _column(shape):
-    return _Shape(
-        "vector",
-        kind=shape.kind,
-        lanes=shape.lanes,
-        source=shape.source,
-        bits=shape.bits,
-    )
-
-
 def _leaves(shape, offset, value):
     """The ``(byte offset, scalar shape, value text)`` of each scalar of ``value``."""
     if shape.form == "scalar":
@@ -516,9 +513,9 @@ def _leaves(shape, offset, value):
         ]
     if shape.form == "vector":
         element, count = _component(shape), shape.lanes
-        stride = element.bits // 8
+        stride = shape.lane_stride
     elif shape.form == "matrix":
-        element, count = _column(shape), shape.count
+        element, count = shape.column, shape.count
         stride = element.stride
     else:
         element, count = shape.element, shape.count
@@ -542,6 +539,9 @@ class _ByteRewriter(_Rewriter):
     def size(shape):
         return shape.stride
 
+    def lane_size(self, vector):
+        return vector.lane_stride
+
     @staticmethod
     def aligned(place):
         return place.buffer.shape.stride % 4 == 0 and not any(
@@ -563,10 +563,13 @@ class _ByteRewriter(_Rewriter):
         return _Words(buffer, aligned, place.offset % 4 if aligned else 0, base)
 
     def suffix(self, place):
-        """What tells apart helpers of one value type that start at different bytes of a word."""
+        """What tells apart helpers of one value type that start at different bytes of a word, or hold other lanes."""
+        shape, start = place.shape, ""
+        if place.swizzle is not None and shape.lane_stride != 4:
+            start = f"_{shape.bits}" + (f"_rows{shape.step}" if shape.step else "")
         if not self.aligned(place):
-            return "_bytes"
-        return f"_{place.offset % 4}" if place.offset % 4 else ""
+            return f"{start}_bytes"
+        return f"{start}_{place.offset % 4}" if place.offset % 4 else start
 
     @staticmethod
     def whole_word(place):
@@ -601,13 +604,13 @@ class _ByteRewriter(_Rewriter):
     def value_text(self, place, words):
         if place.swizzle is None:
             return words.value(place.shape)
-        step = place.shape.bits // 8
+        step = place.shape.lane_stride
         return words.lanes(place.shape, [lane * step for lane in place.swizzle])
 
     def store_text(self, place, words, value):
         if place.swizzle is None:
             return " ".join(words.store(_leaves(place.shape, 0, value)))
-        lane, step = _component(place.shape), place.shape.bits // 8
+        lane, step = _component(place.shape), place.shape.lane_stride
         leaves = [
             (offset * step, lane, f"{value}[{index}]")
             for index, offset in enumerate(place.swizzle)
@@ -779,5 +782,8 @@ def legalize_narrow_storage(program, source, target) -> int:
         return 0
     if program.annotations.get(_REQUEST) != "source":
         return 0
+    from .narrow_blocks import keep_block_bytes
+
+    blocks = keep_block_bytes(program, target)
     planner = _Planner(program, str(source or "").lower(), target)
-    return rewrite_buffers(program, target, planner, _ByteRewriter)
+    return blocks + rewrite_buffers(program, target, planner, _ByteRewriter)

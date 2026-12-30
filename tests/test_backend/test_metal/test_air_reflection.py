@@ -146,6 +146,29 @@ def test_an_unsized_clip_distance_is_an_array_of_one():
     assert reflection.differences(sized, sized.replace("i32 1,", "i32 2,"))
 
 
+def test_clip_distance_does_not_hide_added_vertex_outputs():
+    """Even a user varying named for a clip distance is part of the declared interface."""
+    plain = (
+        "!air.vertex = !{!1}\n!1 = !{void ()* @v, !2, !5}\n!2 = !{!3}\n"
+        '!3 = !{!"air.clip_distance", !"air.clip_distance_array_size", i32 1, '
+        '!"air.arg_type_name", !"float", !"air.arg_name", !"clip"}\n!5 = !{}\n'
+    )
+    varying = (
+        '!4 = !{!"air.vertex_output", !"user(clip0)", !"air.arg_type_name", !"float", '
+        '!"air.arg_name", !"c"}\n'
+    )
+    repeated = plain.replace("!2 = !{!3}", "!2 = !{!3, !4}") + varying
+    assert reflection.differences(plain, repeated)
+    assert reflection.differences(plain, repeated.replace("user(clip0)", "user(clip9)"))
+    wrong_type = varying.replace('!"float"', '!"float4"')
+    assert reflection.differences(plain, repeated.replace(varying, wrong_type))
+    # A program that has the varying must keep it, and any other one is a change.
+    assert reflection.differences(repeated, plain)
+    assert reflection.differences(plain, repeated.replace("user(clip0)", "user(uv)"))
+    without = repeated.replace("!2 = !{!3, !4}", "!2 = !{!4}")
+    assert reflection.differences(plain.replace("{!3}", "{}"), without)
+
+
 _METAL = (
     shutil.which("xcrun")
     and subprocess.run(

@@ -11,18 +11,17 @@ from __future__ import annotations
 import re
 
 from ..common_ast import (
-    BinaryOpNode,
     ForNode,
     FunctionNode,
     MemberAccessNode,
     RangeForNode,
+    UnaryOpNode,
     VariableNode,
 )
 from .keyword_renames import source_identifier_names
 from .record_types import base_names, parameter_name, parameter_type, type_words, walk
 
 __all__ = [
-    "enumerator_constants",
     "hoist_static_members",
     "hoist_static_members_of_statements",
     "is_static_member",
@@ -42,22 +41,6 @@ def is_static_member(member) -> bool:
     return isinstance(member, VariableNode) and "static" in (
         getattr(member, "qualifiers", None) or []
     )
-
-
-def enumerator_constants(enum):
-    """The enumerators of the unscoped ``enum`` that a structure declares, as its static members."""
-    if getattr(enum, "is_scoped", False):
-        return []
-    constants, previous = [], None
-    for name, value in enum.members or []:
-        if value is None:
-            value = "0" if previous is None else BinaryOpNode(previous, "+", "1")
-        kind = getattr(enum, "underlying_type", None) or "int"
-        constants.append(
-            VariableNode(kind, name, value, qualifiers=["static", "constexpr"])
-        )
-        previous = name
-    return constants
 
 
 def hoist_static_members(program, builtin=()) -> None:
@@ -131,8 +114,11 @@ def _hoist(program, structs, declared, literals=False):
                     names.pop(str(member.name), None)
                 kept.append(member)
                 continue
-            if literals and _is_integer_literal(member):
-                names[str(member.name)] = member.value
+            literal = _integer_literal(member) if literals else None
+            if literal is not None:
+                names[str(member.name)] = literal
+                # The member functions have the number, so their other uses of the name mean something else.
+                member.folded = True
                 kept.append(member)
                 continue
             name = f"{re.sub(r'[^0-9A-Za-z]+', '_', owner)}_{member.name}"
@@ -173,6 +159,11 @@ def _hoist(program, structs, declared, literals=False):
         names = owned[str(struct.name)]
         if names:
             _rewrite_in_structure(struct, names)
+        # Only a field that is left can still hide a name of the program.
+        left = {
+            str(getattr(item, "name", "")) for item in struct.members
+        } - names.keys()
+        _name_program_constants(struct, declared - left - fields)
     everywhere = _Uses({}, qualified, selected, choices.keys() - selected.keys())
     everywhere.fields(program)
     for member in members:
@@ -194,9 +185,14 @@ def _is_constant(member, declared):
     )
 
 
-def _is_integer_literal(member):
+def _integer_literal(member):
+    """The text of the value of the ``int`` constant ``member`` when that is a decimal number, else ``None``."""
     words = str(member.vtype).replace("const", " ").replace("constexpr", " ").split()
-    return words == ["int"] and str(member.value).isdigit()
+    value = member.value
+    if isinstance(value, UnaryOpNode) and value.op == "-":
+        value = f"-{value.operand}"
+    number = isinstance(value, str) and value.removeprefix("-").isdigit()
+    return value if words == ["int"] and number else None
 
 
 def _strings(value):
@@ -216,26 +212,42 @@ def _strings(value):
 
 def _rewrite_in_structure(struct, names):
     """Write the constants for the bare names that the declarations and member functions of ``struct`` read."""
-    functions = []
-    for field in (
-        "members",
-        "methods",
-        "static_methods",
-        "constructors",
-        "conversions",
-        "friends",
-    ):
-        for item in getattr(struct, field, None) or []:
-            if isinstance(item, FunctionNode):
-                functions.append(item)
-            else:
-                _Uses(names, {}, {}).fields(item)
-    for function in functions:
-        local = {
-            str(node.name) for node in walk(function) if isinstance(node, VariableNode)
-        } | {parameter_name(item) for item in getattr(function, "params", None) or []}
-        visible = {name: made for name, made in names.items() if name not in local}
-        _Uses(visible, {}, {}).fields(function)
+    for item in _items(struct):
+        if isinstance(item, FunctionNode):
+            local = _local_names(item)
+            visible = {name: made for name, made in names.items() if name not in local}
+            _Uses(visible, {}, {}).fields(item)
+        else:
+            _Uses(names, {}, {}).fields(item)
+
+
+def _name_program_constants(struct, declared):
+    """Write ``::M`` as ``M`` in the member functions of ``struct``, for the variables ``declared`` by the program."""
+    for item in _items(struct):
+        if isinstance(item, FunctionNode):
+            visible = declared - _local_names(item)
+            _Uses({f"::{name}": name for name in visible}, {}, {}).fields(item)
+
+
+def _items(struct):
+    return [
+        item
+        for field in (
+            "members",
+            "methods",
+            "static_methods",
+            "constructors",
+            "conversions",
+            "friends",
+        )
+        for item in getattr(struct, field, None) or []
+    ]
+
+
+def _local_names(function):
+    return {
+        str(node.name) for node in walk(function) if isinstance(node, VariableNode)
+    } | {parameter_name(item) for item in getattr(function, "params", None) or []}
 
 
 class _Uses:
@@ -254,6 +266,11 @@ class _Uses:
         if id(node) in self.seen:
             return
         self.seen.add(id(node))
+        added = getattr(node, "defaulted", 0) if self.bare else 0
+        if added:
+            # The names in a default argument are those of the program, where the function is declared.
+            node.args[:-added] = [self.of(item) for item in node.args[:-added]]
+            return
         outer = self.receivers
         if self.ambiguous and isinstance(node, FunctionNode):
             self.receivers = {
