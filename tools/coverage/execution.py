@@ -108,6 +108,7 @@ from pathlib import Path
 from . import (
     atomic_results,
     bit_queries,
+    comparison_masks,
     executed,
     float_predicates,
     float_results,
@@ -743,7 +744,7 @@ def inputs(buffer: str, atomic: bool = False):
 
 
 def direct_inputs(name: str, buffer: str):
-    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    """Inputs for direct readbacks, including comparison ties and conditional writes."""
     import numpy as np
 
     if name == "short-circuit-logic":
@@ -752,7 +753,10 @@ def direct_inputs(name: str, buffer: str):
             return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
         if buffer == "iin":
             return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
-    return inputs(buffer)
+    values = inputs(buffer)
+    if name == "unsigned-comparison" and buffer == "iin":
+        comparison_masks.seed_unsigned(values)
+    return values
 
 
 def short_circuit_writes(kind: str, words) -> bool:
@@ -780,6 +784,12 @@ def probe_inputs(feature: Feature, buffer: str):
         ):
             return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
+    if (
+        buffer == "iin"
+        and feature.name == "unsigned-comparison"
+        and comparison_masks.accepts(feature)
+    ):
+        comparison_masks.seed_unsigned(data)
     if (
         buffer == "fin"
         and feature.language == "rust"
@@ -1918,6 +1928,23 @@ def _execute(
                     # The native shader still has to pass an independent readback.
                     rebound[index] = LOST_BARRIER
         if word_reference is not None:
+            within, floating = None, False
+        elif comparison_masks.accepts(result.feature):
+            if names != ("iin",):
+                skipped[index] = "the comparison needs a single integer input"
+                continue
+            word_reference = comparison_masks.reference(
+                result.feature.name,
+                data[0],
+                THREADS,
+                WORDS,
+                _UNWRITTEN,
+                native=(
+                    (result.sources[0], texts[0])
+                    if runtime == "vulkan-lavapipe" and not result.reference
+                    else None
+                ),
+            )
             within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax

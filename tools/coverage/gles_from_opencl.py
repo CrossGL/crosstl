@@ -224,6 +224,10 @@ def _inputs(names, name, *, wide=False, from_es=False):
     else:
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
         f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
+        if name == "unsigned-comparison":
+            from . import comparison_masks
+
+            comparison_masks.seed_unsigned(k)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
     return buffers, initial
 
