@@ -13,6 +13,7 @@ import pytest
 
 import crosstl
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 
 COUNT = 8
 SOURCE = """
@@ -80,7 +81,7 @@ def test_values_are_converted_before_they_are_stored(tmp_path, backend):
         capture_output=True,
         text=True,
         timeout=120,
-        env=dict(provisioned.env),
+        env=vulkan_environment(dict(provisioned.env)),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     index = np.arange(COUNT)

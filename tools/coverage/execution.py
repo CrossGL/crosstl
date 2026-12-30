@@ -123,6 +123,7 @@ from . import (
     opencl_compute,
     opencl_from_gles,
     opengl_pairs,
+    opengl_sampler_pairs,
     ray_addresses,
     rust_matrices,
     rust_runtime_arrays,
@@ -139,6 +140,7 @@ from . import (
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
+from .slang_heaps import SlangHeapProbe
 from .storage_probes import (
     BufferProbe,
     CounterProbe,
@@ -285,7 +287,9 @@ _RUST_GPU_CHECKED = {
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
 LOST_INVARIANCE = "drops the native position invariance guarantee"
+LOST_CONSERVATIVE_DEPTH = "drops the native depth_greater guarantee"
 LOST_BARRIER = "drops workgroup synchronization before the shared read"
+WITHHELD = frozenset({LOST_BARRIER})
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
@@ -318,7 +322,14 @@ def failure(detail: str) -> str:
         return (
             REJECTED if reason.startswith("invalid WebGPU translation:") else DIVERGED
         )
-    said = (DIVERGED, REBOUND, LOST_INVARIANCE, LOST_BARRIER, *_BROKEN.values())
+    said = (
+        DIVERGED,
+        REBOUND,
+        LOST_INVARIANCE,
+        LOST_CONSERVATIVE_DEPTH,
+        LOST_BARRIER,
+        *_BROKEN.values(),
+    )
     return next((text for text in said if f"the translation {text}" in first), "")
 
 
@@ -422,6 +433,8 @@ def executable(result: Result) -> bool:
         return False
     if vulkan_draws.accepts(result) or wgsl_samples.accepts(result):
         return True
+    if opengl_sampler_pairs.direct(result):
+        return opengl_sampler_pairs.accepts(result)
     if opengl_pairs.applies(result):
         return opengl_pairs.accepts(result)
     if result.feature.language == "webgl":
@@ -1560,6 +1573,11 @@ def _case(
         ),
         d3d12_cbv=cbv,
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
+        slang_heap=(
+            (receiver.operation, receiver.output and identity.endswith("-translated"))
+            if isinstance(receiver, SlangHeapProbe)
+            else None
+        ),
         storage_write=storage_write,
         storage_positions=storage_positions,
         image_update=update,
@@ -1685,6 +1703,10 @@ def _execute(
         dst_reference = None
         matrix_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        heap = isinstance(receiver, SlangHeapProbe)
+        if heap and runtime != "vulkan-lavapipe":
+            skipped[index] = "the descriptor probe requires lavapipe with storage-buffer array indexing"
+            continue
         if (
             isinstance(receiver, SlangWordProbe)
             and selection["spirv"][0][0].id != "vulkan-lavapipe"
@@ -2004,12 +2026,16 @@ def _execute(
                 # Reflected bindings could silently follow a misplaced block.
                 # Establish a native verdict before reporting the static disagreement.
                 rebound[index] = f"Translation not dispatched: {changed}"
-        block = (
-            receiver.operation in gles_vulkan.OFFSETS
-            if repeated
-            else declares_constants(runs_as, paths[0], input_count=len(data))
-        )
-        constants = CONSTANTS if block else None
+        if heap:
+            constants = receiver.constants()
+            block = constants is not None
+        else:
+            block = (
+                receiver.operation in gles_vulkan.OFFSETS
+                if repeated
+                else declares_constants(runs_as, paths[0], input_count=len(data))
+            )
+            constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
         native_slots = receiver.slots(False) if receiver else None
@@ -2067,15 +2093,15 @@ def _execute(
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
             )
-            if repeated:
-                # A second payload catches hard-coded values or exchanged image bindings.
+            if repeated or heap:
+                # A second payload catches hard-coded values or exchanged bindings.
                 second = repeats[identity] = f"alternate-{identity}"
                 probe, payload = receiver.alternate(constants)
                 alternate = _case(
                     second,
                     path,
                     runs_as,
-                    data,
+                    probe.inputs() if heap else data,
                     payload,
                     outputs,
                     group,
@@ -2113,8 +2139,13 @@ def _execute(
                     )
                 )
                 environments[second] = environments[identity]
-        if index in rebound or checked_layout or isinstance(receiver, SlangWordProbe):
-            # The Slang address table and pointer origin are checked in
+        if (
+            index in rebound
+            or checked_layout
+            or heap
+            or isinstance(receiver, SlangWordProbe)
+        ):
+            # The Slang pointer and descriptor accesses are checked in
             # each harness job before dispatch. Other layouts were checked above.
             continue
         rebound[index] = rebinding(
@@ -2286,7 +2317,7 @@ def _judge(
         )
         # Only the native shader ran. Keep the diagnostic and replay host
         # without counting this as an executed pair.
-        return replace(result, outcome="wrong", detail=detail)
+        return replace(result, outcome="wrong", detail=detail, withheld=runtime)
     if translated and translated["outcome"] == "interface-changed":
         rebound = translated.get("message") or rebound
     stand_in = ""
@@ -2870,6 +2901,7 @@ def run(
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
     gl_pairs = []
+    samplers = []
     draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
@@ -2918,6 +2950,16 @@ def run(
             continue
         if vulkan_draws.accepts(result):
             draws.append((index, result))
+            continue
+        if opengl_sampler_pairs.direct(result):
+            result = replace(result, runtime="", linked="", unrun="")
+            results[index] = result
+            if "available" in selected or opengl_sampler_pairs.RUNTIME in selected:
+                samplers.append((index, result))
+            else:
+                results[index] = replace(
+                    result, unrun=opengl_sampler_pairs.NOT_SELECTED
+                )
             continue
         if opengl_pairs.applies(result):
             result = replace(result, runtime="", linked="", unrun="")
@@ -2988,6 +3030,14 @@ def run(
                 if not checked.runtime and checked.unrun:
                     checked = replace(checked, unrun=f"on {device}, {checked.unrun}")
                 results[index] = checked
+        if samplers:
+            from . import linking
+
+            for index, checked in linking.readbacks(
+                samplers, Path(scratch, "gl-samplers"), workers, api="opengl"
+            ):
+                results[index] = checked
+                used.add(checked.runtime)
         if gl_pairs:
             for index, checked in opengl_pairs.run(gl_pairs, Path(scratch, "gl-pairs")):
                 results[index] = checked
@@ -3098,6 +3148,8 @@ def _gles_vulkan_row(result: Result) -> bool:
 def _label(result: Result) -> str:
     if _gles_vulkan_row(result):
         return "gles (Vulkan)"
+    if opengl_sampler_pairs.direct(result):
+        return "glsl (OpenGL fragment samplers)"
     own = result.feature.language
     if opengl_pairs.applies(result):
         return f"{own} to {result.into} ({opengl_pairs.label(result)})"
@@ -3186,6 +3238,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         for r in results
         if not r.reference
         and r.unrun != opengl_pairs.NOT_SELECTED
+        and r.unrun != opengl_sampler_pairs.NOT_SELECTED
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
         and r.unrun != wgsl_samples.NOT_SELECTED

@@ -56,7 +56,11 @@ from ..module_requirements import (
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overload_conversions import convert_overloaded_arguments
-from ..overloaded_functions import rename_enum_overloads, rename_overloaded_functions
+from ..overloaded_functions import (
+    rename_enum_overloads,
+    rename_overloaded_functions,
+    rename_reference_overloads,
+)
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
@@ -73,6 +77,7 @@ from ..resource_shadows import (
     rename_reference_shadows,
     rename_resource_shadows,
 )
+from ..resource_values import pass_resources_beside_values
 from ..resource_variables import name_resource_variables
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
@@ -176,6 +181,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    pass_resources_beside_values(program, report.target)
     if report.may_use({"buffer_store"}):
         write_stored_values_as_assignments(program)
     name_resource_variables(program, report.target)
@@ -265,6 +271,7 @@ def run(program, report, entry_point=None) -> None:
         # The pass below chooses as C++ does, which slangc does not.
         convert_overloaded_arguments(program, report.target, report.source)
     rename_overloaded_functions(program, report.target, report.source)
+    rename_reference_overloads(program, report.target, report.source)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

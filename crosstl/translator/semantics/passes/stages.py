@@ -76,6 +76,7 @@ from ..output_parameter_results import return_output_parameters
 from ..packed_components import pack_shared_locations
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
+from ..pointer_outputs import write_pointer_outputs
 from ..post_depth_coverage import settle_post_depth_coverage
 from ..private_view_copies import copy_private_views
 from ..private_views import lower_private_views
@@ -208,6 +209,8 @@ def run(program, report, entry_point=None) -> None:
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
+    # A function that sets a structure's pointer now gives it back through a parameter.
+    write_pointer_outputs(program, report.target)
     pass_whole_arrays(program, report.target)
     lower_pointers_and_blocks(program, report.target, report.source)
     declare_addressed_locals(program, report.target)

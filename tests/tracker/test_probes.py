@@ -659,6 +659,49 @@ def _runtime_cell(target, *features, source="spirv"):
     }
 
 
+def test_desktop_sampler_reference_needs_both_draws_to_recover():
+    from tools.coverage import execution, opengl_sampler_pairs
+
+    host = opengl_sampler_pairs.RUNTIME
+    failure = opengl_sampler_pairs.comparison(
+        [
+            {
+                "wrong": (
+                    f"{execution.DIVERGED}\nGradient draw 1, pixel (2, 4), channel 3 differs."
+                )
+            }
+        ]
+    )
+    failed = _supported(
+        "textureProjOffset",
+        group="texture-functions",
+        linked=host,
+        unrun=[f"on {host}, {failure['unrun']}"],
+    )
+    linked = failed | {"unrun": []}
+    passed = linked | {"runtime": host}
+
+    def scan(native, output):
+        return _rows(
+            _row(native, language="glsl", direction="input"),
+            _row(output, language="glsl"),
+        )
+
+    both = scan(failed, failed)
+    (finding,) = both.findings
+    assert finding.key == f"probe/glsl/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/glsl/{side}/function/textureProjOffset"
+        for side in ("input", "output")
+    }
+    issue = _issue(finding)
+    assert not _plan(both, issue)
+    assert not _plan(scan(passed, linked), issue)
+    assert not _plan(scan(passed, passed | {"runtime": "vulkan-lavapipe"}), issue)
+    (closed,) = _plan(scan(passed, passed), issue)
+    assert closed.kind == "close"
+
+
 def test_a_failed_native_mat4_keeps_all_six_target_measurements_together():
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "hlsl", "slang", "spirv", "wgsl")
@@ -790,6 +833,12 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ),
         ("stage", "fragment", PIXELS),
         ("graphics", "front-facing", PIXELS),
+        ("graphics", "conservative-depth", "native fragment tree lacks depth_greater"),
+        (
+            "graphics",
+            "invariant-position",
+            "native vertex tree lacks invariant gl_Position",
+        ),
         ("control-flow", "discard", PIXELS),
         ("stage", "vertex", VERTICES),
         ("graphics", "vertex-index", VERTICES),
@@ -1051,6 +1100,10 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
         ),
         ("vertex-index", "its native probe returned incomplete vertex feedback"),
         ("vertex-index", VERTICES + "\nunrelated diagnostic"),
+        ("vertex-index", "native vertex tree lacks invariant gl_Position"),
+        ("conservative-depth", "native vertex tree lacks invariant gl_Position"),
+        ("invariant-position", "native fragment tree lacks depth_greater"),
+        ("invariant-position", "native vertex tree lacks invariant gl_Position\nextra"),
         ("vertex-index", PIXELS),
         ("vertex-index", GEOMETRY),
         (

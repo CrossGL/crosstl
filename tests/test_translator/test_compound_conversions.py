@@ -6,15 +6,13 @@ SPIR-V, WGSL and Slang output converted ``e`` to the type of ``x`` first, so ``x
 
 from __future__ import annotations
 
+import re
 import shutil
 import struct
 
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.compound_conversions import (
-    CompoundConversionUnsupportedError,
-)
 from tests.test_translator.test_memory_views import _run, _vulkan_runtime
 from tools.coverage import execution, lowering
 
@@ -159,11 +157,17 @@ def test_bytes_in_memory_wrap(tmp_path, target):
     assert dict(zip((c for c, _ in BYTE_CASES), values)) == dict(BYTE_CASES)
 
 
-@pytest.mark.parametrize("target", ("directx", "opengl", "vulkan", "slang"))
+@pytest.mark.parametrize("target", TARGETS)
 def test_operands_with_an_effect_are_computed_once_in_an_expression(tmp_path, target):
-    code = _translate(tmp_path, [code for code, _ in SEQUENCES], target)
-    values = _values(tmp_path, code, target, len(SEQUENCES), bytes(16), bytes(64))
-    assert dict(zip((c for c, _ in SEQUENCES), values)) == dict(SEQUENCES)
+    # WGSL refuses the steps of half variables that are chosen by an expression.
+    sequences = [
+        (code, value)
+        for code, value in SEQUENCES
+        if target != "wgsl" or "half " not in code
+    ]
+    code = _translate(tmp_path, [code for code, _ in sequences], target)
+    values = _values(tmp_path, code, target, len(sequences), bytes(16), bytes(64))
+    assert dict(zip((c for c, _ in sequences), values)) == dict(sequences)
 
 
 SLANG = """RWStructuredBuffer<int> p;
@@ -195,13 +199,13 @@ def test_a_slang_program_keeps_slang_conversions(tmp_path, target):
     assert _values(tmp_path, code, target, 4)[:3] == (-7, -3, -2)
 
 
-@pytest.mark.parametrize("target", ("wgsl", "rust", "mojo"))
-def test_an_effect_that_cannot_be_moved_is_refused(tmp_path, target):
+@pytest.mark.parametrize("target", ("rust", "mojo"))
+def test_an_effect_in_the_step_of_a_loop_happens_once(tmp_path, target):
     case = (
         "int x[4] = {7, 8, 9, 10}; for (int j = 0; j < 3; x[j++] *= 1.5f) {} r = x[0];"
     )
-    with pytest.raises(CompoundConversionUnsupportedError, match=r"'\*='"):
-        _translate(tmp_path, [case], target)
+    code = _translate(tmp_path, [case], target)
+    assert len(re.findall(r"\bj \+= 1\b|\bj = j \+ 1\b", code)) == 1
 
 
 @pytest.mark.parametrize("target", ("cuda", "hip", "metal", "directx"))

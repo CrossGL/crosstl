@@ -476,6 +476,9 @@ def infer_call_result_type(
         return None
     if structs_by_name and name in structs_by_name:
         return None
+    if name in preprocessor._METAL_SCALAR_VECTOR_TYPES:
+        # ``short2(x, y)`` converts. Reading every declaration of a large source to find no such function takes long.
+        return None
     call_result_types = scope.types(preprocessor)
     return_type = call_result_types.types.get(name)
     if (

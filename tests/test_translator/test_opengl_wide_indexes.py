@@ -15,6 +15,7 @@ import crosstl
 from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator.codegen.opengl_values import OpenGLIndexTypeError
 from tests.conformance.runtimes import provision
+from tests.kernel_value_helpers import vulkan_environment
 
 COUNT = 8
 KERNEL = """#include <metal_stdlib>
@@ -62,7 +63,7 @@ def _run(tmp_path, code, *arrays):
         capture_output=True,
         text=True,
         timeout=120,
-        env=dict(provisioned.env),
+        env=vulkan_environment(dict(provisioned.env)),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
     return np.frombuffer(paths[0].read_bytes(), arrays[0].dtype)

@@ -26,7 +26,7 @@ from .scoped_walk import program_stages
 from .statement_split import expression_statement, header_parts, subtree
 from .value_steps import STEPS, ValueStepSplitter, ValueStepTypes
 
-__all__ = ["split_block_increments"]
+__all__ = ["TARGETS", "block_types", "split_block_increments"]
 
 TARGETS = frozenset(
     {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang", "metal"}
@@ -39,7 +39,7 @@ def split_block_increments(program, target) -> int:
         program, A.ShaderNode
     ):
         return 0
-    blocks = _block_types(program)
+    blocks = block_types(program)
     if not blocks:
         return 0
     steps = _Steps(program, blocks)
@@ -49,7 +49,7 @@ def split_block_increments(program, target) -> int:
     return _Splitter(program, steps, str(target).lower()).run()
 
 
-def _block_types(program):
+def block_types(program):
     """The buffer blocks of ``program``: their types by variable name."""
     declarations = list(getattr(program, "global_variables", None) or [])
     for stage in program_stages(program):

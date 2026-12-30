@@ -21,6 +21,7 @@ import re
 from typing import Any, List, Optional, Tuple
 
 from .constraint_variables import ConstraintVariables, variable_template_condition
+from .text_scanners import trailing_name_start
 
 # ``[typename] [::][metal::]enable_if_t<`` or ``[typename] [::][metal::]enable_if<``, not part of a longer
 # qualified name.
@@ -50,12 +51,10 @@ def return_type_enabler_condition(
     parameter_start = preprocessor._function_parameter_start(header)
     if parameter_start is None:
         return None
-    name_match = re.search(
-        rf"\b{re.escape(function_name)}\s*$", header[:parameter_start]
-    )
-    if name_match is None:
+    name_start = trailing_name_start(header[:parameter_start], function_name)
+    if name_start is None:
         return None
-    return_type = re.sub(r"\[\[[^\]]*\]\]", " ", header[: name_match.start()])
+    return_type = re.sub(r"\[\[[^\]]*\]\]", " ", header[:name_start])
     return_type = re.sub(
         r"\b(?:constexpr|inline|static|METAL_FUNC)\b", " ", return_type
     )

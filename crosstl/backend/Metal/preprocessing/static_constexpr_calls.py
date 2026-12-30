@@ -16,6 +16,7 @@ from ..aggregate_layouts import aggregate_body_layout, layout_struct_definitions
 from ..computed_constants import computed_value, computes_its_value
 from ..function_specialization import deducible_template_parameters
 from ..identifier_scan import named_identifiers
+from ..text_scanners import trailing_name_start
 from ..type_layout import (
     metal_type_layout,
     metal_type_size,
@@ -715,13 +716,10 @@ class MetalStaticConstexprCallMixin:
         open_paren = self._function_parameter_start(header)
         if open_paren is None:
             return None
-        name_match = re.search(
-            rf"\b{re.escape(function.name)}\s*$",
-            header[:open_paren],
-        )
-        if name_match is None:
+        name_start = trailing_name_start(header[:open_paren], function.name)
+        if name_start is None:
             return None
-        return self._static_constexpr_integral_type(header[: name_match.start()])
+        return self._static_constexpr_integral_type(header[:name_start])
 
     def _evaluate_static_constexpr_integral_value(
         self,
