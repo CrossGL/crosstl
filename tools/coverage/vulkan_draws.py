@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import lowering, rustgpu, validators, vulkan_vertices
+from . import lowering, rustgpu, validators, vulkan_derivatives, vulkan_vertices
 from .model import DIRECTIONS, PAIR, Feature, Result
 
 LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl", "rust"})
@@ -93,6 +93,24 @@ def supports(feature: Feature) -> bool:
 
 
 def accepts(result: Result) -> bool:
+    if vulkan_derivatives.supports(result.feature, draw=True):
+        feature = result.feature
+        if result.reference:
+            return False
+        if result.direction == PAIR:
+            name = vulkan_derivatives.counterpart(
+                feature.language, feature.name, result.into
+            )
+            return bool(
+                name
+                and result.into != feature.language
+                and result.partner_target == vulkan_derivatives.profile(
+                    result.into, name
+                )
+            )
+        return result.direction in DIRECTIONS and not (
+            result.into or result.partner_target
+        )
     if not supports(result.feature) or result.reference:
         return False
     if result.direction == PAIR:
@@ -167,10 +185,14 @@ def _sample_pixels(name: str):
                 yield (*uv, value, 1)
 
 
-def expected(name: str):
+def expected(name: str, language: str = ""):
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
+    if vulkan_derivatives.opcode(language, name):
+        return np.fromiter(vulkan_derivatives.pixels(language, name), dtype="<f4").view(
+            "<u4"
+        )
     if name in vulkan_vertices.PROBES:
         return vulkan_vertices.expected(name)
     if name in _SAMPLES:
@@ -543,8 +565,18 @@ def _supported_module(
         )
     if name in ("sample-index", "sample-interpolation"):
         required.add("SampleRateShading")
+    derivative = vulkan_derivatives.opcode(language, name)
+    # An omitted derivative can also lose its capability. A validated
+    # shader with fewer requirements can still expose wrong pixel values.
+    if derivative and "DerivativeControl" in capabilities:
+        required.add("DerivativeControl")
     if profile:
-        if profile != rustgpu.DRAW_PROFILES.get(name):
+        expected_profile = (
+            vulkan_derivatives.profile(language, name)
+            if derivative
+            else rustgpu.DRAW_PROFILES.get(name)
+        )
+        if profile != expected_profile:
             return False
         required.add("VulkanMemoryModel")
         return capabilities == required and extensions == {
@@ -573,6 +605,7 @@ class _Module:
     geometry: bool
     block_members: int
     parameters: bool
+    mode_kept: bool = True
 
 
 def _module(
@@ -690,7 +723,10 @@ def _module(
             ),
         }
     geometry = bool(re.search(r"^\s*OpCapability Geometry$", assembly, re.M))
-    return _Module(binary, symbol, geometry, block_members, parameters), {}
+    mode_kept = vulkan_derivatives.keeps_mode(
+        assembly, vulkan_derivatives.opcode(language, name)
+    )
+    return _Module(binary, symbol, geometry, block_members, parameters, mode_kept), {}
 
 
 def _alternate_centroid(words, inputs):
@@ -717,7 +753,7 @@ def _alternate_centroid(words, inputs):
     return True
 
 
-def _readback(job, record, key, outputs, name, runtime):
+def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=True):
     import numpy as np
 
     if record["status"] != "executed":
@@ -728,7 +764,7 @@ def _readback(job, record, key, outputs, name, runtime):
         return dict(outcome="harness-error", message="wrong Vulkan device")
     path = job.parent / "pixels.bin"
     data = path.read_bytes() if path.is_file() else b""
-    inputs = expected(name)
+    inputs = expected(name, language)
     stencil = name == "stencil-export"
     if len(data) != (256 + 16 if stencil else inputs.nbytes):
         return dict(outcome="harness-error", message="incomplete fragment readback")
@@ -747,6 +783,13 @@ def _readback(job, record, key, outputs, name, runtime):
         return dict(
             outcome="unavailable",
             message="centroid position differs within the covered triangle",
+            execution=record,
+        )
+    if not mode_kept and (not differs or key.endswith("-native")):
+        # Matching slopes do not prove that the right derivative mode ran.
+        return dict(
+            outcome="unavailable",
+            message="could not confirm the requested SPIR-V derivative instruction",
             execution=record,
         )
     outputs[key] = words
@@ -857,10 +900,13 @@ def run(items, selection, root: Path):
                 origin = source
                 if side == "translated" and row.direction == "output":
                     origin = "crossgl"
+                # Validate the target spelling and compiler profile, even when
+                # the source language uses a different name for the operation.
+                operation = vulkan_derivatives.counterpart(source, name, language)
                 key = (
                     language,
                     text,
-                    name,
+                    operation or name,
                     location,
                     profile,
                     origin if capture else "",
@@ -908,12 +954,15 @@ def run(items, selection, root: Path):
                 route=route,
                 **options,
             )
-            jobs[job] = (label, name)
+            # Both halves must retain the source overload's component count.
+            jobs[job] = (label, name, source, module.mode_kept)
     if jobs:
         for path, result in zip(jobs, runtimes.execute(device, list(jobs), root)):
-            label, name = jobs[path]
+            label, name, language, mode_kept = jobs[path]
             records[label].update(
-                _readback(path, result, label, outputs, name, runtime)
+                _readback(
+                    path, result, label, outputs, name, runtime, language, mode_kept
+                )
             )
     found = {
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
