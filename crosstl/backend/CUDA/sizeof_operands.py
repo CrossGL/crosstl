@@ -14,8 +14,10 @@ from ...translator.semantics.sizeof_values import (
     SizeofUnsupportedError,
     sizeof_type_bytes,
 )
+from ..assignment_operands import grouped_operand
+from ..common_ast import BinaryOpNode
 
-__all__ = ["sizeof_type_operand"]
+__all__ = ["sizeof_type_operand", "surface_arguments"]
 
 # Built-in arithmetic type spellings of CUDA C++ and HIP: C keywords, <cstdint> names and the vector types.
 _BUILTIN_TYPE = re.compile(
@@ -41,3 +43,29 @@ def sizeof_type_operand(operand, convert_type):
         pass
     converted = convert_type(text)
     return converted if converted and converted != text else None
+
+
+def surface_arguments(visitor, call, arguments):
+    """Render surface arguments, keeping a byte stride in its source spelling.
+
+    The surface reader divides the byte offset by the element size on the
+    source tree. The printed product survives only in an unconverted call.
+    The value being stored still needs the usual arithmetic conversions.
+    """
+    operands = visitor.surface_call_operands(call)
+    offset = None
+    if operands is not None:
+        position = 1 if operands[2] is None else 2
+        if position < len(arguments):
+            offset = arguments[position]
+    if not isinstance(offset, BinaryOpNode) or offset.op != "*":
+        return [visitor.visit(arg) for arg in arguments]
+    return [
+        (
+            f"({grouped_operand(visitor, arg.left, surface_offset=True)} * "
+            f"{grouped_operand(visitor, arg.right, surface_offset=True)})"
+            if arg is offset
+            else visitor.visit(arg)
+        )
+        for arg in arguments
+    ]

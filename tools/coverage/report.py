@@ -14,7 +14,8 @@ A feature that ran on a runtime names it in its ``runtime`` field. Rows and matr
 probe ran successfully also records that runtime and status in ``runtime_failures``. A report written with ``--execution-only`` (``"execution_only": true``) measures rows that another
 report measures in full, only to run their probes on another runtime, as the Windows job runs the HLSL probes on
 Direct3D 12 WARP. :func:`merge` keeps the full report's verdicts and adds the execution verdicts of such a report to
-them (:func:`_with_executions`).
+them (:func:`_with_executions`). When a probe fails on one or more of several runtimes,
+``runtime_verdicts`` records each runtime's diagnostic or explicit success. The feature still counts once.
 """
 
 from __future__ import annotations
@@ -369,6 +370,57 @@ def _runtimes(feature: dict) -> set[str]:
     return {name.strip() for name in feature.get("runtime", "").split(",")} - {""}
 
 
+def device_check(detail: str) -> tuple[str, str] | None:
+    """The failed check and device in a raw diagnostic, including the original WebGPU wording."""
+    if not isinstance(detail, str):
+        return None
+    first = detail.partition("\n")[0]
+    match = re.match(
+        r"on ([a-z][a-z0-9-]*)(?: as SPIR-V from [^,]+)?, the translation ", first
+    )
+    if not match:
+        return None
+    if linking.found(first):
+        return "linked", match[1]
+    if execution.found(first):
+        return "runtime", match[1]
+    return None
+
+
+def _device_verdict(feature: dict, device: str, names: set[str]) -> dict | None:
+    """Do not infer a second result from an older report with one aggregate failure."""
+    if "runtime_verdicts" not in feature:
+        if (
+            len(names) > 1
+            and feature["outcome"] == "wrong"
+            and device_check(feature.get("detail")) != ("runtime", device)
+        ):
+            return None
+        return feature
+    verdicts = feature["runtime_verdicts"]
+    if (
+        feature["outcome"] != "wrong"
+        or len(names) < 2
+        or not isinstance(verdicts, dict)
+        or verdicts.keys() != names
+        or feature.get("detail") not in verdicts.values()
+        or device_check(feature.get("detail")) is None
+        or any(
+            detail != "supported" and device_check(detail) != ("runtime", name)
+            for name, detail in verdicts.items()
+        )
+    ):
+        return None
+    result = {**feature, "runtime": device}
+    del result["runtime_verdicts"]
+    if verdicts[device] == "supported":
+        result["outcome"] = "supported"
+        result.pop("detail", None)
+    else:
+        result["detail"] = verdicts[device]
+    return result
+
+
 def execution_verdicts(row: dict) -> Iterator[tuple[dict, str]]:
     """Runtime comparisons with a verdict, including mismatches, consistent with the per-device totals."""
     total = row.get("executed")
@@ -415,7 +467,46 @@ def execution_verdicts(row: dict) -> Iterator[tuple[dict, str]]:
                 and counts[device] == named[device]
                 and not any(reason.startswith(f"on {device},") for reason in unrun)
             ):
-                yield feature, device
+                if verdict := _device_verdict(feature, device, devices):
+                    yield verdict, device
+
+
+def execution_failures(row: dict) -> Iterator[tuple[dict, str]]:
+    """Each counted failure whose diagnostic belongs to the same runtime."""
+    for feature, device in execution_verdicts(row):
+        if feature["outcome"] == "wrong" and device_check(feature.get("detail")) == (
+            "runtime",
+            device,
+        ):
+            yield feature, device
+
+
+def independently_unrun(row: dict) -> set[tuple[str, str]]:
+    """Only measured runtime mismatches can coexist with a second runtime's unmeasured result."""
+    if not any(
+        f.get("outcome") == "wrong" and f.get("unrun") for f in row.get("features", ())
+    ):
+        return set()
+    return {
+        (f["category"], f["name"]) for f, _ in execution_failures(row) if f.get("unrun")
+    }
+
+
+def including_device_failures(row: dict) -> Iterator[dict]:
+    """Additional measured causes of one gap, for issue grouping only."""
+    if not row.get("features"):
+        return
+    yield from row["features"]
+    primary = {
+        (f["category"], f["name"]): f["detail"]
+        for f in row["features"]
+        if f.get("runtime_verdicts") and f.get("detail")
+    }
+    if primary:
+        for feature, _ in execution_failures(row):
+            name = feature["category"], feature["name"]
+            if name in primary and feature["detail"] != primary[name]:
+                yield feature
 
 
 def successful_executions(row: dict) -> Iterator[tuple[dict, str]]:
@@ -462,6 +553,18 @@ def successful_links(row: dict) -> Iterator[tuple[dict, str]]:
             yield feature, context
 
 
+def _device_evidence(row: dict) -> dict[tuple[str, str], dict[str, str]]:
+    """Only counted comparisons can distinguish a pass from a missing second verdict."""
+    evidence: dict[tuple[str, str], dict[str, str]] = {}
+    for feature, device in execution_verdicts(row):
+        if feature["outcome"] == "supported":
+            detail = "supported"
+        elif device_check(detail := feature.get("detail")) != ("runtime", device):
+            continue
+        evidence.setdefault((feature["category"], feature["name"]), {})[device] = detail
+    return evidence
+
+
 def _with_executions(row: dict, extra: dict) -> dict:
     """``row`` with the execution verdicts of ``extra``, an execution-only report's measurement of the same row.
 
@@ -471,9 +574,11 @@ def _with_executions(row: dict, extra: dict) -> dict:
     ``row`` found supported that ``extra``'s runtime did not run adds ``extra``'s reasons to its ``unrun``.
     """
     measured = {(f["category"], f["name"]): f for f in extra["features"]}
+    original, added = _device_evidence(row), _device_evidence(extra)
     features = []
     for feature in row["features"]:
-        other = measured.get((feature["category"], feature["name"]), {})
+        key = feature["category"], feature["name"]
+        other = measured.get(key, {})
         if _runtimes(other) and (
             feature["outcome"] == "supported" or _runtimes(feature)
         ):
@@ -481,7 +586,24 @@ def _with_executions(row: dict, extra: dict) -> dict:
             feature = {**feature, "runtime": runtimes}
             if feature["outcome"] == "supported" and other["outcome"] == "wrong":
                 feature.update(outcome="wrong", detail=other["detail"])
-        elif other.get("unrun") and feature["outcome"] == "supported":
+            if feature["outcome"] == "wrong" and "," in runtimes:
+                # The first failure remains the summary. A concurrent success needs
+                # just as much evidence as an independent second failure.
+                details = {**original.get(key, {}), **added.get(key, {})}
+                if (
+                    details.keys() == _runtimes(feature)
+                    and not (original.get(key, {}).keys() & added.get(key, {}).keys())
+                    and feature.get("detail") in details.values()
+                ):
+                    feature["runtime_verdicts"] = details
+        elif other.get("unrun") and (
+            feature["outcome"] == "supported"
+            or (
+                key in original
+                and feature["outcome"] == "wrong"
+                and other["outcome"] == "supported"
+            )
+        ):
             feature = {**feature, "unrun": [*feature.get("unrun", []), *other["unrun"]]}
             if other.get("runtime_failures") and other["outcome"] == "supported":
                 feature["runtime_failures"] = {

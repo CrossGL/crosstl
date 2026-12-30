@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import gles_opencl_calls as calls
 from . import gles_shared
 
 GROUPS = {
@@ -15,8 +16,14 @@ GROUPS = {
     "shared-vector-array": "StorageClass.Workgroup OpTypeVector OpControlBarrier",
 }
 
+# Both families carry their source and target access templates to the workers.
+# Only the shared-memory family needs a second, two-lane launch.
+LANE_PROBES = GROUPS | calls.GROUPS
+
 
 def input_name(name, wide):
+    if name in calls.GROUPS:
+        return calls.input_name(name)
     return "fin" if name == "shared-memory" and not wide else "iin"
 
 
@@ -24,6 +31,8 @@ def samples(name, wide):
     """Expected values from the peer's input, or the original one-lane computation."""
     import numpy as np
 
+    if name in calls.GROUPS:
+        return calls.samples(name)
     lane = np.arange(64, dtype=np.int32)
     n = lane - 31
     if wide:
@@ -45,9 +54,9 @@ def samples(name, wide):
 
 
 def proof(row, wide, *, native=False):
-    """Send the worker an independent template only for shared-memory probes."""
+    """Send the original or companion access template without rebuilding the probe."""
     prepared = row.direct
-    if row.feature.name not in GROUPS or not prepared:
+    if row.feature.name not in LANE_PROBES or not prepared:
         return {}
     if native:
         return {"template": prepared.companion[0] if wide else prepared.source}
@@ -164,6 +173,8 @@ def _schedule(source, name, language, wide):
 
 def safe(source, name, language, wide, template, *, native=False):
     """Verify the complete access, synchronization and launch schedule before dispatch."""
+    if name in calls.GROUPS:
+        return not wide and calls.safe(source, name, language, template, native=native)
     if not template:
         return False
     if native:

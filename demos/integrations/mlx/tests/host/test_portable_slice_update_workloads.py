@@ -39,10 +39,80 @@ def evidence(target="metal", *, native=True):
 @pytest.mark.parametrize("native", [True, False])
 def test_complete_slice_update_evidence(target, native):
     records, trace = evidence(target, native=native)
-    assert len(records) == 304
-    assert {case["layout"] for case in records} == set(workloads.LAYOUTS)
+    assert len(records) == 304 + 36
+    assert sum(case["layout"] in workloads.LAYOUTS for case in records) == 304
+    assert {case["layout"] for case in records} == set(
+        workloads.LAYOUTS + workloads.BOOLEAN_LAYOUTS
+    )
     assert {case["dtype"] for case in records} == set(workloads.copies.STORAGE_DTYPES)
     workloads.validate(records, trace, native=native)
+
+
+@pytest.mark.parametrize(
+    "operation,kernel,truth",
+    [
+        ("sum", "Add", [0, 1, 1, 1]),
+        ("prod", "Multiply", [0, 0, 0, 1]),
+        ("min", "Minimum", [0, 0, 0, 1]),
+        ("max", "Maximum", [0, 1, 1, 1]),
+    ],
+)
+def test_boolean_updates_compare_full_slices_to_binary_and_proper_slices(
+    operation, kernel, truth
+):
+    cases = {
+        case["layout"]: case
+        for case in workloads.cases()
+        if case["operation"] == operation
+        and case["layout"] in workloads.BOOLEAN_LAYOUTS
+    }
+    assert len(cases) == 9
+    for layout, case in cases.items():
+        a, b, region = workloads.inputs(np, case)
+        events = workloads.expected_trace(np, case, "metal")
+        actual = workloads.reference(np, case)
+        if layout == "odd-subregion":
+            assert events[-1]["entry"] == "slice_update_" + operation + "bool_"
+            assert np.array_equal(
+                actual[region], workloads.reference(np, cases["odd-full"])
+            )
+            untouched = np.ones(a.shape, dtype=np.bool_)
+            untouched[region] = False
+            assert np.array_equal(actual[untouched], a[untouched])
+            continue
+        if layout in ("binary", "full"):
+            assert actual.tolist() == truth
+        if layout == "strided-full":
+            assert [item["copyMetadata"]["sourceStrides"] for item in events[:-1]] == [
+                [16, 2],
+                [-16, -2],
+            ]
+        prefix = "sv_" if a.ndim == 0 else "vs_" if b.ndim == 0 else "vv_"
+        assert events[-1]["entry"] == prefix + kernel + "bool_"
+        left, right = np.broadcast_arrays(a, b)
+        assert events[-1]["outputValues"] == [
+            truth[int(x) + 2 * int(y)] for x, y in zip(left.flat, right.flat)
+        ]
+
+
+@pytest.mark.parametrize(
+    "fault", ["other-operation", "wrong-operand", "bool-operand", "result", "count"]
+)
+def test_boolean_binary_update_requires_a_matching_measured_dispatch(fault):
+    records, trace = evidence("opengl")
+    event = next(item for item in trace if item["entry"] == "vs_Minimumbool_")
+    if fault == "other-operation":
+        event["entry"] = "vs_Multiplybool_"
+    elif fault == "wrong-operand":
+        event["operandValues"]["a"][0] ^= 1
+    elif fault == "bool-operand":
+        event["operandValues"]["b"][0] = False
+    elif fault == "result":
+        event["outputValues"][-1] ^= 1
+    else:
+        trace.remove(event)
+    with pytest.raises(ValueError, match="Slice update.*min bool_ scalar-right-false"):
+        workloads.validate(records, trace, native=True)
 
 
 @pytest.mark.parametrize(

@@ -5,11 +5,14 @@ import pytest
 import crosstl
 from crosstl.translator.semantics.device_traps import DeviceTrapUnsupportedError
 
-LIBRARY = """
+STOP = """
 __device__ void stop(const char *file, int line) {
     printf("%s:%d: unsupported launch\\n", file, line);
     __trap();
 }
+"""
+
+LIBRARY = STOP + """
 __global__ void unsupported(int *out) {
     stop(__FILE__, __LINE__);
     return;
@@ -83,3 +86,64 @@ __global__ void k(int *out){ check(out[0]); out[0]=7; }
 """
     with pytest.raises(SPIRVBuiltinLoweringError, match="__trap"):
         translate(tmp_path, source, ".cu", "vulkan")
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_a_trapping_library_needs_no_intermediate_parse(tmp_path, suffix, monkeypatch):
+    from crosstl.translator.source_registry import (
+        SOURCE_REGISTRY,
+        register_default_sources,
+    )
+
+    register_default_sources()
+    spec = SOURCE_REGISTRY.get("cgl")
+    parse = type(spec).parse
+
+    def original_only(self, *args, **kwargs):
+        if self is spec:
+            pytest.fail(
+                "a whole library with a proven trap need not be rendered and reparsed"
+            )
+        return parse(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(spec), "parse", original_only)
+    with pytest.raises(DeviceTrapUnsupportedError, match="unsupported.*__trap"):
+        translate(tmp_path, LIBRARY, suffix, "vulkan")
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_selected_and_native_imports_survive_a_whole_library_refusal(tmp_path, suffix):
+    with pytest.raises(DeviceTrapUnsupportedError, match="unsupported.*__trap"):
+        translate(tmp_path, LIBRARY, suffix, "directx")
+    assert "__trap()" in translate(tmp_path, LIBRARY, suffix, "cuda")
+    selected = translate(tmp_path, LIBRARY, suffix, "vulkan", entry_point="good")
+    assert "__trap" not in selected and "OpStore" in selected
+    # A cached import still needs the semantic check on the full library.
+    with pytest.raises(DeviceTrapUnsupportedError, match="unsupported.*__trap"):
+        translate(tmp_path, LIBRARY, suffix, "opengl")
+
+
+TEMPLATES = STOP + """
+template<int Width> __global__ void scale(int *out) {
+    if (Width % 16 != 0) {
+        stop(__FILE__, __LINE__);
+        return;
+    }
+    out[0] = Width;
+}
+template __global__ void scale<16>(int *);
+template __global__ void scale<24>(int *);
+"""
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_only_the_unsupported_specialization_traps(tmp_path, suffix):
+    with pytest.raises(DeviceTrapUnsupportedError) as error:
+        translate(tmp_path, TEMPLATES, suffix, "vulkan")
+    assert error.value.kernel == "scale_24"
+    code = translate(tmp_path, TEMPLATES, suffix, "vulkan", entry_point="scale_16")
+    assert "OpStore" in code and "__trap" not in code
+    with pytest.raises(DeviceTrapUnsupportedError) as selected:
+        translate(tmp_path, TEMPLATES, suffix, "vulkan", entry_point="scale_24")
+    assert selected.value.code == error.value.code
+    assert selected.value.kernel == error.value.kernel

@@ -33,12 +33,15 @@ portable calls this pass cannot fold.
 from __future__ import annotations
 
 import re
+from functools import cached_property
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .enum_values import scalar_enums
 from .hub_types import TypeScope, type_from_name, type_from_node
 from .integral_types import ProgramTypeAliases
 from .rewrite import child_slots, get_child, set_child
+from .wrapped_constants import narrowed_wide_literal
 
 __all__ = [
     "SIZEOF_LAYOUTS",
@@ -332,13 +335,21 @@ class _Folder:
         self.target = target
         self.native = target in _NATIVE_SIZEOF_TARGETS
         self.scope = TypeScope(program)
-        self.aliases = ProgramTypeAliases(program)
         self.constants = {}
         self.generic_names = []
         self.views = (
             None  # The layouts of the program's structures, once one is asked for.
         )
         self.folded = 0
+
+    @cached_property
+    def aliases(self):
+        """Resolve scalar enums with an explicit base before enum lowering discards the type name."""
+        aliases = ProgramTypeAliases(self.program)
+        for enum in scalar_enums(self.program):
+            if enum.underlying_type is not None:
+                aliases.aliased.setdefault(enum.name, enum.underlying_type)
+        return aliases
 
     def run(self):
         for constant in getattr(self.program, "constants", None) or []:
@@ -406,6 +417,14 @@ class _Folder:
                     set_child(node, field, key, replacement)
                 continue
             self.visit(child)
+            if self.target in {"directx", "hlsl"} and isinstance(
+                child, A.FunctionCallNode
+            ):
+                # CUDA and HIP sums of byte counts have size_t width until the final cast.
+                replacement = narrowed_wide_literal(child)
+                if replacement is not None:
+                    replacement.source_location = child.source_location
+                    set_child(node, field, key, replacement)
 
     def operand_type(self, operand):
         """The declared type of a value operand, the named type of a type operand, or ``None``."""
@@ -496,8 +515,7 @@ class _Folder:
         # Imported here because the layouts of structures are built on the sizes in this module.
         from .memory_views import ViewWords, _ViewError
 
-        if self.aliases is not None:
-            type_value = self.aliases.resolve_type(type_value)
+        type_value = self.aliases.resolve_type(type_value)
         if not isinstance(type_value, (A.NamedType, A.ArrayType)):
             return None
         if self.views is None:
