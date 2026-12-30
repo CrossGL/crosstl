@@ -252,6 +252,9 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
     command = shlex.split(check["run"])
     assert command[:3] == ["python", "-m", "tools.pytest_required"]
     assert {arg for arg in command if arg.startswith("tests/")} == {
+        "tests/test_translator/test_metal_double_minmax.py::test_minmax_on_metal",
+        "tests/test_translator/test_cuda_qualified_float_arguments.py::test_narrowed_bounds_on_metal",
+        "tests/test_translator/test_metal_double_pool.py::test_pool_on_metal",
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_overloads.py::test_metal_selected_overload",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
@@ -430,6 +433,8 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
+        "tests/coverage/test_wgsl_output.py::test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum",
+        "tests/coverage/test_wgsl_output.py::test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word",
         "tests/test_translator/test_private_view_writes.py",
         "tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
         "tests/test_translator/test_union_shared_byte_writes.py",

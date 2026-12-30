@@ -1345,6 +1345,11 @@ class OpenGLCallArgumentMixin:
         pointer_binding = self.glsl_workgroup_pointer_binding(
             args[0], self.glsl_workgroup_pointer_aliases()
         )
+        if pointer_binding is not None and pointer_binding.get("element_type") in (
+            *("ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4"),
+        ):
+            # The last subscript selects a component of the element, not another element.
+            pointer_binding = None
         if pointer_binding is not None:
             target_type = pointer_binding.get("element_type")
             if target_type not in {"int", "uint"}:

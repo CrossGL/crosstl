@@ -171,9 +171,18 @@ class GLSLHlslResourceMixin:
         if self.glsl_binding_written_by_source(node, binding):
             # Read by :mod:`.glsl_vulkan_binding_classes`; resource_binding_records leaves it out.
             record[self.GLSL_SOURCE_BINDING_KEY] = True
+        unresolved_extent = (
+            self.resource_declaration_unresolved_extent(node)
+            if binding_namespace == "texture binding"
+            else None
+        )
+        if unresolved_extent is not None:
+            # Read by :mod:`.glsl_sampler_limits`; resource_binding_records leaves it out.
+            record[self.GLSL_UNRESOLVED_EXTENT_KEY] = unresolved_extent
         self.glsl_resource_binding_records.append(record)
 
     GLSL_SOURCE_BINDING_KEY = "_sourceBinding"
+    GLSL_UNRESOLVED_EXTENT_KEY = "_unresolvedExtent"
 
     def glsl_binding_written_by_source(self, node, binding):
         """Whether ``binding`` is the binding, register or ``@binding`` that the source wrote for ``node``."""
@@ -214,12 +223,12 @@ class GLSLHlslResourceMixin:
         reported once per texture unit it must be bound to, with ``texture``
         naming that texture.
         """
+        internal_keys = {
+            self.GLSL_SOURCE_BINDING_KEY,
+            self.GLSL_UNRESOLVED_EXTENT_KEY,
+        }
         records = [
-            {
-                key: value
-                for key, value in record.items()
-                if key != self.GLSL_SOURCE_BINDING_KEY
-            }
+            {key: value for key, value in record.items() if key not in internal_keys}
             for record in self.glsl_resource_binding_records
         ]
         textures = {}

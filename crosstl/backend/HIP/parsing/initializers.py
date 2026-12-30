@@ -235,7 +235,9 @@ class HipInitializerMixin:
         ]
         if len(type_tokens) != 1 or type_tokens[0].type != "IDENTIFIER":
             return False
-        if self.is_identifier_type_name(type_tokens[0].value):
+        if self.is_identifier_type_name(
+            type_tokens[0].value
+        ) or self.template_types.names_type(type_tokens[0].value, start):
             return False
 
         operand_index = self.skip_newlines_at_pos(end + 1)
@@ -278,8 +280,13 @@ class HipInitializerMixin:
             return False
 
         type_tokens = self.tokens[index:end]
+        if token.value in self.value_names and not any(
+            item.type in {"ASTERISK", "STAR", "SCOPE"} for item in type_tokens
+        ):
+            return False
         return (
             self.is_identifier_type_name(token.value)
+            or self.template_types.names_type(token.value, index)
             or self.is_probable_identifier_type_name(token.value)
             or any(item.type == "SCOPE" for item in type_tokens)
             or any(

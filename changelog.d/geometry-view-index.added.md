@@ -1,0 +1,1 @@
+- Geometry shaders may read the view index: HLSL and Slang output take `gl_ViewIndex` as an `SV_ViewID` parameter, and GLSL and SPIR-V output read HLSL's `SV_ViewID` parameter as `gl_ViewIndex`.

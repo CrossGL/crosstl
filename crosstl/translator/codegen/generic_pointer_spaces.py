@@ -47,6 +47,7 @@ from ..semantics.hub_types import call_name
 from ..semantics.local_bindings import local_bindings
 from ..semantics.rewrite import child_values, clone
 from .generic_pointer_deduction import structured_buffer_element_type
+from .hlsl_entry_arguments import entry_argument_owners
 from .stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 
 __all__ = [
@@ -281,6 +282,13 @@ class _Context:
         self.function = spec.function
         self.bindings = local_bindings(getattr(spec.function, "body", None))
         self.parameters = {p.name: p for p in _parameters(spec.function)}
+        if spec.is_entry:
+            # A kernel's hoisted arguments are still its parameters, even when
+            # another kernel has a buffer of the same name with different access.
+            for name, declaration in program.entry_arguments.get(
+                self.function.name, {}
+            ).items():
+                self.parameters.setdefault(name, declaration)
 
     def resolve(self, identifier):
         bound = self.bindings.get(id(identifier))
@@ -540,6 +548,7 @@ class _Program:
         self.order = []
         self.call_specs = {}
         self.module = {}
+        self.entry_arguments = {}
         self.stage_scopes = {}
         self.containers = (
             [(ast.functions, None)] if isinstance(ast.functions, list) else []
@@ -555,10 +564,13 @@ class _Program:
         for constant in getattr(ast, "constants", None) or []:
             self.declare_module(self.module, constant, "constant")
         for variable in getattr(ast, "global_variables", None) or []:
-            self.declare_module(self.module, variable, "global")
+            self.declare_module(
+                self.module, variable, "global", entry_argument_owners(variable)
+            )
         for cbuffer in getattr(ast, "cbuffers", None) or []:
+            owners = entry_argument_owners(cbuffer)
             for member in getattr(cbuffer, "members", None) or []:
-                self.declare_module(self.module, member, "constant")
+                self.declare_module(self.module, member, "constant", owners)
         for stage in self.stages():
             scope = {}
             for variable in getattr(stage, "local_variables", None) or []:
@@ -587,11 +599,15 @@ class _Program:
             return [s for key in stages.keys() for s in stages.all_for_stage(key)]
         return list(stages.values()) if isinstance(stages, dict) else list(stages)
 
-    def declare_module(self, scope, declaration, where):
+    def declare_module(self, scope, declaration, where, owners=()):
         name = getattr(declaration, "name", None)
         if name is None:
             return
-        scope[name] = declaration
+        if owners:
+            for entry in owners:
+                self.entry_arguments.setdefault(entry, {})[name] = declaration
+        else:
+            scope[name] = declaration
         self.where[id(declaration)] = where
 
     def module_declaration(self, name, stage):
@@ -995,6 +1011,8 @@ class _Program:
             if isinstance(f, A.FunctionNode)
         }
         taken.update(self.module)
+        for arguments in self.entry_arguments.values():
+            taken.update(arguments)
         by_original = {}
         for spec in self.order:
             by_original.setdefault(id(spec.original), []).append(spec)
