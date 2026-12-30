@@ -122,6 +122,7 @@ from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
 from .metal_program_state import MetalProgramStateMixin
+from .metal_ray_pipeline import MetalRayPipelineMixin, ray_shader_plan
 from .metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES, MetalRayQueryMixin
 from .metal_ray_tracing import MetalRayTracingMixin
 from .metal_reference_argument_conditions import generate_header_writeback_statement
@@ -234,6 +235,7 @@ class MetalCodeGen(
     MetalWaveOperationMixin,
     MetalRayQueryMixin,
     MetalRayTracingMixin,
+    MetalRayPipelineMixin,
     MetalCallLoweringMixin,
     MetalParameterAddressSpaceMixin,
     MetalStageEntryMixin,
@@ -1837,7 +1839,8 @@ class MetalCodeGen(
                 "tessellation_evaluation",
                 "compute",
                 "ray_generation",
-            },
+            }
+            or ray_shader_plan(func) is not None,
         )
         if shader_type == "mesh" and self.current_metal_mesh_output_config is not None:
             self.current_metal_mesh_output_accumulators = (
@@ -1904,9 +1907,7 @@ class MetalCodeGen(
         restore_metal_function_state(self, previous_function_body_state)
         restore_metal_function_state(self, previous_function_state)
 
-        code += "}\n"
-        code += "\n"
-        return code
+        return self.drop_unused_ray_bindings(func, code + "}\n\n")
 
     def validate_metal_fragment_invocation_density(self, func, shader_type):
         if shader_type != "fragment":

@@ -27,6 +27,7 @@ from .metal_post_tessellation import (
     post_tessellation_plan,
 )
 from .metal_raster_order_groups import metal_raster_order_group_attribute
+from .metal_ray_pipeline import ray_shader_plan
 from .metal_restrict import metal_restrict_suffix
 from .metal_stage_input_merge import (
     merge_metal_stage_inputs,
@@ -942,21 +943,39 @@ class MetalFunctionPartsMixin:
             }
             stage_keyword = rt_stage_map[shader_type]
             function_name = entry_name or f"{stage_keyword}_{func.name}"
-            code += f"[[visible]] {return_type} {function_name}({params_str}) {{\n"
+            plan = ray_shader_plan(func)
+            if plan is None:
+                code += f"[[visible]] {return_type} {function_name}({params_str}) {{\n"
+            else:
+                structures, signature, vertex_stage_input_alias_declarations = (
+                    self.metal_ray_shader_signature(
+                        func, plan, function_name, return_type
+                    )
+                )
+                code += f"{structures}{signature} {{\n"
         elif shader_type in ["ray_intersection", "intersection"]:
             function_name = entry_name or f"intersection_{func.name}"
-            # An intersection function takes buffers, textures and samplers that the intersection function
-            # table binds (MSL section 5.1.6).
-            params_str = self.append_global_resource_parameters(
-                params_str, self.current_function_name, func
-            )
-            stage_attribute = self.metal_ray_intersection_stage_attribute(
-                func, raw_return_type
-            )
-            code += (
-                f"{stage_attribute} {return_type} "
-                f"{function_name}({params_str}) {{\n"
-            )
+            plan = ray_shader_plan(func)
+            if plan is None:
+                # An intersection function takes buffers, textures and samplers that the intersection function
+                # table binds (MSL section 5.1.6).
+                params_str = self.append_global_resource_parameters(
+                    params_str, self.current_function_name, func
+                )
+                stage_attribute = self.metal_ray_intersection_stage_attribute(
+                    func, raw_return_type
+                )
+                code += (
+                    f"{stage_attribute} {return_type} "
+                    f"{function_name}({params_str}) {{\n"
+                )
+            else:
+                structures, signature, vertex_stage_input_alias_declarations = (
+                    self.metal_ray_shader_signature(
+                        func, plan, function_name, return_type
+                    )
+                )
+                code += f"{structures}{signature} {{\n"
         else:
             semantic = self.semantic_from_node(func)
             function_name = entry_name or func.name
