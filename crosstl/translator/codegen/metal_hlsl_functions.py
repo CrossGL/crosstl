@@ -827,15 +827,6 @@ class MetalHlslFunctionMixin:
             # The parameter is a `constant T&` or `device T&` reference, which binds
             # the argument itself; a conversion would leave no object to bind.
             return self.generate_expression(arg)
-        if (
-            self.is_metal_bfloat_storage_read(arg)
-            or self.is_metal_bfloat_user_call(arg)
-        ) and (self.map_type(self.type_name_string(param_type)) == "bfloat"):
-            # A stored bfloat value or the result of a user function declared
-            # to return bfloat already has the parameter type; only computed
-            # values (native math yields float or half) need the explicit
-            # construction that expected-type boundaries apply.
-            return self.generate_expression(arg)
         return self.generate_expression_with_expected(arg, param_type)
 
     def is_metal_bfloat_user_call(self, expr):

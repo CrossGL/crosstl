@@ -166,6 +166,7 @@ from .stage_utils import (
     collect_stage_entry_records,
     normalize_stage_name,
 )
+from .standard_constant_types import standard_constant_type
 from .type_query_memo import scoped_type_query
 
 # The value types of an MSL colour attachment output: a scalar or a vector of up to four components.
@@ -2647,23 +2648,7 @@ class MetalCodeGen(
             return None
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
-        if isinstance(expr, IdentifierNode):
-            builtin_type = self.metal_graphics_builtin_result_type(expr.name)
-            if builtin_type is not None:
-                return builtin_type
-            builtin_type = self.metal_compute_builtin_result_type(expr.name)
-            if builtin_type is not None:
-                return builtin_type
-            return (
-                self.local_variable_types.get(expr.name)
-                or self.metal_program_scope_value_global_types.get(expr.name)
-                or self.metal_global_resource_value_type(expr.name)
-                or getattr(self, "metal_cbuffer_member_types", {}).get(expr.name)
-                or getattr(self, "metal_program_scope_constant_types", {}).get(
-                    expr.name
-                )
-            )
-        if isinstance(expr, (VariableNode, BackendVariableNode)):
+        if isinstance(expr, (IdentifierNode, VariableNode, BackendVariableNode)):
             name = getattr(expr, "name", None)
             builtin_type = self.metal_graphics_builtin_result_type(name)
             if builtin_type is not None:
@@ -2671,12 +2656,15 @@ class MetalCodeGen(
             builtin_type = self.metal_compute_builtin_result_type(name)
             if builtin_type is not None:
                 return builtin_type
+            constant = standard_constant_type(name)
             return (
                 self.local_variable_types.get(name)
                 or self.metal_program_scope_value_global_types.get(name)
                 or self.metal_global_resource_value_type(name)
                 or getattr(self, "metal_cbuffer_member_types", {}).get(name)
                 or getattr(self, "metal_program_scope_constant_types", {}).get(name)
+                # Metal has no double, so ``M_PI`` is computed as a float too.
+                or ("float" if constant == "double" else constant)
             )
         if isinstance(expr, (int, float)):
             return "float" if isinstance(expr, float) else "int"

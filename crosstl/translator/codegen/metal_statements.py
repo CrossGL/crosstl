@@ -255,14 +255,18 @@ class MetalStatementMixin:
         # boundaries are the source-language conversion point, so preserve the
         # source semantics with an explicit native construction.  Applying this
         # uniformly also covers ternaries/arithmetic without guessing their
-        # target overload result; an existing bfloat construction is idempotent
-        # and is left intact to keep output stable.
-        is_bfloat_constructor = (
-            self.is_discarded_metal_type_constructor(expr)
-            and self.map_type(self.function_call_name(expr)) == "bfloat"
-        )
-        if self.map_type(expected_type_name) == "bfloat" and not is_bfloat_constructor:
-            return f"bfloat({rendered})"
+        # target overload result. A stored bfloat, the result of a function of
+        # the program and an existing construction need nothing.
+        if self.map_type(expected_type_name) == "bfloat":
+            is_bfloat = (
+                self.is_metal_bfloat_storage_read(expr)
+                or self.is_metal_bfloat_user_call(expr)
+                or (
+                    self.is_discarded_metal_type_constructor(expr)
+                    and self.map_type(self.function_call_name(expr)) == "bfloat"
+                )
+            )
+            return rendered if is_bfloat else f"bfloat({rendered})"
         if self.metal_expression_has_narrow_type(expr, expected_type):
             return rendered
         return (
