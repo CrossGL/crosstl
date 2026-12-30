@@ -15,8 +15,8 @@ fragment shader of either may read them. A Metal vertex function returns one ``f
 :func:`carry_clip_distances` gives the vertex functions such a structure where the declared one does not serve, and a
 fragment shader that reads the distances one with the user varyings. The elements are in the order of the semantic
 indices, as DXC packs them. The names ``clip0`` and so on are the ones SPIRV-Cross writes. A program whose fragment
-shaders leave the distances alone needs no varyings, and a vertex shader on its own writes them, since its fragment
-shader may be in another file. Programs in Metal's own language stay as they are.
+shaders leave the distances alone needs no varyings. When importing a vertex shader on its own, keep the link to
+a possible fragment shader in another file. Standalone CrossGL and Metal outputs declare their exact interface.
 """
 
 from __future__ import annotations
@@ -44,11 +44,13 @@ __all__ = [
     "ClipDistances",
     "carry_clip_distances",
     "clip_distance_members",
+    "keep_clip_link",
     "clip_distances",
     "fragment_takes_clip_distances",
 ]
 
 _CLIP = "gl_ClipDistance"
+_CLIP_LINK = "cgl_clip_varyings"
 _GLSL_TARGETS = frozenset({"opengl", "glsl"})
 _ROLES = {
     "vertex": "output",
@@ -118,12 +120,14 @@ def clip_distances(struct, builtin=_CLIP):
 class _ClipInterfaces(StageInterfaces):
     """Structures for the entry points that take or return clip distances in a form of Metal's own."""
 
-    def __init__(self, program):
+    def __init__(self, program, separate):
         super().__init__(program, "metal")
         self.role = "output"
         self.read = self.are_read()
         # Without a fragment shader in the program, one in another file may read them.
-        self.varyings = self.read or not _entries(program, frozenset({"fragment"}))
+        self.varyings = self.read or (
+            separate and not _entries(program, frozenset({"fragment"}))
+        )
 
     def are_read(self):
         """Whether a fragment shader of the program reads the clip distances."""
@@ -309,6 +313,44 @@ def _place(place):
     return member_place(place[0], place[1:])
 
 
+def keep_clip_link(code, program, source):
+    """Keep an imported vertex stage linkable when the user saves the intermediate CrossGL.
+
+    Metal has no fragment clip distance input. Its output needs no extra user attributes
+    when saved, even if it declares the very same clip array as a GLSL vertex shader.
+    """
+    if (
+        source == "metal"
+        or _CLIP not in code
+        or _entries(program, frozenset({"fragment"}))
+    ):
+        return code
+    for function, _functions, structs in _entries(program, _VERTEX_STAGES):
+        returned = structs.get(getattr(function.return_type, "name", None))
+        if _clip_parameters(function) or (returned and clip_distances(returned)):
+            return f"#pragma {_CLIP_LINK}\n{code}"
+    return code
+
+
+def _take_clip_link(program):
+    """Consume the link request on every target so it never reaches a native compiler."""
+    lines = getattr(program, "preprocessors", None)
+    if not lines:
+        return False
+    kept = [
+        line
+        for line in lines
+        if not (
+            getattr(line, "directive", None) == "pragma"
+            and str(getattr(line, "content", "")).strip() == _CLIP_LINK
+        )
+    ]
+    if len(kept) == len(lines):
+        return False
+    program.preprocessors = kept
+    return True
+
+
 def carry_clip_distances(program, source, target) -> None:
     """Give the stages of ``program`` clip distances that Metal takes, unless ``source`` is Metal.
 
@@ -316,6 +358,7 @@ def carry_clip_distances(program, source, target) -> None:
     """
     if not isinstance(program, A.ShaderNode):
         return
+    separate = _take_clip_link(program) or source not in {"cgl", "crossgl"}
     if target in _GLSL_TARGETS:
         for stage, role in _ROLES.items():
             for function, *_rest in _entries(program, frozenset({stage})):
@@ -332,7 +375,7 @@ def carry_clip_distances(program, source, target) -> None:
         for attribute in member.attributes or []
     ) and not any(_clip_parameters(function) for function, *_rest in entries):
         return
-    interfaces = _ClipInterfaces(program)
+    interfaces = _ClipInterfaces(program, separate)
     for stage, role in _ROLES.items():
         interfaces.role = role
         for function, _functions, structs in _entries(program, frozenset({stage})):

@@ -508,7 +508,9 @@ def _target_program(
                 )
 
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
-            target.code = code
+            from .translator.semantics.metal_clip_distances import keep_clip_link
+
+            target.code = keep_clip_link(code, cgl_ast, source_spec.name)
             return target
         drop_unselected_kernels(cgl_ast, entry_points or entry_point)
         if source_spec.name == "hip":

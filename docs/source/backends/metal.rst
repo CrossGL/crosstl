@@ -14,6 +14,17 @@ Shading Language from the shared translator AST, adds ``metal_stdlib`` when
 needed, maps CrossGL resources to Metal texture/sampler/buffer types, and
 renders stage entry functions using Metal attributes.
 
+A standalone CrossGL vertex shader writes ``@gl_ClipDistance`` to Metal's
+``[[clip_distance]]`` output. A fragment shader that reads a clip distance
+in the same program receives it through a user varying because Metal has
+no corresponding fragment input. If the fragment shader lives in a
+separate file and reads these values, put ``#pragma cgl_clip_varyings``
+at the top of the vertex shader's CrossGL file. This adds ``[[user(clip0)]]``
+for the first distance, ``[[user(clip1)]]`` for the second and so on.
+Saving a standalone HLSL or GLSL vertex shader with clip distances as
+CrossGL keeps this link automatically. Saving Metal preserves its
+declared interface.
+
 Source ``round`` calls retain Metal's halfway-away-from-zero rule, rather than
 inheriting a target's nearest-even or implementation-selected halfway rule.
 Float and half scalars and vectors of up to four lanes use a portable binary32
