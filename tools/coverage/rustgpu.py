@@ -52,7 +52,9 @@ FRAGMENT_SAMPLE = "vulkan1.1-fragment-sample"
 FRAGMENT_VIEWPORT = "vulkan1.1-fragment-viewport"
 FRAGMENT_MULTIVIEW = "vulkan1.1-fragment-multiview"
 FRAGMENT_STENCIL = "vulkan1.1-fragment-stencil"
+FRAGMENT_DERIVATIVE = "vulkan1.1-fragment-derivative"
 FRAGMENT_FLAGS = {
+    FRAGMENT_DERIVATIVE: ("-Ctarget-feature=+DerivativeControl",),
     FRAGMENT_CORE: (),
     FRAGMENT_PRIMITIVE: ("-Ctarget-feature=+Geometry",),
     FRAGMENT_SAMPLE: ("-Ctarget-feature=+SampleRateShading",),

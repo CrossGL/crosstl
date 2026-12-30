@@ -110,7 +110,8 @@ def test_integer_sign_goes_through_a_helper(tmp_path):
     metal = _metal(tmp_path, SIGN_SOURCE)
 
     assert "static inline int3 crosstl_sign_int3(int3 x) {" in metal
-    assert "static inline uint crosstl_sign_uint(uint x) {" in metal
+    # The sign of an unsigned number is 0 or 1.
+    assert "int(min(u, uint(1)))" in metal
     assert "int3 s = crosstl_sign_int3(v);" in metal
     assert "sign(v)" not in metal
 

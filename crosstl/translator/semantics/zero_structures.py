@@ -16,7 +16,7 @@ The structures that an entry point takes or returns are the exception. GLSL and 
 variables, or by members without arrays, and take a constructor apart for that. ``S()`` is written out for these.
 
 SPIR-V allows a structure without members, but Mesa's compiler fails on a function that takes one, so SPIR-V output
-gives it a member.
+gives it a member. GLSL and WGSL allow no constant buffer without members, which HLSL does.
 """
 
 from __future__ import annotations
@@ -35,6 +35,9 @@ __all__ = ["shorten_zero_structures"]
 # CrossGL output keeps the program as written.
 _CARRYING = frozenset({"cgl", "crossgl", ""})
 _REPLACING_INTERFACES = frozenset({"metal", "opengl", "glsl", "webgl", "gles", "essl"})
+_FILLED_BLOCKS = frozenset(
+    {"opengl", "glsl", "webgl", "gles", "opengles", "essl", "wgsl", "webgpu"}
+)
 _MATRIX = re.compile(
     r"(?:[df]|f16)?mat[234](?:x[234])?|(?:float|half|double)[234]x[234]"
 )
@@ -45,7 +48,9 @@ def shorten_zero_structures(program, target) -> int:
     if str(target or "").lower() in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
     if str(target).lower() == "vulkan":
-        _fill_empty_structures(program)
+        _fill_empty_structures(iter_structs(program))
+    elif str(target).lower() in _FILLED_BLOCKS:
+        _fill_empty_structures(_constant_buffers(program))
     walker = _ZeroStructures(program, str(target).lower())
     if walker.scope.structs:
         walker.run_program()
@@ -206,8 +211,14 @@ class _ZeroStructures(ScopedWalker):
         )
 
 
-def _fill_empty_structures(program):
-    for structure in iter_structs(program):
+def _constant_buffers(program):
+    yield from getattr(program, "cbuffers", None) or []
+    for stage in program_stages(program):
+        yield from getattr(stage, "local_cbuffers", None) or []
+
+
+def _fill_empty_structures(structures):
+    for structure in structures:
         if isinstance(structure, A.StructNode) and not structure.members:
             structure.members = [
                 A.StructMemberNode("cgl_unused", A.PrimitiveType("int"))

@@ -404,14 +404,17 @@ class WGSLParameterLoweringMixin:
             return f"a part of '{root.name}'"
         return "an expression"
 
-    def validate_reference_argument_aliasing(self, function, arguments):
-        """Reject two by-reference arguments that may designate overlapping memory (WGSL 11.4)."""
+    def validate_reference_argument_aliasing(self, function, arguments, copied=()):
+        """Reject two by-reference arguments that may designate overlapping memory (WGSL 11.4).
+
+        The arguments at the positions ``copied`` are pointers to copies.
+        """
         seen = {}
         callee = getattr(function, "name", "") or "<anonymous>"
-        for parameter, argument in zip(
-            getattr(function, "parameters", None) or (), arguments
+        for index, (parameter, argument) in enumerate(
+            zip(getattr(function, "parameters", None) or (), arguments)
         ):
-            if reference_parameter_qualifier(parameter) is None:
+            if index in copied or reference_parameter_qualifier(parameter) is None:
                 continue
             root = lvalue_root(argument)
             if root is None:

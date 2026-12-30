@@ -870,6 +870,13 @@ class DirectXAggregateInitializerMixin:
             if contents is not None and self.map_type(contents) == mapped_type:
                 # A brace list takes the buffer's scalars one by one, and the cast makes them one structure.
                 return f"({mapped_type}){self.generate_expression(element)}"
+            if self.is_vector_value_type(mapped_type) and (
+                self.is_vector_value_type(source_type)
+                and self.map_type(source_type) != mapped_type
+                and self.map_type(source_type)[-1] == mapped_type[-1]
+            ):
+                # HLSL converts a vector of another number type component by component.
+                return f"{mapped_type}({self.generate_expression(element)})"
             if source_type is None or self.map_type(source_type) != mapped_type:
                 self.hlsl_aggregate_error(
                     aggregate_expr,

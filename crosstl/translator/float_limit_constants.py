@@ -20,6 +20,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 
+# The smallest number that rounds to an infinity in binary32: halfway from its largest number to 2**128.
+FLOAT_OVERFLOW = 2.0**128 - 2.0**103
+
 
 @dataclass(frozen=True)
 class FloatLimitConstant:

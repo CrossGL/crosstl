@@ -15,7 +15,7 @@ CrossGL records a declaration's storage and precision modifiers as attributes, `
 The other attributes in :data:`SLANG_DECLARATION_METADATA_ATTRIBUTES` never name a semantic:
 
 - GLSL precision qualifiers set a minimum precision (GLSL ES 3.00 section 4.5.2) that Slang's 32-bit types meet.
-- GLSL ``invariant`` has no HLSL or Slang spelling; the DirectX generator drops it in the same way.
+- ``invariant`` has no HLSL or Slang spelling; such an output is ``precise`` (semantics/invariant_outputs.py).
 - ``buffer_layout`` is the layout contract the buffer planners read, and ``scalar_buffer_elements`` what they decided
   for a Slang structured buffer (:mod:`.slang_scalar_buffers`).
 - ``hlsl_program_constant`` and ``source_resource`` record where a declaration came from.
