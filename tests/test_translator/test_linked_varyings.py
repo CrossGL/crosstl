@@ -145,8 +145,9 @@ def test_a_hull_and_a_domain_shader_link_by_the_names_of_the_members(tmp_path):
         tmp_path, TESSELLATION, ["VSMain", "HSMain", "DSMain", "PSMain"]
     )
     assert "in vec3 p[];" in shaders["HSMain"]
-    assert "CROSSGL_LOCATION(0) out vec3 w;" in shaders["DSMain"]
-    assert "CROSSGL_LOCATION(0) in vec3 w;" in shaders["PSMain"]
+    # ``WORLDPOS`` is called ``p`` before the domain stage and ``w`` after it, so its location links it.
+    assert "layout(location = 0) out vec3 te_out_w;" in shaders["DSMain"]
+    assert "layout(location = 0) in vec3 w;" in shaders["PSMain"]
     _link(tmp_path, shaders)
     values = _draw(shaders, (1, 1))
     assert values == pytest.approx((-0.625, -0.625, 0.5625, -0.625))

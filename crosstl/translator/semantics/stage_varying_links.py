@@ -61,8 +61,20 @@ _LINKS_BY_KEY = frozenset({"metal", "cgl", "crossgl"})
 _LINKS_BY_SEMANTIC = frozenset({"directx", "hlsl"})
 _VERTEX_STAGES = frozenset({"vertex", "tessellation_evaluation"})
 _MESH_OUTPUTS = frozenset({"vertices", "primitives"})
-# Metal has none of these, and their own structures link the stages before and after them.
-_BETWEEN = frozenset({"geometry", "tessellation_control"})
+# The stages in the order in which values pass through them.
+_ORDER = {
+    name: rank
+    for rank, name in enumerate(
+        [
+            "vertex",
+            "tessellation_control",
+            "tessellation_evaluation",
+            "geometry",
+            "mesh",
+            "fragment",
+        ]
+    )
+}
 _SEMANTIC = re.compile(r"([A-Za-z_][A-Za-z0-9_]*?)([0-9]*)")
 # The attributes of a parameter that the host binds.
 _BOUND = frozenset(
@@ -124,7 +136,8 @@ def _named_location(member, key):
 class _Interface:
     """The user varyings that a stage writes, or that it reads."""
 
-    def __init__(self, parts, structs, by_name, by_semantic, positions, target):
+    def __init__(self, rank, parts, structs, by_name, by_semantic, positions, target):
+        self.rank = rank
         members = []
         for part in parts:
             loose = isinstance(part, A.ParameterNode)
@@ -287,14 +300,20 @@ def _is_stream(parameter):
     ).endswith("Stream")
 
 
+def _is_patch(parameter):
+    return type_name(parameter.param_type) == "InputPatch"
+
+
 def _directions(parameter):
     return {str(qualifier).lower() for qualifier in parameter.qualifiers or []}
 
 
 def _exchanged(name, entry, structs, by_semantic):
-    """What the stage ``name`` writes and reads: two lists of structures and loose parameters, or ``None``."""
+    """What the stage ``name`` writes and reads: two lists of structures and loose parameters, or ``None``.
+
+    A hull stage's outputs are not among them: :mod:`.tessellation_patches` links the domain stage to them.
+    """
     parameters = getattr(entry, "parameters", None) or []
-    results = _structures([entry.return_type], structs)
     if name == "mesh":
         roles = [
             parameter
@@ -304,7 +323,19 @@ def _exchanged(name, entry, structs, by_semantic):
         return _parts(roles, structs), None
     if name in _VERTEX_STAGES:
         outputs = [each for each in parameters if "out" in _directions(each)]
+        results = _structures([entry.return_type], structs)
         return results + (_parts(outputs, structs) if by_semantic else []), None
+    if name == "tessellation_control":
+        patches = [each.param_type for each in parameters if _is_patch(each)]
+        return None, _structures(patches, structs)
+    if name == "geometry":
+        streams = [each.param_type for each in parameters if _is_stream(each)]
+        vertices = [
+            each.param_type
+            for each in parameters
+            if isinstance(each.param_type, A.ArrayType)
+        ]
+        return _structures(streams, structs), _structures(vertices, structs)
     if name == "fragment":
         inputs = [
             each for each in parameters if not {"out", "inout"} & _directions(each)
@@ -320,6 +351,9 @@ def _exchanged(name, entry, structs, by_semantic):
 def _interfaces(program, by_name, by_semantic, target):
     """The interfaces of the stages that write varyings, and of those that read them."""
     writing, reading, bound, positions = [], [], set(), set()
+    first = min(
+        (_ORDER.get(stage_name(stage), 9) for stage in stages(program)), default=0
+    )
     for stage in stages(program):
         entry = getattr(stage, "entry_point", None)
         if entry is None:
@@ -342,8 +376,13 @@ def _interfaces(program, by_name, by_semantic, target):
             for struct in _structures(types, structs):
                 bound.update(id(member) for member in struct.members or [])
         written, read = _exchanged(name, entry, structs, by_semantic)
+        if read and _ORDER[name] == first and name != "fragment":
+            # The stage before is in another file, and follows the order of its own structure.
+            bound.update(
+                id(member) for part in read for member in getattr(part, "members", ())
+            )
         if written:
-            writing.append((written, structs))
+            writing.append((_ORDER[name], written, structs))
             positions.add(
                 id(
                     _implied_position(
@@ -352,12 +391,12 @@ def _interfaces(program, by_name, by_semantic, target):
                 )
             )
         if read:
-            reading.append((read, structs))
+            reading.append((_ORDER[name], read, structs))
     found = []
     for stage_parts in (writing, reading):
         interfaces = [
-            _Interface(parts, structs, by_name, by_semantic, positions, target)
-            for parts, structs in stage_parts
+            _Interface(rank, parts, structs, by_name, by_semantic, positions, target)
+            for rank, parts, structs in stage_parts
         ]
         found.append([item for item in interfaces if item.varyings and item.settled])
         for interface in found[-1]:
@@ -518,11 +557,7 @@ def _state(member, location, component):
 def link_stage_varyings(program, source, target) -> None:
     """Give the varyings of ``program`` that its language links by name or semantic one location in every stage."""
     source, target = str(source or "").lower(), str(target or "").lower()
-    if (
-        target in _LINKS_BY_KEY
-        or not isinstance(program, A.ShaderNode)
-        or not _BETWEEN.isdisjoint(map(stage_name, stages(program)))
-    ):
+    if target in _LINKS_BY_KEY or not isinstance(program, A.ShaderNode):
         return
     writers, readers = _interfaces(
         program, source in _NAMES_LINK, source in _SEMANTICS_LINK, target
@@ -532,7 +567,7 @@ def link_stage_varyings(program, source, target) -> None:
         interface
         for writer in writers
         for reader in readers
-        if _disagree(writer, reader, target)
+        if writer.rank < reader.rank and _disagree(writer, reader, target)
         for interface in (writer, reader)
     ]
     if target not in _LINKS_BY_SEMANTIC:

@@ -261,8 +261,8 @@ class _Interfaces:
                     ]
                 continue
             outer = next((a for a in own if _is_semantic(a)), None)
-            if outer is None and any("location" in _names(m) for m in inner.members):
-                # The members of an interface block; one without a location follows the one before.
+            if outer is None and "glsl_interface_block" in _names(inner):
+                # A member of the block without a location follows the one before.
                 outer = A.AttributeNode("location", [A.LiteralNode(0, None)])
             numbered = semantic or (outer and _Numbered(outer))
             count = _element_count(member.member_type) if is_array else None

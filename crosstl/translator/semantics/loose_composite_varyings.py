@@ -31,7 +31,10 @@ def _directions(parameter):
 
 
 def _is_composite(parameter):
-    return isinstance(parameter.param_type, (A.ArrayType, A.MatrixType))
+    # The generators have forms of their own for the arrays of clip distances and tessellation factors.
+    return isinstance(
+        parameter.param_type, (A.ArrayType, A.MatrixType)
+    ) and is_loose_varying(parameter)
 
 
 def _member(parameter):

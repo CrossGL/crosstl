@@ -71,6 +71,29 @@ Colors PSMain(float4 p : SV_Position) {{
     Colors o; o.c[1] = 1; o.c[0] = float4(1, 2, 3, 4); o.c[uint(p.x) / 100].y = 5; return o;
 }}
 """
+# The geometry shader takes the values in one order and passes them on in another, some under other semantics.
+GEOMETRY = f"""
+struct Out {{
+    float2 a : WORLDPOS; float4 p : SV_Position; float3 n : NORMAL1; float3 frame : FRAME; nointerpolation int k : KEY;
+}};
+struct Taken {{ nointerpolation int k : KEY; float3 frame : FRAME; float3 n : NORMAL1; }};
+struct Passed {{ float2 a : FRAME1; nointerpolation int k : KEY; float3 n : NORMAL1; float4 p : SV_Position; }};
+struct In {{ float3 n : NORMAL1; float2 a : FRAME1; nointerpolation int k : KEY; }};
+[shader("vertex")]
+Out VSMain(uint i : SV_VertexID) {{
+    Out o; o.p = 0; o.a = float2(1, 2); o.n = float3(3, 4, 5); o.frame = float3(9, 10, 11); o.k = 12;
+    return o;
+}}
+[shader("geometry")]
+[maxvertexcount(3)]
+void GSMain(point Taken v[1], inout TriangleStream<Passed> s) {{
+    for (uint i = 0; i < 3; i++) {{
+        Passed o; o.p = {CORNER}; o.a = v[0].frame.yz; o.k = v[0].k; o.n = v[0].n; s.Append(o);
+    }}
+}}
+[shader("pixel")]
+float4 PSMain(In v) : SV_Target {{ return float4(v.a, v.n.y, v.k); }}
+"""
 BLOCK_VERTEX = """#version 450
 layout(location = 1) out Block { flat ivec3 k; flat uvec2 pair[2]; mat2x3 m; vec4 c; } v;
 void main() {
@@ -114,3 +137,10 @@ def test_the_fragment_shader_reads_what_the_vertex_shader_wrote(tmp_path, name, 
     sources, expected = PROGRAMS[name]
     pixels = linked_pixels(tmp_path, sources, target)
     assert pixels == [pytest.approx(expected)] * 16
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx", "slang"])
+@pytest.mark.parametrize("suffix", [".hlsl", ".slang"])
+def test_a_geometry_shader_links_the_stages_around_it(tmp_path, suffix, target):
+    pixels = linked_pixels(tmp_path, {suffix: GEOMETRY}, target)
+    assert pixels == [pytest.approx((10, 11, 4, 12))] * 4

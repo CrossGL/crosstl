@@ -1,6 +1,6 @@
-"""Draws with a vertex and a fragment shader that CrossTL translated, to see which values arrive in the fragment shader.
+"""Draws with the shaders of a program that CrossTL translated, to see which values arrive in the fragment shader.
 
-:func:`linked_pixels` translates a program, compiles both stages to SPIR-V with the target's compiler and draws one
+:func:`linked_pixels` translates a program, compiles its stages to SPIR-V with the target's compiler and draws one
 triangle over a 4 x 4 image on the host's Vulkan driver.
 """
 
@@ -14,10 +14,10 @@ import crosstl
 from tests.conformance import toolchains
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 
-STAGES = {"vert": "vertex", "frag": "fragment"}
+STAGES = {"vertex": "vert", "geometry": "geom", "fragment": "frag"}
 LINK_TARGETS = ("vulkan", "opengl", "directx", "slang", "wgsl", "metal")
-_PROFILES = {"vertex": "vs_6_0", "fragment": "ps_6_0"}
-_ENTRIES = {"vertex": "VSMain", "fragment": "PSMain"}
+_PROFILES = {"vertex": "vs_6_0", "geometry": "gs_6_0", "fragment": "ps_6_0"}
+_ENTRIES = {"vertex": "VSMain", "geometry": "GSMain", "fragment": "PSMain"}
 
 
 def _run(name, *arguments):
@@ -73,7 +73,7 @@ def _spirv(tmp_path, code, target, stage):
     if target == "vulkan":
         text.write_text(_one_stage(code, stage))
     elif target == "opengl":
-        kind = "vert" if stage == "vertex" else "frag"
+        kind = STAGES[stage]
         _run("glslangValidator", "-V", "-S", kind, written, "-o", module)
     elif target == "directx":
         profile, entry = _PROFILES[stage], _ENTRIES[stage]
@@ -82,7 +82,8 @@ def _spirv(tmp_path, code, target, stage):
             "dxc", "-spirv", renamed, "-T", profile, "-E", entry, written, "-Fo", module
         )
     elif target == "slang":
-        entry = re.search(rf'\[shader\("{stage}"\)\]\s*\w+\s+(\w+)\s*\(', code)[1]
+        named = rf'\[shader\("{stage}"\)\]\s*\w+\s+(\w+)\s*\('
+        entry = re.search(named, code)[1]
         arguments = ("-target", "spirv", "-entry", entry, "-stage", stage)
         _run("slangc", written, *arguments, "-o", module)
     else:
@@ -96,7 +97,7 @@ def _spirv(tmp_path, code, target, stage):
 
 
 def _link_by_semantic(tmp_path, modules):
-    """Give the inputs of DXC's fragment shader the locations of the outputs with the same semantics.
+    """Give the inputs of the second of DXC's shaders the locations of the outputs with the same semantics.
 
     Direct3D links by semantic, while DXC numbers the locations of its SPIR-V in the order of each shader.
     """
@@ -133,10 +134,14 @@ def _link_by_semantic(tmp_path, modules):
 
 
 def linked_pixels(tmp_path, sources, target):
-    """The pixels that ``sources`` draw in ``target``: ``{".hlsl": program}``, or ``{".vert": ..., ".frag": ...}``."""
+    """The pixels that ``sources`` draw in ``target``: ``{".hlsl": program}``, or ``{".vert": ..., ".frag": ...}``.
+
+    A program with a function ``GSMain`` draws points, of which that geometry shader makes triangles.
+    """
     environment = _vulkan_runtime()
     if environment is None:
         pytest.skip("no host Vulkan runtime with vkrun")
+    has_geometry = any("GSMain" in source for source in sources.values())
     codes = {
         suffix: translated(tmp_path, source, suffix, target)
         for suffix, source in sources.items()
@@ -151,16 +156,23 @@ def linked_pixels(tmp_path, sources, target):
     whole = next(iter(codes.values()))
     modules = [
         _spirv(tmp_path, codes.get(f".{short}", whole), target, stage)
-        for short, stage in STAGES.items()
+        for stage, short in STAGES.items()
+        if stage != "geometry" or has_geometry
     ]
     if target == "directx":
-        _link_by_semantic(tmp_path, modules)
+        for pair in zip(modules, modules[1:]):
+            _link_by_semantic(tmp_path, pair)
     image = tmp_path / "pixels.bin"
+    vertex, *geometry, fragment = modules
+    mode = "--capture-vertices" if geometry else "--draw"
+    runner = environment["CROSSTL_CONFORMANCE_VKRUN"]
     result = subprocess.run(
-        [environment["CROSSTL_CONFORMANCE_VKRUN"], "--draw", *modules, "main", image],
+        [runner, mode, vertex, fragment, "main", image, *geometry],
         env=environment,
         capture_output=True,
         text=True,
     )
     assert result.stdout.startswith("ok"), result.stdout + result.stderr
-    return list(struct.iter_unpack("<4f", image.read_bytes()))
+    pixels = list(struct.iter_unpack("<4f", image.read_bytes()))
+    # The capture draws the second row only, once for each of its pixels.
+    return pixels[4:8] if geometry else pixels
