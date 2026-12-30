@@ -75,7 +75,7 @@ class HLSLTexelBufferMixin:
         if not self.is_sampled_texel_buffer_element_access(expr):
             return None
         buffer = self.generate_expression(expr.array, is_main)
-        coord = self.generate_expression(expr.index, is_main)
+        coord = self.subscript_text(expr.index, is_main)
         suffix = (
             self.texel_narrowing_suffix(self.expression_raw_type(expr.array))
             if narrow

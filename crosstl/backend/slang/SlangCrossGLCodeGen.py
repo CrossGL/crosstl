@@ -3141,7 +3141,7 @@ class SlangToCrossGLConverter(
 
         if "." not in normalized:
             normalized = f"{normalized}.0"
-        return normalized
+        return f"float16({normalized})" if set(suffix) & set("hH") else normalized
 
     def normalize_hex_float_literal(self, body):
         try:

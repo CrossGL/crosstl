@@ -1298,6 +1298,14 @@ class DirectXNumericConversionMixin:
             info["native_16_bit"] = info["base_type"] == "float16_t"
         return info
 
+    def hlsl_unary_call_type(self, func_name, argument_type):
+        """The type of the componentwise function ``func_name`` of one argument, or ``None`` for one that changes it."""
+        mapped = self.map_type(argument_type) if argument_type is not None else ""
+        if func_name in {"abs", "sign"} and re.fullmatch("u?int[234]?", mapped):
+            return mapped
+        floating = self.hlsl_floating_arithmetic_type_info(argument_type)
+        return mapped if floating is not None else None
+
     def hlsl_mixed_floating_type(self, left_type, right_type):
         """The type of an operation on a floating and an integer operand, or on a ``double`` and a narrower one.
 

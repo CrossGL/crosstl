@@ -263,10 +263,9 @@ class CudaVisitorMixin:
                 if semantic
                 else ""
             )
-            self.emit(
-                f"{self.format_typed_declarator(member_type, member.name)};"
-                f"{semantic_comment}"
-            )
+            declaration = self.format_typed_declarator(member_type, member.name)
+            declaration = self.native_unions.member_declaration(member, declaration)
+            self.emit(f"{declaration};{semantic_comment}")
             if member.name in query_metadata_members:
                 self.resource_query_info_required = True
                 metadata_declarator = self.format_typed_declarator(

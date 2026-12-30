@@ -21,6 +21,7 @@ from crosstl.translator.semantics.vulkan_hlsl import SPIRV_GUARD
 _HLSL_NATIVE_16_BIT_TYPE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:float16_t|int16_t|uint16_t)(?:[1-4])?" r"(?![A-Za-z0-9_])"
 )
+_HLSL_GROUP_SHARED_LIMIT_RE = re.compile(r"\[\s*GroupSharedLimit\s*\(")
 _HLSL_EXACT_WAVE_SIZE_RE = re.compile(
     r"\[\s*WaveSize\s*\(\s*[^,\]]+\s*\)\s*\]",
     re.IGNORECASE,
@@ -86,6 +87,7 @@ _HLSL_WAVE_INTRINSIC_RE = re.compile(
 _DXC_PROFILE_RE = re.compile(r"^(?P<stage>[a-z]+)_(?P<major>\d+)_(?P<minor>\d+)$")
 _DXC_NATIVE_16_BIT_MINIMUM_PROFILE = (6, 2)
 _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE = (6, 6)
+_DXC_GROUP_SHARED_LIMIT_MINIMUM_PROFILE = (6, 10)
 _DXC_DRAW_BASE_MINIMUM_PROFILE = (6, 8)
 _DXC_COMPUTE_DERIVATIVES_MINIMUM_PROFILE = (6, 6)
 _DXC_NATIVE_16_BIT_ARGUMENTS = ("-enable-16bit-types",)
@@ -245,6 +247,10 @@ def minimum_shader_model(source: str, stage: str = "lib") -> tuple[int, int] | N
             minimum_profile or _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE,
             _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE,
         )
+    if _HLSL_GROUP_SHARED_LIMIT_RE.search(code) is not None:
+        minimum_profile = max(
+            minimum_profile or (0, 0), _DXC_GROUP_SHARED_LIMIT_MINIMUM_PROFILE
+        )
     # A file can contain both vertex and fragment entries. Only vertex
     # shaders and libraries can consume the draw parameters.
     if stage in {"vs", "lib"} and _HLSL_DRAW_BASE_RE.search(code):
@@ -386,6 +392,7 @@ def directx_target_profiles_for_source(source: str) -> tuple[str, ...]:
     if (
         _HLSL_NATIVE_16_BIT_TYPE_RE.search(code) is not None
         or _HLSL_EXACT_WAVE_SIZE_RE.search(code) is not None
+        or _HLSL_GROUP_SHARED_LIMIT_RE.search(code) is not None
         or _HLSL_DRAW_BASE_RE.search(code) is not None
         or _has_directx_12_stage_attribute(source, code)
         or _HLSL_WAVE_INTRINSIC_RE.search(code) is not None

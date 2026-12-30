@@ -1,0 +1,1 @@
+Preserve a single rounding of explicit double-precision fused multiply-adds from CUDA, HIP, OpenCL and CrossGL with IEEE rules on GLSL, SPIR-V, HLSL, Slang and Rust targets, including cancellation, subnormal results and input NaN signs and payloads.

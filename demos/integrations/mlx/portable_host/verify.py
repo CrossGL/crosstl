@@ -118,6 +118,9 @@ NEGATIVE_CHECKS = {
     "unary-allocation": "exceeds its allocation",
     "unary-strided-allocation": "exceeds its allocation",
     "unary-large-allocation": "exceeds its allocation",
+    "view-before": "CrossTL dtype view exceeds its allocation",
+    "view-after": "CrossTL dtype view exceeds its allocation",
+    "view-width": "must be a multiple of the requested type size",
     "copy-dtype": FLOAT64_REFUSAL,
     "copy-large-allocation": "exceeds its allocation",
     "copy-allocation": "exceeds its allocation",
@@ -134,6 +137,9 @@ UNDISPATCHED_CHECKS = frozenset(
         "unsupported",
         "over-limit",
         "unary-dtype",
+        "view-before",
+        "view-after",
+        "view-width",
         "copy-dtype",
         "binary-dtype",
         "cast-dtype",
@@ -220,6 +226,14 @@ def worker(args):
                     mx.as_strided(mx.array([1.0, 2.0, 3.0]), (65536,), (1,)),
                     stream=mx.gpu,
                 )
+            elif args.worker == "view-before":
+                source = mx.as_strided(mx.array([1.0, 2.0, 3.0]), (2,), (-1,))
+                value = source.view(mx.uint32)
+            elif args.worker == "view-after":
+                source = mx.as_strided(mx.array([1.0, 2.0, 3.0]), (2,), (1,), 2)
+                value = source.view(mx.uint16)
+            elif args.worker == "view-width":
+                value = mx.array([1, 2, 3], dtype=mx.uint8).view(mx.uint16)
             elif args.worker == "copy-dtype":
                 # MLX converts NumPy float64 to float32 unless asked otherwise.
                 source = mx.array(np.arange(12).reshape(3, 4), dtype=mx.float64)
@@ -325,7 +339,7 @@ def worker(args):
                 raise RuntimeError("MLX readback dtype changed")
             records.append({"dtype": dtype, "count": count, "values": actual.tolist()})
     unary = unary_workloads.run(mx, np)
-    views = view_workloads.run(mx, np)
+    views = view_workloads.run(mx, np, cpu=args.worker == "cpu")
     copies = copy_workloads.run(mx, np)
     binary = binary_workloads.run(mx, np)
     save(output / "binary-readbacks.json", binary)
@@ -503,6 +517,15 @@ def verify(args):
         )
         if result.returncode:
             failed.append(mode)
+            # Leave the full log in the artifact, but show the cause on the
+            # failed job even when downloading that artifact is impractical.
+            log = output / f"{mode}.stderr"
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 2048))
+                tail = stream.read(2048).decode("utf-8", errors="replace")
+            print(f"MLX host {mode} exited with {result.returncode}", file=sys.stderr)
+            for line in tail.splitlines():
+                print(f"{mode} stderr | {line}", file=sys.stderr)
         else:
             results[mode] = json.loads((output / mode / "result.json").read_text())
     if failed:

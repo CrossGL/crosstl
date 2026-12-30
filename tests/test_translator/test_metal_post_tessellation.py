@@ -161,16 +161,13 @@ def test_quad_domain_drops_the_host_set_partitioning(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("body", "phrase"),
+    "body",
     [
-        (
-            "output.position = patch[0].position * constants.edges[0];",
-            "tessellation factor",
-        ),
-        ("output.position = use(constants);", "as a whole"),
+        "output.position = patch[0].position * constants.edges[0];",
+        "output.position = use(constants);",
     ],
 )
-def test_reading_the_tessellation_factors_is_refused(body, phrase):
+def test_the_tessellation_factors_come_from_the_tessellators_buffer(tmp_path, body):
     source = QUAD.replace(
         "output.position = patch[0].position * coord.x + patch[3].position * coord.y;",
         body,
@@ -178,10 +175,22 @@ def test_reading_the_tessellation_factors_is_refused(body, phrase):
         "    tessellation_evaluation {",
         "    vec4 use(PatchConstants c) { return vec4(c.edges[0]); }\n    tessellation_evaluation {",
     )
-    with pytest.raises(MetalPostTessellationError) as raised:
-        MetalCodeGen().generate(parse(source))
-    assert raised.value.code == "project.translate.metal-post-tessellation-unsupported"
-    assert phrase in str(raised.value)
+    code = MetalCodeGen().generate(parse(source))
+    flat = " ".join(code.split())
+    assert (
+        "device MTLQuadTessellationFactorsHalf* main_tessellation_factors [[buffer(0)]]"
+        in flat
+    )
+    assert "uint _crossglPatchId [[patch_id]]" in flat
+    for member, index, level in (
+        ("edges", 3, "edgeTessellationFactor"),
+        ("inside", 1, "insideTessellationFactor"),
+    ):
+        assert (
+            f"constants.{member}[{index}] = float(main_tessellation_factors[_crossglPatchId].{level}[{index}]);"
+            in flat
+        ), code
+    compile_metal(tmp_path, code)
 
 
 def test_isoline_domain_is_refused():

@@ -10,7 +10,7 @@ from ..ast import (
     MemberAccessNode,
     VariableNode,
 )
-from ..float_limit_constants import float_limit_constant
+from ..float_limit_constants import FLOAT_OVERFLOW, float_limit_constant
 from ..refusals import RustRefusal
 from ..standard_constants import standard_math_constant
 from .char_literals import char_literal_code
@@ -997,6 +997,12 @@ class RustValueMixin:
                     "u32" if 0 <= value < 2**32 else ("i64" if value < 2**63 else "u64")
                 )
             return f"{value}{suffix}"
+        if (
+            isinstance(value, float)
+            and literal_type in {None, "float"}
+            and abs(value) >= FLOAT_OVERFLOW
+        ):
+            return "f32::INFINITY" if value > 0 else "f32::NEG_INFINITY"
         return str(value)
 
     def register_variable_type(self, name, type_name, scope="local"):

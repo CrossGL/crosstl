@@ -93,10 +93,12 @@ _RESULTS = {
     "asdouble": HubType("f", 64),
     "AddUint64": _UINT,
 }
-# Slang has no ``AddUint64``, and slangc fails on a call of its own ``dst`` outside HLSL output.
+# Slang has no ``AddUint64``, and slangc fails on a call of its own ``dst`` outside HLSL output. Its ``msad4`` for SPIR-V
+# also counts the bytes that Direct3D masks.
 _NATIVE["slang"] = (frozenset(_PARAMETERS) | frozenset(_BY_LANES)) - {
     "AddUint64",
     "dst",
+    "msad4",
 }
 
 # Helper -> the helpers its body calls, and its CrossGL source. ``@`` stands for the reserved prefix.

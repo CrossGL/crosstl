@@ -21,6 +21,7 @@ from .keyword_renames import (
     spell_complex_types,
     spell_typeof,
 )
+from .local_records import place_local_records
 from .member_definitions import Tokens, place_member_definitions, split_list
 from .record_declarations import split_record_declarations
 from .statement_expressions import call_statement_expressions
@@ -318,6 +319,13 @@ def place_records(
     tokens = rename_crossgl_types(tokens, value, renamed_type)
     tokens = name_array_parameters(tokens, value, lexed)
     placed = place_member_definitions(tokens, value, renamed_token)
+    placed = place_local_records(
+        placed,
+        value,
+        renamed_type,
+        _record_at,
+        lambda source, tokens, index: _declaration_start(source, tokens, index, value),
+    )
     moved = place_nested_records(placed, value, renamed_type, lexed, chosen)
     if moved is not placed:
         # The member functions of a structure that was inside another one: ``float Tree::Node::key() const { ... }``.
