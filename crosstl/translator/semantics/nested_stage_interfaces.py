@@ -37,6 +37,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import normalize_stage_name
 from .argument_buffer_data import _type_names
+from .builtin_input_reads import pass_copied_inputs
 from .composite_varyings import composite_parts, structures_used_whole
 from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
@@ -140,7 +141,7 @@ def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
         for stage in stages(program):
             if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
                 interfaces.separate_mesh_outputs(stage)
-    interfaces.release_members()
+    interfaces.finish()
 
 
 def interface_type_names(program, without=frozenset()):
@@ -258,6 +259,8 @@ class StageInterfaces:
             {}
         )  # Structure name -> (flat structure name, [(flat member name, path, array elements)])
         self.visited = {}
+        # The inputs that became locals: (entry point, name, type).
+        self.copied = []
         self.stage_of = _stage_lookup(program)
         # Structures whose members Metal output declares for a buffer, so no stage can take them.
         self.stored = stored_structures(program) if target == "metal" else frozenset()
@@ -493,6 +496,11 @@ class StageInterfaces:
                     holder.insert(index + 1, flat)
                     return
 
+    def finish(self):
+        """Hand the inputs that became locals to the helpers that read them, and release the flattened structures."""
+        pass_copied_inputs(self.program, self.target, self.copied)
+        self.release_members()
+
     def release_members(self):
         """Remove the semantics of the structures that were flattened, where no entry point takes them any more."""
         if not self.visited:
@@ -623,6 +631,7 @@ class StageInterfaces:
                     q for q in parameter.qualifiers if str(q).lower() != "inout"
                 ]
                 replacements.append(parameter)
+                self.copied.append((function, name, declared))
                 before += _copies(name, parameter.name, places, inward=True)
             if qualifiers & _OUTPUT_QUALIFIERS:
                 # One output parameter per member, the form every generator takes.

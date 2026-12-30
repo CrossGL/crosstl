@@ -80,7 +80,7 @@ from .rewrite import child_slot_list, child_values, get_child, set_child
 from .warp import inline_cuda_warp_helpers
 from .wave_lane_inputs import name_wave_lane_inputs
 
-__all__ = ["pass_builtin_inputs", "stage_entries"]
+__all__ = ["pass_builtin_inputs", "pass_copied_inputs", "stage_entries"]
 
 _SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
@@ -767,6 +767,47 @@ def pass_builtin_inputs(
         index.forget(rewritten)
         changed += 1
     return changed
+
+
+def pass_copied_inputs(program, target, copied) -> None:
+    """Pass the stage inputs that entry points hold in locals to the helpers that read them by name.
+
+    ``copied`` lists them as ``(entry point, name, type)``. A generator passes an entry point's parameters to such a
+    helper itself, but not its locals. WGSL and Rust get theirs from :func:`pass_builtin_inputs`.
+    """
+    if not copied or target in {"wgsl", "rust"}:
+        return
+    program_names = _program_names(program)
+    entries = stage_entries(program)
+    index = _NameIndex(program, entries)
+    threaded = {}
+    for _kind, entry, helpers, _stage in entries:
+        inputs = {
+            name: A.VariableNode(name, declared)
+            for function, name, declared in copied
+            if function is entry and name not in program_names
+        }
+        direct = {}
+        for helper in helpers if inputs else ():
+            direct.setdefault(helper.name, set()).update(
+                index.reads(helper, set(inputs) - index.declared(helper)),
+                set(threaded.get(id(helper), ())) & set(inputs),
+            )
+        read = sorted(set().union(*direct.values()))
+        if read:
+            declared = {name: inputs[name] for name in read}
+            index.forget(
+                _thread(
+                    program,
+                    entry,
+                    helpers,
+                    direct,
+                    ([], declared),
+                    index,
+                    threaded,
+                    target,
+                )
+            )
 
 
 def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
