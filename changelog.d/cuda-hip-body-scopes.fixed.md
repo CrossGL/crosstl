@@ -1,0 +1,1 @@
+Names that an `if`, a loop or a `switch` of a CUDA or HIP function declares end with its body. A constant, a type alias or a variable called like an enumerator stayed in effect behind it, so a later `int a[N];` could get the wrong size. An `enum class` reads its own enumerators in its initial values.
