@@ -23,7 +23,7 @@ from .hub_types import INT32
 from .match_values import type_node
 from .rewrite import clone, is_pure
 from .scoped_walk import program_stages
-from .statement_split import expression_statement, subtree
+from .statement_split import expression_statement, header_parts, subtree
 from .value_steps import STEPS, ValueStepSplitter, ValueStepTypes
 
 __all__ = ["split_block_increments"]
@@ -31,7 +31,6 @@ __all__ = ["split_block_increments"]
 TARGETS = frozenset(
     {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang", "metal"}
 )
-_FIRST = "first_pass"
 
 
 def split_block_increments(program, target) -> int:
@@ -82,12 +81,14 @@ class _Steps(ValueStepTypes):
 
     def visit(self, node):
         super().visit(node)
-        if id(node) not in self.changes:
+        if id(node) not in self.changes or id(node) in self.calls:
             return
         if isinstance(node, A.AssignmentNode):
             place, found = node.target, self.stores
         else:
             place, found = node.operand, self.steps
+        if not self.is_element(place):
+            return
         self.kept.append(node)
         found[id(node)] = self.scope.infer(place)
         if isinstance(self.scope.node_type(place), A.MatrixType):
@@ -95,6 +96,8 @@ class _Steps(ValueStepTypes):
 
 
 class _Splitter(ValueStepSplitter):
+    effects_first = True
+
     def __init__(self, program, steps, target):
         super().__init__(program, steps)
         self.steps = steps.steps
@@ -105,7 +108,10 @@ class _Splitter(ValueStepSplitter):
 
     def _visit(self, node):
         if isinstance(node, A.ForNode):
-            node.update = self.compound(node.update)
+            if isinstance(node.update, list):
+                node.update = [self.compound(part) for part in node.update]
+            else:
+                node.update = self.compound(node.update)
         super()._visit(node)
 
     def compound(self, expression):
@@ -144,53 +150,10 @@ class _Splitter(ValueStepSplitter):
         return any(
             id(node) in self.matrices
             or (self.target == "metal" and _lanes(self.stores[id(node)]) != 1)
-            for node in subtree(update)
+            for part in header_parts(update)
+            for node in subtree(part)
             if id(node) in self.stores
         )
-
-    def updated_first(self, loop):
-        """``loop`` with its update at the start of every pass but the first."""
-        first = self.local(_FIRST, A.PrimitiveType("bool"), _bool(True))
-        name = first.name
-        update = loop.update
-        updates = (
-            update.expressions
-            if isinstance(update, A.CommaExpressionNode)
-            else [update]
-        )
-        body = [
-            A.IfNode(
-                A.IdentifierNode(name),
-                A.BlockNode(
-                    [
-                        expression_statement(
-                            A.AssignmentNode(A.IdentifierNode(name), _bool(False))
-                        )
-                    ]
-                ),
-                A.BlockNode(
-                    [
-                        (
-                            part
-                            if isinstance(part, A.ExpressionStatementNode)
-                            else expression_statement(part)
-                        )
-                        for part in updates
-                    ]
-                ),
-            )
-        ]
-        if loop.condition is not None:
-            body.append(
-                A.IfNode(
-                    A.UnaryOpNode("!", loop.condition), A.BlockNode([A.BreakNode()])
-                )
-            )
-        inner = loop.body
-        body.extend(inner.statements if isinstance(inner, A.BlockNode) else [inner])
-        loop.condition = loop.update = None
-        loop.body = A.BlockNode(body)
-        return A.BlockNode([first, loop])
 
     def statement(self, node, before):
         changed = super().statement(node, before)
@@ -207,7 +170,7 @@ class _Splitter(ValueStepSplitter):
         split = super().parts(statement)
         *before, last = split or [statement]
         if isinstance(last, A.ForNode) and self.several_stores(last.update):
-            return [*before, self.updated_first(last)]
+            return [*before, A.BlockNode(self.repeated_first(last))]
         alone = isinstance(last, A.ExpressionStatementNode)
         if alone and getattr(last, "is_tail_expression", False):
             return split
@@ -228,7 +191,3 @@ def _one(matrix=False):
     if matrix:
         return A.LiteralNode(1.0, A.PrimitiveType("float"))
     return A.LiteralNode(1, type_node(INT32))
-
-
-def _bool(value):
-    return A.LiteralNode(value, A.PrimitiveType("bool"))
