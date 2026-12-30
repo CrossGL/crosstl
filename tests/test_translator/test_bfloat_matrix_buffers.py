@@ -2,6 +2,7 @@
 
 import pytest
 
+import crosstl
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 SOURCE = """
@@ -56,3 +57,11 @@ def test_whole_and_partial_reads_and_writes(tmp_path, target):
     )
 
     assert values[1] == [4.0, 9.0, 6.0, 8.0, 13.0 + 9.0 + 15.0 + 16.0, 3.0]
+
+
+def test_rust_writes_the_array_inside_the_buffer_element(tmp_path):
+    source = tmp_path / "copy.metal"
+    source.write_text(SOURCE.replace("HALVES", ""))
+    rust = crosstl.translate(str(source), backend="rust")
+    assert "m[0].elements = local;" in rust
+    assert "m[1].elements = m[0].elements;" in rust

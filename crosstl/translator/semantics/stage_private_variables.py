@@ -292,7 +292,9 @@ def assign_global_values_in_entry_points(program, target) -> int:
             and _is_private(variable, structs, aliases)
         ):
             continue
-        reads_runtime = constant and _names_any(value, runtime)
+        # Rust emits an unwritten static as a module constant. If its value
+        # reads per-invocation data, initialize it alongside the other globals.
+        reads_runtime = (constant or target == "rust") and _names_any(value, runtime)
         if (
             constants_only
             and not reads_runtime

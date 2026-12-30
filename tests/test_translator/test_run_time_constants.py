@@ -59,3 +59,19 @@ def test_a_constant_of_constants_stays_one(tmp_path, target):
     text = crosstl.translate(str(path), target, format_output=False)
 
     assert "set_global_values" not in text
+
+
+def test_rust_initializes_read_only_statics_from_the_bound_buffer(tmp_path):
+    source = """
+cbuffer Data : register(b0) { float seed; };
+static float samples[2] = { seed, seed + 4.0 };
+static float total = samples[0] + samples[1];
+RWStructuredBuffer<float> dst : register(u1);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    dst[0] = samples[id.x + 1];
+    dst[1] = total;
+}
+"""
+    buffers = [("f", (3.5, 0.0, 0.0, 0.0)), ("f", (-1.0, -1.0))]
+    written = kernel_values(tmp_path, source, "rust", buffers, 1, ".hlsl")
+    assert written[1] == [7.5, 11.0]
