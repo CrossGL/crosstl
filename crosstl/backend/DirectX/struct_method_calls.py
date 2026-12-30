@@ -293,6 +293,11 @@ class HLSLStructMethodCallMixin:
         args = [
             self.generate_expression(arg, is_main) for arg in [*expr.args, *defaults]
         ]
+        args = self.truncated_to_types(
+            [*expr.args, *defaults],
+            args,
+            [None if p.array_sizes else p.vtype for p in parameters],
+        )
         if receiver is not None:
             args.insert(0, receiver)
         callee = self.render_function_identifier(method.qualified_name)

@@ -57050,10 +57050,10 @@ def test_translate_project_rust_gpu_graphics_entry_io_lowers_for_targets(
 
     metal = outputs["metal"]
     assert "float4 output [[color(0)]];" in metal
-    assert "float4 out_pos [[position]];" in metal
+    assert "float4 out_pos [[position]] [[invariant]];" in metal
     assert "uint _crossglVertexID [[vertex_id]]" in metal
     assert "int vert_id = int(_crossglVertexID);" in metal
-    assert "float4 out_pos [[position]]" not in metal.split("vertex_main_vs(", 1)[1]
+    assert "float4 out_pos [[position]" not in metal.split("vertex_main_vs(", 1)[1]
 
     spirv = outputs["vulkan"]
     assert re.search(r'OpEntryPoint Fragment %\d+ "main_fs" %\d+', spirv)

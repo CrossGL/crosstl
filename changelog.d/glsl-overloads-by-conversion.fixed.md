@@ -1,0 +1,1 @@
+GLSL and CrossGL calls that find an overload by converting an argument, such as `f(ivec2(1, 2))` with a function of `vec2`, call that overload in every target. WGSL output called another one, and HLSL and OpenGL output refused the call.

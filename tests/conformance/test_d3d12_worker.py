@@ -194,3 +194,43 @@ def test_the_worker_accepts_the_request(tmp_path, kind, count, d3d12_request_par
     checked = run([d3d12_request_parser, request, "--validate"])
     assert checked.status == "accepted", checked.log
     assert checked.log.strip() == f"{count + 2} allocations, 1 dispatches"
+
+
+def test_worker_accepts_a_single_constant_buffer_in_space_one(
+    tmp_path, d3d12_request_parser
+):
+    resources = [
+        {"register": f"u{i}", "kind": "structured", "stride": 4} for i in range(2)
+    ]
+    job = _job(tmp_path, resources, constants=bytes(64))
+    job["constants"].update(slot=3, space=1)
+    payload = native.d3d12_request(job, SHADER)[0]
+    prefix = struct.pack("<4I2Q", native.D3D12_CBV_SPACE, 3, 2, 0, 0, 256)
+    assert payload.count(prefix) == 1
+    offset = payload.index(prefix)
+    assert struct.unpack_from("<I", payload, offset + 32) == (1,)
+    request = tmp_path / "cbv.bin"
+    request.write_bytes(payload)
+    checked = run([d3d12_request_parser, request, "--validate"])
+    assert checked.status == "accepted", checked.log
+    assert checked.log.strip() == "3 allocations, 1 dispatches"
+
+    for kind, space in (
+        (32, 0),
+        (32, 0xFFFFFFF0),
+        (32, 0xFFFFFFFF),
+        (33, 1),
+        (40, 1),
+        (48, 1),
+    ):
+        invalid = bytearray(payload)
+        struct.pack_into("<I", invalid, offset, kind)
+        struct.pack_into("<I", invalid, offset + 32, space)
+        request.write_bytes(invalid)
+        checked = run([d3d12_request_parser, request, "--validate"])
+        assert checked.status == "rejected", checked.log
+
+    for bad in (True, -1, "1", 0xFFFFFFF0, 1 << 32):
+        job["constants"]["space"] = bad
+        with pytest.raises(RuntimeError, match="register space"):
+            native.d3d12_request(job, SHADER)
