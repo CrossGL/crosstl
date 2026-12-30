@@ -118,7 +118,7 @@ def library_type(name):
     """The type that the standard library calls ``name``, or ``name``."""
     if name.endswith("_t"):
         name = re.sub(r"^(?:::)?(?:std::)?", "", name)
-    return _LIBRARY.get(name, name)
+    return _LIBRARY[name] if name in _LIBRARY else name
 
 
 def _scalar(vtype):
