@@ -786,6 +786,17 @@ def _readback_failure(
         )
     if probe.source:
         return False
+    if host in execution.memory_fences.PROFILES:
+        fences = execution.memory_fences
+        return (
+            not detail
+            and probe.category == "function"
+            and fences.checked(probe.language, probe.group, probe.name)
+            and message in (
+                fences.unverified(role, probe.name, fences.PROFILES[host])
+                for role in ("its native probe", "the translation")
+            )
+        )
     if host == ("gles", "opengles-llvmpipe"):
         if replace(probe, runtime=device, check="linked").item not in observed:
             return False

@@ -394,6 +394,47 @@ def test_direct_readbacks_need_the_original_device_and_directions(
 
 
 @pytest.mark.parametrize(
+    "language,group,device,module",
+    [
+        ("hlsl", "intrinsics", "d3d12-warp", "signed DXIL from dxc"),
+        ("hlsl", "intrinsics", "vulkan-lavapipe", "SPIR-V from dxc"),
+        ("slang", "hlsl", "vulkan-lavapipe", "SPIR-V from slangc"),
+    ],
+)
+@pytest.mark.parametrize("role", ["its native probe", "the translation"])
+def test_unverified_memory_fence_needs_an_attempted_row_and_the_original_profile(
+    language, group, device, module, role
+):
+    def row(feature):
+        return _row(feature, language=language)
+
+    name = "DeviceMemoryBarrier"
+    reason = f"on {device}, {role} lacks verified {name} ordering before the store in {module}"
+    passed = _supported(name, group=group)
+    missing = passed | {"unrun": [reason]}
+    scan = _rows(row(missing))
+    (finding,) = scan.findings
+    assert finding.key == f"probe/{language}/runtime/{device}"
+    assert reason in finding.body and f"--execute --runtimes {device}" in finding.body
+    for damaged in ({"executes": False}, {"executed": True}, {"executed": -1}):
+        assert not _rows(row(missing) | damaged).findings
+    for changed in (
+        {"group": "other"},
+        {"category": "resource"},
+        {"name": "other"},
+        {"runtime": device},
+        {"unrun": [reason.replace(module, "unidentified")]},
+        {"unrun": [reason.replace(device, "other")]},
+    ):
+        assert not _rows(row(missing | changed)).findings
+    issue = _issue(finding)
+    for feature in (missing, passed, passed | {"runtime": "other"}):
+        assert _plan(_rows(row(feature)), issue) == []
+    (action,) = _plan(_rows(row(passed | {"runtime": device})), issue)
+    assert action.kind == "close"
+
+
+@pytest.mark.parametrize(
     "language,device,message",
     [
         ("opencl", "opencl-pocl", "no PoCL CPU device with a compiler"),
