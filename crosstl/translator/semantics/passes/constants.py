@@ -8,6 +8,7 @@ from __future__ import annotations
 from ..binding_constants import fold_binding_constants
 from ..builtin_definitions import define_builtin_functions
 from ..compile_time_calls import fold_compile_time_calls
+from ..computed_constants import set_computed_constants
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..constant_memory import keep_host_bindings
@@ -71,6 +72,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("gl_"):
         assign_builtin_global_values(program)
     assign_stage_values_in_entry_points(program, report.target)
+    set_computed_constants(program, report.target)
     assign_global_values_in_entry_points(program, report.target)
     if report.may_use_part("static"):
         hoist_static_locals(program, report.target)
