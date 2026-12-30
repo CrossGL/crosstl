@@ -25,8 +25,8 @@ def _translate(tmp_path, source, suffix, target):
     return crosstl.translate(str(path), target, format_output=False)
 
 
-def _divisions(code, target, stage):
-    """``S`` and ``U`` for the signed and unsigned divisions of ``code``, or ``None`` without the target's compiler."""
+def _assembly(code, target, stage):
+    """The SPIR-V of the generated shader, or ``None`` without the target's compiler."""
     language = LANGUAGES[target]
     if not validators.available(language):
         return None
@@ -42,6 +42,14 @@ def _divisions(code, target, stage):
             language, code, entry, stage, auto_locations=language == "glsl"
         )
         assert code, log
+    return code
+
+
+def _divisions(code, target, stage):
+    """``S`` and ``U`` for the signed and unsigned divisions of ``code``, or ``None`` without the target's compiler."""
+    code = _assembly(code, target, stage)
+    if code is None:
+        return None
     return set(re.findall(r"\bOp([SU])Div\b", code))
 
 
@@ -129,6 +137,49 @@ float4 main(Input i) : SV_Target {{
 def test_int_members_of_slang_stay_signed(tmp_path, semantic, target):
     source = SLANG_MEMBERS.format(type="int", semantic=semantic)
     _check(tmp_path, source, ".slang", target, "fragment", "S")
+
+
+CHANGED_INPUT = """struct Input { float4 position : SV_Position; int index : SV_Coverage; };
+[shader("pixel")]
+float4 main(Input i) : SV_Target {
+    Input t[2];
+    t[0] = i;
+    t[0].index = i.index - 20;
+    int a = t[0].index++ / 2;
+    int b = ++t[0].index / 2;
+    int c = (t[0].index -= 4) / 2;
+    int k = 0;
+    t[k++].index /= 2;
+    int p = 0;
+    t[p++].index >>= 1;
+    return float4(a, b, c, 100 * k + 10 * p + t[0].index);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["wgsl", "directx", "slang"])
+def test_a_change_of_a_signed_input_member_yields_a_signed_value(tmp_path, target):
+    """A covered pixel with mask 1 returns (-9, -8, -10, 105). Each subscript advances only once."""
+    code = _translate(tmp_path, CHANGED_INPUT, ".slang", target)
+    for variable in ("k", "p"):
+        assert len(re.findall(rf"\b{variable}\s*(?:\+\+|\+=\s*1)", code)) == 1, code
+    assembly = _assembly(code, target, "fragment")
+    if assembly is not None:
+        assert "OpSDiv" in assembly and "OpUDiv" not in assembly, code
+        assert "OpShiftRightArithmetic" in assembly, code
+
+
+@pytest.mark.parametrize("target", ["wgsl", "directx", "slang"])
+def test_a_changed_unsigned_mask_stays_unsigned(tmp_path, target):
+    source = """struct Input { float4 position : SV_Position; uint mask : SV_Coverage; };
+[shader("pixel")]
+float4 main(Input i) : SV_Target {
+    Input t = i;
+    uint old = t.mask++ / 2u;
+    return float4(old, t.mask >> 1, 0, 0);
+}
+"""
+    _check(tmp_path, source, ".slang", target, "fragment", "U")
 
 
 UNSIGNED_VIEW = {

@@ -16,6 +16,7 @@ from .builtin_values import glsl_builtin_name
 from .hlsl_unsigned_system_values import TARGETS
 from .rewrite import call, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
+from .value_steps import changed_place
 
 __all__ = ["read_signed_system_value_members"]
 
@@ -67,10 +68,23 @@ class _MemberReads(ScopedWalker):
             return key < len(written) and written[key]
         return False
 
+    def _signed_value(self, node, field, child):
+        if self._signed(child):
+            return True
+        # The result of a step or assignment has the sign of its target, too.
+        # Leave the statement itself alone when the result is discarded.
+        if isinstance(node, (A.ExpressionStatementNode, A.BlockNode)) or (
+            isinstance(node, A.ForNode) and field in ("init", "update")
+        ):
+            return False
+        return self._signed(changed_place(child))
+
     def visit_slots(self, node, slots):
         for field, key in slots:
             child = get_child(node, field, key)
-            if self._signed(child) and not self._is_place(node, field, key):
+            if self._signed_value(node, field, child) and not self._is_place(
+                node, field, key
+            ):
                 set_child(node, field, key, call("int", [child]))
         if isinstance(node, A.AssignmentNode) and self._signed(node.target):
             self._write(node)
