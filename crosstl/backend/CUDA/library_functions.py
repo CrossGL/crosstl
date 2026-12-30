@@ -13,16 +13,19 @@ from __future__ import annotations
 from ..common_ast import FunctionCallNode, FunctionNode
 from .complex_functions import complex_definition
 from .half_functions import half_definition
+from .keyword_renames import source_identifier_names, unused_identifier_name
 from .math_functions import math_definition
 from .matrix_instructions import matrix_instruction_definition
 from .minifloats import _PROGRAM_LISTS, _walk
 from .packed_integers import packed_integer_definition
+from .pointer_math_import import is_pure_expression
 from .ptx_instructions import (
     assign_ptx_result,
     is_ptx_function,
     ptx_function_name,
     ptx_instruction_definition,
 )
+from .value_conversions import PAIR_CONVERSIONS
 
 __all__ = ["define_library_functions", "drop_inlined_instructions"]
 
@@ -79,12 +82,34 @@ def define_library_functions(program, type_of, parse) -> bool:
     ]
     defined = {item.name for item in items if isinstance(item, FunctionNode)}
     definitions, made, added, pending = {}, {}, [], items
+    pair_helpers = {}
+    identifiers = None
     while pending:
         sources = []
         instructions = set()
         for caller, node in _calls(pending):
             name = node.name.removeprefix("::")
             if name in defined:
+                continue
+            # Conversion to a pair can repeat or rearrange the lanes. Keep
+            # side effects in the caller, passing their value to both lanes.
+            if (
+                name in PAIR_CONVERSIONS
+                and len(node.args or []) == 1
+                and not is_pure_expression(node.args[0])
+            ):
+                if name not in pair_helpers:
+                    if identifiers is None:
+                        identifiers = source_identifier_names(program)
+                    helper = unused_identifier_name(_portable(name), identifiers)
+                    operand = unused_identifier_name("cgl_pair_operand", identifiers)
+                    source, result = PAIR_CONVERSIONS[name]
+                    sources.append(
+                        f"static __device__ {result} {helper}({source} {operand}) "
+                        f"{{ return {name}({operand}); }}\n"
+                    )
+                    pair_helpers[name] = helper
+                node.name = pair_helpers[name]
                 continue
             if is_ptx_function(name):
                 # Another type of an operand holds the same bits: a function for each.
