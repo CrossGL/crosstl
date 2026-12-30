@@ -387,3 +387,164 @@ def test_traits_know_references_and_qualifiers(tmp_path, suffix):
     body = "".join(f" o[{i}] = {check};" for i, check in enumerate(TRAITS))
     answers = results(tmp_path, suffix, body, len(TRAITS))
     assert dict(zip(TRAITS, answers)) == TRAITS
+
+
+POINTERS = (
+    "bool c = n > 0; short v = 4; const short fixed = 5; const short* p = &v; short* q = &v; "
+    "short* const top = &v; const short* const both = &v; volatile short* w = &v; short** pp = &q; "
+    "const short** cpp = &p; void* any = &v; const void* some = &v; short row[2] = {1, 2}; "
+    "const short last[3] = {1, 2, 3}; "
+)
+# The types that GCC and Clang give to conditional expressions.
+CHOSEN = {
+    "c ? p : q": "const short*",
+    "c ? q : p": "const short*",
+    "true ? p : q": "const short*",
+    "false ? q : p": "const short*",
+    "c ? top : q": "short* const&",
+    "c ? q : top": "short* const&",
+    "c ? both : p": "const short* const&",
+    "c ? p : both": "const short* const&",
+    "c ? top : p": "const short*",
+    "c ? p : top": "const short*",
+    "c ? p : w": "const volatile short*",
+    "c ? both : w": "const volatile short*",
+    "c ? q : &v": "short*",
+    "c ? &fixed : q": "const short*",
+    "c ? q + 1 : p": "const short*",
+    "c ? pp : cpp": "const short* const*",
+    "c ? cpp : pp": "const short* const*",
+    "c ? any : p": "const void*",
+    "c ? w : any": "volatile void*",
+    "c ? some : any": "const void*",
+    "c ? pp : any": "void*",
+    "c ? nullptr : top": "short*",
+    "c ? p : 0": "const short*",
+    "c ? row : q": "short*",
+    "c ? q : last": "const short*",
+    "c ? row : last": "const short*",
+    "c ? v : fixed": "const short&",
+    "c ? std::move(q) : top": "short*",
+}
+KINDS = (
+    *("short*", "const short*", "short*&", "const short*&", "short* const&"),
+    *("const short* const&", "volatile short*", "const volatile short*", "void*"),
+    *("const void*", "volatile void*", "short", "short&", "const short&"),
+    *("const short* const*", "const short**", "short**"),
+)
+LONGS = "long a = 1; long long b = 2; unsigned long x = 3; unsigned long long y = 4; int i = 5; unsigned u = 6; "
+# On 64-bit Linux ``int64_t`` is ``long``.
+WIDE = {
+    "a + i": "long",
+    "a + u": "long",
+    "a + b": "long long",
+    "x + a": "unsigned long",
+    "x + b": "unsigned long long",
+    "x + y": "unsigned long long",
+    "b + u": "long long",
+    "a << b": "long",
+    "-a": "long",
+    "t ? a : b": "long long",
+    "t ? i : a": "long",
+    "1L": "long",
+    "1LL": "long long",
+    "1ul": "unsigned long",
+    "1uLL": "unsigned long long",
+    "2147483648": "long",
+    "0xFFFFFFFFFFFFFFFF": "unsigned long",
+    "sizeof(i)": "unsigned long",
+    "(int64_t)i": "long",
+    "size_t(i) + 1": "unsigned long",
+    "ptrdiff_t(i) * 2": "long",
+    "&a - &a": "long",
+}
+WIDE_KINDS = ("long", "long long", "unsigned long", "unsigned long long")
+WIDE_TRAITS = {
+    "std::is_same<long, long long>::value": 0,
+    "std::is_same<unsigned long, unsigned long long>::value": 0,
+    "std::is_same_v<const long*, const long long*>": 0,
+    "std::is_same_v<long int, signed long>": 1,
+    "std::is_same_v<long long int, long long>": 1,
+    "std::is_same_v<int64_t, long>": 1,
+    "std::is_same_v<int64_t, long long>": 0,
+    "std::is_same_v<std::size_t, unsigned long>": 1,
+    "std::is_same_v<ptrdiff_t, long>": 1,
+    "std::is_same_v<char, signed char>": 0,
+    "std::is_same_v<std::make_unsigned_t<long long>, unsigned long long>": 1,
+    "std::is_same_v<std::make_unsigned_t<long>, unsigned long long>": 0,
+    "std::is_same_v<std::make_signed_t<unsigned long>, long>": 1,
+    "std::is_integral_v<ptrdiff_t>": 1,
+    "std::is_signed_v<unsigned long long>": 0,
+}
+SAME = (
+    "template <typename T> __device__ int f(T x) { return std::is_same<T, long long>::value; } "
+    "template <typename T> __device__ int g(T x) { if constexpr (std::is_same_v<T, long>) return 1; "
+    "else if constexpr (std::is_same_v<T, long long>) return 2; else return 3; } "
+    "template <typename T> struct Kind { static constexpr int v = 0; }; "
+    "template <> struct Kind<long> { static constexpr int v = 1; }; "
+    "template <> struct Kind<long long> { static constexpr int v = 2; }; "
+)
+COPIES = {
+    "f(a)": 0,
+    "f(b)": 1,
+    "f(a + b)": 1,
+    "f<long>(i)": 0,
+    "f<long long>(i)": 1,
+    "g(1L)": 1,
+    "g(1LL)": 2,
+    "g(x)": 3,
+    "Kind<long>::v": 1,
+    "Kind<long long>::v": 2,
+    "Kind<int64_t>::v": 1,
+    "Kind<int>::v": 0,
+}
+
+
+def types_of(tmp_path, suffix, declarations, expressions, kinds):
+    """Which of ``kinds`` each of ``expressions`` has, by what ``std::is_same`` says about all pairs."""
+    pairs = [(text, kind) for text in expressions for kind in kinds]
+    checks = "".join(
+        f" o[{i}] = std::is_same<decltype({text}), {kind}>::value;"
+        for i, (text, kind) in enumerate(pairs)
+    )
+    body = f"{{ {declarations} {checks} }}"
+    found = {}
+    for (text, kind), answer in zip(pairs, results(tmp_path, suffix, body, len(pairs))):
+        if answer:
+            found.setdefault(text, []).append(kind)
+    return found
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_a_choice_of_pointers_has_their_common_type(tmp_path, suffix):
+    found = types_of(tmp_path, suffix, POINTERS, CHOSEN, KINDS)
+    assert found == {text: [kind] for text, kind in CHOSEN.items()}
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("text", ["c ? both : q", "c ? top : both"])
+def test_a_choice_that_compilers_read_differently_is_refused(tmp_path, suffix, text):
+    body = f"{{ {POINTERS} decltype({text}) r = {text}; o[0] = *r; }}"
+    with pytest.raises(
+        ImportRefused, match="the type of the expression cannot be told"
+    ):
+        results(tmp_path, suffix, body, 1)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_long_and_long_long_are_two_types(tmp_path, suffix):
+    found = types_of(tmp_path, suffix, LONGS, WIDE, WIDE_KINDS)
+    assert found == {text: [kind] for text, kind in WIDE.items()}
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize(
+    "cases, declarations",
+    [(WIDE_TRAITS, ""), (COPIES, SAME)],
+    ids=["traits", "templates"],
+)
+def test_traits_and_templates_tell_them_apart(tmp_path, suffix, cases, declarations):
+    checks = "".join(f" o[{i}] = {text};" for i, text in enumerate(cases))
+    body = f"{{ {LONGS} {checks} }}"
+    answers = results(tmp_path, suffix, body, len(cases), declarations)
+    assert dict(zip(cases, answers)) == cases

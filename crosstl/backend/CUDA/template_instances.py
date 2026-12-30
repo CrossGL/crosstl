@@ -53,6 +53,7 @@ from .arithmetic_types import (
     arithmetic_type,
     component_type,
     function_type,
+    library_type,
     literal_type,
     promoted_type,
 )
@@ -131,10 +132,11 @@ _CANONICAL = {
     "uchar": "uint8_t",
     "signed char": "int8_t",
     "long": "int64_t",
-    "long long": "int64_t",
     "unsigned long": "uint64_t",
-    "unsigned long long": "uint64_t",
     "size_t": "uint64_t",
+    # These have the same values as the two above, and are types of their own ([basic.fundamental]).
+    "long long": "long long",
+    "unsigned long long": "unsigned long long",
 }
 # C++ allows the words of these types in any order ([dcl.type.simple]).
 _INTEGER_WORDS = frozenset({"signed", "unsigned", "short", "long", "int", "char"})
@@ -142,7 +144,8 @@ _INTEGER_WORDS = frozenset({"signed", "unsigned", "short", "long", "int", "char"
 
 def _canonical_type(text):
     """The one spelling for the fundamental type ``text``, or ``None`` for another type."""
-    known = _CANONICAL.get(text)
+    name = library_type(text)
+    known = _CANONICAL.get(name) or (name if name != text else None)
     words = text.split()
     if known is not None or not words or not _INTEGER_WORDS.issuperset(words):
         return known
@@ -151,6 +154,8 @@ def _canonical_type(text):
         return {"signed": "int8_t", "unsigned": "uint8_t"}.get(
             next((word for word in words if word != "char"), None)
         )
+    if words.count("long") == 2:
+        return "unsigned long long" if "unsigned" in words else "long long"
     bits = 16 if "short" in words else 64 if "long" in words else 32
     return f"{'u' if 'unsigned' in words else ''}int{bits}_t"
 
@@ -1370,7 +1375,7 @@ class TypeReader:
             pointer = _pointee(left) is not None and left is not None
             if pointer:
                 if node.op == "-" and _pointee(right) is not None:
-                    return "long long"
+                    return "long"
                 # An array is a pointer to its first element here ([conv.array]).
                 return f"{_pointee(left)} *" if left.count("[") == 1 else left
             if node.op == "+" and right is not None and right.endswith("*"):
@@ -1583,6 +1588,8 @@ class TypeReader:
             return self.method_result(owner, name, len(node.args or []))
         if name in _TYPE_NAMES or MINIFLOAT.fullmatch(name):
             return name
+        if name not in self.functions and library_type(name) != name:
+            return library_type(name)
         functions = [
             item
             for item in self.functions.get(name, ())

@@ -31,7 +31,7 @@ from .arithmetic_types import promoted_type
 from .array_extents import IntegerConstants
 from .function_templates import template_parameters
 from .record_types import parameter_name, parameter_type, walk
-from .type_spellings import type_spelling
+from .type_spellings import composite_pointer, type_spelling
 from .type_traits import fold_traits
 
 __all__ = ["DeducedTypes", "names_deduced_types", "refuse_unknown_types"]
@@ -90,6 +90,16 @@ def refuse_unknown_types(program, refuse):
                         refuse(
                             f"'{vtype} {node.name}': the type of the expression cannot be told"
                         )
+
+
+def _is_null(node):
+    return isinstance(node, str) and node.strip() in ("nullptr", "NULL", "0")
+
+
+def _as_pointer(vtype):
+    """The pointer that a value of the pointer or array type ``vtype`` is, or ``None``."""
+    vtype = vtype.decayed()
+    return vtype if vtype.is_pointer else None
 
 
 class DeducedTypes:
@@ -367,23 +377,62 @@ class DeducedTypes:
             self.value(side, function) for side in (node.true_expr, node.false_expr)
         ]
         (left, first), (right, second) = sides
+        # ``nullptr`` and ``0`` have the type of the pointer on the other side.
+        for side, (other, _category) in (
+            (node.true_expr, sides[1]),
+            (node.false_expr, sides[0]),
+        ):
+            if _is_null(side) and other is not None:
+                if (pointer := _as_pointer(other)) is not None:
+                    return pointer, "prvalue"
         if left is None or right is None:
             return None, "prvalue"
-        names = [self.types.canonical(side.name) for side in (left, right)]
-        if (
-            names[0] == names[1]
-            and left.pointers == right.pointers
+        alike = (
+            self.same_type(left.name, right.name)
+            and len(left.pointers) == len(right.pointers)
             and left.extents == right.extents
-        ):
-            joined = replace(left, qualifiers=left.qualifiers | right.qualifiers)
-            subset = joined.qualifiers in (left.qualifiers, right.qualifiers)
-            if first == second and subset and (joined == left or not left.pointers):
-                return joined, first
-            if not left.extents:
-                return self.result(joined, "prvalue")
+        )
+        one, other = left.with_outer(()), right.with_outer(())
+        outer = left.outer | right.outer
+        if alike and first == second != "prvalue":
+            if replace(one, name=other.name) == other and outer in (
+                left.outer,
+                right.outer,
+            ):
+                return left.with_outer(outer), first
+            if self.binds_differently(left, right):
+                return None, "prvalue"
+        pointers = _as_pointer(left), _as_pointer(right)
+        if None not in pointers:
+            return composite_pointer(*pointers, self.same_type), "prvalue"
+        if pointers != (None, None):
+            return None, "prvalue"
+        if alike:
+            return self.result(left.with_outer(outer), "prvalue")
         return self.result(
             self.spelled(self.types.type_of(node, function), function), "prvalue"
         )
+
+    def same_type(self, name, other):
+        return self.types.canonical(name) == self.types.canonical(other)
+
+    def binds_differently(self, left, right):
+        """Whether compilers disagree on ``c ? p : q``.
+
+        For a ``const short* const p`` and a ``short* q`` it is ``p`` or a copy: C++20 lets a reference to the type of
+        ``p`` bind to ``q`` (CWG 2352), which Clang does here and GCC does not.
+        """
+        if left.extents or not left.pointers:
+            return False
+        for one, other in ((left, right), (right, left)):
+            joined = composite_pointer(one, other, self.same_type)
+            if (
+                "const" in one.outer
+                and other.outer <= one.outer
+                and joined == one.with_outer(())
+            ):
+                return True
+        return False
 
     def returned_value(self, node, function):
         """The value of the call ``node``, by the type that the function declares."""
@@ -460,6 +509,8 @@ class DeducedTypes:
             if element and promoted_type(self.types.type_of(offset, function)) in {
                 "int",
                 "unsigned int",
+                "long",
+                "unsigned long",
                 "long long",
                 "unsigned long long",
             }:

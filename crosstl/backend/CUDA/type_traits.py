@@ -36,6 +36,8 @@ _INTEGERS = {
     "char": True,
     **{f"int{bits}_t": True for bits in (8, 16, 32, 64)},
     **{f"uint{bits}_t": False for bits in (8, 16, 32, 64)},
+    "long long": True,
+    "unsigned long long": False,
 }
 _FLOATS = frozenset({"float", "double", "long double"})
 _QUALIFIED = r"(?:::)?(?:cuda::|hip::|thrust::)?(?:std::|thrust::)"
@@ -180,6 +182,9 @@ class _Folder:
         if name in ("make_unsigned", "make_signed"):
             if signed is None or plain == "bool":
                 return None
+            if plain.endswith("long long"):
+                sign = "unsigned " if name == "make_unsigned" else ""
+                return str(replace(given, name=f"{sign}long long"))
             bits = {"char": "8"}.get(plain) or re.search(r"\d+", plain)[0]
             sign = "u" if name == "make_unsigned" else ""
             return str(replace(given, name=f"{sign}int{bits}_t"))

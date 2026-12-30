@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
-__all__ = ["TypeSpelling", "type_spelling"]
+__all__ = ["TypeSpelling", "composite_pointer", "type_spelling"]
 
 _QUALIFIERS = frozenset({"const", "volatile"})
 _EXTENTS = re.compile(r"(?:\s*\[[^\[\]]*\])*$")
@@ -71,6 +71,29 @@ class TypeSpelling:
     def plain(self):
         """The object type, without a reference."""
         return replace(self, reference="")
+
+
+def composite_pointer(left, right, same):
+    """The type that the pointers ``left`` and ``right`` are both converted to ([expr.type]p4), or ``None``.
+
+    ``same(name, other)`` tells whether two names are those of one type.
+    """
+    for one, other in ((left, right), (right, left)):
+        if one.name == "void" and len(one.pointers) == 1:
+            inner = other.pointee()
+            return replace(one, qualifiers=one.qualifiers | inner.outer).with_outer(())
+    if not same(left.name, right.name) or len(left.pointers) != len(right.pointers):
+        return None
+    levels, fixed = [], False
+    # From the object that they point to in the end up to what they point to themselves.
+    for one, other in zip(
+        (left.qualifiers, *left.pointers[:-1]), (right.qualifiers, *right.pointers[:-1])
+    ):
+        levels.append(one | other | ({"const"} if fixed else frozenset()))
+        fixed = fixed or one != other
+    return replace(
+        left, qualifiers=levels[0], pointers=(*levels[1:], frozenset()), reference=""
+    )
 
 
 def _tokens(text):

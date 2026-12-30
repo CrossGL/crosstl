@@ -10,6 +10,7 @@ __all__ = [
     "arithmetic_type",
     "component_type",
     "function_type",
+    "library_type",
     "literal_type",
     "promoted_type",
 ]
@@ -22,26 +23,46 @@ _CHARACTER = re.compile(r"(?:u8)?'(?:\\(?:x[0-9A-Fa-f]+|[0-7]{1,3}|.)|[^'\\])'")
 _LITERALS = {
     "int": "int",
     "uint": "unsigned int",
-    "int64_t": "long long",
-    "uint64_t": "unsigned long long",
+    "int64_t": "long",
+    "uint64_t": "unsigned long",
 }
 _INTEGERS = {
     "int32_t": "int",
     "uint32_t": "unsigned int",
     "uint": "unsigned int",
     "unsigned": "unsigned int",
-    "int64_t": "long long",
-    "uint64_t": "unsigned long long",
-    "size_t": "unsigned long long",
+    "int64_t": "long",
+    "uint64_t": "unsigned long",
+    "size_t": "unsigned long",
     "ulonglong": "unsigned long long",
-    "ulong": "unsigned long long",
+    "ulong": "unsigned long",
+}
+# The names of the standard library for these types, on the 64-bit Linux that ``long`` has 64 bits on.
+_LIBRARY = {
+    **{
+        f"{sign}int_least{bits}_t": f"{sign}int{bits}_t"
+        for sign in ("", "u")
+        for bits in (8, 16, 32, 64)
+    },
+    **dict.fromkeys(("ptrdiff_t", "ssize_t", "intptr_t", "intmax_t"), "long"),
+    **dict.fromkeys(("int_fast16_t", "int_fast32_t", "int_fast64_t"), "long"),
+    **dict.fromkeys(("uintptr_t", "uintmax_t"), "unsigned long"),
+    **dict.fromkeys(
+        ("uint_fast16_t", "uint_fast32_t", "uint_fast64_t"), "unsigned long"
+    ),
+    "int_fast8_t": "int8_t",
+    "uint_fast8_t": "uint8_t",
 }
 _NARROW = {
     *("bool", "char", "short", "uchar", "ushort", "int8_t", "uint8_t", "int16_t"),
     "uint16_t",
 }
+_WORDS = frozenset({"signed", "unsigned", "char", "short", "int", "long"})
 # From the smallest to the type that every other one converts to ([expr.arith.conv]).
-_RANKS = ("int", "unsigned int", "long long", "unsigned long long", "float", "double")
+_RANKS = (
+    *("int", "unsigned int", "long", "unsigned long", "long long"),
+    *("unsigned long long", "float", "double"),
+)
 _FLOAT_FUNCTIONS = re.compile(
     r"(?:a?(?:sin|cos|tan)h?|atan2|sinpi|cospi|r?sqrt|r?cbrt|exp(?:2|10|m1)?|log(?:2|10|1p)?|pow|fabs|fma|fmod|floor"
     r"|ceil|round|rint|trunc|fmin|fmax|hypot|erfc?|copysign|ldexp|remainder|saturate"
@@ -84,11 +105,20 @@ def literal_type(text):
         return "float" if number["suffix"] in ("f", "F") else "double"
     if _INTEGER.fullmatch(text) is None:
         return None
+    text = text.replace("'", "")
     try:
-        parts = integer_literal_parts(text.replace("'", ""), legacy_octal=True)
+        kind = _LITERALS[integer_literal_parts(text, legacy_octal=True)[1]]
     except IntegerLiteralError:
         return None
-    return _LITERALS[parts[1]]
+    # ``1LL`` has another type than ``1L``, with the same width.
+    return f"{kind} long" if text.lower().rstrip("u").endswith("ll") else kind
+
+
+def library_type(name):
+    """The type that the standard library calls ``name``, or ``name``."""
+    if name.endswith("_t"):
+        name = re.sub(r"^(?:::)?(?:std::)?", "", name)
+    return _LIBRARY.get(name, name)
 
 
 def _scalar(vtype):
@@ -98,20 +128,18 @@ def _scalar(vtype):
         for word in str(vtype or "").replace("&", " ").split()
         if word not in ("const", "volatile", "constexpr", "static")
     ]
-    name = " ".join(words)
+    name = library_type(" ".join(words))
     if name in _RANKS:
         return name
     if name in _INTEGERS:
         return _INTEGERS[name]
     if name in _NARROW:
         return "int"
-    if not words or not set(words) <= {
-        *("signed", "unsigned", "char", "short", "int", "long"),
-    }:
+    if not words or not _WORDS.issuperset(words):
         return None
     if "char" in words or "short" in words:
         return "int"
-    kind = "long long" if "long" in words else "int"
+    kind = " ".join(["long"] * words.count("long")) or "int"
     return f"unsigned {kind}" if "unsigned" in words else kind
 
 
@@ -125,7 +153,11 @@ def arithmetic_type(left, right):
     left, right = _scalar(left), _scalar(right)
     if left is None or right is None:
         return None
-    return max(left, right, key=_RANKS.index)
+    kind = max(left, right, key=_RANKS.index)
+    if kind == "long long" and "unsigned long" in (left, right):
+        # It cannot hold every value of the other one ([expr.arith.conv]).
+        return "unsigned long long"
+    return kind
 
 
 def component_type(vtype, member):
