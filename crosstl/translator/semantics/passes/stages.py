@@ -55,6 +55,7 @@ from ..inout_stage_parameters import (
     split_inout_stage_parameters,
 )
 from ..interface_block_instances import declare_interface_block_instances
+from ..invariant_outputs import compute_invariant_outputs_precisely
 from ..linked_varyings import locate_tessellation_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
@@ -206,6 +207,8 @@ def run(program, report, entry_point=None) -> None:
     return_output_parameters(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
+    if report.may_use_part("invariant"):
+        compute_invariant_outputs_precisely(program, report.target)
     drop_unit_point_size(program, report.target)
     drop_fragment_point_sizes(program, report.target)
     drop_unread_patch_primitive_ids(program, report.target)

@@ -22,6 +22,7 @@ from .metal_entry_return import (
     refuse_unreturnable_metal_entry_semantic,
 )
 from .metal_imageblocks import metal_raster_order_group_suffix
+from .metal_invariant_position import metal_invariant_attribute_suffix
 from .metal_post_tessellation import (
     MetalPostTessellationError,
     post_tessellation_plan,
@@ -180,8 +181,9 @@ class MetalFunctionPartsMixin:
             "raw_type": raw_type,
             "mapped_type": mapped_type,
             "semantic": semantic,
-            "attribute": self.metal_stage_output_parameter_attribute(
-                parameter, shader_type
+            "attribute": (
+                self.metal_stage_output_parameter_attribute(parameter, shader_type)
+                + metal_invariant_attribute_suffix(self, parameter)
             ),
         }
         if shader_type == "fragment":

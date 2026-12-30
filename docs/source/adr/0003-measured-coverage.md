@@ -322,6 +322,17 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+Derivative rows and pairs keep their ordinary compiler and IR probes. Uniform input would give
+zero gradients and drawing them would race on a single output buffer element. The Vulkan check
+uses a separate fragment shader for the same overload. Four adjacent 2×2 quads have different
+horizontal and vertical slopes. Every pixel writes the derivative and its own position marker to
+an RGBA32F attachment. Matching slopes alone cannot distinguish fine and coarse derivatives, so
+both SPIR-V modules must also contain the requested derivative instruction. Rust uses the same
+Vulkan fragment profile on both sides and enables only `DerivativeControl` for fine and coarse
+variants. For a matrix pair, translate the varying shader directly from the source language into
+the target. Check the target spelling and compiler profile but keep the source overload's width
+for both pixel comparisons. A language without that derivative mode supplies no reference.
+
 The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
 scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
 For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
@@ -953,6 +964,9 @@ For instance, the first three columns of `Mat4::from_translation` are constant a
 only the fourth observes the input. Each invocation gets a disjoint range of up to
 16 words. A `Mat3` column preserves the padding word in its own slot. For double
 matrices each column uses the same float-buffer conversion as the first.
+The four `Mat4` constructors that require a unit axis or quaternion read
+overlapping inputs. The host cycles component magnitudes and preserves the
+seeded signs so that every lane receives a normalized vector.
 
 The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
 a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
