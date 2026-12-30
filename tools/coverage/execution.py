@@ -123,6 +123,7 @@ from . import (
     opencl_compute,
     opencl_from_gles,
     opengl_pairs,
+    opengl_sampler_pairs,
     ray_addresses,
     rust_matrices,
     rust_runtime_arrays,
@@ -422,6 +423,8 @@ def executable(result: Result) -> bool:
         return False
     if vulkan_draws.accepts(result) or wgsl_samples.accepts(result):
         return True
+    if opengl_sampler_pairs.direct(result):
+        return opengl_sampler_pairs.accepts(result)
     if opengl_pairs.applies(result):
         return opengl_pairs.accepts(result)
     if result.feature.language == "webgl":
@@ -2870,6 +2873,7 @@ def run(
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
     gl_pairs = []
+    samplers = []
     draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
@@ -2918,6 +2922,16 @@ def run(
             continue
         if vulkan_draws.accepts(result):
             draws.append((index, result))
+            continue
+        if opengl_sampler_pairs.direct(result):
+            result = replace(result, runtime="", linked="", unrun="")
+            results[index] = result
+            if "available" in selected or opengl_sampler_pairs.RUNTIME in selected:
+                samplers.append((index, result))
+            else:
+                results[index] = replace(
+                    result, unrun=opengl_sampler_pairs.NOT_SELECTED
+                )
             continue
         if opengl_pairs.applies(result):
             result = replace(result, runtime="", linked="", unrun="")
@@ -2988,6 +3002,14 @@ def run(
                 if not checked.runtime and checked.unrun:
                     checked = replace(checked, unrun=f"on {device}, {checked.unrun}")
                 results[index] = checked
+        if samplers:
+            from . import linking
+
+            for index, checked in linking.readbacks(
+                samplers, Path(scratch, "gl-samplers"), workers, api="opengl"
+            ):
+                results[index] = checked
+                used.add(checked.runtime)
         if gl_pairs:
             for index, checked in opengl_pairs.run(gl_pairs, Path(scratch, "gl-pairs")):
                 results[index] = checked
@@ -3098,6 +3120,8 @@ def _gles_vulkan_row(result: Result) -> bool:
 def _label(result: Result) -> str:
     if _gles_vulkan_row(result):
         return "gles (Vulkan)"
+    if opengl_sampler_pairs.direct(result):
+        return "glsl (OpenGL fragment samplers)"
     own = result.feature.language
     if opengl_pairs.applies(result):
         return f"{own} to {result.into} ({opengl_pairs.label(result)})"
@@ -3186,6 +3210,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         for r in results
         if not r.reference
         and r.unrun != opengl_pairs.NOT_SELECTED
+        and r.unrun != opengl_sampler_pairs.NOT_SELECTED
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
         and r.unrun != wgsl_samples.NOT_SELECTED
