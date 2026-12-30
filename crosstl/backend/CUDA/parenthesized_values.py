@@ -1,51 +1,42 @@
 """Tells ``(N) - 1``, a difference, from ``(T) -1``, a cast, in CUDA and HIP programs ([expr.cast]).
 
-The two have the same tokens. What decides is whether the name is one of a value or of a type.
+The two have the same tokens. What decides is whether the name is one of a value or of a type where it stands, so
+:class:`Declarations` reads the scopes of a program from its tokens before the parser asks.
 """
 
 from __future__ import annotations
 
 import re
 
-__all__ = [
-    "MAX_TOKENS",
-    "declared_names",
-    "ends_expression",
-    "parenthesized_name",
-]
+__all__ = ["Declarations", "ends_expression"]
 
 # The tokens that ``(S<1, 2>::N) - 1`` may take up to the operator.
-MAX_TOKENS = 40
+_MAX_TOKENS = 40
 
 _NAME = re.compile(r"[A-Za-z_]\w*")
-_TYPE_WORDS = frozenset({"struct", "class", "union", "enum", "typename", "using"})
+_STRUCTURES = frozenset({"struct", "class", "union"})
+_TYPE_WORDS = _STRUCTURES | {"enum", "typename", "using"}
 # Words before a name that do not make it a declared one.
 _OTHER_WORDS = _TYPE_WORDS | {
-    *(
-        "return",
-        "case",
-        "goto",
-        "else",
-        "do",
-        "new",
-        "delete",
-        "throw",
-        "sizeof",
-        "alignof",
-        "operator",
-    ),
-    *(
-        "namespace",
-        "public",
-        "private",
-        "protected",
-        "virtual",
-        "template",
-        "typedef",
-        "friend",
-    ),
+    *("return", "case", "goto", "else", "do", "new", "delete", "throw", "sizeof"),
+    *("alignof", "operator", "namespace", "public", "private", "protected"),
+    *("virtual", "template", "typedef", "friend", "explicit", "not", "and", "or"),
 }
 _AFTER_NAME = frozenset({"=", ";", ",", "[", "(", "{", ")", ":", ">"})
+_AFTER_COMMA = frozenset({"=", ";", ",", "[", "(", "{", ":"})
+# What may stand between the parameters of a function and its body.
+_BEFORE_BODY = frozenset(
+    {")", "const", "volatile", "override", "final", "noexcept", "mutable", "else"}
+) | {"do", "try", ";", "}", "{", ":", "&", "&&", '"C"', "extern"}
+_AFTER_PARAMETERS = (_BEFORE_BODY | {"->", "__attribute__"}) - {
+    ")",
+    ";",
+    "}",
+    "&",
+    "&&",
+}
+_NOT_NAMED = frozenset({")", "=", "const", "override", "noexcept"})
+_STATEMENTS = frozenset({"for", "if", "while", "switch"})
 # Between a value and what follows it, and before the operand of a cast.
 _BOTH = frozenset({"*", "&", "+", "-", "(", "[", "++", "--"})
 # What comes after an expression, but not before the operand of a cast.
@@ -59,72 +50,408 @@ def ends_expression(text):
     return text in _ENDS
 
 
-def declared_names(words):
-    """The names that a program with the tokens ``words`` declares only for values, and those only for types."""
-    values, types = set(), set()
-    index, count = 0, len(words)
-    while index < count:
-        word = words[index]
-        if word == "typedef":
-            index = _typedef(words, index, types)
-            continue
-        if word == "enum":
-            index = _enumeration(words, index, values, types)
-            continue
-        if _NAME.fullmatch(word) and index and index + 1 < count:
-            before, after = words[index - 1], words[index + 1]
-            if before in _TYPE_WORDS or (
-                before == "..." and words[index - 2] in _TYPE_WORDS
+class _Scope:
+    """A block, a structure, a namespace, or the parentheses of a declaration and what belongs to them."""
+
+    def __init__(self, kind, parent, name=""):
+        self.kind, self.parent, self.name = kind, parent, name
+        # For each name whether it is a value, with the place of the declaration.
+        self.names = {}
+        self.inner = {}
+        self.bases = []
+        # Whether the statement here has declared a name, so that a comma may start another declarator.
+        self.declaring = False
+        # Whether these are the parentheses of a loop or condition, which can declare variables.
+        self.of_statement = False
+
+    @property
+    def holder(self):
+        """The scope that a declaration here belongs to."""
+        scope = self
+        while scope.kind in ("closed", "template"):
+            scope = scope.parent
+        return scope
+
+    def declare(self, name, place, is_value):
+        self.names.setdefault(name, []).append((place, is_value))
+
+    def find(self, name, place=None):
+        """Whether ``name`` is a value here, seen from ``place``, or ``None`` when it is not declared."""
+        # The members of a structure are known in all of its functions ([class.mem]).
+        found = [
+            is_value
+            for at, is_value in self.names.get(name, ())
+            if place is None or at < place or self.kind == "structure"
+        ]
+        # A variable hides a structure with its name ([basic.scope.hiding]p2).
+        return any(found) if found else None
+
+
+class Declarations:
+    """What the names in a program with the tokens ``words`` stand for."""
+
+    def __init__(self, words):
+        self.words = words
+        self.root = self.scope = _Scope("namespace", None)
+        # The scope of each parenthesis that may hold only a name.
+        self.scopes = {}
+        self.values, self.types, self.aliases = set(), set(), {}
+        self.read()
+
+    def is_value(self, index):
+        """Whether the ``N`` in ``(N) - 1``, at the parenthesis ``index``, is a value, or ``None`` when that is not told."""
+        path = self.path(index)
+        if path is None:
+            return None
+        scope = self.scopes.get(index, self.root)
+        found = self.lookup(path, scope, index)
+        if found is None:
+            # Declared in a place that is not read here, such as the base of a template.
+            name = path[-1]
+            if (name in self.values) != (name in self.types):
+                found = name in self.values
+        return found
+
+    def path(self, index):
+        """``["S", "N"]`` for ``(S::N)`` or ``(S<2>::N)`` before a token that can come after a value and before the operand
+        of a cast, or for ``(S::N[``, else ``None``. A leading ``::`` gives an empty first name.
+        """
+        words, path, depth, inner = self.words, [], 0, 0
+        for at in range(index + 1, min(index + _MAX_TOKENS, len(words))):
+            word = words[at]
+            if depth and (inner or word == "("):
+                # ``S<(a > b)>::N``: a ``>`` in there closes nothing.
+                inner += (word == "(") - (word == ")")
+                continue
+            if depth == 0 and word == ")":
+                after = words[at + 1] if at + 1 < len(words) else ""
+                return path if path and path[-1] and after in _BOTH else None
+            if depth == 0 and word == "[" and path and path[-1]:
+                # ``(N[1])`` is an element when ``N`` is a value.
+                return path
+            if word in ("<", ">", ">>"):
+                depth += {"<": 1, ">": -1, ">>": -2}[word]
+            elif depth:
+                if word in (")", ";", "{"):
+                    return None
+            elif word == "::":
+                path = path or [""]
+            elif _NAME.fullmatch(word) and (not path or words[at - 1] == "::"):
+                path.append(word)
+            else:
+                return None
+        return None
+
+    def lookup(self, path, scope, place):
+        name = path[-1]
+        if len(path) == 1:
+            while scope is not None:
+                found = self.member(scope, name, place)
+                if found is not None:
+                    return found
+                scope = scope.parent
+            return None
+        owner = path[0]
+        if owner == "":
+            scopes = [self.root]
+        else:
+            if self.lookup([owner], scope, place) is False and self.is_parameter(
+                owner, scope
             ):
-                types.add(word)
-            elif after in _AFTER_NAME and word not in _OTHER_WORDS:
-                if before in ("*", "&", ">"):
-                    named = after != "("
-                elif before == "const":
-                    named = after not in (")", ",", ">")
+                # A name in a template parameter is a value without ``typename`` ([temp.res]).
+                return True
+            scopes = self.named(owner, scope)
+        for part in path[1:-1]:
+            scopes = [item for outer in scopes for item in outer.inner.get(part, ())]
+        found = [self.member(item, name, None) for item in scopes]
+        return next((answer for answer in found if answer is not None), None)
+
+    def member(self, scope, name, place, seen=()):
+        found = scope.find(name, place)
+        if found is not None or scope.kind != "structure" or scope in seen:
+            return found
+        for base in scope.bases:
+            for item in self.named(base, scope.parent):
+                found = self.member(item, name, None, (*seen, scope))
+                if found is not None:
+                    return found
+        return None
+
+    def is_parameter(self, name, scope):
+        """Whether ``name`` is the parameter of a template around ``scope``."""
+        while scope is not None:
+            if name in scope.names:
+                return scope.kind == "template"
+            scope = scope.parent
+        return False
+
+    def named(self, name, scope, depth=0):
+        """The structures and namespaces that ``name`` names in ``scope``."""
+        while scope is not None:
+            if name in scope.inner:
+                return scope.inner[name]
+            scope = scope.parent
+        target = self.aliases.get(name)
+        if target is None or depth > 8:
+            return []
+        return self.named(target, self.root, depth + 1)
+
+    # Reading the tokens
+
+    def declare(self, name, place, is_value, scope=None):
+        (scope or self.scope.holder).declare(name, place, is_value)
+        (self.values if is_value else self.types).add(name)
+
+    def read(self):
+        words, count = self.words, len(self.words)
+        # Where the statement has a ``struct``, and whether it has a ``->``.
+        self.keyword, self.arrow = None, False
+        # The places of names that are read already.
+        self.done = set()
+        index = 0
+        while index < count:
+            word = words[index]
+            if word == "(":
+                self.scopes[index] = self.scope
+                self.scope = _Scope("open", self.scope)
+                self.scope.of_statement = index > 0 and words[index - 1] in _STATEMENTS
+            elif word == ")":
+                self.close_parenthesis(index)
+            elif word == "{":
+                self.open_brace(index)
+            elif word == "}":
+                self.close_brace(index)
+            elif word == ";":
+                if self.scope.holder.kind == "open":
+                    self.scope.holder.declaring = False
                 else:
-                    named = _NAME.fullmatch(before) and before not in _OTHER_WORDS
-                if named:
-                    values.add(word)
-        index += 1
-    return values - types, types - values
+                    self.end_declaration()
+            elif word == "->":
+                self.arrow = True
+            elif word == "template" and words[index + 1 : index + 2] == ["<"]:
+                index = self.read_parameters(index + 1)
+                continue
+            elif word == "typedef":
+                self.read_typedef(index)
+            elif word == "using" and words[index + 2 : index + 3] == ["="]:
+                self.declare(words[index + 1], index + 1, False)
+                if _NAME.fullmatch(words[min(index + 3, count - 1)]):
+                    self.aliases[words[index + 1]] = words[index + 3]
+            elif word in _STRUCTURES or word in ("enum", "namespace"):
+                if self.keyword is None and self.scope.holder.kind != "open":
+                    self.keyword = index
+            elif word == "[" and index and words[index - 1] in ("auto", "&", "&&"):
+                self.read_bindings(index)
+            elif _NAME.fullmatch(word) and index not in self.done:
+                self.read_name(index)
+            index += 1
 
+    def read_bindings(self, index):
+        """The names of ``auto [x, y] = pair;``."""
+        end = _closing(self.words, index)
+        if self.words[end : end + 1] in (["="], [":"], ["{"], ["("]):
+            for at in range(index + 1, end - 1):
+                if _NAME.fullmatch(self.words[at]):
+                    self.declare(self.words[at], at, True)
 
-def _typedef(words, index, types):
-    """The names of a ``typedef``; returns where the scan goes on: in the body of a structure, or after it."""
-    start = index + 1
-    while index < len(words) and words[index] not in (";", "{"):
-        if words[index] not in ("(", "*") and words[min(index + 1, len(words) - 1)] in (
-            *(";", ",", "[", ")"),
+    def read_name(self, index):
+        words, word = self.words, self.words[index]
+        before = words[index - 1] if index else ";"
+        after = words[index + 1] if index + 1 < len(words) else ""
+        if self.scope.kind.startswith("enumeration"):
+            if before in ("{", ","):
+                self.declare(word, index, True, self.scope)
+                if self.scope.kind == "enumeration":
+                    self.declare(word, index, True, self.scope.parent.holder)
+            return
+        if before in _TYPE_WORDS:
+            if before != "using" and after != "::":
+                self.declare(word, index, False)
+            return
+        if after not in _AFTER_NAME or word in _OTHER_WORDS:
+            return
+        if after == "(" and self.is_constructor(word):
+            return
+        if before in ("*", "&", "&&", ">"):
+            named = after != "(" and not (
+                after == "{" and self.lookup([word], self.scope, index) is False
+            )
+        elif before == ")":
+            # ``decltype(a) N = 5;`` declares it, and ``if (c) N = 5;`` writes a value.
+            named = after in ("=", ";", ",", "[")
+        elif before == "const":
+            named = after not in (")", ",", ">")
+        elif before == "...":
+            named = words[index - 2] not in _TYPE_WORDS
+        elif before == ",":
+            holder = self.scope.holder
+            named = (
+                holder.declaring
+                and (holder.kind != "open" or holder.of_statement)
+                and after in _AFTER_COMMA
+            )
+        else:
+            named = _NAME.fullmatch(before) and before not in _OTHER_WORDS
+        if named:
+            self.declare(word, index, True)
+            self.scope.holder.declaring = True
+
+    def is_constructor(self, word):
+        scope = self.scope.holder
+        return scope.kind == "structure" and scope.name == word
+
+    def close_parenthesis(self, index):
+        while self.scope.kind == "closed":
+            self.scope = self.scope.parent
+        if self.scope.kind != "open":
+            return
+        after = self.words[index + 1 : index + 2]
+        if self.scope.names and (
+            self.scope.of_statement or (after and after[0] in _AFTER_PARAMETERS)
         ):
-            types.add(words[index])
-        index += 1
-    if index < len(words) and words[index] == "{":
-        end = _closing(words, index)
-        while end < len(words) and words[end] != ";":
-            types.add(words[end])
-            end += 1
-        return start
-    return index
+            # The body of a function or loop sees them too.
+            self.scope.kind = "closed"
+        else:
+            self.scope = self.scope.parent
 
+    def end_declaration(self):
+        self.scope = self.scope.holder
+        self.scope.declaring = False
+        self.keyword, self.arrow = None, False
 
-def _enumeration(words, index, values, types):
-    start = index + 1
-    while index < len(words) and words[index] not in ("{", ";", ")", ",", "="):
-        index += 1
-        if words[index - 1] in _TYPE_WORDS and index < len(words):
-            types.add(words[index])
-    if index >= len(words) or words[index] != "{":
-        return start
-    end, depth = _closing(words, index), 0
-    for at in range(index, end):
-        if words[at] in ("(", "{", "["):
-            depth += 1
-        elif words[at] in (")", "}", "]"):
-            depth -= 1
-        elif depth == 1 and words[at - 1] in ("{", ","):
-            values.add(words[at])
-    return end
+    def open_brace(self, index):
+        words = self.words
+        before = words[index - 1] if index else ";"
+        if self.keyword is not None and before not in _NOT_NAMED:
+            self.open_named(index)
+        elif before in _BEFORE_BODY or self.arrow:
+            self.scope = _Scope("block", self.scope)
+        else:
+            self.scope = _Scope("list", self.scope)
+            return
+        self.keyword, self.arrow = None, False
+
+    def open_named(self, index):
+        """Open the structure, enumeration or namespace that begins at :attr:`keyword`, whose ``{`` is at ``index``."""
+        words = self.words
+        keyword = words[self.keyword]
+        header, bases, depth = [], [], 0
+        target = header
+        for word in words[self.keyword + 1 : index]:
+            if word in ("<", "("):
+                depth += 1
+            elif word in (">", ")"):
+                depth -= 1
+            elif word == ">>":
+                depth -= 2
+            elif depth == 0 and word == ":":
+                target = bases
+            elif depth == 0 and _NAME.fullmatch(word) and word != "final":
+                target.append(word)
+        kind = "structure"
+        if keyword == "namespace":
+            kind = "namespace"
+        elif keyword == "enum":
+            scoped = words[self.keyword + 1] in _STRUCTURES
+            kind = "enumeration class" if scoped else "enumeration"
+            header = [word for word in header if word not in _STRUCTURES]
+        outer = self.scope.holder
+        parts = header if keyword == "namespace" else header[-1:]
+        if parts and keyword != "namespace":
+            self.declare(parts[0], self.keyword, False)
+            outer.names[parts[0]] = [
+                (place, is_value)
+                for place, is_value in outer.names[parts[0]]
+                if not is_value or place < self.keyword
+            ]
+        scope = _Scope(kind, self.scope, parts[-1] if parts else "")
+        for part in parts[:-1]:
+            between = _Scope("namespace", outer, part)
+            outer.inner.setdefault(part, []).append(between)
+            outer = between
+        if parts:
+            outer.inner.setdefault(parts[-1], []).append(scope)
+        if kind == "structure":
+            scope.bases = [
+                word
+                for word in bases
+                if word not in ("public", "private", "protected", "virtual")
+            ]
+        self.scope = scope
+
+    def close_brace(self, index):
+        while self.scope.kind in ("closed", "template", "open"):
+            self.scope = self.scope.parent
+        if self.scope.parent is None:
+            return
+        kind, self.scope = self.scope.kind, self.scope.parent
+        after = self.words[index + 1 : index + 2]
+        if kind == "list" or after == ["else"]:
+            return
+        if kind == "structure" or kind.startswith("enumeration"):
+            # ``struct S { } a, b;`` goes on with declarators.
+            if after != [";"]:
+                self.keyword = None
+                self.read_declarator(index + 1)
+                return
+        self.end_declaration()
+
+    def read_declarator(self, index):
+        words = self.words
+        if index in self.done or index + 1 >= len(words):
+            return
+        if _NAME.fullmatch(words[index]):
+            if words[index + 1] in _AFTER_COMMA:
+                self.declare(words[index], index, True)
+                self.scope.holder.declaring = True
+
+    def read_parameters(self, index):
+        """Read the parameters of a template from the ``<`` at ``index``; returns the place behind them."""
+        words = self.words
+        self.scope = _Scope("template", self.scope)
+        depth = 0
+        while index < len(words):
+            word = words[index]
+            if word in ("(", "{", ";"):
+                if word != "(":
+                    return index
+                index = _closing(words, index)
+                continue
+            if word in ("<", ">", ">>"):
+                depth += {"<": 1, ">": -1, ">>": -2}[word]
+                if depth <= 0:
+                    return index + 1
+            elif _NAME.fullmatch(word) and depth == 1:
+                before, after = words[index - 1], words[index + 1 : index + 2]
+                if before == "...":
+                    before = words[index - 2]
+                if after and after[0] in (",", ">", "=", ">>") and before not in "<,=":
+                    is_value = before not in _TYPE_WORDS
+                    self.declare(word, index, is_value, self.scope)
+            index += 1
+        return index
+
+    def read_typedef(self, index):
+        """The names of the ``typedef`` at ``index``, which its body, if it has one, does not see."""
+        words, start, names, depth = self.words, index, [], 0
+        while index < len(words) and words[index] != ";":
+            word = words[index]
+            if word == "{":
+                index = _closing(words, index)
+                continue
+            depth += (word == "(") - (word == ")")
+            after = words[index + 1] if index + 1 < len(words) else ";"
+            pointer = depth == 1 and after == ")" and words[index - 1] in ("*", "&")
+            if _NAME.fullmatch(word) and (
+                (depth == 0 and after in (";", ",", "[")) or (pointer and not names)
+            ):
+                self.declare(word, index, False)
+                self.done.add(index)
+                names.append(word)
+            index += 1
+        if len(names) == 1 and _NAME.fullmatch(words[start + 1]):
+            named = start + 2 if words[start + 1] in _STRUCTURES else start + 1
+            self.aliases.setdefault(names[0], words[named])
 
 
 def _closing(words, index):
@@ -136,30 +463,3 @@ def _closing(words, index):
         if depth == 0:
             break
     return index
-
-
-def parenthesized_name(words):
-    """The ``N`` of ``words``, tokens that start with ``(N)``, ``(S::N)`` or ``(S<2>::N)`` and go on with a token that
-    can come after a value and before the operand of a cast, or with ``(N[``, else ``None``.
-    """
-    name, depth = None, 0
-    for index, word in enumerate(words):
-        if index == 0:
-            continue
-        if depth == 0 and word == ")":
-            after = words[index + 1] if index + 1 < len(words) else ""
-            return name if after in _BOTH else None
-        if depth == 0 and word == "[" and name is not None:
-            # ``(N[1])`` is an element when ``N`` is a value.
-            return name
-        if word in ("<", ">", ">>"):
-            depth += {"<": 1, ">": -1, ">>": -2}[word]
-        elif depth and word in ("(", ")", ";", "{"):
-            return None
-        elif depth == 0 and _NAME.fullmatch(word):
-            if name is not None and words[index - 1] != "::":
-                return None
-            name = word
-        elif depth == 0 and word != "::":
-            return None
-    return None

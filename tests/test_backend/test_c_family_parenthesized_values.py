@@ -6,7 +6,7 @@ The expected values are those of the same C++ program compiled with GCC.
 import pytest
 
 import crosstl
-from crosstl.backend.CUDA.parenthesized_values import declared_names
+from crosstl.backend.CUDA.parenthesized_values import Declarations
 from tests.test_translator import test_cuda_hip_matrix_helpers as host
 
 SUFFIXES = (".cu", ".hip")
@@ -74,6 +74,173 @@ CASTS = {
     "(const Idx) ~u": [-5, 2],
 }
 
+KERNEL = """
+%s
+__global__ void compute_main(float* o) { %s }
+"""
+KERNEL_CALLER = """
+static float* result;
+void compute_main() { compute_main(result); }
+"""
+# Names that stand for a value in one place and for a type in another ([basic.scope]).
+SCOPES = {
+    "a template parameter with the name of a variable": (
+        "template<typename abs> struct S { abs x; };",
+        "int a = 2, abs = 5; o[0] = (abs) - a; o[1] = abs;",
+        [3, 5],
+    ),
+    "a variable declared with decltype": (
+        "template<typename abs> struct S { abs x; };",
+        "int a = 2; decltype(a) abs = 5; o[0] = (abs) - a; o[1] = abs;",
+        [3, 5],
+    ),
+    "members in one declaration": (
+        "struct Config { static constexpr int X = 1, Size = 4; };",
+        "int a = 3; o[0] = (Config::Size) * a; o[1] = (Config::X) - a;",
+        [12, -2],
+    ),
+    "an operator on the next line": (
+        "constexpr int N = 3;",
+        "int a = 5; o[0] = (N)\n < a; o[1] = (N)\n - a;",
+        [1, -2],
+    ),
+    "line breaks in the parentheses": (
+        "constexpr int N = 3;",
+        "int a = 5; o[0] = (N\n) < a; o[1] = (\nN)\n\n* a;",
+        [1, 15],
+    ),
+    "a value parameter and a type parameter": (
+        "template <int N> __device__ int f(int a) { return (N) - a; } template <typename N> __device__ int g(int a) { return (int)((N) - a) + 1; }",
+        "o[0] = f<7>(2); o[1] = g<int>(2);",
+        [5, -1],
+    ),
+    "a variable that hides a type": (
+        "using T = short;",
+        "int a = 70000; o[0] = (int)((T) - a); { int T = 9; o[1] = (T) - a; }",
+        [-4464, -69991],
+    ),
+    "a type that hides a constant": (
+        "constexpr int T = 4;",
+        "int a = 70000; o[0] = (T) - a; { using T = short; o[1] = (int)((T) - a); }",
+        [-69996, -4464],
+    ),
+    "a type after the block of a variable": (
+        "using T = short;",
+        "int a = 70000; { int T = 9; a += (T) - 9; } o[0] = (int)((T) - a); o[1] = 1;",
+        [-4464, 1],
+    ),
+    "parameters of functions": (
+        "typedef short T; __device__ int f(int T, int b) { return (T) - b; } __device__ int g(int b) { return (int)((T) - b); }",
+        "o[0] = f(5, 70000); o[1] = g(70000);",
+        [-69995, -4464],
+    ),
+    "the variable of a loop": (
+        "typedef short T;",
+        "int a = 70000, r = 0; for (int T = 0; T < 3; ++T) { r += (T) - a; } o[0] = r; o[1] = (int)((T) - a);",
+        [-209997, -4464],
+    ),
+    "the second variable of a loop": (
+        "typedef short T;",
+        "int a = 70000, r = 0; for (int i = 0, T = 2; i < 3; ++i) r += (T) - a; o[0] = r; o[1] = (int)((T) - a);",
+        [-209994, -4464],
+    ),
+    "the variable of a loop over an array": (
+        "typedef short T;",
+        "int q[2] = {5, 6}; int a = 70000, r = 0; for (int T : q) r += (T) - a; o[0] = r; o[1] = (int)((T) - a);",
+        [-139989, -4464],
+    ),
+    "the parameter of a lambda": (
+        "typedef short T;",
+        "int a = 70000; auto f = [&](int T) -> int { return (T) - a; }; o[0] = f(4); o[1] = (int)((T) - a);",
+        [-69996, -4464],
+    ),
+    "a member with the name of a type": (
+        "typedef short T; struct S { int T = 5; __device__ int f(int a) const { return (T) - a; } }; ",
+        "S s; o[0] = s.f(70000); o[1] = (int)((T) - 70000);",
+        [-69995, -4464],
+    ),
+    "a member declared after its use": (
+        "typedef short T; struct S { int q = 1; __device__ int f(int a) const { return (V) - a; } int V = 6; }; using V = float;",
+        "S s; o[0] = s.f(7); o[1] = (int)((V) - 7);",
+        [-1, -7],
+    ),
+    "a member of the base": (
+        "typedef short T; struct B { int V = 6; }; struct S : public B { __device__ int f(int a) const { return (V) - a; } }; using V = short;",
+        "S s; o[0] = s.f(70000); o[1] = (int)((V) - 70000);",
+        [-69994, -4464],
+    ),
+    "initializers of a constructor": (
+        "typedef short T; struct S { int v; int w; __device__ S(int T) : v{(T) - 70000}, w((T) - 1) {} };",
+        "S s(4); o[0] = s.v; o[1] = s.w;",
+        [-69996, 3],
+    ),
+    "enumerators": (
+        "enum G { T = 3, U = (T) - 5 };",
+        "int a = 70000; o[0] = (T) - a; o[1] = (U) - a;",
+        [-69997, -70002],
+    ),
+    "an enumeration with a scope": (
+        "enum class G { T = 3 }; typedef short T;",
+        "int a = 70000; o[0] = (int)((T) - a); o[1] = (int)G::T;",
+        [-4464, 3],
+    ),
+    "a type of a structure": (
+        "struct C { using V = short; static constexpr int N = 4; }; constexpr int V = 3;",
+        "int a = 70000; o[0] = (int)((C::V) - a); o[1] = (V) - a;",
+        [-4464, -69997],
+    ),
+    "a constant of a namespace": (
+        "namespace n { constexpr int T = 4; __device__ int f(int a) { return (T) - a; } } typedef short U;",
+        "int a = 70000; o[0] = (n::T) - a; o[1] = n::f(a);",
+        [-69996, -69996],
+    ),
+    "two names in one typedef": (
+        "typedef short T, *PT;",
+        "int a = 70000; short b = 3; PT p = &b; o[0] = (int)((T) - a); o[1] = (*p) - a;",
+        [-4464, -69997],
+    ),
+    "a conversion in the arguments of a call": (
+        "typedef short T; __device__ int f(int a, int b) { return a - b; }",
+        "int a = 70000, b = 2; o[0] = f(a * b, T(a)); o[1] = (int)((T) - a);",
+        [135536, -4464],
+    ),
+    "a conversion in braces": (
+        "typedef short T; struct P { int a, b; };",
+        "int a = 70000; int y = 3; P p{a * y, T(a)}; o[0] = p.b; o[1] = (int)((T) - a);",
+        [4464, -4464],
+    ),
+    "a structure with the name of a variable": (
+        "struct N { int v; };",
+        "int N = 4, a = 3; o[0] = (N) - a; o[1] = (N) * a;",
+        [1, 12],
+    ),
+    "references and pointers": (
+        "typedef short T; __device__ int f(const int& T, int* U) { return (T) - (*U) + (U[0]) * 2; }",
+        "int a = 70000; o[0] = f(3, &a); o[1] = (int)((T) - a);",
+        [70003, -4464],
+    ),
+    "an element of an array": (
+        "typedef short T;",
+        "int a = 70000; int T[2] = {3, 4}; o[0] = (T[1]) - a; o[1] = (T)[0];",
+        [-69996, 3],
+    ),
+    "a structure in a structure": (
+        "struct A { struct B { static constexpr int N = 4; int q; }; using N = short; int z; };",
+        "int a = 70000; o[0] = (A::B::N) - a; o[1] = (int)((A::N) - a);",
+        [-69996, -4464],
+    ),
+    "a namespace in two parts": (
+        "namespace n { constexpr int P = 3; } namespace n { constexpr int Q = 4; __device__ int f(int a) { return (P) * a; } }",
+        "int a = 7; o[0] = (n::Q) - a; o[1] = n::f(a);",
+        [-3, 21],
+    ),
+    "the branches of a condition": (
+        "typedef short T;",
+        "int a = 70000; if (a < 1) { int T = 3; o[0] = (T) - a; } else { o[0] = (int)((T) - a); } o[1] = 1;",
+        [-4464, 1],
+    ),
+}
+
 
 def results(tmp_path, suffix, expression):
     path = tmp_path / f"program{suffix}"
@@ -101,28 +268,37 @@ def test_a_type_in_parentheses_is_a_cast(tmp_path, suffix, expression):
     assert results(tmp_path, suffix, expression) == CASTS[expression]
 
 
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("case", SCOPES)
+def test_the_visible_declaration_decides(tmp_path, suffix, case):
+    declarations, body, expected = SCOPES[case]
+    path = tmp_path / f"program{suffix}"
+    path.write_text(KERNEL % (declarations, body), encoding="utf-8")
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    found = host.run_on_host(tmp_path, code + KERNEL_CALLER, {"result": [0.0, 0.0]})
+    assert found["result"] == expected
+
+
 @pytest.mark.parametrize(
-    "source, values, types",
+    "source, answers",
     [
-        ("int a ; Foo b = a * c ;", {"a", "b", "c"}, set()),
-        (
-            "template < typename T , int N > struct S { T x ; } ;",
-            {"N", "x"},
-            {"T", "S"},
-        ),
-        (
-            "typedef struct { int x ; } P ; typedef int ( * Fn ) ( int ) ;",
-            {"x"},
-            {"P", "Fn"},
-        ),
-        ("enum class G : int { A , B = 2 } ; enum H h ;", {"A", "B"}, {"G", "H"}),
-        # One that is both, in different templates, tells nothing.
-        ("template < int T > f ( ) ; template < typename T > g ( ) ;", set(), {"T"}),
-        ("return a ; case b : new C ( 1 ) ; x = y * D ( 2 ) ;", set(), {"C", "D"}),
+        ("int a ; Foo b = a * c ; ( a ) - ( b ) * ( Foo ) - 1 ;", [True, True, None]),
+        ("typedef int ( * Fn ) ( int x ) ; ( Fn ) & p ;", [False]),
+        ("typedef struct { int x ; } P ; ( P ) * p ;", [False]),
+        ("enum class G : int { A } ; ( G ) - 1 ; ( G :: A ) - 1 ;", [False, True]),
+        ("using T = Q ; { int T ; ( T ) - 1 ; } ( T ) - 1 ;", [True, False]),
+        ("template < typename T > int f ( ) { ( T ) - 1 ; ( T :: N ) - 1 ; }", [0, 1]),
+        ("auto [ a , b ] = p ; ( a ) - 1 ; ( b ) - 1 ;", [True, True]),
+        ("S < ( 1 > 2 ) > x ; int N ; ( S < ( 1 > 2 ) > :: N ) - 1 ;", [True]),
+        ("( M ) - 1 ; ( std :: size_t ) - 1 ;", [None, None]),
     ],
 )
-def test_the_declared_names(source, values, types):
-    found_values, found_types = declared_names(source.split())
-    assert values <= found_values
-    assert not types & found_values
-    assert not values & found_types
+def test_what_a_name_stands_for(source, answers):
+    words = source.split()
+    declarations = Declarations(words)
+    found = [
+        declarations.is_value(index)
+        for index in range(len(words))
+        if declarations.path(index) is not None and words[index] == "("
+    ]
+    assert found == answers

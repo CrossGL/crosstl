@@ -12,10 +12,8 @@ from ..CudaAst import (
     UnaryOpNode,
 )
 from ..parenthesized_values import (
-    MAX_TOKENS,
-    declared_names,
+    Declarations,
     ends_expression,
-    parenthesized_name,
 )
 
 
@@ -99,11 +97,8 @@ class CudaInitializerMixin:
         }:
             return None
         if self.names is None:
-            self.names = declared_names([token[1] for token in self.tokens])
-        words = [token[1] for token in self.tokens[index : index + MAX_TOKENS]]
-        name = parenthesized_name(words)
-        values, types = self.names
-        return True if name in values else False if name in types else None
+            self.names = Declarations([token[1] for token in self.tokens])
+        return self.names.is_value(index)
 
     def is_cast_expression(self):
         if self.current_token[0] != "LPAREN":

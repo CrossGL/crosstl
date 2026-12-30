@@ -1,10 +1,8 @@
 """new expressions, initializer lists, string, character and user-defined literals, designated initializers, casts and argument lists in the HIP parser."""
 
 from ...CUDA.parenthesized_values import (
-    MAX_TOKENS,
-    declared_names,
+    Declarations,
     ends_expression,
-    parenthesized_name,
 )
 from ..HipAst import (
     BinaryOpNode,
@@ -15,10 +13,6 @@ from ..HipAst import (
     TernaryOpNode,
     UnaryOpNode,
 )
-
-
-def _words(tokens):
-    return [token.value for token in tokens if token.type != "NEWLINE"]
 
 
 class HipInitializerMixin:
@@ -186,11 +180,14 @@ class HipInitializerMixin:
         }:
             return None
         if self.names is None:
-            self.names = declared_names(_words(self.tokens))
-        words = _words(self.tokens[self.pos : self.pos + MAX_TOKENS])
-        name = parenthesized_name(words)
-        values, types = self.names
-        return True if name in values else False if name in types else None
+            tokens = [
+                (at, token.value)
+                for at, token in enumerate(self.tokens)
+                if token.type != "NEWLINE"
+            ]
+            self.names = Declarations([word for _, word in tokens])
+            self.word_index = {at: index for index, (at, _) in enumerate(tokens)}
+        return self.names.is_value(self.word_index[self.pos])
 
     def is_cast_expression(self):
         if not self.match("LPAREN"):
@@ -206,9 +203,10 @@ class HipInitializerMixin:
         )
         if (
             type_end is not None
-            and type_end + 1 < len(self.tokens)
-            and self.tokens[type_end].type == "RPAREN"
-            and ends_expression(self.tokens[type_end + 1].value)
+            and (closed := self.skip_newlines_at_pos(type_end)) < len(self.tokens)
+            and self.tokens[closed].type == "RPAREN"
+            and (after := self.skip_newlines_at_pos(closed + 1)) < len(self.tokens)
+            and ends_expression(self.tokens[after].value)
         ):
             return False
         if self.is_unknown_identifier_cast_followed_by_ambiguous_unary(
