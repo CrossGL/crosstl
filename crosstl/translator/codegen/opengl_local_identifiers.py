@@ -32,6 +32,7 @@ from .enum_utils import sanitize_type_name
 from .glsl_builtin_functions import glsl_builtin_name_reserved
 from .glsl_narrow_integer_literals import widened_integer_literal
 from .opengl_values import (
+    OpenGLMappedOverloadError,
     OpenGLPrivatePointerParameterError,
     OpenGLTemplateTypeError,
 )
@@ -610,6 +611,22 @@ class OpenGLLocalIdentifierMixin:
             component_index = f"({rendered_index} % {plan['vector_width']})"
         return f"{receiver_expression}.{member_name}[{outer_index}][{component_index}]"
 
+    def glsl_calls_another_overload(self, function, call):
+        """Whether ``call``, in the body of ``function``, calls another function of the same name."""
+        if getattr(function, "_glsl_resource_source_name", None):
+            return False
+        arguments = list(getattr(call, "arguments", getattr(call, "args", [])) or [])
+        try:
+            resolved = self.resolve_glsl_function_overload(
+                function.name, arguments, call_node=call
+            )
+        except OpenGLMappedOverloadError:
+            return False
+        return resolved is not None and (
+            self.glsl_source_function_signature(resolved)
+            != self.glsl_source_function_signature(function)
+        )
+
     def glsl_tail_recursive_void_call_ids(self, function):
         return_type = self.type_name_string(getattr(function, "return_type", None))
         if self.map_type(return_type or "void") != "void":
@@ -624,6 +641,7 @@ class OpenGLLocalIdentifierMixin:
             for node in self.walk_ast(getattr(function, "body", []))
             if isinstance(node, FunctionCallNode)
             and self.function_call_name(node) == source_name
+            and not self.glsl_calls_another_overload(function, node)
         }
         if not recursive_calls:
             return set()

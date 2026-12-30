@@ -54,7 +54,12 @@ from ..module_requirements import (
 )
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
-from ..overloaded_functions import rename_enum_overloads, rename_overloaded_functions
+from ..overloaded_functions import (
+    rename_array_overloads,
+    rename_enum_overloads,
+    rename_overloaded_functions,
+    rename_pointer_overloads,
+)
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
@@ -173,6 +178,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    rename_pointer_overloads(program, report.target, report.source)
+    rename_array_overloads(program, report.target, report.source)
     if report.may_use({"buffer_store"}):
         write_stored_values_as_assignments(program)
     name_resource_variables(program, report.target)

@@ -7,7 +7,9 @@ HLSL output holds 8-bit integers in 32 bits too, where ``x + x`` is a ``uint`` a
 GLSL and WGSL output hold ``bfloat16`` in ``float``.
 :func:`rename_small_overloads` names the overloads with such parameters apart for them. An enumeration is a number of
 its underlying type in the output for most targets, where ``f(Mode)`` and ``f(int)`` are one function, or ``f(Max)``
-calls the second one; :func:`rename_enum_overloads` tells those apart.
+calls the second one; :func:`rename_enum_overloads` tells those apart. The passes that write C's pointers for the other
+targets find a function by its name, so :func:`rename_pointer_overloads` names overloads that take pointers first, and
+:func:`rename_array_overloads` those that take arrays.
 
 CrossGL, like GLSL, HLSL, MSL and C++, lets several functions share a name and chooses among them by the types of a
 call's arguments. Rust allows one function of a name in a scope, and C one in a program (C17 6.9 paragraph 5).
@@ -30,8 +32,10 @@ from .hub_types import (
     FLOAT32,
     INT32,
     HubType,
+    _is_pointer,
     arithmetic_result,
     call_name,
+    element_type_node,
     promote,
     type_from_node,
 )
@@ -44,8 +48,10 @@ __all__ = [
     "enumeration_of",
     "enumeration_types",
     "fitting_overloads",
+    "rename_array_overloads",
     "rename_enum_overloads",
     "rename_overloaded_functions",
+    "rename_pointer_overloads",
     "rename_small_overloads",
     "rename_wide_overloads",
     "separates_overloads",
@@ -55,9 +61,12 @@ TARGETS = frozenset({"rust", "opencl"})
 _FLOAT64 = HubType("f", 64)
 _MATRIX = re.compile(r"(\w*)mat([234])(?:x([234]))?")
 _MATRIX_PREFIXES = {FLOAT32: "", _FLOAT64: "d"}
-_EXACT, _PROMOTED, _CONVERTED, _UNKNOWN = 2, 1.5, 1, 0
+_EXACT, _PROMOTED, _CONVERTED, _LISTED, _UNKNOWN = 2, 1.5, 1, 0.25, 0
 # Their output has the enumerations of the source, which choose between overloads there too.
 _ENUM_TARGETS = frozenset({"", "cgl", "crossgl", "cuda"})
+# Their functions take pointers, and their compilers choose between them.
+_POINTER_TARGETS = _ENUM_TARGETS | {"hip"}
+_ARRAY_TARGETS = _ENUM_TARGETS - {"cuda"}
 _NUMBER_OPERATORS = frozenset("+ - * / % & | ^ << >>".split())
 
 
@@ -148,6 +157,61 @@ def _become_one(group, numbers):
         tuple(numbers[t] if t in numbers else t for t in types) for types in signatures
     }
     return len(written) < len(signatures)
+
+
+def rename_pointer_overloads(program, target, source=None) -> int:
+    """Give overloads with as many parameters their own names where one takes a pointer; returns how many.
+
+    A group of overloads keeps its name when a call of it does not say which one it means.
+    """
+    if target in _POINTER_TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    return _rename_overloads(
+        program,
+        target,
+        wanted=_differs_in_pointers,
+        promotes=source in _CPP_SOURCES,
+        strict=False,
+    )
+
+
+def _differs_in_pointers(group):
+    """Whether one of several functions with as many parameters has a parameter ``ptr<T>``."""
+    counts = [len(function.parameters or []) for function in group]
+    return any(
+        counts.count(len(function.parameters or [])) > 1
+        and any(
+            isinstance(type_, _Pointer) and type_.space is None
+            for type_ in _signature(function)
+        )
+        for function in group
+    )
+
+
+def rename_array_overloads(program, target, source=None) -> int:
+    """Give overloads their own names where only the lengths or elements of an array tell them apart; returns how many.
+
+    In C++ both are pointers, and an argument ``{a, b}`` names no type that a generator could choose by.
+    """
+    if target in _ARRAY_TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    return _rename_overloads(
+        program,
+        target,
+        wanted=_differs_in_arrays,
+        promotes=source in _CPP_SOURCES,
+        strict=False,
+    )
+
+
+def _differs_in_arrays(group):
+    """Whether two of several functions with as many parameters take different arrays at one place."""
+    arrays = {}
+    for signature in map(_signature, group):
+        for index, type_ in enumerate(signature):
+            if isinstance(type_, _Array) and type_.element is not None:
+                arrays.setdefault((len(signature), index), set()).add(type_)
+    return any(len(found) > 1 for found in arrays.values())
 
 
 def rename_wide_overloads(program, target) -> int:
@@ -313,7 +377,12 @@ def _has_small_unsigned(program):
 
 
 def _rename_overloads(
-    program, target, wanted=None, enumerations=({}, {}), promotes=False
+    program,
+    target,
+    wanted=None,
+    enumerations=({}, {}),
+    promotes=False,
+    strict=True,
 ):
     renames = 0
     names = None
@@ -328,7 +397,7 @@ def _rename_overloads(
         if not groups:
             continue
         names = _declared_names(program) if names is None else names
-        resolver = _OverloadResolver(program, target, groups, names)
+        resolver = _OverloadResolver(program, target, groups, names, strict)
         resolver.scope.enumerations = enumerations
         resolver.scope.promotes_unsigned = promotes
         resolver.run_program()
@@ -342,7 +411,53 @@ def _matrix_name(name):
     return found and f"{found[1]}mat{found[2]}x{found[3] or found[2]}"
 
 
+class _Pointer(str):
+    """The spelling of a pointer type, with that of the type it points to and its address space, if it has one."""
+
+    element: object
+    space: object
+
+
+def _pointer(element, space=None):
+    pointer = _Pointer(f"ptr<{element}, {space}>")
+    pointer.element, pointer.space = element, space
+    return pointer
+
+
+class _Array(str):
+    """The spelling of an array or a structured buffer, which is also a ``pointer`` to its first element.
+
+    An array has the type of an ``element`` and a ``size``, which is ``None`` when it isn't a number.
+    """
+
+    pointer: _Pointer
+    element: object = None
+    size: object = None
+
+
+class _List(str):
+    """An array ``{a, b}`` without a written type, with the types of its ``elements``."""
+
+    elements: tuple
+
+
 def _spelled(type_node):
+    if isinstance(type_node, A.PointerType):
+        return _pointer(_spelled(type_node.pointee_type), type_node.address_space)
+    if _is_pointer(type_node):
+        return _pointer(_spelled(element_type_node(type_node)))
+    element = element_type_node(type_node)
+    if element is not None:
+        name, held = getattr(type_node, "name", None), _spelled(element)
+        if isinstance(type_node, A.ArrayType):
+            size = getattr(type_node.size, "value", type_node.size)
+            array = _Array(f"{held}[{size}]")
+            array.element = held
+            array.size = size if isinstance(size, int) else None
+        else:
+            array = _Array(name if isinstance(name, str) else type_node)
+        array.pointer = _pointer(held)
+        return array
     if isinstance(type_node, A.MatrixType):
         element = type_from_node(type_node.element_type)
         prefix = _MATRIX_PREFIXES.get(element, f"{element} ")
@@ -374,9 +489,11 @@ class _OverloadResolver(ScopedWalker):
 
     infers_locals = True
 
-    def __init__(self, program, target, groups, taken):
+    def __init__(self, program, target, groups, taken, strict=True):
         super().__init__(program)
         self.target = target
+        # Without ``strict``, a group with a call that no overload fits best keeps its names.
+        self.strict, self.unsettled, self.calls = strict, set(), []
         self.groups = groups
         self.called = {
             call_name(node)
@@ -419,6 +536,7 @@ class _OverloadResolver(ScopedWalker):
             if overload is None:
                 return
             new_name = self.new_names[id(overload)]
+            self.calls.append((call_name(node), node, node.function, node.name))
             node.function = (
                 A.IdentifierNode(new_name)
                 if isinstance(node.function, A.IdentifierNode)
@@ -433,8 +551,12 @@ class _OverloadResolver(ScopedWalker):
             # Each instance of the template may call another overload.
             fits = self.groups[name]
         if not fits:
+            self.unsettled.add(name)
             return None
         if len({self.new_names[id(function)] for function in fits}) != 1:
+            if not self.strict:
+                self.unsettled.add(name)
+                return None
             raise OverloadedCallAmbiguousError(
                 self.target, name, fits, getattr(call, "source_location", None)
             )
@@ -447,8 +569,12 @@ class _OverloadResolver(ScopedWalker):
 
     def rename(self):
         renamed = 0
-        for group in self.groups.values():
-            for function in group:
+        kept = set() if self.strict else self.unsettled
+        for name, call, function, written in self.calls:
+            if name in kept:
+                call.function, call.name = function, written
+        for name, group in self.groups.items():
+            for function in group if name not in kept else ():
                 renamed += function.name != self.new_names[id(function)]
                 function.name = self.new_names[id(function)]
         return renamed
@@ -522,7 +648,41 @@ def _numeric_result(left, right, *, shift=False):
     return promote(left) if shift else arithmetic_result(left, right)
 
 
+def _address_type(node, scope):
+    """The pointer type of ``&place`` and of a pointer or an array that an offset moves, or ``None``."""
+    if isinstance(node, A.UnaryOpNode) and node.op == "&":
+        held = _value_type(node.operand, scope)
+        return None if held is None else _pointer(held)
+    if isinstance(node, A.BinaryOpNode) and node.op in ("+", "-"):
+        left, right = (_moved(side, scope) for side in (node.left, node.right))
+        return left if right is None else right if left is None else None
+    return None
+
+
+def _moved(node, scope):
+    held = _address_type(node, scope)
+    declared = scope.node_type(node) if held is None else None
+    held = _spelled(declared) if declared is not None else held
+    held = getattr(held, "pointer", held)
+    return held if isinstance(held, _Pointer) else None
+
+
 def _value_type(node, scope):
+    pointer = _address_type(node, scope)
+    if pointer is not None:
+        return pointer
+    if isinstance(node, A.ArrayLiteralNode):
+        listed = _List(node)
+        listed.elements = tuple(
+            # The importers write ``uint[2](1, 2)`` as ``{1, 2}``, so a number says nothing.
+            (
+                None
+                if isinstance(element, A.LiteralNode)
+                else _argument_type(element, scope)
+            )
+            for element in node.elements
+        )
+        return listed
     known = scope.infer(node)
     if known is not None:
         return known
@@ -588,6 +748,16 @@ def _rank(argument, parameter, promotes_unsigned=False):
         return _UNKNOWN
     if argument == parameter:
         return _EXACT
+    if isinstance(argument, _List):
+        return _list_rank(argument, parameter, promotes_unsigned)
+    if isinstance(argument, _Array) and isinstance(parameter, _Array):
+        unknown = None in (argument.size, parameter.size)
+        same = argument.element is not None and argument.element == parameter.element
+        return _UNKNOWN if unknown and same else None
+    if isinstance(parameter, _Pointer):
+        pointer = getattr(argument, "pointer", argument)
+        same = isinstance(pointer, _Pointer) and pointer.element == parameter.element
+        return _PROMOTED if same else None
     if isinstance(argument, _Enumeration):
         rank = _rank(argument.number, parameter)
         return rank and min(rank, _PROMOTED)
@@ -605,6 +775,20 @@ def _rank(argument, parameter, promotes_unsigned=False):
             return _PROMOTED
         return _CONVERTED
     return None
+
+
+def _list_rank(argument, parameter, promotes_unsigned):
+    """How well the list ``argument`` fits a parameter: as its elements do on average, better than one with fewer."""
+    count = len(argument.elements)
+    if not isinstance(parameter, _Array) or parameter.size is None:
+        return _UNKNOWN
+    if count != parameter.size:
+        return _UNKNOWN if count < parameter.size else None
+    ranks = [
+        _rank(element, parameter.element, promotes_unsigned)
+        for element in argument.elements
+    ]
+    return None if None in ranks else _LISTED + sum(ranks) / max(count, 1)
 
 
 def _as_bfloat16(type_):
