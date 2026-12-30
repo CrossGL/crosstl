@@ -17,6 +17,7 @@ from ..storage_image_texels import (
     texel_attribute_arguments,
 )
 from .float_literals import check_float_literal_range
+from .integer_signs import SlangIntegerSigns
 from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
 from .slang_buffer_layout_import import (
     COUNTED_BUFFER_METHODS,
@@ -145,6 +146,7 @@ class SlangToCrossGLConverter(
     SlangMatrixFillMixin,
     SlangStorageImageAccessMixin,
     SlangNarrowArithmeticMixin,
+    SlangIntegerSigns,
 ):
     """Serialize Slang backend AST nodes back into CrossGL source."""
 
@@ -2342,6 +2344,7 @@ class SlangToCrossGLConverter(
         rhs = self.narrow_compound_right(
             node, self.generate_expression(node.right, is_main)
         )
+        rhs = self.inferred_sign_value(node, rhs)
         op = node.operator
         return f"{lhs} {op} {rhs}"
 
@@ -2442,7 +2445,7 @@ class SlangToCrossGLConverter(
     def infer_type_from_initializer(self, initializer):
         if isinstance(initializer, VectorConstructorNode):
             return initializer.type_name
-        return None
+        return self.integer_sign_type(initializer)
 
     def format_global_variable_qualifiers(self, node, has_initializer=False):
         if not has_initializer and any(
@@ -2731,6 +2734,9 @@ class SlangToCrossGLConverter(
     def generate_binary_expression(self, expr, is_main):
         raw_left = self.generate_expression(expr.left, is_main)
         raw_right = self.generate_expression(expr.right, is_main)
+        signs = self.integer_sign_operands(expr, raw_left, raw_right)
+        if signs is not None:
+            return f"{signs[0]} {expr.op} {signs[1]}"
         left, right = self.narrow_binary_operands(expr, raw_left, raw_right)
         if (
             left is raw_left

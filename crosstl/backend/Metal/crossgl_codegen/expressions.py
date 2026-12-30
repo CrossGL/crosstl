@@ -588,14 +588,14 @@ class MetalExpressionMixin:
         if resource_size_expr is not None:
             return resource_size_expr
         if method == "get_num_mip_levels":
-            return f"textureQueryLevels({obj})"
+            return f"uint(textureQueryLevels({obj}))"
         if method == "get_num_samples":
             samples_function = (
                 "imageSamples"
                 if self.is_storage_image_expression(expr.object)
                 else "textureSamples"
             )
-            return f"{samples_function}({obj})"
+            return f"uint({samples_function}({obj}))"
         level_query = self.texture_level_query_call(
             obj, expr.object, method, expr.args, is_main
         )
