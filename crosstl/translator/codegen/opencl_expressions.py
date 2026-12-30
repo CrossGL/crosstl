@@ -774,6 +774,10 @@ class OpenCLExpressionMixin:
         members = self.struct_members(name)
         if not arguments:
             return f"(({self.struct_name(name)}){{0}})", CLType("struct", name=name)
+        if name in self.union_layouts:
+            if len(arguments) > 1:
+                refuse(f"constructor: union '{name}' can initialize only one member")
+            return self._union_constructor(name, arguments[0], members[0][1])
         if len(arguments) > len(members) or not (
             partial or len(arguments) == len(members)
         ):
@@ -791,8 +795,28 @@ class OpenCLExpressionMixin:
             "struct", name=name
         )
 
+    def _union_constructor(self, name, argument, first):
+        """Copy a whole union or initialize its first member."""
+        union = CLType("struct", name=name)
+        if isinstance(argument, A.ArrayLiteralNode) or (
+            isinstance(argument, A.FunctionCallNode)
+            and _call_name(argument).endswith("]")
+        ):
+            text = self.initializer(argument, first)
+        else:
+            text, source = self.expression(argument)
+            if source == union:
+                return text, union
+            if first.kind == "array":
+                text = self.initializer(argument, first)
+            else:
+                text = convert(text, source, first)
+        return f"(({self.struct_name(name)}){{{text}}})", union
+
     def _named_struct_constructor(self, name, named):
         """A C99 compound literal with designators; members without a value are zero (section 6.7.8)."""
+        if name in self.union_layouts and len(named) > 1:
+            refuse(f"constructor: union '{name}' can initialize only one member")
         values = []
         for source_name, value in named.items():
             member, t = self.struct_member(name, source_name)
