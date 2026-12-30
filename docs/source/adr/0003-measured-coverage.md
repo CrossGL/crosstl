@@ -642,7 +642,7 @@ the min/max limits and both outcomes of compare-exchange. The host checks
 all inputs and eight trailing guards. These checks do not measure contention
 or ordering between invocations.
 
-The direct ES and OpenCL C workgroup comparisons require two launches in each
+The direct ES and OpenCL C workgroup index comparisons require two launches in each
 direction. The original single-invocation group stays intact. A second native
 program changes only the group size and the address calculation before translation.
 Eight groups of four by two invocations cover 32 columns and two rows. The independent
@@ -651,6 +651,48 @@ index from global X in every group. It checks the X dimensions of group size and
 group count as well. Each direct or helper probe needs both readbacks, all 64
 input and output words and eight untouched guards. Failed native checks and
 missing companions leave the existing cell unmeasured.
+
+The paired shared-memory probes also retain their original single-invocation
+program. A second translation runs 32 groups of two invocations. Each lane writes
+one private part of a shared tile, synchronizes, and reads its peer's element.
+In a loop, another barrier protects the next write. The host checks the access
+schedule before dispatch and independently computes the expected result for
+every invocation on each launch. Both launches need a valid native readback,
+unchanged inputs and intact output guards. They contribute one result per pair.
+These cases establish the observed exchange on the selected devices. They
+do not measure visibility across workgroups.
+
+The OpenCL C and ES storage-buffer pairs use the same 64 input records in
+both programs. A separate host calculation checks the native result before
+comparison. Both layouts must agree on every field, including the four vector
+lanes and the integer after a three-element array. These scalar and four-component vector records
+have no padding. The host checks every word, all input buffers and eight trailing
+guards. Signed arithmetic stays in range and unsigned arithmetic wraps before
+the logical shift. Unknown strides, indices or element types stay unmeasured.
+
+For records containing a three-component vector followed by a scalar, the
+source language determines both buffers. OpenCL float3 occupies sixteen
+bytes and the scalar starts at byte sixteen. The comparison reads words
+0, 1, 2 and 4 of each eight-word record after checking the entire allocation
+and its trailing guards. Unnamed OpenCL padding has no defined value. The ES
+std430 probe packs the scalar at byte twelve in a four-word record. A second
+ES probe names the padding fields explicitly. Its eight-word records must
+preserve every named field, including the initial values of unwritten ones.
+Unverified strides, offsets outside a record and mismatched helpers prevent
+dispatch.
+
+The direct ES and OpenCL C uniform pairs exercise four uploads per program.
+Each launch uses 64 input lanes, fresh buffers and eight trailing guard words.
+The OpenCL kernel receives the last argument by value. ES receives the same
+logical data in a std140 block, with the binding determined by the source
+contract. An ES source specifies slot 3. An OpenCL source places the block
+after its storage arguments. The host checks the linked ES block's binding
+and size and verifies the OpenCL declaration before passing argument bytes.
+A scalar needs four OpenCL bytes and a sixteen-byte block. For a float3
+followed by a scalar, the scalar starts at byte sixteen in the OpenCL source
+and byte twelve in the ES source. The independent host calculation checks all
+four outputs word for word before the translation can receive a result.
+Each pair counts once.
 
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
