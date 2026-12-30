@@ -460,12 +460,18 @@ class OpenGLNumericHelperMixin:
         return "\n".join(lines) + "\n"
 
     def generate_glsl_cooperative_matrix_software_support(self):
-        if not self.cooperative_matrix_software_lowering:
+        rounding = self.glsl_opencl_es_ieee and any(
+            record[1] == "ieee-fma" for record in self.required_glsl_metal_math_helpers
+        )
+        if not self.cooperative_matrix_software_lowering and not rounding:
             return ""
         blocks = []
-        if self.cooperative_matrix_mma_profile is not None and any(
-            record[1] == "multiply_accumulate"
-            for record in self.required_glsl_cooperative_matrix_helpers
+        if rounding or (
+            self.cooperative_matrix_mma_profile is not None
+            and any(
+                record[1] == "multiply_accumulate"
+                for record in self.required_glsl_cooperative_matrix_helpers
+            )
         ):
             blocks.append(self.generate_glsl_cooperative_matrix_rounding_support())
         for type_name, contract in sorted(
@@ -822,6 +828,18 @@ float {name}(int64_t value) {{
             )
         return "\n".join(helpers) + "\n"
 
+    def glsl_fused_float_expression(self, value_type, width):
+        # A precise ES fma can still round the product on llvmpipe.
+        # Reuse the single-rounding, gradual-underflow matrix helper.
+        bits = self.glsl_cooperative_matrix_rounding_names()["bits"]
+        lanes = []
+        for suffix in ([""] if width == 1 else ["." + c for c in "xyzw"[:width]]):
+            words = ", ".join(
+                f"floatBitsToUint({arg}{suffix})" for arg in ("left", "right", "addend")
+            )
+            lanes.append(f"uintBitsToFloat({bits}({words}, false))")
+        return lanes[0] if width == 1 else f"{value_type}({', '.join(lanes)})"
+
     def generate_glsl_ieee_math_helper(self, name, operation, value_type, width):
         if operation == "half-fma":
             if width == 1:
@@ -833,6 +851,12 @@ float {name}(int64_t value) {{
             return (
                 f"{value_type} {name}({value_type} left, {value_type} right, "
                 f"{value_type} addend) {{\n    return {value_type}({lanes});\n}}\n"
+            )
+        if operation == "ieee-fma":
+            expr = self.glsl_fused_float_expression(value_type, width)
+            return (
+                f"{value_type} {name}({value_type} left, {value_type} right, "
+                f"{value_type} addend) {{\n    return {expr};\n}}\n"
             )
         if operation == "fma":
             # A precise result makes fma() one operation (GLSL 4.60, 8.3):
