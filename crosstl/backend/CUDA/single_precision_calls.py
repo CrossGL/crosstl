@@ -33,6 +33,16 @@ _INTRINSICS = """
 __cosf __exp10f __expf __fdividef __log10f __log2f __logf __powf __saturatef __sinf __sincosf __tanf __fadd_rn __fsub_rn
 __fmul_rn __fdiv_rn __fmaf_rn __frcp_rn __fsqrt_rn __frsqrt_rn
 """.split()
+# Preserve these conversions even when an alias obscures the argument
+# type. An exact global overload can still take precedence.
+_FLOAT_SIGNATURES = {
+    "fabsf": ("float",),
+    "floorf": ("float",),
+    "ceilf": ("float",),
+    "roundf": ("float",),
+    "fminf": ("float", "float"),
+    "fmaxf": ("float", "float"),
+}
 # Functions whose second parameter is an integer.
 _WITH_EXPONENTS = frozenset({"ldexpf", "scalbnf"})
 SINGLE_PRECISION_NAMES = frozenset({*(f"{name}f" for name in _FUNCTIONS), *_INTRINSICS})
@@ -51,7 +61,7 @@ def narrow_single_precision_arguments(program, types):
     # A nested ::fminf can itself select an overload that returns a
     # different type. Resolve it first, but only in a program that declares
     # such functions. The ordinary library path retains its original walk.
-    overloads = "fminf" in types.functions or "fmaxf" in types.functions
+    overloads = any(name in types.functions for name in _FLOAT_SIGNATURES)
     for function in functions:
         if isinstance(function, FunctionNode):
             resolved = set() if overloads else None
@@ -67,7 +77,7 @@ def narrow_single_precision_arguments(program, types):
                 if (
                     resolved is not None
                     and node.name != name
-                    and name in {"fminf", "fmaxf"}
+                    and name in _FLOAT_SIGNATURES
                 ):
                     selected = _global_overload(
                         types, function, name, node.args, resolved
@@ -77,17 +87,17 @@ def narrow_single_precision_arguments(program, types):
                         node.name = name
                         continue
                 count = 1 if name in _WITH_EXPONENTS else None
-                # fminf and fmaxf always take two floats. Preserve the
-                # conversion even when an alias hides the element type.
-                extrema = name in {"fminf", "fmaxf"}
+                narrow_unknown = name in _FLOAT_SIGNATURES
                 for index, argument in enumerate(node.args[:count]):
-                    node.args[index] = _converted(argument, types, function, extrema)
+                    node.args[index] = _converted(
+                        argument, types, function, narrow_unknown
+                    )
 
 
-def _converted(argument, types, function, extrema):
+def _converted(argument, types, function, narrow_unknown):
     """``argument`` as the ``float`` that the function takes."""
     if isinstance(argument, UnaryOpNode) and argument.op in ("-", "+"):
-        inner = _converted(argument.operand, types, function, extrema)
+        inner = _converted(argument.operand, types, function, narrow_unknown)
         if isinstance(inner, str):
             argument.operand = inner
             return argument
@@ -97,7 +107,7 @@ def _converted(argument, types, function, extrema):
     given = types.type_of(argument, function)
     promoted = None if given is None else promoted_type(given)
     # A load through const double* has type const double before conversion.
-    if promoted == "float" or (promoted is None and not extrema):
+    if promoted == "float" or (promoted is None and not narrow_unknown):
         return argument
     return CastNode("float", argument)
 
@@ -145,7 +155,7 @@ def _global_overload(types, caller, name, arguments, resolved):
     else:
         if tuple(given) in declarations and tuple(given) in definitions:
             return True
-        if given == ["float", "float"]:
+        if tuple(given) == _FLOAT_SIGNATURES[name]:
             return False
     raise TranslationDiagnostic(
         f"Cannot choose between a global definition of ::{name} and the float overload",
