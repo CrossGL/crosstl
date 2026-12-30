@@ -657,13 +657,17 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 `vulkan-lavapipe-to-opencl-pocl` compares scalar operators, control flow and
-types in desktop GLSL 4.60, HLSL, Slang and WGSL with their generated OpenCL C
-kernels. glslang, DXC, slangc and naga each receive the original compute shader
+types in desktop GLSL 4.60, HLSL, Slang, WGSL and Rust with their generated
+OpenCL C kernels. glslang, DXC, slangc, naga and rust-gpu each receive the original compute shader
 with its declared workgroup size and storage bindings intact. The Vulkan
 conformance worker validates and dispatches each SPIR-V module on lavapipe in
-the environment selected for that module. For the HLSL, Slang and WGSL kernels
+the environment selected for that module. For HLSL, Slang, WGSL and Rust
 the OpenCL buffer arguments must retain their source names, positional order
-and scalar types. All accesses must use the invocation's own index. The host checks every result word against an
+and scalar types. Rust inputs must be immutable storage slices translated to
+pointers to constant elements. Only the output slice is mutable. The scheduled
+matrix uses the installed rust-gpu compiler and its normal compute profile.
+An absent compiler or an unverified layout leaves the pair unmeasured.
+All storage accesses must use the invocation's own index. The host checks every result word against an
 independent calculation before dispatching the translation on PoCL with
 the same inputs. Both devices must preserve the inputs and trailing guards.
 A missing reference or a disagreement with the independent calculation
