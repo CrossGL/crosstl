@@ -114,6 +114,7 @@ from . import (
     gles_compute,
     gles_from_opencl,
     gles_vulkan,
+    glsl_to_opencl,
     half_words,
     hlsl_barrier,
     lanes,
@@ -151,6 +152,7 @@ _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 DIRECT_PAIRS = {
     ("opencl", "gles"): gles_from_opencl,
     ("gles", "opencl"): opencl_from_gles,
+    ("glsl", "opencl"): glsl_to_opencl,
 }
 
 # Runtime comparisons and driver links can both launch native compiler processes.

@@ -611,6 +611,17 @@ and version alongside the glslang diagnostic. In the translation matrix, the dri
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
 
+`vulkan-lavapipe-to-opencl-pocl` compares desktop GLSL 4.60 scalar operators,
+control flow and types with the generated OpenCL C kernels. glslang receives the
+original compute shader with the declared workgroup size, storage bindings
+and version intact. The Vulkan conformance worker validates and dispatches
+its SPIR-V on lavapipe. The host checks every result word against an
+independent calculation before dispatching the translation on PoCL with
+the same inputs. Both devices must preserve the inputs and trailing guards.
+A missing reference or a disagreement with the independent calculation
+leaves the pair unmeasured. Signed zero and intentionally unwritten lanes
+remain observable. This profile provides Vulkan evidence for desktop GLSL.
+
 `opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
 The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against
 independent definitions of the operators, control flow and types, including lanes left unwritten.
