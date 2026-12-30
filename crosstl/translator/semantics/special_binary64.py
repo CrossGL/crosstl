@@ -627,6 +627,9 @@ SPECIAL_BINARY64 = {
     if (a > {constant(1.7976931348623157e308)} || (x <= 0.0 && floor(a) == a)) {{
         return {_INFINITY};
     }}
+    if (x == 1.0 || x == 2.0) {{
+        return 0.0;
+    }}
     if (x > 0.0) {{
         return {{p}}log_gamma_f64(a);
     }}

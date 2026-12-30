@@ -1,0 +1,1 @@
+- CUDA and HIP `lgamma(1.0)` now returns positive zero in double precision.
