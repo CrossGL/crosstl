@@ -310,6 +310,12 @@ wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+The direct desktop GLSL `barrier()` rows check the same published word on OpenGL llvmpipe.
+The host checks the shader text handed to the driver for a single publisher and an unconditional
+workgroup barrier before the read. A Vulkan replay checks the compiled SPIR-V instead.
+An incorrect native word leaves the comparison unmeasured even if both shaders agree.
+A translation missing the rendezvous is withheld. Only a verified native readback on the
+same device can establish that failure, which earns no execution credit.
 For the direct GLSL ES `barrier()` rows, llvmpipe runs this exchange twice with different inputs.
 Both programs must link in the same ES context. The host requires a single in-bounds publisher
 and an unconditional barrier before any shared read. It checks every word, the input and the
