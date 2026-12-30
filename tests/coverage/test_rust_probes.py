@@ -296,7 +296,25 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
     ]
 
 
-def test_geometry_profile_checks_the_exact_compiler_output(monkeypatch):
+@pytest.mark.parametrize(
+    "stage,profile,flags",
+    [
+        ("geometry", rustgpu.GEOMETRY_CORE, ["-Ctarget-feature=+Geometry"]),
+        (
+            "tessellation-evaluation",
+            rustgpu.EVALUATION_CORE,
+            [
+                "-Ctarget-feature=+Tessellation",
+                "-Copt-level=1",
+                "-Clto=off",
+                "-Ccodegen-units=1",
+            ],
+        ),
+    ],
+)
+def test_graphics_profiles_check_the_exact_compiler_output(
+    monkeypatch, stage, profile, flags
+):
     calls = []
 
     def run(command, scratch):
@@ -308,15 +326,19 @@ def test_geometry_profile_checks_the_exact_compiler_output(monkeypatch):
     )
     monkeypatch.setattr(validators, "command", lambda name: (name,))
     monkeypatch.setattr(validators, "run", run)
-    for stage in ("vertex", "compute", "fragment"):
-        assert not validators.compile_rust(
-            stage, rustgpu.GEOMETRY_CORE, [], "."
-        ).accepted
-    result = validators.compile_rust(
-        "geometry", rustgpu.GEOMETRY_CORE, ["input.rs"], "."
-    )
+    for other in (
+        "vertex",
+        "compute",
+        "fragment",
+        "tessellation-control",
+        "geometry",
+        "tessellation-evaluation",
+    ):
+        if other != stage:
+            assert not validators.compile_rust(other, profile, [], ".").accepted
+    result = validators.compile_rust(stage, profile, ["input.rs"], ".")
     assert calls == [
-        [rustgpu.TARGET, "-Ctarget-feature=+Geometry", "input.rs"],
+        [rustgpu.TARGET, *flags, "input.rs"],
         ["spirv-val", "--target-env", "vulkan1.1", "probe.spv"],
     ]
     assert not result.accepted and result.log == "rejected module"

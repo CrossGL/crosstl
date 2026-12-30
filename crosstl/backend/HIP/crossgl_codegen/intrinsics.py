@@ -4,7 +4,7 @@ import copy
 import re
 
 from ...bfloat16_conversions import format_bfloat16_conversion
-from ...CUDA.array_extents import holds_at_import
+from ...CUDA.array_extents import assertion_at_import
 from ...CUDA.bit_intrinsics import format_bit_intrinsic
 from ...CUDA.directed_rounding import directed_rounding_call, refuse_directed_rounding
 from ...CUDA.float_classification import format_float_classification_intrinsic
@@ -86,8 +86,11 @@ class HipIntrinsicMixin:
             args = surface_arguments(self, node, raw_args)
         else:
             args = [self.visit(arg) for arg in raw_args]
-        if holds_at_import(func_name, raw_args, self.integer_constants):
-            args[0] = "true"
+        known = assertion_at_import(
+            func_name, raw_args, self.integer_constants, self.refuse_import
+        )
+        if known is not None:
+            args[0] = known
         args_str = ", ".join(args)
         # Names with a double underscore are reserved to the implementation (C++ [lex.name]), so these are the
         # intrinsics even where a program function shares the name.

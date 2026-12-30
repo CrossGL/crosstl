@@ -422,7 +422,10 @@ class RustStatementMixin:
             return None
 
         operand_expr = getattr(initial_value, "operand", "")
-        operand = self.generate_expression(operand_expr)
+        # Convert the value saved in the new binding, leaving the update in
+        # the operand's own type.
+        operand = self.generate_expression_with_type(operand_expr, vtype)
+        operand = self.normalize_assignment_rhs(vtype, operand_expr, operand, "=")
         update = (
             f"{'    ' * indent}{self.generate_increment_update(operand_expr, op)};\n"
         )
