@@ -68,6 +68,7 @@ from .constrained_template_retention import (
     orphaned_specializations,
     removable_constrained_templates,
 )
+from .deduced_tags import spell_deduced_tags, tag_deducing_template_names
 from .defaulted_template_arguments import (
     StructArgumentSpellings,
     canonical_struct_template_arguments,
@@ -149,6 +150,7 @@ from .numeric_limits_constants import (
     fold_numeric_limits_constants,
     numeric_limits_constant_template_names,
 )
+from .omitted_call_arguments import overload_defaulted_templates
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
 from .overload_partial_order import most_specialized_templates
 from .parameter_packs import expand_parameter_packs
@@ -236,9 +238,11 @@ from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
 from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
 from .raytracing_library import lower_raytracing_library
+from .redeclared_template_defaults import merge_redeclared_defaults
 from .reference_binding import member_call_result
 from .reference_locals import replace_reference_locals
-from .return_type_enablers import fold_concrete_enablers
+from .return_type_enablers import fold_concrete_enablers, spell_enablers_as_aliases
+from .selecting_alias_templates import expand_selecting_alias_templates
 from .simd_aliases import expand_simd_type_aliases
 from .simd_group_template_overloads import (
     canonicalize_struct_template_ids,
@@ -531,6 +535,8 @@ class MetalPreprocessor(
 
     def lower_template_spellings(self, code: str) -> str:
         """Name the functions, arguments, packs and library aliases of an expanded unit's templates before any is instantiated."""
+        code = spell_enablers_as_aliases(self, code)
+        code = merge_redeclared_defaults(self, code)
         code = expand_function_names(self, code)
         code = function_references_as_pointers(self, code)
         code = replace_reference_locals(self, code)
@@ -538,6 +544,9 @@ class MetalPreprocessor(
         code, self._expanded_pack_names = expand_parameter_packs(self, code)
         # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
         code = expand_library_alias_templates(self, code)
+        code = expand_selecting_alias_templates(self, code)
+        code = overload_defaulted_templates(self, code)
+        code = spell_deduced_tags(self, code)
         # `result_of<F, T>` as a call operator's result (instantiated_alias_types.py), here in concrete code and in
         # each instantiation as it is materialized.
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
@@ -801,6 +810,7 @@ class MetalPreprocessor(
             | asserting_template_names(self, code, templates)
             | value_argument_caller_names(self, code, templates)
             | array_reference_template_names(self, code, templates)
+            | tag_deducing_template_names(self, code, templates)
             | template_argument_user_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(

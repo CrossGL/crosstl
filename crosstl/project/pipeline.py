@@ -115,6 +115,10 @@ from crosstl.backend.Metal.parenthesized_receivers import (
 from crosstl.backend.Metal.passed_function_templates import (
     materialize_passed_functions,
 )
+from crosstl.backend.Metal.pending_receiver_structs import (
+    final_member_lowering,
+    keeps_whole_structs,
+)
 from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
 )
@@ -24036,6 +24040,7 @@ def _project_template_materialization_for_artifact(
         **post_member_materialized_names,
     }
     late_materialized_template_names: set[str] = set()
+    every_struct_lowered = False
     while True:
         (
             materialized,
@@ -24053,7 +24058,18 @@ def _project_template_materialization_for_artifact(
         specializations.extend(late_helper_specializations)
         late_materialized_template_names |= set(late_template_names)
         if not late_helper_specializations:
-            break
+            if every_struct_lowered or not keeps_whole_structs(
+                preprocessor, materialized
+            ):
+                break
+            # A call that no type could be found for kept structures whole. It can have one once the members that its
+            # arguments call are functions, as `scale.more().get(1)` has in `repeat(scale.more().get(1), negate)`.
+            every_struct_lowered = True
+            with final_member_lowering(preprocessor):
+                materialized = _lower_metal_struct_members_with_generated_aliases(
+                    preprocessor, materialized, work_budget=explicit_work_budget
+                )
+            continue
         # A late helper body can still spell struct template-ids
         # (``device S<uchar>*``, ``Op op;``). Bind them to concrete structs and
         # lower the members those structs bring, such as a functor call. A
@@ -24066,9 +24082,11 @@ def _project_template_materialization_for_artifact(
             work_budget=explicit_work_budget,
             prematerialize=True,
         )
-        if materialized == with_late_helpers:
-            break
         late_known_materializations.update(late_materialized_names)
+        if materialized == with_late_helpers and (
+            every_struct_lowered or not keeps_whole_structs(preprocessor, materialized)
+        ):
+            break
     removable_template_names = {
         *deferred_constexpr_template_names,
         *late_materialized_template_names,
