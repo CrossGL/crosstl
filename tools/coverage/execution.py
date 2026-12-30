@@ -634,6 +634,13 @@ def _compiler_languages(result: Result) -> tuple[str, ...]:
     """Include the intermediate compiler in reported versions and kept verdicts."""
     if slang_dst.accepts(result):
         return "slang", "hlsl", result.into
+    if (
+        result.feature.language == "spirv"
+        and result.into == "opencl"
+        and result.direct
+        and result.direct.glsl_source
+    ):
+        return "glsl", "spirv", result.into
     return languages(result)
 
 

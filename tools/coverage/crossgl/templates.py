@@ -7,7 +7,7 @@ ray-tracing constructs.
 
 from __future__ import annotations
 
-from ..templates import C_FAMILY, Template, wraparound
+from ..templates import C_FAMILY, Template, integer_outputs
 from ..templates.abstractions import ENUM
 from ..templates.abstractions import FAMILY as ABSTRACTIONS
 from ..templates.abstractions import GENERIC, SPAN, TWICE, WEIGH, scoped_enum
@@ -408,7 +408,10 @@ CONSTRUCTS |= builtin_probes(CONSTRUCTS, "crossgl")
 # template}}``. Direct3D rounds a float converted to a 16-bit float toward zero, where CrossGL rounds it to nearest, so
 # HLSL's half probe converts a value binary16 holds exactly (:data:`..templates.hlsl.HALF`).
 FOR_LANGUAGE: dict[str, dict[str, Template]] = {
-    "webgl": {"unsigned-wraparound": wraparound.probe("webgl")},
+    "webgl": {
+        "bitwise-logic": integer_outputs.bitwise("webgl"),
+        "unsigned-wraparound": integer_outputs.wraparound("webgl"),
+    },
     "hlsl": {
         "half": Template(
             "half v = half(float(int(fin[i] * 256.0)) * 0.00390625);\noutp[i] = float(v * v);"
