@@ -233,6 +233,67 @@ def test_a_later_type_with_the_name_of_a_constant_changes_nothing(translate, lat
             translate(f"constexpr int {name} = 20;\n" + in_a_kernel(body))
 
 
+BOTH = "constexpr int C = 5; struct C { int x = 2; int get() { return x; } };"
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        BOTH,
+        "struct C { int x = 2; }; constexpr int C = 5;",
+        "struct C {}; { int C = 5;",
+    ],
+)
+def test_a_constant_hides_a_structure_of_its_block(translate, declared):
+    end = "}" * (declared.count("{") - declared.count("}"))
+    body = f"{declared} struct S {{ int a = 1; int value() {{ return C + a; }} }}; S s{{}}; o[0] = s.value(); {end}"
+    with pytest.raises(Exception, match="names something that the function declares"):
+        translate(in_a_kernel(body))
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (BOTH + "struct C c{}; o[0] = c.get(); o[1] = C;", [2, 5]),
+        (
+            "struct C { int x = 2; int get() { return x; } }; C a{}; int C = 5; struct C b{}; "
+            "o[0] = a.get() * b.get(); o[1] = C;",
+            [4, 5],
+        ),
+        (
+            "struct C { int x = 2; int get() { return x; } } C{}; o[0] = C.get(); o[1] = C.x;",
+            [2, 2],
+        ),
+        (
+            BOTH
+            + "struct S { struct C c; int value() { return c.get() + 1; } }; S s{}; "
+            "o[0] = s.value(); o[1] = C;",
+            [3, 5],
+        ),
+        (
+            "constexpr int C = 5; struct C { int x = 2; C next() { C r{}; r.x = x + 1; return r; } }; "
+            "struct C c{}; o[0] = c.next().x; o[1] = C;",
+            [3, 5],
+        ),
+        (
+            "constexpr int C = 5; { struct C { int x = 2; int get() { return x; } }; C c{}; o[0] = c.get(); } "
+            "o[1] = C;",
+            [2, 5],
+        ),
+        (
+            BOTH + "o[0] = sizeof(struct C) / sizeof(C); o[1] = C * 2;",
+            [1, 10],
+        ),
+    ],
+)
+def test_a_variable_and_a_structure_share_a_name(
+    tmp_path, translate, target, body, expected
+):
+    code = translate(in_a_kernel(body), target) + CALLER
+    assert run_on_host(tmp_path, code, {"o": [0, 0]})["o"] == expected
+
+
 @pytest.mark.parametrize(
     "members",
     [

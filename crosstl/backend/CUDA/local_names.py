@@ -3,7 +3,8 @@
 :func:`visible_names` are the names that a function declares and that a place in it sees, and :func:`outer_uses` the
 places in a part of the function that name something declared outside that part. Both follow blocks, parameters, the
 statements that ``for`` and ``if`` control, and structures, whose members their functions see from the start
-([basic.scope], [class.mem]p6).
+([basic.scope], [class.mem]p6). A variable hides a structure or an enumeration of the same block, which ``struct S`` and
+``S::`` still name ([basic.scope.hiding]p2).
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import re
 
 from .record_declarations import _SPECIFIERS
 
-__all__ = ["RECORD", "outer_uses", "visible_names"]
+__all__ = ["RECORD", "names_only_types", "outer_uses", "visible_names"]
 
 # What a name is: a variable or a function is no type, and a structure with a body is a type of its own.
 RECORD = "structure"
@@ -42,34 +43,60 @@ _BEFORE_BLOCKS = frozenset(
 
 
 class _Frame:
-    """A part of the text with declarations: ``names`` maps each to :data:`RECORD` or to whether it is a type."""
+    """A part of the text with declarations: ``names`` maps each to :data:`RECORD` or to whether it is a type.
+
+    ``types`` are the types among them, with those that a variable hides.
+    """
 
     def __init__(self, kind, names=None, statement=0):
         self.kind, self.names, self.statement = kind, names or {}, statement
+        self.types = {name: is_type for name, is_type in self.names.items() if is_type}
+
+    def declare(self, name, is_type):
+        if is_type:
+            self.types[name] = is_type
+            if self.names.get(name) is False:
+                return
+        self.names[name] = is_type
 
 
-def visible_names(source, start, end, record_at) -> dict:
+def names_only_types(text, index) -> bool:
+    """Whether the name at ``index`` finds a type that a variable hides: ``struct S``, ``enum E`` or ``S::x``."""
+    return text[index + 1 : index + 2] == ["::"] or text[index - 1] in (
+        *_RECORDS,
+        "enum",
+    )
+
+
+def visible_names(source, start, end, record_at) -> tuple:
     """The names that the function whose declaration is at ``start`` declares and that are in scope at ``end``.
 
-    Each comes with what it is there, as in :class:`_Frame`.
+    ``(names, types, same)``, the first two as in :class:`_Frame`, and the names of the block of ``end`` alone.
     """
     walk = _Walk(source, record_at, None)
     walk.frames = [_Frame("record", None, start)]
     walk.run(start, end)
-    names = {}
+    names, types = {}, {}
     for frame in walk.frames[1:]:
         names.update(frame.names)
-    return names
+        types.update(frame.types)
+    return names, types, walk.frames[-1].names
 
 
-def outer_uses(source, start, end, record_at, names, opened=()) -> list:
+def outer_uses(source, start, end, record_at, names, opened=(), hidden=None) -> list:
     """The indices from ``start`` to ``end`` where one of ``names`` refers to a declaration outside this part.
 
-    ``opened`` are the structures whose bodies start in it and whose keywords do not.
+    ``opened`` are the structures whose bodies start in it and whose keywords do not. ``hidden`` is the name of the first
+    of them when a variable hides it behind its body.
     """
     walk = _Walk(source, record_at, frozenset(names))
     walk.records = {record.opened: record for record in opened}
     walk.frames = [_Frame("block", None, start)]
+    if hidden is not None:
+        behind = opened[0].closed + 1
+        walk.run(start, behind)
+        walk.frames[0].names[hidden] = False
+        start = behind
     walk.run(start, end)
     return walk.uses
 
@@ -110,13 +137,13 @@ class _Walk:
                 )
             elif word in _RECORDS and (record := self.record_at(self.source, index)):
                 self.records[record.opened] = record
-                frame.names[text[record.name]] = RECORD
+                frame.declare(text[record.name], RECORD)
                 index = record.name
             elif word == "enum" and (enum := _enum(self.source, index)):
                 name, opened, scoped = enum
                 self.enums[opened] = scoped
                 if name is not None:
-                    frame.names[text[name]] = True
+                    frame.declare(text[name], True)
                     index = name
             elif _WORD.fullmatch(word):
                 self._name(index)
@@ -126,7 +153,7 @@ class _Walk:
         text, name, frame = self.text, self.text[index], self.frames[-1]
         if self.wanted is not None and name not in self.wanted:
             return
-        before, after = text[index - 1], text[index + 1 : index + 2]
+        before = text[index - 1]
         if before in (".", "->", "::"):
             return
         if frame.kind in ("enum", "enum class") and before in ("{", ","):
@@ -136,12 +163,14 @@ class _Walk:
         if frame.kind in ("block", "record", "statement", "declarations"):
             is_type = _declares(self.source, frame.statement, index)
             if is_type is not None:
-                frame.names[name] = is_type
+                frame.declare(name, is_type)
                 return
-        only_types = after == ["::"] or before in (*_RECORDS, "enum")
-        for scope in self.frames:
-            if name in scope.names and (scope.names[name] or not only_types):
-                return
+        only_types = names_only_types(text, index)
+        if any(
+            name in (scope.types if only_types else scope.names)
+            for scope in self.frames
+        ):
+            return
         self.uses.append(index)
 
     def _outside_enum(self):

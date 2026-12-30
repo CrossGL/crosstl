@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import StructNode
-from .local_names import RECORD, outer_uses, visible_names
+from .local_names import RECORD, names_only_types, outer_uses, visible_names
 from .member_definitions import Tokens, _is_scope
 from .static_local_memory import _nodes
 
@@ -160,18 +160,20 @@ def _uses_local_names(source, start, records, record_at) -> bool:
 
     The other structures move with it.
     """
+    text = source.text
     for record in records:
-        names = {
-            name
-            for name, kind in visible_names(
-                source, start, record.keyword, record_at
-            ).items()
-            if kind != RECORD and name != source.text[record.name]
-        }
-        if outer_uses(
-            source, record.name + 1, record.closed + 1, record_at, names, [record]
+        names, types, _same = visible_names(source, start, record.keyword, record_at)
+        for index in outer_uses(
+            source,
+            record.name + 1,
+            record.closed + 1,
+            record_at,
+            (names.keys() | types.keys()) - {text[record.name]},
+            [record],
         ):
-            return True
+            found = types if names_only_types(text, index) else names
+            if found.get(text[index], RECORD) != RECORD:
+                return True
     return False
 
 
@@ -197,7 +199,11 @@ def _place(
     while placed in text:
         placed += "_"
     tokens = list(tokens)
-    uses = outer_uses(source, record.name + 1, block, record_at, {name}, [record])
+    same = visible_names(source, start, record.keyword, record_at)[2]
+    hidden = name if same.get(name) is False else None
+    uses = outer_uses(
+        source, record.name + 1, block, record_at, {name}, [record], hidden
+    )
     for index in (record.name, *uses):
         tokens[at[index]] = renamed_token(tokens[at[index]], placed)
     first, last = at[record.keyword], at[record.closed]
