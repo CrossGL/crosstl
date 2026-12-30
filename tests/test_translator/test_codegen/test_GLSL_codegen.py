@@ -84,6 +84,7 @@ from crosstl.translator.codegen.resource_array_bounds import (
 from crosstl.translator.codegen.webgl_codegen import WebGLCodeGen
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
+from tests.kernel_value_helpers import kernel_values
 from tests.lowering_refusal_helpers import (
     glsl_partial_output,
     refused_glsl,
@@ -11466,10 +11467,8 @@ def test_glsl_metal_private_struct_byte_view_reads_packed_words(tmp_path):
     )
 
 
-def test_glsl_private_struct_byte_view_rejects_writes(tmp_path):
-    metal_source = tmp_path / "local_struct_byte_write.metal"
-    metal_source.write_text(
-        """
+def test_glsl_private_struct_byte_view_writes_to_the_struct(tmp_path):
+    metal_source = """
         #include <metal_stdlib>
         using namespace metal;
 
@@ -11483,29 +11482,16 @@ def test_glsl_private_struct_byte_view_rejects_writes(tmp_path):
 
         kernel void local_struct_byte_write(
             device uint* output [[buffer(0)]]) {
-            thread WordBlock block;
+            thread WordBlock block = {{0x01020304, 5}};
             overwrite((thread uint8_t*)&block);
             output[0] = block.words[0];
+            output[1] = block.words[1];
         }
-        """,
-        encoding="utf-8",
-    )
+        """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
+    values = kernel_values(tmp_path, metal_source, "opengl", [("I", [0, 0])], 1)
 
-    diagnostic = exc_info.value
-    assert diagnostic.source_type == "WordBlock"
-    assert diagnostic.target_type == "uint8"
-    assert diagnostic.address_space == "thread"
-    assert diagnostic.alignment == 1
-    assert diagnostic.access == "write"
-    assert diagnostic.reason == "private-byte-view-write-unsupported"
+    assert values[0] == [0x01020904, 5]
 
 
 def test_glsl_metal_storage_byte_alias_reaches_storage_helper(tmp_path):

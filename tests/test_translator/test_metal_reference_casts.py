@@ -67,3 +67,28 @@ def test_casts_name_the_same_memory(tmp_path, target, case):
     source = SOURCE.replace("BODY", body)
     found = kernel_values(tmp_path, source, target, buffers, 1)[0]
     assert found[: len(wanted)] == wanted
+
+
+# Each member of a structure keeps the bytes that the function did not write.
+BYTES = """
+#include <metal_stdlib>
+using namespace metal;
+struct A { bool a; uint b; };
+struct B { short s; uchar c; uint b; };
+struct C { half h; float f; ushort2 u; };
+inline void put(thread uint8_t* bytes, int i, uint8_t v) { bytes[i] = v; }
+kernel void k(device uint* out [[buffer(0)]]) {
+  A a = {false, 0x01020304}; put((thread uint8_t*)&a, 0, 1); put((thread uint8_t*)&a, 5, 9);
+  out[0] = a.a; out[1] = a.b;
+  B b = {0x0102, 3, 0x04050607}; put((thread uint8_t*)&b, 1, 9); put((thread uint8_t*)&b, 2, 7); put((thread uint8_t*)&b, 7, 8);
+  out[2] = uint(b.s); out[3] = b.c; out[4] = b.b;
+  C c = {1.0h, 1.0f, ushort2(3, 4)}; put((thread uint8_t*)&c, 1, 0x40); put((thread uint8_t*)&c, 7, 0x40); put((thread uint8_t*)&c, 10, 9);
+  out[5] = uint(c.h); out[6] = as_type<uint>(c.f); out[7] = c.u.y;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_function_writes_bytes_of_local_structures(tmp_path, target):
+    found = kernel_values(tmp_path, BYTES, target, [("I", [0] * 8)], 1)[0]
+    assert found == [1, 0x01020904, 0x0902, 7, 0x08050607, 2, 0x40800000, 9]
