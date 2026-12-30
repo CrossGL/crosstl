@@ -22,6 +22,9 @@ count, as in a GLSL interface block. In an array of structures without a semanti
 semantic indices after those of the element before it, as DXC assigns them. An array whose structure has explicit
 locations, built-ins or another such array, and an outer HLSL semantic over a matrix or an array, are refused. The GLSL, Metal and SPIR-V generators number the members of a structure under ``@location`` and of an interface
 block themselves, so there such a structure stays.
+
+Metal and WGSL give a vector its own location, and their generators split a matrix or an array of vectors that far. A
+member of more dimensions (``vec2 t[2][3]``, ``mat3 m[2]``) becomes one member per array of vectors or matrix here.
 """
 
 from __future__ import annotations
@@ -45,7 +48,11 @@ from .written_stage_inputs import (
     _walk,
 )
 
-__all__ = ["NestedStageInterfaceError", "flatten_nested_stage_interfaces"]
+__all__ = [
+    "NestedStageInterfaceError",
+    "flatten_nested_stage_interfaces",
+    "split_member",
+]
 
 # Targets that read semantics through nested structures themselves, and CrossGL, which carries them.
 _NESTING_TARGETS = frozenset(
@@ -65,6 +72,8 @@ _NESTING_TARGETS = frozenset(
 _ROLE_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl", "metal"})
 # Targets whose generators number the members of a structure from the ``@location`` of the member that holds it.
 _LOCATED_TARGETS = _ROLE_TARGETS | {"vulkan", "spirv", "spir-v"}
+# Targets whose generators split a matrix or an array of vectors into its vectors, and nothing larger.
+_VECTOR_TARGETS = frozenset({"metal", "wgsl", "webgpu"})
 _STAGES = frozenset({"vertex", "fragment"})
 _OUTPUT_QUALIFIERS = frozenset({"out", "inout"})
 _MODIFIERS = frozenset(
@@ -99,6 +108,62 @@ def flatten_nested_stage_interfaces(program, target) -> None:
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
     interfaces.release_members()
+
+
+def _refuse(place, reason, target):
+    raise NestedStageInterfaceError(
+        f"the stage interface member {_spelled(place)} {reason}, which takes more than one location; declare its "
+        "members in the interface structure itself",
+        target=target,
+    )
+
+
+def _splits(member, target):
+    """Whether ``target`` takes only the elements of the array ``member``: arrays of vectors, or matrices."""
+    kind = member.member_type
+    return (
+        target in _VECTOR_TARGETS
+        and isinstance(kind, A.ArrayType)
+        and isinstance(kind.element_type, (A.ArrayType, A.MatrixType))
+        and "imageblock_data" not in _names(member)
+    )
+
+
+def split_member(place, member, attributes, target):
+    """``(place, member, attributes)`` for each part of a member without a structure that ``target`` takes.
+
+    That is the member itself, or each array of vectors and each matrix in an array of them.
+    """
+    if not _splits(member, target):
+        return [(place, member, attributes)]
+    count = _element_count(member.member_type)
+    element_type = member.member_type.element_type
+    if count is None:
+        _refuse(place, "is an array without a constant size", target)
+    found = []
+    for index in range(count):
+        element = clone(member)
+        element.member_type = clone(element_type)
+        moved = [clone(attribute) for attribute in attributes]
+        for attribute in filter(_is_semantic, moved):
+            _move(place, attribute, index * location_span(element_type), target)
+        found += split_member((*place, index), element, moved, target)
+    return found
+
+
+def _move(place, attribute, distance, target):
+    """Move the semantic ``attribute`` of the member at ``place`` up by ``distance`` locations."""
+    name = str(attribute.name)
+    if name.lower() == "location":
+        first = literal_int(attribute.arguments[0])
+        if first is None:
+            _refuse(place, "has no constant location", target)
+        attribute.arguments = [A.LiteralNode(first + distance, A.PrimitiveType("int"))]
+        return
+    if name.lower().startswith(("gl_", "sv_")):
+        _refuse(place, "is an array of arrays or matrices", target)
+    base, index = re.fullmatch(r"(.*?)(\d*)", name).groups()
+    attribute.name = f"{base}{int(index or 0) + distance}"
 
 
 def _stage_lookup(program):
@@ -185,7 +250,12 @@ class _Interfaces:
         ):
             return None
         return (
-            struct if any(self.inner(m, structs)[0] for m in struct.members) else None
+            struct
+            if any(
+                self.inner(m, structs)[0] or _splits(m, self.target)
+                for m in struct.members
+            )
+            else None
         )
 
     def shared(self, type_node, structs):
@@ -226,7 +296,7 @@ class _Interfaces:
                     own = self.element_attributes(place, member, element)
                 held = {str(attribute.name).lower() for attribute in own}
                 own += [clone(m) for m in modifiers if m.name.lower() not in held]
-                found.append((place, member, own))
+                found += split_member(place, member, own, self.target)
                 continue
             outer = next((a for a in own if _is_semantic(a)), None)
             numbered = semantic or (outer and _Numbered(outer))
@@ -256,17 +326,16 @@ class _Interfaces:
             name = str(attribute.name)
             if name.lower().startswith(("gl_", "sv_")) or name.lower() == "location":
                 self.refuse(place, "is in an array of structures")
-            base, index = re.fullmatch(r"(.*?)(\d*)", name).groups()
-            moved = int(index or 0) + element * location_span(member.member_type)
-            attribute.name = f"{base}{moved}"
+            _move(
+                place,
+                attribute,
+                element * location_span(member.member_type),
+                self.target,
+            )
         return attributes
 
     def refuse(self, place, reason):
-        raise NestedStageInterfaceError(
-            f"the stage interface member {_spelled(place)} {reason}, which takes more than one location; declare its "
-            "members in the interface structure itself",
-            target=self.target,
-        )
+        _refuse(place, reason, self.target)
 
     def refuse_repeated_semantics(self, leaves):
         """Two members of one interface with the same semantic would overwrite each other."""
@@ -292,7 +361,7 @@ class _Interfaces:
         self.refuse_repeated_semantics(leaves)
         last = [place[-1] for place, _member, _attributes in leaves]
         for place, member, attributes in leaves:
-            short = last.count(place[-1]) == 1
+            short = isinstance(place[-1], str) and last.count(place[-1]) == 1
             flat_name = _unique(place[-1] if short else _joined(place), taken)
             copied = clone(member)
             copied.name = flat_name

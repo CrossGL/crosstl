@@ -22,8 +22,8 @@ emitters lower that form. :func:`lower_geometry_streams` rewrites an HLSL-style 
   ``gl_PointSize`` members are read from ``gl_in[i]``. Reads ``input[i].member`` read those directly; any other use of
   the input array reads a local copy of it. A primitive of plain values (``line float4 position[2] : POSITION``)
   is one such member: each vertex is one element of its array;
-* ``SV_GSInstanceID`` and ``SV_PrimitiveID`` parameters become locals initialised from ``gl_InvocationID`` and
-  ``gl_PrimitiveIDIn``;
+* ``SV_GSInstanceID``, ``SV_PrimitiveID`` and ``SV_ViewID`` parameters become locals initialised from
+  ``gl_InvocationID``, ``gl_PrimitiveIDIn`` and ``gl_ViewIndex``;
 * each user member of the stream's vertex structure becomes a stage output; ``stream.Append(v)`` writes every output
   member, built-in ones (``gl_Position``, ``gl_PointSize``, ``gl_Layer``, ``gl_ViewportIndex``, ``gl_PrimitiveID``)
   included, and calls ``EmitVertex()``; ``stream.RestartStrip()`` becomes ``EndPrimitive()``. Helpers that take the
@@ -117,6 +117,7 @@ _OUTPUT_BUILTINS = {
 _PARAMETER_BUILTINS = {
     "gl_InvocationID": "gl_InvocationID",
     "gl_PrimitiveID": "gl_PrimitiveIDIn",
+    "gl_ViewIndex": "gl_ViewIndex",
 }
 
 
@@ -192,7 +193,7 @@ class GeometryEntry:
                 if builtin not in _PARAMETER_BUILTINS:
                     self.refuse(
                         f"geometry entry point parameter '{parameter.name}' ({builtin or 'no system value'}) "
-                        "is neither the input primitive, the output stream, SV_GSInstanceID nor SV_PrimitiveID",
+                        "is neither the input primitive, the output stream, SV_GSInstanceID, SV_PrimitiveID nor SV_ViewID",
                         "parameter",
                     )
                 if _type_name(parameter.param_type) not in {"int", "uint"}:

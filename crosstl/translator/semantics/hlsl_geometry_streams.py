@@ -30,8 +30,8 @@ rewrites a GLSL-style geometry stage into it:
   it to the stream and ``EndPrimitive()`` restarts the strip. GLSL leaves the outputs undefined after
   ``EmitVertex()``, so keeping their values is a valid refinement. HLSL declares the three integer built-ins
   ``uint``, so a write converts its ``int`` value and a read converts back;
-* ``gl_PrimitiveIDIn`` and ``gl_InvocationID`` read ``uint`` entry parameters carrying ``SV_PrimitiveID`` and
-  ``SV_GSInstanceID``, converted to GLSL's ``int``;
+* ``gl_PrimitiveIDIn``, ``gl_InvocationID`` and ``gl_ViewIndex`` read ``uint`` entry parameters carrying
+  ``SV_PrimitiveID``, ``SV_GSInstanceID`` and ``SV_ViewID``, converted to GLSL's ``int``;
 * helpers that use the interface, directly or through the helpers they call, take the input array, the output
   structure and the stream as extra parameters;
 * a stage that writes several vertex streams (outputs declared ``@stream(N)``, ``EmitStreamVertex(N)`` and
@@ -113,6 +113,7 @@ _OUTPUT_BUILTINS = {
 _PARAMETER_BUILTINS = {
     "gl_PrimitiveIDIn": ("gl_PrimitiveID", "primitiveID"),
     "gl_InvocationID": ("gl_InvocationID", "invocationID"),
+    "gl_ViewIndex": ("gl_ViewIndex", "viewIndex"),
 }
 _GL_IN_MEMBERS = {"gl_Position": "position"}
 _REFUSED_BUILTINS = {

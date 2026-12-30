@@ -45,6 +45,7 @@ from ..ast import (
     LiteralNode,
     MemberAccessNode,
     NamedType,
+    ParameterNode,
     PointerType,
     PrimitiveType,
     ShaderStage,
@@ -54,9 +55,11 @@ from ..ast import (
     VariableNode,
 )
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..semantics.compound_values import identifier_names
 from ..semantics.geometry_streams import GeometryEntry, stream_method
 from ..semantics.hlsl_geometry_streams import raise_geometry_streams_for_metal
 from ..semantics.hub_types import call_name
+from ..semantics.nested_stage_interfaces import split_member
 from ..semantics.rewrite import set_child
 from ..semantics.stage_varyings import INTERPOLATION, replace_statement, slots
 from ..stage_utils import normalize_stage_name
@@ -81,7 +84,19 @@ _PRIMITIVE_ATTRIBUTES = frozenset(
 _ENTRY_ATTRIBUTES = frozenset({"stage_entry", "shader"})
 # The entry whose stream a function takes.
 _STREAM_OF = "metal_geometry_stream_of"
-_PER_THREADGROUP = {"gl_InvocationID": "x", "gl_PrimitiveIDIn": "y"}
+_VIEW = "gl_ViewIndex"
+# The built-in inputs of a run, and the semantic that an entry parameter carries each with.
+_INPUT_SEMANTICS = {
+    "gl_InvocationID": "gl_InvocationID",
+    "gl_PrimitiveIDIn": "gl_PrimitiveID",
+    _VIEW: _VIEW,
+}
+# Where the mesh entry finds them.
+_RUN_INPUTS = {
+    "gl_InvocationID": "{group}.x",
+    "gl_PrimitiveIDIn": "{group}.y",
+    _VIEW: "{view}",
+}
 
 _SUPPORT = """
 shader geometry {{
@@ -216,6 +231,7 @@ class _MeshLowering(GeometryEntry):
 
     def run(self):
         entry = self.entry
+        self.declare_inputs()
         primitive, streams, builtins = self.classify_parameters(entry)
         if self.stage.layout_qualifiers:
             self.refuse(
@@ -257,6 +273,7 @@ class _MeshLowering(GeometryEntry):
                 "buffer": f"{name}_input_points",
                 "group": "group",
                 "groups": "groups",
+                "view": "view",
                 "vertices": "meshVertices",
                 "indices": "meshIndices",
                 "primitives": "meshPrimitives",
@@ -278,6 +295,7 @@ class _MeshLowering(GeometryEntry):
             corners=corners,
             point=self.codegen.type_name_string(point),
             arguments=self.arguments(primitive, stream, builtins),
+            views=_VIEW in {builtin for _parameter, builtin in builtins},
         )
         ((_key, mesh),) = support.stages.items()
         self.write_streams(stream, topology)
@@ -309,6 +327,40 @@ class _MeshLowering(GeometryEntry):
             *support.structs,
         ]
         return mesh
+
+    def declare_inputs(self):
+        """Give each built-in input that the entry's body reads by its name in GLSL a parameter."""
+        for name, semantic in _INPUT_SEMANTICS.items():
+            readers = [
+                function
+                for function in self.functions
+                if name in identifier_names(function.body)
+            ]
+            if any(function is not self.entry for function in readers):
+                self.refuse(
+                    f"a function that geometry entry point '{self.entry.name}' calls reads {name}; give the function a "
+                    "parameter for it",
+                    "stage-input",
+                )
+            if not readers:
+                continue
+            carriers = [
+                parameter
+                for parameter in self.entry.parameters
+                if semantic in {a.name for a in parameter.attributes or []}
+            ]
+            if not carriers:
+                carriers = [
+                    ParameterNode(
+                        self.fresh(name.replace("gl_", "")),
+                        PrimitiveType("int"),
+                        attributes=[AttributeNode(semantic)],
+                    )
+                ]
+                self.entry.parameters += carriers
+            for *_slot, node in slots(self.entry.body):
+                if isinstance(node, IdentifierNode) and node.name == name:
+                    node.name = carriers[0].name
 
     def check_attributes(self):
         for attribute in self.entry.attributes or []:
@@ -345,6 +397,11 @@ class _MeshLowering(GeometryEntry):
             if member not in of_primitive
             and (topology == "point" or found[member.name] != "point_size")
         ]
+        self.parts = {}
+        of_vertex, of_primitive = (
+            [part for member in members for part in self.split(struct, member)]
+            for members in (of_vertex, of_primitive)
+        )
         sized = topology != "point" or "point_size" in found.values()
         # The input vertices lie in a buffer, so their structure keeps its attributes for another entry only.
         linked = _interface_struct_names(self.program, {id(self.entry)})
@@ -355,6 +412,7 @@ class _MeshLowering(GeometryEntry):
             )
         if (
             sized
+            and not self.parts
             and len(of_vertex) == len(struct.members)
             and (vertex != self.input_struct(primitive) or vertex in linked)
         ):
@@ -374,6 +432,23 @@ class _MeshLowering(GeometryEntry):
             )
         return StructNode(self.fresh(f"{name}_Vertex"), members), primitive_struct
 
+    def split(self, struct, member):
+        """The members of a mesh structure that carry ``member``: one for each array of vectors or matrix in it."""
+        leaves = split_member((member.name,), member, member.attributes or [], "metal")
+        if len(leaves) == 1 and leaves[0][1] is member:
+            return [member]
+        taken = {other.name for other in struct.members} | set(self.parts)
+        members = []
+        for (_name, *indices), part, attributes in leaves:
+            part.name = "_".join([member.name, *map(str, indices)])
+            while part.name in taken:
+                part.name += "_"
+            taken.add(part.name)
+            part.attributes = attributes
+            self.parts[part.name] = member.name + "".join(f"[{i}]" for i in indices)
+            members.append(part)
+        return members
+
     @staticmethod
     def input_struct(primitive):
         return getattr(primitive.param_type.element_type, "name", None)
@@ -385,7 +460,7 @@ class _MeshLowering(GeometryEntry):
             stream.name: self.names["state"],
         }
         for parameter, builtin in builtins:
-            source = f"{self.names['group']}.{_PER_THREADGROUP[builtin]}"
+            source = _RUN_INPUTS[builtin].format_map(self.names)
             if parameter.param_type.name == "int":
                 source = f"int({source})"
             sources[parameter.name] = source
@@ -403,6 +478,7 @@ class _MeshLowering(GeometryEntry):
         corners,
         point,
         arguments,
+        views,
     ):
         """The program of the mesh entry, the stream's state and the function that appends a vertex."""
         names = self.names
@@ -414,6 +490,8 @@ class _MeshLowering(GeometryEntry):
             f"@vertices out {mesh_vertex.name} {names['vertices']}[{size}]",
             f"@indices out {index_type} {names['indices']}[{count}]",
         ]
+        if views:
+            parameters.insert(2, f"uint {names['view']} @{_VIEW}")
         if primitive_struct is not None:
             parameters.append(
                 f"@primitives out {primitive_struct.name} {names['primitives']}[{count}]"
@@ -472,9 +550,14 @@ class _MeshLowering(GeometryEntry):
             return f"{target}[{{}}] = {source};"
         value = f"{target}Value"
         lines = [f"{struct.name} {value};"]
-        stored = {member.name for member in self.structs[self.stored].members}
+        stored = {
+            member.name: member.name for member in self.structs[self.stored].members
+        }
+        stored.update(self.parts)
         for member in struct.members:
-            given = f"{source}.{member.name}" if member.name in stored else "1.0"
+            given = (
+                f"{source}.{stored[member.name]}" if member.name in stored else "1.0"
+            )
             lines.append(f"{value}.{member.name} = {given};")
         return "\n".join([*lines, f"{target}[{{}}] = {value};"])
 
