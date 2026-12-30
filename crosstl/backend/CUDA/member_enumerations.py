@@ -20,7 +20,6 @@ from ..common_ast import (
 from .arithmetic_types import promoted_type
 from .function_templates import template_parameters
 from .integer_expressions import (
-    UnknownValue,
     convert,
     evaluate,
     fits,
@@ -221,34 +220,35 @@ class _Enumerations:
             if key in self.pending:
                 return None
             self.pending.add(key)
-            try:
-                self.values[key] = self.read(struct, item)
-            except UnknownValue:
-                self.values[key] = None
+            self.values[key] = self.read(struct, item)
             self.pending.discard(key)
         return self.values[key]
 
     def read(self, struct, item):
         group = self.groups.get(id(item))
+        words = {*str(item.vtype).split(), *(item.qualifiers or ())}
         if group is not None and item.enumerator[1]:
             found = self.next_value(struct, group, item)
-        elif item.value is None:
-            raise UnknownValue
+        elif item.value is None or (
+            group is None and not words & {"const", "constexpr"}
+        ):
+            return None
         else:
             found = evaluate(
                 item.value,
                 lambda name: self.lookup(name, struct, group),
                 self.functions,
             )
-        words = {*str(item.vtype).split(), *(item.qualifiers or ())}
-        if group is None and not words & {"const", "constexpr"}:
-            raise UnknownValue
-        if (group is not None and not item.enumerator[2]) or "auto" in words:
+        if (
+            found is None
+            or (group is not None and not item.enumerator[2])
+            or "auto" in words
+        ):
             return found
         if not is_integral(item.vtype) or (
             group is not None and not fits(found[0], item.vtype)
         ):
-            raise UnknownValue
+            return None
         return convert(found[0], item.vtype), str(item.vtype)
 
     def next_value(self, struct, group, item):
@@ -258,13 +258,11 @@ class _Enumerations:
             return 0, "int"
         found = self.value_of(struct, group[at - 1])
         if found is None:
-            raise UnknownValue
+            return None
         number, vtype = found[0] + 1, found[1]
         if not fits(number, vtype):
             vtype = integer_type(number)
-        if vtype is None:
-            raise UnknownValue
-        return number, vtype
+        return None if vtype is None else (number, vtype)
 
     def lookup(self, name, struct, group):
         """The constant that ``name`` names in an initial value in ``struct``, seen from the enumeration ``group``."""

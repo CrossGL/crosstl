@@ -5,7 +5,7 @@ import hashlib
 from crosstl.translator.refusals import HipSourceRefusal
 
 from ...CUDA.buffer_layout_import import MemberPlacement, RecordAttributes
-from ...CUDA.integer_expressions import UnknownValue, evaluate, integer_type
+from ...CUDA.integer_expressions import evaluate, integer_type
 from ..HipAst import (
     EnumNode,
     StructNode,
@@ -468,10 +468,8 @@ class HipRecordMixin:
                     return None
             return number, integer_type(number)
 
-        try:
-            return evaluate(value, known)[0]
-        except UnknownValue:
-            return None
+        found = evaluate(value, known)
+        return None if found is None else found[0]
 
     def resolve_enum_value_alias(self, name, resolving=None):
         lookup_name = self.canonical_record_static_member_name(name)

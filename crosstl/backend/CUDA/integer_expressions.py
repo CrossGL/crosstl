@@ -24,7 +24,6 @@ from .array_extents import IntegerConstants, fold_integer_constant
 from .record_types import parameter_name, parameter_type
 
 __all__ = [
-    "UnknownValue",
     "convert",
     "evaluate",
     "fits",
@@ -53,7 +52,7 @@ _COMPARISONS = {
 _MAX_CALLS = 64
 
 
-class UnknownValue(Exception):
+class _Unknown(Exception):
     """The expression is not constant, or names something that is not known here."""
 
 
@@ -65,7 +64,7 @@ def _bits(vtype):
         return 1, False
     kind = promoted_type(name)
     if kind not in (INT, UNSIGNED, LONG, UNSIGNED_LONG):
-        raise UnknownValue
+        raise _Unknown
     narrow = next(
         (
             bits
@@ -85,7 +84,7 @@ def _bits(vtype):
 def is_integral(vtype):
     try:
         return bool(_bits(vtype))
-    except UnknownValue:
+    except _Unknown:
         return False
 
 
@@ -130,23 +129,26 @@ def integer_literal(number, vtype):
 def _computed(number, vtype):
     """The result ``number`` of an operation in ``vtype``. A signed one that overflows is not constant."""
     if vtype in (INT, LONG) and not fits(number, vtype):
-        raise UnknownValue
+        raise _Unknown
     return convert(number, vtype), vtype
 
 
 def evaluate(node, lookup, functions=None):
     """``(value, type)`` of ``node``, an expression of the source program.
 
-    ``lookup(name)`` gives the same for a name, or ``None``. ``functions`` has the ``constexpr`` functions by name.
-    Raises :class:`UnknownValue`.
+    ``None`` when it is not constant or names something that is not known here. ``lookup(name)`` gives the same for a
+    name. ``functions`` has the ``constexpr`` functions by name.
     """
-    return _Evaluator(lookup, functions or {}, 0).value(node)
+    try:
+        return _Evaluator(lookup, functions or {}, 0).value(node)
+    except _Unknown:
+        return None
 
 
 class _Evaluator:
     def __init__(self, lookup, functions, depth):
         if depth > _MAX_CALLS:
-            raise UnknownValue
+            raise _Unknown
         self.lookup, self.functions, self.depth = lookup, functions, depth
 
     def value(self, node):
@@ -168,7 +170,7 @@ class _Evaluator:
             return self.cast(node.target_type, node.expression)
         if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
             return self.call(node)
-        raise UnknownValue
+        raise _Unknown
 
     def text(self, text):
         found = self.lookup(text)
@@ -182,17 +184,17 @@ class _Evaluator:
             try:
                 character = ast.literal_eval(text)
             except (SyntaxError, ValueError) as error:
-                raise UnknownValue from error
+                raise _Unknown from error
             if len(character) == 1 and ord(character) < 128:
                 return ord(character), "char"
-            raise UnknownValue
+            raise _Unknown
         kind = literal_type(text)
         if kind is None or not is_integral(kind):
-            raise UnknownValue
+            raise _Unknown
         try:
             digits = integer_literal_parts(text.replace("'", ""), legacy_octal=True)[0]
         except IntegerLiteralError as error:
-            raise UnknownValue from error
+            raise _Unknown from error
         return int(digits, 10 if digits.isdigit() else 0), kind
 
     def unary(self, operator, operand):
@@ -201,7 +203,7 @@ class _Evaluator:
             return int(not number), "bool"
         results = {"+": number, "-": -number, "~": ~number}
         if operator not in results:
-            raise UnknownValue
+            raise _Unknown
         return _computed(results[operator], promoted_type(vtype))
 
     def binary(self, operator, left, right):
@@ -214,12 +216,12 @@ class _Evaluator:
         if operator in ("<<", ">>"):
             vtype = promoted_type(left_type)
             if not 0 <= b < _bits(vtype)[0]:
-                raise UnknownValue
+                raise _Unknown
             if operator == ">>":
                 return a >> b, vtype
             # A bit may reach the sign of a signed type, but not leave it.
             if vtype in (INT, LONG) and not 0 <= a << b < 1 << _bits(vtype)[0]:
-                raise UnknownValue
+                raise _Unknown
             return convert(a << b, vtype), vtype
         vtype = arithmetic_type(left_type, right_type)
         a, b = convert(a, vtype), convert(b, vtype)
@@ -227,7 +229,7 @@ class _Evaluator:
             return int(_COMPARISONS[operator](a, b)), "bool"
         if operator in ("/", "%"):
             if b == 0:
-                raise UnknownValue
+                raise _Unknown
             quotient = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
             return _computed(quotient if operator == "/" else a - quotient * b, vtype)
         results = {
@@ -239,7 +241,7 @@ class _Evaluator:
             "^": a ^ b,
         }
         if operator not in results:
-            raise UnknownValue
+            raise _Unknown
         return _computed(results[operator], vtype)
 
     def conditional(self, taken, other):
@@ -247,7 +249,7 @@ class _Evaluator:
         number, vtype = taken
         try:
             other_type = self.value(other)[1]
-        except UnknownValue:
+        except _Unknown:
             # ``c ? 1 / 0 : 5``: the type matters only where the value would change with it.
             other_type = vtype
             if number < 0 or number > 0x7FFFFFFF:
@@ -271,21 +273,21 @@ class _Evaluator:
                     f"sizeof({arguments[0]})", IntegerConstants()
                 )
             if folded is None:
-                raise UnknownValue
+                raise _Unknown
             return folded[0], UNSIGNED_LONG
         function = self.functions.get(name.rsplit("::", 1)[-1])
         if function is not None:
             return self.returned(function, [self.value(item) for item in arguments])
         cast = _CAST_NAME.fullmatch(name)
         if cast is None or len(arguments) != 1:
-            raise UnknownValue
+            raise _Unknown
         return self.cast(cast["cast"] or cast["name"], arguments[0])
 
     def returned(self, function, arguments):
         """The value that a ``constexpr`` function returns ([dcl.constexpr])."""
         parameters = function.params or []
         if len(parameters) != len(arguments) or function.body is None:
-            raise UnknownValue
+            raise _Unknown
         names = {}
         for parameter, (number, _) in zip(parameters, arguments):
             vtype = parameter_type(parameter)
@@ -297,7 +299,7 @@ class _Evaluator:
         )
         found = inner.run(function.body, names)
         if found is None:
-            raise UnknownValue
+            raise _Unknown
         return convert(found[0], function.return_type), str(function.return_type)
 
     def run(self, statements, names):
@@ -316,5 +318,5 @@ class _Evaluator:
                 if found is not None:
                     return found
             else:
-                raise UnknownValue
+                raise _Unknown
         return None
