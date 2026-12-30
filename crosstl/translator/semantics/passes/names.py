@@ -83,6 +83,7 @@ from ..resource_shadows import (
 )
 from ..resource_values import pass_resources_beside_values
 from ..resource_variables import name_resource_variables
+from ..resources_of_entries import tie_resources_to_entries
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
     write_atomic_types_as_scalars,
@@ -182,6 +183,7 @@ def run(program, report, entry_point=None) -> None:
         lower_workgroup_collectives(program, report.target)
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
+    tie_resources_to_entries(program, report.target)
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
