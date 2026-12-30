@@ -4,11 +4,11 @@ import shutil
 import struct
 
 import pytest
-from crosstl.translator.codegen import get_codegen
-from crosstl.translator.diagnostics import TranslationDiagnostic
 
 import crosstl
 from crosstl import _crosstl as ct
+from crosstl.translator.codegen import get_codegen
+from crosstl.translator.diagnostics import TranslationDiagnostic
 
 from .test_memory_views import _run, _vulkan_runtime
 
