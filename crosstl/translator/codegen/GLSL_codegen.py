@@ -77,6 +77,7 @@ from .assignment_values import assignment_value_expression
 from .ast_walk import WalkedProgram, walk_ast_values
 from .builtin_result_types import GLSL_FAMILY, component_access_type
 from .call_effects import builtin_argument_write_indices
+from .call_graph import CallGraph
 from .comma_expressions import (
     c_family_comma_expression,
     comma_result_operand,
@@ -2908,6 +2909,16 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
+        # The resource and address-space passes can replace whole functions.
+        # Resolve recursive overloads on the nodes this attempt will render.
+        self.glsl_self_calls = {}
+        if self.glsl_has_self_calls:
+            graph = CallGraph(ast)
+            self.glsl_self_calls = {
+                id(graph.functions[index]): frozenset(map(id, sites[index]))
+                for index, sites in enumerate(graph.call_sites)
+                if index in sites
+            }
         self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
@@ -7958,6 +7969,10 @@ class GLSLCodeGen(
         clone = deepcopy(source_func, copied_nodes)
         # Resource specialization changes bindings, not the proven control flow.
         # Copy only facts attached to these exact source nodes, never by name.
+        if self_calls := self.glsl_self_calls.get(id(source_func)):
+            self.glsl_self_calls[id(clone)] = frozenset(
+                id(copied_nodes[key]) for key in self_calls if key in copied_nodes
+            )
         for proven in (
             self.glsl_software_subgroup_uniform_for_node_ids,
             self.glsl_software_subgroup_uniform_if_node_ids,

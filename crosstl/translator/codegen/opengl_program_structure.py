@@ -1247,7 +1247,7 @@ class OpenGLProgramStructureMixin:
         """
         refuse_left_addresses(ast, "opengl")
         graph = end_guarded_recursion(ast)
-        self.glsl_self_calls = graph.self_call_nodes() if graph else {}
+        self.glsl_has_self_calls = bool(graph and graph.self_call_nodes())
         self.glsl_overloaded_names = (
             {name for name, group in graph.by_name.items() if len(group) > 1}
             if graph
