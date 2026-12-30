@@ -25,6 +25,8 @@ from ..common_ast import (
     FunctionNode,
     MemberAccessNode,
     PostfixOpNode,
+    RangeForNode,
+    TernaryOpNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -92,8 +94,17 @@ def _names(node):
 
 def _changed(node, functions):
     """The variables that ``node`` assigns to, or gives to something that may, as :func:`_root` writes them."""
-    found = set()
+    found, references = set(), []
     for item in walk(node):
+        if isinstance(item, (VariableNode, RangeForNode)) and "&" in str(item.vtype):
+            bound = item.iterable if isinstance(item, RangeForNode) else item.value
+            element = "[]" if isinstance(item, RangeForNode) else ""
+            sides = (
+                (bound.true_expr, bound.false_expr)
+                if isinstance(bound, TernaryOpNode)
+                else (bound,)
+            )
+            references += [(item.name, _root(side), element) for side in sides]
         if isinstance(item, AssignmentNode):
             found.add(_root(item.left))
         elif isinstance(item, PostfixOpNode) or (
@@ -114,6 +125,10 @@ def _changed(node, functions):
                     )
                     if "&" in vtype and "const" not in vtype.split():
                         found.add(_root(argument))
+    # A change of a reference changes what it is bound to, which may be another reference.
+    for name, root, element in reversed(references):
+        if root and not found.isdisjoint((name, f"{name}[]")):
+            found.add(root if root.endswith("[]") else f"{root}{element}")
     return found - {None}
 
 
@@ -256,7 +271,7 @@ class _Lambdas:
         own |= {
             str(item.name)
             for item in walk(node.statements)
-            if isinstance(item, VariableNode)
+            if isinstance(item, (VariableNode, RangeForNode))
         }
         captures = self.captures(node, function, own)
         if captures is None:

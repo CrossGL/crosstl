@@ -5,7 +5,8 @@ it reach the caller. The CUDA and HIP parsers keep a parameter's declarator in i
 ``const Pair &``, ``float & [2]``, ``T &&`` or ``float * &``. :class:`ReferenceParameters` reads that text for every
 function of a program and decides how each parameter imports:
 
-* a reference the callee writes, directly, through a member or element, by ``++``/``--``, by taking its address
+* a reference the callee writes, directly, through a member or element, through a local reference or the variable of a
+  loop that is bound to a part of it, by ``++``/``--``, by taking its address
   (including an array converted to a writable pointer),
   by passing it to a written reference parameter or, for an lvalue reference, by calling a method on it, imports
   as ``inout``. CrossGL's
@@ -352,6 +353,29 @@ def _root(expression):
             return None
 
 
+def _roots(expression):
+    """The names that an lvalue expression may start from: a conditional expression has two."""
+    node = expression
+    while isinstance(node, (MemberAccessNode, ArrayAccessNode, UnaryOpNode, CastNode)):
+        if isinstance(node, MemberAccessNode):
+            node = node.object
+        elif isinstance(node, ArrayAccessNode):
+            node = node.array
+        elif isinstance(node, CastNode):
+            if not str(node.target_type).rstrip().endswith("&"):
+                return
+            node = node.expression
+        elif node.op == "*":
+            node = node.operand
+        else:
+            return
+    if isinstance(node, str):
+        yield node.strip()
+    elif isinstance(node, TernaryOpNode):
+        yield from _roots(node.true_expr)
+        yield from _roots(node.false_expr)
+
+
 def _overlap(first, second):
     for a, b in zip(first, second):
         if a == b and a[1] is not None:
@@ -608,7 +632,7 @@ class ReferenceParameters:
     def _direct_writes(self, function):
         """Parameter names written in ``function``'s body, and calls whose arguments may write a parameter."""
         names = {
-            _parameter_name(parameter): index
+            _parameter_name(parameter): {index}
             for index, parameter in enumerate(_parameters(function))
             if self.kinds[id(function)][index] is not None
         }
@@ -617,8 +641,8 @@ class ReferenceParameters:
             return written, calls
 
         def record(target, method=False):
-            position = self._written_position(function, names, target)
-            if position is None:
+            positions = self._written_positions(function, names, target)
+            if not positions:
                 # A subscript or indirection through a pointer expression such as *(p + i).
                 if isinstance(target, UnaryOpNode) and target.op == "*":
                     pointer = target.operand
@@ -631,9 +655,11 @@ class ReferenceParameters:
                 return
             # A method call may mutate its object, so it writes an lvalue reference. On a forwarding or rvalue
             # reference it is taken as a call, as for the callables generic code invokes through ``F&& f``.
-            if method and self.kinds[id(function)][position] != "lvalue":
-                return
-            written.add(position)
+            written.update(
+                position
+                for position in positions
+                if not method or self.kinds[id(function)][position] == "lvalue"
+            )
 
         scope = {
             _parameter_name(p): self.resolve(_parameter_type(p))
@@ -645,6 +671,15 @@ class ReferenceParameters:
             for name in names
         )
         for node in _walk(getattr(function, "body", None)):
+            if isinstance(node, (VariableNode, RangeForNode)) and (
+                reference_kind(self.resolve(_parameter_type(node)))
+                in ("lvalue", "rvalue", "pointer")
+            ):
+                # A local reference is another name for what it is bound to ([dcl.ref]p5).
+                bound = node.iterable if isinstance(node, RangeForNode) else node.value
+                positions = self._written_positions(function, names, bound)
+                if positions:
+                    names[node.name] = names.get(node.name, set()) | positions
             if arrays and isinstance(node, _DECAY_NODES):
                 for root in self._decays(node, scope, writes=True, aliases=aliases):
                     # Follow a local view to the actual writes, including those
@@ -672,19 +707,20 @@ class ReferenceParameters:
                 calls.append(node)
         return written, (names, calls)
 
-    def _written_position(self, function, names, target):
-        """The index of the parameter that writing ``target`` writes, if any.
+    def _written_positions(self, function, names, target):
+        """The indices of the parameters that writing ``target`` may write.
 
         Writing through a reference to a pointer (``p[i]``, ``*p``, ``p->m``) writes the pointee, not the pointer.
         """
-        root = _root(target)
-        position = names.get(root)
-        if position is None:
-            return None
-        whole = isinstance(target, str)
-        if self.kinds[id(function)][position] == "pointer" and not whole:
-            return None
-        return position
+        positions = set()
+        for root in _roots(target):
+            for position in names.get(root, ()):
+                if (
+                    isinstance(target, str)
+                    or self.kinds[id(function)][position] != "pointer"
+                ):
+                    positions.add(position)
+        return positions
 
     def _find_writes(self):
         pending = {}
@@ -706,14 +742,11 @@ class ReferenceParameters:
                     for index in inout:
                         if index >= len(arguments):
                             continue
-                        position = self._written_position(
+                        positions = self._written_positions(
                             function, names, arguments[index]
                         )
-                        if (
-                            position is not None
-                            and position not in self.written[id(function)]
-                        ):
-                            self.written[id(function)].add(position)
+                        if not positions <= self.written[id(function)]:
+                            self.written[id(function)] |= positions
                             changed = True
 
     def _check_kinds(self):
