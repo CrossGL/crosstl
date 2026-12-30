@@ -146,9 +146,6 @@ def run(program, report, entry_point=None) -> None:
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
     return_output_structures(program, report.target)
-    if report.target == "metal" and report.source in {"cuda", "hip"}:
-        # A pointer to a pointer has two address spaces, and the inner one follows from what the helper writes.
-        pass_workgroup_arrays(program)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_quad_inputs(program, report.target)
     lower_metal_dispatch_inputs(program, report.source, report.target)
@@ -183,7 +180,7 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
-    if report.source == "cuda" and report.target == "metal":
+    if report.source in {"cuda", "hip"} and report.target == "metal":
         # The helper still owns its static arrays here. Replace its pointer
         # outputs before those declarations move to module scope.
         pass_workgroup_arrays(program)

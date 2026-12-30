@@ -67,8 +67,8 @@ extern "C" __global__ void other(const int * in, float * out) { body<3>(in, out)
 """
 
 
-def to_metal(tmp_path, source):
-    path = tmp_path / "kernel.cu"
+def to_metal(tmp_path, source, suffix=".cu"):
+    path = tmp_path / f"kernel{suffix}"
     path.write_text(source)
     metal = crosstl.translate(str(path), backend="metal", format_output=False)
     compile_where_available(tmp_path, metal)
@@ -104,8 +104,10 @@ def test_two_kernels_name_their_buffers_alike(tmp_path):
     assert re.search(r"floatget\w*\(constdevicefloat\*", text)
 
 
-def test_a_function_hands_out_shared_arrays(tmp_path):
-    text = without_spaces(to_metal(tmp_path, SHARED_ARRAYS_THROUGH_POINTERS))
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_a_function_hands_out_shared_arrays(tmp_path, suffix):
+    text = to_metal(tmp_path, SHARED_ARRAYS_THROUGH_POINTERS, suffix)
+    text = without_spaces(text)
     assert "threadgroupint" in text
     assert "**" not in text
 
