@@ -1,10 +1,12 @@
 """Constants that are infinite or no number, which a WGSL const-expression cannot be."""
 
+import math
+
 import pytest
+from tools.coverage import validators
 
 import crosstl
-from tests.kernel_value_helpers import kernel_values
-from tools.coverage import validators
+from tests.kernel_value_helpers import kernel_values, run_code
 
 SOURCE = """#version 450
 layout(local_size_x = 1) in;
@@ -70,3 +72,101 @@ def test_finite_constants_stay_constants(tmp_path):
         pytest.skip("no WGSL compiler")
     result = validators.validate("wgsl", code, "compute")
     assert result.accepted, result.log
+
+
+@pytest.mark.parametrize(
+    ("suffix", "kernel"),
+    [
+        (".cu", 'extern "C" __global__ void probe(float *values) { BODY }'),
+        (
+            ".hlsl",
+            "RWStructuredBuffer<float> values : register(u0); [numthreads(1,1,1)] void main() { BODY }",
+        ),
+        (
+            ".cgl",
+            """shader sample { compute {
+            layout(local_size_x = 1) in;
+            RWStructuredBuffer<float> values @binding(0);
+            void main() { BODY }
+        } }""",
+        ),
+    ],
+)
+def test_wgsl_quotients_do_not_read_shadowed_limit_names(tmp_path, suffix, kernel):
+    body = """
+        float INFINITY = values[4];
+        float NAN = values[5];
+        float cgl_f32_from_bits = INFINITY + NAN;
+        values[0] = 1.0 / 0.0;
+        values[1] = -1.0 / 0.0;
+        values[2] = 0.0 / 0.0;
+        values[3] = 1.0 / -0.0;
+        values[6] = INFINITY;
+        values[7] = NAN;
+        values[8] = cgl_f32_from_bits;
+    """
+    initial = [0] * 4 + [17, 23, 0, 0, 0, 53]
+    (result,) = kernel_values(
+        tmp_path,
+        kernel.replace("BODY", body),
+        "wgsl",
+        [("f", initial)],
+        1,
+        suffix=suffix,
+    )
+    assert result[0] == math.inf and result[1] == -math.inf
+    assert math.isnan(result[2]) and result[3] == -math.inf
+    assert list(result[4:]) == [17, 23, 17, 23, 40, 53]
+
+
+def test_wgsl_user_calls_and_generated_bit_casts_stay_distinct(tmp_path):
+    source = """shader sample {
+        float asfloat(uint bits) { return float(bits) + 2.0; }
+        float uintBitsToFloat(uint bits) { return 3.0; }
+        float intBitsToFloat(int bits) { return 4.0; }
+        float cgl_f32_from_bits(uint bits) { return float(bits) + 1.0; }
+        compute {
+            layout(local_size_x = 1) in;
+            RWStructuredBuffer<float> values @binding(0);
+            void main() {
+                float asfloat_fn = values[6];
+                float cgl_f32_from_bits_2 = values[7];
+                values[0] = INFINITY;
+                values[1] = 0.0 / 0.0;
+                values[2] = asfloat(7u) + asfloat_fn;
+                values[3] = cgl_f32_from_bits(8u) + cgl_f32_from_bits_2;
+                values[4] = uintBitsToFloat(2139095040u) + 1.0;
+                values[5] = intBitsToFloat(2139095040) + 1.0;
+            }
+        }
+    }"""
+    initial = [0] * 6 + [17, 23]
+    (result,) = kernel_values(
+        tmp_path, source, "wgsl", [("f", initial)], 1, suffix=".cgl"
+    )
+    assert result[0] == math.inf and math.isnan(result[1])
+    assert list(result[2:]) == [26, 32, 4, 5, 17, 23]
+
+
+def test_wgsl_user_overloads_leave_scalar_bit_casts_to_the_builtin(tmp_path):
+    path = tmp_path / "bits.cgl"
+    path.write_text("""
+        shader sample {
+            float asfloat(uint x, uint y) { return float(x + y); }
+            float uintBitsToFloat(uvec2 bits) { return float(bits.x + bits.y); }
+            compute {
+                layout(local_size_x = 1) in;
+                RWStructuredBuffer<float> values @binding(0);
+                void main() {
+                    values[0] = asfloat(2139095040u);
+                    values[1] = -uintBitsToFloat(2139095040u);
+                    values[2] = asfloat(6u, 7u);
+                    values[3] = uintBitsToFloat(uvec2(13u, 15u));
+                }
+            }
+        }
+    """)
+    code = crosstl.translate(path, backend="wgsl", format_output=False)
+    assert code.count("cgl_f32_from_bits(bitcast<u32>(2139095040u))") == 2
+    (values,) = run_code(tmp_path, "wgsl", code, [("f", [0] * 4)], 1)
+    assert list(values) == [math.inf, -math.inf, 13, 28]
