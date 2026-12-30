@@ -10,9 +10,12 @@ import crosstl
 from crosstl.translator.codegen.directx_values import (
     DirectXPrivatePointerParameterError,
 )
+from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParameterError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.kernel_value_helpers import run_code
+from tests.metal_compiler import compile_where_available
+from tests.metal_compute_dispatch import dispatch_word_buffer
 
 
 def _translate(tmp_path, source, target):
@@ -166,6 +169,85 @@ def _four_lanes(tmp_path, code):
     return subprocess.check_output(["spirv-dis", sized], text=True)
 
 
+ALIASED = """
+__device__ void allocate(int **a, int **b) {
+    __shared__ int left[4];
+    __shared__ int right[4];
+    *a = left;
+    *b = right;
+}
+extern "C" __global__ void run(int* data) {
+    int *a = nullptr;
+    int *b = nullptr;
+    int *last = nullptr;
+    allocate(&a, &b);
+    allocate(&last, &last);
+    a[0] = data[0];
+    b[0] = data[1];
+    last[0] += data[2];
+    data[3] = a[0];
+    data[4] = b[0];
+}
+"""
+
+
+def test_metal_reuses_each_shared_array_and_keeps_the_output_order(tmp_path):
+    code = _translate(tmp_path, ALIASED, "metal")
+    left, right = re.findall(r"threadgroup int (\w+)\[4\];", code)
+    assert "allocate(" not in code
+    assert f"a = {left};" in code and f"b = {right};" in code
+    assert re.findall(r"\blast = (?!nullptr)(\w+);", code) == [left, right]
+    compile_where_available(tmp_path, code)
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx", "metal"])
+def test_the_last_store_wins_for_aliased_shared_pointer_outputs(tmp_path, target):
+    words = [17, 23, -9, 0, 0, 42]
+    if target == "metal":
+        code = _translate(tmp_path, ALIASED, target)
+        got = dispatch_word_buffer(
+            code, tmp_path, words, "CROSSTL_REQUIRE_REFERENCE_ALIASING_EXECUTION"
+        )
+    else:
+        code = _assembly(tmp_path, ALIASED, target)
+        [got] = run_code(tmp_path, None, code, [("i", words)], 1)
+    assert got == [17, 23, -9, 17, 14, 42]
+
+
+def test_metal_gives_each_kernel_only_its_own_shared_arrays(tmp_path):
+    source = """
+__device__ void first(int** out) { __shared__ int tile[4]; *out = tile; }
+__device__ void second(int** out) { __shared__ int tile[8]; *out = tile; }
+extern "C" __global__ void small(int* data) {
+    int *a = nullptr;
+    first(&a);
+    a[threadIdx.x] = data[threadIdx.x];
+    __syncthreads();
+    data[threadIdx.x] = a[threadIdx.x ^ 1u];
+}
+extern "C" __global__ void large(int* data) {
+    int *a = nullptr;
+    second(&a);
+    a[threadIdx.x] = data[threadIdx.x];
+    __syncthreads();
+    data[threadIdx.x] = a[threadIdx.x ^ 1u];
+}
+"""
+    code = _translate(tmp_path, source, "metal")
+    kernels = dict(re.findall(r"kernel void kernel_(\w+)\([^{}]+\) \{([^{}]*)\}", code))
+    for name, size in [("small", "4"), ("large", "8")]:
+        body = kernels[name]
+        assert re.findall(r"threadgroup int \w+\[(\d+)\];", body) == [size]
+        assert body.index("a[") < body.index("threadgroup_barrier(") < body.rindex("a[")
+    compile_where_available(tmp_path, code)
+
+
+def test_metal_keeps_a_helper_that_writes_through_an_aliased_output(tmp_path):
+    source = ALIASED.replace("*b = right;", "*b = right; (*a)[0] = 4;")
+    with pytest.raises(MetalLoweringRefused, match="points to a generic pointer"):
+        _translate(tmp_path, source, "metal")
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -178,7 +260,7 @@ def _four_lanes(tmp_path, code):
     ],
     ids=["other-side-effect", "conditional-call", "unused-argument-effect"],
 )
-@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx"])
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx", "metal"])
 def test_partial_lowering_cannot_drop_a_call_or_an_effect(tmp_path, source, target):
     if target == "opengl":
         error, reason = (
@@ -190,6 +272,8 @@ def test_partial_lowering_cannot_drop_a_call_or_an_effect(tmp_path, source, targ
             DirectXPrivatePointerParameterError,
             "unlowered private pointer local|no provable bounded span",
         )
+    elif target == "metal":
+        error, reason = MetalLoweringRefused, "points to a generic pointer"
     else:
         error, reason = SpirvLoweringRefused, "points to a generic pointer"
     with pytest.raises(error, match=reason):

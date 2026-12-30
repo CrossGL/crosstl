@@ -59,12 +59,36 @@ def store_aggregate_calls(program, target) -> int:
     if target in NATIVE_AGGREGATE_EQUALITY:
         return 0
     functions = list(iter_functions(program))
+    candidates = functions
+    if target not in _COPY_TARGETS and not (
+        target in _MEMBER_TARGETS
+        and any(
+            isinstance(getattr(f, "return_type", None), A.ArrayType) for f in functions
+        )
+    ):
+        candidates = [f for f in functions if _can_repeat_call(f, target)]
+        if not candidates:
+            return 0
     storer = _CallStorer(program, target, functions)
-    for function in functions:
+    for function in candidates:
         storer.own = _own_variables(function)
         storer.types = _variable_types(program, function)
         storer.body(function, "body")
     return storer.count
+
+
+def _can_repeat_call(function, target):
+    """Outside array copies and array members, only equality and array choices can repeat a call."""
+    body = getattr(function, "body", None)
+    if body is not None and not isinstance(body, A.ASTNode):
+        return True
+    choices = target in _CHOICE_TARGETS or target in _LIST_TARGETS
+    for node in iter_subtree_nodes(body):
+        if isinstance(node, A.BinaryOpNode) and node.op in ("==", "!="):
+            return True
+        if choices and isinstance(node, A.TernaryOpNode):
+            return True
+    return False
 
 
 class _CallStorer(StatementHoister):
