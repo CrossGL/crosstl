@@ -1,0 +1,1 @@
+- SPIR-V output calls functions whose reference parameters are only read, such as Metal methods, instead of writing them into each caller. MaterialX's `UsdPreviewSurface` shader went from 450,000 to 32,000 lines and translates four times as fast.
