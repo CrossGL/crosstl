@@ -626,7 +626,7 @@ leaves the pair unmeasured. Signed zero and intentionally unwritten lanes
 remain observable. This profile provides Vulkan evidence for desktop GLSL.
 
 `opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
-The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against
+The original kernel runs on PoCL with fresh buffers. The host checks its 64 results against
 independent definitions of the operators, control flow and types, including lanes left unwritten.
 Scalar function readbacks also check the individual bits of `as_type` transfers, including NaN
 payloads, ties and sign bits for rounding, both outcomes of `step`, and scalar `distance`
@@ -665,6 +665,18 @@ the eight guard words after the array. Bit transfers retain NaN payloads and sig
 Rounding probes include exact ties, and `step` includes equal operands. The scalar
 `distance` result uses three-component differences with exactly representable lengths.
 
+The two `cross` probes use different operand widths. Each moves a window over
+integer eighths chosen for exact products, differences and 64 distinct results.
+The ES source has two `vec3` operands and three defined output words per lane.
+OpenCL C reads two `float4` values, ignores both fourth inputs and writes positive
+zero in the fourth component. That direction checks all 256 defined words.
+
+The scalar and vector `sqrt` probes start with exact binary roots and square
+them to build finite inputs, retaining each sign of zero. The reciprocal-root
+probes use only positive powers of four with exactly representable answers.
+Both directions require every result bit and span inputs from 2⁻¹²⁶ to 2¹²⁶
+without relying on subnormal support or a particular rounding tolerance.
+
 For the unsigned ES atomic AND, OR, XOR and exchange probes, each invocation has a
 distinct preloaded word. The second 64-word region records the complement of the
 returned word. Both regions must match the independent host values. Before a launch
@@ -688,6 +700,15 @@ index from global X in every group. It checks the X dimensions of group size and
 group count as well. Each direct or helper probe needs both readbacks, all 64
 input and output words and eight untouched guards. Failed native checks and
 missing companions leave the existing cell unmeasured.
+
+The OpenCL C and ES compute-stage pair copies 64 distinct words, including
+both signs of zero. The helper pairs read the global invocation ID, pass a
+buffer through nested calls or update an element twice. A separate host
+calculation checks every lane before comparing the unmodified translation.
+The target template bounds the accesses and never supplies a result. A
+translated OpenCL helper that accepts a generic pointer to a global element
+requires the device's optional generic address space support. Without it
+the pair receives no execution credit.
 
 The paired shared-memory probes also retain their original single-invocation
 program. A second translation runs 32 groups of two invocations. Each lane writes
