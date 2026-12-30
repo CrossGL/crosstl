@@ -132,3 +132,25 @@ def test_atomics_of_the_other_sign(tmp_path, target, chosen):
     values = kernel_values(tmp_path, source, target, buffers, 1)
 
     assert values == [[3, 2**32 - 9], [4, -6], [5, -4, -2, -5, -5, -9, -6, 1]]
+
+
+ROWS = """#include <metal_stdlib>
+using namespace metal;
+void count(device atomic_uint* left, device atomic_uint* right, uint selected) {
+    device atomic_uint* rows[2];
+    for (int i = 0; i < 2; ++i) rows[i] = (i == 0) ? left : right + 1;
+    atomic_fetch_add_explicit(rows[selected] + 1, 3u + selected, memory_order_relaxed);
+}
+kernel void run(device atomic_uint* l [[buffer(0)]], device atomic_uint* r [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    count(l, r, i);
+    count(r, l, i);
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_atomics_on_an_array_of_buffers(tmp_path, target):
+    buffers = [("I", (10, 20, 30)), ("I", (1, 2, 3))]
+    values = kernel_values(tmp_path, ROWS, target, buffers, 2)
+
+    assert values == [[10, 23, 34], [1, 5, 7]]
