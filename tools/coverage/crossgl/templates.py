@@ -57,7 +57,9 @@ from ..templates.interlocks import CROSSGL as INTERLOCKS
 from ..templates.layouts import CROSSGL as LAYOUTS_CROSSGL
 from ..templates.lexical import CROSSGL_NAMES
 from ..templates.lexical import FAMILY as LEXICAL
-from ..templates.lexical import FILL, SPREAD4, reserved
+from ..templates.lexical import FILL, SPREAD4
+from ..templates.lexical import WEBGL as LEXICAL_WEBGL
+from ..templates.lexical import reserved
 from ..templates.memory import CROSSGL as MEMORY
 from ..templates.meshes import CROSSGL as MESHES
 from ..templates.meshes import METAL_CROSSGL as METAL_MESHES
@@ -411,6 +413,7 @@ CONSTRUCTS |= builtin_probes(CONSTRUCTS, "crossgl")
 FOR_LANGUAGE: dict[str, dict[str, Template]] = {
     "webgl": {
         "bitwise-logic": integer_outputs.bitwise("webgl"),
+        "unsigned-negation": LEXICAL_WEBGL["unsigned-negation"],
         "unsigned-wraparound": integer_outputs.wraparound("webgl"),
     },
     "hlsl": {

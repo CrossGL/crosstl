@@ -371,11 +371,9 @@ def scalar_words(feature):
 
     from . import execution
 
-    if feature.name in (
+    if feature.name in scalar_operators.FOUR_BLOCKS or feature.name in (
         "unsigned-division",
         "unsigned-shift",
-        "bitwise-logic",
-        "unsigned-wraparound",
         "integer-to-float",
     ):
         (samples,), _ = _inputs(("iin",), feature.name)
