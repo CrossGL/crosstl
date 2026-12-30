@@ -1,4 +1,4 @@
-"""A lossless projection of three unsigned words through four exact float32 integers."""
+"""Integer operations observed through four exact binary32 values."""
 
 from .base import Template
 
@@ -12,40 +12,67 @@ _FIELDS = (
 )
 
 
-def probe(language=""):
+def wraparound(language=""):
     body = (
         "uint a = 4294967295u;\nuint n = uint(iin[i]);\nuint b = a + n + 1u;\nuint c = n * 2654435761u;\n"
         "uint d = n - 16u;"
     )
-    cast = "float({})"
     if language in ("cuda", "opencl"):
         body = body.replace("uint(iin[i])", "(uint)iin[i]")
         if language == "cuda":
             body = body.replace("uint", "unsigned int")
-        cast = "(float)({})"
     elif language == "wgsl":
         body = body.replace("uint ", "let ").replace("uint(", "u32(")
-        cast = "f32({})"
     elif language == "rust":
         body = (
             "let a: u32 = 4294967295;\nlet n = iin[i] as u32;\nlet b = a.wrapping_add(n).wrapping_add(1);\n"
             "let c = n.wrapping_mul(2654435761);\nlet d = n.wrapping_sub(16);"
         )
-        cast = "({}) as f32"
     elif language == "mojo":
         body = (
             "var a: UInt32 = 4294967295\nvar n = UInt32(iin[i])\nvar b = a + n + 1\nvar c = n * 2654435761\n"
             "var d = n - 16"
         )
-        cast = "Float32({})"
 
+    fields = _FIELDS
+    if language in ("rust", "mojo"):
+        fields = tuple(field.replace("u", "") for field in fields)
+    return _outputs(language, body, fields)
+
+
+def bitwise(language=""):
+    body = (
+        "int a = iin[i];\nint masked = a & 6;\nint flipped = a ^ 5;\n"
+        "int combined = masked | flipped;\nint inverted = ~a;"
+    )
+    if language in ("wgsl", "rust"):
+        body = body.replace("int ", "let ")
+        if language == "rust":
+            body = body.replace("~a", "!a")
+    elif language == "mojo":
+        body = body.replace("int ", "var ").replace(";", "")
+    # Preserve the original sum, then observe all intermediates needed to
+    # recover each operation independently, including the complement.
+    return _outputs(
+        language, body, ("combined + inverted", "masked", "flipped", "combined")
+    )
+
+
+def _outputs(language, body, fields):
+    cast = {
+        "opencl": "(float)({})",
+        "cuda": "(float)({})",
+        "wgsl": "f32({})",
+        "rust": "({}) as f32",
+        "mojo": "Float32({})",
+    }.get(language, "float({})")
     suffix = "" if language in ("rust", "mojo") else "u"
-    for i, field in enumerate(_FIELDS):
+    for i, field in enumerate(fields):
         if i and language == "webgl":
             # The fragment wrapper projects these locals into the other channels.
             target = f"float witness{i}"
         else:
             target = f"outp[i + {64 * i}{suffix}]" if i else "outp[i]"
-        value = cast.format(field if suffix else field.replace("u", ""))
+        value = cast.format(field)
         body += f"\n{target} = {value}" + ("" if language == "mojo" else ";")
     return Template(body)

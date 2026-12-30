@@ -287,7 +287,15 @@ def _kernel(queue, source):
 
 
 def _dispatch(
-    queue, source, inputs, initial, local_size=1, *, grid=None, by_value=None
+    queue,
+    source,
+    inputs,
+    initial,
+    local_size=1,
+    *,
+    grid=None,
+    by_value=None,
+    order=None,
 ):
     from . import execution
 
@@ -295,6 +303,12 @@ def _dispatch(
     kernel = _kernel(queue, source)
     global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
     arguments = buffers if by_value is None else [*buffers, by_value]
+    if order is not None:
+        # Kernel arguments follow source declarations. Keep readbacks and
+        # guards in binding order, including when the output comes first.
+        if by_value is not None or sorted(order) != list(range(len(buffers))):
+            raise ValueError("Unexpected OpenCL buffer argument order")
+        arguments = [buffers[slot] for slot in order]
     kernel(queue, global_shape, local_shape, *arguments)
     return _read_buffers(queue, inputs, initial, output, buffers)
 
@@ -344,7 +358,7 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
     )
     scalar = scalar_check(name, group)
     count = execution.THREADS * (2 if paired or prior or scalar is opencl_wide else 1)
-    if name == "unsigned-wraparound":
+    if name in scalar_operators.FOUR_BLOCKS:
         count = execution.THREADS * 4
     initial = np.full(count + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
     expected = None

@@ -1,0 +1,1 @@
+- Mesh shaders in Metal output keep every value that they give a vertex or a primitive in parts: members that different loops, branches or invocations write, single components, and columns and elements of matrices and arrays. The members that an earlier loop wrote used to become zero without a word, and components were refused. GLSL mesh shaders may also read what they wrote.

@@ -48,7 +48,7 @@ from .argument_buffer_uses import FunctionRewriter
 from .compute_entry_values import _is_compute_entry
 from .constant_extents import fold_constant_extents
 from .hub_types import call_name, iter_functions, iter_structs
-from .metal_runtime_types import refuse_metal_runtime_types
+from .metal_runtime_types import METAL_RUNTIME_TYPES, refuse_metal_runtime_types
 from .rewrite import child_slots, clone, get_child
 from .unused_pointer_structs import drop_unused_pointer_structs
 
@@ -509,9 +509,11 @@ def _drop_member_marks(program, target):
                 ]
 
 
-def legalize_metal_resource_types(program, target) -> int:
+def legalize_metal_resource_types(program, target, *, words=None) -> int:
     """Refuse Metal-only runtime types for ``target`` (:mod:`.metal_runtime_types`), then flatten its argument
     buffers (:func:`legalize_metal_argument_buffers`); returns how many argument buffers were flattened.
     """
-    refuse_metal_runtime_types(program, target)
+    # Only the names of the Metal objects are optional here. Ordinary argument buffers still need flattening.
+    if words is None or words.any_of(METAL_RUNTIME_TYPES):
+        refuse_metal_runtime_types(program, target)
     return legalize_metal_argument_buffers(program, target)

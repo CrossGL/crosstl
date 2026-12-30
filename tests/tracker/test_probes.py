@@ -394,6 +394,47 @@ def test_direct_readbacks_need_the_original_device_and_directions(
 
 
 @pytest.mark.parametrize(
+    "language,group,device,module",
+    [
+        ("hlsl", "intrinsics", "d3d12-warp", "signed DXIL from dxc"),
+        ("hlsl", "intrinsics", "vulkan-lavapipe", "SPIR-V from dxc"),
+        ("slang", "hlsl", "vulkan-lavapipe", "SPIR-V from slangc"),
+    ],
+)
+@pytest.mark.parametrize("role", ["its native probe", "the translation"])
+def test_unverified_memory_fence_needs_an_attempted_row_and_the_original_profile(
+    language, group, device, module, role
+):
+    def row(feature):
+        return _row(feature, language=language)
+
+    name = "DeviceMemoryBarrier"
+    reason = f"on {device}, {role} lacks verified {name} ordering before the store in {module}"
+    passed = _supported(name, group=group)
+    missing = passed | {"unrun": [reason]}
+    scan = _rows(row(missing))
+    (finding,) = scan.findings
+    assert finding.key == f"probe/{language}/runtime/{device}"
+    assert reason in finding.body and f"--execute --runtimes {device}" in finding.body
+    for damaged in ({"executes": False}, {"executed": True}, {"executed": -1}):
+        assert not _rows(row(missing) | damaged).findings
+    for changed in (
+        {"group": "other"},
+        {"category": "resource"},
+        {"name": "other"},
+        {"runtime": device},
+        {"unrun": [reason.replace(module, "unidentified")]},
+        {"unrun": [reason.replace(device, "other")]},
+    ):
+        assert not _rows(row(missing | changed)).findings
+    issue = _issue(finding)
+    for feature in (missing, passed, passed | {"runtime": "other"}):
+        assert _plan(_rows(row(feature)), issue) == []
+    (action,) = _plan(_rows(row(passed | {"runtime": device})), issue)
+    assert action.kind == "close"
+
+
+@pytest.mark.parametrize(
     "language,device,message",
     [
         ("opencl", "opencl-pocl", "no PoCL CPU device with a compiler"),
@@ -1727,6 +1768,12 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
 def _operator_failure(name="unsigned-comparison"):
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    elif name == "unsigned-shift":
+        expected, rule = "0x41200000", "unsigned shifts"
+    elif name == "integer-to-float":
+        expected, rule = "0x4f7ffffd", "signed and unsigned integer conversions"
+    elif name == "bitwise-logic":
+        expected, rule = "0x40000000", "bitwise intermediates"
     elif name == "unsigned-wraparound":
         expected, rule = "0x4b512dfd", "wrapped sum, product and difference"
     else:
@@ -1743,7 +1790,15 @@ def _operator_failure(name="unsigned-comparison"):
 
 
 @pytest.mark.parametrize(
-    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "bitwise-logic",
+        "unsigned-wraparound",
+    ],
 )
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
     host = "vulkan-lavapipe"
@@ -1783,7 +1838,15 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
 
 
 @pytest.mark.parametrize(
-    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "bitwise-logic",
+        "unsigned-wraparound",
+    ],
 )
 def test_operator_causes_and_compiler_errors_stay_separate(name):
     failed = _operator_failure(name)
@@ -1823,7 +1886,7 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
     }
     # The last written word is part of the reference. A write into the
     # output guard does not prove that the same operation failed.
-    length = 256 if name == "unsigned-wraparound" else 64
+    length = 256 if name in ("unsigned-wraparound", "bitwise-logic") else 64
     last = failed | {"unrun": [reason.replace("word 3", f"word {length - 1}")]}
     guard = failed | {"unrun": [reason.replace("word 3", f"word {length}")]}
     assert keys(last, last) == {"pair-check/hlsl/runtime/vulkan-lavapipe"}

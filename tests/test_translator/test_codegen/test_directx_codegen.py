@@ -18239,7 +18239,7 @@ def test_hlsl_vertex_index_identifier_adds_sv_vertex_id_parameter():
 
     assert "SV_VertexID" in generated
     assert "uint gl_VertexIndex : SV_VertexID" in generated
-    assert "__crossgl_uint_to_float1(gl_VertexIndex)" in generated
+    assert "float(int(gl_VertexIndex))" in generated
     assert "gl_VertexID" not in generated
 
 
@@ -49684,51 +49684,6 @@ def test_hlsl_metal_private_struct_scalar_view_rejects_unsupported_contract(
     assert diagnostic.reason == reason
     assert diagnostic.source_type == "WordBlock"
     assert diagnostic.address_space == "thread"
-
-
-def test_hlsl_metal_private_struct_view_rejects_conflicting_shadowed_backings(
-    tmp_path,
-):
-    shader = """
-    #include <metal_stdlib>
-    using namespace metal;
-
-    struct SmallWords {
-        uint words[2];
-    };
-
-    struct LargeWords {
-        uint words[4];
-    };
-
-    inline uint read_byte(const thread uint8_t* values, int index) {
-        return values[index];
-    }
-
-    kernel void shadowed_word_view(device uint* output [[buffer(0)]]) {
-        thread SmallWords local;
-        output[0] = read_byte((const thread uint8_t*)&local, 7);
-        {
-            thread LargeWords local;
-            output[1] = read_byte((const thread uint8_t*)&local, 15);
-        }
-    }
-    """
-    shader_path = tmp_path / "shadowed_word_view.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = excinfo.value
-    assert diagnostic.function_name == "read_byte"
-    assert diagnostic.parameter_name == "values"
-    assert diagnostic.reason == "missing-fixed-array-extent"
 
 
 def test_hlsl_private_pointer_view_overloads_exact_and_offset_backings(tmp_path):

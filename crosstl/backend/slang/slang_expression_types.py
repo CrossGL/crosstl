@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from ..DirectX.ray_values import RAY_VALUES, ray_query_value_type
 from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
 from .slang_descriptor_handles import TYPED_HANDLE_CALLS, handle_element
 from .slang_packs import concrete_type
@@ -307,6 +308,8 @@ class ExpressionTypes:
             return self.type_of(node.args[0])
         if base in _FIXED:
             return _FIXED[base]
+        if base in RAY_VALUES and not node.args:
+            return RAY_VALUES[base]
         if base in OTHER_SCALAR_FUNCTIONS and len(node.args) == 1:
             return self._other_scalar_type(base, node.args[0])
         if base == "select" and len(node.args) == 3:
@@ -384,6 +387,8 @@ class ExpressionTypes:
         if struct is not None:
             return self._called_type(struct, str(node.method), node.args)
         base, arguments = split_generic(kind)
+        if base == "RayQuery":
+            return ray_query_value_type(node.method)
         if arguments and _BUFFER.fullmatch(base) and node.method == "Load":
             return self.resolved(arguments[0])
         if "ByteAddressBuffer" in str(kind):

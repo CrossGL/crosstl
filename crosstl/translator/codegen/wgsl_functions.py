@@ -229,6 +229,10 @@ class WGSLFunctionMixin:
             parameter += ", " + ", ".join(resource_parameters)
         return parameter
 
+    def input_builtin_name(self, builtin):
+        """Use the entry parameter that already carries this input, including one passed to a helper."""
+        return self._entry_builtin_names.get(builtin) or builtin
+
     def stage_implicit_builtin_parameters(self, function, stage_name):
         existing = self.existing_parameter_builtin_names(function)
         self._entry_builtin_names = existing

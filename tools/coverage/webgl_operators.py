@@ -4,7 +4,10 @@ import math
 
 from . import scalar_operators
 
-WITNESSES = {"unsigned-wraparound": "witness1, witness2, witness3"}
+WITNESSES = {
+    name: "witness1, witness2, witness3"
+    for name in sorted(scalar_operators.FOUR_BLOCKS)
+}
 
 
 def _mask(*bits):
@@ -114,7 +117,7 @@ def values(k, f):
         "unsigned-division": (k + 7) // 3 + (k + 7) % 5,
         "signed-shift": 4 * k + s // 2,
         "unsigned-shift": 8 + 8 * k,
-        "bitwise-logic": ((k & 6) | (k ^ 5)) - k - 1,
+        "bitwise-logic": scalar_operators.bitwise_values(k),
         "negation": -f - k,
         "signed-comparison": _mask(s < 3, s >= -2, s == 4, s != 0),
         "unsigned-comparison": _mask(u < 4, u >= 2**31, u > 5, u <= 2),

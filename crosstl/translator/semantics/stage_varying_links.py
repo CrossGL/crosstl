@@ -183,6 +183,7 @@ class _Interface:
         if len(self.slots) != sum(item.rows for item in self.varyings):
             self.settled = False
         self.loose = any(isinstance(part, A.ParameterNode) for part in parts)
+        self.several = sum(isinstance(part, A.StructNode) for part in parts) > 1
 
     def overlaps(self):
         """Whether two of the varyings would share a location: ``float3x3 frame : NORMAL`` runs over ``TANGENT``."""
@@ -593,6 +594,7 @@ def link_stage_varyings(program, source, target) -> frozenset:
         if writer.rank < reader.rank and _disagree(writer, reader, target)
         for interface in (writer, reader)
     ]
+    has_mesh = any(stage_name(stage) == "mesh" for stage in stages(program))
     if target not in _LINKS_BY_SEMANTIC:
         seeds += [
             interface
@@ -607,6 +609,13 @@ def link_stage_varyings(program, source, target) -> frozenset:
             or any(
                 item.named and item.named != (item.location, 0)
                 for item in interface.varyings
+            )
+            # The generators do not number the primitive inputs of a fragment stage as they do a mesh stage's outputs.
+            or interface.several
+            and target != "slang"
+            and has_mesh
+            and any(
+                _stated_location(item.member) is None for item in interface.varyings
             )
         ]
     if not seeds:
