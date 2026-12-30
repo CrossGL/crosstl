@@ -35,6 +35,8 @@ from .statement_split import StatementSplitter, expression_statement
 __all__ = ["write_after_assignments"]
 
 _STEPS = frozenset({"++", "--"})
+# In C and C++ the pointee of an assigned pointer is a variable, although the assignment is a value in C.
+_POINTER_TARGETS = frozenset({"metal", "cuda", "hip", "opencl"})
 # The statements whose value is evaluated before anything else happens, and the field that has it.
 _WITH_VALUES = {
     A.AssignmentNode: "value",
@@ -45,18 +47,18 @@ _WITH_VALUES = {
 
 def write_after_assignments(program, target) -> int:
     """Separate each change of an assignment's variable from the assignment, in place; returns how many there were."""
-    if str(target or "").lower() in ("", "cgl", "crossgl") or not isinstance(
-        program, A.ShaderNode
-    ):
+    target = str(target or "").lower()
+    if target in ("", "cgl", "crossgl") or not isinstance(program, A.ShaderNode):
         return 0
+    pointers = target in _POINTER_TARGETS
     functions = [
         function
         for function in iter_functions(program)
-        if function.body is not None and _uses_changed_places(function)
+        if function.body is not None and _uses_changed_places(function, pointers)
     ]
     if not functions:
         return 0
-    places = _Places(program)
+    places = _Places(program, pointers)
     places.run()
     for function in functions:
         places.within_expressions(function)
@@ -72,15 +74,23 @@ def _changes(node):
     )
 
 
-def _changed_place(node):
-    """The change that ``node`` designates the variable of, or a part of, and the access that contains it."""
+def _changed_place(node, pointers):
+    """The change that ``node`` designates the variable of, or a part of, and the access that contains it.
+
+    With ``pointers``, ``(++p)->x`` and ``*++p`` are places of their own.
+    """
     parent = None
     while node is not None and not _changes(node):
+        if pointers and (
+            isinstance(node, A.PointerAccessNode)
+            or (isinstance(node, A.UnaryOpNode) and node.operator == "*")
+        ):
+            return None, None
         parent, node = node, accessed_object(node)
     return node, parent
 
 
-def _uses_changed_places(function):
+def _uses_changed_places(function, pointers):
     """Whether ``function`` may use an assignment as a variable; a call may take it by reference."""
     body = function.body if isinstance(function.body, list) else [function.body]
     for node in (node for root in body for node in iter_subtree_nodes(root)):
@@ -88,7 +98,9 @@ def _uses_changed_places(function):
             operands = node.arguments or []
         else:
             operands = [_operand(node)]
-        if any(_changed_place(operand)[0] is not None for operand in operands):
+        if any(
+            _changed_place(operand, pointers)[0] is not None for operand in operands
+        ):
             return True
     return False
 
@@ -109,8 +121,9 @@ def _operand(node):
 class _Places(StatementSplitter):
     """Splits the statements that use an assignment as a variable, and then what is left in expressions."""
 
-    def __init__(self, program):
+    def __init__(self, program, pointers):
         super().__init__(program)
+        self.pointers = pointers
         self.changed = 0
         self.references = {}
         for function in iter_functions(program):
@@ -134,7 +147,7 @@ class _Places(StatementSplitter):
         else:
             operands = [_operand(node)]
         for operand in operands:
-            change, parent = _changed_place(operand)
+            change, parent = _changed_place(operand, self.pointers)
             if change is not None:
                 return change, parent or node
         return None, None
@@ -184,7 +197,7 @@ class _Places(StatementSplitter):
         place = (
             change.target if isinstance(change, A.AssignmentNode) else change.operand
         )
-        inner, _parent = _changed_place(place)
+        inner, _parent = _changed_place(place, self.pointers)
         if inner is not None:
             # `((a += b) *= c) -= d`: the variable is `a`, which the innermost change designates.
             place, stored = self._place(inner)
@@ -225,7 +238,7 @@ class _Places(StatementSplitter):
             change, parent = self._use(child)
             if change is None:
                 continue
-            place = _repeatable_place(change)
+            place = _repeatable_place(change, self.pointers)
             if place is None:
                 continue
             set_child(parent, *child_slot(parent, change), clone(place))
@@ -235,11 +248,11 @@ class _Places(StatementSplitter):
             set_child(node, field, key, sequence)
 
 
-def _repeatable_place(change):
+def _repeatable_place(change, pointers):
     place = change.target if isinstance(change, A.AssignmentNode) else change.operand
-    inner, _parent = _changed_place(place)
+    inner, _parent = _changed_place(place, pointers)
     if inner is not None:
-        return _repeatable_place(inner)
+        return _repeatable_place(inner, pointers)
     if not is_pure(place) or not _names_with_effects(change).isdisjoint(_names(place)):
         return None
     return place
