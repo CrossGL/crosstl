@@ -841,7 +841,9 @@ class SpirvAssignmentMixin:
             self.process_compound_assignment(node, target, operator, target_is_precise)
             return
 
-        if self.process_mesh_output_assignment(target, node.value):
+        if self.process_mesh_output_assignment(
+            target, node.value
+        ) or self.process_mesh_output_part_assignment(target, node.value):
             return
 
         if rebind_storage_pointer_alias(self, target, node.value):
@@ -982,6 +984,8 @@ class SpirvAssignmentMixin:
             return
 
         if self.process_mesh_output_compound_assignment(
+            target, node.value, spv_operator, target_is_precise
+        ) or self.process_mesh_output_part_assignment(
             target, node.value, spv_operator, target_is_precise
         ):
             return
