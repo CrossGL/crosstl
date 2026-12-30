@@ -548,7 +548,7 @@ class MetalStructMethodMixin:
             new_params = params if params and params != "void" else ""
         else:
             self_param = self._instance_receiver_parameter(struct, method)
-            if not self._bare_identifier_use_count(
+            if not self._uses_bare_identifier(
                 self._mask_comments_and_literals(rewritten_body), "self"
             ):
                 self_param += " [[maybe_unused]]"
@@ -566,21 +566,29 @@ class MetalStructMethodMixin:
         self, parameters: str, original_body: str, rewritten_body: str
     ) -> str:
         """Retain source usage intent without hiding originally unused parameters."""
-        original = self._mask_comments_and_literals(original_body)
+        if not parameters or original_body == rewritten_body:
+            return parameters
         rewritten = self._mask_comments_and_literals(rewritten_body)
-        shadowed = self._local_variable_names(original)
+        original = shadowed = None
         declarations = self._split_top_level_commas(parameters)
         changed = False
         for index, declaration in enumerate(declarations):
             name = self._declared_data_member_name(declaration)
             if (
                 not name
-                or name in shadowed
-                or self._lambda_binds_identifier(original, name)
                 or "[[maybe_unused]]" in declaration
-                or not self._bare_identifier_use_count(original, name)
-                or self._bare_identifier_use_count(rewritten, name)
+                or self._uses_bare_identifier(rewritten, name)
             ):
+                continue
+            # Only a disappearing use can need an attribute. Most materialized
+            # functions keep every parameter live after rewriting their calls.
+            if original is None:
+                original = self._mask_comments_and_literals(original_body)
+            if not self._uses_bare_identifier(original, name):
+                continue
+            if shadowed is None:
+                shadowed = self._local_variable_names(original)
+            if name in shadowed or self._lambda_binds_identifier(original, name):
                 continue
             declaration = declaration.strip()
             prefix = self._strip_top_level_default_value(declaration)
