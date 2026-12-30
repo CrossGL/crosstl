@@ -833,6 +833,12 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ),
         ("stage", "fragment", PIXELS),
         ("graphics", "front-facing", PIXELS),
+        ("graphics", "conservative-depth", "native fragment tree lacks depth_greater"),
+        (
+            "graphics",
+            "invariant-position",
+            "native vertex tree lacks invariant gl_Position",
+        ),
         ("control-flow", "discard", PIXELS),
         ("stage", "vertex", VERTICES),
         ("graphics", "vertex-index", VERTICES),
@@ -1094,6 +1100,10 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
         ),
         ("vertex-index", "its native probe returned incomplete vertex feedback"),
         ("vertex-index", VERTICES + "\nunrelated diagnostic"),
+        ("vertex-index", "native vertex tree lacks invariant gl_Position"),
+        ("conservative-depth", "native vertex tree lacks invariant gl_Position"),
+        ("invariant-position", "native fragment tree lacks depth_greater"),
+        ("invariant-position", "native vertex tree lacks invariant gl_Position\nextra"),
         ("vertex-index", PIXELS),
         ("vertex-index", GEOMETRY),
         (
