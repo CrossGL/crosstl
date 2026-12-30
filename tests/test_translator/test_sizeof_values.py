@@ -304,3 +304,57 @@ def test_structures_have_the_size_that_msl_gives_them(tmp_path, backend):
     size = "sizeof(Pair)" if backend == "metal" else "32"
     returned = [line for line in code.splitlines() if "return " in line]
     assert any(f"({size})" in line for line in returned), returned
+
+
+SIZED_ENUMS = """
+enum Mode : unsigned char { Off, On = 5 };
+enum Channel : short { Red, Blue };
+enum Index : unsigned int { First, Last };
+enum Kind : long long { Left, Right };
+extern "C" __global__ void sizes(int *out_) {
+    Mode value = On;
+    Channel pair[2];
+    out_[0] = sizeof(Mode);
+    out_[1] = sizeof(value);
+    out_[2] = sizeof(Channel);
+    out_[3] = sizeof(pair);
+    out_[4] = sizeof(Index);
+    out_[5] = sizeof(Kind);
+    int Mode = 0;
+    out_[6] = sizeof(Mode);
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize(
+    "target", ["cuda", "hip", "opencl", "directx", "opengl", "metal"]
+)
+def test_sized_enum_operands_use_the_declared_width(tmp_path, suffix, target):
+    code = _translate(tmp_path, SIZED_ENUMS, target, suffix)
+    assert "sizeof(" not in code
+    for index, size in enumerate([1, 1, 2, 4, 4, 8, 4]):
+        assert f"out_[{index}] = {size};" in code
+
+
+def test_sized_enum_operands_after_crossgl_round_trip(tmp_path):
+    source = _translate(tmp_path, SIZED_ENUMS, "cgl", ".cu")
+    assert "sizeof(Mode)" in source
+    code = _translate(tmp_path, source, "cuda")
+    assert "out_[0] = 1;" in code
+    assert "out_[6] = 4;" in code
+
+
+def test_sized_enum_results_on_vulkan(tmp_path):
+    from tests.kernel_value_helpers import kernel_values
+
+    result = kernel_values(
+        tmp_path,
+        SIZED_ENUMS,
+        "vulkan",
+        [("i", [-1] * 8)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [1, 1, 1]},
+    )[0]
+    assert list(result) == [1, 1, 2, 4, 4, 8, 4, -1]
