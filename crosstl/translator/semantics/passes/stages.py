@@ -65,6 +65,7 @@ from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
+from ..metal_varying_links import link_metal_varyings
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
@@ -132,6 +133,7 @@ def run(program, report, entry_point=None) -> None:
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)
+    link_metal_varyings(program, report.source, report.target)
     pack_shared_locations(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     carry_clip_distances(program, report.source, report.target)
