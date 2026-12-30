@@ -437,6 +437,8 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/coverage/test_vulkan_geometry.py::test_geometry_positions_match_a_verified_reference",
         "tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle",
         "tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping",
+        "tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels",
+        "tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",
