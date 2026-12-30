@@ -314,8 +314,11 @@ class _Addresses:
         if isinstance(node, (A.CastNode, A.PointerReinterpretNode)):
             return node.target_type
         if isinstance(node, A.FunctionCallNode):
-            for function in self.functions.get(_called(node), ()):
+            name = _called(node)
+            for function in self.functions.get(name, ()):
                 return function.return_type
+            if name == "buffer_load" and len(node.arguments or []) == 2:
+                return self.behind(self.type(node.arguments[0]))
         return None
 
     def behind(self, type_node):

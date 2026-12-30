@@ -33,6 +33,16 @@ BODIES = {
         "constant Mesh& far = mesh->next->next[0]; o[0] = total(far, 1); o[1] = far.positions[2].y;",
         [4 + 14, 8],
     ),
+    "indexed_references": (
+        "uint i = uint(o[7]); device Item& part = mesh[i].items[1]; part.b += 9; "
+        "o[0] = mesh[i].items[1].b; mesh[i].items[1].s = ushort(405); o[1] = part.s;",
+        [23, 405],
+    ),
+    "indexed_words": (
+        "uint i = uint(o[7]); device uint& word = mesh[i].words[2]; word = 23; "
+        "o[0] = mesh[i].words[2]; mesh[i].words[2] = 405; o[1] = word;",
+        [23, 405],
+    ),
     "copies": (
         "Item item = mesh->next->items[1]; o[0] = item.c.z + item.n[2].y; o[1] = item.on ? 1 : 2; o[2] = item.s; "
         "o[3] = item.h.x; mesh->next->items[0] = item; o[4] = mesh->items[0].n[1].z;",
