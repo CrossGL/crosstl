@@ -9,6 +9,7 @@ stored back after the call (GLSL 4.60 section 6.1.1). See
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -93,22 +94,35 @@ def test_out_element_is_not_loaded(tmp_path):
 def test_assigned_call_result_follows_the_copy_back(tmp_path):
     # outp[i] = twice(outp[i]): the call returns and copies back before the assignment.
     code = _translate(tmp_path, STATEMENTS)
-    result = code.index("float __crossgl_reference_result_")
+    result = code.index("float returned_value_0 = twice(")
     copy_back = code.index("b1.Store(", result)
-    assignment = code.index("asuint(__crossgl_reference_result_", copy_back)
+    assignment = code.index("asuint(returned_value_0)", copy_back)
     assert result < copy_back < assignment
 
 
-def test_call_in_an_expression_is_refused(tmp_path):
+def test_call_in_an_expression_copies_back_before_the_expression(tmp_path):
     source = _main(HEADER, "    float y = 1.0 + twice(outp[i]);\n    outp[i] = y;\n")
-    with pytest.raises(BufferBlockUnsupportedError, match="call statement of its own"):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    result = code.index("float returned_value_0 = twice(")
+    copy_back = code.index("b1.Store(", result)
+    use = code.index("float y = (1.0 + returned_value_0);", copy_back)
+    assert result < copy_back < use
 
 
-def test_argument_with_side_effects_is_refused(tmp_path):
+def test_argument_with_side_effects_runs_before_the_copy_in(tmp_path):
     source = _main(HEADER, "    int k = 0;\n    grow(outp[i], k++);\n")
-    with pytest.raises(BufferBlockUnsupportedError, match="side effects"):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    step = re.search(r"int (operand_\d+) = [^;]*\bk\b[^;]*;", code)
+    call = re.compile(r"\bgrow\(\w+, %s\);" % step[1]).search(code, step.end())
+    assert "b1.Load(" in code[step.end() : call.start()]
+
+
+@pytest.mark.parametrize("update", ("k += int(twice(outp[i]))", "grow(outp[i], k++)"))
+def test_calls_in_a_loop_update_run_between_the_passes(tmp_path, update):
+    source = _main(HEADER, f"    for (int k = 0; k < 9; {update}) {{ }}\n")
+    code = " ".join(_translate(tmp_path, source).split())
+    assert "bool first_pass_0 = true; for (int k = 0; ; )" in code
+    assert re.search(r"if \(first_pass_0\) \{ first_pass_0 = false; \} else \{", code)
 
 
 def test_readonly_block_element_stays_refused(tmp_path):

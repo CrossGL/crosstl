@@ -883,8 +883,10 @@ def compile_rust(
     compiler = rustgpu.command(rustgpu.target(stage))
     if not profile:
         return run([*compiler, *arguments], scratch)
-    if (stage == "fragment" and profile in rustgpu.FRAGMENT_FLAGS) or (
-        stage == "vertex" and profile in rustgpu.VERTEX_FLAGS
+    if (
+        (stage == "fragment" and profile in rustgpu.FRAGMENT_FLAGS)
+        or (stage == "vertex" and profile in rustgpu.VERTEX_FLAGS)
+        or (stage == "geometry" and profile == rustgpu.GEOMETRY_CORE)
     ):
         # Avoid declaring unused extensions, including ray tracing. Validate
         # the unmodified compiler output just like the optimized profiles.

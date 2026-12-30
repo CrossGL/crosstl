@@ -1,0 +1,1 @@
+`grid[i][i++]` from HLSL reads and writes the element that DXC selects, which evaluates the last index of an array first, and `m[i][i++]` of an HLSL or Slang matrix evaluates the row first. Steps of such places are translated for CUDA, HIP and Slang.

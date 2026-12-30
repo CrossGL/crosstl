@@ -22,6 +22,7 @@ function names is left out of the output.
 from __future__ import annotations
 
 from ..ast import ArrayType
+from .mentioned_words import mentioned_words
 from .stage_utils import normalize_stage_name, stage_matches
 
 __all__ = [
@@ -100,12 +101,32 @@ def _reaching_helpers(direct_users, helper_calls):
     return reaching
 
 
-def _direct_helper_users(codegen, helpers, name):
-    return {
-        func.name
-        for func in helpers
-        if codegen.node_uses_identifier(getattr(func, "body", []), name)
+def _storage_uses(codegen, variable_names):
+    """Index shared names for this forwarding pass and check the scope of each possible use.
+
+    The word search also sees raw expressions. Spellings that might span
+    multiple words always take the full identifier search.
+    """
+    names = {
+        name
+        for name in variable_names
+        if isinstance(name, str) and name.isascii() and name.isidentifier()
     }
+    mentions = {}
+
+    def uses(func, name):
+        body = getattr(func, "body", [])
+        # A single shared name only needs one search, which can stop early.
+        if len(names) > 1 and name in names:
+            key = id(func)
+            words = mentions.get(key)
+            if words is None:
+                words = mentions[key] = names.intersection(mentioned_words(body))
+            if name not in words:
+                return False
+        return codegen.node_uses_identifier(body, name)
+
+    return uses
 
 
 def _shadowed(codegen, helpers, reaching, name):
@@ -123,13 +144,12 @@ def _record_forwarded(codegen, reaching, name, declaration, vtype):
         ).append((name, declaration, vtype))
 
 
-def _program_scope_entries(codegen, entries, reaching, name, entry_stages):
+def _program_scope_entries(codegen, entries, reaching, name, entry_stages, uses):
     """The entries that need the variable as a local, or ``None`` when one of them cannot declare it."""
     used_entries = []
     for stage_name, func, stage_locals in entries:
         if not (
-            codegen.node_uses_identifier(getattr(func, "body", []), name)
-            or codegen.called_user_function_names(func) & reaching
+            uses(func, name) or codegen.called_user_function_names(func) & reaching
         ):
             continue
         if stage_name not in entry_stages or name in codegen.metal_entry_local_names(
@@ -145,21 +165,22 @@ def _forward_program_scope_storage(
 ):
     lowered_by_function = {}
     lowered_ids = set()
-    for node in global_vars or []:
-        if not codegen.is_program_scope_groupshared_global(node):
-            continue
-        if codegen.program_scope_groupshared_initializer(node) is not None:
-            continue
-        name = codegen.metal_variable_name(node)
+    variables = [
+        (node, codegen.metal_variable_name(node))
+        for node in global_vars or []
+        if codegen.is_program_scope_groupshared_global(node)
+        and codegen.program_scope_groupshared_initializer(node) is None
+    ]
+    uses = _storage_uses(codegen, (name for _, name in variables))
+    for node, name in variables:
         if not name:
             continue
-        direct_users = _direct_helper_users(codegen, helpers, name)
+        direct_users = {f.name for f in helpers if uses(f, name)}
         if not direct_users:
             # Only entries use it: the entry-local lowering already covers it. Storage that no function names has no
             # reader or writer, so it is left out.
             if entries and not any(
-                codegen.node_uses_identifier(getattr(func, "body", []), name)
-                for _stage_name, func, _stage_locals in entries
+                uses(func, name) for _stage_name, func, _stage_locals in entries
             ):
                 lowered_ids.add(id(node))
             continue
@@ -168,7 +189,7 @@ def _forward_program_scope_storage(
         if declaration is None or _shadowed(codegen, helpers, reaching, name):
             continue
         used_entries = _program_scope_entries(
-            codegen, entries, reaching, name, entry_stages
+            codegen, entries, reaching, name, entry_stages, uses
         )
         if used_entries is None:
             continue
@@ -193,13 +214,16 @@ def _forward_stage_block_storage(codegen, ast, target_stage, helpers, helper_cal
             if func is not entry_point
         }
         stage_helpers = [func for func in helpers if id(func) in stage_helper_ids]
-        for node in getattr(stage, "local_variables", []) or []:
-            if not _is_stage_threadgroup_variable(node):
-                continue
-            name = codegen.metal_variable_name(node)
+        variables = [
+            (node, codegen.metal_variable_name(node))
+            for node in getattr(stage, "local_variables", []) or []
+            if _is_stage_threadgroup_variable(node)
+        ]
+        uses = _storage_uses(codegen, (name for _, name in variables))
+        for node, name in variables:
             if not name:
                 continue
-            direct_users = _direct_helper_users(codegen, stage_helpers, name)
+            direct_users = {f.name for f in stage_helpers if uses(f, name)}
             if not direct_users:
                 continue
             reaching = _reaching_helpers(direct_users, helper_calls)

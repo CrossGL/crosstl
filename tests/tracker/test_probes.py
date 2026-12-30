@@ -598,6 +598,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "convert_float_rte",
             "native binary64 result differs from the expected words",
         ),
+        (
+            "get_image_dim",
+            "image-read-and-write",
+            "get_image_num_samples",
+            "native image query differs from the host descriptor\n"
+            "Native word 255 is 0x00000004, expected 0x00000005.",
+        ),
     ],
 )
 def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):

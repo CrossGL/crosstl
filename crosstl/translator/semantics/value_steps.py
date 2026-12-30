@@ -12,8 +12,12 @@ local first. The right side of ``&&`` and ``||`` and a branch of ``?:`` that hol
 condition of a loop moves into its body. The target and the value of an assignment follow the order of the source language
 (:mod:`.assignment_order`).
 
-A statement keeps its form where a type is unknown, in a ``for`` update and in the condition of a ``do`` loop with a
-``continue``. The generators refuse what stays.
+A call that writes such an element through an ``out`` or ``inout`` parameter is a change too. It moves to a declaration,
+``uint returned_value_0 = grow(b.count);``, whose copies in and out the targets write. Where another argument changes the
+element, ``grow(b.count, b.count++)``, the copies are written here, because the first argument has its value already.
+
+A ``for`` update that holds a change, and the condition of a ``do`` loop with a ``continue``, run at the start of every
+pass but the first. A statement keeps its form where a type is unknown. The generators refuse what stays.
 """
 
 from __future__ import annotations
@@ -23,14 +27,36 @@ import copy
 from .. import ast as A
 from .assignment_order import assignment_order
 from .expression_effects import LazyExpressionEffects
-from .hub_types import call_name, type_from_node
+from .hub_types import call_name, iter_functions, type_from_node
 from .lane_reads import type_spelling
 from .match_values import type_node
-from .rewrite import call, child_slot_list, clone, get_child, is_pure, set_child
+from .rewrite import (
+    call,
+    child_slot_list,
+    child_values,
+    clone,
+    get_child,
+    is_pure,
+    set_child,
+)
 from .scoped_walk import ScopedWalker
-from .statement_split import StatementSplitter, expression_statement, subtree
+from .statement_split import (
+    StatementSplitter,
+    expression_statement,
+    header_parts,
+    subtree,
+)
+from .subscript_order import evaluated_subscripts
+from .written_stage_inputs import INTRINSIC_OUTPUT_ARGUMENTS
 
-__all__ = ["STEPS", "ValueStepSplitter", "ValueStepTypes", "place_path"]
+__all__ = [
+    "STEPS",
+    "ValueStepSplitter",
+    "ValueStepTypes",
+    "indices",
+    "place_path",
+    "written_positions",
+]
 
 STEPS = {"++": "+", "--": "-"}
 _SHORT_CIRCUIT = frozenset({"&&", "||", "and", "or"})
@@ -43,6 +69,7 @@ _EVALUATED = (
     (A.VariableNode, "initial_value"),
     (A.ExpressionStatementNode, "expression"),
 )
+_WRITABLE = frozenset({"out", "inout"})
 _NOT_ENTERED = (A.LambdaNode, A.MatchNode, A.StatementNode)
 
 
@@ -68,6 +95,37 @@ def place_path(place):
             return None, ()
 
 
+def written_positions(program):
+    """``(name, argument count) -> positions`` of the arguments that the functions of that name write."""
+    written = {
+        (name, positions[-1] + 1): positions
+        for name, positions in INTRINSIC_OUTPUT_ARGUMENTS.items()
+    }
+    for function in iter_functions(program):
+        parameters = getattr(function, "parameters", None) or []
+        key = function.name, len(parameters)
+        positions = {
+            position
+            for position, parameter in enumerate(parameters)
+            if _qualifiers(parameter) & _WRITABLE
+        }
+        if positions or key in written:
+            written[key] = sorted(positions.union(written.get(key, ())))
+    return written
+
+
+def _qualifiers(parameter):
+    return {str(item).lower() for item in getattr(parameter, "qualifiers", None) or []}
+
+
+def _is_atomic(node):
+    return (
+        isinstance(node, A.FunctionCallNode)
+        and str(call_name(node)).startswith("atomic")
+        and bool(node.arguments)
+    )
+
+
 def _changed_place(node):
     """The place that a step or an assignment changes, or ``None`` for another node."""
     if isinstance(node, A.AssignmentNode):
@@ -86,6 +144,14 @@ class ValueStepTypes(ScopedWalker):
         self.types = {}
         self.holders = {}
         self.changes = {}
+        # ``id`` of a call that is such a change -> the positions of the arguments that it writes.
+        self.calls = {}
+        # ``id`` of a place -> it and its subscripts in the order of their evaluation: a place that a call writes, or
+        # one of ``accesses``, whose indices change one another, ``grid[i][i++]``.
+        self.subscripts = {}
+        self.accesses = set()
+        self.order = assignment_order(program)
+        self.written = written_positions(program)
 
     def is_buffer(self, name, declared):
         """Whether ``name``, which has the type ``declared`` in the current scope, is such a buffer."""
@@ -94,10 +160,13 @@ class ValueStepTypes(ScopedWalker):
     def visit(self, node):
         place = _changed_place(node)
         if place is not None:
-            root = place_path(place)[0]
-            if root is not None and self.is_buffer(root, self.scope.lookup(root)):
+            if self.is_element(place) or self.stores_change(node):
                 self.changes[id(node)] = self.holders[id(node)] = node
                 self.record(node, place)
+        elif isinstance(node, (A.FunctionCallNode, A.ConstructorNode)):
+            self.visit_call(node)
+        elif isinstance(node, A.ArrayAccessNode):
+            self.visit_access(node)
         if isinstance(node, A.StatementNode) and not isinstance(node, A.AssignmentNode):
             return
         before = []
@@ -113,18 +182,91 @@ class ValueStepTypes(ScopedWalker):
             self.record(node, node)
             self.record(node.condition, node.condition)
 
+    def splits_access(self, node, subscripts):
+        """Whether the place ``node`` with ``subscripts``, in the order of their evaluation, needs indices from locals."""
+        return any(id(access.index_expr) in self.holders for access in subscripts[1:])
+
+    def visit_access(self, node):
+        if not indices(node.array_expr):
+            return
+        subscripts = self.evaluated(node)
+        if not self.splits_access(node, subscripts):
+            return
+        self.holders[id(node)] = node
+        self.accesses.add(id(node))
+        self.record_place(node, subscripts)
+
+    def evaluated(self, place):
+        return evaluated_subscripts(place, self.order, self.scope.node_type)
+
+    def record_place(self, place, subscripts):
+        self.subscripts[id(place)] = place, subscripts
+        for access in subscripts:
+            self.record(access.index_expr, access.index_expr)
+
+    def is_element(self, place):
+        """Whether ``place`` is a part of such a buffer."""
+        root = place_path(place)[0]
+        return root is not None and self.is_buffer(root, self.scope.lookup(root))
+
+    def stores_change(self, node):
+        """Whether ``node`` is an assignment to another variable, ``x = b.count++``, that holds a change."""
+        return isinstance(node, A.AssignmentNode) and any(
+            id(side) in self.holders for side in (node.target, node.value)
+        )
+
+    def splits_call(self, node, positions):
+        """Whether the call ``node``, which writes its arguments at ``positions``, needs a statement of its own."""
+        if positions and any(
+            id(argument) in self.holders for argument in node.arguments
+        ):
+            return True
+        return any(self.is_element(node.arguments[position]) for position in positions)
+
+    def visit_call(self, node):
+        positions = ()
+        if isinstance(node, A.FunctionCallNode):
+            positions = self.written.get((call_name(node), len(node.arguments)), ())
+        if not self.splits_call(node, positions):
+            return
+        self.calls[id(node)] = positions
+        self.changes[id(node)] = self.holders[id(node)] = node
+        self.record(node, node)
+        for position, argument in enumerate(node.arguments):
+            self.record(argument, argument)
+            if position in positions:
+                self.record_place(argument, self.evaluated(argument))
+
     def record(self, node, typed):
         if id(node) not in self.types:
             self.types[id(node)] = node, self.type_of(typed)
 
     def type_of(self, expression):
+        while isinstance(expression, (A.CommaExpressionNode, A.AssignmentNode)):
+            if isinstance(expression, A.AssignmentNode):
+                expression = expression.target
+            else:
+                expression = expression.expressions[-1]
         declared = self.scope.node_type(expression)
         inferred = self.scope.infer(expression)
+        if inferred is None and declared is None and _is_atomic(expression):
+            # An atomic function returns the value that its memory had.
+            memory = expression.arguments[0]
+            declared, inferred = self.scope.node_type(memory), self.scope.infer(memory)
+        name = call_name(expression)
+        if inferred is None and declared is None and name in self.scope.structs:
+            return A.NamedType(name)
         return declared if inferred is None else type_node(inferred)
 
 
 class ValueStepSplitter(StatementSplitter):
-    """Splits the statements that hold the changes ``found``, a :class:`ValueStepTypes` that ran."""
+    """Splits the statements that hold the changes ``found``, a :class:`ValueStepTypes` that ran.
+
+    With :attr:`effects_first` a call that writes elements gets the values of its arguments with side effects from
+    locals, for targets that copy the elements before the call evaluates its other arguments.
+    """
+
+    effects_first = False
 
     def __init__(self, program, found):
         super().__init__(program)
@@ -147,7 +289,11 @@ class ValueStepSplitter(StatementSplitter):
         before = []
         try:
             if isinstance(statement, _LOOPS):
-                return self.loop(statement, before)
+                started = getattr(statement, "init", None)
+                written = self.loop(statement, before)
+                if started is not None and statement.init is None:
+                    return [A.BlockNode(written)]
+                return written
             holder = statement
             if isinstance(statement, (A.AssignmentNode, A.UnaryOpNode)):
                 holder = expression_statement(statement)
@@ -157,6 +303,15 @@ class ValueStepSplitter(StatementSplitter):
             if field is None or not self.holds(getattr(holder, field, None)):
                 return None
             expression = getattr(holder, field)
+            if (
+                isinstance(holder, A.VariableNode)
+                and id(expression) in self.found.calls
+            ):
+                call_node, after = self.arguments(expression, before)
+                if not before and not after:
+                    return None
+                set_child(holder, field, None, call_node)
+                return [*before, holder, *after]
             alone = isinstance(holder, A.ExpressionStatementNode) and not getattr(
                 holder, "is_tail_expression", False
             )
@@ -172,32 +327,78 @@ class ValueStepSplitter(StatementSplitter):
         return [*before, holder]
 
     def loop(self, loop, before):
-        if isinstance(loop, A.ForNode) and isinstance(loop.init, A.VariableNode):
-            if self.holds(loop.init.initial_value):
-                first = self.value(loop.init.initial_value, before)
-                set_child(loop.init, "initial_value", None, first)
-        if self.holds(loop.condition):
-            body = loop.body
-            inner = [] if body is None else [body]
-            if isinstance(body, A.BlockNode):
-                inner = list(body.statements)
-            tested_last = isinstance(loop, A.DoWhileNode)
-            if tested_last and _continues(body):
-                raise _Unordered
-            test = []
-            condition = self.value(loop.condition, test)
-            leave = A.IfNode(
-                A.UnaryOpNode("!", condition), A.BlockNode([A.BreakNode()])
-            )
-            test.append(leave)
-            always = None
-            if not isinstance(loop, A.ForNode):
-                always = A.LiteralNode(True, A.PrimitiveType("bool"))
-            set_child(loop, "condition", None, always)
-            statements = [*inner, *test] if tested_last else [*test, *inner]
-            set_child(loop, "body", None, A.BlockNode(statements))
+        if isinstance(loop, A.ForNode):
+            before.extend(self.started(loop))
+        tested_last = isinstance(loop, A.DoWhileNode)
+        changes = self.holds(loop.condition)
+        if any(map(self.splits, header_parts(getattr(loop, "update", None)))) or (
+            changes and tested_last and _continues(loop.body)
+        ):
+            return [*before, *self.repeated_first(loop)]
+        if changes:
+            inner, test = _statements(loop.body), self.test(loop)
+            _set_loop(loop, [*inner, *test] if tested_last else [*test, *inner])
             return [*before, loop]
         return [*before, loop] if before else None
+
+    def splits(self, part):
+        """Whether ``part`` of a loop's header needs statements: it is no plain ``b.count++`` or ``b.count = 1``."""
+        if isinstance(part, A.VariableNode):
+            return self.holds(part.initial_value)
+        if id(part) in self.found.changes and id(part) not in self.found.calls:
+            return any(self.holds(inner) for inner in child_values(part))
+        return self.holds(part)
+
+    def started(self, loop):
+        """The statements in front of ``loop`` that start it, where its initializer holds a change."""
+        parts = header_parts(loop.init)
+        if not any(map(self.splits, parts)):
+            return []
+        before = []
+        if len(parts) == 1 and isinstance(parts[0], A.VariableNode):
+            first = self.value(parts[0].initial_value, before)
+            set_child(parts[0], "initial_value", None, first)
+            return before
+        for part in parts:
+            if not isinstance(part, A.VariableNode):
+                part = expression_statement(self.statement(part, before))
+            elif self.holds(part.initial_value):
+                first = self.value(part.initial_value, before)
+                set_child(part, "initial_value", None, first)
+            before.append(part)
+        loop.init = None
+        return before
+
+    def test(self, loop):
+        """The statements that leave ``loop`` when its condition is false."""
+        if loop.condition is None:
+            return []
+        test = []
+        condition = self.value(loop.condition, test)
+        leave = A.IfNode(A.UnaryOpNode("!", condition), A.BlockNode([A.BreakNode()]))
+        return [*test, leave]
+
+    def repeated_first(self, loop):
+        """``loop`` with its update, and the test of a ``do`` loop, at the start of every pass but the first.
+
+        A ``continue`` leads there as well, which a place at the end of the body would miss.
+        """
+        first = self.local("first_pass", A.PrimitiveType("bool"), _bool(True))
+        repeated = []
+        for part in header_parts(getattr(loop, "update", None)):
+            repeated.append(expression_statement(self.statement(part, repeated)))
+        if isinstance(loop, A.ForNode):
+            loop.update = None
+        test = self.test(loop)
+        if isinstance(loop, A.DoWhileNode):
+            repeated, test = [*repeated, *test], []
+        entered = A.IfNode(
+            A.IdentifierNode(first.name),
+            A.BlockNode([_store(first.name, _bool(False))]),
+            A.BlockNode(repeated),
+        )
+        _set_loop(loop, [entered, *test, *_statements(loop.body)])
+        return [first, loop]
 
     def statement(self, node, before):
         """``node``, whose own value is not used, with the changes inside it moved to ``before``."""
@@ -207,11 +408,33 @@ class ValueStepSplitter(StatementSplitter):
                 before.append(expression_statement(self.statement(part, before)))
             return self.statement(last, before)
         if isinstance(node, A.AssignmentNode):
+            if id(node.value) in self.found.calls and not self.holds(node.target):
+                return self.assigned_call(node, before)
             target, value = self.sides(node, before)
             return _with(node, {("target", None): target, ("value", None): value})
+        if id(node) in self.found.calls:
+            made, after = self.arguments(node, before)
+            return self.last(made, after, before)
         if id(node) in self.found.changes:
             return _with(node, {("operand", None): self.place(node.operand, before)})
         return self.value(node, before)
+
+    def assigned_call(self, node, before):
+        """The assignment ``node`` of the result of a call that writes elements, as a statement of its own."""
+        called = node.value
+        if node.operator == "=" and isinstance(node.target, A.IdentifierNode):
+            made, after = self.arguments(called, before)
+            return self.last(_with(node, {("value", None): made}), after, before)
+        target, value = self.sides(node, before)
+        return _with(node, {("target", None): target, ("value", None): value})
+
+    @staticmethod
+    def last(expression, after, before):
+        """``expression`` followed by the statements ``after``: all but the last statement are added to ``before``."""
+        if not after:
+            return expression
+        before.extend([expression_statement(expression), *after[:-1]])
+        return after[-1].expression
 
     def sides(self, node, before):
         """The target and the value of the assignment ``node``, evaluated in the order of the source language."""
@@ -234,7 +457,7 @@ class ValueStepSplitter(StatementSplitter):
         plain assignment only the indices are read."""
         if whole:
             return self.conflict(later, earlier)
-        return any(self.conflict(later, index) for index in _indices(earlier))
+        return any(self.conflict(later, index) for index in indices(earlier))
 
     # Expressions ------------------------------------------------------------------------------
 
@@ -243,11 +466,8 @@ class ValueStepSplitter(StatementSplitter):
         if not self.holds(node):
             return node
         if isinstance(node, A.ArrayAccessNode):
-            if self.holds(node.index_expr) and any(
-                self.conflict(node.index_expr, index)
-                for index in _indices(node.array_expr)
-            ):
-                raise _Unordered
+            if id(node) in self.found.accesses:
+                return self.fixed_place(node, [], before)
             array = self.place(node.array_expr, before)
             index = self.value(node.index_expr, before)
             return _with(
@@ -268,6 +488,8 @@ class ValueStepSplitter(StatementSplitter):
             return self.change(node, before)
         if isinstance(node, _NOT_ENTERED):
             raise _Unordered
+        if id(node) in self.found.accesses and place_path(node)[0] is not None:
+            return self.place(node, before)
         if isinstance(node, A.CommaExpressionNode):
             *first, last = node.expressions
             for part in first:
@@ -279,16 +501,63 @@ class ValueStepSplitter(StatementSplitter):
             return self.choice(node, before)
         return self.operands(node, before)
 
-    def operands(self, node, before):
-        """``node`` with its operands evaluated from the left to the right."""
+    def arguments(self, node, before):
+        """``(call, after)``: the call ``node``, which writes elements, and the statements that store what it wrote
+        into locals."""
+        places = {
+            id(node.arguments[position]): None
+            for position in self.found.calls[id(node)]
+        }
+        after = []
+        return self.operands(node, before, places, after), after
+
+    def fixed_place(self, place, later, before):
+        """``place`` with indices that keep their value: from what is evaluated after them, the other subscripts and the
+        expressions ``later``."""
+        written = {}
+        subscripts = self.found.subscripts[id(place)][1]
+        following = [*(access.index_expr for access in subscripts), *later]
+        for access in subscripts:
+            index = self.value(following.pop(0), before)
+            if any(self.conflict(other, access.index_expr) for other in following):
+                kept = self.local("index", self.type_of(access.index_expr), index)
+                before.append(kept)
+                index = A.IdentifierNode(kept.name)
+            written[id(access)] = index
+        return _reindexed(place, written)
+
+    def operands(self, node, before, places=None, after=None):
+        """``node`` with its operands evaluated from the left to the right.
+
+        ``places`` has the ``id`` of the arguments that ``node`` writes. One that a later operand changes becomes a
+        local, which ``after`` stores back.
+        """
+        effects_first = self.effects_first and places is not None
+        places = places or {}
         written, earlier = {}, []
         for slot in child_slot_list(node):
             child = get_child(node, *slot)
             if not isinstance(child, A.ASTNode) or isinstance(child, A.TypeNode):
                 continue
-            if self.holds(child):
+            effects = (
+                effects_first and id(child) not in places and self.has_effects(child)
+            )
+            if effects or self.holds(child):
                 for index, (other, original) in enumerate(earlier):
                     if original is not None and self.conflict(child, original):
+                        if id(original) in places:
+                            place = places[id(original)]
+                            kept = self.local("argument", self.type_of(original), place)
+                            before.append(kept)
+                            reads = A.IdentifierNode(kept.name)
+                            after.append(
+                                expression_statement(
+                                    A.AssignmentNode(clone(place), reads)
+                                )
+                            )
+                            written[other] = A.IdentifierNode(kept.name)
+                            earlier[index] = other, None
+                            continue
                         kept = self.local(
                             "operand",
                             self.type_of(original),
@@ -297,7 +566,16 @@ class ValueStepSplitter(StatementSplitter):
                         before.append(kept)
                         written[other] = A.IdentifierNode(kept.name)
                         earlier[index] = other, None
-                written[slot] = self.value(child, before)
+            if id(child) in places:
+                places[id(child)] = self.fixed_place(child, [node], before)
+                written[slot] = places[id(child)]
+            elif effects or self.holds(child):
+                value = self.value(child, before)
+                if effects and not isinstance(value, A.IdentifierNode):
+                    kept = self.local("operand", self.type_of(child), value)
+                    before.append(kept)
+                    value = A.IdentifierNode(kept.name)
+                written[slot] = value
             if not (slot[0] == "function" and isinstance(child, A.IdentifierNode)):
                 earlier.append((slot, child))
         return _with(node, written)
@@ -344,6 +622,11 @@ class ValueStepSplitter(StatementSplitter):
     def change(self, node, before):
         """Add the statements that perform the change ``node`` to ``before``; returns its value."""
         declared = self.type_of(node)
+        if id(node) in self.found.calls:
+            made, after = self.arguments(node, before)
+            kept = self.local("returned_value", declared, made)
+            before.extend([kept, *after])
+            return A.IdentifierNode(kept.name)
         if isinstance(node, A.AssignmentNode):
             place, value = self.sides(node, before)
             if node.operator != "=":
@@ -369,6 +652,9 @@ class ValueStepSplitter(StatementSplitter):
         before.extend([kept, expression_statement(assignment)])
         return A.IdentifierNode(kept.name)
 
+    def has_effects(self, node):
+        return bool(self.effects.of(node)[1]) or any(map(_is_atomic, subtree(node)))
+
     def conflict(self, later, earlier):
         """Whether it matters that the changes in ``later`` run before ``earlier``, which the source evaluates first."""
         later_reads, later_writes = self.effects.of(later)
@@ -379,11 +665,31 @@ class ValueStepSplitter(StatementSplitter):
             return True
         if any(
             isinstance(node, A.FunctionCallNode)
-            and call_name(node) in self.effects.effects.groups
+            and (
+                id(node) in self.found.calls
+                or call_name(node) in self.effects.effects.groups
+            )
             for node in subtree(later)
         ):
             return True
         return _paths_conflict(later, earlier) or _paths_conflict(earlier, later)
+
+
+def _statements(body):
+    if isinstance(body, A.BlockNode):
+        return list(body.statements)
+    return [] if body is None else [body]
+
+
+def _set_loop(loop, statements):
+    """Give ``loop``, which leaves by a ``break`` now, its new body."""
+    always = None if isinstance(loop, A.ForNode) else _bool(True)
+    set_child(loop, "condition", None, always)
+    set_child(loop, "body", None, A.BlockNode(statements))
+
+
+def _bool(value):
+    return A.LiteralNode(value, A.PrimitiveType("bool"))
 
 
 def _continues(node):
@@ -417,7 +723,7 @@ def _named_places(root):
             pending.extend(get_child(node, *slot) for slot in child_slot_list(node))
             continue
         found.append(path)
-        pending.extend(_indices(node))
+        pending.extend(indices(node))
     return found
 
 
@@ -437,12 +743,16 @@ def _is_swizzle(member):
     )
 
 
-def _indices(place):
+def indices(place):
     """The expressions that index something in ``place``."""
+    return [access.index_expr for access in _subscripts(place)]
+
+
+def _subscripts(place):
     found = []
     while True:
         if isinstance(place, A.ArrayAccessNode):
-            found.append(place.index_expr)
+            found.insert(0, place)
             place = place.array_expr
         elif isinstance(place, A.MemberAccessNode):
             place = place.object_expr
@@ -450,6 +760,19 @@ def _indices(place):
             place = place.vector_expr
         else:
             return found
+
+
+def _reindexed(place, written):
+    """``place`` with the indices ``written``, by the ``id`` of the subscript that has them."""
+    if not written:
+        return place
+    children = {}
+    for field in ("array_expr", "object_expr", "vector_expr"):
+        if hasattr(place, field):
+            children[field, None] = _reindexed(getattr(place, field), written)
+    if id(place) in written:
+        children["index_expr", None] = written.pop(id(place))
+    return _with(place, children)
 
 
 def _with(node, children):

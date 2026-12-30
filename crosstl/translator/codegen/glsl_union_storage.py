@@ -313,9 +313,10 @@ class UnionStorage:
         return self.set_lane(info, args[1], args[2])
 
     def validate_argument(self, expr, parameter_type, qualifiers):
-        if not set(qualifiers or ()) & {"in", "out", "inout"} and not str(
-            parameter_type
-        ).rstrip().endswith("&"):
+        """Refuse a member of a union for a parameter that the function writes to. ``in`` takes a copy."""
+        named = set(qualifiers or ())
+        refers = str(parameter_type).rstrip().endswith("&") and "in" not in named
+        if not refers and not named & {"out", "inout"}:
             return
         info = self.ancestor(expr)
         if info is not None:
@@ -323,13 +324,6 @@ class UnionStorage:
                 info,
                 "member-reference-unsupported",
                 "reference helper arguments must preserve overlap with other union views",
-            )
-        layout = self.layout(self.generator.glsl_source_expression_type(expr))
-        if layout is not None:
-            raise self.error(
-                layout["node"],
-                reason="union-reference-unsupported",
-                detail="GLSL copy-in/copy-out cannot preserve overlapping union references",
             )
 
     def helper(self, operation, kind):

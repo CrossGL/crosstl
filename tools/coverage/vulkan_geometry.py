@@ -1,0 +1,168 @@
+"""Validate the input topology and point output of a Vulkan geometry probe."""
+
+import re
+
+from . import vulkan_vertices as vertices
+
+TOPOLOGIES = {
+    "geometry": "points",
+    "geometry-input-lines": "lines",
+    "geometry-input-triangles": "triangles",
+    "geometry-input-lines-adjacency": "lines-adjacency",
+    "geometry-input-triangles-adjacency": "triangles-adjacency",
+}
+
+_MODES = {
+    "points": ("InputPoints", 1),
+    "lines": ("InputLines", 2),
+    "triangles": ("Triangles", 3),
+    "lines-adjacency": ("InputLinesAdjacency", 4),
+    "triangles-adjacency": ("InputTrianglesAdjacency", 6),
+}
+
+
+def _emission(text, definitions, entry_id, output, block):
+    """Prove the position is written before the single emission, including DXC's entry wrapper."""
+    from tests.conformance.interface import InterfaceChanged
+
+    # A single unconditional call is how DXC forwards the entry's input
+    # to the function containing the stream append. Never draw through an
+    # unproven branch or an indirect update of the per-vertex block.
+    bodies = dict(
+        re.findall(r"^\s*(%\w+) = OpFunction (.*?)OpFunctionEnd", text, re.M | re.S)
+    )
+    body = bodies[entry_id]
+    calls = list(re.finditer(r"^.*= OpFunctionCall %\w+ (%\w+).*$", body, re.M))
+    if len(calls) == 1:
+        call = calls[0]
+        body = body[: call.start()] + bodies[call[1]] + body[call.end() :]
+    if re.search(
+        r"\bOp(?:Branch\w*|Switch|FunctionCall|CopyMemory\w*|EmitStreamVertex|Unreachable)\b",
+        body,
+    ):
+        raise vertices.IndirectOutput(
+            "Could not prove a single straight-line geometry emission"
+        )
+
+    written = False
+    emitted = False
+    for line in body.splitlines():
+        op, *args = line.split() or [""]
+        if op == "OpEmitVertex":
+            if not written or emitted:
+                raise InterfaceChanged(
+                    "Expected one geometry point with a written position"
+                )
+            emitted = True
+        if op != "OpStore":
+            continue
+        target, value = args[:2]
+        instruction, operands = definitions[target]
+        if definitions[operands[0]][1][0] != "Output":
+            continue
+        if block:
+            if (
+                instruction not in ("OpAccessChain", "OpInBoundsAccessChain")
+                or len(operands) != 3
+                or operands[1] != output
+                or vertices._output_index(operands[2], definitions) != "0"
+            ):
+                raise vertices.IndirectOutput(
+                    "Expected only a gl_PerVertex position write"
+                )
+        elif target != output:
+            raise vertices.IndirectOutput("Expected a full geometry position write")
+        written = definitions[value][0] != "OpUndef"
+    if not emitted:
+        raise InterfaceChanged("Expected one geometry point emission")
+
+
+def entry(text: str, name: str, language: str) -> str:
+    """Check a validated geometry module before using the fixed inputs and point reader."""
+    from tests.conformance.interface import InterfaceChanged
+
+    entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
+    if len(entries) != 1 or entries[0][0] != "Geometry":
+        raise InterfaceChanged("Expected one geometry shader")
+    _, entry_id, symbol, slots = entries[0]
+    mode, count = _MODES[TOPOLOGIES[name]]
+    required = [mode, "OutputPoints", "OutputVertices 1", "Invocations 1"]
+    modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\w+ (.+)$", text, re.M)
+    if sorted(modes) != sorted(required):
+        raise InterfaceChanged(f"Expected geometry modes {required}")
+    decorations, members, definitions = vertices._annotations(text)
+    interface = set(slots.split())
+    variables = {}
+    for key, (op, words) in definitions.items():
+        if op != "OpVariable" or words[1] in ("Private", "Function"):
+            continue
+        pointer, storage = words[:2]
+        opcode, args = definitions[pointer]
+        # The SPIR-V importer can retain the unused PointSize member of
+        # gl_PerVertex as a separate declaration. It must be outside the
+        # entry interface and absent from every function.
+        if (
+            language == "spirv"
+            and key not in interface
+            and storage == "Output"
+            and decorations.get(key) == ["BuiltIn", "PointSize"]
+            and opcode == "OpTypePointer"
+            and args[0] == "Output"
+            and definitions[args[1]] == ("OpTypeFloat", ["32"])
+            and not re.search(rf"\bOpFunction\b.*{re.escape(key)}\b", text, re.S)
+        ):
+            del decorations[key]
+            continue
+        if (
+            key not in interface
+            or storage not in ("Input", "Output")
+            or storage in variables
+            or opcode != "OpTypePointer"
+            or args[0] != storage
+        ):
+            raise InterfaceChanged(
+                "Expected descriptor-free geometry inputs and outputs"
+            )
+        variables[storage] = (key, args[1])
+    if set(variables) != {"Input", "Output"} or len(interface) != 2:
+        raise InterfaceChanged("Expected one geometry input and one position output")
+    source, array = variables["Input"]
+    op, fields = definitions[array]
+    if (
+        decorations.pop(source, []) != ["Location", "0"]
+        or op != "OpTypeArray"
+        or not vertices._vec4(fields[0], definitions)
+        or definitions[fields[1]][0] != "OpConstant"
+        or definitions[fields[1]][1][1:] != [str(count)]
+    ):
+        raise InterfaceChanged(
+            f"Expected a geometry input vec4[{count}] at location zero"
+        )
+    # rust-gpu retains the tightly packed stride on its private copy of the array.
+    if language == "rust":
+        for key, tag in list(decorations.items()):
+            if (
+                key != array
+                and tag == ["ArrayStride", "16"]
+                and definitions[key] == definitions[array]
+            ):
+                del decorations[key]
+    output, target = variables["Output"]
+    op, fields = definitions[target]
+    block = op == "OpTypeStruct"
+    if block:
+        if decorations.pop(target, []) != ["Block"] or not vertices._per_vertex(
+            fields, definitions
+        ):
+            raise InterfaceChanged("Expected a gl_PerVertex output block")
+        for index, builtin in enumerate(vertices._PER_VERTEX[: len(fields)]):
+            if members.pop((target, str(index)), []) != ["BuiltIn", builtin]:
+                raise InterfaceChanged("Unexpected geometry block member")
+    elif decorations.pop(output, []) != ["BuiltIn", "Position"] or not vertices._vec4(
+        target, definitions
+    ):
+        raise InterfaceChanged("Expected a vec4 geometry position output")
+    if members or decorations:
+        raise InterfaceChanged("Unexpected geometry decoration")
+    _emission(text, definitions, entry_id, output, block)
+    return symbol

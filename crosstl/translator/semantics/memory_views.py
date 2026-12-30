@@ -23,7 +23,12 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from .. import ast as A
-from ..codegen.union_layout import union_alignment, union_size
+from ..codegen.union_layout import (
+    WORD_STORAGE_SIZES,
+    union_alignment,
+    union_size,
+    union_storage_field,
+)
 from .bfloat16 import bfloat16_type
 from .half_matrices import matrix_shape
 from .hub_types import type_from_node
@@ -162,9 +167,9 @@ def lanes_of(shape):
 
 def spelling(shape):
     lanes, scalar = lanes_of(shape), (
-        _scalar_of(shape) if shape.form != "struct" else None
+        _scalar_of(shape) if shape.form not in ("struct", "union") else None
     )
-    if shape.form == "struct":
+    if shape.form == "struct" or (shape.form == "union" and shape.kind):
         return shape.name
     if shape.form == "array" and shape.count:
         return f"{spelling(shape.element)}[{shape.count}]"
@@ -187,6 +192,14 @@ def holds_union(shape):
     )
 
 
+def _union_words(shape):
+    """The shape of the words that a target without unions stores the union ``shape`` as."""
+    if not shape.kind:
+        raise _ViewError(f"union {shape.name}")
+    form = "vector" if shape.lanes > 1 else "scalar"
+    return _Shape(form, "u", max(shape.lanes, 1), source=shape.source)
+
+
 def vector_spelling(shape, lanes):
     """The vector type of ``lanes`` components of the vector ``shape``."""
     return f"{_VECTORS[_scalar_of(shape)]}{lanes}"
@@ -194,6 +207,9 @@ def vector_spelling(shape, lanes):
 
 class _ViewShapes(_Shapes):
     """The shapes of element types, with binary16 matrices as columns of binary16 vectors and all members of unions."""
+
+    # Whether the target stores a union as 32-bit words, where a value of one can be loaded and stored whole.
+    union_words = False
 
     def of(self, type_node, context):
         brain = bfloat16_type(type_node)
@@ -216,6 +232,11 @@ class _ViewShapes(_Shapes):
         size = union_size(struct)
         return _Shape(
             "union",
+            kind=(
+                union_storage_field(struct)
+                if self.union_words and size in WORD_STORAGE_SIZES
+                else ""
+            ),
             lanes=size // 4,
             count=size if size % 4 else 0,
             name=struct.name,
@@ -228,10 +249,11 @@ class _ViewShapes(_Shapes):
 class ViewWords:
     """The word accesses of one lowered program."""
 
-    def __init__(self, program, rules, packed=False, blocks=()):
+    def __init__(self, program, rules, packed=False, blocks=(), union_words=False):
         self.rules, self.packed = rules, packed
         self.blocks = blocks  # The constant blocks declared as ``uvec4`` words.
         self.shapes = _ViewShapes(program, "metal" if rules == "cuda" else rules)
+        self.shapes.union_words = union_words
         self.helpers = {}  # (root, "load" or "store", type) -> (name, text).
         self.names = set()
         self.owners = {}  # The name of several memories -> one of them.
@@ -530,6 +552,8 @@ class ViewWords:
         elif shape.form == "struct":
             for name, member, start in self.members(shape):
                 yield from self._vectors(member, offset + start, f"{path}.{name}")
+        elif shape.form == "union":
+            yield _union_words(shape), offset, f"{path}.{shape.kind}"
         else:
             part, stride, count = self._parts(shape)
             for index in range(count):
@@ -574,6 +598,9 @@ class ViewWords:
         if shape.form == "struct":
             for name, member, start in self.members(shape):
                 yield from self._scalars(member, offset + start, f"{value}.{name}")
+        elif shape.form == "union":
+            words = _union_words(shape)
+            yield from self._scalars(words, offset, f"{value}.{shape.kind}")
         elif lanes_of(shape) == 1:
             yield (*_scalar_of(shape), offset, value)
         else:

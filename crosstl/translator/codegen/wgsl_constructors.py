@@ -176,7 +176,10 @@ class WGSLConstructorMixin:
                 return f"vec{arg_shape[1]}<{element}>({rendered})"
             return rendered
         if self.is_float_vector_abstract_int_argument(arg, element_type):
-            return self.generate_expression(arg)
+            rendered = self.generate_expression(arg)
+            # ``1u`` has a type of its own, which takes a conversion.
+            if not rendered.endswith(("u", "i")):
+                return rendered
         element = self.scalar_type_name(element_type)
         if element not in {None, "bool"} and self.boolean_expression_width(arg) == 1:
             return f"{element}({self.generate_expression(arg)})"
