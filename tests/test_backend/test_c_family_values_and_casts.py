@@ -382,6 +382,11 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
             "namespace n { ( T ) - 1 ; ( U ) - 1 ; } ( T ) - 1 ;",
             [False, True, False],
         ),
+        (
+            "inline namespace v { inline namespace w { using namespace v ; } using namespace w ; } "
+            "namespace n { int T ; ( T ) - 1 ; } ( T ) - 1 ;",
+            [True, None],
+        ),
         ("namespace { namespace n { int T ; } } namespace n { ( T ) - 1 ; }", [None]),
         (
             "namespace { int T ; namespace n { typedef short T ; ( T ) - 1 ; } ( T ) - 1 ; } ( T ) - 1 ;",

@@ -118,12 +118,13 @@ class _Scope:
         """Show the names of the namespace ``scope`` from ``place`` on."""
         self.used.setdefault(id(scope.names), (place, scope))
 
-    def visible(self, place=None):
-        """This scope and the namespaces whose names it shows at ``place``, each once."""
+    def visible(self, place=None, inline=False):
+        """This scope and the namespaces whose names it shows at ``place``, each once, or the ``inline`` ones of them."""
         found, seen = [self], {id(self)}
         for scope in found:
             for at, item in scope.used.values():
-                if id(item) not in seen and (place is None or at < place):
+                shown = item.is_inline if inline else place is None or at < place
+                if shown and id(item) not in seen:
                     seen.add(id(item))
                     found.append(item)
         return found
@@ -331,14 +332,12 @@ class Declarations:
     @staticmethod
     def namespace_in(outer, name, parent):
         """The scope of a block of the namespace ``name`` in ``outer``, or in an inline namespace in it."""
-        within = [outer]
-        for scope in within if name else ():
-            if name in scope.inner:
-                break
-            within += [item for _, item in scope.used.values() if item.is_inline]
-        known = scope.inner.get(name) if name else outer.inner.get(name)
-        if known and scope is not outer:
-            parent = scope
+        known = outer.inner.get(name)
+        if known is None and name:
+            for scope in outer.visible(inline=True):
+                if name in scope.inner:
+                    known, parent = scope.inner[name], scope
+                    break
         block = _Scope("namespace", parent, name)
         if known:
             block.share(known[0])
