@@ -262,6 +262,85 @@ results[id] = value;
 """
 
 
+GROUP_EXIT = """
+shader ExitTile {
+    @binding(0) RWStructuredBuffer<uint> results;
+    shared uint tile[8];
+    compute {
+        layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            uint id = gl_GlobalInvocationID.x;
+            uint lane = gl_LocalInvocationID.x;
+            if (gl_WorkGroupID.x == 0u) {
+                for (uint j = lane; j < 16u; j += 8u) {
+                    if (j >= 13u) { return; }
+                    results[id] += j + 1u;
+                }
+                return;
+            }
+            tile[lane] = id;
+            barrier();
+            results[id] = tile[(lane + 1u) % 8u];
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_whole_workgroup_returns_before_the_other_path_uses_shared_memory(
+    tmp_path, target
+):
+    path = tmp_path / "tile.cgl"
+    path.write_text(GROUP_EXIT)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert FLAG not in code
+    if target == "vulkan":
+        assert code.count("OpControlBarrier") == 1
+    # Lanes 5 through 7 of the first group leave after one column.
+    # The second group exchanges all eight values. Keep two guard words.
+    (words,) = run_code(tmp_path, VALUE_TARGETS[target], code, [("I", [10] * 18)], 2)
+    assert words[:8] == [20, 22, 24, 26, 28, 16, 17, 18]
+    assert words[8:16] == [9, 10, 11, 12, 13, 14, 15, 8]
+    assert words[16:] == [10, 10]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if (lane > 0u) { if (lane >= params.count) { return; } return; }",
+        "uint mode = params.mode; mode += lane; if (mode > 0u) { if (lane >= params.count) { return; } return; }",
+        "if (params.mode > 0u) { if (lane >= params.count) { return; } }",
+        "if (params.mode > 0u) { if (lane >= params.count) { return; } barrier(); return; }",
+        "if (params.mode > 0u) { if (lane >= params.count) { return; } pass_once(lane, 1.0); return; }",
+        *(
+            "for (uint i = 0u; i < 2u; ++i) { if (params.mode > 0u) { "
+            "if (lane >= params.count) { return; } "
+            f"if (params.rounds > 0u) {{ {jump}; }} return; }} }}"
+            for jump in ("break", "continue")
+        ),
+    ],
+    ids=[
+        "divergent",
+        "reassigned",
+        "fallthrough",
+        "inner-barrier",
+        "helper-barrier",
+        "break",
+        "continue",
+    ],
+)
+def test_a_path_can_still_reach_the_barrier(tmp_path, body):
+    code = _translate(
+        tmp_path,
+        "lanes[lane] = 1.0; " + body + " barrier(); results[id] = lanes[0];",
+        "vulkan",
+        PASSES if "pass_once" in body else "",
+    )
+    assert FLAG in code
+    assert "OpControlBarrier" in code
+
+
 def test_functions_with_barriers_are_told_which_invocations_still_run(tmp_path):
     code = _translate(tmp_path, CALLS, "wgsl", PASSES)
     lines = _lines(code)
