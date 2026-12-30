@@ -456,34 +456,43 @@ def test_vulkan_record_paths_of_different_depths_can_share_a_type(tmp_path):
     _validate_spirv(tmp_path, assembly)
 
 
+def test_vulkan_refuses_an_array_of_record_pointers(tmp_path):
+    source = MESH_PARTS.replace("constant Part *parts", "constant Part *parts[2]")
+    with pytest.raises(ArgumentBufferUnsupportedError, match="single read-only"):
+        _translate(tmp_path, source, "vulkan")
+
+
+READ_INDEX = (
+    "uint readIndex(constant Mesh& m, uint j) { return m.parts[j].indices[j]; }"
+)
+
+
 @pytest.mark.parametrize(
-    "old, new, reason",
+    "changes",
     [
-        (
-            "constant Part *parts",
-            "constant Mesh *parts",
-            "recursive argument-buffer pointer",
-        ),
-        ("constant Part *parts", "device Part *parts", "single read-only pointer"),
-        ("constant Part *parts", "constant Part *parts[2]", "single read-only pointer"),
-        ("meshes[i]", "meshes[i++]", "changing index"),
-        ("parts[i/2u]", "parts[i++]", "changing index"),
-        (
-            "meshes[i].parts[i/2u].indices[i]",
-            "uint(meshes[i].parts != nullptr)",
-            "must select a record",
-        ),
+        {
+            "constant Part *parts": "constant Mesh *next; constant Part *parts",
+            "meshes[i].parts": "meshes[i].next->parts",
+        },
+        {"constant Part *parts": "device Part *parts"},
+        {"meshes[i]": "meshes[i++]"},
+        {"parts[i/2u]": "parts[i++]"},
+        {"meshes[i].parts[i/2u].indices[i]": "uint(meshes[i].parts != nullptr)"},
+        {
+            "kernel void": f"{READ_INDEX}\nkernel void",
+            "meshes[i].parts[i/2u].indices[i]": "readIndex(meshes[i], i)",
+        },
     ],
 )
-def test_vulkan_rejects_ambiguous_record_pointers(tmp_path, old, new, reason):
-    with pytest.raises(ArgumentBufferUnsupportedError, match=reason):
-        _translate(tmp_path, MESH_PARTS.replace(old, new), "vulkan")
-
-
-def test_vulkan_refuses_a_nested_record_table_in_a_helper(tmp_path):
-    source = MESH_PARTS.replace(
-        "kernel void",
-        "uint readIndex(constant Mesh& m, uint j) { return m.parts[j].indices[j]; }\nkernel void",
-    ).replace("meshes[i].parts[i/2u].indices[i]", "readIndex(meshes[i], i)")
-    with pytest.raises(ArgumentBufferUnsupportedError, match="in the entry point"):
-        _translate(tmp_path, source, "vulkan")
+def test_vulkan_follows_other_record_pointers_by_address(tmp_path, changes):
+    """No table of starting indices describes these pointers, so the module reads the address that the host stores."""
+    source = MESH_PARTS
+    for old, new in changes.items():
+        assert old in source
+        source = source.replace(old, new)
+    assembly = _translate(tmp_path, source, "vulkan")
+    # A null test reads the address and nothing behind it.
+    is_read = "nullptr" not in source
+    assert ("PhysicalStorageBufferAddresses" in assembly) is is_read
+    assert "OpTypeInt 64 0" in assembly and "_offsets" not in assembly
+    _validate_spirv(tmp_path, assembly)

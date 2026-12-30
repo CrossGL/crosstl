@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import gles_compute
+from . import (
+    gles_compute,
+)
 from . import gles_from_opencl as shared
 from . import gles_opencl_atomics
 from . import gles_opencl_buffers as records
@@ -13,7 +15,13 @@ from . import gles_opencl_ids as ids
 from . import gles_opencl_images as images
 from . import gles_opencl_shared as exchanges
 from . import gles_opencl_uniforms as uniforms
-from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
+from . import (
+    opencl_atomics,
+    opencl_compute,
+    opencl_es_barrier,
+    opencl_es_unsigned,
+    opencl_es_vectors,
+)
 from .model import PAIR
 
 DEVICES = (gles_compute.RUNTIME, opencl_compute.RUNTIME)
@@ -25,6 +33,8 @@ _INDEX = "    uint i = ((uint)(get_global_id(0)));\n"
 
 
 def profile(name):
+    if name == "barrier":
+        return opencl_es_barrier
     if name in opencl_es_unsigned.FUNCTIONS:
         return opencl_es_unsigned
     if name in opencl_es_vectors.FUNCTIONS:
@@ -99,6 +109,12 @@ def _bounded(source, names, name="", *, wide=False, template=None):
             and tuple(names) == records.LAYOUTS[name].inputs
             and records.kernel(source, name, native=False)
         )
+    if name == "barrier":
+        return (
+            not wide
+            and names == ["uin"]
+            and opencl_es_barrier.bounded(source, native=False)
+        )
     if name in exchanges.LANE_PROBES:
         return names == [exchanges.input_name(name, wide)] and exchanges.safe(
             source, name, "opencl", wide, template
@@ -144,10 +160,14 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     if re.search(r"(?<!&)&[\s(]*\bb[0-9]+\[", body):
         return False
     residue = body
+    if name == "unsigned-wraparound" and names == ["iin"]:
+        from . import scalar_operators
+
+        residue = scalar_operators.block_stores(body, name, "b1")
     for slot in range(len(names) + 1):
         residue = re.sub(rf"\bb{slot}\[i\]", "", residue)
     remaining = prefix + "\n" + residue
-    if name in ids.NAMES:
+    if name in ids.BUILTINS:
         remaining = re.sub(
             r"\bget_(?:(?:local|group|global)_id\([012]\)|local_linear_id\(\))",
             "",
@@ -223,7 +243,11 @@ def _submit(queue, source, names, name, started, *, wide):
                 else shared._inputs(names, name, wide=wide, from_es=True)
             )
             words = opencl_compute._dispatch(
-                queue, source, *inputs, grid=ids.grid(name, wide)
+                queue,
+                source,
+                *inputs,
+                local_size=opencl_es_barrier.LANES if check is opencl_es_barrier else 1,
+                grid=ids.grid(name, wide),
             )
     except cl.Error as error:
         if error.code in (

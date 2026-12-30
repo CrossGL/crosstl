@@ -281,6 +281,7 @@ OTHER_NAMES = {
     **_CLUSTERED,
     # The C math functions of CUDA's device library and MSL compute what these methods of a scalar do. glam's
     # Vec3::is_finite tests every element at once, and is_finite_mask each one.
+    "Float::abs_sub": "fdim",
     "Float::exp_m1": "expm1",
     "Float::ln_1p": "log1p",
     # Both methods accept negative bases. Keep these as expressions so rust-gpu's GLSL.std.450 Pow

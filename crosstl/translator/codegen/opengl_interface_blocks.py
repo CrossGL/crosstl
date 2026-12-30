@@ -604,7 +604,8 @@ class OpenGLInterfaceBlockMixin:
                     ]
                     break
         member_names = [name for name in member_names if name]
-        member_map = self.glsl_identifier_map(member_names)
+        # glslang reads ``.length`` as the method of arrays and vectors.
+        member_map = self.glsl_identifier_map(member_names, extra_reserved={"length"})
 
         self.struct_member_name_maps[struct_name] = member_map
         return member_map

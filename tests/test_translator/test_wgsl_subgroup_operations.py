@@ -231,3 +231,38 @@ def test_a_function_that_shadows_a_subgroup_built_in_enables_no_extension():
     assert not uses_subgroups(
         "fn subgroup_size_of(x: u32) -> u32 {\n    return x;\n}\n"
     )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "WaveGetLaneIndex() + WaveGetLaneCount()",
+        "WaveIsFirstLane() ? 1u : 0u",
+        "QuadReadLaneAt(i, i & 3u)",
+        "WaveRotate(i, WaveGetLaneCount() - 1u)",
+    ],
+)
+def test_direct_lane_reads_use_the_builtin_already_passed_to_a_helper(tmp_path, query):
+    code = _translate(
+        tmp_path,
+        f"""
+        shader Queries {{
+            buffer uint* results;
+            uint helper() {{ return WaveGetLaneIndex() + WaveGetLaneCount(); }}
+            compute {{
+                layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+                void main() {{
+                    uint i = gl_GlobalInvocationID.x;
+                    results[i] = helper() + ({query});
+                }}
+            }}
+        }}
+        """,
+    )
+    for builtin in ("subgroup_invocation_id", "subgroup_size"):
+        assert code.count(f"@builtin({builtin})") == 1
+        # An attribute's spelling is not a variable in the function body.
+        assert not re.search(
+            rf"\b{builtin}\b", code.split("fn compute_main(", 1)[1].split("{", 1)[1]
+        )
+    _naga(code, tmp_path)

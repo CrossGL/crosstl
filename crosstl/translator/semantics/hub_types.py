@@ -229,6 +229,8 @@ SAME_AS_ARGUMENTS = frozenset(
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {f"atomic{name}" for name in ("Load", "Add", "Sub", "Min", "Max", "And", "Or")}
+    | {"atomicXor", "atomicExchange", "atomicCompSwap", "atomicCompareExchange"}
     | {
         f"{name}{detail}"
         for name in ("dFdx", "dFdy", "fwidth")
@@ -867,6 +869,8 @@ class TypeScope:
         if name not in _TEXEL_READ_CALLS or not arguments:
             return None
         resource = self.node_type(arguments[0])
+        if resource is None and isinstance(arguments[0], A.FunctionCallNode):
+            resource = self.functions.get(call_name(arguments[0]))
         match = _TEXEL_RESOURCE.fullmatch(str(getattr(resource, "name", "") or ""))
         if match is None:
             return None

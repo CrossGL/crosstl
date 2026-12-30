@@ -15,8 +15,9 @@ from . import gles_opencl_functions
 from . import gles_opencl_ids as ids
 from . import gles_opencl_images as images
 from . import gles_opencl_shared as exchanges
+from . import gles_opencl_squares as narrow
 from . import gles_opencl_uniforms as uniforms
-from . import opencl_atomics, opencl_compute, webgl
+from . import opencl_atomics, opencl_compute, scalar_operators, webgl
 from .model import PAIR, Feature
 
 DEVICES = (opencl_compute.RUNTIME, gles_compute.RUNTIME)
@@ -26,6 +27,25 @@ NOT_SELECTED = "PoCL and the translated ES context were not both selected"
 
 def supports(source, target):
     return source == "opencl" and target == "gles"
+
+
+CONTROL = Feature(
+    "opencl", "control-flow", "control-attribute", None, "OpLoopMerge OpSelectionMerge"
+)
+
+
+def _control_samples():
+    """Exercise each loop bound and both selections with exact dyadic inputs."""
+    import numpy as np
+
+    from .execution import THREADS
+
+    lane = np.arange(THREADS, dtype=np.int32)
+    k = lane - 16
+    f = ((lane * 13 % 64).astype(np.float32) - 32) * 0.25
+    # 0+1+2+3, the low-three-bit trip count, threshold and parity.
+    total = 6 + 8 * (k % 8) + 128 * (k >= 8) + np.where(k % 2, -512, 256)
+    return [f, k], (total + f * 2048).astype(np.float32).view(np.uint32)
 
 
 def _construct(feature):
@@ -53,7 +73,9 @@ COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.LANE_PROBES | RESOUR
 
 
 def _known(feature):
-    if feature.name in calls.GROUPS:
+    if feature.name == "swizzle":
+        category = "type"
+    elif feature.name in calls.GROUPS:
         category = calls.category(feature.name)
     else:
         category = "resource" if feature.name in RESOURCES else "compute"
@@ -84,6 +106,10 @@ def compute_accepts(row):
 def matches(feature, partner):
     if not supports(feature.language, partner.language):
         return False
+    if feature == CONTROL:
+        return partner == replace(CONTROL, language="gles")
+    if feature.name in narrow.NAMES:
+        return narrow.accepts(feature) and partner == replace(feature, language="gles")
     if feature.name in COMPUTE:
         return compute_matches(feature, partner)
     if feature.name in gles_opencl_atomics.OPERATIONS:
@@ -115,6 +141,20 @@ def accepts(row):
     if row.feature.name in COMPUTE:
         return compute_accepts(row)
     native = row.sources[0]
+    if row.feature == CONTROL:
+        return (
+            original(row)
+            and not row.storage_offset
+            and _interface(native, CONTROL.name) is not None
+        )
+    if row.feature.name in narrow.NAMES:
+        return (
+            narrow.accepts(row.feature)
+            and original(row)
+            and not row.storage_offset
+            and opencl_compute._interface(native) == (("iin",), "float")
+            and _per_invocation(opencl_compute._KERNEL.fullmatch(native)[3])
+        )
     if row.feature.name in gles_opencl_atomics.OPERATIONS:
         return gles_opencl_atomics.accepts(row.feature, native, opencl_compute._KERNEL)
     if not (_construct(row.feature) or gles_opencl_functions.accepts(row.feature)):
@@ -122,6 +162,9 @@ def accepts(row):
     if row.feature.category != "function":
         if not row.direct or row.direct.feature != row.feature:
             return False
+        # Validate the extra wraparound stores as fixed per-invocation
+        # blocks. Both workers still receive the original source.
+        native = scalar_operators.block_stores(native, row.feature.name)
         # Only a standalone scalar kernel admits a different expression
         # for an independently checked readback. A program with a prelude
         # must keep every helper and constant, even if the entry alone fits.
@@ -156,6 +199,8 @@ def _per_invocation(body):
 
 
 def _interface(source, name, *, wide=False):
+    if name == "unsigned-wraparound":
+        return opencl_compute._interface(_entry(source), name=name)
     if name in uniforms.GROUPS:
         return uniforms.inputs(name), "float"
     if name in images.GROUPS:
@@ -163,6 +208,29 @@ def _interface(source, name, *, wide=False):
     if name in records.GROUPS:
         layout = records.LAYOUTS[name]
         return layout.inputs, layout.output
+    if name == CONTROL.name:
+        layout = opencl_compute._interface(source)
+        if (
+            wide
+            or layout != (("fin", "iin"), "float")
+            or not source.startswith("__kernel ")
+        ):
+            return None
+        kernel = opencl_compute._KERNEL.fullmatch(source)
+        if kernel[1] != "probe":
+            return None
+        # Recognize only the two specific hints for the address check.
+        # Compile the original source, including both pragmas, unchanged.
+        body = kernel[3]
+        for hint, loop in (
+            ("unroll", "for (int k = 0; k < 4; k++) {"),
+            ("unroll 1", "for (int j = 0; j < (iin[i] & 7); j++) {"),
+        ):
+            directive = f"    #pragma {hint}\n"
+            if body.count(f"{directive}    {loop}\n") != 1:
+                return None
+            body = body.replace(directive, "", 1)
+        return layout if _per_invocation(body) else None
     if name in exchanges.LANE_PROBES:
         return (exchanges.input_name(name, wide),), "float"
     if name in gles_opencl_atomics.CELLS:
@@ -203,6 +271,8 @@ def _interface(source, name, *, wide=False):
 def _count(name):
     from .execution import THREADS
 
+    if name == "unsigned-wraparound":
+        return 4 * THREADS
     if name in uniforms.GROUPS:
         return uniforms.UPLOADS * THREADS
     if name in images.GROUPS:
@@ -235,6 +305,10 @@ def _inputs(names, name, *, wide=False, from_es=False):
         buffers = [operand]
     elif name in records.GROUPS:
         buffers, _ = records.samples(name)
+    elif name == CONTROL.name:
+        buffers, _ = _control_samples()
+    elif name in narrow.NAMES:
+        buffers = [narrow.samples(name)[0]]
     elif name in gles_opencl_functions.FUNCTIONS:
         buffers, _ = gles_opencl_functions.samples(name)
     elif name in gles_opencl_atomics.CELLS:
@@ -249,8 +323,6 @@ def _inputs(names, name, *, wide=False, from_es=False):
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
         f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
         if name in {"unsigned-comparison", "unsigned-division"}:
-            from . import scalar_operators
-
             scalar_operators.seed(name, k, execution.THREADS)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
     return buffers, initial
@@ -276,6 +348,10 @@ def _expected(feature, values, *, wide=False):
     if feature.name in gles_opencl_atomics.OPERATIONS:
         _, _, expected = gles_opencl_atomics.samples(feature.name)
         return np.array_equal(expected, values)
+    if feature == CONTROL:
+        return np.array_equal(_control_samples()[1], values)
+    if feature.name in narrow.NAMES:
+        return np.array_equal(narrow.samples(feature.name)[1], values)
     if feature.category == "function":
         _, expected = gles_opencl_functions.samples(feature.name)
         return np.array_equal(expected, values)
@@ -289,9 +365,7 @@ def scalar_words(feature):
 
     from . import execution
 
-    if feature.name == "unsigned-division":
-        from . import scalar_operators
-
+    if feature.name in ("unsigned-division", "unsigned-wraparound"):
         (samples,), _ = _inputs(("iin",), feature.name)
         return scalar_operators.expected(feature.name, samples, execution.THREADS)
 
@@ -417,6 +491,16 @@ def dispatch(driver, identity, job):
         return _read_es(job, version)
     types = {"iin": "int", "fin": "float", "uin": "uint", "outp": output}
     check = opencl_from_gles.profile(job["feature"]) if job.get("native") else None
+    if check is opencl_from_gles.opencl_es_barrier:
+        if (
+            wide
+            or job["first_binding"] != 0
+            or names != ["uin"]
+            or output != "uint"
+            or not check.bounded(source, native=True)
+        ):
+            return {"unrun": "unverified ES barrier schedule"}
+        return _read_es(job, version, check, groups=1)
     declarations = re.findall(
         r"layout\(std430, binding = (\d+)\) buffer \w+ \{ (\w+) (\w+)\[\]; \};",
         source,
@@ -471,6 +555,7 @@ def dispatch(driver, identity, job):
     if wide:
         address = ids.ES_INDEX if job.get("native") else ids.ES_TRANSLATED_INDEX
     before, index, body = source.partition(address)
+    body = scalar_operators.block_stores(body, job["feature"])
     if (
         not index
         or not before.startswith(version_line)
@@ -482,12 +567,13 @@ def dispatch(driver, identity, job):
     return _read_es(job, version, check)
 
 
-def _read_es(job, version, check=None):
+def _read_es(job, version, check=None, *, groups=None):
     from . import execution
 
     source, names = job["opencl_pair"], job["inputs"]
     name, wide = job["feature"], job.get("wide", False)
-    groups = 32 if name in exchanges.GROUPS else ids.ES_GROUPS
+    if wide:
+        groups = 32 if name in exchanges.GROUPS else ids.ES_GROUPS
     try:
         import moderngl
         import numpy as np
@@ -509,7 +595,7 @@ def _read_es(job, version, check=None):
                 initial.tobytes(),
                 [None],
                 first_binding=job["first_binding"],
-                groups=groups if wide else None,
+                groups=groups,
             )
         except (RuntimeError, moderngl.Error) as error:
             return {"unrun": str(error)}
@@ -587,8 +673,16 @@ def run(items, root):
 
 
 def _native_difference(feature, record):
-    if feature.name in gles_opencl_functions.FUNCTIONS:
-        _, expected = gles_opencl_functions.samples(feature.name)
+    if feature == CONTROL:
+        _, expected = _control_samples()
+    elif (
+        feature.name in narrow.NAMES or feature.name in gles_opencl_functions.FUNCTIONS
+    ):
+        profile = narrow if feature.name in narrow.NAMES else gles_opencl_functions
+        _, expected = profile.samples(feature.name)
+    else:
+        expected = None
+    if expected is not None:
         for index, (want, got) in enumerate(zip(expected, record["words"])):
             if want != got:
                 return f"Word {index}: expected 0x{want:08x}, got 0x{got:08x}. {record['version']}."

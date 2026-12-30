@@ -102,7 +102,6 @@ class MetalFunctionPartsMixin:
             )
         if shader_type in {"vertex", "fragment"}:
             self.validate_graphics_builtin_parameter_types(param_list, shader_type)
-            self.validate_metal_fragment_invocation_density(func, shader_type)
         if shader_type == "compute":
             self.validate_compute_builtin_parameter_types(param_list)
         if shader_type in self.METAL_DERIVATIVE_FREE_FUNCTION_KINDS:

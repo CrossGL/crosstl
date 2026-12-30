@@ -19,11 +19,13 @@ it as an identifier that no program declares, which the target compilers rejecte
 
 from __future__ import annotations
 
+import copy
 import re
 from contextlib import contextmanager
 
 from ..common_ast import (
     BinaryOpNode,
+    BlockNode,
     CastNode,
     DesignatedInitializerNode,
     FunctionCallNode,
@@ -35,42 +37,37 @@ from ..common_ast import (
     VariableNode,
 )
 from .function_templates import template_parameters
+from .integer_types import (
+    BOOL,
+    INT,
+    SIZE,
+    UNSIGNED,
+    TypedText,
+    _NotConstant,
+    binary_result,
+    common_type,
+    converted,
+    integer_type,
+    literal,
+    unary_result,
+    variable_type,
+    wrapped,
+)
 
 __all__ = [
     "IntegerConstants",
+    "assertion_at_import",
     "crossgl_array_extent",
     "declare_enumerators",
     "expression_extent",
     "extent_identifier",
     "fold_integer_constant",
-    "holds_at_import",
+    "integer_expression_type",
     "integral_constant_declaration_value",
     "size_unsized_array_declaration",
     "undeclared_extent_names",
 ]
 
-_INTEGRAL_WORDS = frozenset(
-    {
-        "char",
-        "short",
-        "int",
-        "long",
-        "signed",
-        "unsigned",
-        "size_t",
-        "ptrdiff_t",
-        "int8_t",
-        "int16_t",
-        "int32_t",
-        "int64_t",
-        "uint8_t",
-        "uint16_t",
-        "uint32_t",
-        "uint64_t",
-        "uint",
-        "auto",
-    }
-)
 _UNSIGNED_WORDS = frozenset(
     {"unsigned", "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "uint"}
 )
@@ -104,17 +101,27 @@ _BINARY_PRECEDENCE = {
 }
 _CAST_CALLS = re.compile(
     r"(?:static_cast<\s*)?(?P<type>(?:unsigned\s+|signed\s+)?(?:char|short|int|long(?:\s+long)?)"
-    r"|unsigned|size_t|u?int(?:8|16|32|64)_t)(?:\s*>)?"
+    r"|bool|unsigned|size_t|u?int(?:8|16|32|64)_t)(?:\s*>)?"
 )
 # The largest extent folded: a 32-bit signed int, the widest array index every target takes.
 _MAX_EXTENT = 2**31 - 1
+# Up to here every number type but the smallest holds each integer.
+_MAX_EXACT = 2**24
+
+
+class _VolatileRead(_NotConstant):
+    """The expression reads the ``volatile`` variable that the message names, which no constant can ([expr.const])."""
 
 
 class IntegerConstants:
     """The integral constants in scope where the importer is, by name; ``None`` marks a name that is not one."""
 
+    has_types_only = False
+
     def __init__(self, functions=()):
         self.scopes = [{}]
+        # The names in each scope that are ``volatile`` variables.
+        self.volatile = [set()]
         # The ``constexpr`` functions of the program by their unqualified name, ``None`` for an overloaded one.
         self.functions = {}
         for function in functions or ():
@@ -122,19 +129,28 @@ class IntegerConstants:
                 name = str(getattr(function, "name", "")).rsplit("::", 1)[-1]
                 self.functions[name] = None if name in self.functions else function
 
+    def types_only(self):
+        """The same constants for an operand that is not evaluated, where a call only has a type."""
+        inner = copy.copy(self)
+        inner.has_types_only = True
+        return inner
+
     def new_scope(self):
         """Start a function or class scope that sees the program declarations but no caller locals."""
         inner = IntegerConstants()
         inner.functions = self.functions
         inner.scopes = [self.scopes[0], {}]
+        inner.volatile = [self.volatile[0], set()]
         return inner
 
     def push(self):
         self.scopes.append({})
+        self.volatile.append(set())
 
     def pop(self):
         if len(self.scopes) > 1:
             self.scopes.pop()
+            self.volatile.pop()
 
     @contextmanager
     def record(self, node):
@@ -147,24 +163,40 @@ class IntegerConstants:
         finally:
             self.pop()
 
-    def declare(self, name, value=None):
-        """Record ``name`` in the innermost scope: an ``(int, unsigned)`` value, or ``None`` when it hides one."""
+    def declare(self, name, value=None, kind=None, is_volatile=False):
+        """Record ``name`` in the innermost scope: a value with its type, or ``None`` when it hides one.
+
+        ``kind`` is the integer type of a variable whose value is not known, or ``None``.
+        """
         if isinstance(name, str) and name:
+            self.volatile[-1].discard(name)
+            if is_volatile:
+                self.volatile[-1].add(name)
+            if value is None and kind is not None:
+                value = None, kind
             self.scopes[-1][name] = value
 
-    def lookup(self, name):
+    def declaration(self, name):
+        """The value and the type of ``name``, of which the value can be ``None``, or ``None`` when neither is known."""
         for scope in reversed(self.scopes):
             if name in scope:
                 return scope[name]
         return None
 
+    def lookup(self, name):
+        """The value of the constant ``name`` and its type, or ``None``."""
+        found = self.declaration(name)
+        return None if found is None or found[0] is None else found
+
+    def is_volatile(self, name):
+        for scope, volatile in zip(reversed(self.scopes), reversed(self.volatile)):
+            if name in scope:
+                return name in volatile
+        return False
+
     def declares(self, name):
         """Whether a declaration of ``name`` (a constant, variable, parameter or enumerator) is in scope."""
         return any(name in scope for scope in self.scopes)
-
-
-class _NotConstant(Exception):
-    pass
 
 
 def _literal(number, suffix):
@@ -180,64 +212,7 @@ def _literal(number, suffix):
         value = int(digits, base)
     except ValueError as error:
         raise _NotConstant from error
-    return value, "u" in suffix.lower() or value > _MAX_EXTENT
-
-
-def _binary(op, left, right):
-    (a, a_unsigned), (b, b_unsigned) = left, right
-    unsigned = a_unsigned or b_unsigned
-    if op in ("<<", ">>"):
-        if b < 0 or b >= 64:
-            raise _NotConstant
-        unsigned = a_unsigned
-        value = a << b if op == "<<" else a >> b
-    elif op in ("==", "!=", "<", ">", "<=", ">=", "&&", "||"):
-        if unsigned and (a < 0 or b < 0) and op not in ("&&", "||"):
-            # The usual arithmetic conversions would wrap the negative operand first.
-            raise _NotConstant
-        value = int(
-            {
-                "==": a == b,
-                "!=": a != b,
-                "<": a < b,
-                ">": a > b,
-                "<=": a <= b,
-                ">=": a >= b,
-                "&&": bool(a) and bool(b),
-                "||": bool(a) or bool(b),
-            }[op]
-        )
-        return value, False
-    elif op in ("/", "%"):
-        if b == 0:
-            raise _NotConstant
-        quotient = abs(a) // abs(b)
-        if (a < 0) != (b < 0):
-            quotient = -quotient
-        value = quotient if op == "/" else a - quotient * b
-    else:
-        value = {
-            "+": lambda: a + b,
-            "-": lambda: a - b,
-            "*": lambda: a * b,
-            "&": lambda: a & b,
-            "|": lambda: a | b,
-            "^": lambda: a ^ b,
-        }[op]()
-    if unsigned and value < 0:
-        raise _NotConstant
-    return value, unsigned
-
-
-def _unary(op, operand):
-    value, unsigned = operand
-    if op == "+":
-        return value, unsigned
-    if op == "!":
-        return int(not value), False
-    if unsigned:
-        raise _NotConstant
-    return (-value if op == "-" else ~value), False
+    return literal(value, suffix, is_decimal=base == 10)
 
 
 # The fundamental types of CUDA and HIP on 64-bit Linux and Windows devices; ``long`` differs between them.
@@ -286,8 +261,7 @@ class _TextEvaluator:
         true_value = self.conditional()
         if not self.take_op(":"):
             raise _NotConstant
-        false_value = self.conditional()
-        return true_value if condition[0] else false_value
+        return _chosen(condition, true_value, self.conditional())
 
     def binary(self, minimum):
         left = self.unary()
@@ -299,17 +273,17 @@ class _TextEvaluator:
                 return left
             self.index += 1
             right = self.binary(precedence + 1)
-            left = _binary(op, left, right)
+            left = binary_result(op, left, right)
 
     def unary(self):
         token = self.peek()
         if token is not None and token.group("op") in ("-", "+", "~", "!"):
             self.index += 1
-            return _unary(token.group("op"), self.unary())
+            return unary_result(token.group("op"), self.unary())
         return self.primary()
 
-    def size_of_type(self):
-        """The bytes of the fundamental type in ``sizeof(unsigned int)``."""
+    def size(self):
+        """The bytes of the type or of the constant in ``sizeof(unsigned int)``."""
         words = []
         if not self.take_op("("):
             raise _NotConstant
@@ -319,6 +293,12 @@ class _TextEvaluator:
                 raise _NotConstant
             words.append(token.group("name"))
             self.index += 1
+        if len(words) == 1 and self.constants is not None:
+            known = self.constants.declaration(words[0])
+            if known is not None and known[1] is not None:
+                return known[1].size
+            if self.constants.declares(words[0]):
+                raise _NotConstant
         kinds = [word for word in words if word in _TYPE_SIZES]
         if not kinds and set(words) <= {"unsigned", "signed"} and words:
             return _TYPE_SIZES["int"]
@@ -346,9 +326,9 @@ class _TextEvaluator:
         if name is None:
             raise _NotConstant
         if name in ("true", "false"):
-            return int(name == "true"), False
+            return int(name == "true"), BOOL
         if name == "sizeof":
-            return self.size_of_type(), True
+            return self.size(), SIZE
         function = getattr(self.constants, "functions", {}).get(
             name.rsplit("::", 1)[-1]
         )
@@ -359,17 +339,65 @@ class _TextEvaluator:
                     raise _NotConstant
                 arguments.append(self.conditional())
             return _call_value(function, arguments, self.constants)
-        value = self.constants.lookup(name) if self.constants is not None else None
+        value = None
+        if self.constants is not None:
+            # Of an operand that is not evaluated, only the type counts.
+            only_type = getattr(self.constants, "has_types_only", False)
+            find = self.constants.declaration if only_type else self.constants.lookup
+            value = find(name)
+            if value is None and self.constants.is_volatile(name):
+                raise _VolatileRead(name)
         if value is None:
             raise _NotConstant
         return value
 
 
-def _cast_unsigned(type_text):
-    words = set(str(type_text).replace("<", " ").replace(">", " ").split())
-    if not words or not words <= (_INTEGRAL_WORDS | {"static_cast"}) - {"auto"}:
+def integer_expression_type(text, kinds):
+    """The type of the integer expression ``text`` whose names have the types ``kinds``, or ``None``."""
+    constants = IntegerConstants()
+    for name, kind in kinds.items():
+        constants.declare(name, kind=kind)
+    try:
+        return _TextEvaluator(text, constants.types_only()).evaluate()[1]
+    except (_NotConstant, RecursionError):
+        return None
+
+
+def _unqualified(text):
+    return " ".join(
+        word for word in str(text).split() if word not in _DECLARATION_QUALIFIERS
+    )
+
+
+def _chosen(condition, true_value, false_value):
+    """The value of ``c ? a : b``, whose type both operands give ([expr.cond])."""
+    kinds = true_value[1], false_value[1]
+    if None in kinds:
+        if condition[0] is None:
+            raise _NotConstant
+        return _of_unknown_type((true_value if condition[0] else false_value)[0])
+    kind = kinds[0] if kinds[0] == kinds[1] else common_type(*kinds)
+    value = None
+    if condition[0] is not None:
+        value = (true_value if condition[0] else false_value)[0]
+    return wrapped(value, kind), kind
+
+
+def _of_unknown_type(value):
+    """The constant ``value`` that is converted to a type that is not known, which can be a ``float``."""
+    if value is None or not 0 <= value <= _MAX_EXACT:
         raise _NotConstant
-    return bool(words & _UNSIGNED_WORDS)
+    return value, None
+
+
+def _typed_value(text, constants):
+    """The constant that ``text`` gives with the type of its template parameter."""
+    known = _TextEvaluator(text, constants).evaluate()
+    kind = integer_type(_unqualified(text.vtype))
+    if kind is not None:
+        return wrapped(known[0], kind), kind
+    # The type of an enumerator is known with its name, and that of another value is not.
+    return known if re.match(r"[A-Za-z_:]", text) else (known[0], None)
 
 
 def _call_value(function, arguments, constants):
@@ -377,6 +405,11 @@ def _call_value(function, arguments, constants):
 
     Its body may declare constants, test them with ``if`` and return. Anything else is not evaluated.
     """
+    if constants.has_types_only:
+        kind = integer_type(_unqualified(function.return_type))
+        if kind is None:
+            raise _NotConstant
+        return None, kind
     parameters = function.params or []
     if len(parameters) != len(arguments) or function.body is None:
         raise _NotConstant
@@ -387,23 +420,50 @@ def _call_value(function, arguments, constants):
             if isinstance(argument, tuple)
             else _evaluate_node(argument, constants)
         )[0]
-        inner.declare(parameter.name, _converted(value, parameter.vtype))
+        # A parameter in a HIP program is a dictionary.
+        is_node = not isinstance(parameter, dict)
+        name = parameter.name if is_node else parameter.get("name")
+        text = parameter.vtype if is_node else parameter.get("type")
+        known = converted(value, _unqualified(text))
+        if known[0] is None:
+            raise _NotConstant
+        if _is_volatile(text, getattr(parameter, "qualifiers", None)):
+            inner.declare(name, kind=known[1], is_volatile=True)
+        else:
+            inner.declare(name, known)
     result = _returned(function.body, inner)
     if result is None:
         raise _NotConstant
-    return _converted(result[0], function.return_type)
+    return converted(result[0], _unqualified(function.return_type))
 
 
-def _converted(value, type_text):
-    words = [
-        word for word in str(type_text).split() if word not in _DECLARATION_QUALIFIERS
-    ]
-    if words == ["bool"]:
-        return int(bool(value)), False
-    unsigned = _cast_unsigned(" ".join(words))
-    if not (0 if unsigned else -_MAX_EXTENT) <= value <= _MAX_EXTENT:
+def _is_volatile(vtype, qualifiers=None):
+    return "volatile" in (*str(vtype).split(), *map(str, qualifiers or ()))
+
+
+def _first_value(node, constants):
+    """The value of the variable ``node``, which nothing that :func:`_returned` evaluates can change."""
+    if node.value is None:
         raise _NotConstant
-    return value, unsigned
+    try:
+        value, kind = _evaluate_node(node.value, constants)
+    except _NotConstant:
+        if "&" not in str(node.vtype):
+            raise
+        value, kind = None, None
+    if value is None:
+        if "&" not in str(node.vtype):
+            raise _NotConstant
+        # It names an object without a read of its value.
+        kind = _evaluate_node(node.value, constants.types_only())[1]
+    if _unqualified(str(node.vtype).replace("&", " ")) != "auto":
+        kind = variable_type(node.vtype)
+    if kind is None:
+        raise _NotConstant
+    if value is None or _is_volatile(node.vtype, getattr(node, "qualifiers", None)):
+        # A read of it is no constant ([expr.const]), and its type is still known.
+        return None, kind
+    return int(value != 0) if kind == BOOL else wrapped(value, kind), kind
 
 
 def _returned(statements, constants):
@@ -414,10 +474,25 @@ def _returned(statements, constants):
         if isinstance(statement, VariableNode):
             value = integral_constant_declaration_value(statement, constants)
             if value is None:
-                raise _NotConstant
-            constants.declare(statement.name, value)
+                value = _first_value(statement, constants)
+            constants.declare(
+                statement.name,
+                value,
+                is_volatile=_is_volatile(
+                    statement.vtype, getattr(statement, "qualifiers", None)
+                ),
+            )
+        elif isinstance(statement, BlockNode):
+            # Also an ``if`` that declares a variable.
+            constants.push()
+            value = _returned(statement.statements, constants)
+            constants.pop()
+            if value is not None:
+                return value
         elif isinstance(statement, IfNode) and not statement.if_chain:
             taken = _evaluate_node(statement.condition, constants)[0]
+            if taken is None:
+                raise _NotConstant
             branch = statement.if_body if taken else statement.else_body
             constants.push()
             value = None if branch is None else _returned(branch, constants)
@@ -430,30 +505,39 @@ def _returned(statements, constants):
 
 
 def _evaluate_node(node, constants):
+    if isinstance(node, TypedText):
+        return _typed_value(node, constants)
     if isinstance(node, str):
         return _TextEvaluator(node, constants).evaluate()
     if isinstance(node, BinaryOpNode):
         if node.op not in _BINARY_PRECEDENCE:
             raise _NotConstant
-        return _binary(
-            node.op,
-            _evaluate_node(node.left, constants),
-            _evaluate_node(node.right, constants),
-        )
+        left = _evaluate_node(node.left, constants)
+        if node.op in ("&&", "||") and left[0] is not None:
+            if bool(left[0]) == (node.op == "||"):
+                # The other operand is not evaluated.
+                return int(bool(left[0])), BOOL
+        return binary_result(node.op, left, _evaluate_node(node.right, constants))
     if isinstance(node, UnaryOpNode):
         if node.op not in ("-", "+", "~", "!"):
             raise _NotConstant
-        return _unary(node.op, _evaluate_node(node.operand, constants))
+        return unary_result(node.op, _evaluate_node(node.operand, constants))
     if isinstance(node, TernaryOpNode):
         condition = _evaluate_node(node.condition, constants)
-        branch = node.true_expr if condition[0] else node.false_expr
-        return _evaluate_node(branch, constants)
+        if condition[0] is None:
+            raise _NotConstant
+        taken, other = node.true_expr, node.false_expr
+        if not condition[0]:
+            taken, other = other, taken
+        taken = _evaluate_node(taken, constants)
+        try:
+            other = _evaluate_node(other, constants.types_only())
+        except _NotConstant:
+            other = None, None
+        return _chosen((1, BOOL), taken, other)
     if isinstance(node, CastNode):
         value, _ = _evaluate_node(node.expression, constants)
-        unsigned = _cast_unsigned(node.target_type)
-        if unsigned and value < 0:
-            raise _NotConstant
-        return value, unsigned
+        return converted(value, _unqualified(node.target_type))
     if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
         function = getattr(constants, "functions", {}).get(
             node.name.strip().rsplit("::", 1)[-1]
@@ -462,34 +546,47 @@ def _evaluate_node(node, constants):
             return _call_value(function, node.args or [], constants)
         if len(node.args or []) != 1:
             raise _NotConstant
+        if node.name == "sizeof":
+            if isinstance(node.args[0], TypedText) or not isinstance(node.args[0], str):
+                kind = _evaluate_node(node.args[0], constants.types_only())[1]
+                if kind is None:
+                    raise _NotConstant
+                return kind.size, SIZE
+            return _evaluate_node(f"sizeof({node.args[0]})", constants)
         match = _CAST_CALLS.fullmatch(node.name.strip())
         if match is None:
             raise _NotConstant
         value, _ = _evaluate_node(node.args[0], constants)
-        unsigned = _cast_unsigned(match.group("type"))
-        if unsigned and value < 0:
-            raise _NotConstant
-        return value, unsigned
+        return converted(value, match.group("type"))
     raise _NotConstant
 
 
 def fold_integer_constant(expression, constants):
-    """The ``(value, unsigned)`` of an integral constant expression (text or CUDA/HIP AST), else ``None``."""
+    """The value and its type (:mod:`.integer_types`) of an integral constant expression (text or CUDA/HIP AST), else ``None``."""
     try:
-        return _evaluate_node(expression, constants)
+        folded = _evaluate_node(expression, constants)
     except (_NotConstant, RecursionError):
         return None
+    return None if folded[0] is None else folded
 
 
-def holds_at_import(name, arguments, constants):
-    """Whether ``name(arguments)`` is a ``static_assert`` whose condition is known to be true here.
+def assertion_at_import(name, arguments, constants, refuse):
+    """``"true"`` or ``"false"`` where ``name(arguments)`` is a ``static_assert`` whose condition is known here.
 
-    Its condition may name ``constexpr`` locals and call ``constexpr`` functions, which CrossGL has no word for.
+    Its condition may name ``constexpr`` locals and call ``constexpr`` functions, which CrossGL has no word for. It has
+    none for ``volatile`` either, so ``refuse(reason)`` is called for a condition that reads such a variable.
     """
     if name != "static_assert" or not arguments:
-        return False
-    folded = fold_integer_constant(arguments[0], constants)
-    return folded is not None and folded[0] != 0
+        return None
+    try:
+        value = _evaluate_node(arguments[0], constants)[0]
+    except _VolatileRead as error:
+        return refuse(
+            f"static_assert reads the volatile variable '{error}', which is not a constant"
+        )
+    except (_NotConstant, RecursionError):
+        return None
+    return None if value is None else "true" if value else "false"
 
 
 def integral_constant_declaration_value(node, constants):
@@ -502,20 +599,16 @@ def integral_constant_declaration_value(node, constants):
     if "*" in vtype or "&" in vtype or "[" in vtype or "<" in vtype:
         return None
     words = set(vtype.split()) | qualifiers
-    if not {"const", "constexpr"} & words:
+    if not {"const", "constexpr"} & words or "volatile" in words:
         return None
-    type_words = set(vtype.split()) - _DECLARATION_QUALIFIERS
-    if not type_words or not type_words <= _INTEGRAL_WORDS | {"bool"}:
+    declared = _unqualified(vtype)
+    if declared != "auto" and integer_type(declared) is None:
         return None
     folded = fold_integer_constant(value, constants)
-    if folded is None:
-        return None
-    if "bool" in type_words:
-        return int(folded[0] != 0), False
-    unsigned = bool(type_words & _UNSIGNED_WORDS)
-    if unsigned and folded[0] < 0:
-        return None
-    return folded[0], unsigned or (folded[1] and "auto" in type_words)
+    if folded is None or declared == "auto":
+        return folded
+    known = converted(folded[0], declared)
+    return None if known[0] is None else known
 
 
 def declare_enumerators(constants, node):
@@ -526,8 +619,8 @@ def declare_enumerators(constants, node):
     """
     if getattr(node, "is_scoped", False):
         return
-    unsigned = "unsigned" in str(getattr(node, "underlying_type", None) or "")
-    previous = (-1, unsigned)
+    kind = integer_type(getattr(node, "underlying_type", None) or "")
+    known, previous = {}, (-1, kind or INT)
     for member in getattr(node, "members", None) or []:
         if isinstance(member, tuple):
             name, value = member
@@ -536,15 +629,27 @@ def declare_enumerators(constants, node):
         if value is not None:
             folded = fold_integer_constant(value, constants)
         elif previous is not None:
-            folded = (previous[0] + 1, previous[1])
+            folded = previous[0] + 1, previous[1]
         else:
             folded = None
-        if folded is not None:
-            folded = (folded[0], unsigned)
-            if unsigned and folded[0] < 0:
-                folded = None
+        if folded is not None and kind is None and folded[1] is None:
+            folded = None
+        if folded is not None and not (kind or folded[1]).holds(folded[0]):
+            folded = None
+        elif folded is not None and kind is not None:
+            folded = folded[0], kind
         constants.declare(name, folded)
-        previous = folded
+        known[name] = previous = folded
+    if kind is None:
+        # Outside of the enumeration its enumerators promote to the first of these types that holds all of them.
+        kinds = [
+            kind
+            for kind in (INT, UNSIGNED)
+            if all(item is not None and kind.holds(item[0]) for item in known.values())
+        ]
+        for name, folded in known.items():
+            if folded is not None:
+                constants.declare(name, (folded[0], kinds[0]) if kinds else None)
 
 
 def extent_identifier(size, prefix):

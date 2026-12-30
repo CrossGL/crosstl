@@ -18,8 +18,8 @@ from .entry_captures import visible_in_helpers
 from .enum_utils import sanitize_type_name
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
+    generic_call_roots,
     generic_function_parameters,
-    iter_function_nodes,
     raise_unresolved_generic_function_call,
 )
 from .slang_projected_compare import SLANG_PROJECTED_COMPARE_FORMS
@@ -62,9 +62,7 @@ class SlangProgramSymbolsMixin:
 
     def reject_unsupported_generic_functions(self, ast_node):
         """Reject generic functions before emitting non-compilable Slang code."""
-        functions = list(iter_function_nodes(ast_node)) + list(
-            (self.generic_function_specializations or {}).values()
-        )
+        functions = generic_call_roots(self, ast_node)
         unresolved = collect_unresolved_generic_function_call_names(self, functions)
         if unresolved:
             raise_unresolved_generic_function_call(self, unresolved[0], "Slang")
