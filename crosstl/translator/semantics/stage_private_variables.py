@@ -81,6 +81,9 @@ _CONSTANT_INITIALIZER_TARGETS = frozenset({"wgsl", "vulkan", "spirv"})
 # Targets that write a private variable before the functions its initializer may call.
 _DECLARED_FIRST_TARGETS = TARGETS - _HELPER_ONLY_TARGETS - {"slang", "cuda", "hip"}
 
+# Targets that write a private variable before the constant buffers its initializer may read.
+_BLOCKS_LAST_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+
 _SCALAR_NAMES = frozenset({"bool", "int", "uint", "float", "half", "double"})
 _SIZED_SCALAR = re.compile(r"u?int(?:8|16|32|64)_t|float(?:16|32|64)_t")
 _PRIVATE_QUALIFIERS = frozenset({"static"})
@@ -242,13 +245,16 @@ def assign_global_values_in_entry_points(program, target) -> int:
     take no call or variable in such an initializer at all. Each entry point first calls a function that assigns the
     values instead, in the order of the declarations, and so does a hull shader's patch constant function, which runs on its own. A
     variable whose initializer reads a moved one moves with it.
+
+    ``static const float2 texel = 1.0 / size;`` for a member ``size`` of a constant buffer is a constant only in HLSL:
+    it becomes such a variable for every target.
     """
     target = str(target or "").lower()
-    constant_only = target in _CONSTANT_INITIALIZER_TARGETS
-    if not isinstance(program, A.ShaderNode) or not (
-        constant_only or target in _DECLARED_FIRST_TARGETS
-    ):
+    if not isinstance(program, A.ShaderNode):
         return 0
+    constant_only = target in _CONSTANT_INITIALIZER_TARGETS
+    # The other generators initialize a private variable where the entry point starts, but not a constant.
+    constants_only = not constant_only and target not in _DECLARED_FIRST_TARGETS
     first = _first_functions(program)
     if not first:
         # Nothing in a library would set the values, so the generators answer for its initializers.
@@ -262,8 +268,13 @@ def assign_global_values_in_entry_points(program, target) -> int:
     functions = {function.name for function in iter_functions(program)}
     # The names an initializer may read where it stands.
     readable = _constant_names(program)
+    runtime = _runtime_names(program, readable)
+    if constants_only and not runtime:
+        return 0
     if not constant_only:
         readable |= _module_names(program)
+    if target in _BLOCKS_LAST_TARGETS:
+        readable -= _constant_block_names(program)
     assignments = []
     for variable in variables:
         value = getattr(variable, "initial_value", None)
@@ -274,12 +285,17 @@ def assign_global_values_in_entry_points(program, target) -> int:
             and _is_private(variable, structs, aliases)
         ):
             continue
-        if not _reads_values(value, readable, functions):
+        if not (constant and _names_any(value, runtime)) and (
+            constants_only
+            and not assignments
+            or not _reads_values(value, readable, functions)
+        ):
             continue
         variable.initial_value = None
         variable.is_mutable = True
         variable.qualifiers = ["static"]
         readable.discard(variable.name)
+        runtime.add(variable.name)
         assignments.append(
             A.ExpressionStatementNode(
                 A.AssignmentNode(A.IdentifierNode(variable.name), value, "=")
@@ -317,6 +333,43 @@ def _first_functions(program):
         for function in iter_functions(program)
         if function.name in named and all(function is not entry for entry in entries)
     ]
+
+
+def _runtime_names(program, constants):
+    """The variables, blocks and block members of ``program`` that are no ``constants``, with the functions that read
+    one of them."""
+    functions = [
+        function
+        for function in iter_functions(program)
+        if getattr(function, "name", None)
+    ]
+    declared = {
+        getattr(node, "name", None)
+        for field in ("constants", "structs")
+        for node in getattr(program, field, None) or []
+    }
+    names = _module_names(program) - constants - declared
+    names -= {function.name for function in functions}
+    if not names:
+        return names
+    pending = True
+    while pending:
+        pending = [
+            function
+            for function in functions
+            if function.name not in names
+            and _names_any(getattr(function, "body", None), names)
+        ]
+        names.update(function.name for function in pending)
+    return names
+
+
+def _names_any(node, names):
+    """Whether an identifier in ``node`` is one of ``names``."""
+    return node is not None and any(
+        isinstance(inner, A.IdentifierNode) and inner.name in names
+        for inner in _walk(node)
+    )
 
 
 def _reads_values(node, constants, functions):
@@ -472,17 +525,24 @@ def _member_type(member):
     return None
 
 
+def _constant_block_names(program):
+    """The names of ``program``'s constant buffers and their members, which hold a value only while a shader runs."""
+    blocks = list(getattr(program, "cbuffers", None) or [])
+    for stage in _stages(program):
+        blocks.extend(getattr(stage, "local_cbuffers", None) or [])
+    return {
+        name
+        for block in blocks
+        for node in (block, *(getattr(block, "members", None) or []))
+        if (name := getattr(node, "name", None))
+    }
+
+
 def _module_names(program):
-    names = set()
+    names = _constant_block_names(program)
     for field in ("global_variables", "constants", "functions", "structs"):
         for node in getattr(program, field, None) or []:
             names.add(getattr(node, "name", None))
-    for cbuffer in getattr(program, "cbuffers", None) or []:
-        names.add(getattr(cbuffer, "name", None))
-        names.update(
-            getattr(member, "name", None)
-            for member in getattr(cbuffer, "members", None) or []
-        )
     names.discard(None)
     return names
 

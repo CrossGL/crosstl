@@ -107,6 +107,8 @@ class SpirvTypeConstantMixin:
         self.stage_global_variables = {}
         self.local_variables = {}
         self.named_constants = {}
+        # The constant that each immutable array or structure variable of the module starts with.
+        self.module_constant_values = {}
         self.named_constant_debug_ids = set()
         self.resource_alias_variables = set()
         self.variable_value_types = {}

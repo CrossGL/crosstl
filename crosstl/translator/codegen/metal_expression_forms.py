@@ -511,7 +511,7 @@ class MetalExpressionFormMixin:
         if (
             layout_member is not None
             and layout_member.read_conversion
-            and layout_member.array_count is None
+            and not layout_member.dimensions
         ):
             return f"{layout_member.read_conversion}({obj}.{expr.member})"
         return f"{obj}.{expr.member}"
