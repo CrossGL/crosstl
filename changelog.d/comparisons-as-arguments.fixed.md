@@ -1,0 +1,2 @@
+- HLSL, Slang and CrossGL sources that pass two comparisons, as in `f(a < b, c > (d))` or `bool2(p.x < 0, p.y > (1 - e))`, translate. They were read as a call of a template `a<b, c>` and refused. A name declared as a variable, a parameter or a member is compared now.
+- A structure member called `length` gets another name in OpenGL output, because GLSL compilers read `p.length` as the method of an array.

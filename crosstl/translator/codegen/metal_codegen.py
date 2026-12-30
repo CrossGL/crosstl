@@ -168,11 +168,6 @@ from .stage_utils import (
 )
 from .type_query_memo import scoped_type_query
 
-FRAGMENT_INVOCATION_DENSITY_CAPABILITIES = (
-    "glsl.extension.GL_EXT_fragment_invocation_density",
-    "glsl.builtin.gl_FragSizeEXT",
-)
-
 # The value types of an MSL colour attachment output: a scalar or a vector of up to four components.
 METAL_COLOR_ATTACHMENT_TYPE = re.compile(
     r"(?:float|half|int|uint|short|ushort|char|uchar)[234]?"
@@ -1907,23 +1902,6 @@ class MetalCodeGen(
         restore_metal_function_state(self, previous_function_state)
 
         return self.drop_unused_ray_bindings(func, code + "}\n\n")
-
-    def validate_metal_fragment_invocation_density(self, func, shader_type):
-        if shader_type != "fragment":
-            return
-        for reachable_func in self.metal_reachable_functions(func):
-            if self.function_uses_metal_fragment_invocation_density(reachable_func):
-                raise UnsupportedMetalFeatureError(
-                    "gl_FragSizeEXT",
-                    (
-                        "Metal target does not expose a fragment invocation density "
-                        "or fragment-size input equivalent for "
-                        "GL_EXT_fragment_invocation_density / gl_FragSizeEXT; keep "
-                        "this shader on a target with fragment density builtins or "
-                        "specialize the density path before Metal generation."
-                    ),
-                    missing_capabilities=FRAGMENT_INVOCATION_DENSITY_CAPABILITIES,
-                )
 
     def validate_metal_kernel_derivatives(self, func, shader_type):
         """Refuse derivatives reached from a Metal ``kernel``, ``mesh`` or ``object`` function.

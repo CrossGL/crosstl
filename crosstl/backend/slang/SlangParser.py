@@ -5,6 +5,7 @@ import re
 from crosstl.translator.loop_controls import hinted_loop, source_loop_attribute
 from crosstl.translator.refusals import SlangSyntaxError
 
+from ...translator.declared_values import names_a_value
 from ..import_refusals import SlangImportRefused
 from .slang_classes import NewNode
 from .slang_descriptor_handles import handle_type
@@ -4266,6 +4267,9 @@ class SlangParser:
             return False
         if self.generic_expression_suffix_crosses_boundary(suffix_end):
             return False
+        if any(token[0] == "COMMA" for token in self.tokens[self.pos : suffix_end]):
+            if names_a_value(self.tokens, self.pos - 1):
+                return False  # ``f(a < b, c > (d))``
         if self.tokens[suffix_end][0] == "COLON":
             return (
                 suffix_end + 1 < len(self.tokens)

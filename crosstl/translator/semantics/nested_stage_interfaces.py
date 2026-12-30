@@ -71,6 +71,7 @@ __all__ = [
     "assign",
     "copies_of",
     "flatten_nested_stage_interfaces",
+    "interface_type_names",
     "member_place",
     "replace_returns",
     "split_member",
@@ -142,6 +143,31 @@ def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
             if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
                 interfaces.separate_mesh_outputs(stage)
     interfaces.release_members()
+
+
+def interface_type_names(program, without=frozenset()):
+    """The names of the types that the entry points of ``program`` take and return, but for the stages ``without``."""
+    entries = [
+        (getattr(stage, "entry_point", None), getattr(stage, "stage", None))
+        for stage in stages(program)
+    ]
+    entries += [
+        (function, _function_stage(function))
+        for function in getattr(program, "functions", None) or []
+        if isinstance(function, A.FunctionNode) and _function_stage(function)
+    ]
+    # A mesh, hull, domain or geometry entry point takes its structures in arrays, patches and streams.
+    return {
+        name
+        for function, stage in entries
+        if isinstance(function, A.FunctionNode)
+        and normalize_stage_name(stage) not in without
+        for kind in [
+            function.return_type,
+            *(parameter.param_type for parameter in function.parameters or []),
+        ]
+        for name in _type_names(kind)
+    }
 
 
 def _refuse(place, reason, target):
@@ -476,25 +502,7 @@ class StageInterfaces:
         """Remove the semantics of the structures that were flattened, where no entry point takes them any more."""
         if not self.visited:
             return
-        entries = [
-            getattr(stage, "entry_point", None) for stage in stages(self.program)
-        ]
-        entries += [
-            function
-            for function in getattr(self.program, "functions", None) or []
-            if isinstance(function, A.FunctionNode) and _function_stage(function)
-        ]
-        # A mesh, hull, domain or geometry entry point takes its structures in arrays, patches and streams.
-        taken = {
-            name
-            for function in entries
-            if isinstance(function, A.FunctionNode)
-            for kind in [
-                function.return_type,
-                *(parameter.param_type for parameter in function.parameters or []),
-            ]
-            for name in _type_names(kind)
-        }
+        taken = interface_type_names(self.program)
         # An entry point that keeps a nested structure reads the semantics in the inner ones.
         structs = {struct.name: struct for struct in iter_structs(self.program)}
         found = list(taken)

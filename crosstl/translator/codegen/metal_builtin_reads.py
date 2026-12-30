@@ -24,10 +24,9 @@ The names below have no Metal equivalent and are refused with
 
 * the GL_NV_shader_sm_builtins identifiers of the GPU core and warp slot (``gl_SMIDNV``, ``gl_WarpIDNV``,
   ``gl_SMCountNV``, ``gl_WarpsPerSMNV``) and the device-group index ``gl_DeviceIndex``;
-* the fragment inputs of conservative rasterization (``gl_FullyCoveredEXT``) and fragment density
-  (``gl_FragInvocationCountEXT``), and GL_AMD_shader_explicit_vertex_parameter's two-weight and pull-model
-  barycentrics (``gl_BaryCoordSmoothAMD`` and the others), which MSL's three-weight ``[[barycentric_coord]]`` does
-  not give in AMD's parameterization;
+* the fragment input of conservative rasterization (``gl_FullyCoveredEXT``) and
+  GL_AMD_shader_explicit_vertex_parameter's two-weight and pull-model barycentrics (``gl_BaryCoordSmoothAMD`` and the
+  others), which MSL's three-weight ``[[barycentric_coord]]`` does not give in AMD's parameterization;
 * the NV viewport-mask and per-view outputs and the per-primitive shading rate ``gl_PrimitiveShadingRateEXT``.
 
 In functions a fragment entry point calls, ``gl_ClipDistance`` and ``gl_CullDistance`` (MSL fragment functions take
@@ -79,9 +78,6 @@ _UNSUPPORTED = {
     ),
     "gl_FullyCoveredEXT": (
         "MSL has no input telling a fragment function that the primitive covers its whole pixel"
-    ),
-    "gl_FragInvocationCountEXT": (
-        "MSL has no fragment-density invocation count; Metal varies the shading rate with host rasterization rate maps"
     ),
     "gl_PrimitiveShadingRateEXT": (
         "MSL has no per-primitive shading rate; Metal varies the shading rate with host rasterization rate maps"

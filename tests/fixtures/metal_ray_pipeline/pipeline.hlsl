@@ -56,7 +56,7 @@ void Nothing(inout Payload p)
 void TriangleShade(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
 {
     p.color = shade(PrimitiveIndex() + 10 * InstanceID() + 100 * GeometryIndex(), a.barycentrics)
-        + float3(HitKind(), InstanceIndex(), RayTMin());
+        + float3(HitKind(), InstanceIndex(), RayTMin()) + TriangleObjectPositions().p1 * 0.25;
     p.distance = RayTCurrent();
     if (p.depth < 1) {
         Payload q = { float3(0, 0, 0), 0, p.depth + 1, 0 };

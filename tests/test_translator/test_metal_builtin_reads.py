@@ -128,7 +128,6 @@ def test_aliases_take_the_canonical_builtins(tmp_path):
         ("vertex", "gl_WarpsPerSMNV"),
         ("compute", "gl_DeviceIndex"),
         ("fragment", "gl_FullyCoveredEXT"),
-        ("fragment", "gl_FragInvocationCountEXT"),
         ("fragment", "gl_BaryCoordSmoothAMD"),
         ("fragment", "gl_BaryCoordPullModelAMD"),
         ("vertex", "gl_ViewportMaskNV"),

@@ -9,6 +9,7 @@ from ..ast import (
 )
 from .vocabulary import (
     PARAMETER_QUALIFIER_TOKEN_TYPES,
+    POINTER_SUFFIXES,
     RESOURCE_MEMORY_QUALIFIER_NAMES,
     VARIABLE_QUALIFIER_NAMES,
     VARIABLE_QUALIFIER_TOKEN_TYPES,
@@ -329,7 +330,7 @@ class ParserVariableDeclarationMixin:
             self.advance_over_type()
 
             if (
-                self.current_token[0] in {"MULTIPLY", "BITWISE_AND"}
+                self.current_token[0] in POINTER_SUFFIXES
                 and not self.pointer_suffix_starts_declaration()
             ):
                 return False
@@ -406,7 +407,7 @@ class ParserVariableDeclarationMixin:
     def pointer_suffix_starts_declaration(self):
         """Return whether pointer/reference suffix lookahead forms a declaration."""
         offset = 0
-        while self.peek(offset)[0] in {"MULTIPLY", "BITWISE_AND"}:
+        while self.peek(offset)[0] in POINTER_SUFFIXES:
             token_type = self.peek(offset)[0]
             offset += 1
             if token_type == "BITWISE_AND" and self.peek(offset)[0] == "MUT":
@@ -429,7 +430,7 @@ class ParserVariableDeclarationMixin:
 
     def advance_over_pointer_suffix(self):
         """Advance over pointer/reference suffix tokens in type lookahead."""
-        while self.current_token[0] in {"MULTIPLY", "BITWISE_AND"}:
+        while self.current_token[0] in POINTER_SUFFIXES:
             token_type = self.current_token[0]
             self.eat(token_type)
             if token_type == "BITWISE_AND" and self.current_token[0] == "MUT":

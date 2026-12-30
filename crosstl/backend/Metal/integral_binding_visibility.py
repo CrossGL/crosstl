@@ -96,7 +96,16 @@ class IntegralBindingTable(dict):
         """
         if not self._indexable:
             return None
+        # Initializers pass a set of identifiers. A literal needs no lookup.
+        if type(names) is set and not names:
+            return {}
         if self._position is not None and position < self._position:
+            # Don't rewind through thousands of declarations to look up a
+            # name this source doesn't declare. Names may be an iterator.
+            if names is not None:
+                names = [name for name in names if name in self]
+                if not names:
+                    return {}
             self._reset_sweep()
         self._position = position
         self._advance(position)
@@ -117,21 +126,29 @@ class IntegralBindingTable(dict):
 
     def _advance(self, position: int) -> None:
         order = self._order
+        cursor = self._cursor
+        count = len(order)
         changed = set()
-        while (
-            self._cursor < len(order)
-            and order[self._cursor][1].declaration_position <= position
-        ):
-            index, binding = order[self._cursor]
+        while cursor < count:
+            index, binding = order[cursor]
+            if binding.declaration_position > position:
+                break
+            cursor += 1
+            # An earlier function may have finished before the first use.
+            # Its locals cannot become visible until the next sweep.
+            if binding.scope_end <= position:
+                continue
             self._stacks.setdefault(index, []).append(binding)
             if binding.scope_start > position:
                 heapq.heappush(self._events, (binding.scope_start, index))
             heapq.heappush(self._events, (binding.scope_end, index))
             changed.add(index)
-            self._cursor += 1
+        self._cursor = cursor
         while self._events and self._events[0][0] <= position:
             _, index = heapq.heappop(self._events)
             changed.add(index)
+        if not changed:
+            return
         for index in sorted(changed):
             stack = self._stacks.get(index, [])
             # Positions only grow within a sweep, so a closed scope stays closed.

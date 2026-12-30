@@ -3,7 +3,6 @@
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.wgsl_stage_io import WGSLStageIOUnsupportedError
 from tools.coverage import validators
 
 ATTRIBUTES = """struct I { nointerpolation float2 a : TEXCOORD0; float4 p : SV_Position; };
@@ -43,10 +42,13 @@ def test_linear_weights(tmp_path):
     assert "@builtin(barycentric_no_perspective)" in code
 
 
-def test_both_kinds_of_weights_are_refused(tmp_path):
+def test_both_kinds_of_weights(tmp_path):
+    """WGSL gives a shader one of the two kinds, and the linear weights follow from the other."""
     source = GLSL % "gl_BaryCoordEXT + gl_BaryCoordNoPerspEXT"
-    with pytest.raises(WGSLStageIOUnsupportedError, match="takes one of the two"):
-        _translate(tmp_path, source, ".frag")
+    code = _translate(tmp_path, source, ".frag")
+    assert "@builtin(barycentric)" in code
+    assert "barycentric_no_perspective" not in code
+    assert "crossgl_linear_barycentrics(" in code
 
 
 @pytest.mark.parametrize("target", ["wgsl", "opengl", "vulkan"])

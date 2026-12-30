@@ -37,6 +37,10 @@ class HipLiteralMixin:
         else:
             return str(node)
 
+    def visit_TypedText(self, node):
+        """The value of a template parameter, which a function that is made from the template has in its place."""
+        return node.crossgl(self.generic_visit(str(node)))
+
     def normalize_cpp_numeric_literal(self, value):
         integer_literal = self.CPP_INTEGER_LITERAL.match(value)
         if integer_literal:

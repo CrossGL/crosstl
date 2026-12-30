@@ -11,7 +11,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
-from crosstl.translator.semantics import MetalRayDispatchUnsupportedError
 from tests.conformance.corpus import checks
 
 PAYLOAD = "struct Payload { float3 color; float distance; };\n"
@@ -399,19 +398,6 @@ def closest_hit(body):
 )
 def test_what_metal_cannot_express_is_refused(tmp_path, source, reason):
     assert reason in refusal(tmp_path, source)
-
-
-def test_vertex_positions_of_the_hit_triangle_are_refused(tmp_path):
-    source = """#version 460
-#extension GL_EXT_ray_tracing : require
-#extension GL_EXT_ray_tracing_position_fetch : require
-layout(location = 0) rayPayloadInEXT vec3 color;
-void main() { color = gl_HitTriangleVertexPositionsEXT[0]; }
-"""
-    message = refusal(
-        tmp_path, source, "shader.rchit", MetalRayDispatchUnsupportedError
-    )
-    assert "gl_HitTriangleVertexPositionsEXT" in message and "target metal" in message
 
 
 def test_a_program_with_its_own_function_table_traces_itself(tmp_path):
