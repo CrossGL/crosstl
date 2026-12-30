@@ -635,6 +635,13 @@ class MetalReferenceAliasMixin:
         return spans
 
     def _mask_comments_and_literals(self, code: str) -> str:
+        """``code`` with a blank for each character of a comment or literal, line ends apart."""
+        analysis = self._source_analysis(code)
+        if analysis.masked is None:
+            analysis.masked = self._blank_comments_and_literals(code)
+        return analysis.masked
+
+    def _blank_comments_and_literals(self, code: str) -> str:
         """Blank each span in runs, preserving source offsets without a list of every character."""
         spans = self._find_comment_and_literal_spans(code)
         if not spans:
