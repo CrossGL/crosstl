@@ -50889,8 +50889,8 @@ def test_metal_materialization_reuses_defaulted_zero_argument_helper(tmp_path):
         }
 
         [[kernel]] void launch(device uint* out [[buffer(0)]]) {
-            constexpr int explicit_bytes = get_bytes_per_pack<8>();
-            constexpr int default_bytes = get_bytes_per_pack();
+            int explicit_bytes = get_bytes_per_pack<8>();
+            int default_bytes = get_bytes_per_pack();
             out[0] = explicit_bytes + default_bytes;
         }
         """).strip()
