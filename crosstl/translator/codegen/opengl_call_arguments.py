@@ -106,17 +106,15 @@ class OpenGLCallArgumentMixin:
             and "IdentifierNode" in str(expression.__class__)
         ):
             name = getattr(expression, "name", None)
-            pointer_array = self.glsl_storage_pointer_aliases().get(name)
-            if pointer_array is not None and pointer_array.get("kind") == (
-                "storage-pointer-array"
-            ):
-                source_element_type = pointer_array.get(
-                    "source_element_type"
-                ) or pointer_array.get("element_type")
-                extent = pointer_array.get("extent")
+            binding = self.glsl_storage_pointer_aliases().get(name)
+            if binding is not None and binding.get("kind") == ("storage-pointer-array"):
+                source_element_type = binding.get("source_element_type") or binding.get(
+                    "element_type"
+                )
+                extent = binding.get("extent")
                 if source_element_type and isinstance(extent, int) and extent > 0:
                     return f"{self.type_name_string(source_element_type)}*[{extent}]"
-            return (
+            known = (
                 self.local_variable_source_types.get(name)
                 or self.local_variable_types.get(name)
                 or self.glsl_constant_types.get(name)
@@ -124,6 +122,16 @@ class OpenGLCallArgumentMixin:
                 or self.global_variable_types.get(name)
                 or self.glsl_builtin_identifier_result_type(name)
             )
+            if known is None and binding and binding.get("kind") == "storage-pointer":
+                # Specialization removes this parameter. Calls forwarded by
+                # its helper still need the original pointer type to choose
+                # between overloads with different pointees.
+                element = binding.get("view_element_type") or binding.get(
+                    "source_element_type"
+                )
+                if element:
+                    return f"{self.type_name_string(element)}*"
+            return known
         if isinstance(expression, ArrayAccessNode):
             pointer_view_plan = self.glsl_fixed_array_vector_pointer_view_access_plan(
                 expression
@@ -509,7 +517,22 @@ class OpenGLCallArgumentMixin:
             "param_type",
             getattr(parameter, "vtype", None),
         )
-        return self.glsl_function_type_match_score(actual_type, parameter_type)
+        score = self.glsl_function_type_match_score(actual_type, parameter_type)
+        if score is not None:
+            return score
+
+        # Storage specialization can bind a whole structured buffer to a
+        # pointer to its first element. Prefer a direct buffer match (8),
+        # and never convert the element type to make an overload fit.
+        if self.structured_buffer_type_name(actual_type) in {
+            "StructuredBuffer",
+            "RWStructuredBuffer",
+        }:
+            pointee = self.glsl_storage_pointer_pointee_type(parameter)
+            element = self.structured_buffer_source_element_type(actual_type)
+            if self.glsl_addressed_element_type_match_score(element, pointee):
+                return 7
+        return None
 
     def glsl_function_type_match_score(self, actual_type, parameter_type):
         if actual_type is None or parameter_type is None:
