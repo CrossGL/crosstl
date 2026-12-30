@@ -7,7 +7,7 @@ from ....translator.float_limit_constants import float_limit_constant
 from ....translator.integer_literals import integer_literal_parts
 from ....translator.semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
 from ....translator.standard_constants import standard_math_constant
-from ..array_members import array_data_pointer
+from ..array_members import array_data_pointer, returned_array
 from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
 from ..builtin_operator_operands import builtin_integer_result
 from ..generic_call_return_types import (
@@ -1087,6 +1087,9 @@ class MetalExpressionTypeMixin:
         if isinstance(expr, TextureSampleNode):
             return self.metal_texture_method_result_type(expr.texture, "sample")
         if isinstance(expr, MethodCallNode):
+            returned = returned_array(self, expr)
+            if returned is not None:
+                return returned[1]
             data = array_data_pointer(self, expr)
             if data is not None:
                 return self.expression_metal_type(data)

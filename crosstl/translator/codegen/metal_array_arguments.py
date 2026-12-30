@@ -166,6 +166,30 @@ class MetalArrayArguments:
             "conversion to a C array parameter"
         )
 
+    def conditional_arms(self, expr, true_code, false_code):
+        """The arms of ``c ? a : b`` between an ``array<T, N>`` value and a C array, both as pointers to elements."""
+        codegen = self.codegen
+        arms = [(expr.true_expr, true_code), (expr.false_expr, false_code)]
+        held = [codegen.metal_expression_is_value_array(arm) for arm, _code in arms]
+        if held[0] == held[1]:
+            return true_code, false_code
+        element = _array_parts(
+            codegen.type_name_string(
+                codegen.expression_result_type(arms[held.index(True)][0])
+            )
+        )
+        if element is None:
+            return true_code, false_code
+        if "[" in element[0]:
+            code = codegen.refuse_lowering(
+                "conditional between a nested array<array<T, M>, N> and a C array: Metal converts neither to the other"
+            )
+            return code, code
+        return tuple(
+            f"{code}.data()" if value else code
+            for value, (_arm, code) in zip(held, arms)
+        )
+
     def _needs_copy(self, arg, parameter):
         """An array literal, an array outside thread storage, or a read-only array bound to a mutable parameter.
 
@@ -299,6 +323,9 @@ class MetalArrayArguments:
         element_type, extent = parts
         if isinstance(expr, ArrayLiteralNode):
             values = list(expr.elements or [])
+            if len(values) < extent:
+                # The elements that a list leaves out are zero, in Metal as well ([dcl.init.aggr]/7).
+                return self._listed(func_name, values, element_type) or "{}"
             if len(values) != extent:
                 return codegen.refuse_lowering(
                     f"array literal argument to '{func_name}': the parameter holds {extent} elements and the "
@@ -311,6 +338,10 @@ class MetalArrayArguments:
                 f"array argument to '{func_name}': Metal passes this array as a thread copy built element by "
                 "element, which evaluates the argument once per element, and this argument has effects"
             )
+        return self._listed(func_name, values, element_type)
+
+    def _listed(self, func_name, values, element_type):
+        codegen = self.codegen
         rendered = []
         for value in values:
             if "[" in element_type:
