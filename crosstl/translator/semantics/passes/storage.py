@@ -16,6 +16,7 @@ from ..block_words import lay_out_blocks_in_words
 from ..bool_storage import legalize_bool_storage
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
+from ..call_argument_order import order_call_arguments
 from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_buffer_values import wrap_constant_buffer_values
@@ -41,6 +42,7 @@ from ..packed_members import refuse_unplaced_packed_members
 from ..padded_layouts import legalize_buffer_layouts
 from ..per_vertex_inputs import settle_per_vertex_inputs
 from ..placed_block_members import pad_placed_block_members
+from ..private_union_alignment import align_private_unions
 from ..push_constant_layouts import mark_push_constant_layouts
 from ..storage_blocks import normalize_spirv_storage_blocks
 from ..structured_layouts import StructuredLayoutUnsupportedError
@@ -114,6 +116,7 @@ def run(program, report, entry_point=None) -> None:
     lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)
+    order_call_arguments(program, report.target)
     lower_buffer_arrays(program, report.target)
     settle_std140_blocks(program, report.target)
     split_block_tails(program, report.target)
@@ -148,3 +151,4 @@ def run(program, report, entry_point=None) -> None:
     copy_written_array_parameters(program, report.target)
     copy_written_stage_inputs(program, report.target)
     settle_per_vertex_inputs(program, report.target)
+    align_private_unions(program, report.target)

@@ -9,7 +9,46 @@ import pytest
 
 from demos.integrations.mlx.portable_host import slice_capacity_workloads as proof
 from demos.integrations.mlx.portable_host import verify_slice_updates as verifier
+from demos.integrations.mlx.portable_host.copy_layout import (
+    destination_indices,
+    launch_regions,
+)
 from demos.integrations.mlx.portable_host.runtime import BOOLEAN_GUARD, COPY_GUARD
+
+
+def split_evidence(target, base, update, strides):
+    """Construct the receipts from the host's region planner."""
+    current = np.zeros_like(base)
+    events = []
+    for source in (base, update):
+        layout = proof.small.copies.metadata(source, strides, 0, False, base)
+        regions = launch_regions(source.shape, layout["sourceStrides"], strides, 0)
+        for shape, origin, offset in regions:
+            before = proof.small.copies.words(np, current) + COPY_GUARD
+            count = math.prod(shape) if source is base else 1
+            data = source.reshape(-1)[origin : origin + count]
+            block = (
+                data.reshape(shape) if source is base else np.broadcast_to(data, shape)
+            )
+            addresses = {**layout, "shape": shape, "destinationOffset": offset}
+            current.flat[list(destination_indices(addresses))] = block.ravel()
+            event = proof.small.copy_event(
+                np, target, block, current, strides, offset, bool(events)
+            )
+            event["copyMetadata"]["sourceStrides"] = layout["sourceStrides"]
+            event["inputs"] = {
+                name + ("Buffer" if target == "opengl" else ""): {
+                    "dtype": "uint32",
+                    "shape": [len(values)],
+                    "values": values,
+                }
+                for name, values in (
+                    ("src", proof.small.copies.words(np, data)),
+                    ("dst", before),
+                )
+            }
+            events.append(event)
+    return events
 
 
 def evidence(case, target):
@@ -17,6 +56,8 @@ def evidence(case, target):
     base = root[1:-1]
     output = proof.reference(np, case)
     strides = [stride // base.itemsize for stride in output.strides]
+    if case["layout"] in proof.COPY_TAILS:
+        return split_evidence(target, base, update, strides)
     events = [proof.small.copy_event(np, target, base, base, strides)]
     normalized = [part.indices(size) for part, size in zip(region, base.shape)]
     destination = [stride * step for stride, (_, _, step) in zip(strides, normalized)]
@@ -96,6 +137,43 @@ def test_large_slice_evidence_preserves_each_intermediate_allocation(case, targe
     proof.validate_case(case, evidence(case, target), target)
 
 
+def test_split_copy_checks_the_tail_origin_and_each_preserved_destination():
+    case = {"dtype": "float32", "operation": "replace", "layout": "copy-z"}
+    trace = evidence(case, "metal")
+    first, tail, patch, last = trace
+    assert [event["workgroupCount"] for event in trace] == [
+        [1, 1, 65535],
+        [1, 1, 1],
+        [1, 1, 65535],
+        [1, 1, 1],
+    ]
+    assert tail["copyMetadata"]["destinationOffset"] == 131070
+    for damaged in (trace[:-1], trace + [last], [tail, first, patch, last]):
+        with pytest.raises(ValueError, match="Slice capacity"):
+            proof.validate_case(case, damaged, "metal")
+
+    # Each fault is isolated, even when the final destination still matches.
+    uploads = tail["inputs"]
+    stale = first["inputs"]["src"]["values"][:2]
+    assert uploads["src"]["values"] != stale
+    overwritten = tail["copyValues"].copy()
+    overwritten[0] ^= 1
+    for changed in (
+        {"copyMetadata": {**tail["copyMetadata"], "destinationOffset": 0}},
+        {"copyMetadata": {**tail["copyMetadata"], "preserveDestination": False}},
+        {"workgroupCount": [1, 1, 65536]},
+        {"inputs": {**uploads, "src": {**uploads["src"], "values": stale}}},
+        {"inputs": {**uploads, "dst": first["inputs"]["dst"]}},
+        {"copyValues": overwritten},
+        {"copyValues": [float(tail["copyValues"][0]), *tail["copyValues"][1:]]},
+        {"copyGuardWords": [0, *COPY_GUARD[1:]]},
+    ):
+        with pytest.raises(ValueError, match="Slice capacity"):
+            proof.validate_case(
+                case, [first, {**tail, **changed}, patch, last], "metal"
+            )
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -148,7 +226,8 @@ def test_large_slice_evidence_rejects_incomplete_or_changed_batches(fault):
 
 def test_capacity_workloads_cover_all_storage_types_and_operations():
     cases = list(proof.cases())
-    assert len(cases) == 16
+    assert len(cases) == 19
+    assert {case["layout"] for case in cases[16:]} == {"copy-x", "copy-y", "copy-z"}
     assert {case["dtype"] for case in cases} == set(proof.small.copies.STORAGE_DTYPES)
     assert {case["operation"] for case in cases} == {*proof.small.METHODS, "replace"}
     assert {case["count"] for case in cases if "count" in case} == {65535, 65536, 65537}

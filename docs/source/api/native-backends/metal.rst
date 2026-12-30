@@ -201,8 +201,8 @@ side-effecting operands and the unchanged MLX Sign kernel.
 .. automodule:: crosstl.backend.Metal.parsing.primary
    :members:
 
-.. automodule:: crosstl.backend.Metal.MetalCrossGLCodeGen
+.. automodule:: crosstl.backend.Metal.crossgl_codegen.support
    :members:
 
-.. automodule:: crosstl.backend.Metal.crossgl_codegen.support
+.. automodule:: crosstl.backend.Metal.MetalCrossGLCodeGen
    :members:

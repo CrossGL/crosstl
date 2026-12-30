@@ -135,3 +135,87 @@ def test_buffer_elements_remain_read_only_when_used_as_arguments(tmp_path):
     )
     with pytest.raises(ValueError, match="read-only"):
         _opencl(tmp_path, source, "glsl-es")
+
+
+_CHAIN = _ES.replace("grow(inout", "step1(inout").replace(
+    "void main()",
+    """
+void mid(inout float y, int a) { step1(y, a); }
+void grow(inout float t, int h) { mid(t, h); }
+void main()""",
+)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_two_forwarding_calls_keep_the_buffer_address(tmp_path, saved):
+    code = _opencl(tmp_path, _CHAIN, "glsl-es", saved)
+    for name, parameter in (("grow", "t"), ("mid", "y"), ("step1", "x")):
+        assert code.count(f"void {name}(__global float* {parameter},") == 2
+    assert "mid(&(*t), h)" in code
+    assert "step1(&(*y), a)" in code
+    _without_generic_addresses(code)
+
+
+def test_forwarded_arguments_follow_the_actual_parameter(tmp_path):
+    source = _PROGRAM.replace(
+        "void main()",
+        """
+    void forward(out uint dst, inout uint src) { bump(src, dst); }
+    void main()""",
+    )
+    code = _opencl(tmp_path, source % "forward(localWords[0], words[i++]);")
+    assert code.count("void forward(__local uint* dst, __global uint* src)") == 2
+    assert code.count("void bump(__global uint* x, __local uint* y)") == 2
+    assert code.count("i++") == 1
+    _without_generic_addresses(code)
+
+
+@pytest.mark.parametrize("extra", ["grow", "mid", "step1"])
+def test_mixed_reference_stays_generic_downstream_only(tmp_path, extra):
+    source = _CHAIN.replace(
+        "grow(dst[i], 3);", f"float p = dst[i]; {extra}(p, 3); dst[i] = p;"
+    )
+    code = _opencl(tmp_path, source, "glsl-es")
+    space = "__global "
+    for name in ("grow", "mid", "step1"):
+        if name == extra:
+            space = ""
+        assert code.count(f"void {name}({space}float*") == 2
+
+
+def test_private_local_shadowing_a_parameter_does_not_forward_it(tmp_path):
+    source = _CHAIN.replace("mid(t, h);", "if (h > 0) { float t = 1.0; mid(t, h); }")
+    code = _opencl(tmp_path, source, "glsl-es")
+    assert code.count("void grow(__global float* t,") == 2
+    assert code.count("void mid(float* y,") == 2
+    assert code.count("void step1(float* x,") == 2
+    _without_generic_addresses(code)
+
+
+def test_uncalled_forwarder_cannot_promise_a_global_address(tmp_path):
+    # The unused helper's definition must still type check.
+    source = _CHAIN.replace(
+        "void main()", "void unused(inout float z) { step1(z, 5); }\nvoid main()"
+    )
+    code = _opencl(tmp_path, source, "glsl-es")
+    assert code.count("void unused(float* z)") == 2
+    assert code.count("void mid(__global float* y,") == 2
+    assert code.count("void step1(float* x,") == 2
+
+
+@pytest.mark.parametrize("second", ["words[i]", "s", "localWords[1]"])
+def test_all_forwarding_paths_must_agree_before_specializing(tmp_path, second):
+    source = _PROGRAM.replace(
+        "    void bump",
+        """
+    void left(inout uint r) { join2(r); }
+    void join2(inout uint z) { uint sink; bump(z, sink); }
+    void right(inout uint r) { join2(r); }
+    void bump""",
+    )
+    code = _opencl(tmp_path, source % f"left(words[i]); right({second});")
+    space = "__global " if second == "words[i]" else ""
+    assert code.count(f"void join2({space}uint* z)") == 2
+    assert code.count(f"void bump({space}uint* x, uint* y)") == 2
+    if space:
+        _without_generic_addresses(code)

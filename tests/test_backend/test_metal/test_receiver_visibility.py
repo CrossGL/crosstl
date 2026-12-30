@@ -148,3 +148,59 @@ kernel void second(device float* out [[buffer(0)]]) {
     assert [item.declaration_position for item in found] == [
         item.declaration_position for item in declarations
     ]
+
+
+def test_qualified_receiver_keeps_the_whole_type_and_parameter_scope():
+    source = """
+void work(thread const ::math :: lanes::Value &parameter, int n = f(g(1))) {
+    ::math::lanes::Value local = f(g(1));
+    local.get();
+    parameter.get();
+}
+void next() {}
+"""
+    preprocessor = MetalPreprocessor()
+    found = preprocessor._find_receiver_declarations(source)
+    (parameter,) = found["parameter"]
+    (local,) = found["local"]
+    assert parameter.declared_type == "::math :: lanes::Value"
+    assert parameter.raw_type_text == "thread const ::math :: lanes::Value&"
+    assert parameter.type_position == source.index("::math")
+    assert parameter.scope_end == source.index("}")
+    assert local.declared_type == "::math::lanes::Value"
+    assert local.scope_end == parameter.scope_end
+    for name, wanted in (("local", local), ("parameter", parameter)):
+        position = source.index(name + ".get")
+        assert (
+            preprocessor._visible_receiver_declaration_at(source, name, position)
+            == wanted
+        )
+        assert (
+            preprocessor._visible_receiver_declaration_at(
+                source, name, source.index("next")
+            )
+            is None
+        )
+
+
+def test_qualifier_prefixes_and_comments_do_not_split_receiver_names():
+    source = """
+void f(device api::Cell * __restrict__ cells);
+void g() {
+    api::Cell const_buffer;
+    api::Cell threadgroup_state;
+    long_type_name_from_a_template::Cell a[2];
+    // api::Cell hidden;
+    return call(a[0]);
+}
+"""
+    found = MetalPreprocessor()._find_receiver_declarations(source)
+    (cells,) = found["cells"]
+    assert cells.scope_end == source.index(";")
+    assert cells.raw_type_text == "device api::Cell* __restrict__"
+    for name in ("const_buffer", "threadgroup_state"):
+        (declaration,) = found[name]
+        assert declaration.declared_type == "api::Cell"
+    assert found["a"][0].declared_type == "long_type_name_from_a_template::Cell"
+    assert "hidden" not in found
+    assert "call" not in found

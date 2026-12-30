@@ -163,7 +163,7 @@ def dispatch(queue, job, name, started):
         if (
             job.get("wide")
             or job["named"] not in opencl_named.LANGUAGES
-            or not opencl_named.bounded(source, names)
+            or not opencl_named.bounded(source, names, language=job["named"])
         ):
             return {"unrun": "unverified OpenCL named arguments or storage indexing"}
         return _submit(queue, source, names, name, started, wide=False)

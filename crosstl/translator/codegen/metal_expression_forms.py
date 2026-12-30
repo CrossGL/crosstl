@@ -33,6 +33,7 @@ from .generic_struct_utils import (
     struct_constructor_fields,
 )
 from .hlsl_buffer_block_increments import metal_buffer_block_increment
+from .metal_atomic_addresses import metal_component_address
 from .metal_comparison_signs import (
     metal_sign_matched_comparison_operands,
 )
@@ -271,6 +272,10 @@ class MetalExpressionFormMixin:
             if element is not None and element[1]:
                 # The address is the storage's, not that of a converted copy.
                 return f"&{element[0]}"
+        if operator == "&":
+            component = metal_component_address(self, expr.operand)
+            if component is not None:
+                return component
         operand = self.generate_unary_operand(expr.operand)
         if operator in {"++", "--"}:
             byte_update = self.metal_narrow_integer_update_expression(
@@ -525,6 +530,9 @@ class MetalExpressionFormMixin:
             expr,
             self.generate_expression(expr.true_expr),
             self.generate_expression(expr.false_expr),
+        )
+        true_code, false_code = self.metal_array_arguments.conditional_arms(
+            expr, true_code, false_code
         )
         condition = self.generate_expression(expr.condition)
         # `?:` is right-associative: an unparenthesized conditional

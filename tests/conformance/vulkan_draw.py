@@ -1,4 +1,4 @@
-"""Vulkan fixtures for fragment stages with no bound resources."""
+"""Vulkan fixtures for graphics stages with no bound resources."""
 
 import json
 
@@ -184,9 +184,10 @@ def stage(
     standard_samples=False,
     route="",
     capture=None,
+    geometry=None,
     draw_parameters=False,
 ):
-    """Stage validated modules. Entry names the vertex stage only for capture draws."""
+    """Stage validated modules. Entry names the probe stage, all fixed stages use main."""
     if runtime.adapter != "vulkan":
         raise ValueError("A Vulkan draw requires a Vulkan runtime")
     directory.mkdir(parents=True)
@@ -211,6 +212,7 @@ def stage(
                 standard_samples=standard_samples,
                 route=route,
                 capture=str(capture) if capture is not None else None,
+                geometry=str(geometry) if geometry is not None else None,
                 draw_parameters=draw_parameters,
             )
         )

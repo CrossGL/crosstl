@@ -263,3 +263,52 @@ def test_triangle_hit_attributes_are_declared_for_a_hit_shader(tmp_path, name, t
     if verdict["verdict"] == "unavailable":
         pytest.skip("no metal checker installed")
     assert verdict["verdict"] == "accepted", verdict.get("log", "")
+
+
+@pytest.mark.parametrize(
+    "name, source, expression",
+    [
+        (
+            "shader.rcall",
+            """#version 460
+#extension GL_EXT_ray_tracing : require
+layout(location=0) callableDataInEXT vec3 color;
+void main() {
+    vec2 tile = vec2(gl_LaunchIDEXT / 8);
+    color = vec3(tile, 1);
+}
+""",
+            "float2((crossgl_ray.launch_id / 8).xy)",
+        ),
+        (
+            "shader.rgen",
+            GLSL_TRACED_PAYLOAD.replace(
+                "ivec2(gl_LaunchIDEXT.xy)", "ivec2(gl_LaunchIDEXT / 16)"
+            ),
+            "int2((crossgl_ray.launch_id / 16).xy)",
+        ),
+        (
+            "size.rcall",
+            """#version 460
+#extension GL_EXT_ray_tracing : require
+layout(location=0) callableDataInEXT vec3 color;
+void main() {
+    vec2 size = vec2(gl_LaunchSizeEXT);
+    float x = float(gl_LaunchIDEXT);
+    color = vec3(size, x);
+}
+""",
+            "float2(crossgl_ray.launch_size.xy)",
+        ),
+    ],
+)
+def test_narrow_ray_launch_vectors_after_arithmetic(tmp_path, name, source, expression):
+    code = translate(tmp_path, name, source)
+    assert expression in code
+    if name == "size.rcall":
+        assert "float(crossgl_ray.launch_id.x)" in code
+    artifact = tmp_path / "out.metal"
+    artifact.write_text(code, encoding="utf-8")
+    verdict = checks.check(artifact, "metal", ["compute"])
+    if verdict["verdict"] != "unavailable":
+        assert verdict["verdict"] == "accepted", verdict.get("log", "")

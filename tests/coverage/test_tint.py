@@ -510,3 +510,59 @@ def test_all_wgsl_workgroup_array_probes_run_in_both_directions(monkeypatch):
     for result in checked:
         assert result.runtime == "webgpu-vulkan", result.unrun
         assert result.outcome == "supported", result.detail
+
+
+@pytest.mark.skipif(not validators.available("wgsl"), reason="naga and Tint required")
+def test_webgpu_sampling_checks_texels_bias_and_depth(monkeypatch):
+    from tools.coverage import wgsl_samples
+
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    rows = [
+        run(feature, "wgsl")
+        for feature in wgsl_samples.PROBES.values()
+        for run in (runner.run_input, runner.run_output)
+    ]
+    for row in rows:
+        assert row.outcome == "supported" and row.sources, row.detail or row.unrun
+    measured, used = execution.run(rows)
+    if all("no Vulkan adapter" in row.unrun for row in measured):
+        pytest.skip(measured[0].unrun)
+    assert used == ["webgpu-vulkan"]
+    assert not execution.idle(measured)
+    for row in measured:
+        assert row.runtime == used[0], row.unrun
+        assert row.outcome == "supported", row.detail
+
+    # Use independent, valid shaders with the round trip's exact binding layout.
+    # A lost bias can return the right value for a constant-coordinate probe.
+    faults = {
+        "textureSample": ("tex, smp, uv)", "tex, smp, uv.yx)"),
+        "textureSampleBias": ("2.0 * floor(uv.x * 2.0) - 1.0", "0.0"),
+        "textureSampleCompare": ("uv, uv.x)", "uv, 0.0)"),
+    }
+    for row in rows:
+        if row.direction == "input":
+            native, translated = row.sources
+            damaged = native.replace(*faults[row.feature.name])
+            assert damaged != native
+            (wrong, broken), _ = execution.run(
+                [
+                    replace(row, sources=(native, damaged)),
+                    replace(row, sources=(damaged, translated)),
+                ],
+                runtimes=used[0],
+            )
+            assert wrong.outcome == "wrong" and wrong.runtime == used[0]
+            assert execution.failure(wrong.detail) == execution.DIVERGED
+            assert "pixel" in wrong.detail
+            assert not broken.runtime and broken.outcome == "supported"
+            assert "its native probe diverged" in broken.unrun
+    output = next(row for row in rows if row.direction == "output")
+    native, translated = output.sources
+    moved = translated.replace("@binding(0)", "@binding(7)")
+    assert moved != translated
+    (rejected,), _ = execution.run(
+        [replace(output, sources=(native, moved))], runtimes=used[0]
+    )
+    assert rejected.outcome == "wrong" and rejected.runtime == used[0]
+    assert execution.failure(rejected.detail) == execution.REJECTED

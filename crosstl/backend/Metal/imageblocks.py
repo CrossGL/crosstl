@@ -18,6 +18,7 @@ import re
 from .MetalAst import VariableNode
 
 __all__ = [
+    "has_imageblocks",
     "import_imageblock_call",
     "imageblock_call_metal_type",
     "pixel_format_annotation",
@@ -39,6 +40,15 @@ _DATA_RATE = re.compile(r"(?:::)?(?:metal::)?(imageblock_data_rate::\w+)")
 _QUALIFIERS = re.compile(
     r"\b(?:const|volatile|device|constant|threadgroup_imageblock|threadgroup|thread)\b"
 )
+
+
+def has_imageblocks(ast):
+    """Whether a function of ``ast`` takes an imageblock, or a pointer into one."""
+    return any(
+        "imageblock" in f"{parameter.vtype} {' '.join(map(str, parameter.qualifiers))}"
+        for function in ast.functions or []
+        for parameter in function.params or []
+    )
 
 
 def _imageblock_struct(codegen, expr):
