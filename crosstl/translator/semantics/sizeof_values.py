@@ -41,6 +41,7 @@ from .enum_values import scalar_enums
 from .hub_types import TypeScope, type_from_name, type_from_node
 from .integral_types import ProgramTypeAliases
 from .rewrite import child_slots, get_child, set_child
+from .wrapped_constants import narrowed_wide_literal
 
 __all__ = [
     "SIZEOF_LAYOUTS",
@@ -416,6 +417,14 @@ class _Folder:
                     set_child(node, field, key, replacement)
                 continue
             self.visit(child)
+            if self.target in {"directx", "hlsl"} and isinstance(
+                child, A.FunctionCallNode
+            ):
+                # CUDA and HIP sums of byte counts have size_t width until the final cast.
+                replacement = narrowed_wide_literal(child)
+                if replacement is not None:
+                    replacement.source_location = child.source_location
+                    set_child(node, field, key, replacement)
 
     def operand_type(self, operand):
         """The declared type of a value operand, the named type of a type operand, or ``None``."""

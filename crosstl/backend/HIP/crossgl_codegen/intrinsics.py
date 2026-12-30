@@ -12,6 +12,7 @@ from ...CUDA.function_templates import generic_call_name
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.half_intrinsics import format_half_intrinsic
 from ...CUDA.pointer_math_import import format_pointer_output_call
+from ...CUDA.sizeof_operands import surface_arguments
 from ...CUDA.value_conversions import (
     format_conversion_call,
     format_half_conversion_call,
@@ -81,7 +82,10 @@ class HipIntrinsicMixin:
             if pointer_output_call is not None:
                 return pointer_output_call
 
-        args = [self.visit(arg) for arg in raw_args]
+        if isinstance(func_name, str) and func_name.startswith("surf"):
+            args = surface_arguments(self, node, raw_args)
+        else:
+            args = [self.visit(arg) for arg in raw_args]
         if holds_at_import(func_name, raw_args, self.integer_constants):
             args[0] = "true"
         args_str = ", ".join(args)

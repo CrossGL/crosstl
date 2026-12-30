@@ -1,6 +1,6 @@
 """Statements and control flow in the HIP to CrossGL converter."""
 
-from ...assignment_operands import grouped_operand
+from ...CUDA.sizeof_operands import operator_operand
 
 
 class HipStatementMixin:
@@ -170,7 +170,7 @@ class HipStatementMixin:
 
     def visit_TernaryOpNode(self, node):
         self.validate_record_scalar_context(node.condition, "ternary condition")
-        condition = grouped_operand(self, node.condition)
-        true_expr = grouped_operand(self, node.true_expr)
-        false_expr = grouped_operand(self, node.false_expr)
+        condition = operator_operand(self, node.condition)
+        true_expr = operator_operand(self, node.true_expr)
+        false_expr = operator_operand(self, node.false_expr)
         return f"({condition} ? {true_expr} : {false_expr})"

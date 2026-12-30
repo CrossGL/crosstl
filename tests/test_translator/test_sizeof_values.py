@@ -358,3 +358,63 @@ def test_sized_enum_results_on_vulkan(tmp_path):
         source_options={"threadgroup_size": [1, 1, 1]},
     )[0]
     assert list(result) == [1, 1, 2, 4, 4, 8, 4, -1]
+
+
+SIZE_ARITHMETIC = """
+enum Mode : unsigned char { Off, On = 5 };
+extern "C" __global__ void sizes(int *out_, const int *src) {
+    int n = src[0];
+    out_[0] = -1 < sizeof(Mode);
+    out_[1] = n < sizeof(Mode);
+    out_[2] = sizeof(Mode) - 8 > 4294967295ULL;
+    out_[3] = sizeof(int) / -2;
+    out_[4] = -sizeof(Mode) > 4294967295ULL;
+    out_[5] = (n > 0 ? sizeof(int) : -1) > 4294967295ULL;
+    out_[6] = (n < 0 ? -1 : sizeof(Mode)) > 0;
+    out_[7] = (long long)n < sizeof(Mode);
+    out_[8] = (long long)n < (long long)sizeof(Mode);
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_sizeof_retains_size_t_in_expressions_after_round_trip(tmp_path, suffix):
+    source = _translate(tmp_path, SIZE_ARITHMETIC, "cgl", suffix)
+    assert "u64(sizeof(Mode))" in source
+    # rustc rejects a constant subtraction that crosses zero. Give it the
+    # wrapped size_t value, which has all 32 of the high bits set.
+    code = _translate(tmp_path, source, "rust")
+    assert "18446744073709551609u64" in code
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", ["vulkan", "rust", "wgsl"])
+def test_sizeof_compares_and_wraps_as_size_t(tmp_path, suffix, target):
+    from tests.kernel_value_helpers import kernel_values
+
+    result = kernel_values(
+        tmp_path,
+        SIZE_ARITHMETIC,
+        target,
+        [("i", [42] * 10), ("i", [-1])],
+        1,
+        suffix=suffix,
+        source_options={"threadgroup_size": [1, 1, 1]},
+    )[0]
+    assert list(result) == [0, 0, 1, 0, 1, 1, 1, 0, 1, 42]
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_narrow_byte_counts_only_after_wide_arithmetic(tmp_path, suffix):
+    source = """
+    enum Mode : unsigned char { Off, On = 5 };
+    extern "C" __global__ void sizes(int *out_, const int *src) {
+        out_[0] = int(sizeof(Mode) + sizeof(int));
+        out_[1] = int((sizeof(int) - 8) >> 32);
+        out_[2] = int(sizeof(int) + src[0]);
+    }
+    """
+    code = _translate(tmp_path, source, "directx", suffix)
+    assert "out_[0] = 5;" in code
+    assert "out_[1] = -1;" in code
+    assert "uint64_t(src[0])" in code

@@ -12,6 +12,7 @@ from ..CudaAst import (
 from ..function_literals import FunctionNameLiteral
 from ..keyword_renames import spells_built_in_type
 from ..ptx_half import half_bits_assignment
+from ..sizeof_operands import operator_operand
 
 
 class CudaImportStatementMixin:
@@ -461,7 +462,7 @@ class CudaImportStatementMixin:
         self.emit("continue;")
 
     def visit_TernaryOpNode(self, node):
-        condition = grouped_operand(self, node.condition)
-        true_expr = grouped_operand(self, node.true_expr)
-        false_expr = grouped_operand(self, node.false_expr)
+        condition = operator_operand(self, node.condition)
+        true_expr = operator_operand(self, node.true_expr)
+        false_expr = operator_operand(self, node.false_expr)
         return f"({condition} ? {true_expr} : {false_expr})"
