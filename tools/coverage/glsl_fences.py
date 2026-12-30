@@ -1,10 +1,7 @@
 """Check GLSL memory fences whose absence does not change a one-invocation probe's zero store."""
 
 import re
-import tempfile
-from pathlib import Path
 
-from . import validators
 from .model import VOID, Feature, Signature
 
 GROUP = "shader-memory-control-functions"
@@ -33,20 +30,6 @@ def applies(feature: Feature) -> bool:
             crossgl=feature.name,
         )
     )
-
-
-def compile_tree(source: str) -> validators.Verdict:
-    """Use the same GL profile as validation, without enabling Vulkan or SPIR-V preprocessor paths."""
-    command = validators.command("glslangValidator")
-    if not command:
-        return validators.Verdict(False)
-    with tempfile.TemporaryDirectory(prefix="crosstl-coverage-") as scratch:
-        path = Path(scratch, "probe.comp")
-        path.write_text(source, encoding="utf-8")
-        try:
-            return validators.run([*command, "-i", path.name], scratch)
-        except OSError:
-            return validators.Verdict(False)
 
 
 def ordered(name: str, tree: str, *, native: bool) -> bool | None:
