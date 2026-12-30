@@ -22,7 +22,6 @@ the same name would declare it twice. :func:`refuse_namespace_member_collisions`
 from __future__ import annotations
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
-from ..common_ast import FunctionNode
 
 __all__ = [
     "NamespaceMemberCollisionError",
@@ -341,25 +340,34 @@ def declared_names(item):
         yield declaration.name
 
 
+def _record_global_lookup(scopes, item, path, start, end):
+    """Mark the first token where an explicit global call can reach this function."""
+    from ..common_ast import FunctionNode
+
+    if not isinstance(item, FunctionNode):
+        return
+    item.namespace_offset = start
+    # A global definition is visible immediately. A namespace
+    # member becomes visible to ::name through a subsequent using-
+    # declaration, never just because its name was flattened.
+    item.global_lookup_offset = start
+    if path:
+        item.global_lookup_offset = next(
+            (
+                index
+                for index in scopes.imports.get((path, item.name), ())
+                if index >= end
+            ),
+            None,
+        )
+
+
 def step_declarations(scopes, start, end, items):
     """Yield ``(name, namespace path)`` for the declarations ``items`` parsed from tokens ``start`` to ``end``."""
     for item in _named_items(items):
         path = scopes.declaration_path(item.name, start, end)
-        if scopes.global_calls and isinstance(item, FunctionNode):
-            item.namespace_offset = start
-            # A global definition is visible immediately. A namespace
-            # member becomes visible to ::name through a subsequent using-
-            # declaration, never just because its name was flattened.
-            item.global_lookup_offset = start
-            if path:
-                item.global_lookup_offset = next(
-                    (
-                        index
-                        for index in scopes.imports.get((path, item.name), ())
-                        if index >= end
-                    ),
-                    None,
-                )
+        if scopes.global_calls:
+            _record_global_lookup(scopes, item, path, start, end)
         yield item.name, path
 
 
