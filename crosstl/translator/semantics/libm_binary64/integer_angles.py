@@ -49,7 +49,12 @@ def _pi_digit(index, words):
     shift = 52 - exponent - (23 + 24 * index)
     digit = significand >> shift
     if digit >= 1 << 24 or digit << shift != significand:
-        raise ValueError("Expected an exact 24-bit digit of pi/2")
+        from .lowering import Binary64MathError
+
+        raise Binary64MathError(
+            f"Metal angle reduction requires an exact 24-bit digit of pi/2 at index {index}",
+            target="metal",
+        )
     return digit
 
 

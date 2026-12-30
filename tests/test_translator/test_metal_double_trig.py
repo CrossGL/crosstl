@@ -8,6 +8,11 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
+from crosstl.translator.semantics.libm_binary64 import (
+    Binary64MathError,
+    integer_angles,
+    trig,
+)
 from tests.conformance import libm64_accuracy
 
 from .double_values import has_no_double
@@ -44,6 +49,14 @@ _SHADOW = (
 @pytest.fixture(scope="module", params=["cu", "hip"])
 def sine_and_cosine_shader(tmp_path_factory, request):
     return _translate(tmp_path_factory.mktemp("trig"), request.param, SOURCE)
+
+
+def test_inexact_range_reduction_digit_has_a_typed_diagnostic():
+    high, low = trig.PIO2_CHUNKS[0]
+    with pytest.raises(
+        Binary64MathError, match="exact 24-bit digit of pi/2 at index 0"
+    ):
+        integer_angles._pi_digit(0, (high, low | 1))
 
 
 def test_both_operations_share_one_range_reduction(sine_and_cosine_shader):
