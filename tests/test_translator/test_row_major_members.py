@@ -250,12 +250,20 @@ def test_writes_take_one_store_for_each_component(tmp_path, statement, expected)
             "passing to an out or inout parameter of a column",
         ),
         ("sb[i].b[i++][0] = 1.0;", "through indices with side effects"),
-        ("sb[0].c = sb[1].c;", "without selecting one matrix"),
     ],
 )
 def test_refuses_uses_the_transposed_storage_cannot_keep(tmp_path, statement, message):
     with pytest.raises(RowMajorMemberError, match=re.escape(message)):
         _translate(tmp_path, _with_statement(statement), "opengl")
+
+
+def test_an_array_of_two_transposed_members_is_copied_whole(tmp_path):
+    source = STRUCT.replace(
+        "S s = sb[0];", "S s = sb[0]; sb[0].c = sb[1].c; mat2 local[2] = sb[1].c;"
+    )
+    code = _flat(_translate(tmp_path, source, "opengl"))
+    assert "sb[0].c = sb[1].c;" in code
+    assert "local[2] = mat2[2](transpose(sb[1].c[0]), transpose(sb[1].c[1]));" in code
 
 
 @pytest.mark.skipif(

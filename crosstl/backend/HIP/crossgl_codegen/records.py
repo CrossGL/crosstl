@@ -36,6 +36,10 @@ class HipRecordMixin:
         return str(type_name).strip() in self.CROSSL_SCALAR_TYPES
 
     def visit_StructNode(self, node):
+        with self.integer_constants.record(node):
+            self.emit_record(node)
+
+    def emit_record(self, node):
         output_name = (
             self.convert_hip_record_name_to_crossgl(node.name) if node.name else None
         )

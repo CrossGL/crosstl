@@ -10,8 +10,8 @@ The importer used to give every ``half`` binary16, so a program compiled without
 Direct3D and in binary16 after translation: ``half v = half(x); v * v`` differed in its low 13 bits.
 
 :func:`resolve_native_16_bit_types` decides the width for a preprocessed source, and :func:`binary32_half_token`
-respells a ``half``, ``halfN`` or ``halfRxC`` token as its ``float`` form when the program has no native 16-bit
-types. The source option ``enable_16bit_types`` states the compilation mode explicitly; with it, the preprocessor
+respells a ``half``, ``halfN`` or ``halfRxC`` token as its ``float`` form, and ``1.0h`` as ``1.0f``, when the program
+has no native 16-bit types. The source option ``enable_16bit_types`` states the compilation mode explicitly; with it, the preprocessor
 also defines ``__HLSL_ENABLE_16_BIT`` as DXC does.
 """
 
@@ -32,6 +32,7 @@ ENABLE_16_BIT_MACRO = "__HLSL_ENABLE_16_BIT"
 _NATIVE_16_BIT = re.compile(r"\b(?:float16_t|int16_t|uint16_t)(?:[1-4](?:x[1-4])?)?\b")
 _HALF_TOKEN = re.compile(r"half((?:[1-4])(?:x[1-4])?)?")
 _HALF_TOKEN_TYPES = frozenset({"HALF", "FVECTOR", "MATRIX"})
+_HALF_LITERAL = re.compile(r"[0-9.][0-9.eE+-]*[hH]")
 
 
 def names_native_16_bit_type(code: str) -> bool:
@@ -48,6 +49,8 @@ def resolve_native_16_bit_types(code: str, enable_16bit_types: bool | None) -> b
 
 def binary32_half_token(token_type: str, text: str) -> tuple[str, str] | None:
     """The ``float`` token that a ``half`` token means without native 16-bit types, or ``None`` for other tokens."""
+    if token_type == "NUMBER" and _HALF_LITERAL.fullmatch(text):
+        return token_type, f"{text[:-1]}f"
     if token_type not in _HALF_TOKEN_TYPES:
         return None
     match = _HALF_TOKEN.fullmatch(text)

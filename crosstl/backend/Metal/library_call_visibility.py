@@ -126,4 +126,4 @@ class LibraryCallVisibility:
 
 def _mentioned_names(text: str) -> set[str]:
     """The identifiers in ``text``, those after a qualifier with the ``::`` in front."""
-    return {re.sub(r"\s+", "", name) for name in _IDENTIFIER.findall(text)}
+    return {"".join(name.split()) for name in _IDENTIFIER.findall(text)}

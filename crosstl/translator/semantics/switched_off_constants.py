@@ -11,10 +11,10 @@ Metal code can keep the use of an Apple object behind a function constant (MSL 4
 
 Every pipeline with ``useRates`` off is an ordinary program. :func:`switch_off_unsupported_constants` therefore writes
 the program of those pipelines: it drops the branches the constant switches on, the entry parameters that exist only
-with it, and the parameters through which functions pass them on. The constant stays, marked with the reason, and the
+with it, and the parameters through which functions pass them on. The constant stays, marked with the reason. The
 generators whose constants are macros the host defines (HLSL, GLSL) write a declaration behind it that does not compile
-when the host switches it on. A constant that SPIR-V specializes could be switched on unnoticed, so such targets refuse
-the program, as every target does when a use is left.
+when the host switches it on. The SPIR-V generator writes it as an ordinary ``false`` constant with no ``SpecId``, so a
+pipeline cannot specialize it on afterwards. Every target refuses the program when a use of the guarded type is left.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ __all__ = [
 
 # The annotation of a constant whose value has to be false, with the reason.
 SWITCHED_OFF = "switched_off"
-_TARGETS = frozenset({"directx", "hlsl", "opengl", "glsl"})
+_TARGETS = frozenset({"directx", "hlsl", "opengl", "glsl", "vulkan", "spirv"})
 
 
 def switched_off_reason(node) -> str | None:

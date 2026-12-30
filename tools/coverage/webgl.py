@@ -342,9 +342,17 @@ def _judge(result, identity, pair, *, device=RUNTIME):
             if not index and name in webgl_math.NAMES:
                 slot = webgl_math.native_difference(name, values, expected)
                 if slot is None:
-                    # The translation must reproduce the native draw exactly,
-                    # even where both would meet the host's error bound.
-                    expected = values
+                    # The translation must reproduce the native draw on
+                    # its own device exactly, including across GL profiles.
+                    if result.into:
+                        expected, proof = webgl_math.checked_original(
+                            name, expected, values, pair[1].get("original")
+                        )
+                        if expected is None:
+                            return replace(result, unrun=f"on {device}, {proof}")
+                        identity += " " + proof
+                    else:
+                        expected = values
                     continue
             elif values == expected:
                 if name != "invariant-position":

@@ -1,0 +1,3 @@
+- Metal output of an array of structured buffers with three-component elements stored only the first component: `points[i][k] = v` became `v.x`.
+- Metal output keeps the declared layout (`std430`, `scalar` or HLSL's) of the buffers in an array whose length the host decides. It wrote GLSL storage blocks with Metal's own layout and refused structured buffers of vectors and structures.
+- Metal now converts an integer scale to the matrix element type. Multiplying a matrix loaded from a structured buffer by an integer no longer produces an invalid Metal expression.

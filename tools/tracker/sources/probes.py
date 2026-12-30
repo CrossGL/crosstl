@@ -27,6 +27,7 @@ from tools.coverage import (
     ir,
     linking,
     pairs,
+    storage_writes,
     validators,
 )
 from tools.coverage.model import Feature
@@ -85,14 +86,17 @@ _INVALID_EMISSION = re.compile(
 )
 
 
-def _reference_check(reason: str) -> bool:
+def _reference_check(reason: str, *, output_only: bool = False) -> bool:
     """The native shader executed and failed an explicit expected-value or guard check."""
     header, _, detail = reason.partition("\n")
     match = _RUNTIME.fullmatch(header)
     if not match or "No second run repeats the kernel" in reason:
         return False
     message = match[2]
-    return message == "its native probe changed an input or the output guard" or (
+    return (
+        not output_only
+        and message == "its native probe changed an input or the output guard"
+    ) or (
         message == "its native probe diverged from the expected output"
         and bool(detail.strip())
     )
@@ -110,6 +114,7 @@ class _Probe:
     check: str = ""
     group: str = ""
     reference_compiler: str = ""
+    validation_target: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -155,6 +160,17 @@ class _Probe:
 
     @property
     def checker(self) -> str:
+        # The Vulkan image-store oracle checks the source image independently
+        # of the target. Each target must still supply its own comparison to recover.
+        if (
+            self.runtime == "vulkan-lavapipe"
+            and execution.runs_pair(self.source, self.language)
+            and storage_writes.image_store(
+                Feature(self.source, self.category, self.name, None)
+            )
+            and _reference_check(self.reason, output_only=True)
+        ):
+            return self.source
         # Four targets share one Slang reference and one independent host
         # calculation. Keep the per-target markers for recovery, even when
         # the same failed reference prevents all four comparisons.
@@ -343,6 +359,9 @@ def _report(
         lines = probe.reason.splitlines()
         detail = (matrix and first.runtime) or _reference_check(probe.reason)
         cause = " ".join(lines[:2]) if detail else lines[0]
+        if probe.runtime and probe.validation_target:
+            compiler = validators.SLANG_SOURCE_TARGETS[probe.validation_target]
+            cause += f" (slangc output checked as {probe.validation_target.upper()} by {compiler})"
         groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
@@ -552,9 +571,12 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     """A linked ES reference failed one of the host's resource-specific checks."""
     name = probe.name
     layout = "its native probe has an invalid layout: "
-    for host in (gles_fragments, gles_feedback):
-        if name in host.PROBES and probe.category == host.PROBES[name]:
-            return message == host.NATIVE_MISMATCH and not detail
+    for probes, mismatch in (
+        (gles_fragments.PROBES, gles_fragments.NATIVE_MISMATCH),
+        *gles_feedback.STAGES.values(),
+    ):
+        if name in probes and probe.category == probes[name]:
+            return message == mismatch and not detail
     if name in gles_atomics.OPERATIONS:
         return probe.category == "function" and message in {
             "native atomic update differs from the expected words",
@@ -836,6 +858,7 @@ def rows(
         for feature in row.get("features", ()):
             name = feature["name"]
             detail = _stable(feature.get("detail") or "")
+            target = feature.get("validation_target")
             probe = _Probe(
                 language,
                 direction,
@@ -843,6 +866,15 @@ def rows(
                 feature["category"],
                 detail,
                 group=feature.get("group", ""),
+                validation_target=(
+                    target
+                    if language == "slang"
+                    and feature.get("validator", row.get("validator")) == "slangc"
+                    and feature["outcome"] == "supported"
+                    and isinstance(target, str)
+                    and target in validators.SLANG_SOURCE_TARGETS
+                    else ""
+                ),
             )
             if timed_out(row, feature):
                 groups[make_key("probe", language, "validator")].append(

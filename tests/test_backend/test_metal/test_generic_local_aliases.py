@@ -126,7 +126,6 @@ kernel void k(device float* out [[buffer(0)]], uint id [[thread_position_in_grid
     [
         ("typename T::value_type", "U x = U(0);"),
         ("typename T::value_type", "U x;"),
-        ("typename ptr<T>::type", "U p;"),
     ],
 )
 def test_used_alias_without_a_crossgl_spelling_is_refused(tmp_path, alias, use):
@@ -149,6 +148,24 @@ kernel void k(device float* out [[buffer(0)]], uint id [[thread_position_in_grid
 
     assert caught.value.alias_name == "U"
     assert "T" in caught.value.alias_type
+
+
+def test_used_alias_of_a_dependent_pointer_is_a_pointer_of_the_instance(tmp_path):
+    source = """
+template <typename T> struct ptr { using type = device T*; };
+
+template <typename T>
+T pick(device T* from) {
+  using U = typename ptr<T>::type;
+  U p = from + 1;
+  return *p;
+}
+
+kernel void k(device float* out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+  out[id] = pick(out + id);
+}
+"""
+    assert "device float* p = from + 1;" in _translate(tmp_path, source, "cgl")
 
 
 def test_alias_resolved_by_an_explicit_specialization_is_not_refused(tmp_path):

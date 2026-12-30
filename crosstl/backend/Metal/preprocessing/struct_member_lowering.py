@@ -38,6 +38,9 @@ from .support import (
     _PromotedPointerBinding,
 )
 
+# The name in ``name(`` or ``name{``. A digit before it belongs to a number, as in ``1f``.
+_TEMPORARY_HEAD_RE = re.compile(r"[^\W\d]\w*(?=\s*[({])")
+
 
 class MetalStructMemberLoweringMixin:
     """Members of ``MetalPreprocessor``: lowering of struct member functions and explicit member specializations, and concrete member type aliases."""
@@ -806,20 +809,18 @@ class MetalStructMemberLoweringMixin:
         ignored_spans = sorted(
             self._find_comment_and_literal_spans(code) + template_declaration_spans
         )
-        cursor = 0
-        while cursor < len(code):
+        ident_end = 0
+        while head := _TEMPORARY_HEAD_RE.search(code, ident_end):
+            cursor, ident_end = head.span()
             ignored = self._containing_span(cursor, ignored_spans)
             if ignored is not None:
-                cursor = ignored[1]
+                ident_end = ignored[1]
                 continue
-            if not (code[cursor].isalpha() or code[cursor] == "_"):
-                # Only identifiers and ignored-span boundaries matter here.
-                cursor = self._next_scan_stop(code, cursor + 1, ignored_spans)
+            ident = head.group()
+            if not (ident[0].isalpha() or ident[0] == "_"):
+                ident_end = cursor + 1  # A numeral such as ² starts no name.
                 continue
-            ident, consumed = self._read_identifier(code, cursor)
-            ident_end = cursor + consumed
             if ident == "operator":
-                cursor = ident_end
                 continue
             constructor_start = ident_end
             while constructor_start < len(code) and code[constructor_start].isspace():
@@ -848,4 +849,3 @@ class MetalStructMemberLoweringMixin:
                         "with operator()"
                     ),
                 )
-            cursor = ident_end

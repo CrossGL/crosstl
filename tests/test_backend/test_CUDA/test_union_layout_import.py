@@ -129,6 +129,22 @@ def test_local_union_keeps_its_layout_contract(tmp_path):
             "@union_layout(4, 4, little_endian, cuda) struct U",
             ["@union_member_layout(0, 4, 4)", "@union_member_layout(0, 4, 4) f32 f;"],
         ),
+        (
+            "union U { struct { unsigned short lo; unsigned short hi; }; unsigned int w; };",
+            "@union_layout(4, 4, little_endian, cuda) struct U",
+            [
+                "@union_member_layout(0, 4, 2) U_cgl_struct0_type cgl_struct0;",
+                "@union_member_layout(0, 4, 4) u32 w;",
+            ],
+        ),
+        (
+            "struct U { union { float f; unsigned u; }; };",
+            "@union_layout(4, 4, little_endian, cuda) struct U_cgl_union0_type",
+            [
+                "@union_member_layout(0, 4, 4) f32 f;",
+                "@union_member_layout(0, 4, 4) u32 u;",
+            ],
+        ),
     ],
 )
 def test_union_layout_follows_cuda_rules(tmp_path, declarations, union, members):
@@ -146,15 +162,10 @@ def test_union_layout_follows_cuda_rules(tmp_path, declarations, union, members)
     ("declarations", "reason"),
     [
         ("union U { unsigned int a : 3; unsigned int b; };", "bit-field"),
-        (
-            "union U { struct { unsigned short lo; unsigned short hi; }; unsigned int w; };",
-            "anonymous struct",
-        ),
         ("union U { alignas(16) float f; int i; };", "alignment"),
         ("union U { float* p; int i; };", "member 'p'"),
         ("union __align__(alignof(float4)) U { float f; int i; };", "__align__"),
         ("union U { double4 d; float f; };", "double4"),
-        ("struct U { union { float f; unsigned u; }; };", "anonymous union"),
     ],
 )
 def test_union_whose_layout_cannot_be_described_is_refused(

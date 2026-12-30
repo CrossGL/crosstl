@@ -277,10 +277,7 @@ class SlangStructuredBuffersMixin:
         result_type = self.convert_type(result_type)
         if not expected_type or not result_type:
             return None
-        if expected_type == result_type:
-            return None
-        if {result_type, expected_type} == {"int", "uint"}:
-            # Slang converts between them where the value is used, keeping the bits.
+        if self.converts_components(result_type, expected_type):
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
@@ -300,8 +297,10 @@ class SlangStructuredBuffersMixin:
         result_type = self.convert_type(result_type)
         if not expected_type or not result_type:
             return None
-        if expected_type in (result_type, result_type.removeprefix("u")):
-            # Slang converts ``uint`` words to ``int`` where they are used, keeping the bits.
+        # Slang converts ``uint`` words as HLSL does: to an ``int`` with their bits, to a ``float`` with their value.
+        if expected_type == result_type or self.converts_components(
+            result_type, expected_type
+        ):
             return None
         return f"returns {result_type} but target expects {expected_type}"
 

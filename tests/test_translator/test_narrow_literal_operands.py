@@ -106,7 +106,7 @@ def test_float_literal_operand_of_a_narrow_integer_is_a_float_operation(tmp_path
 def test_hlsl_int_literal_operand_keeps_the_narrow_width(tmp_path):
     body = "    int16_t a = int16_t(iin[id.x]);\n    outp[0] = float(a * 2);\n"
     metal = translate(tmp_path, ".hlsl", HLSL_PRELUDE, body, "metal")
-    assert "short(int(uint(a) * uint(2)))" in metal
+    assert "short(int(uint(a) * uint(int(short(int(2))))))" in metal
 
 
 def test_slang_float_literal_beside_half_is_a_float_operation(tmp_path):

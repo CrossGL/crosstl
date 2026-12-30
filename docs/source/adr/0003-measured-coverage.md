@@ -232,10 +232,11 @@ that grid so they square the same numbers. An incorrect reference leaves the tra
 
 On Vulkan lavapipe, the floating-point classification probes from GLSL, HLSL, Slang and SPIR-V
 exercise both signs of zero, the smallest and largest normal numbers, infinity and quiet NaN.
-OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes the first
-component of its boolean vector. The host checks these masks against the binary32 input bits before
+OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes all components
+of its boolean vector. The X component keeps its original output slot. Each additional component occupies
+its own block of 64 words. The host checks these masks against the binary32 input bits before
 crediting the translation. A bad reference leaves the result unmeasured and directs the probe report
-to the first mismatched lane.
+to the first mismatched lane and component.
 
 On lavapipe the Rust scalar and Vec3 mask probes use these same boundaries. The Rust normal
 and subnormal checks also use both ends of the subnormal range. Vec3, Quat and Mat4 reductions
@@ -243,10 +244,28 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
-The WGSL `workgroupBarrier` probe runs one workgroup of 64 invocations on lavapipe. Invocation 32
-publishes a tagged input word in workgroup memory and every invocation combines it with its own word.
+The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
+`OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
+SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
+opcode with weaker memory semantics or using a memory fence alone cannot prove the
+exchange. Invocation 32 publishes a tagged input word in workgroup memory and every
+invocation combines it with its own word. WGSL `storageBarrier` and HLSL and Slang
+`DeviceMemoryBarrierWithGroupSync` publish through output word 64.
+The host also checks this word, and the checker
+verifies that both pointers refer to it and that the barrier orders storage buffer memory.
+Slang and rust-gpu can put separate device fences on both sides of a workgroup
+rendezvous. The checker requires matching fences for that form.
+In HLSL and Slang, `AllMemoryBarrierWithGroupSync` publishes two distinct words in one invocation,
+one in workgroup memory and one in the output buffer. Each lane returns both in
+separate halves of its result. The checker verifies that both writes precede the
+wait and both reads follow it. A workgroup barrier between storage fences also
+satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+Direct HLSL checks on WARP inspect DXC's listing of each signed DXIL module before dispatch.
+Both storage views must be four-byte UAVs at the expected bindings. The writer must
+rejoin all lanes before they read its words, with group synchronization and the
+memory ordering required by the exchange. WARP and Vulkan retain separate evidence.
 If the translation omits the required synchronization, the checker withholds dispatch to avoid a race.
 A verified native exchange can establish the defect, but the pair earns no execution count.
 An unrecognized memory layout or control flow leaves the comparison unmeasured.
@@ -302,6 +321,14 @@ Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. 
 The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn package to read WGSL
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
+
+The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
+scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
+For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
+for Vulkan. It checks the original input location in naga's HLSL semantic before DXC numbers
+the single varying at zero, validates the one-word array in the final SPIR-V and compares all
+four samples independently. Both compilers appear in the run metadata. Missing compiler or
+device support leaves the draw unmeasured.
 
 The Linux job runs fifteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
 The browser compiles the native and translated stages unchanged, each with the same companion
@@ -361,8 +388,18 @@ a color projection and the short-circuit sentinel. For vector comparisons,
 casting Boolean lanes directly to floats avoids adding a conditional helper.
 Matrix columns, both outputs of `modf` and packed words have separate witnesses.
 Raw word transfers preserve signed zeros and carry nonfinite inputs to
-classification functions. The pair needs matching signatures. Functions
-needing approximate bounds remain outside this comparison.
+classification functions. The pair needs matching signatures.
+
+For high-precision math, draw the same projected WebGL source in Chromium
+and on the target's Mesa context before relying on its result. Each original
+must meet the existing host arithmetic bounds. The two native draws must
+also agree within those bounds in both directions, with an exact fourth
+channel. A missing original or a difference outside the bounds leaves the
+device comparison unmeasured. The translation must match the original on
+its target context exactly. Both programs keep their actual input layouts,
+a loose float array on WebGL and a reflected uniform block on the translated
+program. The report records the browser, both drivers and how many native
+components differed.
 
 For `dFdx`, `dFdy` and `fwidth`, the first draw retains the uniform argument.
 A second draw varies just that argument with both fragment coordinates.
@@ -510,10 +547,29 @@ For direct ES derivatives, three smooth input planes have distinct, nonzero slop
 axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
 varying in alpha. Pair and IR checks keep the original buffer-based probes.
 
+Direct ES fragment samples use a 16 by 16 RGBA32F texture with five distinct mip levels.
+A four-pixel span selects level two, or level one after projection by two. Signed offsets
+wrap across opposite edges. The worker checks the linked sampler type and unit and every
+channel of each output pixel. The second draw changes the texels on all levels. Pair and
+IR checks retain their storage buffers.
+
 The vertex checks use transform feedback before clipping. Three positions across two instances
 expose both indices, all four position components, point size and signed clip or cull distances.
 Four guard words catch extra writes. Each extension still requires its independent driver
 validation. Position values alone cannot verify an invariant declaration.
+
+Geometry stages receive two primitives with distinct positions, including adjacency vertices
+where required. The worker checks the linked input and output topology, maximum vertices and
+invocation count before drawing. It compares every emitted position in order and the four
+untouched guard words with an independent host calculation. This also checks both invocations
+and all vertices of each line or triangle strip.
+
+Tessellation evaluation uses a companion control stage with one writer per patch constant.
+An independent draw measures the tessellator's input coordinates and primitive order. The
+worker checks linked modes, the mesh, winding and guard words before using these coordinates.
+Power-of-two inputs let the host calculate each expected position exactly, including the
+driver's quantized centre of the fractional-even mesh. Both programs must produce the expected
+bytes in order. A missing or invalid coordinate draw leaves the row unmeasured.
 
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
@@ -542,12 +598,59 @@ For signed atomic AND, OR, XOR and exchange, each invocation updates its own pre
 and records the previous word 64 slots later. The host verifies both ranges independently.
 The two legacy spellings and the explicitly relaxed C11 calls test values without contention.
 These launches do not test synchronization between invocations.
+For probes with helper functions, types or constants before the kernel, the complete original
+program must match the source template. Both compilers receive the whole program. Each
+OpenCL program-scope constant reserves its original binding before the ES storage buffers,
+even when ES emits an ordinary constant. The host computes the first buffer slot from
+the original OpenCL declarations and checks every ES binding, name and element type.
 Only then does llvmpipe link and run the unmodified ES translation with the same inputs in a
 separate ES context. The input buffers and eight trailing guard words must remain intact.
 Every output bit counts, including the sign of zero. A result can therefore disagree with the
 original kernel even when the ES language permits the observed behavior. An unsupported layout,
 an absent driver or a failed reference check earns no execution. This comparison uses neither
 a target-language substitute for the original kernel nor the Vulkan execution cache.
+
+In the reverse direction, `opengles-llvmpipe-to-opencl-pocl` starts with the complete ES
+compute probe for an operator, control-flow construct or type. The buffer names and types
+in that source determine the OpenCL argument order. Before launching the translation, the
+host verifies the native 64 words on llvmpipe against the same independent definitions.
+A native discrepancy, including loss of a zero sign, leaves the comparison unmeasured
+with a reference diagnostic. PoCL runs only kernels with the expected argument types,
+one work-item per work-group and per-invocation buffer indexing. Each readback checks
+both the input buffers and the trailing guards. Either mixed runtime selects only its
+own direction. Selecting both devices allows both directions.
+
+The reverse vector checks retain the ES overload, including when the matrix selects
+a scalar OpenCL operation with the same semantic key. Both std430 and OpenCL arrays
+give each three-component vector a four-word stride. The checks compare all 192
+defined components, skip only the fourth padding word of each element and verify
+the eight guard words after the array. Bit transfers retain NaN payloads and signs.
+Rounding probes include exact ties, and `step` includes equal operands. The scalar
+`distance` result uses three-component differences with exactly representable lengths.
+
+For the unsigned ES atomic AND, OR, XOR and exchange probes, each invocation has a
+distinct preloaded word. The second 64-word region records the complement of the
+returned word. Both regions must match the independent host values. Before a launch
+PoCL must confirm that the size and alignment of `atomic_uint` match those of `uint`.
+These disjoint accesses measure values and do not establish ordering between lanes.
+
+The shared signed atomic compute probes have exactly one invocation per group.
+The source and translation each initialize a local integer from the same input.
+Every output must preserve the value returned by each operation and the final
+cell encoded in that invocation's float. Signed inputs exercise both sides of
+the min/max limits and both outcomes of compare-exchange. The host checks
+all inputs and eight trailing guards. These checks do not measure contention
+or ordering between invocations.
+
+The direct ES and OpenCL C workgroup comparisons require two launches in each
+direction. The original single-invocation group stays intact. A second native
+program changes only the group size and the address calculation before translation.
+Eight groups of four by two invocations cover 32 columns and two rows. The independent
+reference distinguishes local X from the linear index on row two and the group
+index from global X in every group. It checks the X dimensions of group size and
+group count as well. Each direct or helper probe needs both readbacks, all 64
+input and output words and eight untouched guards. Failed native checks and
+missing companions leave the existing cell unmeasured.
 
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
@@ -802,6 +905,12 @@ entry, directly or by casting its unsigned 64-bit value. The ordinary input and 
 use bindings 1 and 2. The native result, pointed-to word and guards must match the host
 expectations before comparison. A store also writes zero to the result buffer, so comparing
 that buffer alone would miss an incorrect store. Other pointer layouts remain unmeasured.
+
+Rust probes of glam's square matrices store every result column in a separate vector.
+For instance, the first three columns of `Mat4::from_translation` are constant and
+only the fourth observes the input. Each invocation gets a disjoint range of up to
+16 words. A `Mat3` column preserves the padding word in its own slot. For double
+matrices each column uses the same float-buffer conversion as the first.
 
 The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
 a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads

@@ -240,13 +240,6 @@ REFUSED = {
         "q[id] = uint(f(uint8(q[id])));",
         "declared without a definition",
     ),
-    "overloaded-name": (
-        """
-    generic<T> T bump(T x) { return x + T(1); }
-    int bump(int x) { return x + 7; }""",
-        "q[id] = uint(bump(uint8(q[id])));",
-        "overloaded generic 'bump'",
-    ),
 }
 
 
@@ -256,3 +249,14 @@ def test_unresolvable_narrow_generic_calls_are_refused(tmp_path, case, target):
     helpers, body, message = REFUSED[case]
     with pytest.raises(NarrowIntegerUnsupportedError, match=re.escape(message)):
         translate(tmp_path, helpers, "            " + body, target)
+
+
+def test_a_template_beside_a_function_takes_the_narrow_arguments(tmp_path):
+    """The template fits ``uint8`` exactly, so C++ and CrossGL call it and not ``bump(int)``."""
+    helpers = """
+    generic<T> T bump(T x) { return x + T(1); }
+    int bump(int x) { return x + 7; }"""
+    body = "q[id] = uint(bump(uint8(q[id]))) + 1000u * uint(bump(int(q[id])));"
+    output = translate(tmp_path, helpers, "            " + body, "wgsl")
+    calls = re.search(r"q\[id\] = (.*);", output).group(1)
+    assert "bump_uint8(" in calls and "bump_plain(" in calls

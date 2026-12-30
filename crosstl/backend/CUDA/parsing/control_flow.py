@@ -23,6 +23,7 @@ from ..declared_conditions import (
     loop_with_test,
 )
 from ..matrix_instructions import matrix_instruction_call
+from ..ptx_instructions import ptx_instruction_call
 
 
 class CudaControlFlowMixin:
@@ -330,7 +331,7 @@ class CudaControlFlowMixin:
         self.eat("RPAREN")
         self.eat("SEMICOLON")
         node = CudaAsmNode(template, outputs, inputs, clobbers, is_volatile)
-        return matrix_instruction_call(node) or node
+        return matrix_instruction_call(node) or ptx_instruction_call(node) or node
 
     def consume_asm_section_delimiters(self):
         delimiter_count = 0

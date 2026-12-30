@@ -35,6 +35,11 @@ from .alias_template_types import (
 )
 from .argument_conversion_ranks import without_worse_conversions
 from .array_element_receivers import array_element_receiver_end, array_rank_at
+from .array_reference_parameters import (
+    array_arguments,
+    array_reference_template_names,
+    element_types,
+)
 from .atomic_call_results import atomic_call_result_type
 from .atomic_handle_parameters import (
     atomic_handle_template_names,
@@ -181,6 +186,7 @@ from .preprocessing.struct_methods import MetalStructMethodMixin
 from .preprocessing.struct_scoped_aliases import MetalStructScopedAliasMixin
 from .preprocessing.struct_specializations import MetalStructSpecializationMixin
 from .preprocessing.support import (
+    CALL_CONTINUATION_RE,
     CLANG_FEATURE_TEST_MACROS,
     CONTAINING_SPAN_CACHE_LIMIT,
     DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
@@ -191,7 +197,6 @@ from .preprocessing.support import (
     METAL_PREDEFINED_MACROS,
     METAL_STRING_EXPRESSION_PATTERN,
     PRESERVED_INCLUDE_SENTINEL,
-    SCAN_STOP_RE,
     SOURCE_ANALYSIS_CACHE_LIMIT,
     MetalMacroExpansionError,
     MetalStatelessGlobalElisionError,
@@ -291,7 +296,6 @@ __all__ = [
     "MetalTemplateSpecializationError",
     "MetalTypeTraitError",
     "PRESERVED_INCLUDE_SENTINEL",
-    "SCAN_STOP_RE",
     "SOURCE_ANALYSIS_CACHE_LIMIT",
     "discover_metal_entry_points",
 ]
@@ -793,6 +797,7 @@ class MetalPreprocessor(
             | per_type_template_names(self, code, templates)
             | asserting_template_names(self, code, templates)
             | value_argument_caller_names(self, code, templates)
+            | array_reference_template_names(self, code, templates)
             | template_argument_user_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(
@@ -895,6 +900,7 @@ class MetalPreprocessor(
             dependent_results,
         )
         carrier_names = {template.name for template in carriers}
+        array_references = array_reference_template_names(self, code, templates)
         for template in carriers:
             by_name.setdefault(template.name, []).append(template)
         masked_code = self._mask_comments_and_literals(code)
@@ -1079,6 +1085,13 @@ class MetalPreprocessor(
             undeduced_positions = undeduced_argument_positions(
                 self, potential_candidates, call, code
             )
+            arrays = call.name in array_references and array_arguments(
+                self,
+                context_code,
+                call,
+                (buffer_view, local_view, field_types, context.structs_by_name),
+            )
+            argument_types = element_types(argument_types, arrays)
             if any(
                 argument_type is None and position not in undeduced_positions
                 for position, argument_type in enumerate(argument_types)
@@ -1190,6 +1203,7 @@ class MetalPreprocessor(
                     argument_type_aliases=context.source_type_aliases,
                     argument_type_position=call.argument_open,
                     argument_type_fallback_position=call.argument_open,
+                    array_arguments=arrays or (),
                 )
                 if bindings is None:
                     continue
@@ -1890,11 +1904,10 @@ class MetalPreprocessor(
     ) -> Optional[Tuple[int, str]]:
         # Most identifiers cannot start a call. Keep comments before subscripts,
         # which the nested receiver scan accepts along with whitespace.
-        j = ident_end
-        while j < len(code) and code[j].isspace():
-            j += 1
-        if not code.startswith(("(", "{", "<", "::", ".", "->", "[", "/*", "//"), j):
+        continuation = CALL_CONTINUATION_RE.match(code, ident_end)
+        if continuation is None:
             return None
+        j = continuation.start("next")
         if self._is_member_identifier_context(code, ident_start):
             return None
 

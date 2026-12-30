@@ -35,23 +35,21 @@ from ..common_ast import (
     VectorConstructorNode,
 )
 from .buffer_pointers import (
-    is_buffer_pointer,
-    pointer_cast_type,
     type_pointer_reads,
     write_pointers_as_addresses,
 )
 from .DirectxAst import IntegerLiteral
-from .expression_types import ExpressionTypes, numeric_shape, numeric_type
+from .expression_types import numeric_shape, numeric_type
 from .function_templates import (
     TemplateParameter,
     split_template_arguments,
     split_templated_name,
 )
 from .namespaces import source_name
+from .program_types import ProgramTypes, fields, is_node, strings
 from .template_constants import (
     INTEGER_WIDTHS,
     UNSIGNED_TYPES,
-    ConstantExpressions,
     StaticMembers,
     converted,
 )
@@ -64,9 +62,6 @@ _INSTANCE_LIMIT = 4096
 # Enough Python frames for _DEPTH_LIMIT nested instances.
 _RECURSION_LIMIT = 10000
 _NAME = re.compile(r"[A-Za-z_]\w*")
-_SKIPPED_FIELDS = frozenset(
-    {"parent", "source_location", "op", "operator", "semantic", "register"}
-)
 
 
 class _Unresolved(Exception):
@@ -102,34 +97,6 @@ def _specialized_arguments(struct):
     return arguments if isinstance(arguments, list) else None
 
 
-def _fields(node):
-    return [
-        (name, value)
-        for name, value in vars(node).items()
-        if name not in _SKIPPED_FIELDS and value is not None
-    ]
-
-
-def _is_node(value):
-    return hasattr(value, "__dict__") and not isinstance(
-        value, (int, TemplateParameter)
-    )
-
-
-def _strings(value, seen=None):
-    """Every string under ``value``."""
-    seen = set() if seen is None else seen
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _strings(item, seen)
-    elif _is_node(value) and id(value) not in seen:
-        seen.add(id(value))
-        for _, item in _fields(value):
-            yield from _strings(item, seen)
-
-
 def _matching_bracket(text, start):
     """The index of the ``>`` that closes the ``<`` at ``start``, or ``-1``."""
     depth, parentheses = 0, 0
@@ -161,7 +128,7 @@ def _needs_instances(ast):
     """Whether the program uses templates in a way CrossGL generics have no form for."""
     structs = [node for node in ast.structs or [] if isinstance(node, StructNode)]
     templates = {struct.name for struct in structs if _is_template(struct)}
-    if any("BufferPointer" in text for text in _strings(ast)):
+    if any("BufferPointer" in text for text in strings(ast)):
         return True
     aliases = {
         alias.name
@@ -221,13 +188,13 @@ def _needs_instances(ast):
         return False
     if any(
         _spells_value_expression(text, structs, value_names)
-        for text in _strings([ast.structs, ast.functions, ast.global_variables])
+        for text in strings([ast.structs, ast.functions, ast.global_variables])
     ):
         return True
     scoped = re.compile(
         r"\b(?:" + "|".join(sorted(map(re.escape, templates))) + r")\s*<.*>\s*::"
     )
-    return any(scoped.search(text) for text in _strings(ast.functions))
+    return any(scoped.search(text) for text in strings(ast.functions))
 
 
 def _spells_value_expression(text, structs, bound):
@@ -251,7 +218,7 @@ def _spells_value_expression(text, structs, bound):
 
 def _spells_dependent_form(node, names):
     """Whether a template names ``vector<T, N>``, ``matrix<T, R, C>``, ``vk::RawBufferLoad<T>`` or ``T::member``."""
-    for text in _strings(node):
+    for text in strings(node):
         if "::" in text and _depends(text.split("::", 1)[0], names):
             return True
         if text.startswith("vk::") and "<" in text and _depends(text, names):
@@ -322,11 +289,11 @@ def _substitute(value, bindings, seen=None, in_place=False):
         return value
     if isinstance(value, tuple):
         return tuple(_substitute(item, bindings, seen, True) for item in value)
-    if not _is_node(value) or id(value) in seen:
+    if not is_node(value) or id(value) in seen:
         return value
     seen.add(id(value))
     declares = isinstance(value, (VariableNode, FunctionNode, StructNode))
-    for name, item in _fields(value):
+    for name, item in fields(value):
         if name in ("member", "name") and isinstance(item, str):
             if name == "member" or declares:
                 # Only the template arguments of a member's name are types.
@@ -346,14 +313,11 @@ def _substitute(value, bindings, seen=None, in_place=False):
 # Instantiation ---------------------------------------------------------------------------------------------------
 
 
-class _Instances(ConstantExpressions):
+class _Instances(ProgramTypes):
     def __init__(self, ast):
-        super().__init__()
-        self.ast = ast
-        self.types = ExpressionTypes(self)
+        super().__init__(ast)
         self.struct_templates, self.struct_specializations = {}, {}
         self.function_templates, self.function_specializations = {}, {}
-        self.structs, self.functions = {}, {}
         self.new_structs, self.new_functions = [], {}
         self.struct_instances, self.struct_origins = {}, {}
         self.function_instances = {}
@@ -361,9 +325,6 @@ class _Instances(ConstantExpressions):
         self.done = {}
         self.depth = 0
         self.owner = None
-        self.aliases = {
-            alias.name: alias for alias in getattr(ast, "typedefs", None) or []
-        }
         for struct in ast.structs or []:
             if not isinstance(struct, StructNode):
                 continue
@@ -391,117 +352,13 @@ class _Instances(ConstantExpressions):
                 raise _Unresolved(
                     f"HLSL struct '{base}' is an explicit specialization of no struct template"
                 )
-        self.enumerators, self.enums = self._enumerators()
-        self.globals = {}
+        self.name_enumerators()
         self.used = {
             match.group(0)
             for collection in ("structs", "functions", "global_variables", "cbuffers")
-            for text in _strings(getattr(ast, collection, None) or [])
+            for text in strings(getattr(ast, collection, None) or [])
             for match in _NAME.finditer(text)
         }
-
-    def _enumerators(self):
-        values, names = {}, set()
-        for enum in getattr(self.ast, "enums", None) or []:
-            names.add(enum.name)
-            following = 0
-            for name, value in enum.members or []:
-                if value is not None:
-                    following = self.constant(value, values)
-                if following is None:
-                    break
-                values[f"{enum.name}::{name}"] = following
-                if not getattr(enum, "is_scoped", False):
-                    values[name] = following
-                following += 1
-        return values, names
-
-    # The program, for ExpressionTypes -------------------------------------------------------------------------
-
-    def canonical(self, type_name):
-        """``type_name`` with its aliases expanded and its templates instantiated."""
-        text = self.resolve_text(str(type_name).strip())
-        shape = numeric_shape(text)
-        if shape is not None:
-            return numeric_type(*shape)
-        alias = self.aliases.get(text)
-        if alias is not None and not _parameters(alias) and not alias.array_sizes:
-            return self.canonical(alias.alias_type)
-        return text
-
-    def declared(self, type_name, array_sizes):
-        """The type pair of a declaration, or ``None`` when an array extent is not known."""
-        dims = []
-        for size in array_sizes or []:
-            extent = self.constant(size) if size is not None else 0
-            if extent is None:
-                return None
-            dims.append(extent)
-        alias = self.aliases.get(str(type_name).strip())
-        if alias is not None and not _parameters(alias) and alias.array_sizes:
-            inner = self.declared(alias.alias_type, alias.array_sizes)
-            return (inner[0], tuple(dims) + inner[1]) if inner is not None else None
-        return self.canonical(type_name), tuple(dims)
-
-    def lineage(self, name):
-        """The structure ``name`` and its bases."""
-        pending, seen = [name], set()
-        while pending:
-            struct = self.structs.get(pending.pop())
-            if struct is None or struct.name in seen:
-                continue
-            seen.add(struct.name)
-            yield struct
-            pending.extend(
-                self.canonical(base)
-                for base in getattr(struct, "base_classes", None) or []
-            )
-
-    def struct_member(self, type_name, name):
-        for struct in self.lineage(type_name):
-            for member in struct.members or []:
-                if isinstance(member, VariableNode) and member.name == name:
-                    return self.declared(member.vtype, member.array_sizes)
-        return None
-
-    def _methods(self, type_name, name):
-        for struct in self.lineage(type_name):
-            for method in getattr(struct, "methods", None) or []:
-                if isinstance(method, FunctionNode) and method.name == name:
-                    yield struct, method
-
-    def method_result(self, type_name, name, arguments):
-        return self._common_result(
-            [method for _, method in self._methods(type_name, name)], arguments
-        )
-
-    def function_result(self, name, arguments):
-        pointer = pointer_cast_type(name) or name
-        if is_buffer_pointer(self.canonical(pointer)):
-            return self.canonical(pointer), ()
-        if "::" in name:
-            owner, method = name.rsplit("::", 1)
-            return self.method_result(owner, method, arguments)
-        return self._common_result(self.functions.get(name) or [], arguments)
-
-    def _common_result(self, functions, arguments):
-        results = {
-            self.canonical(function.return_type)
-            for function in functions
-            if not _is_template(function)
-            and len(function.params or []) >= len(arguments)
-        }
-        return (results.pop(), ()) if len(results) == 1 else None
-
-    def scoped_value(self, name):
-        if name in {"true", "false"}:
-            return "bool", ()
-        owner, _, member = name.rpartition("::")
-        if owner in self.enums:
-            return owner, ()
-        if owner:
-            return self.struct_member(owner, member)
-        return ("int", ()) if name in self.enumerators else None
 
     # Types ----------------------------------------------------------------------------------------------------
 
@@ -1090,7 +947,7 @@ class _Instances(ConstantExpressions):
             return value
         if isinstance(value, tuple):
             return tuple(self.rewrite(item, env) for item in value)
-        if not _is_node(value):
+        if not is_node(value):
             return value
         if id(value) in self.done:
             return self.done[id(value)]
@@ -1103,7 +960,7 @@ class _Instances(ConstantExpressions):
             result = value
         else:
             scope = env.new_child()
-            for name, item in _fields(value):
+            for name, item in fields(value):
                 setattr(value, name, self.rewrite(item, scope))
             result = value
         # Keep the node itself, so that its id is not reused.
@@ -1121,7 +978,7 @@ class _Instances(ConstantExpressions):
             variable.array_sizes = list(variable.array_sizes or []) + [
                 _substitute(size, bindings) for size in alias.array_sizes
             ]
-        for name, item in _fields(variable):
+        for name, item in fields(variable):
             if name != "name":
                 setattr(variable, name, self.rewrite(item, env))
         if isinstance(variable.name, str):
@@ -1222,9 +1079,9 @@ def _rename_own(value, pattern, name):
                 value[index] = pattern.sub(name, item)
             else:
                 _rename_own(item, pattern, name)
-    elif _is_node(value):
+    elif is_node(value):
         declares = isinstance(value, VariableNode)
-        for field, item in _fields(value):
+        for field, item in fields(value):
             if isinstance(item, str):
                 if field != "member" and not (declares and field == "name"):
                     setattr(value, field, pattern.sub(name, item))

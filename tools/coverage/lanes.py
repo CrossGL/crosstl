@@ -12,7 +12,7 @@ An operation that reads the value of a lane it names (a shuffle, a broadcast fro
 rotation) returns an undefined value when that lane is inactive (GL_KHR_shader_subgroup, ``subgroupShuffle()``), so
 its probe keeps every invocation active, and so does the probe of an operation that every invocation of the subgroup
 must call: OpenCL C's ``cl_khr_subgroups`` functions and its subgroup pipe reservations ("must be encountered by all
-work items in a sub-group", OpenCL C 3.0, section 6.15.16). The GLSL, GLSL ES and WGSL workgroup barrier probes
+work items in a sub-group", OpenCL C 3.0, section 6.15.16). The GLSL, GLSL ES, WGSL, HLSL, Slang and SPIR-V barrier probes
 publish one invocation's word to the whole group. Rust's synchronizing barriers also exchange values between invocations. Its
 storage image write probe uses one to publish each texel to the group. Other barriers return no value to compare and
 stay single-invocation probes.
@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 
-from . import rust_images, spellings
+from . import rust_images, spellings, workgroup_barrier
 from .dialect import Dialect
 from .model import VOID, Feature, Signature, Type
 
@@ -125,18 +125,34 @@ def glsl_collective(feature: Feature) -> bool:
     )
 
 
-def wgsl_group_barrier(feature: Feature) -> bool:
-    """The zero-argument WGSL barrier for workgroup memory."""
+def checked_group_barrier(feature: Feature) -> bool:
+    """The workgroup barriers with a checked native word exchange."""
+    if feature.language in ("hlsl", "slang"):
+        supported = (
+            feature.name in workgroup_barrier.HLSL_BARRIERS
+            and feature.crossgl == workgroup_barrier.HLSL_BARRIERS[feature.name]
+            and not feature.spelling
+            and (feature.language != "hlsl" or feature.group == "intrinsics")
+        )
+    else:
+        supported = (
+            feature.language,
+            feature.name,
+            feature.crossgl,
+            feature.spelling,
+        ) in {
+            ("wgsl", "workgroupBarrier", "barrier", ""),
+            ("wgsl", "storageBarrier", "memoryBarrierBuffer", ""),
+            ("spirv", "OpControlBarrier", "barrier", "barrier"),
+        }
     return (
-        feature.language == "wgsl"
+        supported
+        and (feature.language != "spirv" or feature.group == "core-barrier")
         and feature.category == "function"
-        and feature.name == "workgroupBarrier"
-        and feature.crossgl == "barrier"
         and feature.signature == Signature(VOID, ())
         and feature.stage == "compute"
         and not feature.target
         and not feature.extension
-        and not feature.spelling
         and feature.counterpart is None
     )
 
@@ -148,21 +164,33 @@ def collective_kernel(
     declarations = []
     name = feature.crossgl if dialect.language == "crossgl" else feature.name
     call = dialect.call(name or feature.name, [])
-    if feature.name in ("barrier", "workgroupBarrier"):
+    if feature.name == "barrier" or checked_group_barrier(feature):
         word, key = Type("uint"), "uin"
-        declarations.append(dialect.workgroup(word, "tile"))
+        # Publish in the memory class ordered by this operation. Keep the
+        # storage word separate from every invocation's result slot.
+        storage = feature.name in workgroup_barrier.STORAGE
+        both = feature.name == workgroup_barrier.COMBINED
+        cell = f"outp[{count}u]" if storage else "tile"
+        if both or not storage:
+            declarations.append(dialect.workgroup(word, "tile"))
         # Input words lie in 0..15. Tag each one with its lane and let a single
         # nonzero invocation publish its word to the entire workgroup.
         body = [
             dialect.declare(word, "value", f"{dialect.read(key, 0)} + i * 16u"),
             f"if (i == {count // 2}u) {{",
-            "    tile = value ^ 1u;",
-            "}",
+            f"    {cell} = value ^ {2 if both else 1}u;",
         ]
+        if both:
+            body.append("    tile = value ^ 1u;")
+        body.append("}")
         if baseline:
-            body.append("outp[i] = value ^ 1u;")
+            # Keep the packing arithmetic in the baseline, without reading
+            # any word from another invocation.
+            packed = " ^ (uin[0u] << 16u)" if both else ""
+            body.append(f"outp[i] = value{packed} ^ 1u;")
         else:
-            body.extend([dialect.statement(call), "outp[i] = tile ^ value;"])
+            read = f"tile ^ ({cell} << 16u)" if both else cell
+            body.extend([dialect.statement(call), f"outp[i] = {read} ^ value;"])
     else:
         word, key = Type("int"), "iin"
         body = [f"int value = {dialect.read(key, 0)};"]
@@ -187,7 +215,7 @@ def cooperative(feature: Feature) -> bool:
     """Whether ``feature`` runs as one workgroup to exchange values between invocations."""
     if (
         glsl_collective(feature)
-        or wgsl_group_barrier(feature)
+        or checked_group_barrier(feature)
         or rust_group_barrier(feature)
         or rust_images.storage_write(feature)
     ):
@@ -202,7 +230,7 @@ def divergent(feature: Feature) -> bool:
     """Whether the probe of the subgroup operation ``feature`` leaves the invocations :data:`SKIPPED` names inactive."""
     if (
         (feature.name == "barrier" and glsl_collective(feature))
-        or wgsl_group_barrier(feature)
+        or checked_group_barrier(feature)
         or rust_group_barrier(feature)
         or rust_images.storage_write(feature)
         or _subgroup_query(feature)

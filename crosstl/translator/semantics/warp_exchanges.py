@@ -40,8 +40,11 @@ class SharedExchanges:
         """Know the exchange that ``store`` starts. Only a local variable, ``value``, keeps its value for sure."""
         self.stores[id(store)] = _Exchange(slots, value, store, opening, closing)
 
-    def join(self, statements):
-        """``statements`` of one block with the exchanges of one value in a row joined."""
+    def join(self, statements, private):
+        """``statements`` of one block with the exchanges of one value in a row joined.
+
+        ``private`` holds the names of the variables that no other lane can reach.
+        """
         if len(self.stores) < 2:
             return statements
         kept, dropped, last = [], set(), None
@@ -63,20 +66,38 @@ class SharedExchanges:
             elif last is not None and not (
                 statement is last.opening
                 or statement is last.closing
-                or _keeps(statement, last.value)
+                or _keeps(statement, last.value, private)
             ):
                 last = None
             kept.append(statement)
         return kept
 
 
-def _keeps(statement, value):
-    """Whether ``statement`` writes no memory and no variable that exists already."""
+def _keeps(statement, value, private):
+    """Whether ``statement`` writes no memory that lanes share and not the variable ``value``."""
+    if isinstance(statement, A.VariableNode):
+        return (
+            statement.name != value
+            and set(statement.qualifiers or []) <= {"const"}
+            and (statement.initial_value is None or _is_pure(statement.initial_value))
+        )
+    if isinstance(statement, A.ExpressionStatementNode):
+        statement = statement.expression
+    if not isinstance(statement, A.AssignmentNode) or statement.operator != "=":
+        return False
+    place = statement.target
+    while isinstance(place, (A.MemberAccessNode, A.ArrayAccessNode)):
+        if isinstance(place, A.MemberAccessNode):
+            place = place.object_expr
+        elif _is_pure(place.index_expr):
+            place = place.array_expr
+        else:
+            return False
     return (
-        isinstance(statement, A.VariableNode)
-        and statement.name != value
-        and set(statement.qualifiers or []) <= {"const"}
-        and (statement.initial_value is None or _is_pure(statement.initial_value))
+        isinstance(place, A.IdentifierNode)
+        and place.name in private
+        and place.name != value
+        and _is_pure(statement.value)
     )
 
 

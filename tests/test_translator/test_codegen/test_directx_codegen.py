@@ -31733,10 +31733,10 @@ def test_directx_rejects_non_floating_query_lod_coordinate():
     ("query_call", "dimension", "resource_type", "type_name"),
     [
         (
-            "textureQueryLod(layerMap, linearSampler, input.uv)",
+            "textureQueryLod(layerMap, linearSampler, vec4(input.uv, input.uv))",
             3,
             "Texture2DArray",
-            "float2",
+            "vec4",
         ),
         (
             "textureQueryLod(cubeMap, linearSampler, input.uv)",
@@ -31745,10 +31745,10 @@ def test_directx_rejects_non_floating_query_lod_coordinate():
             "float2",
         ),
         (
-            "textureQueryLod(cubeArray, linearSampler, input.direction)",
+            "textureQueryLod(cubeArray, linearSampler, input.uv)",
             4,
             "TextureCubeArray",
-            "float3",
+            "float2",
         ),
     ],
 )
@@ -34586,7 +34586,7 @@ def test_directx_explicit_integer_image_formats_use_atomic_helpers():
     assert "imageAtomicExchange(image" not in generated_code
 
 
-def test_directx_float_image_atomic_exchange_is_refused():
+def test_directx_float_image_atomic_exchange_is_an_interlocked_exchange():
     shader = """
     shader FloatImageAtomicExchange {
         image2D floatCounters @r32f;
@@ -34604,20 +34604,12 @@ def test_directx_float_image_atomic_exchange_is_refused():
     """
 
     ast = crosstl.translator.parse(shader)
-    generated_code, refusal = hlsl_partial_output(HLSLCodeGen().generate, ast)
+    generated_code = HLSLCodeGen().generate(ast)
 
-    assert refusal == (
-        "DirectX cannot lower 1 construct: image atomic resource call: "
-        "imageAtomicExchange on RWTexture2D<float> (target directx) "
-        "[project.translate.directx-lowering-unsupported]"
-    )
+    # Direct3D's only atomic operation on floating-point texels (HLSL Shader Model 6.0 InterlockedExchange).
     assert "RWTexture2D<float> floatCounters : register(u0);" in generated_code
-    assert (
-        "float exchangeFloat(RWTexture2D<float> image, int2 pixel, float value)"
-        in generated_code
-    )
-    assert "imageAtomicExchange_" not in generated_code
-    assert "InterlockedExchange" not in generated_code
+    assert "InterlockedExchange(image[coord], value, original);" in generated_code
+    assert "return imageAtomicExchange_fimage2D(image, pixel, value);" in generated_code
 
 
 @pytest.mark.parametrize(
@@ -38853,7 +38845,7 @@ def test_directx_projected_cube_shadow_compare_lowers_supported_forms():
     }
     for func_name, count in coordinate_diagnostic_counts.items():
         assert (
-            f"texture compare: {func_name} requires Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates"
+            f"texture compare: {func_name} requires Texture1D vec2/vec4, Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates"
             in refusal
         )
     assert "textureCompareProj(" not in generated_code
@@ -38978,7 +38970,7 @@ def test_directx_projected_cube_shadow_compare_implicit_samplers_lowers_supporte
     }
     for func_name, count in coordinate_diagnostic_counts.items():
         assert (
-            f"texture compare: {func_name} requires Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates"
+            f"texture compare: {func_name} requires Texture1D vec2/vec4, Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates"
             in refusal
         )
     assert (
@@ -39109,7 +39101,7 @@ def test_directx_projected_cube_shadow_compare_resource_arrays_thread_supported_
     }
     for func_name, count in coordinate_diagnostic_counts.items():
         assert (
-            f"texture compare: {func_name} requires Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates"
+            f"texture compare: {func_name} requires Texture1D vec2/vec4, Texture2D vec3/vec4 or Texture2DArray vec4 projection coordinates"
             in refusal
         )
     assert (

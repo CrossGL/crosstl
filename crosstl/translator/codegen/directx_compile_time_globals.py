@@ -72,6 +72,7 @@ from .hlsl_buffer_layout import (
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
     cbuffer_placement,
+    packoffset_counts_words,
 )
 from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
@@ -1053,7 +1054,10 @@ class DirectXCompileTimeGlobalMixin:
             return HlslRegisterBlockPlan(layout, layout_type)
         if offsets is None:
             return {}
-        if any(offset % WORD_SIZE for offset in offsets):
+        if any(
+            offset % WORD_SIZE or packoffset_counts_words(member_type, offset)
+            for (_name, member_type), offset in zip(layout_type.members, offsets)
+        ):
             # packoffset names words, and a 16-bit member may start inside one.
             return HlslRegisterBlockPlan(layout, layout_type)
         return {
@@ -1142,7 +1146,10 @@ class DirectXCompileTimeGlobalMixin:
                 cursor = start + size
             if offsets == natural:
                 return {}
-            if any(offset % WORD_SIZE for offset in offsets):
+            if any(
+                offset % WORD_SIZE or packoffset_counts_words(member_type, offset)
+                for (_name, member_type), offset in zip(layout_type.members, offsets)
+            ):
                 return HlslRegisterBlockPlan(HLSL_CBUFFER_LAYOUT, layout_type)
             return {
                 name: packoffset_text(offset)

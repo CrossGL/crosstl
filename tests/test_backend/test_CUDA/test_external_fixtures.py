@@ -2026,12 +2026,13 @@ def test_cccl_cub_local_union_aligned_dynamic_shared_codegen_reparse():
         in message
     )
     assert "@union_layout" not in crossgl
-    assert isinstance(kernel_body[2], StructNode)
-    assert kernel_body[2].name == "ShmemLayout"
-    assert isinstance(kernel_body[3], SharedMemoryNode)
-    assert kernel_body[3].vtype == "char[]"
-    assert kernel_body[3].name == "smem"
-    assert getattr(kernel_body[3], "is_dynamic_shared_memory", False)
+    union, shared = (
+        node for node in kernel_body if isinstance(node, (StructNode, SharedMemoryNode))
+    )
+    assert union.name == "ShmemLayout"
+    assert shared.vtype == "char[]"
+    assert shared.name == "smem"
+    assert getattr(shared, "is_dynamic_shared_memory", False)
     assert "struct ShmemLayout" in crossgl
     assert "var<workgroup> smem: array<i8>;" in crossgl
     assert "workgroupBarrier();" in crossgl
@@ -2056,7 +2057,8 @@ def test_cccl_cub_shared_union_temp_storage_codegen_reparse():
 
         int data = d_in[threadIdx.x];
         BlockLoad(temp_storage.load).Load(d_in, data);
-        int aggregate = BlockScan(temp_storage.scan).Sum(data);
+        int aggregate;
+        BlockScan(temp_storage.scan).ExclusiveSum(data, data, aggregate);
         temp_storage.aggregate = aggregate;
         d_out[threadIdx.x] = temp_storage.aggregate;
     }
@@ -2068,7 +2070,7 @@ def test_cccl_cub_shared_union_temp_storage_codegen_reparse():
         CudaToCrossGLConverter().generate, ast
     )
 
-    # The cub TempStorage members have no CUDA layout CrossGL can describe, so the union is refused instead of
+    # cub::BlockLoad's TempStorage has no CUDA layout CrossGL can describe, so the union is refused instead of
     # being written as a struct whose members do not overlap.
     assert (
         "CUDA union 'TempStorage': member 'load': its type BlockLoad::TempStorage has no modelled CUDA layout"
@@ -2083,7 +2085,12 @@ def test_cccl_cub_shared_union_temp_storage_codegen_reparse():
     assert body[1].name == "temp_storage"
     assert "struct TempStorage {" in crossgl
     assert "var<workgroup> temp_storage: TempStorage;" in crossgl
-    assert "BlockScan(temp_storage.scan).Sum(data)" in crossgl
+    # The scan itself has a form in CrossGL: a function over the storage it is given.
+    assert "BlockLoad(temp_storage.load).Load(d_in, data)" in crossgl
+    assert (
+        "cgl_block_exclusive_sum_total_int_128((&temp_storage.scan), data, data, aggregate)"
+        in crossgl
+    )
     assert_crossgl_reparse(crossgl)
 
 
@@ -2151,7 +2158,9 @@ def test_cccl_readme_span_reduce_kernel_codegen_reparse():
     ]
     assert "array<i32> data" in crossgl
     assert "array<i32> result" in crossgl
-    assert "var<workgroup> temp_storage: BlockReduce::TempStorage;" in crossgl
+    assert "array<T, ((N + 31) / 32)> totals;" in crossgl
+    assert "var<workgroup> temp_storage: cgl_block_storage_i32_block_size;" in crossgl
+    assert "sum = cgl_block_reduce_sum<i32, " in crossgl
     assert "if ((index < data.size())) {" in crossgl
     assert "var atomic_result: cuda::atomic_ref<int, cuda::thread_scope_device>" in (
         crossgl
@@ -3461,37 +3470,27 @@ def test_cuda_samples_dxtc_bitfield_struct_members_parse_and_codegen():
     """
 
     ast = parse_cuda(source)
-    color16, block = ast.structs
-    crossgl, message = cuda_import_partial_output(
-        CudaToCrossGLConverter().generate, ast
-    )
-
-    # The parser drops the bit-field widths and flattens both anonymous aggregates, so neither record keeps the
-    # storage the source gives it: Color16's b, g and r share one 16-bit word, and BlockDXT1's row and indices
-    # overlap. Both are refused instead of being written with members that do not share storage.
-    assert "CUDA union 'Color16': member 'b' belongs to an anonymous struct" in message
-    assert (
-        "CUDA struct 'BlockDXT1' has anonymous union members 'row', 'indices'"
-        in message
-    )
-
-    assert [(member.vtype, member.name) for member in color16.members] == [
+    fields, color16, rows, block = ast.structs
+    assert [(member.vtype, member.name) for member in fields.members] == [
         ("unsigned short", "b"),
         ("unsigned short", "g"),
         ("unsigned short", "r"),
-        ("unsigned short", "u"),
     ]
     assert [(member.vtype, member.name) for member in block.members] == [
         ("Color16", "col0"),
         ("Color16", "col1"),
-        ("unsigned char[4]", "row"),
-        ("unsigned int", "indices"),
+        (rows.name, "cgl_union1"),
     ]
-    assert "u16 b;" in crossgl
-    assert "u16 g;" in crossgl
-    assert "u16 r;" in crossgl
-    assert "u16 u;" in crossgl
-    assert " : 5" not in crossgl
+    crossgl = CudaToCrossGLConverter().generate(ast)
+
+    # Color16's b, g and r share one 16-bit word with u, and BlockDXT1's row shares its bytes with indices.
+    assert "@union_layout(2, 2, little_endian, cuda) struct Color16 {" in crossgl
+    assert f"@union_member_layout(0, 2, 2) {fields.name} cgl_struct0;" in crossgl
+    assert "u16 cgl_bits0;" in crossgl
+    assert "@union_member_layout(0, 2, 2) u16 u;" in crossgl
+    assert f"@union_layout(4, 4, little_endian, cuda) struct {rows.name} {{" in crossgl
+    assert "@union_member_layout(0, 4, 1) array<u8, 4> row;" in crossgl
+    assert "@union_member_layout(0, 4, 4) u32 indices;" in crossgl
     assert_crossgl_reparse(crossgl)
 
 

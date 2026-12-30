@@ -67,6 +67,7 @@ from ..common_ast import (
     VectorConstructorNode,
     WhileNode,
 )
+from . import record_types
 from .CudaAst import AtomicOperationNode, CudaBuiltinNode, SharedMemoryNode
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
@@ -404,6 +405,8 @@ class _StructMethodLowering:
             }
             for name, struct in self.records.items()
         }
+        for name, fields in self.fields.items():
+            self.fields[name] = record_types.with_anonymous_members(fields, self.fields)
         self.static_fields = {
             name: {
                 str(member.name)

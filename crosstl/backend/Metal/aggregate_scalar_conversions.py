@@ -109,7 +109,7 @@ def aggregate_scalar_conversion(codegen, target_type, value, operator="="):
     if resolved_value not in codegen.struct_member_types:
         return None
     destination_is_pointer = not destination_is_scalar
-    candidates = _implicit(codegen, value_type)
+    candidates = _implicit(codegen, value_type, value)
     if len(candidates) > 1 and operator == "=":
         found = _exact_conversions(codegen, candidates, target_value)
         if len(found) != 1:
@@ -123,11 +123,13 @@ def aggregate_scalar_conversion(codegen, target_type, value, operator="="):
     return helper, converted_type
 
 
-def _implicit(codegen, value_type):
+def _implicit(codegen, value_type, value):
     """The conversions of ``value_type`` to scalars that need no cast."""
     return [
         candidate
-        for candidate in codegen.metal_lowered_readonly_scalar_conversions(value_type)
+        for candidate in codegen.metal_lowered_readonly_scalar_conversions(
+            value_type, value
+        )
         if not getattr(candidate[0], "is_explicit_conversion", False)
     ]
 
@@ -209,7 +211,9 @@ def _aggregate_conversions(codegen, expression):
             not in codegen.struct_member_types
         ):
             return None
-        conversion = codegen.metal_lowered_readonly_scalar_conversion(metal_type)
+        conversion = codegen.metal_lowered_readonly_scalar_conversion(
+            metal_type, operand
+        )
         if conversion is None:
             return None
         conversions.append(conversion)
@@ -401,7 +405,7 @@ def render_explicit_aggregate_scalar_conversion(
         not in codegen.struct_member_types
     ):
         return None
-    candidates = codegen.metal_lowered_readonly_scalar_conversions(value_type)
+    candidates = codegen.metal_lowered_readonly_scalar_conversions(value_type, value)
     if not candidates and _registered_structure_value(codegen, value_type):
         return None
     target_identity = codegen.metal_source_overload_type_identity(target_value)
@@ -478,7 +482,9 @@ def render_converted_operand(codegen, expression, is_main) -> str | None:
         return None
     if value_type is None:
         return None
-    conversion = codegen.metal_lowered_readonly_scalar_conversion(value_type)
+    conversion = codegen.metal_lowered_readonly_scalar_conversion(
+        value_type, expression
+    )
     if conversion is None:
         return None
     name = codegen.sanitize_identifier(codegen.function_output_name(conversion[0]))

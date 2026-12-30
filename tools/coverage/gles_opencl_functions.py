@@ -50,7 +50,7 @@ def accepts(f):
 
 
 def matches(f, partner):
-    if not (accepts(f) and _compute(partner) and partner.crossgl == partner.name):
+    if not accepts(f):
         return False
     # The matrix groups all bit transfers under OpBitcast. Its ES row
     # checks a vector overload, while the translated scalar is compiled and
@@ -60,14 +60,22 @@ def matches(f, partner):
             return False
     elif partner.name != f.crossgl:
         return False
-    group = "geometric-functions" if f.name == "distance" else "common-functions"
-    source = "int" if partner.name == "intBitsToFloat" else "float"
+    return es_vector(partner)
+
+
+def es_vector(partner):
+    if not (_compute(partner) and partner.crossgl == partner.name):
+        return False
+    group = "geometric-functions" if partner.name == "distance" else "common-functions"
+    source = {"intBitsToFloat": "int", "uintBitsToFloat": "uint"}.get(
+        partner.name, "float"
+    )
     result = {"floatBitsToInt": "int", "floatBitsToUint": "uint"}.get(
         partner.name, "float"
     )
-    arity = 2 if f.name in _BINARY else 1
+    arity = 2 if partner.name in _BINARY else 1
     signature = Signature(
-        Type(result, () if f.name == "distance" else (3,)),
+        Type(result, () if partner.name == "distance" else (3,)),
         (Param(Type(source, (3,))),) * arity,
     )
     return partner.group == group and partner.signature == signature

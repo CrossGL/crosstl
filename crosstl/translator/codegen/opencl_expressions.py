@@ -143,7 +143,7 @@ class OpenCLExpressionMixin:
             return text
         return convert(text, source, target)
 
-    def lvalue(self, node):
+    def lvalue(self, node, qualifiers=None):
         """The text, type and address space of an assignable expression."""
         if isinstance(node, A.IdentifierNode):
             symbol = self.lookup(node.name)
@@ -155,11 +155,10 @@ class OpenCLExpressionMixin:
                 refuse(f"assignment: '{node.name}' is read-only")
             return symbol.text, symbol.type, symbol.space
         if isinstance(node, A.ArrayAccessNode):
-            base, base_type, space = self.lvalue(node.array_expr)
+            base, base_type, space = self.lvalue(node.array_expr, qualifiers)
             index = self._index(node.index_expr)
             if base_type.kind == "pointer":
-                if base_type.const:
-                    self.reach_read_only("the buffer is read-only")
+                self.reach_pointer(base_type, qualifiers, "the buffer is read-only")
                 space = base_type.space
             if base_type.kind == "matrix":
                 return f"{base}.c[{index}]", base_type.element, space
@@ -172,7 +171,7 @@ class OpenCLExpressionMixin:
                 )
             return f"{base}[{index}]", self._element(base_type), space
         if isinstance(node, A.MemberAccessNode):
-            base, base_type, space = self.lvalue(node.object_expr)
+            base, base_type, space = self.lvalue(node.object_expr, qualifiers)
             if base_type.kind == "struct":
                 member, member_type = self.struct_member(base_type.name, node.member)
                 return f"{base}.{member}", member_type, space
@@ -197,13 +196,13 @@ class OpenCLExpressionMixin:
                 )
             refuse(f"assignment: '.{node.member}' of a {base_type.kind} value")
         if isinstance(node, A.UnaryOpNode) and node.operator == "*":
-            text, t, space = self.dereference(node.operand)
-            if self.pointer_value(node.operand)[1].const:
-                self.reach_read_only("the pointer's memory is read-only")
-            return text, t, space
+            text, t, pointer = self.dereference(node.operand)
+            self.reach_pointer(pointer, qualifiers, "the pointer's memory is read-only")
+            return text, t, pointer.space
         if isinstance(node, A.PointerAccessNode):
             return self.lvalue(
-                A.MemberAccessNode(A.UnaryOpNode("*", node.pointer_expr), node.member)
+                A.MemberAccessNode(A.UnaryOpNode("*", node.pointer_expr), node.member),
+                qualifiers,
             )
         refuse(f"assignment: a {type(node).__name__} is not assignable")
 
