@@ -7,11 +7,11 @@ import re
 
 from . import gles_compute
 from . import gles_from_opencl as shared
-from . import glsl_to_opencl, opencl_compute, opencl_from_gles
+from . import opencl_compute, opencl_from_gles, vulkan_to_opencl
 
 DEVICES = ("opengl-llvmpipe", opencl_compute.RUNTIME)
 RUNTIME = "-to-".join(DEVICES)
-NOT_SELECTED = glsl_to_opencl.NOT_SELECTED
+NOT_SELECTED = vulkan_to_opencl.NOT_SELECTED
 _GL_SHADING_LANGUAGE_VERSION = 0x8B8C
 
 
@@ -19,11 +19,11 @@ def selected(runtimes):
     """Vulkan stays the default. A desktop comparison is a distinct replay."""
     return (
         "available" not in runtimes
-        and glsl_to_opencl.RUNTIME not in runtimes
+        and vulkan_to_opencl.RUNTIME not in runtimes
         and (
             RUNTIME in runtimes
             or (
-                glsl_to_opencl.DEVICES[0] not in runtimes
+                vulkan_to_opencl.DEVICES[0] not in runtimes
                 and set(DEVICES).issubset(runtimes)
             )
         )
@@ -52,7 +52,7 @@ def capture(driver, identity, job):
     if _version(gl) < (4, 6) or _version(glsl) < (4, 60):
         return {"unrun": f"needs OpenGL 4.6 and GLSL 4.60, found {version}"}
     source = job["glsl_pocl"]
-    if not glsl_to_opencl._layout(source):
+    if not vulkan_to_opencl._layout(source):
         return {"unrun": "unverified desktop GLSL layout"}
     linked = driver.link(linking.SHADER_TYPES["compute"], source)
     if linked["status"] != "linked":
@@ -111,4 +111,4 @@ def run(items, root):
             record = native.get(index, {})
             if shared._complete(record, row.feature.name):
                 record["matched"] = bool(shared._expected(row.feature, record["words"]))
-        yield from glsl_to_opencl.compare(batch, native, path, DEVICES)
+        yield from vulkan_to_opencl.compare(batch, native, path, DEVICES)

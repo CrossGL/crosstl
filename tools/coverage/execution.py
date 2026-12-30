@@ -115,7 +115,6 @@ from . import (
     gles_from_opencl,
     gles_vulkan,
     glsl_opencl_desktop,
-    glsl_to_opencl,
     half_words,
     hlsl_barrier,
     lanes,
@@ -129,6 +128,7 @@ from . import (
     tint,
     validators,
     vulkan_draws,
+    vulkan_to_opencl,
     webgl,
     webgl_pairs,
     workgroup_barrier,
@@ -153,7 +153,7 @@ _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 DIRECT_PAIRS = {
     ("opencl", "gles"): gles_from_opencl,
     ("gles", "opencl"): opencl_from_gles,
-    ("glsl", "opencl"): glsl_to_opencl,
+    **{(origin, "opencl"): vulkan_to_opencl for origin in vulkan_to_opencl.LANGUAGES},
 }
 
 # Runtime comparisons and driver links can both launch native compiler processes.
@@ -2786,7 +2786,11 @@ def run(
                 )
             continue
         if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
-            if host is glsl_to_opencl and glsl_opencl_desktop.selected(selected):
+            if (
+                host is vulkan_to_opencl
+                and result.feature.language == "glsl"
+                and glsl_opencl_desktop.selected(selected)
+            ):
                 host = glsl_opencl_desktop
             result = replace(
                 result, runtime="", linked="", unrun="", runtime_failures={}

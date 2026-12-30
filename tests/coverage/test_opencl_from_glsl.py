@@ -10,8 +10,8 @@ import pytest
 
 from tools.coverage import execution
 from tools.coverage import glsl_opencl_desktop as desktop
-from tools.coverage import glsl_to_opencl as host
 from tools.coverage import linking, opencl_compute, pairs, probes, validators
+from tools.coverage import vulkan_to_opencl as host
 from tools.coverage.model import PAIR, DirectCompute, Feature, Result
 
 ARRAY = Feature(
