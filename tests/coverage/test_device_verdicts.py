@@ -111,7 +111,7 @@ def test_two_failures_share_one_denominator_and_reconcile_independently():
 
 @pytest.mark.parametrize("other", ["timeout", "native"])
 @pytest.mark.parametrize("device", [_VK, _WARP])
-def test_no_verdict_stays_visible_beside_a_wrong_result(device, other):
+def test_no_verdict_stays_visible_beside_a_wrong_result(device, other, monkeypatch):
     def data(state):
         return (
             _merged("diverged", state)
@@ -120,6 +120,8 @@ def test_no_verdict_stays_visible_beside_a_wrong_result(device, other):
         )
 
     broken = data(other)
+    # A direct execution report must match the checkout measured by its job.
+    monkeypatch.setenv("GITHUB_SHA", broken["commit"])
     row = _row(broken)
     assert row["counts"]["wrong"] == row["executed"] == 1
     assert device not in row["executions"]
@@ -142,6 +144,10 @@ def test_no_verdict_stays_visible_beside_a_wrong_result(device, other):
     assert not deferred and close.kind == "close" and close.key == action.key
     previous = issues_after(issues.plan(data("rejected"), []))
     assert not [a for a in issues.plan(broken, previous) if a.kind == "close"]
+    if other == "timeout":
+        monkeypatch.setenv("GITHUB_SHA", "e" * 40)
+        assert engine.plan(scans(broken), []) == ([], 0)
+        assert engine.plan(scans(data("passed")), existing) == ([], 0)
 
 
 @pytest.mark.parametrize(
