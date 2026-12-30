@@ -1843,7 +1843,7 @@ class SlangCodeGen(
                 node is self.slang_expected_value_node
                 and self.current_expression_expected_type in {"uint", "float"}
             ):
-                return plain_signed_input(node, name)
+                name = plain_signed_input(node, name)
             if name == node.name:
                 refusal = slang_unbound_builtin(self, name)
                 if refusal is not None:
