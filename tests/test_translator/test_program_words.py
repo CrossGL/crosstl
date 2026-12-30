@@ -6,7 +6,11 @@ import crosstl
 from crosstl.translator import semantics
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
-from crosstl.translator.semantics import RuleReport, descriptor_heaps
+from crosstl.translator.semantics import (
+    RuleReport,
+    descriptor_heaps,
+    metal_argument_buffers,
+)
 from crosstl.translator.semantics.passes import constants, expressions, names, types
 from crosstl.translator.semantics.program_words import (
     ATOMIC_WORDS,
@@ -81,6 +85,7 @@ def test_absent_constructs_skip_their_walks_only_with_an_inventory(monkeypatch):
     """
     walks = {
         names: (
+            "lower_double_math_constants",
             "write_character_literals",
             "write_text_arguments",
             "lower_metal_half_unpacks",
@@ -90,7 +95,12 @@ def test_absent_constructs_skip_their_walks_only_with_an_inventory(monkeypatch):
             "pass_launch_sized_memory",
         ),
         descriptor_heaps: ("_heap_elements",),
-        constants: ("write_squared_lengths", "hoist_static_locals"),
+        constants: (
+            "lower_predefined_constants",
+            "write_squared_lengths",
+            "hoist_static_locals",
+        ),
+        metal_argument_buffers: ("refuse_metal_runtime_types",),
         types: ("lower_match_values",),
         expressions: ("lower_metal_math_spellings",),
     }
