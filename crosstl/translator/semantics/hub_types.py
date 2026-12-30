@@ -867,6 +867,8 @@ class TypeScope:
         if name not in _TEXEL_READ_CALLS or not arguments:
             return None
         resource = self.node_type(arguments[0])
+        if resource is None and isinstance(arguments[0], A.FunctionCallNode):
+            resource = self.functions.get(call_name(arguments[0]))
         match = _TEXEL_RESOURCE.fullmatch(str(getattr(resource, "name", "") or ""))
         if match is None:
             return None
