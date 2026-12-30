@@ -10,6 +10,8 @@ Metal compiles them, and a kernel that calls neither runs. Most targets reject t
 carry the call depth a reached recursion needs, so CrossGL refuses the cycle. A function that is not used needs no
 definition ([basic.def.odr]), so such a cycle and the unused functions that call it are left out instead.
 
+A ``[[visible]]`` function is used too, since the host can put it into a table that a kernel calls.
+
 Calls are matched by name, which can only make more functions count as used. A source without an entry point is a
 library whose functions its includers call, so it is kept whole.
 """
@@ -42,6 +44,15 @@ def _named(root: Any, names: set[str]) -> set[str]:
             ):
                 found.update(names.intersection(words))
     return found
+
+
+def _is_exported(function: Any) -> bool:
+    """Whether the host can run ``function``: an entry point, or a ``[[visible]]`` one that it puts into a table."""
+
+    return bool(getattr(function, "qualifier", None)) or any(
+        getattr(attribute, "name", None) == "visible"
+        for attribute in getattr(function, "attributes", None) or []
+    )
 
 
 def _reached(starts: set[str], calls: dict[str, set[str]]) -> set[str]:
@@ -89,7 +100,7 @@ def drop_unused_recursive_functions(ast: Any) -> None:
     roots = {
         name
         for name, overloads in defined.items()
-        if any(getattr(function, "qualifier", None) for function in overloads)
+        if any(_is_exported(function) for function in overloads)
         # ``a + b`` calls an operator helper that it does not name.
         or name.startswith(OPERATOR_HELPER_PREFIX)
     }

@@ -28,6 +28,7 @@ from .translator.codegen.pointer_reinterpret import (
     validate_pointer_reinterpretation_target,
 )
 from .translator.default_arguments import lower_default_arguments
+from .translator.function_table_records import with_function_table_header
 from .translator.plugin_loader import discover_backend_plugins
 from .translator.refusals import SourceSyntaxError
 from .translator.semantics import (
@@ -705,6 +706,7 @@ def _generate_target_code(codegen, ast, entry_point, backend=None, program=None)
     code = generate_refusing_undeclared_identifiers(
         ast if program is None else program, generate
     )
+    code = with_function_table_header(code, ast, backend, entry_point)
     notices = source_license_comments(ast, backend)
     return code if not notices or notices in code else notices + code
 

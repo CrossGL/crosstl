@@ -87,6 +87,7 @@ class MetalProgramStateMixin:
     ):
         """Reset the per-program resource, binding and stage-struct tables, and index the cbuffers."""
         self.metal_type_aliases = self.collect_metal_type_aliases(ast)
+        self.metal_table_signatures = ast.annotations.get("table_signatures")
         self.metal_fenced_image_names = self.collect_metal_read_after_write_images(ast)
         self.metal_program_identifier_names = (
             self.collect_metal_program_identifier_names(ast)

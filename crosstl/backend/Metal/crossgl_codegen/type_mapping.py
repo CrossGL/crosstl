@@ -7,6 +7,7 @@ from ....translator.codegen.generic_struct_utils import (
     generic_struct_specialization_name,
 )
 from ..conditional_types import split_template_arguments
+from ..function_tables import FUNCTION_TABLE, function_table_type
 from ..generic_local_aliases import refuse_unresolved_local_alias_type
 from ..scoped_member_types import inherited_scoped_member_type
 from ..simd_aliases import SIMD_TYPE_ALIASES
@@ -576,11 +577,10 @@ class MetalTypeMappingMixin:
 
     def function_table_type_alias(self, metal_type):
         base_name, generic_args = self.generic_type_parts(metal_type)
-        if (
-            base_name in {"visible_function_table", "intersection_function_table"}
-            and generic_args
-        ):
+        if base_name == "intersection_function_table" and generic_args:
             return base_name
+        if base_name == FUNCTION_TABLE and generic_args:
+            return function_table_type(self, ", ".join(generic_args))
         return None
 
     def pixel_data_payload_type(self, metal_type):

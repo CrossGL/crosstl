@@ -32,6 +32,7 @@ from ..math_namespaces import (
 )
 from ..refusals import CrossGLSyntaxError
 from ..semantics.builtin_type_names import vector_type_name
+from ..semantics.table_signatures import TABLE
 from ..wave_operations import GLSL_SUBGROUP_FUNCTIONS
 from .vocabulary import (
     _GENERIC_VECTOR_TYPE_NAMES,
@@ -281,7 +282,7 @@ class ParserPostfixExpressionMixin:
         ``t[j = k + 1]`` and ``t[i, j]`` look like specialization arguments (``name = value``, a comma) to
         :meth:`square_brackets_form_expression_type_arguments`, but a declared variable cannot be specialized:
         its brackets are a subscript whose index is an assignment or a comma expression. A call after the
-        brackets keeps the specialization reading.
+        brackets keeps the specialization reading, except behind a table of functions, ``table[i](x)``.
         """
         root = left
         while isinstance(root, MemberAccessNode):
@@ -297,7 +298,21 @@ class ParserPostfixExpressionMixin:
             return False
         if not any(name in scope for scope in self.value_type_scopes):
             return False
-        return self.token_after_matching_bracket() != "LPAREN"
+        if self.token_after_matching_bracket() != "LPAREN":
+            return True
+        return getattr(self.declared_value_type(left), "name", None) == TABLE
+
+    def declared_value_type(self, node):
+        """The type in the declaration of a variable or of a structure's member that ``node`` names, if it is known."""
+        if isinstance(node, IdentifierNode):
+            return self.lookup_value_type(node.name)
+        if not isinstance(node, MemberAccessNode):
+            return None
+        owner = self.declared_value_type(node.object)
+        while owner is not None and getattr(owner, "generic_args", None):
+            owner = owner.generic_args[0]
+        members = self.struct_member_types.get(getattr(owner, "name", None))
+        return None if members is None else members.get(node.member)
 
     def token_after_matching_bracket(self):
         """Type of the token after the ``]`` that closes the current ``[``."""

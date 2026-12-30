@@ -431,6 +431,7 @@ class MetalDeclarationLookaheadParsingMixin:
             "SCOPE",
             "RPAREN",
             "GREATER_THAN",
+            "ATTRIBUTE",
         }
 
     def is_qualifier_token_at(self, idx):

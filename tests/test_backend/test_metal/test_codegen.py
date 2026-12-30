@@ -8365,8 +8365,10 @@ def test_codegen_visible_function_table_using_signature_alias_from_apple_wwdc():
     """
     result = convert(code)
 
-    assert "visible_function_table lightingFunctions @buffer(1)" in result
-    assert "visible_function_table materialFunctions @buffer(2)" in result
+    lighting = "<Lighting, Light, TriangleIntersectionData>"
+    material = "<vec3, Material, Lighting, TriangleIntersectionData>"
+    assert f"visible_function_table{lighting} lightingFunctions @buffer(1)" in result
+    assert f"visible_function_table{material} materialFunctions @buffer(2)" in result
     assert "lightingFunctions[light.index](light, triangleIntersection)" in result
     assert "materialFunctions[material.index]" in result
     assert "typedef Lighting LightingFunction;" not in result

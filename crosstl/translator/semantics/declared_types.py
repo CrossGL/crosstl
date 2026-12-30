@@ -36,6 +36,7 @@ from .builtin_type_names import BUILTIN_TYPE_NAMES, SCALAR_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
 from .scoped_walk import program_stages
 from .slang_traversal import TRAVERSAL_KIND
+from .table_signatures import TABLE, is_visible_function
 
 __all__ = [
     "SingleLineMatrixError",
@@ -246,7 +247,8 @@ def _function_lists(program):
 def _referenced_names(node, skip):
     """The identifier and callee names used under ``node``, not descending into the nodes in ``skip``.
 
-    A name with type arguments, ``pick<f32>``, counts as the name of its generic function too.
+    A name with type arguments, ``pick<f32>``, counts as the name of its generic function too. A table of functions
+    is the name of all the functions that the host can put into it.
     """
     names = set()
     for child in _nodes(node, skip):
@@ -254,6 +256,8 @@ def _referenced_names(node, skip):
             names.add(child.name)
         elif isinstance(child, A.FunctionCallNode) and isinstance(child.function, str):
             names.add(child.function)
+        elif isinstance(child, A.NamedType) and child.name == TABLE:
+            names.add(TABLE)
     return names | {name.split("<", 1)[0] for name in names if "<" in name}
 
 
@@ -320,6 +324,8 @@ def _find_dead_functions(program, function_entries=False, selected=None):
         for function in functions:
             if isinstance(function, A.FunctionNode) and isinstance(function.name, str):
                 helpers.setdefault(function.name, []).append(function)
+                if is_visible_function(function):
+                    helpers.setdefault(TABLE, []).append(function)
                 spec = (getattr(function, "annotations", None) or {}).get(
                     "explicit_specialization"
                 )

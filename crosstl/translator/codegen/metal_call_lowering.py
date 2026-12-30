@@ -916,16 +916,6 @@ class MetalCallLoweringMixin:
             "visibleFunctionTable",
         }
 
-    def visible_function_table_signature(self, vtype):
-        type_name = str(self.resource_base_type(vtype))
-        if "<" not in type_name or not type_name.endswith(">"):
-            return "void()"
-
-        payload_type = type_name.split("<", 1)[1][:-1].strip()
-        if not payload_type or payload_type == "void":
-            return "void()"
-        return f"void(thread {self.map_type(payload_type)}&)"
-
     def map_visible_function_table_type(self, vtype):
         return f"visible_function_table<{self.visible_function_table_signature(vtype)}>"
 
@@ -940,7 +930,7 @@ class MetalCallLoweringMixin:
         type_name = str(vtype)
         if type_name.startswith("visible_function_table<"):
             signature = type_name.split("<", 1)[1][:-1].strip()
-            if signature.startswith("void"):
+            if signature.endswith(")"):
                 return type_name
         return self.map_visible_function_table_type(vtype)
 

@@ -21,6 +21,7 @@ from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_vector_product
 from .constant_buffers import constant_buffer_element
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
+from .table_signatures import called_table_result
 
 
 @dataclass(frozen=True)
@@ -540,6 +541,9 @@ class TypeScope:
         if self._loads_an_element(expr):
             return element_type_node(self.node_type(expr.arguments[0]))
         if isinstance(expr, A.FunctionCallNode):
+            called = called_table_result(expr, self.node_type)
+            if called is not None:
+                return called
             name = call_name(expr)
             if name == "transpose" and name not in self.functions and expr.arguments:
                 return _transposed(self.node_type(expr.arguments[0]))
@@ -725,6 +729,9 @@ class TypeScope:
         carried = expr.annotations.get("cgl_rule_type")
         if carried is not None:
             return carried
+        called = called_table_result(expr, self.node_type)
+        if called is not None:
+            return type_from_node(called)
         name = call_name(expr)
         arguments = expr.arguments or []
         reinterpreted = _reinterpreted_type(name, expr)

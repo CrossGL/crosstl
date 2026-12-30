@@ -103,6 +103,7 @@ from .metal_function_state import (
     restore_metal_function_state,
     save_metal_function_state,
 )
+from .metal_function_tables import MetalFunctionTableMixin
 from .metal_glsl_buffer_blocks import MetalGLSLBufferBlockMixin
 from .metal_hlsl_functions import MetalHlslFunctionMixin
 from .metal_hlsl_resources import MetalHlslResourceMixin
@@ -235,6 +236,7 @@ class MetalCodeGen(
     MetalRayQueryMixin,
     MetalRayTracingMixin,
     MetalCallLoweringMixin,
+    MetalFunctionTableMixin,
     MetalParameterAddressSpaceMixin,
     MetalStageEntryMixin,
     MetalMeshOutputMixin,

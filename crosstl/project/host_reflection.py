@@ -53,6 +53,7 @@ from crosstl.translator.codegen.hlsl_specialization_macros import (
 from crosstl.translator.codegen.stage_utils import compute_local_size
 from crosstl.translator.dispatch_region_contract import parse_dispatch_region_header
 from crosstl.translator.frozen_specializations import parse_frozen_specializations
+from crosstl.translator.function_table_records import parse_function_table_header
 from crosstl.translator.immutable_storage import (
     apply_immutable_storage,
     parse_immutable_storage_header,
@@ -272,6 +273,29 @@ def reflect_target_host_interface(
     return None
 
 
+def _with_function_tables(source, record):
+    """Add the record of the program's tables of functions, if ``source`` has one, to the interface ``record``."""
+    try:
+        tables = parse_function_table_header(source)
+    except ValueError as exc:
+        return empty_host_interface_record(
+            "failed",
+            parser=record["parser"],
+            artifact_format=record["artifactFormat"],
+            diagnostics=(
+                ReflectionDiagnostic(
+                    REFLECTION_PARSE_FAILED,
+                    f"Function table reflection failed: {exc}",
+                    severity="error",
+                    details={"contract": "function-tables"},
+                ),
+            ),
+        )
+    if tables:
+        record["functionTables"] = tables
+    return record
+
+
 def _reflect_resource_identities(artifact_path, record):
     if record["status"] == "failed":
         return record
@@ -393,6 +417,9 @@ def _reflect_resource_identities(artifact_path, record):
                 ),
             ),
         )
+    record = _with_function_tables(source, record)
+    if record["status"] == "failed":
+        return record
     try:
         region = parse_dispatch_region_header(source)
         if region is not None:
@@ -2471,7 +2498,8 @@ def _reflect_spirv_artifact(
                 ),
             ),
         )
-    return _reflect_spirv_assembly(source, artifact_format=reflected_format)
+    record = _reflect_spirv_assembly(source, artifact_format=reflected_format)
+    return _with_function_tables(source, record)
 
 
 def _spirv_disassemble(tool: str, artifact_path: Path) -> str:

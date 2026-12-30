@@ -10,6 +10,7 @@ from ....translator.standard_constants import standard_math_constant
 from ..array_members import array_data_pointer
 from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
 from ..builtin_operator_operands import builtin_integer_result
+from ..function_tables import FUNCTION_TABLE, table_call_type
 from ..generic_call_return_types import (
     expression_call_return_type,
     same_arity_overloads,
@@ -25,6 +26,7 @@ from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
     BinaryOpNode,
+    CallNode,
     CastNode,
     FunctionCallNode,
     MemberAccessNode,
@@ -1000,6 +1002,8 @@ class MetalExpressionTypeMixin:
                 return self.resolve_type_alias(element_type)
             selection = self.metal_indexed_type_selection(expr)
             if selection["kind"] == "aggregate":
+                if str(selection["base_type"]).startswith(FUNCTION_TABLE):
+                    return None  # A pointer to a function, which only a call or a comparison uses.
                 raise MetalIndexedComponentTypeResolutionError(
                     selection["base_type"],
                     "aggregate-subscript",
@@ -1097,6 +1101,8 @@ class MetalExpressionTypeMixin:
             if call is not None:
                 return self.expression_metal_type(call)
             return self.metal_texture_method_result_type(expr.object, expr.method)
+        if isinstance(expr, CallNode):
+            return table_call_type(self, expr)
         if isinstance(expr, FunctionCallNode):
             if str(expr.name) == "sizeof" and len(expr.args) == 1:
                 return "size_t"

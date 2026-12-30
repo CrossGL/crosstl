@@ -33,6 +33,7 @@ from ..empty_constructors import fill_empty_constructors
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
+from ..function_tables import choose_table_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..host_pointer_structures import bind_host_pointers
@@ -95,6 +96,7 @@ from ..subgroup_matrices import (
 from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..table_arguments import pass_tables_by_value
+from ..table_signatures import TABLE
 from ..template_assertions import resolve_template_assertions
 from ..text_literals import write_character_literals, write_text_arguments
 from ..texture_buffers import read_texture_buffers
@@ -257,6 +259,8 @@ def run(program, report, entry_point=None) -> None:
     )
     fill_empty_constructors(program, report.target)
     pass_tables_by_value(program, report.target)
+    if report.may_use((TABLE,)):
+        choose_table_functions(program, report.target)
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)
     rename_overloaded_functions(program, report.target)

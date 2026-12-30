@@ -116,7 +116,9 @@ class CudaStorageTexelBufferMixin:
 
     def storage_texel_buffer_call(self, func_name, raw_args, args):
         """An ``image*`` call on a storage texel buffer, or ``UNHANDLED`` for any other call."""
-        if not raw_args or not func_name.startswith(("image", "texture", "texel")):
+        if not (raw_args and func_name) or not func_name.startswith(
+            ("image", "texture", "texel")
+        ):
             return UNHANDLED
         buffer_type = storage_texel_buffer_type(
             self.resource_base_type(self.resource_expression_type(raw_args[0]))

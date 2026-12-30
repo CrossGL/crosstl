@@ -158,11 +158,7 @@ def test_integral_constants_beside_numbers_are_numbers(tmp_path, target):
     assert values[1] == [4.0**i + 4.0 ** (i + 5) + 4.0 ** (2 + i) for i in range(2)]
 
 
-def test_a_call_through_a_table_of_functions_is_refused(tmp_path):
-    """``table[i](x)`` was read as an array constructor, which gave the aggregate ``{x}``."""
-    path = tmp_path / "kernel.metal"
-    path.write_text(
-        PRELUDE + """
+TABLE_CALL = """
 struct Hit { bool accept; float distance; };
 typedef Hit HitFunction(float3, float);
 kernel void run(visible_function_table<HitFunction> table [[buffer(0)]], device float* o [[buffer(1)]],
@@ -170,9 +166,26 @@ kernel void run(visible_function_table<HitFunction> table [[buffer(0)]], device 
   Hit hit = table[i](float3(1), 2.0);
   o[i] = hit.accept ? hit.distance : 0;
 }
-""",
-        encoding="utf-8",
-    )
+"""
+
+
+def test_a_call_through_a_table_of_functions_is_no_array_constructor(tmp_path):
+    """``table[i](x)`` was read as an array constructor, which gave the aggregate ``{x}``."""
+    path = tmp_path / "kernel.metal"
+    path.write_text(PRELUDE + TABLE_CALL, encoding="utf-8")
+    code = crosstl.translate(str(path), "metal", format_output=False)
+    assert "visible_function_table<Hit(float3, float)> table" in code
+    assert "Hit hit = table[i](float3(1), 2.0)" in code
+
+
+def test_a_call_through_a_table_without_a_signature_is_refused(tmp_path):
+    path = tmp_path / "kernel.metal"
+    path.write_text(PRELUDE + TABLE_CALL, encoding="utf-8")
+    program = crosstl.translate(str(path), "cgl", format_output=False)
+    signed = "visible_function_table<Hit, vec3, float>"
+    assert signed in program
+    path = tmp_path / "kernel.cgl"
+    path.write_text(program.replace(signed, "visible_function_table"), encoding="utf-8")
     with pytest.raises(FunctionTableCallError, match="signature"):
         crosstl.translate(str(path), "metal", format_output=False)
 

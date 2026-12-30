@@ -24,6 +24,7 @@ from collections import Counter
 from .. import ast as A
 from .constant_calls import _literal_node, _Unresolved, program_evaluators
 from .declared_types import _is_function_form_entry
+from .host_found_functions import is_host_function
 from .hub_types import call_name
 from .local_extents import _Folder
 from .rewrite import child_slot_list, get_child, set_child
@@ -56,7 +57,7 @@ def fold_compile_time_calls(program, target) -> int:
     if recursive or sized:
         # A template that nothing uses may still name a function that recurses.
         refused = {name for name in calls if recursive & _reached(calls, name)} | sized
-        live = _live_names(program)
+        live = _live_names(program, target)
         for function, functions in list(_functions(program)):
             if functions is not None and function.name in refused - live:
                 functions.remove(function)
@@ -154,9 +155,10 @@ def _reached(calls, name):
     return reached
 
 
-def _live_names(program):
-    """The functions that an entry point or a global value reaches. The members of unused structure templates may name
-    others."""
+def _live_names(program, target):
+    """The functions that an entry point or a global value reaches, or that a Metal host finds by name. The members of
+    unused structure templates may name others."""
+    host_finds = str(target or "").lower() == "metal"
     names, roots, entries = {}, set(), False
     for function, functions in _functions(program):
         names.setdefault(function.name, set()).update(
@@ -166,6 +168,8 @@ def _live_names(program):
         )
         if functions is None or _is_function_form_entry(function):
             entries = True
+            roots.add(function.name)
+        elif host_finds and is_host_function(function):
             roots.add(function.name)
         elif (getattr(function, "annotations", None) or {}).get(
             "explicit_specialization"

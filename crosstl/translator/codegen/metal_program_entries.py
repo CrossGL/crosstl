@@ -368,9 +368,14 @@ class MetalProgramEntryMixin:
         return names
 
     def entry_reachable_function_names(self, ast, entry_function):
-        return entry_function_names(
-            ast, [entry_function], self.function_call_name, self.entry_code_nodes
+        in_tables = self.metal_table_functions(ast)
+        names = entry_function_names(
+            ast,
+            [entry_function, *in_tables],
+            self.function_call_name,
+            self.entry_code_nodes,
         )
+        return names.union(function.name for function in in_tables)
 
     def entry_code_nodes(self, root):
         if isinstance(root, FunctionNode):

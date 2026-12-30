@@ -299,6 +299,7 @@ from crosstl.translator.frozen_specializations import (
     frozen_specialization_header,
     frozen_specializations,
 )
+from crosstl.translator.function_table_records import with_function_table_header
 from crosstl.translator.immutable_storage import (
     ImmutableStorageContract,
     ImmutableStorageError,
@@ -29059,6 +29060,9 @@ def _generate_project_target_from_crossgl_ast(
     # host constructs an importer left in the output, which name the construct.
     generated = generate_refusing_undeclared_identifiers(
         ast, generate, refuse_after=False
+    )
+    generated = with_function_table_header(
+        generated, selected_ast, target, remaining_entry_point
     )
     if format_output:
         try:

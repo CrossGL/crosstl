@@ -1,8 +1,8 @@
-"""Calls of functions that a host puts in a table, ``table[i](x)``, which Metal output cannot write.
+"""Calls of functions that a host puts in a table whose type does not name theirs, ``table[i](x)``.
 
-MSL gives a ``visible_function_table`` the signature of its functions (MSL section 2.18). CrossGL's type of the same
-name has none, so the Metal generator would declare a table of ``void()`` functions, and a call indexed with a name
-reads like the array constructor ``table[i](x)``. The other targets refuse the type itself.
+MSL gives a ``visible_function_table`` the signature of its functions (MSL section 2.18), and CrossGL lists their types
+behind the name, ``visible_function_table<vec3, Light>``. The Metal generator declares a table without them as one of
+``void()`` functions, which no other call fits. The other targets refuse the type itself.
 """
 
 from __future__ import annotations
@@ -11,10 +11,9 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX
 from ..refusals import MetalRefusal
 from .scoped_walk import ScopedWalker
+from .table_signatures import TABLE, table_signature
 
 __all__ = ["FunctionTableCallError", "refuse_function_table_calls"]
-
-_TABLE = "visible_function_table"
 
 
 class FunctionTableCallError(MetalRefusal):
@@ -42,10 +41,11 @@ class _FunctionTableCalls(ScopedWalker):
             callee = callee.array_expr
         if callee is node.function:
             return
-        if _TABLE in str(self.scope.node_type(callee) or ""):
+        table = self.scope.node_type(callee)
+        if TABLE in str(table or "") and table_signature(table) is None:
             name = getattr(callee, "name", None) or getattr(callee, "member", "table")
             raise FunctionTableCallError(
-                f"Metal cannot call a function of the table '{name}': CrossGL's {_TABLE} does not state the "
-                "signature of its functions",
+                f"Metal cannot call a function of the table '{name}': its type does not state the "
+                f"signature of its functions, as {TABLE}<float, vec3> does",
                 span=getattr(node, "source_location", None),
             )

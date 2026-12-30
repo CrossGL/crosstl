@@ -1435,6 +1435,21 @@ binds from the bound offset on, or the number of whole elements when ``unit`` is
 ``elements``. For an array of buffers it stores one value per buffer. Reflected
 resources expose the record at ``metadata.bufferSize``.
 
+**Tables of functions from Metal.**
+
+Outside Metal, a ``visible_function_table`` is a buffer of numbers, each of which
+stands for one of the program's ``[[visible]]`` functions:
+
+.. code-block:: hlsl
+
+   // crosstl-function-tables: {"schemaVersion":1,"tables":[{"entryPoint":"shade","functions":["flat","round"],"name":"shaders"}]}
+   StructuredBuffer<uint> shaders : register(t0);
+
+The host stores 1 for ``flat``, 2 for ``round`` and 0 for an empty place, at the
+index where a Metal host would put the function. The reflected host interface
+holds the same list in ``functionTables``. SPIR-V assembly has the line after a
+``;``; the assembler leaves it out of the binary module.
+
 **Checked integer metadata.**
 
 Project translation can attach integer bounds to an original constant-reference

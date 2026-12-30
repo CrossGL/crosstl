@@ -239,6 +239,10 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
         if ray_query_operation is not None:
             return self.metal_ray_query_method_return_type(ray_query_operation)
         func_expr = getattr(expr, "function", None) or getattr(expr, "name", None)
+        if isinstance(func_expr, ArrayAccessNode):
+            returned = self.metal_table_call_result_type(func_expr)
+            if returned is not None:
+                return returned
         imageblock_type = metal_imageblock_method_result_type(self, func_expr)
         if imageblock_type is not None:
             return imageblock_type

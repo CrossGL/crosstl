@@ -308,6 +308,29 @@ samples the texture is refused.
 A texture whose texels are changed atomically (``atomic_fetch_add`` and its kin,
 Metal 3.1) is declared with the format ``r32ui`` or ``r32i``.
 
+Tables Of Functions
+-------------------
+
+A Metal host puts ``[[visible]]`` functions of a library into a
+``visible_function_table<float3(Light, float3)>``, and a shader calls the one at an index. CrossGL lists the types of
+such functions behind the table's name, the result's first, and Metal output states the signature again.
+
+.. code-block:: text
+
+    vec3 lit = shaders[material](light, normal);  // visible_function_table<vec3, Light, vec3> shaders
+
+The other targets have no pointers to functions. There the table is a buffer of ``uint``. The host writes the number of
+a function where Metal's holds the function, and 0 for an empty place. The call goes to a function that compares the
+number and calls the right one of the file's ``[[visible]]`` functions with those types. The first line of the output
+names them in the order of their numbers, from 1 on.
+
+.. code-block:: cpp
+
+    // crosstl-function-tables: {"schemaVersion":1,"tables":[{"entryPoint":"shade","functions":["flat","round"],"name":"shaders"}]}
+
+A project's host reflection gives the same list as ``functionTables``. The table must be a buffer of its own: a table in
+an argument buffer or in an array is refused for these targets, and so is one that no function of the file fits.
+
 Implementation Notes
 --------------------
 
