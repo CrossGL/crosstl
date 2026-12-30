@@ -64,6 +64,7 @@ from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_clip_distances import carry_clip_distances
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
+from ..metal_mesh_values import store_whole_mesh_values
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
@@ -232,6 +233,7 @@ def run(program, report, entry_point=None) -> None:
     set_counts_in_every_invocation(program, report.target)
     join_mesh_output_counts(program, report.target)
     join_mesh_dispatches(program, report.target)
+    store_whole_mesh_values(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
     if report.may_use_part("triangle"):

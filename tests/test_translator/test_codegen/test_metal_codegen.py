@@ -816,6 +816,17 @@ def parse_code(tokens: List):
     return parser.parse()
 
 
+def _translated_metal(tmp_path, code):
+    """The Metal text of the CrossGL program ``code``, with every pass that comes before the generator."""
+    source = tmp_path / "program.cgl"
+    source.write_text(code, encoding="utf-8")
+    return crosstl.translate(str(source), "metal", format_output=False)
+
+
+def _as_one_line(text):
+    return " ".join(text.split())
+
+
 def generate_code(ast_node):
     """Test the code generator
     Args:
@@ -14162,7 +14173,9 @@ def test_metal_mesh_output_signature_single_member_writes_lower_to_setters():
     assert "tris[0]" not in generated
 
 
-def test_metal_mesh_output_signature_multi_member_partial_writes_use_accumulator():
+def test_metal_mesh_output_signature_multi_member_partial_writes_use_a_local(
+    tmp_path,
+):
     code = """
     shader meshpipe {
         struct MeshVertex {
@@ -14183,14 +14196,14 @@ def test_metal_mesh_output_signature_multi_member_partial_writes_use_accumulator
         }
     }
     """
-    generated = MetalCodeGen().generate_stage(parse_code(tokenize_code(code)), "mesh")
+    generated = _translated_metal(tmp_path, code)
 
-    assert "MeshVertex _crossglMeshVertices_verts_i_0 = {};" in generated
-    assert (
-        "_crossglMeshVertices_verts_i_0.position = " "float4(0.0, 0.0, 0.0, 1.0);"
-    ) in generated
-    assert "_crossglMeshOut.set_vertex(0, _crossglMeshVertices_verts_i_0);" in generated
-    assert "_crossglMeshVertices_verts_i_0.uv = float2(0.5, 1.0);" in generated
+    assert _as_one_line("""
+        MeshVertex mesh_vertex;
+        mesh_vertex.position = float4(0.0, 0.0, 0.0, 1.0);
+        mesh_vertex.uv = float2(0.5, 1.0);
+        _crossglMeshOut.set_vertex(0, mesh_vertex);
+    """) in _as_one_line(generated)
     assert (
         "unsupported Metal mesh output assignment: vertices output 'verts'"
         not in generated
@@ -14200,7 +14213,7 @@ def test_metal_mesh_output_signature_multi_member_partial_writes_use_accumulator
     assert "_crossglMeshOut.set_index((0) * 3, uint3(0u, 1u, 2u).x);" in generated
 
 
-def test_metal_mesh_output_variable_member_writes_use_indexed_accumulators():
+def test_metal_mesh_output_variable_member_writes_use_locals(tmp_path):
     code = """
     shader meshpipe {
         struct MeshVertex {
@@ -14231,27 +14244,18 @@ def test_metal_mesh_output_variable_member_writes_use_indexed_accumulators():
         }
     }
     """
-    generated = MetalCodeGen().generate_stage(parse_code(tokenize_code(code)), "mesh")
+    generated = _translated_metal(tmp_path, code)
 
     assert (
         "mesh<MeshVertex, MeshPrimitive, 4, 2, topology::triangle> _crossglMeshOut"
         in generated
     )
-    assert "MeshVertex _crossglMeshVertices_verts_vertexIndex = {};" in generated
-    assert (
-        "MeshPrimitive _crossglMeshPrimitives_prims_primitiveIndex = {};" in generated
-    )
-    assert (
-        "_crossglMeshVertices_verts_vertexIndex.position = "
-        "float4(1.0, 0.0, 0.0, 1.0);"
-    ) in generated
-    assert (
-        "_crossglMeshOut.set_vertex(vertexIndex, "
-        "_crossglMeshVertices_verts_vertexIndex);"
-    ) in generated
-    assert "_crossglMeshVertices_verts_vertexIndex.uv = float2(0.5, 1.0);" in (
-        generated
-    )
+    assert _as_one_line("""
+        MeshVertex mesh_vertex;
+        mesh_vertex.position = float4(1.0, 0.0, 0.0, 1.0);
+        mesh_vertex.uv = float2(0.5, 1.0);
+        _crossglMeshOut.set_vertex(vertexIndex, mesh_vertex);
+    """) in _as_one_line(generated)
     assert "_crossglMeshOut.set_index((primitiveIndex) * 3, uint3(0u, 1u, 2u).x);" in (
         generated
     )
@@ -14261,22 +14265,19 @@ def test_metal_mesh_output_variable_member_writes_use_indexed_accumulators():
     assert (
         "_crossglMeshOut.set_index(((primitiveIndex) * 3) + 2, " "uint3(0u, 1u, 2u).z);"
     ) in generated
-    assert "_crossglMeshPrimitives_prims_primitiveIndex.layer = 2u;" in generated
-    assert (
-        "_crossglMeshOut.set_primitive(primitiveIndex, "
-        "_crossglMeshPrimitives_prims_primitiveIndex);"
-    ) in generated
-    assert (
-        "_crossglMeshPrimitives_prims_primitiveIndex.bary = float2(0.25, 0.75);"
-        in generated
-    )
+    assert _as_one_line("""
+        MeshPrimitive mesh_primitive;
+        mesh_primitive.layer = 2u;
+        mesh_primitive.bary = float2(0.25, 0.75);
+        _crossglMeshOut.set_primitive(primitiveIndex, mesh_primitive);
+    """) in _as_one_line(generated)
     assert "verts[vertexIndex]" not in generated
     assert "tris[primitiveIndex]" not in generated
     assert "prims[primitiveIndex]" not in generated
     assert "unsupported Metal mesh output assignment" not in generated
 
 
-def test_metal_mesh_output_member_compound_assignments_use_accumulators():
+def test_metal_mesh_output_member_compound_assignments_use_locals(tmp_path):
     code = """
     shader meshpipe {
         struct MeshVertex {
@@ -14298,41 +14299,33 @@ def test_metal_mesh_output_member_compound_assignments_use_accumulators():
                 SetMeshOutputCounts(2, 1);
                 verts[0].position = vec4(0.0, 0.0, 0.0, 1.0);
                 verts[0].position += vec4(1.0, 0.0, 0.0, 0.0);
+                verts[0].uv = vec2(0.5, 0.0);
                 verts[0].uv += vec2(0.25, 0.75);
                 prims[0].layer = 1u;
                 prims[0].layer += 2u;
+                prims[0].coverage = 0.25;
                 prims[0].coverage += 0.5;
                 tris[0] = uvec3(0u, 1u, 0u);
             }
         }
     }
     """
-    generated = MetalCodeGen().generate_stage(parse_code(tokenize_code(code)), "mesh")
+    generated = _translated_metal(tmp_path, code)
 
-    assert "MeshVertex _crossglMeshVertices_verts_i_0 = {};" in generated
-    assert "MeshPrimitive _crossglMeshPrimitives_prims_i_0 = {};" in generated
-    assert (
-        "_crossglMeshVertices_verts_i_0.position = " "float4(0.0, 0.0, 0.0, 1.0);"
-    ) in generated
-    assert (
-        "_crossglMeshVertices_verts_i_0.position += " "float4(1.0, 0.0, 0.0, 0.0);"
-    ) in generated
-    assert "_crossglMeshVertices_verts_i_0.uv += float2(0.25, 0.75);" in generated
-    assert "_crossglMeshPrimitives_prims_i_0.layer = 1u;" in generated
-    assert "_crossglMeshPrimitives_prims_i_0.layer += 2u;" in generated
-    assert "_crossglMeshPrimitives_prims_i_0.coverage += 0.5;" in generated
-    assert (
-        generated.count(
-            "_crossglMeshOut.set_vertex(0, _crossglMeshVertices_verts_i_0);"
-        )
-        == 3
-    )
-    assert (
-        generated.count(
-            "_crossglMeshOut.set_primitive(0, _crossglMeshPrimitives_prims_i_0);"
-        )
-        == 3
-    )
+    assert _as_one_line("""
+        MeshVertex mesh_vertex;
+        mesh_vertex.position = float4(0.0, 0.0, 0.0, 1.0);
+        mesh_vertex.position += float4(1.0, 0.0, 0.0, 0.0);
+        mesh_vertex.uv = float2(0.5, 0.0);
+        mesh_vertex.uv += float2(0.25, 0.75);
+        _crossglMeshOut.set_vertex(0, mesh_vertex);
+        MeshPrimitive mesh_primitive;
+        mesh_primitive.layer = 1u;
+        mesh_primitive.layer += 2u;
+        mesh_primitive.coverage = 0.25;
+        mesh_primitive.coverage += 0.5;
+        _crossglMeshOut.set_primitive(0, mesh_primitive);
+    """) in _as_one_line(generated)
     assert "unsupported Metal mesh output assignment" not in generated
     assert "verts[0].position +=" not in generated
     assert "prims[0].layer +=" not in generated

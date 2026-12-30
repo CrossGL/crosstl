@@ -951,7 +951,7 @@ class _BodyRewriter:
             )
         assignment = self.written(f"{name}[].{outer.member}", outer, parents)
         if (parameter, member) in self.uint_members:
-            if assignment.target is not outer:
+            if assignment is None or assignment.target is not outer:
                 self.refuse(
                     f"the mesh stage writes part of {name}[].{outer.member}",
                     "builtin-update",
@@ -972,17 +972,12 @@ class _BodyRewriter:
                 top = parent
                 continue
             break
-        if not (
+        is_store = (
             isinstance(parent, A.AssignmentNode)
             and parent.target is top
             and parent.operator == "="
-        ):
-            # HLSL and MSL mesh outputs are write-only: DXC rejects a read and MSL's mesh object has no getter.
+        )
+        # An HLSL mesh output is write-only. For Metal, :mod:`.metal_mesh_values` reads and writes the parts elsewhere.
+        if not is_store and self.raising.target != "metal":
             self.refuse(f"the mesh stage reads its output {name}", "output-read")
-        if top is not node and self.raising.target == "metal":
-            self.refuse(
-                f"the mesh stage writes part of its output {name}; Metal's mesh object sets a vertex or "
-                "primitive member as a whole",
-                "output-component-write",
-            )
-        return parent
+        return parent if is_store else None

@@ -69,10 +69,12 @@ __all__ = [
     "NestedStageInterfaceError",
     "StageInterfaces",
     "assign",
+    "copies_of",
     "flatten_nested_stage_interfaces",
     "member_place",
     "replace_returns",
     "split_member",
+    "stage_interfaces",
 ]
 
 # Targets that read semantics through nested structures themselves, and CrossGL, which carries them.
@@ -196,6 +198,11 @@ def _move(place, attribute, distance, target):
         _refuse(place, "is an array of arrays or matrices", target)
     base, index = re.fullmatch(r"(.*?)(\d*)", name).groups()
     attribute.name = f"{base}{int(index or 0) + distance}"
+
+
+def stage_interfaces(program, target):
+    """What gives the structures of ``program`` their flat forms."""
+    return StageInterfaces(program, target)
 
 
 def _stage_lookup(program):
@@ -614,7 +621,7 @@ class StageInterfaces:
                     q for q in parameter.qualifiers if str(q).lower() != "inout"
                 ]
                 replacements.append(parameter)
-                before += _copies(name, parameter.name, places, inward=True)
+                before += copies_of(name, parameter.name, places, inward=True)
             if qualifiers & _OUTPUT_QUALIFIERS:
                 # One output parameter per member, the form every generator takes.
                 for place, member, attributes in self.leaves(struct, structs):
@@ -648,7 +655,7 @@ class StageInterfaces:
                         A.VariableNode(value, clone(declared), node.value)
                     )
                 statements.append(A.VariableNode(output, A.NamedType(flat)))
-                statements += _copies(source, output, places, inward=False)
+                statements += copies_of(source, output, places, inward=False)
                 statements += [clone(statement) for statement in after]
                 statements.append(A.ReturnNode(A.IdentifierNode(output)))
                 return statements
@@ -736,7 +743,8 @@ def _element_count(member_type):
     return None
 
 
-def _copies(local, interface, places, inward):
+def copies_of(local, interface, places, inward=False):
+    """The statements that copy the value ``local`` to its flat form ``interface``, or back when ``inward``."""
     statements = []
     for flat_name, place, count in places:
         # An array varying becomes one member per element on targets that take no array there.
