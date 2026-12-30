@@ -33,6 +33,7 @@ from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
 from ..CUDA.local_memory_spaces import drop_block_scope_externs
+from ..CUDA.member_enumerations import lower_member_enumerations, settle_enumerations
 from ..CUDA.memory_calls import lower_memory_calls
 from ..CUDA.minifloats import lower_minifloats
 from ..CUDA.numeric_limits import resolve_numeric_limits
@@ -47,10 +48,7 @@ from ..CUDA.single_precision_calls import narrow_single_precision_arguments
 from ..CUDA.standard_functions import name_standard_functions
 from ..CUDA.static_functions import hoist_static_functions_of_statements
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
-from ..CUDA.static_members import (
-    hoist_static_members_of_statements,
-    lower_member_enumerations,
-)
+from ..CUDA.static_members import hoist_static_members_of_statements
 from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
@@ -686,7 +684,8 @@ class HipToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.statements)
-        lower_member_enumerations(ast_node, self.evaluate_enum_constant_expression)
+        lower_member_enumerations(ast_node)
+        settle_enumerations(ast_node)
         name_standard_functions(ast_node)
         separate_local_types(ast_node)
         # A lambda expression takes the types of what it captures along.
@@ -710,6 +709,7 @@ class HipToCrossGLConverter(
         )
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
+        settle_enumerations(ast_node, self.refuse_import)
         hoist_static_members_of_statements(ast_node)
         hoist_static_functions_of_statements(ast_node)
         lower_hip_struct_methods(

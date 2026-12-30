@@ -5,12 +5,11 @@ import hashlib
 from crosstl.translator.refusals import HipSourceRefusal
 
 from ...CUDA.buffer_layout_import import MemberPlacement, RecordAttributes
+from ...CUDA.integer_expressions import UnknownValue, evaluate, integer_type
 from ..HipAst import (
-    BinaryOpNode,
     EnumNode,
     StructNode,
     TypeAliasNode,
-    UnaryOpNode,
     VariableNode,
 )
 
@@ -457,74 +456,22 @@ class HipRecordMixin:
             next_value = value + 1
 
     def evaluate_enum_constant_expression(self, value, local_values):
-        if isinstance(value, bool):
-            return int(value)
-        if isinstance(value, int):
-            return value
-        if isinstance(value, str):
-            normalized = self.normalize_cpp_numeric_literal(value).strip()
-            if normalized in local_values:
-                return local_values[normalized]
-            resolved = self.resolve_enum_value_alias(normalized)
-            if resolved is not None:
+        """The number that the constant expression ``value`` has in C++, or ``None``."""
+
+        def known(name):
+            number = local_values.get(name)
+            if number is None:
+                resolved = self.resolve_enum_value_alias(name)
                 try:
-                    return int(str(resolved).rstrip("uU"), 0)
+                    number = int(str(resolved).rstrip("uUlL"), 0)
                 except ValueError:
                     return None
-            try:
-                return int(normalized.rstrip("uU"), 0)
-            except ValueError:
-                return None
-        if isinstance(value, UnaryOpNode):
-            operand = self.evaluate_enum_constant_expression(
-                value.operand, local_values
-            )
-            if operand is None:
-                return None
-            operations = {
-                "+": lambda item: item,
-                "-": lambda item: -item,
-                "~": lambda item: ~item,
-                "!": lambda item: int(not item),
-            }
-            operation = operations.get(value.op)
-            return operation(operand) if operation is not None else None
-        if isinstance(value, BinaryOpNode):
-            left = self.evaluate_enum_constant_expression(value.left, local_values)
-            right = self.evaluate_enum_constant_expression(value.right, local_values)
-            if left is None or right is None:
-                return None
-            operations = {
-                "+": lambda lhs, rhs: lhs + rhs,
-                "-": lambda lhs, rhs: lhs - rhs,
-                "*": lambda lhs, rhs: lhs * rhs,
-                "/": self.divide_enum_constant,
-                "%": self.modulo_enum_constant,
-                "<<": lambda lhs, rhs: lhs << rhs,
-                ">>": lambda lhs, rhs: lhs >> rhs,
-                "&": lambda lhs, rhs: lhs & rhs,
-                "|": lambda lhs, rhs: lhs | rhs,
-                "^": lambda lhs, rhs: lhs ^ rhs,
-                "&&": lambda lhs, rhs: int(bool(lhs) and bool(rhs)),
-                "||": lambda lhs, rhs: int(bool(lhs) or bool(rhs)),
-            }
-            operation = operations.get(value.op)
-            if operation is None:
-                return None
-            try:
-                return operation(left, right)
-            except (ArithmeticError, ValueError):
-                return None
-        return None
+            return number, integer_type(number)
 
-    def divide_enum_constant(self, left, right):
-        if right == 0:
-            raise ZeroDivisionError
-        quotient = abs(left) // abs(right)
-        return -quotient if (left < 0) != (right < 0) else quotient
-
-    def modulo_enum_constant(self, left, right):
-        return left - self.divide_enum_constant(left, right) * right
+        try:
+            return evaluate(value, known)[0]
+        except UnknownValue:
+            return None
 
     def resolve_enum_value_alias(self, name, resolving=None):
         lookup_name = self.canonical_record_static_member_name(name)

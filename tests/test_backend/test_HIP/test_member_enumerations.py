@@ -95,6 +95,146 @@ CASES = {
         [240, 15],
     ),
 }
+RANGE = "return (A > 28) * 100 + (int)(C >> 28);"
+
+
+def declared(enum, result, before="", static=""):
+    """A case of a structure with ``enum`` whose member function returns ``result``."""
+    method = f"__device__ int f() {{ return {result} }}"
+    return f"{before} struct S {{ int a = 1; {static} enum {enum}; {method} }};", CALL
+
+
+BOTH = "(A > 28) * 100 + (int)(C >> 28);"
+# Enumerations by the values and the types of their initial values, and what the member function returns in GCC.
+CASES |= {
+    name: (*case, [expected, 0])
+    for name, case, expected in (
+        (
+            "negative and above INT_MAX",
+            declared("{ A = -1, C = 0xF0000000 }", BOTH),
+            15,
+        ),
+        ("above UINT_MAX", declared("{ C = 0x100000000ULL }", "(int)(C >> 28);"), 16),
+        ("below INT_MIN", declared("{ C = -4000000000 }", "(int)(C >> 28);"), -15),
+        ("INT_MIN", declared("{ C = 1 << 31, D }", "(C - D) * 10 + (C < 0);"), -9),
+        ("implicit above INT_MAX", declared("{ A = -1, B = 0x7FFFFFFF, C }", BOTH), 8),
+        (
+            "implicit above UINT_MAX",
+            declared("{ B = 0xFFFFFFFF, C }", "(int)(C >> 28);"),
+            16,
+        ),
+        ("size", declared("E { C = 0x100000000ULL }", "(int)sizeof(E);"), 8),
+        ("unsigned shift", declared("{ C = ~0u >> 28 }", "C;"), 15),
+        ("unsigned wrap", declared("{ C = 0u - 1, D = C / 2 }", "(int)(D >> 28);"), 7),
+        ("negated hexadecimal", declared("{ C = -0x80000000 }", "(int)(C >> 28);"), 8),
+        ("comparison", declared("{ C = -1 < 0u, D = -1 < 0 }", "C * 10 + D;"), 1),
+        (
+            "casts",
+            declared(
+                "{ C = (unsigned)-1 >> 28, D = (unsigned char)300 }", "C * 100 + D;"
+            ),
+            1544,
+        ),
+        ("conditional", declared("{ C = true ? -1 : 0u }", "(int)(C >> 28);"), 15),
+        (
+            "part that is not evaluated",
+            declared("{ C = 0 ? 1 / 0 : 5, D = 1 || 1 / 0 }", "C * 10 + D;"),
+            51,
+        ),
+        (
+            "character and size",
+            declared("{ C = 'a', D, F = sizeof(int) - 5 > 0 }", "(C + D) * 10 + F;"),
+            1951,
+        ),
+        (
+            "fixed type",
+            declared(": unsigned { A = 1, C = A - 2 }", "(int)(C >> 28);"),
+            15,
+        ),
+        (
+            "fixed 64-bit type",
+            declared(": long long { A = -1, C = 1LL << 32 }", BOTH),
+            16,
+        ),
+        (
+            "constants of the program",
+            declared(
+                "{ A = K, C = M }",
+                BOTH,
+                "constexpr unsigned M = 0xF0000000; constexpr short K = -3;",
+            ),
+            15,
+        ),
+        (
+            "constant of the structure",
+            declared(
+                "{ A = -1, C = M }",
+                BOTH,
+                static="static constexpr unsigned M = 0xF0000000;",
+            ),
+            15,
+        ),
+        (
+            "constant of another structure",
+            declared(
+                "{ A = -1, C = T::M }",
+                BOTH,
+                "struct T { int q; enum { M = 0xF0000000 }; };",
+            ),
+            15,
+        ),
+        (
+            "another enumeration",
+            declared(
+                "{ A = -1, C = M }", BOTH, static="enum { L = -1, M = 0xF0000000 };"
+            ),
+            15,
+        ),
+        (
+            "scoped enumeration",
+            declared(
+                "{ A = -1, C = (unsigned)G::X }",
+                BOTH,
+                "enum class G : unsigned { X = ~0u >> 1 };",
+            ),
+            7,
+        ),
+        (
+            "constexpr function",
+            declared(
+                "{ A = -1, C = f(2) }",
+                BOTH,
+                "constexpr unsigned f(int x) { return x > 1 ? 0xF0000000 : 0; }",
+            ),
+            15,
+        ),
+    )
+}
+CASES |= {
+    "outside of the structure": (
+        "struct S { int a; enum { A = -1, C = 0xF0000000 }; };",
+        "o[0] = S::A > 28; o[1] = (int)(S::C >> 28);",
+        [0, 15],
+    ),
+    "field with a wide type": (
+        "struct S { enum E { A = -1, C = 0xF0000000 }; E e; __device__ int f() { return e > 28; } };",
+        "S s; s.e = S::A; o[0] = s.f(); s.e = S::C; o[1] = s.f();",
+        [0, 1],
+    ),
+    "template argument": (
+        "template <unsigned N> struct S { int a = 1; enum { A = -1, C = N }; __device__ int f() { "
+        + RANGE
+        + " } };",
+        "S<0xF0000000> s{}; o[0] = s.f(); S<0x20000000> t{}; o[1] = t.f();",
+        [15, 2],
+    ),
+    "unread one without a known value": (
+        "template <typename T> constexpr int size() { return sizeof(T); } "
+        "struct S { int a = 1; enum { B = size<int>() }; __device__ int f() { return a; } };",
+        CALL,
+        [1, 0],
+    ),
+}
 # The CUDA importer does not read these.
 HIP_CASES = {
     "type and field in one declaration": (
@@ -106,6 +246,31 @@ HIP_CASES = {
         "struct S { enum { B, C = 6 }; int a = 1; }; struct T : S { __device__ int f() { return C + a; } };",
         "T t{}; o[0] = t.f(); o[1] = T::C;",
         [7, 6],
+    ),
+    "fields of a base with scoped and unscoped types": (
+        "struct S { enum Kind { Zero = 2, One = Zero + 1, Two } kind; "
+        "enum class Mode : int { First = 5, Second } mode; int b; }; struct T : S { int c; };",
+        "T t; t.kind = T::Two; t.mode = T::Mode::Second; o[0] = int(t.kind); o[1] = int(t.mode);",
+        [4, 6],
+    ),
+    "scoped one with unsigned values": (
+        "struct S { int a; enum class E : unsigned { C = ~0u >> 28 }; };",
+        "o[0] = int(S::E::C);",
+        [15, 0],
+    ),
+}
+# Enumerations that cannot be read, and what the message says about them.
+REFUSED = {
+    "value": (
+        "template <typename T> constexpr int size() { return sizeof(T); } "
+        "struct S { int a = 1; enum { B, C = size<int>() }; __device__ int f() { return B; } };",
+        CALL,
+        "The value of the enumerator 'S::C' cannot be told",
+    ),
+    "type": (
+        "template <unsigned N> struct S { enum E { A = -1, C = N }; E e; __device__ int f() { return e > 28; } };",
+        "S<0xF0000000> s; s.e = s.A; o[0] = s.f();",
+        "has the type 'long long' only for some template arguments",
     ),
 }
 
@@ -126,6 +291,17 @@ def test_the_constants_of_a_structure_have_their_values(
     path.write_text(KERNEL % (before, body), encoding="utf-8")
     code = crosstl.translate(str(path), backend=target, format_output=False)
     assert run_on_host(tmp_path, code + CALLER, {"o": [0, 0]})["o"] == expected
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+@pytest.mark.parametrize("before, body, message", REFUSED.values(), ids=REFUSED)
+def test_an_enumeration_that_cannot_be_read_is_refused(
+    tmp_path, extension, before, body, message
+):
+    path = tmp_path / f"program.{extension}"
+    path.write_text(KERNEL % (before, body), encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        crosstl.translate(str(path), backend="cuda")
 
 
 @pytest.mark.parametrize("target", ["metal", "directx", "opengl", "slang", "wgsl"])

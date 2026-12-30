@@ -67,6 +67,7 @@ from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
 from .local_memory_spaces import drop_block_scope_externs
+from .member_enumerations import settle_enumerations
 from .memory_calls import lower_memory_calls
 from .minifloats import MINIFLOAT, lower_minifloats
 from .numeric_limits import resolve_numeric_limits
@@ -370,6 +371,7 @@ class CudaToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.functions)
+        settle_enumerations(ast_node)
         name_standard_functions(ast_node)
         separate_local_types(ast_node)
         if "decltype" in source_identifier_names(ast_node):
@@ -411,6 +413,7 @@ class CudaToCrossGLConverter(
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         matrices = self.collect_generated_matrix_helper_types(ast_node)
+        settle_enumerations(ast_node, self.refuse_import)
         hoist_static_members(ast_node, matrices)
         hoist_static_functions(ast_node, matrices)
         lower_record_operators(

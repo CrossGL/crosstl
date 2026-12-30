@@ -1,1 +1,1 @@
-HIP reads the constants of an unscoped `enum` inside a structure in its member functions, initial values and array sizes, and CUDA and HIP give constants above `INT_MAX` an unsigned type.
+HIP reads the constants of an unscoped `enum` inside a structure in its member functions, initial values and array sizes. In CUDA and HIP these constants have the values and types of C++, also when one is above `INT_MAX` or comes from an unsigned expression such as `~0u >> 28`.
