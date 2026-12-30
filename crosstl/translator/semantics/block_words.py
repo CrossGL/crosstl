@@ -17,8 +17,9 @@ from __future__ import annotations
 from dataclasses import replace
 
 from .. import ast as A
-from ..codegen.buffer_member_layout import member_explicit_offset
+from ..codegen.buffer_member_layout import member_explicit_offset, member_is_row_major
 from .hub_types import iter_functions, iter_structs
+from .lane_atomics import lane_atomic_elements
 from .rewrite import child_slots, get_child, set_child
 from .storage_blocks import StorageBlockNormalizer, _declared_names
 from .structured_layouts import (
@@ -76,10 +77,12 @@ class _BlockShapes(_Shapes):
                 one = A.LiteralNode(1, A.PrimitiveType("int"))
                 member_type = A.ArrayType(member_type.element_type, one)
             shape = self.of(member_type, context)
+            if member_is_row_major(member):
+                shape = self.row_major(shape)
             size, alignment, _leaves = _layout(shape, self.source)
             placed = member_explicit_offset(member)
             offset = _round(offset, alignment) if placed is None else placed
-            members.append((member.name, shape, offset // 4))
+            members.append((member.name, shape, offset // self.unit))
             offset += size
         return _Shape(
             "struct",
@@ -90,21 +93,11 @@ class _BlockShapes(_Shapes):
         )
 
 
-class _BlockRewriter(_Rewriter):
-    """Rewrites ``v[0].m`` of a block ``v`` as words of the buffer ``v``."""
+class _BlockLengths:
+    """Counts the elements of the runtime array at the end of a block, which is the only element of its buffer.
 
-    def base(self, place, rewritten_index, rewritten_terms):
-        """The first word of ``place``; a block is the only element of its buffer."""
-        terms = [
-            _product(_uint(term), _literal(words))
-            for term, (_original, words) in zip(rewritten_terms, place.terms)
-        ]
-        if place.offset or not terms:
-            terms.append(_literal(place.offset))
-        expression = terms[0]
-        for term in terms[1:]:
-            expression = _sum(expression, term)
-        return expression
+    A subclass has ``length(words, place)``: how many elements of the array at ``place`` are in ``words`` words.
+    """
 
     def dimension_method(self, node, arguments):
         callee = node.name
@@ -123,15 +116,36 @@ class _BlockRewriter(_Rewriter):
         words = _uint(
             A.FunctionCallNode(
                 A.IdentifierNode("buffer_dimensions"),
-                [A.IdentifierNode(place.buffer.name)],
+                [self.buffer_reference(place)],
             )
         )
-        count = A.BinaryOpNode(
-            A.BinaryOpNode(words, "-", _literal(place.offset)),
-            "/",
-            _literal(place.shape.element.words),
-        )
-        return A.FunctionCallNode(A.IdentifierNode("int"), [count])
+        return A.FunctionCallNode(A.IdentifierNode("int"), [self.length(words, place)])
+
+
+class _BlockRewriter(_BlockLengths, _Rewriter):
+    """Rewrites ``v[0].m`` of a block ``v`` as words of the buffer ``v``."""
+
+    def base(self, place, rewritten_index, rewritten_terms):
+        """The first word of ``place``; a block is the only element of its buffer."""
+        terms = [
+            _product(_uint(term), _literal(words))
+            for term, (_original, words) in zip(rewritten_terms, place.terms)
+        ]
+        return _total(terms, place.offset)
+
+    def length(self, words, place):
+        left = A.BinaryOpNode(words, "-", _literal(place.offset))
+        return A.BinaryOpNode(left, "/", _literal(place.shape.element.words))
+
+
+def _total(terms, offset):
+    """The sum of the expressions ``terms`` and of the number ``offset``."""
+    if offset or not terms:
+        terms = [*terms, _literal(offset)]
+    expression = terms[0]
+    for term in terms[1:]:
+        expression = _sum(expression, term)
+    return expression
 
 
 class _Block(_Buffer):
@@ -145,19 +159,32 @@ def _block_attribute(variable):
     return None
 
 
-def _spell_as_elements(node, names):
-    """Write each use ``v`` of the blocks ``names`` under ``node`` as ``v[0]``."""
+def _spell_as_elements(node, blocks):
+    """Write each use ``v`` of the ``blocks`` under ``node`` as ``v[0]``, and ``v[k]`` of an array as ``v[k][0]``."""
     for slot, key in list(child_slots(node)):
         child = get_child(node, slot, key)
-        if isinstance(child, A.IdentifierNode) and child.name in names:
+        selected = isinstance(child, A.ArrayAccessNode)
+        used = child.array_expr if selected else child
+        block = blocks.get(getattr(used, "name", None))
+        if (
+            isinstance(used, A.IdentifierNode)
+            and block is not None
+            and block.array == selected
+        ):
             zero = A.LiteralNode(0, A.PrimitiveType("int"))
             set_child(node, slot, key, A.ArrayAccessNode(child, zero))
-        elif isinstance(child, A.ASTNode):
-            _spell_as_elements(child, names)
+            child = child.index_expr if selected else None
+            if isinstance(child, A.IdentifierNode):
+                child = None
+        if isinstance(child, A.ASTNode):
+            _spell_as_elements(child, blocks)
 
 
-def _planned_blocks(program, layouts):
-    """``name -> buffer`` of the blocks to split into words; blocks that std430 lays out alike become std430."""
+def _planned_blocks(program, layouts, split=frozenset()):
+    """``name -> buffer`` of the blocks to split into words; blocks that std430 lays out alike become std430.
+
+    Blocks of the structures ``split`` are split in any case.
+    """
     structs = {struct.name: struct for struct in iter_structs(program)}
     shadowed = _declared_names(program)
     plans = {}
@@ -167,6 +194,7 @@ def _planned_blocks(program, layouts):
         struct = structs.get(getattr(getattr(variable, "var_type", None), "name", None))
         if (
             layout not in layouts
+            and not (layout == "std430" and struct is not None and struct.name in split)
             or not getattr(struct, "members", None)
             or variable.name in shadowed
         ):
@@ -176,18 +204,23 @@ def _planned_blocks(program, layouts):
             native = _BlockShapes(program, "std430").block(struct)
         except StructuredLayoutUnsupportedError:
             continue
-        if _places(shape) == _places(native):
+        if _places(shape) == _places(native) and struct.name not in split:
             attribute.arguments = [A.IdentifierNode("std430")]
         elif shape.lowerable:
-            readonly = any(
-                item.name == "readonly" for item in variable.attributes or []
-            )
-            plan = _Block(variable.name, shape, readonly)
-            last = struct.members[-1]
-            if isinstance(last.member_type, A.ArrayType) and not last.member_type.size:
-                plan.runtime = frozenset({last.name})
-            plans[variable.name] = plan
+            plans[variable.name] = plan_block(variable, struct, shape)
     return plans
+
+
+def plan_block(variable, struct, shape, array=False):
+    """The :class:`_Block` for the block ``variable`` of the structure ``struct``, whose layout is ``shape``."""
+    marks = [item.name for item in variable.attributes or []]
+    marks.extend(getattr(variable, "qualifiers", None) or [])
+    readonly = any(str(mark).lower() == "readonly" for mark in marks)
+    plan = _Block(variable.name, shape, readonly, array=array)
+    last = struct.members[-1]
+    if isinstance(last.member_type, A.ArrayType) and not last.member_type.size:
+        plan.runtime = frozenset({last.name})
+    return plan
 
 
 def _places(shape):
@@ -199,25 +232,50 @@ def _places(shape):
     return members, element and (element.words, _places(element))
 
 
+def _buffer_of(element, plan, declaration):
+    """The type of the buffer of ``element``s that stands for the block of ``plan``, or for each of an array."""
+    wrapper = "StructuredBuffer" if plan.readonly else "RWStructuredBuffer"
+    made = A.NamedType(wrapper, [element])
+    return A.ArrayType(made, declaration.var_type.size) if plan.array else made
+
+
 def lay_out_blocks_in_words(program, target) -> int:
     """Rewrite the storage blocks whose layout ``target`` cannot declare; returns how many."""
     layouts = _TARGETS.get(str(target or ""))
     if layouts is None or not isinstance(program, A.ShaderNode):
         return 0
-    plans = _planned_blocks(program, layouts)
+    plans = _planned_blocks(program, layouts, lane_atomic_elements(program, target))
+    return rewrite_blocks(program, target, plans, _BlockRewriter)
+
+
+def rewrite_blocks(program, target, plans, rewriter_type) -> int:
+    """Declare the blocks of ``plans``, ``name -> _Block``, as buffers of words; returns how many."""
     if not plans:
         return 0
     for function in iter_functions(program):
         if getattr(function, "body", None) is not None:
             _spell_as_elements(function.body, plans)
 
+    for variable in program.global_variables:
+        if variable.name in plans and _block_attribute(variable) is not None:
+            # The accesses have the types of a buffer of one block now.
+            block = A.NamedType(plans[variable.name].shape.name)
+            variable.var_type = variable.vtype = _buffer_of(
+                block, plans[variable.name], variable
+            )
+
     def plan_buffer(declaration, inline):
         plan = plans.get(declaration.name)
         if inline or plan is None or _block_attribute(declaration) is None:
             return None
-        wrapper = "StructuredBuffer" if plan.readonly else "RWStructuredBuffer"
-        declaration.var_type = A.NamedType(wrapper, [A.PrimitiveType("uint")])
-        declaration.vtype = declaration.var_type
+        declaration.var_type = declaration.vtype = _buffer_of(
+            A.PrimitiveType("uint"), plan, declaration
+        )
+        declaration.qualifiers = [
+            qualifier
+            for qualifier in getattr(declaration, "qualifiers", None) or []
+            if str(qualifier).lower() not in ("buffer", "readonly")
+        ]
         declaration.attributes = [
             attribute
             for attribute in declaration.attributes
@@ -225,7 +283,7 @@ def lay_out_blocks_in_words(program, target) -> int:
         ]
         return plan
 
-    count = rewrite_buffers(program, target, plan_buffer, _BlockRewriter)
+    count = rewrite_buffers(program, target, plan_buffer, rewriter_type)
     # Metal declares every structure, and has none that ends in an array without a size.
     normalizer = StorageBlockNormalizer(program, target)
     names = {plan.shape.name for plan in plans.values()}

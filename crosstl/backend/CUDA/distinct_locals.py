@@ -24,9 +24,10 @@ from ..common_ast import (
 )
 from .function_templates import template_parameters
 from .keyword_renames import source_identifier_names
+from .parameter_defaults import parameter_default
 from .record_types import parameter_name, parameter_type, walk
 
-__all__ = ["separate_local_types"]
+__all__ = ["separate_default_names", "separate_local_types"]
 
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _EXTENTS = re.compile(r"\[[^\[\]]*\]")
@@ -46,6 +47,55 @@ _OTHER_NAMES = frozenset(
     }
 )
 _TYPES = frozenset({"vtype", "target_type"})
+
+
+def separate_default_names(program):
+    """Keep names in omitted arguments bound to the declaration, before expanding any call.
+
+    CUDA fills the missing arguments while importing. HIP can leave them for the
+    CrossGL reader. Both must distinguish a caller's local from a global in the
+    default, including when an explicit argument reads that local.
+    """
+    statements = getattr(program, "statements", ())
+    globals_ = {
+        item.name
+        for item in getattr(program, "global_variables", statements)
+        if isinstance(item, VariableNode)
+    }
+    if not globals_:
+        return
+    defaults = {}
+    for function in getattr(program, "functions", statements):
+        if not isinstance(function, FunctionNode):
+            continue
+        for index, parameter in enumerate(function.params or ()):
+            value = parameter_default(parameter)
+            if value is not None:
+                names = globals_.intersection(source_identifier_names(value))
+                if names:
+                    defaults.setdefault(function.name, []).append((index, names))
+    if not defaults:
+        return
+
+    used = None
+    for field in ("functions", "kernels", "statements", "structs"):
+        for item in getattr(program, field, None) or []:
+            for function in _functions(item):
+                captured = set()
+                for call in walk(function.body):
+                    if isinstance(call, FunctionCallNode):
+                        for index, names in defaults.get(_callee(call), ()):
+                            if len(call.args) <= index:
+                                captured.update(names)
+                if not captured:
+                    continue
+                locals_ = _local_names(function)
+                locals_.update(parameter_name(p) for p in function.params or ())
+                hidden = captured & locals_
+                if hidden:
+                    if used is None:
+                        used = set(source_identifier_names(program))
+                    _Scopes(function, hidden, used, hidden).run(reserved=hidden)
 
 
 def separate_local_types(program):
@@ -190,10 +240,20 @@ class _Scopes:
         self.kept = dict.fromkeys(hidden)
         self.visited = set()
 
-    def run(self):
+    def run(self, reserved=frozenset()):
+        scope = {}
         for parameter in getattr(self.function, "params", None) or []:
-            self.kept[parameter_name(parameter)] = str(parameter_type(parameter))
-        self.function.body = self.visit(self.function.body, {})
+            name = parameter_name(parameter)
+            if name in reserved:
+                renamed = self.fresh(name)
+                scope[name] = renamed
+                if isinstance(parameter, dict):
+                    parameter["name"] = renamed
+                else:
+                    parameter.name = renamed
+            else:
+                self.kept[name] = str(parameter_type(parameter))
+        self.function.body = self.visit(self.function.body, scope)
 
     def declare(self, node, scope):
         if node.name not in self.names:
@@ -204,13 +264,17 @@ class _Scopes:
         if self.kept.setdefault(node.name, kind) == kind:
             scope.pop(node.name, None)
             return
-        number = 2
-        while f"{node.name}_{number}" in self.used:
-            number += 1
-        renamed = f"{node.name}_{number}"
-        self.used.add(renamed)
+        renamed = self.fresh(node.name)
         scope[node.name] = renamed
         node.name = renamed
+
+    def fresh(self, name):
+        number = 2
+        while f"{name}_{number}" in self.used:
+            number += 1
+        renamed = f"{name}_{number}"
+        self.used.add(renamed)
+        return renamed
 
     def visit(self, value, scope):
         """``value`` with the names of ``scope``, to which the declarations in a statement list are added."""

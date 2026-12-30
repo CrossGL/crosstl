@@ -475,6 +475,13 @@ def _serve(request: Path, answers: Path) -> int:
                 out.write(json.dumps({"id": job["id"], **reply}) + "\n")
                 out.flush()
                 continue
+            if "glsl_pocl" in job:
+                from . import glsl_opencl_desktop
+
+                reply = glsl_opencl_desktop.capture(context, identity, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             if extension:
                 available = context.glGetString(_GL_EXTENSIONS) or b""
                 if api != "opengles" or extension.encode() not in available.split():
