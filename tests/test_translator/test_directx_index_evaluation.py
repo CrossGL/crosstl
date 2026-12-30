@@ -40,25 +40,33 @@ def _hlsl(tmp_path, body):
 
 
 def test_capture_is_local_to_the_update_and_avoids_user_names(tmp_path):
-    text = _hlsl(
-        tmp_path,
-        """int __crossgl_integer_index = 12;
+    body = """int __crossgl_integer_index = 12;
         float __crossgl_swizzle_value = 6.0;
         float q = 0.0;
         if (result[0] > 0.0) {
             q = (w[k++].yx += vec2(__crossgl_swizzle_value)).x;
         }
-        q += float(__crossgl_integer_index);""",
-    )
-    assert "int __crossgl_integer_index_;" in text
-    assert "float2 __crossgl_swizzle_value_;" in text
+        q += float(__crossgl_integer_index);"""
+    text = _hlsl(tmp_path, body)
+    # The user's own names stay as they are, and the index is read once, inside the branch.
+    assert "int __crossgl_integer_index = 12;" in text
+    assert "float __crossgl_swizzle_value = 6.0;" in text
     assert re.search(
-        r"if .*?\{\s*q = \(__crossgl_swizzle_value_ = float2\(.*?\), "
-        r"__crossgl_integer_index_ = k\+\+, "
-        r"w\[__crossgl_integer_index_\]\.yx \+= __crossgl_swizzle_value_\)\.x;",
+        r"if [^{]*\{\s*int (index_\d+) = k\+\+;\s*"
+        r"float2 (assigned_value_\d+) = float2\(\(w\[\1\]\.yx \+ .*?;\s*"
+        r"w\[\1\]\.yx = \2;\s*q = \2\.x;\s*\}",
         text,
         re.DOTALL,
-    )
+    ), text
+    values = kernel_values(
+        tmp_path,
+        SHADER.replace("BODY", body),
+        "directx",
+        [("f", [1.0] + [0.0] * 5)],
+        1,
+        suffix=".cgl",
+    )[0]
+    assert values == [24.0, 1.0, 7.0, 12.0, 8.0, 9.0]
 
 
 @pytest.mark.parametrize(

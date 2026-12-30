@@ -163,9 +163,16 @@ def prepare(
             or case.lang != "spirv"
             or target != "spirv"
             or case.address_word
+            or case.slang_heap is not None
         ):
             raise InterfaceChanged("A 2D group requires a direct SPIR-V reference")
-        if case.address_word:
+        if case.slang_heap is not None:
+            from .vulkan_heaps import heap_interface
+
+            if target != "spirv" or route != "reference":
+                raise InterfaceChanged("Expected the compiler's Slang SPIR-V module")
+            abi = heap_interface(artifact, case)
+        elif case.address_word:
             from .vulkan_addresses import word_interface
 
             if (

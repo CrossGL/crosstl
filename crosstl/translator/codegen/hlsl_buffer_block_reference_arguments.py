@@ -44,6 +44,7 @@ __all__ = [
     "generate_hlsl_buffer_block_reference_declaration",
     "hlsl_buffer_block_reference_access",
     "refuse_hlsl_buffer_block_reference_argument",
+    "store_hlsl_value_in_block",
 ]
 
 _WRITABLE = frozenset({"out", "inout"})
@@ -257,4 +258,19 @@ def refuse_hlsl_buffer_block_reference_argument(codegen, argument):
         return
     raise _refusal(
         "needs a call statement of its own, so that the copy back can follow the call"
+    )
+
+
+def store_hlsl_value_in_block(
+    codegen, target, target_type, rendered, indent, operator="="
+):
+    """Statements that store the HLSL text ``rendered`` in ``target``, an element of a block held as bytes."""
+    name = codegen.next_hlsl_temp_variable("stored_value")
+    codegen.local_variable_types[name] = target_type
+    declaration = codegen.hlsl_aggregate_conditional_declaration(target_type, name)
+    store = codegen.generate_glsl_buffer_block_store(
+        target, IdentifierNode(name), operator
+    )
+    return f"{'    ' * indent}{declaration} = {rendered};\n" + (
+        codegen.generate_statement_code(store, indent)
     )

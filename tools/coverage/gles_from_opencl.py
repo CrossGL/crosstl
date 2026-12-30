@@ -128,13 +128,16 @@ def accepts(row):
             if not original(row) or native.count("__kernel ") != 1:
                 return False
             native = _entry(native)
-    if row.feature.name == "cross":
-        return original(row) and _interface(native, "cross") is not None
+    if row.feature.name in {"cross", "fract"}:
+        return original(row) and _interface(native, row.feature.name) is not None
     layout = opencl_compute._interface(native)
     if row.feature.category == "function":
-        return layout == gles_opencl_functions.layout(
-            row.feature.name
-        ) and gles_opencl_functions.bounded(opencl_compute._KERNEL.fullmatch(native)[3])
+        if layout != gles_opencl_functions.layout(row.feature.name):
+            return False
+        body = opencl_compute._KERNEL.fullmatch(native)[3]
+        if row.feature.name in gles_opencl_functions.TERNARY:
+            return original(row) and gles_opencl_functions.ternary_bounded(body)
+        return gles_opencl_functions.bounded(body)
     return bool(
         layout
         and layout[1] == "float"
@@ -165,6 +168,20 @@ def _interface(source, name, *, wide=False):
         return ("fin",), "float"
     if name in gles_opencl_atomics.OPERATIONS:
         return ("iin",), "int"
+    if name == "fract":
+        # Both the return value and the private out parameter reach storage.
+        if wide or opencl_compute._interface(source) != gles_opencl_functions.layout(
+            name
+        ):
+            return None
+        body = opencl_compute._KERNEL.fullmatch(source)[3]
+        if (
+            body.count("&") == 1
+            and "    float a1;\n    float r = fract(a0, &a1);\n" in body
+            and gles_opencl_functions.bounded(body)
+        ):
+            return ("fin",), "vec2"
+        return None
     if name == "cross":
         # The scalar host has no float4 output route. Verify this specific
         # probe before allocating the full four-word destination on ES.
@@ -187,6 +204,8 @@ def _count(name):
         return uniforms.UPLOADS * THREADS
     if name in records.GROUPS:
         return THREADS * records.LAYOUTS[name].words
+    if name == "fract":
+        return 2 * THREADS
     if name == "cross":
         return 4 * THREADS
     return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
@@ -224,10 +243,10 @@ def _inputs(names, name, *, wide=False, from_es=False):
     else:
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
         f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
-        if name == "unsigned-comparison":
-            from . import comparison_masks
+        if name in {"unsigned-comparison", "unsigned-division"}:
+            from . import scalar_operators
 
-            comparison_masks.seed_unsigned(k)
+            scalar_operators.seed(name, k, execution.THREADS)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
     return buffers, initial
 
@@ -263,6 +282,12 @@ def scalar_words(feature):
 
     from . import execution
 
+    if feature.name == "unsigned-division":
+        from . import scalar_operators
+
+        (samples,), _ = _inputs(("iin",), feature.name)
+        return scalar_operators.expected(feature.name, samples, execution.THREADS)
+
     # The first component is the unprojected scalar output. Use the same
     # sixteen exact dyadic inputs as the independent construct definitions.
     samples = webgl.scalar_results(feature.category)[feature.name][::4]
@@ -270,8 +295,17 @@ def scalar_words(feature):
     return expected.view(np.uint32)
 
 
+def _uploads(name, buffers):
+    # Unlike the ordinary multi-buffer probes, scalar smoothstep has
+    # three dispatches of one input buffer at the same binding.
+    if name == "smoothstep":
+        return ([values] for values in buffers)
+    return (buffers,)
+
+
 def reference(queue, source, name, *, wide=False, template=None):
     """Inside the PoCL worker. _dispatch also verifies the inputs and guard words."""
+    import numpy as np
     import pyopencl as cl
 
     try:
@@ -296,12 +330,16 @@ def reference(queue, source, name, *, wide=False, template=None):
             if layout is None:
                 return {"unrun": "unverified native OpenCL storage layout or indexing"}
             names, _ = layout
-            result = opencl_compute._dispatch(
-                queue,
-                source,
-                *_inputs(names, name, wide=wide),
-                grid=ids.grid(name, wide),
-            )
+            buffers, initial = _inputs(names, name, wide=wide)
+            reads = []
+            for inputs in _uploads(name, buffers):
+                words = opencl_compute._dispatch(
+                    queue, source, inputs, initial, grid=ids.grid(name, wide)
+                )
+                if words is None:
+                    return {"corrupted": True}
+                reads.append(words)
+            result = reads[0] if len(reads) == 1 else np.concatenate(reads)
     except (cl.Error, RuntimeError, ValueError) as error:
         return {"unrun": str(error)}
     if result is None:
@@ -397,15 +435,23 @@ def dispatch(driver, identity, job):
     ]:
         return {"version": version, "wrong": execution.REBOUND}
     bounded = _per_invocation
-    if check:
+    if check and name == "smoothstep":
+        bounded = check.smoothstep_bounded
+    elif check:
         bounded = check.bounded
     elif job["feature"] in gles_opencl_atomics.OPERATIONS:
         bounded = gles_opencl_atomics.bounded
+    elif name in gles_opencl_functions.TERNARY:
+        bounded = gles_opencl_functions.ternary_bounded
     elif name == "cross":
         bounded = gles_opencl_functions.cross_bounded
     elif job["feature"] in gles_opencl_functions.FUNCTIONS:
         bounded = gles_opencl_functions.bounded
     version_line = "#version 320 es\n" if job.get("native") else "#version 310 es\n"
+    if name == "fma" and not job.get("native"):
+        # A precise fma can require ES 3.20. An integer implementation
+        # can use 3.10. The device must link the original version.
+        version_line = ("#version 310 es\n", "#version 320 es\n")
     address = "uint i = gl_GlobalInvocationID.x;"
     if wide:
         address = ids.ES_INDEX if job.get("native") else ids.ES_TRANSLATED_INDEX
@@ -437,35 +483,43 @@ def _read_es(job, version, check=None):
         if check
         else _inputs(names, name, wide=wide, from_es=job.get("native", False))
     )
-    try:
-        reads, _ = gles_compute._readbacks(
-            moderngl.get_context(),
-            source,
-            [data.tobytes() for data in buffers],
-            initial.tobytes(),
-            [None],
-            first_binding=job["first_binding"],
-            groups=groups if wide else None,
-        )
-    except (RuntimeError, moderngl.Error) as error:
-        return {"unrun": str(error)}
-    ((data, changed),) = reads
-    words = np.frombuffer(data, np.uint32)
-    if words.size != initial.size:
-        return {"unrun": "incomplete ES readback"}
-    count = len(initial) - opencl_compute._GUARD_WORDS
-    if changed or not np.array_equal(words[count:], initial[count:]):
-        return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
-    words = words[:count]
-    if check:
-        words = check.components(name, words)
-    elif name in records.triples.NAMES and not job.get("native"):
-        words = records.triples.defined(words)
-    return {"version": version, "words": words.tolist()}
+    combined = []
+    uploads = (buffers,) if check else _uploads(name, buffers)
+    for inputs in uploads:
+        try:
+            reads, _ = gles_compute._readbacks(
+                moderngl.get_context(),
+                source,
+                [data.tobytes() for data in inputs],
+                initial.tobytes(),
+                [None],
+                first_binding=job["first_binding"],
+                groups=groups if wide else None,
+            )
+        except (RuntimeError, moderngl.Error) as error:
+            return {"unrun": str(error)}
+        ((data, changed),) = reads
+        words = np.frombuffer(data, np.uint32)
+        if words.size != initial.size:
+            return {"unrun": "incomplete ES readback"}
+        count = len(initial) - opencl_compute._GUARD_WORDS
+        if changed or not np.array_equal(words[count:], initial[count:]):
+            return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
+        words = words[:count]
+        if check:
+            words = check.components(name, words)
+        elif name in records.triples.NAMES and not job.get("native"):
+            words = records.triples.defined(words)
+        if check or name != "smoothstep":
+            return {"version": version, "words": words.tolist()}
+        combined.extend(words.tolist())
+    return {"version": version, "words": combined}
 
 
 def _complete(record, name, *, count=None):
     words = record.get("words")
+    if count is None and name == "smoothstep":
+        count = gles_opencl_functions.SMOOTHSTEP_UPLOADS * _count(name)
     return (
         isinstance(words, list)
         and len(words) == (_count(name) if count is None else count)
@@ -517,6 +571,16 @@ def run(items, root):
     yield from ids.run(items, root, _launch)
 
 
+def _native_difference(feature, record):
+    if feature.name in gles_opencl_functions.FUNCTIONS:
+        _, expected = gles_opencl_functions.samples(feature.name)
+        for index, (want, got) in enumerate(zip(expected, record["words"])):
+            if want != got:
+                return f"Word {index}: expected 0x{want:08x}, got 0x{got:08x}. {record['version']}."
+    kind = "storage" if feature.category == "resource" else "scalar"
+    return f"PoCL returned different words for the {kind} probe."
+
+
 def _launch(items, root, *, wide=False):
     from . import linking
 
@@ -554,12 +618,10 @@ def _launch(items, root, *, wide=False):
                 reason = record.get("unrun") or "no native OpenCL readback"
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
             elif not _expected(row.feature, record["words"], wide=wide):
-                kind = "storage" if row.feature.category == "resource" else "scalar"
-                if row.feature.name == "cross":
-                    kind = "vector"
+                detail = _native_difference(row.feature, record)
                 yield i, replace(
                     row,
-                    unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the {kind} probe.",
+                    unrun=f"on {RUNTIME}, its native probe diverged from the expected output\n{detail}",
                 )
             else:
                 names, output = _interface(row.sources[0], row.feature.name, wide=wide)

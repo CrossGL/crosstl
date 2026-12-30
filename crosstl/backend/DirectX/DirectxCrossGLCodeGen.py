@@ -629,6 +629,9 @@ class HLSLToCrossGLConverter(
                     return type_name
                 if self.map_type(type_name) != self.sanitize_type_name(type_name):
                     return type_name
+                own = self.own_method_call(expr)
+                if own is not None:
+                    return own.definition.return_type
                 candidates = self.source_functions.get(expr.name, [])
                 candidates = [f for f in candidates if len(f.params) == len(expr.args)]
                 argument_types = [

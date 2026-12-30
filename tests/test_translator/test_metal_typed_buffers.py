@@ -270,11 +270,6 @@ REFUSED = {
         "outp[i] = float(v[i]);",
         "Metal texture buffers hold texels",
     ),
-    "side_effects": (
-        "RWBuffer<float> v;",
-        "v[i++] += 1.0;",
-        "whose buffer or index has side effects",
-    ),
     "nested_store": (
         "RWBuffer<float> v;",
         "outp[i] = (v[i] = 2.0);",
@@ -316,6 +311,28 @@ shader P {{
 """
     with pytest.raises(Exception, match=re.escape(reason)):
         _translate(tmp_path, source)
+
+
+def test_an_index_with_side_effects_is_evaluated_once(tmp_path):
+    source = """
+shader P {
+    RWBuffer<float> v;
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            v[i++] += 1.0;
+            v[i] = 2.0;
+        }
+    }
+}
+"""
+    metal = _translate(tmp_path, source)
+    index = re.search(r"uint (\w+) = i\+\+;", metal).group(1)
+    assert metal.count("i++") == 1
+    assert f"v.read(uint({index}))" in metal
+    assert f"uint({index}));" in metal.split("v.write(", 1)[1]
+    _compile(tmp_path, metal)
 
 
 def test_programs_without_typed_buffers_are_returned_unchanged():
