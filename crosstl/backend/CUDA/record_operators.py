@@ -1226,9 +1226,9 @@ class _Operators:
 
     def aggregate(self, record, node):
         """``node``, ``S{a, b}`` or ``S()`` for a structure ``S`` that no constructor of the program makes."""
-        if not node.args and not self.sets_members(
-            self.types.records[self.types.record_of(record)]
-        ):
+        known = self.types.records.get(self.types.record_of(record) or "")
+        if known is None or not (node.args or self.sets_members(known)):
+            # ``int()``, ``float3{}`` or a structure that stays in its function.
             return node
         values = InitializerListNode(list(node.args))
         made = self.complete_aggregate(record, values)

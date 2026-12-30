@@ -233,6 +233,31 @@ def test_a_later_type_with_the_name_of_a_constant_changes_nothing(translate, lat
             translate(f"constexpr int {name} = 20;\n" + in_a_kernel(body))
 
 
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("int x = int(); o[0] = x;", [0, 1]),
+        ("float x = float(); o[0] = (int)x;", [0, 1]),
+        ("int x = int{}; o[0] = x;", [0, 1]),
+        ("auto x = int(); o[0] = x;", [0, 1]),
+        ("int x = 4; x = int(); o[0] = x;", [0, 1]),
+        ("float3 x = float3(); o[0] = (int)x.y;", [0, 1]),
+        ("struct P { int x; }; P p = P(); o[0] = p.x;", [0, 1]),
+        ("struct P { int x; }; P p = P{}; o[0] = p.x;", [0, 1]),
+        ("struct P { int x; }; P p{5}; p = P(); o[0] = p.x;", [0, 1]),
+        ("struct P { int x; }; struct H { P p; int q; }; H h{}; o[0] = h.p.x;", [0, 1]),
+        ("V w = V(); o[0] = w.x;", [1, 1]),
+    ],
+)
+def test_a_value_without_arguments_is_zero_next_to_a_structure_that_moves(
+    tmp_path, translate, target, body, expected
+):
+    body = f"struct V {{ int x = 1; }}; V v{{}}; o[1] = v.x; {body}"
+    code = translate(in_a_kernel(body), target) + CALLER
+    assert run_on_host(tmp_path, code, {"o": [0, 0]})["o"] == expected
+
+
 BOTH = "constexpr int C = 5; struct C { int x = 2; int get() { return x; } };"
 
 
