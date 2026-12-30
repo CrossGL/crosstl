@@ -42,8 +42,10 @@ from .slang_image_format_inference import slang_inferred_image_format
 from .slang_labeled_jumps import lower_labeled_jumps
 from .slang_loose_uniforms import gather_loose_uniforms
 from .slang_marked_access import lower_marked_access
+from .slang_matrix_fills import SlangMatrixFillMixin
 from .slang_matrix_import import SlangMatrixImportMixin
 from .slang_member_types import lift_member_types
+from .slang_mesh_output_types import declare_mesh_output_arrays
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
 from .slang_number_methods import convert_number_methods
 from .slang_object_import import import_objects
@@ -138,7 +140,10 @@ class UnsupportedSlangConformanceError(ValueError):
 
 
 class SlangToCrossGLConverter(
-    SlangMatrixImportMixin, SlangStorageImageAccessMixin, SlangNarrowArithmeticMixin
+    SlangMatrixImportMixin,
+    SlangMatrixFillMixin,
+    SlangStorageImageAccessMixin,
+    SlangNarrowArithmeticMixin,
 ):
     """Serialize Slang backend AST nodes back into CrossGL source."""
 
@@ -677,6 +682,7 @@ class SlangToCrossGLConverter(
         self.narrow_function_returns = {}
         self.function_return_types = {}
         self.generic_joins = {}
+        self.reset_matrix_fills(())
         self.function_name_map = {}
         self.sampleable_resource_scopes = [set()]
         self.sampleable_resource_type_scopes = [{}]
@@ -838,6 +844,7 @@ class SlangToCrossGLConverter(
     def generate(self, ast):
         resolve_target_switches(ast, self.target)
         resolve_stage_switches(ast)
+        declare_mesh_output_arrays(ast)
         lower_spirv_assembly(ast)
         lower_marked_access(ast)
         lower_classes(ast)
@@ -901,6 +908,7 @@ class SlangToCrossGLConverter(
             function.name: function.return_type for function in functions
         }
         self.generic_joins = generic_joins(functions)
+        self.reset_matrix_fills(functions, ast.structs)
         self.function_name_map = self.collect_function_name_map(functions)
         self.user_select_signatures = user_select_signatures(functions)
         if self.user_select_signatures:
@@ -1530,6 +1538,7 @@ class SlangToCrossGLConverter(
 
     def generate_function(self, func, indent=1):
         """Render one Slang function node as a CrossGL function."""
+        self.matrix_fill_result = func.return_type
         code = self.generate_function_attributes(func)
         code += " "
         code += "  " * indent
@@ -1854,9 +1863,8 @@ class SlangToCrossGLConverter(
                     if stmt.value is None:
                         code += "return;\n"
                     else:
-                        code += (
-                            f"return {self.generate_expression(stmt.value, is_main)};\n"
-                        )
+                        value = self.filled_matrix(self.matrix_fill_result, stmt.value)
+                        code += f"return {self.generate_expression(value, is_main)};\n"
                 continue
             code += self.generate_statement_label(stmt, indent)
             code += "    " * indent
@@ -2286,10 +2294,27 @@ class SlangToCrossGLConverter(
         code += "\n"
         return code
 
+    def generate_ternary_expression(self, expr, is_main):
+        expr = self.filled_branches(expr)
+        condition = self.generate_expression(expr.condition, is_main)
+        true_expr = self.generate_expression(expr.true_expr, is_main)
+        false_expr = self.generate_expression(expr.false_expr, is_main)
+        if isinstance(expr.condition, AssignmentNode):
+            condition = f"({condition})"
+        if isinstance(expr.true_expr, AssignmentNode):
+            true_expr = f"({true_expr})"
+        if isinstance(expr.false_expr, AssignmentNode):
+            false_expr = f"({false_expr})"
+        true_expr, false_expr = self.narrow_conditional_operands(
+            expr, true_expr, false_expr
+        )
+        return f"({condition} ? {true_expr} : {false_expr})"
+
     def generate_assignment(self, node, is_main):
         if isinstance(node.left, VariableNode) and node.left.vtype:
             self.register_identifier_declaration(node.left)
         self.record_inferred_matrix_type(node)
+        self.fill_assigned_matrix(node)
         lowered = self.matrix_assignment_expression(node, is_main)
         if lowered is not None:
             return lowered
@@ -2362,6 +2387,7 @@ class SlangToCrossGLConverter(
             left = self.generate_variable_declaration(
                 node.left, has_initializer=True, initializer=node.right
             )
+            self.fill_assigned_matrix(node)
             right = self.matrix_initializer_expression(
                 node.left.vtype,
                 len(getattr(node.left, "array_sizes", None) or []),
@@ -2793,6 +2819,7 @@ class SlangToCrossGLConverter(
         elif isinstance(expr, BinaryOpNode):
             return self.generate_binary_expression(expr, is_main)
         elif isinstance(expr, AssignmentNode):
+            self.fill_assigned_matrix(expr)
             lowered = self.matrix_assignment_expression(expr, is_main)
             if lowered is not None:
                 return lowered
@@ -2862,7 +2889,8 @@ class SlangToCrossGLConverter(
             if mad_call is not None:
                 return mad_call
             rendered_args = [
-                self.generate_expression(arg, is_main) for arg in expr.args
+                self.generate_expression(arg, is_main)
+                for arg in self.filled_arguments(expr.name, expr.args)
             ]
             bitcast_call = self.generate_bitcast_intrinsic_call(
                 function_name,
@@ -2997,8 +3025,10 @@ class SlangToCrossGLConverter(
             if buffer_call is not None:
                 return buffer_call
 
-            args = [self.generate_expression(arg, is_main) for arg in expr.args]
-            args = ", ".join(args)
+            args = ", ".join(
+                self.generate_expression(arg, is_main)
+                for arg in self.filled_arguments(expr.method, expr.args, expr.object)
+            )
             return f"{obj}.{expr.method}({args})"
         elif isinstance(expr, CallNode):
             callee = self.generate_expression(expr.callee, is_main)
@@ -3042,19 +3072,7 @@ class SlangToCrossGLConverter(
             index = self.generate_subscript_index(expr.index, is_main)
             return f"{array}[{index}]"
         elif isinstance(expr, TernaryOpNode):
-            condition = self.generate_expression(expr.condition, is_main)
-            true_expr = self.generate_expression(expr.true_expr, is_main)
-            false_expr = self.generate_expression(expr.false_expr, is_main)
-            if isinstance(expr.condition, AssignmentNode):
-                condition = f"({condition})"
-            if isinstance(expr.true_expr, AssignmentNode):
-                true_expr = f"({true_expr})"
-            if isinstance(expr.false_expr, AssignmentNode):
-                false_expr = f"({false_expr})"
-            true_expr, false_expr = self.narrow_conditional_operands(
-                expr, true_expr, false_expr
-            )
-            return f"({condition} ? {true_expr} : {false_expr})"
+            return self.generate_ternary_expression(expr, is_main)
         elif isinstance(expr, InitializerListNode):
             elements = ", ".join(
                 self.generate_expression(element, is_main) for element in expr.elements
