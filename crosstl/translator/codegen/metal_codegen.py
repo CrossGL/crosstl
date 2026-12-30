@@ -42,6 +42,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..entry_names import output_entry_name
 from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
@@ -3500,7 +3501,7 @@ class MetalCodeGen(
         return None
 
     def stage_entry_base_name(self, stage_name, func):
-        func_name = getattr(func, "name", None) or "main"
+        func_name = output_entry_name(func) or "main"
         # Metal rejects an entry function called `main`, so it is renamed like
         # an entry without the attribute.
         if func_name != "main" and self.function_has_explicit_stage_entry_attribute(

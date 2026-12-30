@@ -1,6 +1,7 @@
 """Reverse code generator that emits CrossGL from Vulkan SPIR-V AST nodes."""
 
 from ...translator.codegen.image_access_contracts import SUPPORTED_IMAGE_FORMATS
+from ...translator.entry_names import stage_entry_attribute
 from ...translator.wide_image_types import STORAGE_IMAGE_PREFIXES
 from ..common_ast import InitializerListNode
 from .buffer_memory_qualifiers import storage_buffer_memory_attribute_suffix
@@ -1582,8 +1583,12 @@ class VulkanToCrossGLConverter:
         """Return CrossGL attributes needed to preserve stage entry identity and modes."""
         stage = self.function_shader_stage(node)
         attributes = []
-        if stage is not None and node.name != "main":
-            attributes.append("@stage_entry")
+        point = getattr(node, "spirv_entry_point", None) or {}
+        source = point.get("source_name", point.get("name", node.name))
+        # slangc calls every entry point main. Then the name of the function says more.
+        if stage is not None and (source, node.name) != ("main", "main"):
+            source = node.name if source == "main" else source
+            attributes.append(f"@{stage_entry_attribute(source, node.name)}")
         if stage == "tessellation_control":
             attributes.extend(
                 tessellation_control_mode_attributes(
