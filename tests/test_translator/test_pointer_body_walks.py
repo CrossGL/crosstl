@@ -64,3 +64,31 @@ def test_only_calls_to_pointer_reference_helpers_can_supply_a_missing_root(monke
     reference_targets.aim_references(program)
     assert local.initial_value.name == "data"
     assert walked == ["fill", "go"]
+
+
+def test_address_checks_share_module_names_between_functions(monkeypatch):
+    program = parse("""shader Example {
+        RWStructuredBuffer<uint> data;
+        uint index;
+        void value(uint data) { uint x = uint(data) + uint(index); }
+        void difference(uint* p) { uint d = uint(data - p); }
+        void address() { uint y = uint(data); }
+    }""")
+    names = pointer_addresses._global_names
+
+    class SharedNames:
+        def __init__(self, group):
+            self.group = group
+
+        def __contains__(self, name):
+            return name in self.group
+
+        def __iter__(self):
+            raise AssertionError("A function rescanned the module names")
+
+    def shared(shader):
+        return tuple(SharedNames(group) for group in names(shader))
+
+    monkeypatch.setattr(pointer_addresses, "_global_names", shared)
+    cast = pointer_addresses.address_conversion(program, "opengl", "cuda")
+    assert cast is program.functions[-1].body.statements[0].initial_value

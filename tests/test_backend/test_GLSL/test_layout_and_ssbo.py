@@ -1229,9 +1229,9 @@ def test_parse_ray_query_type_and_functions_roundtrip():
     assert "rq.TraceRayInline(" in crossgl
     assert "bool active = rq.Proceed();" in crossgl
     assert "uint hitType = rq.CommittedStatus();" in crossgl
-    assert "uint candidatePrimitive = rq.CandidatePrimitiveIndex();" in crossgl
-    assert "uint committedInstance = rq.CommittedInstanceIndex();" in crossgl
-    assert "uint candidateGeometry = rq.CandidateGeometryIndex();" in crossgl
+    assert "uint candidatePrimitive = int(rq.CandidatePrimitiveIndex());" in crossgl
+    assert "uint committedInstance = int(rq.CommittedInstanceIndex());" in crossgl
+    assert "uint candidateGeometry = int(rq.CandidateGeometryIndex());" in crossgl
     assert "vec3 committedOrigin = rq.CommittedObjectRayOrigin();" in crossgl
     assert "vec3 candidateDirection = rq.CandidateObjectRayDirection();" in crossgl
     assert "float committedT = rq.CommittedRayT();" in crossgl
@@ -1239,7 +1239,7 @@ def test_parse_ray_query_type_and_functions_roundtrip():
     assert "vec3 worldDirection = rq.WorldRayDirection();" in crossgl
     assert "uint rayFlags = rq.RayFlags();" in crossgl
     assert "float rayTMin = rq.RayTMin();" in crossgl
-    assert "uint customIndex = rq.CommittedInstanceID();" in crossgl
+    assert "uint customIndex = int(rq.CommittedInstanceID());" in crossgl
     assert (
         "uint sbtOffset = rq.CandidateInstanceContributionToHitGroupIndex();" in crossgl
     )
@@ -1268,14 +1268,14 @@ def test_parse_ray_query_type_and_functions_roundtrip():
     assert "uint hitType = rayQueryGetIntersectionTypeEXT(rq, true);" in glsl
     assert (
         "uint candidatePrimitive = "
-        "rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);" in glsl
+        "uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));" in glsl
     )
     assert (
-        "uint committedInstance = rayQueryGetIntersectionInstanceIdEXT(rq, true);"
+        "uint committedInstance = uint(rayQueryGetIntersectionInstanceIdEXT(rq, true));"
         in glsl
     )
     assert (
-        "uint candidateGeometry = rayQueryGetIntersectionGeometryIndexEXT(rq, false);"
+        "uint candidateGeometry = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));"
         in glsl
     )
     assert (
@@ -1293,7 +1293,7 @@ def test_parse_ray_query_type_and_functions_roundtrip():
     assert "float rayTMin = rayQueryGetRayTMinEXT(rq);" in glsl
     assert (
         "uint customIndex = "
-        "rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);" in glsl
+        "uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));" in glsl
     )
     assert (
         "uint sbtOffset = "

@@ -35,7 +35,7 @@ from .. import ast as A
 from .binding_constants import SPECIALIZATION_INDEX_ATTRIBUTES
 from .builtin_input_reads import stage_entries
 from .enum_values import enumerator_names
-from .hub_types import call_name, is_pure_callee, iter_functions
+from .hub_types import call_name, is_pure_callee, iter_functions, iter_structs
 from .rewrite import child_values, clone
 from .static_locals import zero_value
 from .uniform_functions import uniform_functions
@@ -43,12 +43,14 @@ from .unwritten_buffers import unwritten_buffers
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
 from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 
-__all__ = ["SOFTWARE_SUBGROUPS", "TARGETS", "keep_barriers_in_step"]
+__all__ = ["SOFTWARE_SUBGROUPS", "TARGETS", "drop_uncalled", "keep_barriers_in_step"]
 
 TARGETS = frozenset({"directx", "opencl", "opengl", "rust", "slang", "vulkan", "wgsl"})
 SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
 FLAG = "still_running"
 IN_STEP = "in_step"
+# Counts the invocations that go on with a loop (:mod:`.uneven_loop_rounds`), which ends once it stands still.
+ROUNDS = "uneven_rounds"
 
 _BARRIERS = frozenset(
     "barrier workgroupBarrier workgroupExecutionBarrier storageBarrier textureBarrier GroupMemoryBarrierWithGroupSync "
@@ -235,6 +237,7 @@ class _Program:
     """What the passes over the functions share: the uniform globals, the pure functions and the barriers inside."""
 
     def __init__(self, program, target):
+        self.counts_rounds = False
         self.barriers = _BARRIERS
         if target == "wgsl":
             self.barriers |= _WGSL_BARRIERS
@@ -243,6 +246,7 @@ class _Program:
             # fence and the execution barrier must leave a branch together.
             self.barriers |= _FENCES
         self.functions = {}
+        self.structures = {struct.name for struct in iter_structs(program)}
         self.steps = _constant_values(program)
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
@@ -271,6 +275,7 @@ class _Program:
         self.initial_sync = set()
         self.calls = {}
         self.branching = set()
+        self.looping = set()
         self.returning = set()
         self._scan_functions()
 
@@ -290,6 +295,8 @@ class _Program:
                             pending.append(function)
                     elif isinstance(node, A.IfNode):
                         self.branching.add(id(function))
+                    elif isinstance(node, _LOOPS):
+                        self.looping.add(id(function))
                     elif isinstance(node, A.ReturnNode):
                         self.returning.add(id(function))
         # The caller may resolve to any overload. Keep each overload's own status
@@ -352,6 +359,10 @@ class _Program:
         values = _Uniformity(self, function, same)
         self.added.append((function, _Exits(self, function, values).held(held)))
         return held
+
+    def is_structure(self, name):
+        """Whether a call of ``name`` builds a structure from its arguments."""
+        return name in self.structures and name not in self.functions
 
     def is_barrier(self, statement):
         """Whether ``statement`` is a barrier, a fence, or a call of a function that holds nothing else."""
@@ -467,13 +478,22 @@ class _Uniformity:
                 known = name in self.program.pure
             else:
                 known = name == "buffer_load" or is_pure_callee(name)
-            known = known or self.program.loads_uniformly(node)
+            if self.program.loads_uniformly(node):
+                return all(map(self._same_place, node.arguments))
             return known and all(self.value(argument) for argument in node.arguments)
         if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&", "*"):
             return False
         return isinstance(node, _VALUES) and all(
             self.value(child) for child in self._children(node)
         )
+
+    def _same_place(self, place):
+        """Whether ``place``, which a uniform load reads, is the same memory for every invocation."""
+        while isinstance(place, (A.ArrayAccessNode, A.MemberAccessNode)):
+            place, *indices = _children(place)
+            if not all(map(self.value, indices)):
+                return False
+        return isinstance(place, A.IdentifierNode) or self.value(place)
 
     def _write(self, place, same):
         root = _root(place)
@@ -896,7 +916,8 @@ class _Exits:
         if self.values.value(argument) or isinstance(argument, A.IdentifierNode):
             return True
         if isinstance(argument, A.FunctionCallNode):
-            if not is_pure_callee(call_name(argument)):
+            name = call_name(argument)
+            if not is_pure_callee(name) and not self.program.is_structure(name):
                 return False
         elif isinstance(argument, A.ArrayAccessNode):
             root = _root(argument)
@@ -964,6 +985,8 @@ class _Exits:
         so a variable of the condition has to change by a literal step or by a constant of the module. A
         specialization constant counts by its default: with a zero, no other invocation would leave the loop either.
         """
+        if any(ROUNDS in _names(item) for item in _statements(loop.body)):
+            return True
         steered = _names(loop.condition)
         for node in _nodes(
             [part for part in (getattr(loop, "update", None), loop.body) if part]
@@ -1116,7 +1139,7 @@ def _rewrite_exits(program, target, kernels, facts, functions=None, uniformity=N
             changed += 1
     for origin, function in facts.added:
         _declare_beside(program, origin, function)
-    _drop_uncalled(program, [origin for origin, _ in facts.added])
+    drop_uncalled(program, [origin for origin, _ in facts.added])
     return changed
 
 
@@ -1229,7 +1252,7 @@ def _declare_beside(program, origin, function):
                 return
 
 
-def _drop_uncalled(program, origins):
+def drop_uncalled(program, origins):
     """Remove the functions of ``origins`` whose calls all go to their copies now."""
     while origins:
         called = {

@@ -363,10 +363,18 @@ FSOut main(vec2 pc %s) { FSOut o; o.color = vec4(pc, 0.0, 1.0); return o; }
 
 
 @pytest.mark.parametrize("spelling", ["@gl_PointCoord", "@builtin(point_coord)"])
-def test_point_coord_is_refused_for_hlsl(tmp_path, spelling):
-    # Direct3D 10 and later have no point sprites, so HLSL has no system value for the sprite coordinate.
-    with pytest.raises(BuiltinValueUnsupportedError, match="no system value"):
-        _translate(tmp_path, POINT_COORD % spelling, "directx")
+def test_point_coord_is_a_varying_in_hlsl(tmp_path, spelling):
+    # Direct3D 10 and later have no point sprites, so HLSL gets a geometry shader that writes the coordinate.
+    hlsl = _translate(tmp_path, POINT_COORD % spelling, "directx")
+    assert re.search(r"float2 pc\s*: POINTCOORD", hlsl), hlsl
+    assert "TriangleStream<" in hlsl
+
+
+@pytest.mark.parametrize("declared", ["float pc", "ivec2 pc", "out vec2 pc"])
+def test_an_invalid_point_coord_is_refused_for_hlsl(tmp_path, declared):
+    source = (POINT_COORD % "@gl_PointCoord").replace("vec2 pc", declared)
+    with pytest.raises(BuiltinValueUnsupportedError, match="gl_PointCoord"):
+        _translate(tmp_path, source, "directx")
 
 
 @pytest.mark.parametrize("spelling", ["@gl_PointCoord", "@builtin(point_coord)"])

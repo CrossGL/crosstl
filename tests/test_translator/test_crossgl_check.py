@@ -505,3 +505,92 @@ def test_overloads_with_different_shapes_can_return_a_matrix():
         float pick(mat3 x) { return 1.0; }
     """
     crosstl.check(program("float x = pick(makeMatrix(1.0));", helpers))
+
+
+@pytest.mark.parametrize(
+    "source, actual, expected",
+    [
+        (program("float f = mat2(1.0);"), "mat2", "float"),
+        (program("", globals_="float f = mat3(1.0);"), "mat3", "float"),
+        (program("mat3 m; float f; f = m;"), "mat3", "float"),
+        (program("mat2 m; float f = -m;"), "mat2", "float"),
+        (program("mat3 a[2]; float f = a[i];"), "mat3", "float"),
+        (program("mat3 m; float f = i > 0u ? m : m;"), "mat3", "float"),
+        (program("float f = transpose(mat3(1.0));"), "mat3", "float"),
+        (
+            program("mat2x3 m; mat2x3 n; n = transpose(m);"),
+            "mat3x2",
+            "mat2x3",
+        ),
+        (program("mat3 m; outp[i] = m;"), "mat3", "vec3"),
+        (program("mat2 m; m = vec2(1.0);"), "vec2", "mat2"),
+        (program("mat3x2 a; mat2x3 b; a = b;"), "mat2x3", "mat3x2"),
+        (program("float f = mat2(1.0) * 2.0;"), "mat2", "float"),
+        (
+            program("mat3x4 m; m = mat2x3(1.0) * mat4x2(1.0);"),
+            "mat4x3",
+            "mat3x4",
+        ),
+        (program("", "float bad(mat2 m) { return m; }"), "mat2", "float"),
+        (program("", "vec2 bad() { return mat2(1.0); }"), "mat2", "vec2"),
+        (program("", "mat2 bad() { return vec2(1.0); }"), "vec2", "mat2"),
+        (program("", "mat2 bad() { return mat3(1.0); }"), "mat3", "mat2"),
+        (
+            program("float f = get();", "mat3 get() { return mat3(1.0); }"),
+            "mat3",
+            "float",
+        ),
+    ],
+)
+def test_implicit_matrix_conversion_fails_before_generation(
+    tmp_path, monkeypatch, source, actual, expected
+):
+    from crosstl import _crosstl
+
+    def unused(*args, **kwargs):
+        pytest.fail("invalid matrix conversion reached the generator")
+
+    monkeypatch.setattr(_crosstl, "_generate_target_code", unused)
+    path = tmp_path / "bad_conversion.cgl"
+    path.write_text(source)
+    for check in (
+        lambda: crosstl.check(source),
+        lambda: crosstl.translate(path, backend="opengl"),
+        lambda: crosstl.translate(path, backend="directx"),
+        lambda: crosstl.translate(path, backend="vulkan"),
+    ):
+        with pytest.raises(TranslationDiagnostic) as failure:
+            check()
+        error = failure.value
+        assert (
+            error.project_diagnostic_code
+            == "project.translate.crossgl-invalid-conversion"
+        )
+        assert error.conversion_reason == "matrix-shape-mismatch"
+        assert (error.source_type, error.target_type) == (actual, expected)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "mat2 m; vec2 v; v *= m; v = m * v;",
+        "mat2x3 a; mat4x2 b; mat4x3 c; c = a * b;",
+        "mat2 m; m *= 2.0; m += m; mat2 n; n = m;",
+        "mat3 m; float f = m[1][1]; vec3 v; v = m[1];",
+        "vec2 v; float f = (mat2(1.0) * v).x;",
+        "mat3 m; { float m = 1.0; fin[i] = m; } outp[i] = m * outp[i];",
+        "mat2 m; m = get();",
+        "mat2x3 m; mat3x2 n; n = transpose(m);",
+        "mat2x3 m; vec2 v; v = transpose(m) * outp[i];",
+    ],
+)
+def test_matrix_conversions_follow_the_result_shape(body):
+    assert crosstl.check(program(body, "mat2 get() { return mat2(1.0); }")) is None
+
+
+def test_transpose_overload_keeps_its_declared_result():
+    source = program(
+        "mat2 m; float f = transpose(m);",
+        "float transpose(mat2 value) { return value[0][0]; }",
+    )
+    assert crosstl.check(source) is None

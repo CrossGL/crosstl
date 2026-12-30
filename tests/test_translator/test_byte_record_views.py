@@ -19,6 +19,7 @@ import sys
 import pytest
 
 from crosstl.project import build_native_loader_dispatch_request
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_memory_views import _results
@@ -195,6 +196,17 @@ kernel void records(
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_byte_views_of_mixed_records(tmp_path, target):
+    source = RECORD_KERNEL.format(
+        record="uint8_t bytes[12]; uint tag;",
+        view="record.bytes[0] = 7; record.bytes[11] = 200; record.tag = 9; "
+        "results[0] = weigh((const thread uint8_t*)&record);",
+    )
+    _words, results = _results(tmp_path, target, source, ".metal", [[0], [0]])
+    assert results == [207]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
 def test_records_of_words_load_from_a_byte_cursor(tmp_path, target):
     source = RECORD_KERNEL.format(
         record="uint words[3];",
@@ -203,6 +215,25 @@ def test_records_of_words_load_from_a_byte_cursor(tmp_path, target):
     words = [0x04030201, 0xF4F3F2F1, 0x11223344, 0xDEADBEEF]
     _words, results = _results(tmp_path, target, source, ".metal", [words, [0]])
     assert results == [words[1] ^ words[3]]
+
+
+WIDE_VIEW = """#include <metal_stdlib>
+using namespace metal;
+struct Words { uint words[2]; };
+inline uint inspect(const thread uint64_t* values) { return uint(values[0]) + 100 * uint(values[0] >> 32); }
+kernel void run(device uint* output [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    thread Words block;
+    block.words[0] = 7 + i;
+    block.words[1] = 3;
+    output[i] = inspect((const thread uint64_t*)&block);
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_64_bit_view_of_the_words_of_a_local_record(tmp_path, target):
+    (output,) = kernel_values(tmp_path, WIDE_VIEW, target, [("I", [0] * 3)], 3)
+    assert list(output) == [307, 308, 309]
 
 
 def test_byte_record_views_are_required_on_every_native_target():

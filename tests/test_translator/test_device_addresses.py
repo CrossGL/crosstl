@@ -518,6 +518,16 @@ SLANG_PROGRAMS = {
         o[1] = (*a)->v.y; o[2] = a == b + 1 ? 1 : 2; uint2 z = uint2(0); q->last = nullptr; q->k[1] = nullptr;
         """,
     ),
+    "members_of_moved_pointers": (
+        """
+        struct Q { Node* k[2]; Node* last; };
+        """,
+        """
+        Q* q = (Q*)f; q[1].last = n; q->k[1] = n; uint i = id.x + 1; o[0] = q[i].last->v.x;
+        o[1] = q[i - 1].k[i]->v.y + n[i - 1].items[1].p.x; (q + i)->last->v.y = 5; o[2] = n->v.y;
+        q[1].last = nullptr; q->k[1] = nullptr;
+        """,
+    ),
     "operators": (
         """
         struct V { float2 v; }; V operator+(V a, V b) { V r; r.v = a.v + b.v; return r; }

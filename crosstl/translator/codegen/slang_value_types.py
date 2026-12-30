@@ -27,7 +27,7 @@ _SCALAR_TYPES = frozenset(
     {"float", "double", "half", "float16_t", "int", "uint", "bool"}
 )
 # Slang converts one of these to another where it is used.
-CONVERTIBLE_NUMBERS = frozenset({"int", "uint", "half", "float", "double"})
+CONVERTIBLE_NUMBERS = frozenset({"bool", "int", "uint", "half", "float", "double"})
 
 
 class SlangValueTypesMixin:

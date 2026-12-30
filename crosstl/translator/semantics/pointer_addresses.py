@@ -274,10 +274,10 @@ def address_conversion(program, target, source):
                 conversions.append((node, value))
         if not conversions:
             continue
-        pointers = _pointer_names(function, declarations, buffers, values)
+        lookup = _pointer_lookup(function, declarations, buffers, values)
         uncertain = {}
         for node, value in conversions:
-            address = _is_pointer(value, pointers, members)
+            address = _is_pointer(value, lookup, members)
             if address is None:
                 uncertain[id(node)] = value
             elif address:
@@ -346,8 +346,9 @@ def _global_names(program):
     return buffers, values
 
 
-def _pointer_names(function, declarations, buffers, values):
-    names, others = set(), set(values)
+def _pointer_lookup(function, declarations, buffers, values):
+    """Resolve identifiers without copying the module's buffers and values into each function."""
+    names, others = set(), set()
     for parameter in function.parameters or []:
         is_pointer = isinstance(parameter.param_type, _ADDRESSES) or (
             storage_buffer(parameter, "param_type") is not None
@@ -356,7 +357,14 @@ def _pointer_names(function, declarations, buffers, values):
     for node in declarations:
         is_pointer = isinstance(node.var_type, _ADDRESSES)
         (names if is_pointer else others).add(node.name)
-    return {name: None if name in others else True for name in names | buffers}
+
+    def lookup(name):
+        if name not in names and name not in buffers:
+            return False
+        # A name used as both a pointer and a value needs lexical lookup.
+        return None if name in others or name in values else True
+
+    return lookup
 
 
 class _ScopedAddresses(ScopedWalker):
@@ -374,11 +382,11 @@ class _ScopedAddresses(ScopedWalker):
             self.conversion = node
 
 
-def _is_pointer(node, pointers, members, scope=None):
+def _is_pointer(node, lookup, members, scope=None):
     """Return None when a name needs lexical lookup to disambiguate it."""
     if isinstance(node, A.IdentifierNode):
         if scope is None:
-            return pointers.get(node.name, False)
+            return lookup(node.name)
         kind = scope.lookup(node.name)
         return isinstance(kind, _ADDRESSES) or (
             isinstance(kind, A.NamedType) and kind.name in STRUCTURED_BUFFER_TYPE_NAMES
@@ -395,8 +403,8 @@ def _is_pointer(node, pointers, members, scope=None):
     if isinstance(node, A.UnaryOpNode):
         return node.operator == "&"
     if isinstance(node, A.BinaryOpNode) and node.operator in ("+", "-"):
-        left = _is_pointer(node.left, pointers, members, scope)
-        right = _is_pointer(node.right, pointers, members, scope)
+        left = _is_pointer(node.left, lookup, members, scope)
+        right = _is_pointer(node.right, lookup, members, scope)
         if left is None or right is None:
             return None
         return left != right

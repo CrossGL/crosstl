@@ -39,7 +39,11 @@ from .rewrite import child_slots, get_child, set_child
 from .stage_interface_structs import StageInterfaceUnsupportedError
 from .stage_varyings import int_literal, literal_int
 
-__all__ = ["convert_signed_builtin_outputs", "declare_builtin_outputs"]
+__all__ = [
+    "convert_signed_builtin_outputs",
+    "declare_builtin_outputs",
+    "output_parameters",
+]
 
 TARGETS = frozenset(
     {
@@ -431,7 +435,7 @@ class _Converter:
         self.name = name
         self.scalarize = scalarize
         self.target = target
-        self.out_parameters = _out_parameters(program)
+        self.out_parameters = output_parameters(program)
 
     def is_ref(self, node):
         if self.scalarize:
@@ -517,7 +521,7 @@ def _call(name, argument):
     return A.FunctionCallNode(A.IdentifierNode(name), [argument])
 
 
-def _out_parameters(program):
+def output_parameters(program):
     """Each function's parameters, ``True`` where the parameter is ``out`` or ``inout``."""
     functions = list(getattr(program, "functions", None) or [])
     for stage in _stages(program):
