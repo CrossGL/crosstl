@@ -6038,10 +6038,19 @@ class GLSLCodeGen(
                 )
                 clear_interval_targets(loop_intervals, mutated)
                 visit(getattr(value, "init", None), loop_intervals)
-                if isinstance(getattr(value, "init", None), list):
-                    # for (int a = 0, b = n; ...) declares no single induction counter for the bounds below, so a
-                    # declared variable the loop writes has no proven range inside the loop.
-                    clear_interval_targets(loop_intervals, mutated)
+                # A variable that the loop writes has its first value in the first iteration only. The bounds below know
+                # the range of a single scalar counter that the header declares.
+                counter_start = (
+                    loop_intervals.get(counter_name)
+                    if isinstance(value.init, VariableNode)
+                    else None
+                )
+                clear_interval_targets(
+                    loop_intervals,
+                    mutation_interval_keys([value.condition, value.body, value.update]),
+                )
+                if counter_start is not None:
+                    loop_intervals[counter_name] = counter_start
                 bounded = bounded_loop_bounds(value, loop_intervals, mutated)
                 count = bounded[0] if bounded is not None else None
                 if count == 0:
