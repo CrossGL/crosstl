@@ -386,6 +386,8 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
         dialect = probes.DIALECTS[language]
         if gles_fragments.derivative(feature):
             source = gles_fragments.derivative_source(feature.name, dialect)
+        elif gles_fragments.interpolant(feature):
+            source = gles_fragments.interpolation_source(feature.name, dialect)
         elif gles_fragment_textures.accepts(feature):
             source = gles_fragment_textures.source(feature.name, dialect)
         else:
