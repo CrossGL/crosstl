@@ -633,6 +633,17 @@ class _Exits:
         if not even:
             return True
         for branch in _branches(statement):
+            # All lanes take this branch or none do. If every path returns,
+            # even lanes that leave an inner loop early cannot meet the
+            # barrier after the branch. A jump to an enclosing loop can.
+            if (
+                not inside
+                and isinstance(statement, A.IfNode)
+                and len(branch) > 1
+                and isinstance(branch[-1], A.ReturnNode)
+                and not any(_jumps(part) for part in branch)
+            ):
+                continue
             follows = barrier_follows
             for inner in reversed(branch):
                 if self._leaves_unevenly(inner, follows):
