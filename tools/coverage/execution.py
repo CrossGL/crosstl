@@ -286,6 +286,7 @@ DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
 LOST_INVARIANCE = "drops the native position invariance guarantee"
 LOST_BARRIER = "drops workgroup synchronization before the shared read"
+WITHHELD = frozenset({LOST_BARRIER})
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
@@ -2290,7 +2291,7 @@ def _judge(
         )
         # Only the native shader ran. Keep the diagnostic and replay host
         # without counting this as an executed pair.
-        return replace(result, outcome="wrong", detail=detail)
+        return replace(result, outcome="wrong", detail=detail, withheld=runtime)
     if translated and translated["outcome"] == "interface-changed":
         rebound = translated.get("message") or rebound
     stand_in = ""
