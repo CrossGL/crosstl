@@ -332,3 +332,79 @@ def test_a_shorter_number_becomes_a_double(tmp_path, target):
     buffers += [("Q", words), ("d", [9.0] * 40)]
     found = _run(tmp_path, TO_DOUBLE, target, buffers, 8)[5]
     assert list(map(_bits, found)) == list(map(_bits, expected))
+
+
+@TARGETS
+def test_arithmetic_quiets_first_nan_without_losing_sign_or_payload(tmp_path, target):
+    # Use words throughout. Loading a signalling NaN as a host float can quiet it.
+    source = """
+    extern "C" __global__ void k(const double* a, double* o) {
+        unsigned i = blockIdx.x;
+        double x = a[i], y = a[1 - i];
+        o[9 * i] = x + y;
+        o[9 * i + 1] = 1.0 - x;
+        o[9 * i + 2] = x * y;
+        o[9 * i + 3] = 1.0 / x;
+        o[9 * i + 4] = sqrt(x);
+        o[9 * i + 5] = fmod(x, y);
+        o[9 * i + 6] = fma(x, 1.0, y);
+        o[9 * i + 7] = fma(1.0, x, y);
+        o[9 * i + 8] = fma(1.0, 1.0, x);
+    }
+    """
+    words = [0xFFF0000000000173, 0x7FF8FFFEFFFDFFFC]
+    expected = [word | (1 << 51) for word in words for _ in range(9)]
+    buffers = [("Q", words), ("Q", [0] * len(expected))]
+    assert _run(tmp_path, source, target, buffers, len(words))[1] == expected
+
+
+@TARGETS
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_integral_rounding_quiets_nans_but_sign_operations_keep_their_bits(
+    tmp_path, target, suffix
+):
+    source = """
+    extern "C" __global__ void k(const double* a, double* o) {
+        unsigned i = blockIdx.x;
+        double x = a[i];
+        o[7 * i] = floor(x);
+        o[7 * i + 1] = ceil(x);
+        o[7 * i + 2] = trunc(x);
+        o[7 * i + 3] = rint(x);
+        o[7 * i + 4] = round(x);
+        o[7 * i + 5] = fabs(x);
+        o[7 * i + 6] = -x;
+    }
+    """
+    words = [0xFFF0000000000173, 0x7FF4000000000000, 0x7FF0000000000000]
+    expected = []
+    for word in words:
+        rounded = word | (1 << 51) if word & ((1 << 52) - 1) else word
+        # NVCC emits PTX abs.f64, while HIP clears even a NaN's sign.
+        magnitude = word & ((1 << 63) - 1)
+        absolute = (
+            word if suffix == ".cu" and magnitude > 0x7FF0000000000000 else magnitude
+        )
+        expected.extend([rounded] * 5 + [absolute, word ^ (1 << 63)])
+    buffers = [("Q", words), ("Q", [0] * len(expected))]
+    assert values(tmp_path, source, target, buffers, len(words), suffix)[1] == expected
+
+
+@TARGETS
+def test_fmin_fmax_choose_the_zero_sign_independently_of_operand_order(
+    tmp_path, target
+):
+    source = """
+    extern "C" __global__ void k(const double* a, double* o) {
+        unsigned i = blockIdx.x;
+        double x = a[i], y = a[1 - i];
+        o[4 * i] = fmin(x, y);
+        o[4 * i + 1] = fmax(x, y);
+        o[4 * i + 2] = fmin(x, x);
+        o[4 * i + 3] = fmax(x, x);
+    }
+    """
+    negative = 1 << 63
+    buffers = [("Q", [0, negative]), ("Q", [1] * 8)]
+    expected = [negative, 0, 0, 0, negative, 0, negative, negative]
+    assert _run(tmp_path, source, target, buffers, 2)[1] == expected

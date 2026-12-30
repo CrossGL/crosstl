@@ -1,8 +1,8 @@
 """CrossGL functions that compute with binary64 values in 64-bit integers.
 
 Each value is the ``uint64_t`` with its bits. The functions round to nearest, ties to even, keep subnormal values and
-signed zeros, and return the NaN ``0x7FF8000000000000`` for an invalid operation or an operand that is a NaN, so they
-give the values of a machine with ``double``. A conversion between formats keeps the sign and the leading bits of a
+signed zeros. Arithmetic quiets the first NaN operand while preserving its sign and payload. An invalid operation
+without a NaN operand gives ``0x7FF8000000000000``. A conversion between formats keeps the sign and the leading bits of a
 NaN. :mod:`.software_doubles` calls these functions where a target has no such type.
 
 ``cgl_double_round`` ends most of them: it takes a sign, a biased exponent and a significand whose leading bit is bit
@@ -26,6 +26,7 @@ _SIGN = "0x8000000000000000ul"
 _SIZE = "0x7FFFFFFFFFFFFFFFul"
 _INFINITY = "0x7FF0000000000000ul"
 _NAN = "0x7FF8000000000000ul"
+_QUIET = "0x0008000000000000ul"
 _FRACTION = "0x000FFFFFFFFFFFFFul"
 _HIDDEN = "0x0010000000000000ul"
 _ONE = "0x3FF0000000000000ul"
@@ -105,7 +106,10 @@ _SOURCES = {
     uint64_t small = y & {_SIZE};
     bool opposite = ((x ^ y) >> 63u) != 0ul;
     if (large >= {_INFINITY}) {{
-        return large > {_INFINITY} || (small == {_INFINITY} && opposite) ? {_NAN} : x;
+        if (large > {_INFINITY}) {{
+            return ((a & {_SIZE}) > {_INFINITY} ? a : b) | {_QUIET};
+        }}
+        return small == {_INFINITY} && opposite ? {_NAN} : x;
     }}
     if (small == 0ul) {{
         return large == 0ul ? x & y : x;
@@ -125,7 +129,7 @@ _SOURCES = {
     "sub": (
         "uint64_t",
         "uint64_t a, uint64_t b",
-        f"return {PREFIX}add(a, b ^ {_SIGN});",
+        f"return {PREFIX}add(a, (b & {_SIZE}) > {_INFINITY} ? b : b ^ {_SIGN});",
     ),
     "mul": (
         "uint64_t",
@@ -134,7 +138,10 @@ _SOURCES = {
     uint64_t y = b & {_SIZE};
     uint64_t sign = (a ^ b) & {_SIGN};
     if (x >= {_INFINITY} || y >= {_INFINITY}) {{
-        return x > {_INFINITY} || y > {_INFINITY} || x == 0ul || y == 0ul ? {_NAN} : sign | {_INFINITY};
+        if (x > {_INFINITY} || y > {_INFINITY}) {{
+            return (x > {_INFINITY} ? a : b) | {_QUIET};
+        }}
+        return x == 0ul || y == 0ul ? {_NAN} : sign | {_INFINITY};
     }}
     if (x == 0ul || y == 0ul) {{
         return sign;
@@ -172,7 +179,10 @@ _SOURCES = {
     uint64_t y = b & {_SIZE};
     uint64_t sign = (a ^ b) & {_SIGN};
     if (x >= {_INFINITY} || y >= {_INFINITY}) {{
-        return x > {_INFINITY} || y > {_INFINITY} || x == y ? {_NAN} : (x == {_INFINITY} ? sign | {_INFINITY} : sign);
+        if (x > {_INFINITY} || y > {_INFINITY}) {{
+            return (x > {_INFINITY} ? a : b) | {_QUIET};
+        }}
+        return x == y ? {_NAN} : (x == {_INFINITY} ? sign | {_INFINITY} : sign);
     }}
     if (y == 0ul) {{
         return x == 0ul ? {_NAN} : sign | {_INFINITY};
@@ -204,7 +214,10 @@ _SOURCES = {
     if (x == 0ul || a == {_INFINITY}) {{
         return a;
     }}
-    if (x > {_INFINITY} || a >= {_SIGN}) {{
+    if (x > {_INFINITY}) {{
+        return a | {_QUIET};
+    }}
+    if (a >= {_SIGN}) {{
         return {_NAN};
     }}
     int exponent = {PREFIX}exponent(x) - 1023;
@@ -239,8 +252,11 @@ _SOURCES = {
         if (z == 0ul && x < {_INFINITY} && y < {_INFINITY} && x != 0ul && y != 0ul) {{
             return {PREFIX}mul(a, b);
         }}
-        if (z >= {_INFINITY} && x < {_INFINITY} && y < {_INFINITY}) {{
-            return z > {_INFINITY} ? {_NAN} : c;
+        if (z > {_INFINITY} && x <= {_INFINITY} && y <= {_INFINITY}) {{
+            return c | {_QUIET};
+        }}
+        if (z == {_INFINITY} && x < {_INFINITY} && y < {_INFINITY}) {{
+            return c;
         }}
         return {PREFIX}add({PREFIX}mul(a, b), c);
     }}
@@ -313,7 +329,10 @@ _SOURCES = {
         "uint64_t a, uint64_t b",
         f"""uint64_t x = a & {_SIZE};
     uint64_t y = b & {_SIZE};
-    if (x >= {_INFINITY} || y > {_INFINITY} || y == 0ul) {{
+    if (x > {_INFINITY} || y > {_INFINITY}) {{
+        return (x > {_INFINITY} ? a : b) | {_QUIET};
+    }}
+    if (x == {_INFINITY} || y == 0ul) {{
         return {_NAN};
     }}
     if (x < y || x == 0ul) {{
@@ -342,6 +361,11 @@ _SOURCES = {
         "uint64_t old = place;\n    place = cgl_double_add(old, size);\n    return old;",
     ),
     "abs": ("uint64_t", "uint64_t a", f"return a & {_SIZE};"),
+    "cuda_abs": (
+        "uint64_t",
+        "uint64_t a",
+        f"return (a & {_SIZE}) > {_INFINITY} ? a : a & {_SIZE};",
+    ),
     "truth": ("bool", "uint64_t a", "return (a << 1u) != 0ul;"),
     "eq": (
         "bool",
@@ -378,16 +402,22 @@ _SOURCES = {
         "uvec2 words",
         "return (uint64_t(words.y) << 32u) | uint64_t(words.x);",
     ),
-    # A NaN gives way to a number, as in C's ``fmin``.
+    # A NaN gives way to a number. Of two zeros, min takes the negative one and max the positive one.
     "min": (
         "uint64_t",
         "uint64_t a, uint64_t b",
-        f"return {PREFIX}lt(b, a) || (a & {_SIZE}) > {_INFINITY} ? b : a;",
+        f"""if (((a | b) << 1u) == 0ul) {{
+        return a | b;
+    }}
+    return {PREFIX}lt(b, a) || (a & {_SIZE}) > {_INFINITY} ? b : a;""",
     ),
     "max": (
         "uint64_t",
         "uint64_t a, uint64_t b",
-        f"return {PREFIX}lt(a, b) || (a & {_SIZE}) > {_INFINITY} ? b : a;",
+        f"""if (((a | b) << 1u) == 0ul) {{
+        return a & b;
+    }}
+    return {PREFIX}lt(a, b) || (a & {_SIZE}) > {_INFINITY} ? b : a;""",
     ),
     "sign": (
         "uint64_t",
@@ -401,7 +431,10 @@ _SOURCES = {
     if (field < 1023) {{
         return a & {_SIGN};
     }}
-    return field > 1074 ? a : a & ~(({_HIDDEN} >> uint(field - 1023)) - 1ul);""",
+    if (field > 1074) {{
+        return (a & {_SIZE}) > {_INFINITY} ? a | {_QUIET} : a;
+    }}
+    return a & ~(({_HIDDEN} >> uint(field - 1023)) - 1ul);""",
     ),
     "floor": (
         "uint64_t",
@@ -420,7 +453,7 @@ _SOURCES = {
         "uint64_t a",
         f"""uint64_t x = a & {_SIZE};
     if (x >= 0x4330000000000000ul) {{
-        return a;
+        return x > {_INFINITY} ? a | {_QUIET} : a;
     }}
     return (a & {_SIGN}) | {PREFIX}add({PREFIX}add(x, 0x4330000000000000ul), 0xC330000000000000ul);""",
     ),

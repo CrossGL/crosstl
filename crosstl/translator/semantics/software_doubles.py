@@ -226,8 +226,9 @@ class _SoftwareDoubles(TypeLegalizer):
 
     noun = "double"
 
-    def __init__(self, program, target):
+    def __init__(self, program, target, source):
         super().__init__(program, target)
+        self.source = source
         self.renamed = {}
         # The constants and variables of the program whose values only a function computes.
         self.computed = []
@@ -575,6 +576,9 @@ class _SoftwareDoubles(TypeLegalizer):
             least = self.helper("max", value, low, lanes=lanes)
             return self.helper("min", least, high, lanes=lanes)
         helper = _FUNCTIONS.get(name)
+        if helper == "abs" and self.source == "cuda":
+            # PTX abs.f64 passes a NaN through, including its sign.
+            helper = "cuda_abs"
         if helper is None or count != H.arity(helper):
             self.refuse(f"'{name}' on a double", node)
         values = [self.take(argument, common) for argument in arguments]
@@ -746,7 +750,10 @@ def compute_doubles_in_integers(program, target, source=None) -> bool:
     type_double_literals(program)
     if target == "metal":
         write_small_float_conversions(program, target)
+    if source is None:
+        # GLSL ES defers this pass until after the shared OpenGL passes.
+        source = (program.annotations.get("rule_carrying") or {}).get("source")
     define_builtin_functions(program, SOFTWARE_DOUBLES, source)
     lower_binary64_math(program, target, source)
-    _SoftwareDoubles(program, target).run()
+    _SoftwareDoubles(program, target, source).run()
     return True
