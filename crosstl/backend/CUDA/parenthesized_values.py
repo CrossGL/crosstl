@@ -114,6 +114,13 @@ class Declarations:
         self.scopes = {}
         self.namespaces, self.aliases = [self.root], {}
         self.read()
+        # The namespaces that declare a name, and the structures and namespaces in them by name.
+        self.declared_in, self.inner = {}, {}
+        for item in self.namespaces:
+            for name in item.names:
+                self.declared_in.setdefault(name, []).append(item)
+            for name, scopes in item.inner.items():
+                self.inner.setdefault(name, scopes)
 
     def is_value(self, index):
         """Whether the ``N`` in ``(N) - 1``, at the parenthesis ``index``, is a value, or ``None`` when that is not told."""
@@ -163,7 +170,8 @@ class Declarations:
                     return found
                 scope = scope.parent
             # The parsers have dropped the ``n::`` of a namespace, whose names are all different.
-            found = {item.find(name, place) for item in self.namespaces} - {None}
+            found = {item.find(name, place) for item in self.declared_in.get(name, ())}
+            found.discard(None)
             return found.pop() if len(found) == 1 else None
         owner = path[0]
         if owner == "":
@@ -205,9 +213,8 @@ class Declarations:
             if name in scope.inner:
                 return scope.inner[name]
             scope = scope.parent
-        for item in self.namespaces:
-            if name in item.inner:
-                return item.inner[name]
+        if name in self.inner:
+            return self.inner[name]
         target = self.aliases.get(name)
         if target is None or depth > 8:
             return []
@@ -281,7 +288,11 @@ class Declarations:
             index += 1
 
     def function_owner(self, index):
-        """``["R", "S"]`` for the parentheses at ``index`` in ``int R::S<T>::f(int x)``."""
+        """``["R", "S"]`` for the parentheses at ``index`` in the declaration ``int R::S<T>::f(int x)``."""
+        around = self.scope.parent.holder
+        if around.kind != "namespace" or around.declaring:
+            # The arguments of the call ``S::f(x)`` belong to the caller, also in ``int n = S::f(x);``.
+            return []
         words, at = self.words, index - 1
         for back in range(1, 4):
             if index >= back and words[index - back] == "operator":

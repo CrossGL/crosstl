@@ -6,7 +6,7 @@ The expected values are those of the same C++ program compiled with GCC.
 import pytest
 
 import crosstl
-from crosstl.backend.CUDA.parenthesized_values import Declarations
+from crosstl.backend.CUDA.parenthesized_values import Declarations, _Scope
 from tests.test_translator import test_cuda_hip_matrix_helpers as host
 
 SUFFIXES = (".cu", ".hip")
@@ -344,6 +344,28 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
         ("typedef short T ; vector < int > & T ( b ) ; ( T ) - 1 ;", [True]),
         ("struct X { using T = short ; } ; ( T ) - 1 ;", [None]),
         ("struct X { int T ; } ; ( T ) - 1 ;", [None]),
+        *(
+            (f"typedef short T ; struct X {{ int T ; }} ; {text}", [False])
+            for text in (
+                "int c = X :: h ( ( T ) - 1 ) ;",
+                "int c = 1 + X :: h ( ( T ) - 1 ) ;",
+                "int c = 1 , d = X :: h ( ( T ) - 1 ) ;",
+                "int c ( X :: h ( ( T ) - 1 ) ) ;",
+                "int c { X :: h ( ( T ) - 1 ) } ;",
+                "int c [ X :: h ( ( T ) - 1 ) ] ;",
+                "static_assert ( X :: h ( ( T ) - 1 ) ) ;",
+                "enum E { A = X :: h ( ( T ) - 1 ) } ;",
+                "template < int N = X :: h ( ( T ) - 1 ) > int c ;",
+                "struct Y { int c = X :: h ( ( T ) - 1 ) ; } ;",
+                "int f ( int n = X :: h ( ( T ) - 1 ) ) ;",
+                "int f ( ) { return X :: h ( ( T ) - 1 ) ; }",
+                "int f ( ) { X :: h ( ( T ) - 1 ) ; }",
+            )
+        ),
+        (
+            "typedef short T ; struct X { int T ; } ; int X :: f ( int n = ( T ) - 1 ) ;",
+            [True],
+        ),
         ("namespace n { int T ; } ( T ) - 1 ;", [True]),
         (
             "namespace n { int T ; } namespace m { typedef short T ; } ( T ) - 1 ;",
@@ -363,6 +385,23 @@ def test_what_a_name_stands_for(source, answers):
         if declarations.path(index) is not None and words[index] == "("
     ]
     assert found == answers
+
+
+def test_a_lookup_does_not_visit_every_namespace(monkeypatch):
+    visits = []
+    find = _Scope.find
+    monkeypatch.setattr(
+        _Scope, "find", lambda *arguments: visits.append(1) or find(*arguments)
+    )
+    counts = []
+    for size in (10, 100):
+        namespaces = " ".join(f"namespace n{i} {{ int M{i} ; }}" for i in range(size))
+        declarations = Declarations(f"{namespaces} ( M3 ) - 1 ; ( Q ) - 1 ;".split())
+        visits.clear()
+        places = sorted(declarations.scopes)[-2:]
+        assert [declarations.is_value(place) for place in places] == [True, None]
+        counts.append(len(visits))
+    assert counts[0] == counts[1]
 
 
 # Values that are declared by a condition, a loop or the captures of a lambda, and what the kernel stores.
@@ -674,6 +713,39 @@ DECLARATIONS = {
     "enumerator in namespace": (
         "namespace n { enum Mode { N = 5 }; } using namespace n;",
         "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+}
+CALLED = (
+    "struct X { int int32_t, T; static __device__ int f(int x) { return x; } "
+    "__device__ int g(int x) const { return x + int32_t; } "
+    "static constexpr int h(int x) { return x; } "
+    "__device__ int own(int a); }; __device__ int X::own(int a) { return X::f((T) - a); } "
+)
+DECLARATIONS |= {
+    "arguments of a call": (
+        CALLED,
+        "int a = 2; o[0] = X::f((int32_t)-a); o[1] = X::f((int32_t)+a);",
+        [-2, 2],
+    ),
+    "arguments of nested calls": (
+        CALLED,
+        "int a = 2; X x{1, 0}; o[0] = X::f(X::f((int32_t)-a) * 3); o[1] = x.g((int32_t)-a);",
+        [-6, -1],
+    ),
+    "a call in a condition and a lambda": (
+        CALLED,
+        "int a = 2; if (X::f((int32_t)-a) < 0) o[0] = 7; auto f = [a]() { return X::f((int32_t)-a); }; o[1] = f();",
+        [7, -2],
+    ),
+    "a call in a constant": (
+        CALLED + "constexpr int c{X::h((int32_t)-2)};",
+        "o[0] = c; o[1] = 0;",
+        [-2, 0],
+    ),
+    "a call in the function of the structure": (
+        CALLED,
+        "X x{1, 5}; o[0] = x.own(2); o[1] = 0;",
         [3, 0],
     ),
 }
