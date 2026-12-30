@@ -19,11 +19,13 @@ from .memory_places import (
     literal_int,
 )
 from .memory_views import (
+    SIGNLESS_ATOMICS,
     ViewLeaf,
     ViewWords,
     _NeedsView,
     _ViewError,
     _WordsNeeded,
+    atomic_argument_count,
     converted,
     holds_union,
     lanes_of,
@@ -43,19 +45,6 @@ _LVALUES = (
     A.SwizzleNode,
 )
 _INCREMENTS = {"++": "+", "--": "-"}
-# Atomic built-ins that give an ``int`` and a ``uint`` word the same bits.
-_SIGNLESS_ATOMICS = frozenset(
-    {
-        "atomicAdd",
-        "atomicAnd",
-        "atomicOr",
-        "atomicXor",
-        "atomicExchange",
-        "atomicCompSwap",
-        "atomicLoad",
-        "atomicStore",
-    }
-)
 
 
 class _PointerFormError(Exception):
@@ -752,7 +741,7 @@ class ViewWriter:
                 self._need_float_words(node)
                 return None
         if place.members:
-            raise _PointerFormError(name)
+            return self._chosen_atomic(node, name, place)
         leaf, kind = self._leaf(place), self._kind(place)
         if not ViewWords.is_word(leaf):
             return self._wide_atomic(node, name, place, leaf)
@@ -763,14 +752,57 @@ class ViewWriter:
             return call(name, [word, *arguments])
         if mine == "f" and kind == "u" and place.space == "global":
             return self._float_atomic(node, name, place, leaf, word)
-        if "f" in (mine, kind) or name not in _SIGNLESS_ATOMICS:
+        if "f" in (mine, kind) or name not in SIGNLESS_ATOMICS:
             if mine in "uf" and place.space == "global":
                 raise _WordsNeeded(place.root)
+            if "f" not in (mine, kind) and place.space == "global":
+                return self._signed_atomic(name, place, leaf, word, arguments)
             raise _PointerFormError(name)
         names = {"i": "int", "u": "uint"}
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
         result = call(name, [word, *arguments])
         return result if name == "atomicStore" else call(names[mine], [result])
+
+    def _signed_atomic(self, name, place, leaf, word, arguments):
+        """The atomic built-in ``name`` on a signed integer that is a ``uint`` word of a buffer."""
+        indexed = isinstance(word, A.ArrayAccessNode)
+        try:
+            helper = self.lowering.views.atomic_helper(name, place.root, indexed, "i")
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+        return call(helper, [self._address(leaf), *arguments])
+
+    def _chosen_atomic(self, node, name, place):
+        """The atomic built-in ``name`` on a word of one of several buffers, which a function chooses."""
+        leaf, lowering = self._leaf(place), self.lowering
+        given = node.arguments[1:]
+        if not ViewWords.is_word(leaf) or len(given) != atomic_argument_count(name):
+            raise _PointerFormError(name)
+        mine, memories = leaf.shape.kind, []
+        for memory, number, kind in self._kinds(place):
+            floats = mine == "f" and lowering.float_words
+            if kind != mine or floats:
+                if not isinstance(kind, str) or (
+                    kind != "u"
+                    and ("f" in (mine, kind) or name not in SIGNLESS_ATOMICS)
+                ):
+                    raise _WordsNeeded(memory)
+            declared = lowering.globals[memory]
+            indexed = isinstance(declared, (Buffer, A.ArrayType))
+            if memory in lowering.views.blocks:
+                raise _PointerFormError(name)
+            lowering.in_words.add(memory)
+            memories.append((memory, number, kind, indexed))
+        try:
+            helper = lowering.views.choosing_atomic_helper(
+                name, place.root, memories, mine
+            )
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+        return call(
+            helper,
+            [self._which(place), self._address(leaf), *(self.node(a) for a in given)],
+        )
 
     def _wide_atomic(self, node, name, place, leaf):
         """The atomic built-in ``name`` on a 64-bit integer that the program declares with the other sign.
@@ -821,6 +853,6 @@ class ViewWriter:
             helper = self.lowering.views.atomic_helper(
                 name, place.root, isinstance(word, A.ArrayAccessNode)
             )
-        except KeyError as error:
-            raise _PointerFormError(name) from error
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
         return call(helper, [self._address(leaf), *arguments])
