@@ -109,7 +109,7 @@ def _constants(feature):
 
 def accepts(result: Result) -> bool:
     """Only kernels with a known storage layout and workgroup size have a reference."""
-    from . import comparison_masks, execution, gles_image_functions, gles_shared
+    from . import execution, gles_image_functions, gles_shared, scalar_operators
 
     if result.feature.name == "barrier":
         return (
@@ -143,11 +143,11 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
-    if feature.name in comparison_masks.NAMES and (
+    if feature.name in scalar_operators.NAMES and (
         feature.language != "gles"
         or result.into
         or result.reference
-        or not comparison_masks.accepts(feature)
+        or not scalar_operators.accepts(feature)
         or inputs != ("iin",)
         or not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source)
         or not re.search(r"\bfloat\s+outp\s*\[\s*\]\s*;", source)
@@ -350,7 +350,7 @@ def compare(
     sources: list[str], names: list[str], feature: str, *, output=False, driver=None
 ) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
-    from . import comparison_masks, execution, gles_shared
+    from . import execution, gles_shared, scalar_operators
 
     try:
         import moderngl
@@ -478,9 +478,9 @@ def compare(
                             + detail["reason"]
                         )
                     }
-            elif feature in comparison_masks.NAMES:
+            elif feature in scalar_operators.NAMES:
                 values = np.frombuffer(inputs[0], dtype=np.int32)
-                reason = comparison_masks.mismatch(
+                reason = scalar_operators.mismatch(
                     feature, values, words, execution.THREADS
                 )
                 if reason:
@@ -563,7 +563,7 @@ def compare(
             continue
         expected = np.frombuffer(reference, dtype=np.uint32)
         observed = np.frombuffer(actual, dtype=np.uint32)
-        if _FLOAT.fullmatch(kind) and feature not in comparison_masks.NAMES:
+        if _FLOAT.fullmatch(kind) and feature not in scalar_operators.NAMES:
             # Only a floating-point output can contain equivalent NaNs with different payloads.
             detail = execution.difference(expected, observed)
             if detail:

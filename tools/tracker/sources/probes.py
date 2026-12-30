@@ -116,7 +116,7 @@ class _Probe:
     source: str = ""
     check: str = ""
     group: str = ""
-    shared_mask: bool = False
+    shared_operator: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
 
@@ -164,7 +164,7 @@ class _Probe:
 
     @property
     def checker(self) -> str:
-        if self.shared_mask:
+        if self.shared_operator:
             return self.source
         # These Vulkan checks verify the native output independently of the
         # target. Each target still needs its own comparison to recover.
@@ -979,23 +979,28 @@ def rows(
     )
 
 
-def _comparison_reference(probe: _Probe) -> bool:
+_OPERATOR_REFERENCES = {
+    "float-comparison": "comparison mask",
+    "signed-comparison": "comparison mask",
+    "unsigned-comparison": "comparison mask",
+    "unsigned-division": "unsigned quotient and remainder",
+}
+
+
+def _operator_reference(probe: _Probe) -> bool:
     """The first bad native word and a receipt for the shader and its full oracle."""
+    rule = _OPERATOR_REFERENCES.get(probe.name)
     if (
         probe.runtime != "vulkan-lavapipe"
         or probe.category != "operator"
-        or probe.name not in {
-            "float-comparison",
-            "signed-comparison",
-            "unsigned-comparison",
-        }
+        or not rule
         or not execution.runs_pair(probe.source, probe.language)
         or not _reference_check(probe.reason, output_only=True)
     ):
         return False
     match = re.fullmatch(
         rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word ([0-9]{{1,3}}), "
-        r"expected (0x[0-9a-f]{8}) \(comparison mask, reference [0-9a-f]{64}\)",
+        rf"expected (0x[0-9a-f]{{8}}) \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
     return bool(match and match[1] != match[3] and int(match[2]) < execution.THREADS)
@@ -1005,7 +1010,7 @@ def _matrix_references(failures: list[_Probe]):
     """Keep a target marker for each blocked pair, even as other targets recover."""
     candidates = defaultdict(list)
     for probe in failures:
-        if _comparison_reference(probe):
+        if _operator_reference(probe):
             candidates[probe.source, probe.name].append(probe)
         else:
             yield probe
@@ -1015,7 +1020,7 @@ def _matrix_references(failures: list[_Probe]):
         # leaves the conflicting diagnoses with their individual targets.
         same = all(probe.reason == matched[0].reason for probe in matched)
         for probe in matched:
-            yield replace(probe, shared_mask=True) if same else probe
+            yield replace(probe, shared_operator=True) if same else probe
 
 
 def matrix(

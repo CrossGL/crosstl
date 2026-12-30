@@ -23,7 +23,8 @@ def c_casts(unsigned: str) -> dict[str, Template]:
             "int a = iin[i] + 7;\noutp[i] = (float)(a / 3 + a % 5);"
         ),
         "unsigned-division": Template(
-            f"{unsigned} a = ({unsigned})iin[i] + 7u;\noutp[i] = (float)(a / 3u + a % 5u);"
+            f"{unsigned} a = ({unsigned})iin[i] + 7u;\n{unsigned} bias = (a >> 31u) * 1431655696u;\n"
+            "outp[i] = (float)(((a / 3u) ^ bias) + a % 5u);"
         ),
         "signed-shift": Template(
             "int a = iin[i] - 8;\noutp[i] = (float)((iin[i] << 2) + (a >> 1));"
@@ -91,7 +92,8 @@ WGSL = {
     "float-arithmetic": OPERATORS["float-arithmetic"],
     "integer-division": Template("let a = iin[i] + 7;\noutp[i] = f32(a / 3 + a % 5);"),
     "unsigned-division": Template(
-        "let a = u32(iin[i]) + 7u;\noutp[i] = f32(a / 3u + a % 5u);"
+        "let a = u32(iin[i]) + 7u;\nlet bias = (a >> 31u) * 1431655696u;\n"
+        "outp[i] = f32(((a / 3u) ^ bias) + a % 5u);"
     ),
     # WGSL shifts by an unsigned amount only.
     "signed-shift": Template(
@@ -162,7 +164,8 @@ MOJO = {
         "var a = iin[i] + 7\noutp[i] = Float32(a // 3 + a % 5)"
     ),
     "unsigned-division": Template(
-        "var a = UInt32(iin[i]) + 7\noutp[i] = Float32(a // 3 + a % 5)"
+        "var a = UInt32(iin[i]) + 7\nvar bias = (a >> 31) * 1431655696\n"
+        "outp[i] = Float32(((a // 3) ^ bias) + a % 5)"
     ),
     "signed-shift": Template(
         "var a = iin[i] - 8\noutp[i] = Float32((iin[i] << 2) + (a >> 1))"
@@ -226,7 +229,8 @@ RUST = {
         "let a = iin[i] + 7;\noutp[i] = (a / 3 + a % 5) as f32;"
     ),
     "unsigned-division": Template(
-        "let a = iin[i] as u32 + 7;\noutp[i] = (a / 3 + a % 5) as f32;"
+        "let a = iin[i] as u32 + 7;\nlet bias = (a >> 31) * 1431655696;\n"
+        "outp[i] = (((a / 3) ^ bias) + a % 5) as f32;"
     ),
     "signed-shift": Template(
         "let a = iin[i] - 8;\noutp[i] = ((iin[i] << 2) + (a >> 1)) as f32;"
