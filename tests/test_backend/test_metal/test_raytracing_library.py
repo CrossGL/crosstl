@@ -168,7 +168,7 @@ def test_settings_are_kept_as_ray_flags(setting, flags, tmp_path):
             "triangle_data",
             "traces a primitive acceleration structure",
         ),
-        ("(ray, scene, 1)", "(ray, scene, 1, functions)", "calls no intersection"),
+        ("(ray, scene, 1)", "(ray, scene, 1, functions)", "no parameter of its own"),
         (
             "geometry_type::bounding_box",
             "geometry_type::sphere",

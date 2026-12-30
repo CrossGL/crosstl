@@ -143,6 +143,7 @@ METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATES = frozenset(
         "depth2d_ms_array",
         "depthcube",
         "depthcube_array",
+        "visible_function_table",
     }
 )
 METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATE_RE = re.compile(

@@ -10,13 +10,13 @@ Specification, "Ray Tracing Functions"). CrossGL traces inline with ``RayQuery``
   before their first use. The settings are kept as DXR ray flags, and ``intersect`` steps a query to its end.
 
 An intersector without a table of intersection functions accepts every triangle and never hits a bounding box, so
-``intersect`` commits the non-opaque triangles its query stops at and passes over the boxes.
+``intersect`` commits the non-opaque triangles its query stops at and passes over the boxes. With a table, the function
+in it decides (:mod:`.intersection_tables`).
 
 The result has the members that the tags used in the unit give it, which are zero when nothing was hit; Metal leaves them
 undefined. The names of the enumerators carry a prefix: ``triangle`` and ``opaque`` are keywords elsewhere.
 
-What an inline query cannot do is refused: intersection function tables and payloads, motion, curves and acceleration
-structures of several levels.
+What an inline query cannot do is refused: motion, curves, primitive data and acceleration structures of several levels.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import re
 from crosstl.translator.codegen.metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES
 from crosstl.translator.refusals import MetalSourceRefusal
 
+from .intersection_tables import TableTraces, lower_intersection_tables
 from .text_scanners import mask_comments_and_literals, split_top_level_commas
 
 __all__ = ["MetalRayTracingError", "lower_raytracing_library"]
@@ -131,9 +132,22 @@ def lower_raytracing_library(code):
         return code
     code = _RESULT_TYPE.sub(f"{_PREFIX}intersection_result", code)
     code = _rewrite_query_operations(code)
-    _check_intersections(code)
+    library = TableTraces(
+        lambda text: _calls(text, set(_INTERSECTOR_VARIABLE.findall(text))),
+        MetalRayTracingError,
+        _ray_desc("traced"),
+        _outcome(_result_members(used)),
+    )
+    code, structures, traces, first_table = lower_intersection_tables(code, library)
+    source = _library_source(code, used)
+    if first_table is not None:
+        first = min(first, first_table)
+        source += structures
+        call = code.index(f"{_PREFIX}trace_with_table")
+        start = _declaration_start(mask_comments_and_literals(code), call)
+        code = code[:start] + " ".join(traces.split()) + " " + code[start:]
     start = _declaration_start(mask_comments_and_literals(code), first)
-    return code[:start] + _library_source(code, used) + code[start:]
+    return code[:start] + source + code[start:]
 
 
 # Names --------------------------------------------------------------------------------------------------------------
@@ -382,25 +396,6 @@ def _ray_desc(ray):
     )
 
 
-def _check_intersections(code):
-    """Refuse a trace that calls intersection functions or passes a payload."""
-    tables = set(
-        re.findall(
-            r"\bintersection_function_table\s*<[^;{}]*?>\s*&?\s*([A-Za-z_]\w*)", code
-        )
-    )
-    for _start, _receiver, method, arguments, _end in _calls(
-        code, set(_INTERSECTOR_VARIABLE.findall(code))
-    ):
-        if method == "intersect" and (
-            len(arguments) > 3 or tables.intersection(arguments)
-        ):
-            raise MetalRayTracingError(
-                "'intersector::intersect' with an intersection function table, a payload or a time has no CrossGL "
-                "equivalent; an inline ray query calls no intersection functions"
-            )
-
-
 # Declarations -------------------------------------------------------------------------------------------------------
 
 
@@ -503,6 +498,30 @@ _RESULT_MEMBERS = {
 }
 
 
+def _result_members(tags):
+    """The members that ``tags`` give an intersection's result."""
+    return [
+        member
+        for tag, group in _RESULT_MEMBERS.items()
+        if tag is None or tag in tags
+        for member in group
+    ]
+
+
+def _outcome(members):
+    """The text that returns the result of ``query``, with ``members``."""
+    reads = " ".join(f"result.{name} = query.{read}();" for _m, name, read in members)
+    defaults = " ".join(
+        f"result.{name} = {_NO_HIT.get(member, '0u')};" for member, name, _r in members
+    )
+    kind = f"{_PREFIX}intersection_type"
+    return (
+        f"{_PREFIX}intersection_result result; result.type = {kind}::k_none; {defaults}\n"
+        f"if (query.CommittedStatus() != 0u) {{ result.type = {kind}(query.CommittedStatus()); {reads} }}\n"
+        "return result;"
+    )
+
+
 def _library_source(code, tags):
     """The declarations of the library structures that ``code`` uses."""
     needed = {name for name in _NAMES if re.search(rf"\b{_PREFIX}{name}\b", code)}
@@ -520,12 +539,7 @@ def _library_source(code, tags):
     parts = [_enumeration(name) for name in _ENUMERATIONS if name in needed]
     if "ray" in needed:
         parts.append(_RAY)
-    members = [
-        member
-        for tag, group in _RESULT_MEMBERS.items()
-        if tag is None or tag in tags
-        for member in group
-    ]
+    members = _result_members(tags)
     if "intersection_result" in needed:
         fields = " ".join(f"{member} {name};" for member, name, _read in members)
         parts.append(
@@ -537,21 +551,12 @@ def _library_source(code, tags):
             f"{_PREFIX}intersection_params() : flags(0u) {{}} }};"
         )
     if "intersector" in needed:
-        reads = " ".join(
-            f"result.{name} = query.{read}();" for _m, name, read in members
-        )
-        defaults = " ".join(
-            f"result.{name} = {_NO_HIT.get(member, '0u')};"
-            for member, name, _r in members
-        )
         parts.append(
             f"""struct {_PREFIX}intersector {{ using result_type = {_PREFIX}intersection_result; {settings}
 {_PREFIX}intersector() : flags(0u) {{}}
 {_PREFIX}intersection_result intersect({_PREFIX}ray traced, {_SCENE} scene, uint mask = 0xFFFFFFFFu) {{
 {_QUERY} query; {_ray_desc("traced")} query.TraceRayInline(scene, flags, mask, {_PREFIX}desc);
 while (query.Proceed()) {{ if (query.CandidateType() == 0u) {{ query.CommitNonOpaqueTriangleHit(); }} }}
-{_PREFIX}intersection_result result; result.type = {_PREFIX}intersection_type::k_none; {defaults}
-if (query.CommittedStatus() != 0u) {{ result.type = {_PREFIX}intersection_type(query.CommittedStatus()); {reads} }}
-return result; }} }};"""
+{_outcome(members)} }} }};"""
         )
     return " ".join(" ".join(parts).split()) + " "

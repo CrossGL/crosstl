@@ -331,6 +331,22 @@ names them in the order of their numbers, from 1 on.
 A project's host reflection gives the same list as ``functionTables``. The table must be a buffer of its own: a table in
 an argument buffer or in an array is refused for these targets, and so is one that no function of the file fits.
 
+Ray Tracing With Intersection Functions
+---------------------------------------
+
+An ``intersector`` that traces with an ``intersection_function_table`` becomes an inline ray query, as one without a
+table does. The query stops at each non-opaque triangle and each bounding box, and calls the ``[[intersection(...)]]``
+function that the table holds for it. Such a table is a table of functions as above: a buffer of numbers, with 0 for an
+empty place, which accepts a triangle and passes over a box.
+
+The place in the table is the instance's offset plus the index of the geometry. The host sets the offset as the
+instance's contribution to the hit group index in Direct3D and as its shader binding table record offset in Vulkan. The
+buffers that a Metal host binds to the table are buffers of the kernel, named after the table and the function's
+parameter: ``functions_spheres`` for ``spheres`` of a function in ``functions``.
+
+Metal output of such a program is refused, since Metal's own ray queries do not report an instance's offset. WGSL output
+is refused if a function asks whether a box is ``[[opaque]]``.
+
 Implementation Notes
 --------------------
 
