@@ -652,6 +652,18 @@ def test_an_unknown_type_is_refused_everywhere(tmp_path, suffix, backend, place)
         crosstl.translate(str(path), backend=backend, format_output=False)
 
 
+def test_an_unknown_type_is_refused_in_opencl(tmp_path):
+    path = tmp_path / "program.cl"
+    path.write_text(
+        "int f(int a) { return sizeof(typeof(unknown(a))); } __kernel void k(__global int* o) { o[0] = f(1); }",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        ImportRefused, match="the type of the expression cannot be told"
+    ):
+        crosstl.translate(str(path), backend="cgl", format_output=False)
+
+
 @pytest.mark.parametrize("suffix", SUFFIXES)
 @pytest.mark.parametrize("place", [*KERNEL_PLACES, *PROGRAM_PLACES])
 def test_a_known_type_is_not_refused(tmp_path, suffix, place):

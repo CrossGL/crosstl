@@ -102,7 +102,7 @@ def _parts(function):
 
 
 def _reached(items):
-    """Those of ``items`` that code for the device has or names; all of them in a program without such code."""
+    """Those of ``items`` that code for the device has or names."""
 
     def on_device(item):
         qualifiers = {
@@ -117,15 +117,14 @@ def _reached(items):
         for item in items
         if isinstance(item.node, FunctionNode) and on_device(item)
     ]
-    if not pending:
-        return items
     by_name = {}
     for item in items:
         name = "operator" if item.name.startswith("operator") else item.name
         by_name.setdefault(name, []).append(item)
     reached = {id(item) for item in pending}
     seen = {"operator"}
-    pending += [item for item in by_name.get("operator", ()) if id(item) not in reached]
+    if pending:
+        pending += [i for i in by_name.get("operator", ()) if id(i) not in reached]
     while pending:
         item = pending.pop()
         reached.add(id(item))
