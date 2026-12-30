@@ -45,6 +45,12 @@ _BEFORE_LAMBDA = frozenset({"return", "else", "do", "case", "throw", "co_return"
 _AFTER_LAMBDA = frozenset(
     "( ) ] , ; . -> ? : + - * / % < > <= >= == != && || | ^ << >>".split()
 )
+# The words before the name of a base.
+_BEFORE_BASE = frozenset({"public", "private", "protected", "virtual", "typename"})
+# The number of aliases and bases that a name may lead through.
+_MAX_DEPTH = 8
+# From this number on the namespaces that a scope uses are indexed.
+_MANY = 8
 _CAPTURED = frozenset({"=", "{", "("})
 # Between a value and what follows it, and before the operand of a cast.
 _BOTH = frozenset({"*", "&", "+", "-", "(", "[", "++", "--"})
@@ -64,9 +70,16 @@ class _Scope:
 
     def __init__(self, kind, parent, name=""):
         self.kind, self.parent, self.name = kind, parent, name
+        # The scope that goes on after this one. The ``b`` in ``namespace a::b {`` is in ``a``, which ends with it.
+        self.after = parent
         # For each name whether it is a value, with the place of the declaration.
         self.names = {}
-        self.inner = {}
+        # The structures and namespaces in this one by name, and the paths of what aliases stand for.
+        self.inner, self.aliases = {}, {}
+        # The place and the path of ``using a::b;`` for each name, and the place and the scope of each namespace of a
+        # ``using namespace a;``.
+        self.used_names, self.used = {}, {}
+        self.is_inline = False
         self.bases = []
         # The path in front of the name of a function that is defined here, ``["S"]`` for ``int S::f(int x) {``.
         self.owner = []
@@ -89,6 +102,32 @@ class _Scope:
             scope = scope.parent
         return scope
 
+    def share(self, other):
+        """Have the names of ``other``, another part of the same namespace or one whose names are visible there."""
+        self.names, self.inner, self.aliases = other.names, other.inner, other.aliases
+        self.used_names, self.used = other.used_names, other.used
+
+    def is_in(self, other):
+        """Whether this scope is ``other``, another part of it, or in one of these."""
+        scope = self
+        while scope is not None and scope.names is not other.names:
+            scope = scope.parent
+        return scope is not None
+
+    def use(self, scope, place):
+        """Show the names of the namespace ``scope`` from ``place`` on."""
+        self.used.setdefault(id(scope.names), (place, scope))
+
+    def visible(self, place=None):
+        """This scope and the namespaces whose names it shows at ``place``, each once."""
+        found, seen = [self], {id(self)}
+        for scope in found:
+            for at, item in scope.used.values():
+                if id(item) not in seen and (place is None or at < place):
+                    seen.add(id(item))
+                    found.append(item)
+        return found
+
     def declare(self, name, place, is_value):
         self.names.setdefault(name, []).append((place, is_value))
 
@@ -105,17 +144,21 @@ class _Scope:
 
 
 class Declarations:
-    """What the names in a program with the tokens ``words`` stand for."""
+    """What the names in a program with the tokens ``words`` stand for.
 
-    def __init__(self, words):
+    ``references`` gives the namespace of each name whose qualifier the parser has dropped, by the index of its token.
+    """
+
+    def __init__(self, words, references=None):
         self.words = words
+        self.references = references or {}
         self.root = self.scope = _Scope("namespace", None)
         # The scope of each parenthesis that may hold only a name.
         self.scopes = {}
-        self.aliases = {}
-        # The namespaces that declare a name, and the structures and namespaces in them by name.
-        self.declared_in, self.inner = {}, {}
+        # For the scopes that use many namespaces, those that show each name, once all names are read.
+        self.shown = None
         self.read()
+        self.shown = {}
 
     def is_value(self, index):
         """Whether the ``N`` in ``(N) - 1``, at the parenthesis ``index``, is a value, or ``None`` when that is not told."""
@@ -149,49 +192,93 @@ class Declarations:
             elif word == "::":
                 path = path or [""]
             elif _NAME.fullmatch(word) and (not path or words[at - 1] == "::"):
-                path.append(word)
+                path = [*(self.qualifier(at) or path), word]
             else:
                 return None
         return None
 
+    def qualifier(self, index):
+        """``["", "a", "b"]`` for the name at ``index`` that was ``a::b::N`` in the source, else ``[]``."""
+        namespace = self.references.get(index)
+        return ["", *namespace.split("::")] if namespace else []
+
     def lookup(self, path, scope, place):
+        """Whether the last name of ``path`` is a value in ``scope`` at ``place``, or ``None`` when it is not declared."""
         name = path[-1]
         if len(path) == 1:
+            used = []
             while scope is not None:
-                found = self.member(scope, name, place)
+                found = self.member(scope, name, place, using=False)
                 if found is None and scope.owner:
-                    found = self.lookup([*scope.owner, name], scope.parent, place)
+                    # The names of the structure or namespace that has the function, and of those around it.
+                    owners = self.reach(scope.owner, scope.parent)
+                    found = _first(self.lookup(path, item, place) for item in owners)
+                used += self.showing(scope, name)
+                if found is None and used and scope.kind == "namespace":
+                    # ``using namespace a;`` shows the names in the first namespace around it and ``a``
+                    # ([namespace.udir]).
+                    found = _first(
+                        self.member(item, name, place)
+                        for at, item in used
+                        if at < place and item.is_in(scope)
+                    )
                 if found is not None:
                     return found
                 scope = scope.parent
-            # The parsers have dropped the ``n::`` of a namespace, whose names are all different.
-            found = {item.find(name, place) for item in self.declared_in.get(name, ())}
-            found.discard(None)
-            return found.pop() if len(found) == 1 else None
+            return None
         owner = path[0]
-        if owner == "":
-            scopes = [self.root]
-        else:
-            if self.lookup([owner], scope, place) is False and self.is_parameter(
-                owner, scope
-            ):
-                # A name in a template parameter is a value without ``typename`` ([temp.res]).
-                return True
-            scopes = self.named(owner, scope)
-        for part in path[1:-1]:
-            scopes = [item for outer in scopes for item in outer.inner.get(part, ())]
-        found = [self.member(item, name, None) for item in scopes]
-        return next((answer for answer in found if answer is not None), None)
+        if (
+            owner
+            and self.lookup([owner], scope, place) is False
+            and self.is_parameter(owner, scope)
+        ):
+            # A name in a template parameter is a value without ``typename`` ([temp.res]).
+            return True
+        return _first(
+            self.member(item, name, place) for item in self.reach(path[:-1], scope)
+        )
 
-    def member(self, scope, name, place, seen=()):
-        found = scope.find(name, place)
-        if found is not None or scope.kind != "structure" or scope in seen:
-            return found
-        for base in scope.bases:
-            for item in self.named(base, scope.parent):
-                found = self.member(item, name, None, (*seen, scope))
+    def showing(self, scope, name):
+        """The places and scopes of the namespaces that ``scope`` uses, without some that do not show ``name``."""
+        if self.shown is None or len(scope.used) < _MANY:
+            return scope.used.values()
+        if id(scope.used) not in self.shown:
+            by_name = self.shown[id(scope.used)] = {}
+            for at, item in scope.used.values():
+                shown = item.visible()
+                for known in {n for i in shown for n in (*i.names, *i.used_names)}:
+                    by_name.setdefault(known, []).append((at, item))
+        return self.shown[id(scope.used)].get(name, ())
+
+    def member(self, scope, name, place, seen=(), using=True):
+        """Whether ``name`` is a value in ``scope``, its bases and what it uses, or ``None``."""
+        pending, seen = [scope], set(seen)
+        while pending:
+            scope = pending.pop()
+            if id(scope) in seen:
+                continue
+            seen.add(id(scope))
+            # What a block uses is looked up in a namespace around it.
+            shown = [scope]
+            if using and scope.kind == "namespace":
+                shown = scope.visible(place)
+            for item in shown:
+                found = item.find(name, place)
+                at, path = item.used_names.get(name, (None, None))
+                if found is None and path and (place is None or at < place):
+                    found = _first(
+                        self.member(owner, path[-1], place, seen)
+                        for owner in self.reach(path[:-1], item)
+                    )
                 if found is not None:
                     return found
+            if scope.bases:
+                bases = [
+                    item
+                    for base in scope.bases
+                    for item in self.reach(base, scope.parent)
+                ]
+                pending += reversed(bases)
         return None
 
     def is_parameter(self, name, scope):
@@ -202,32 +289,64 @@ class Declarations:
             scope = scope.parent
         return False
 
-    def named(self, name, scope, depth=0):
-        """The structures and namespaces that ``name`` names in ``scope``."""
-        while scope is not None:
-            if name in scope.inner:
-                return scope.inner[name]
+    def reach(self, path, scope, depth=0):
+        """The structures and namespaces that ``path`` names in ``scope``. An empty first name is the program."""
+        scopes = []
+        if path[0] == "":
+            scopes = [self.root]
+        while scope is not None and not scopes:
+            scopes = self.inside(scope, path[0], depth)
+            if not scopes and scope.owner:
+                scopes = [
+                    found
+                    for item in self.reach(scope.owner, scope.parent, depth)
+                    for found in self.reach(path[:1], item, depth)
+                ]
             scope = scope.parent
-        if name in self.inner:
-            return self.inner[name]
-        target = self.aliases.get(name)
-        if target is None or depth > 8:
-            return []
-        return self.named(target, self.root, depth + 1)
+        for part in path[1:]:
+            scopes = [
+                item for outer in scopes for item in self.inside(outer, part, depth)
+            ]
+        return scopes
+
+    def inside(self, scope, name, depth):
+        """The structures and namespaces with the ``name`` in ``scope``, its bases and what it uses."""
+        found = []
+        for item in scope.visible():
+            found += item.inner.get(name, ())
+            target = item.aliases.get(name) or item.used_names.get(name, (0, None))[1]
+            if name not in item.inner and target is not None and depth < _MAX_DEPTH:
+                found += self.reach(target, item, depth + 1)
+        if found:
+            return found
+        for base in scope.bases if depth < _MAX_DEPTH else ():
+            for item in self.reach(base, scope.parent, depth + 1):
+                found = self.inside(item, name, depth + 1)
+                if found:
+                    return found
+        return []
 
     # Reading the tokens
 
-    def add_inner(self, outer, name, scope):
-        scopes = outer.inner.setdefault(name, [])
-        scopes.append(scope)
-        if outer.kind == "namespace":
-            self.inner.setdefault(name, scopes)
+    @staticmethod
+    def namespace_in(outer, name, parent):
+        """The scope of a block of the namespace ``name`` in ``outer``, or in an inline namespace in it."""
+        scope = _Scope("namespace", parent, name)
+        known = outer.inner.get(name)
+        if known is None and name:
+            known = _first(
+                item.inner.get(name)
+                for _, item in outer.used.values()
+                if item.is_inline
+            )
+        if known:
+            scope.share(known[0])
+        else:
+            outer.inner[name] = [scope]
+        return scope
 
     def declare(self, name, place, is_value, scope=None):
-        scope = scope or self.scope.holder
-        if scope.kind == "namespace" and name not in scope.names:
-            self.declared_in.setdefault(name, []).append(scope)
-        scope.declare(name, place, is_value)
+        (scope or self.scope.holder).declare(name, place, is_value)
 
     def read(self):
         words, count = self.words, len(self.words)
@@ -278,10 +397,21 @@ class Declarations:
                 continue
             elif word == "typedef":
                 self.read_typedef(index)
+            elif word == "using" and words[index + 1 : index + 2] == ["namespace"]:
+                self.read_directive(index)
+                index += 2
+                continue
             elif word == "using" and words[index + 2 : index + 3] == ["="]:
                 self.declare(words[index + 1], index + 1, False)
-                if _NAME.fullmatch(words[min(index + 3, count - 1)]):
-                    self.aliases[words[index + 1]] = words[index + 3]
+                self.add_alias(words[index + 1], index + 3)
+            elif word == "using" and "::" in words[index + 1 : index + 3]:
+                path = self.read_path(index + 1)
+                if len(path) > 1:
+                    self.scope.holder.used_names[path[-1]] = (index, path)
+                index += 2
+                continue
+            elif word == "namespace" and words[index + 2 : index + 3] == ["="]:
+                self.add_alias(words[index + 1], index + 3)
             elif word in _STRUCTURES or word in ("enum", "namespace"):
                 if self.keyword is None and self.scope.holder.kind != "open":
                     self.keyword = index
@@ -291,10 +421,44 @@ class Declarations:
                 self.read_name(index)
             index += 1
 
+    def read_path(self, index):
+        """``["a", "b"]`` for the ``a::b`` or ``a<c>::b`` at ``index``, with an empty first name for ``::a``."""
+        words, path = self.words, []
+        while index < len(words):
+            if words[index] == "::":
+                path = path or [""]
+            elif _NAME.fullmatch(words[index]) and (
+                not path or words[index - 1] == "::"
+            ):
+                path = [*(self.qualifier(index) or path), words[index]]
+            elif words[index] == "<" and path:
+                index = _closing_angle(words, index)
+                if words[index + 1 : index + 2] != ["::"]:
+                    break
+            else:
+                break
+            index += 1
+        return path
+
+    def read_directive(self, index):
+        """Note the namespace of the ``using namespace a::b;`` at ``index``."""
+        path, holder = self.read_path(index + 2), self.scope.holder
+        for scope in self.reach(path, holder) if path else ():
+            holder.use(scope, index)
+
+    def add_alias(self, name, index):
+        """Note what the alias ``name`` stands for, whose type or namespace is at ``index``."""
+        while self.words[index : index + 1] in (["typename"], ["struct"], ["const"]):
+            index += 1
+        path = self.read_path(index)
+        if path and path != [name]:
+            self.scope.holder.aliases[name] = path
+
     def function_owner(self, index):
         """``["R", "S"]`` for the parentheses at ``index`` in the declaration ``int R::S<T>::f(int x)``."""
         around = self.scope.parent.holder
-        if around.kind != "namespace" or around.declaring:
+        declared = around.names.get(self.words[index - 1], [(None, True)])[-1][0]
+        if around.kind != "namespace" or (around.declaring and declared != index - 1):
             # The arguments of the call ``S::f(x)`` belong to the caller, also in ``int n = S::f(x);``.
             return []
         words, at = self.words, index - 1
@@ -309,7 +473,8 @@ class Declarations:
             if at < 0 or not _NAME.fullmatch(words[at]):
                 break
             path.insert(0, words[at])
-        return path
+        # The parser has dropped the namespace in ``int n::S::f(int x)``, whose first name is at ``at`` now.
+        return [*self.qualifier(at), *path]
 
     def goes_on(self, index):
         """Whether the ``else`` or ``while`` at ``index`` belongs to a statement that has not ended.
@@ -438,7 +603,7 @@ class Declarations:
                 if word in _OTHER_WORDS:
                     return False
                 if at + 1 < index and words[at + 1] == "::" or not path:
-                    path.insert(0, word)
+                    path = [*self.qualifier(at), word, *path]
             elif word != "::":
                 break
             at -= 1
@@ -481,7 +646,9 @@ class Declarations:
         if self.keyword is not None and before not in _NOT_NAMED:
             self.open_named(index)
         elif before == '"C"':
+            outer = self.scope.holder
             self.scope = _Scope("namespace", self.scope)
+            self.scope.share(outer)
         elif before in _BEFORE_BODY or self.arrow or index - 1 in self.lambdas:
             self.scope = _Scope("block", self.scope)
         else:
@@ -494,8 +661,9 @@ class Declarations:
         words = self.words
         keyword = words[self.keyword]
         header, bases, depth = [], [], 0
-        target = header
-        for word in words[self.keyword + 1 : index]:
+        in_bases = False
+        for at in range(self.keyword + 1, index):
+            word = words[at]
             if word in ("<", "("):
                 depth += 1
             elif word in (">", ")"):
@@ -503,9 +671,12 @@ class Declarations:
             elif word == ">>":
                 depth -= 2
             elif depth == 0 and word == ":":
-                target = bases
+                in_bases = True
             elif depth == 0 and _NAME.fullmatch(word) and word != "final":
-                target.append(word)
+                if not in_bases:
+                    header.append(word)
+                elif words[at - 1] != "::" and word not in _BEFORE_BASE:
+                    bases.append(self.read_path(at))
         kind = "structure"
         if keyword == "namespace":
             kind = "namespace"
@@ -522,19 +693,30 @@ class Declarations:
                 for place, is_value in outer.names[parts[0]]
                 if not is_value or place < self.keyword
             ]
+        if kind == "namespace":
+            self.open_namespace(outer, parts)
+            return
         scope = _Scope(kind, self.scope, parts[-1] if parts else "")
-        for part in parts[:-1]:
-            between = _Scope("namespace", outer, part)
-            self.add_inner(outer, part, between)
-            outer = between
         if parts:
-            self.add_inner(outer, parts[-1], scope)
+            outer.inner.setdefault(parts[-1], []).append(scope)
         if kind == "structure":
-            scope.bases = [
-                word
-                for word in bases
-                if word not in ("public", "private", "protected", "virtual")
-            ]
+            scope.bases = bases
+        self.scope = scope
+
+    def open_namespace(self, outer, parts):
+        """Open ``namespace a::b {`` with the names ``parts`` in ``outer``."""
+        after = self.scope
+        scope = after
+        for part in parts[:-1]:
+            scope = outer = self.namespace_in(outer, part, scope)
+        # All blocks without a name are one namespace ([namespace.unnamed]).
+        scope = self.namespace_in(outer, parts[-1] if parts else "", scope)
+        if self.words[self.keyword - 1 : self.keyword] == ["inline"]:
+            scope.is_inline = True
+        if not parts or scope.is_inline:
+            # The namespace around it shows its names ([namespace.def.general]).
+            outer.use(scope, self.keyword)
+        scope.after = after
         self.scope = scope
 
     def close_brace(self, index):
@@ -542,7 +724,7 @@ class Declarations:
             self.scope = self.scope.parent
         if self.scope.parent is None:
             return
-        kind, self.scope = self.scope.kind, self.scope.parent
+        kind, self.scope = self.scope.kind, self.scope.after
         after = self.words[index + 1 : index + 2]
         if kind == "list":
             return
@@ -617,8 +799,12 @@ class Declarations:
                 names.append(word)
             index += 1
         if len(names) == 1 and _NAME.fullmatch(words[start + 1]):
-            named = start + 2 if words[start + 1] in _STRUCTURES else start + 1
-            self.aliases.setdefault(names[0], words[named])
+            self.add_alias(names[0], start + 1)
+
+
+def _first(answers):
+    """The first of ``answers`` that is known, or ``None``."""
+    return next((answer for answer in answers if answer is not None), None)
 
 
 def _opening(words, index):
@@ -646,6 +832,17 @@ def _opening_angle(words, index):
             return index - 1
         index -= 1
     return -1
+
+
+def _closing_angle(words, index):
+    """The place of the ``>`` that closes the ``<`` at ``index``."""
+    depth = 0
+    while index < len(words) and words[index] not in (";", "{", "}"):
+        depth += {"<": 1, ">": -1, ">>": -2}.get(words[index], 0)
+        if depth <= 0:
+            break
+        index = _closing(words, index) if words[index] == "(" else index + 1
+    return index
 
 
 def _closing(words, index):

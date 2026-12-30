@@ -50,12 +50,29 @@ class NamespaceScopes:
     ``paths[i]`` is the ``::``-joined path of the innermost namespace block around token ``i`` (``""`` for the
     global namespace). ``declarators`` maps the index of each name whose qualifier was stripped at namespace scope
     (outside any function or record body, initializer or parentheses) to ``(namespace, name)``: that name declares a
-    member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does.
+    member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does. ``references`` maps the
+    index of every name whose qualifier was stripped to the namespace that the qualifier named.
     """
 
-    def __init__(self, paths, declarators=None):
+    def __init__(self, paths, declarators=None, references=None):
         self.paths = paths
         self.declarators = declarators or {}
+        self.references = references or {}
+
+    def reference_finder(self, tokens):
+        """A function that gives :attr:`references` for a list made of ``tokens``, the returned ones, and of others."""
+        # The tokens are kept, so that no other one gets the identity of one of them.
+        kept = [(tokens[index], path) for index, path in self.references.items()]
+        paths = {id(token): path for token, path in kept}
+
+        def find(later, _kept=kept):
+            return {
+                index: paths[id(token)]
+                for index, token in enumerate(later)
+                if id(token) in paths
+            }
+
+        return find
 
     @property
     def has_namespaces(self):
@@ -191,6 +208,7 @@ def strip_namespace_qualifiers(tokens, kind, value):
     # Pass 2: drop each qualifier that names a user namespace.
     dropped = set()
     declarators = {}
+    references = {}
     for offset, index in enumerate(significant):
         if index in skipped or index in dropped:
             continue
@@ -223,6 +241,7 @@ def strip_namespace_qualifiers(tokens, kind, value):
         if name_kind != "IDENTIFIER" or name_value not in mentions.get(resolved, ()):
             continue
         name_index = significant[name_offset]
+        references[name_index] = resolved
         dropped.update(range(index, name_index))
         if namespace_scope[index]:
             declarators[name_index] = (resolved, name_value)
@@ -234,6 +253,7 @@ def strip_namespace_qualifiers(tokens, kind, value):
     scopes = NamespaceScopes(
         [paths[index] for index in kept],
         {renumbered[index]: entry for index, entry in declarators.items()},
+        {renumbered[index]: path for index, path in references.items()},
     )
     return [tokens[index] for index in kept], scopes
 

@@ -366,7 +366,41 @@ def test_the_visible_declaration_decides(tmp_path, suffix, case):
             "typedef short T ; struct X { int T ; } ; int X :: f ( int n = ( T ) - 1 ) ;",
             [True],
         ),
-        ("namespace n { int T ; } ( T ) - 1 ;", [True]),
+        ("namespace n { int T ; } ( T ) - 1 ;", [None]),
+        ("namespace n { int T ; } using namespace n ; ( T ) - 1 ;", [True]),
+        ("namespace n { int T ; } using n :: T ; ( T ) - 1 ;", [True]),
+        (
+            "inline namespace v { namespace n { int T ; } } namespace n { ( T ) - 1 ; }",
+            [True],
+        ),
+        (
+            "namespace a { int T ; } namespace b { typedef short T ; namespace c { using namespace a ; ( T ) - 1 ; } }",
+            [False],
+        ),
+        ("namespace { namespace n { int T ; } } namespace n { ( T ) - 1 ; }", [None]),
+        (
+            "namespace { int T ; namespace n { typedef short T ; ( T ) - 1 ; } ( T ) - 1 ; } ( T ) - 1 ;",
+            [False, True, True],
+        ),
+        (
+            "typedef short T ; namespace n { int T ; } namespace n { ( T ) - 1 ; } ( T ) - 1 ;",
+            [True, False],
+        ),
+        (
+            "struct P { int T ; } ; struct Q { typedef short T ; } ; struct R { using A = Q ; } ; "
+            "using A = P ; ( A :: T ) - 1 ; ( R :: A :: T ) - 1 ;",
+            [True, False],
+        ),
+        ("namespace n { int T ; ( T ) - 1 ; } ( T ) - 1 ;", [True, None]),
+        (
+            "namespace n { int T ; } { using namespace n ; ( T ) - 1 ; } ( T ) - 1 ;",
+            [True, None],
+        ),
+        (
+            "namespace a { int T ; } namespace b { using namespace a ; } namespace a { using namespace b ; } "
+            "using namespace b ; ( T ) - 1 ; ( Q ) - 1 ;",
+            [True, None],
+        ),
         (
             "namespace n { int T ; } namespace m { typedef short T ; } ( T ) - 1 ;",
             [None],
@@ -387,7 +421,8 @@ def test_what_a_name_stands_for(source, answers):
     assert found == answers
 
 
-def test_a_lookup_does_not_visit_every_namespace(monkeypatch):
+@pytest.mark.parametrize("used", [False, True])
+def test_a_lookup_does_not_visit_every_namespace(monkeypatch, used):
     visits = []
     find = _Scope.find
     monkeypatch.setattr(
@@ -395,8 +430,14 @@ def test_a_lookup_does_not_visit_every_namespace(monkeypatch):
     )
     counts = []
     for size in (10, 100):
-        namespaces = " ".join(f"namespace n{i} {{ int M{i} ; }}" for i in range(size))
-        declarations = Declarations(f"{namespaces} ( M3 ) - 1 ; ( Q ) - 1 ;".split())
+        namespaces = " ".join(
+            f"namespace n{i} {{ int M{i} ; }} {f'using namespace n{i} ;' if used else ''}"
+            for i in range(size)
+        )
+        words = f"{namespaces} ( M3 ) - 1 ; ( Q ) - 1 ;".split()
+        # The first one was ``(n3::M3)`` before the parser dropped the qualifier, unless ``n3`` is used.
+        first = words.index("(") + 1
+        declarations = Declarations(words, {} if used else {first: "n3"})
         visits.clear()
         places = sorted(declarations.scopes)[-2:]
         assert [declarations.is_value(place) for place in places] == [True, None]
@@ -749,8 +790,70 @@ DECLARATIONS |= {
         [3, 0],
     ),
 }
+DECLARATIONS |= {
+    "an alias of a namespace": (
+        "namespace n { namespace m { constexpr int N = 5; } } namespace q = n::m;",
+        "int a = 2; o[0] = (q::N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "an alias of a namespace that is used": (
+        "namespace n { namespace m { constexpr int N = 5; } } namespace q = n::m; using namespace q;",
+        "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "a namespace that uses another one": (
+        "namespace n { constexpr int N = 5; } namespace w { using namespace n; __device__ int f(int a) { return (N) - a; } } typedef short G;",
+        "int a = 2; o[0] = w::f(a); o[1] = (G)-a;",
+        [3, -2],
+    ),
+    "a namespace that is used through another one": (
+        "namespace n { constexpr int N = 5; } namespace w { using namespace n; } using namespace w;",
+        "int a = 2; o[0] = (N) - a; o[1] = 0;",
+        [3, 0],
+    ),
+    "a namespace that uses a name": (
+        "namespace n { constexpr int N = 5; } namespace w { using n::N; __device__ int f(int a) { return (N) - a; } }",
+        "int a = 2; o[0] = w::f(a); o[1] = 0;",
+        [3, 0],
+    ),
+    "a type of a namespace": (
+        "namespace n { typedef short T; }",
+        "int a = 70000; o[0] = (n::T)-a; o[1] = 0;",
+        [-4464, 0],
+    ),
+    "a structure of a namespace": (
+        "namespace n { struct S { static constexpr int N = 5; typedef short T; }; }",
+        "int a = 70000; o[0] = (n::S::N) - a; o[1] = (n::S::T)-a;",
+        [-69995, -4464],
+    ),
+    "a base in a namespace": (
+        "namespace n { struct B { int N; }; } struct S : n::B { __device__ int f(int a) { return (N) - a; } };",
+        "S s; s.N = 5; o[0] = s.f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "a member function of a namespace outside": (
+        "namespace n { constexpr int N = 5; struct S { int q; __device__ int f(int a); }; } __device__ int n::S::f(int a) { return (N) - a; }",
+        "n::S s{1}; o[0] = s.f(2); o[1] = 0;",
+        [3, 0],
+    ),
+    "a value that hides a used one": (
+        "namespace n { constexpr int W = 5; }",
+        "short W = 1; int a = 2; { using namespace n; o[0] = (W) - a; } o[1] = (W) - a;",
+        [-1, -1],
+    ),
+    "a type that hides a used value": (
+        "namespace n { constexpr int W = 5; }",
+        "using namespace n; int a = 70000; { typedef short W; o[0] = (W)-a; } o[1] = (W) - a;",
+        [-4464, -69995],
+    ),
+    "a type of an unnamed namespace": (
+        "namespace { typedef short G; }",
+        "int a = 70000; o[0] = (G)-a; o[1] = 0;",
+        [-4464, 0],
+    ),
+}
 OTHERS = (
-    "struct Other { using N = short; int q; }; "
+    "namespace detail { extern int int32_t, uint8_t; } struct Other { using N = short; int q; }; "
     "struct More { int T, int32_t, uint8_t, I; };"
 )
 

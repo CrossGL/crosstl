@@ -97,7 +97,9 @@ class CudaInitializerMixin:
         }:
             return None
         if self.names is None:
-            self.names = Declarations([token[1] for token in self.tokens])
+            self.names = Declarations(
+                [token[1] for token in self.tokens], self.namespace_references
+            )
         return self.names.is_value(index)
 
     def is_cast_expression(self):

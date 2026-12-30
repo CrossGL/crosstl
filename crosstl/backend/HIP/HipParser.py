@@ -473,6 +473,7 @@ class HipParser(
             tokens, kind=lambda token: token.type, value=lambda token: token.value
         )
         self.source_type_names = {}
+        find_references = self.namespace_scopes.reference_finder(tokens)
         for name_records in (name_typedef_records, name_anonymous_members):
             tokens = name_records(
                 tokens,
@@ -497,6 +498,8 @@ class HipParser(
         )
         self.namespace_declarations = []
         self.tokens = tokens
+        # The names in :attr:`tokens` that had the qualifier of a namespace, with its path.
+        self.namespace_references = find_references(tokens)
         # The :class:`Declarations` of the program, once a cast asks for them.
         self.names = None
         self.pos = 0

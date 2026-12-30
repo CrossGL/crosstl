@@ -185,8 +185,14 @@ class HipInitializerMixin:
                 for at, token in enumerate(self.tokens)
                 if token.type != "NEWLINE"
             ]
-            self.names = Declarations([word for _, word in tokens])
             self.word_index = {at: index for index, (at, _) in enumerate(tokens)}
+            self.names = Declarations(
+                [word for _, word in tokens],
+                {
+                    self.word_index[at]: path
+                    for at, path in self.namespace_references.items()
+                },
+            )
         return self.names.is_value(self.word_index[self.pos])
 
     def is_cast_expression(self):
