@@ -31,8 +31,8 @@ SPIRV-Cross maps an argument buffer to a descriptor set:
 The new resources carry no binding, so each generator numbers them as it numbers any unbound resource. Local names for
 parts of a buffer are the subject of :mod:`.argument_buffer_uses`. Forms with no such rewrite are refused with
 :class:`ArgumentBufferUnsupportedError`: a write to a resource member or to a whole element (an argument buffer the GPU
-encodes), a pointer to an element, and a function that calls itself. Metal keeps its argument buffers, and CUDA, HIP
-and Mojo keep resources as handles a buffer can hold.
+encodes), an escaping pointer to an element, and a function that calls itself. Metal keeps its argument buffers,
+and CUDA, HIP and Mojo keep resources as handles a buffer can hold.
 """
 
 from __future__ import annotations

@@ -6,6 +6,9 @@ import struct
 import pytest
 
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
+from crosstl.translator.semantics.metal_argument_buffers import (
+    ArgumentBufferUnsupportedError,
+)
 
 from .test_memory_views import _run, _translate, _vulkan_runtime
 from .test_metal_argument_buffers import _validate_spirv
@@ -100,6 +103,70 @@ def test_index_variable_can_change_after_selecting_the_buffer(tmp_path):
     assert " NonUniform" in code
     assert "OpShiftRightLogical" in code
     _validate_spirv(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "field", ["tile->indices", "(*tile).indices", "tile[0].indices"]
+)
+def test_pointer_to_an_argument_buffer_element_reads_its_fields(tmp_path, field):
+    source = KERNEL.replace(
+        "BODY",
+        f"""
+    constant Submesh* tile = &subs[0];
+    constant ushort* indices = (constant ushort*){field};
+    result[0] = tile->flags;
+    result[1] = uint(indices[1]);
+    """,
+    )
+    code = _translate(tmp_path, source, "vulkan")
+    assert "OpShiftRightLogical" in code
+    _validate_spirv(tmp_path, code)
+    env = _vulkan_runtime()
+    if not env or not shutil.which("spirv-as"):
+        pytest.skip("needs a Vulkan runtime with vkrun and spirv-as")
+    guard = bytes.fromhex("deadbeef") * 4
+    words = struct.pack("<I", 0x87654321) + guard
+    flags = struct.pack("<I", 0x89AB) + guard
+    got = _run(tmp_path, env, code, [bytes(8) + guard, flags, words])
+    assert got == [struct.pack("<2I", 0x89AB, 0x8765) + guard, flags, words]
+
+
+def test_record_pointer_captures_the_selection_once(tmp_path):
+    source = KERNEL.replace(
+        "BODY",
+        """
+    uint selected = 0;
+    constant Submesh* part = &subs[selected++];
+    result[0] = part->flags;
+    result[1] = part->flags + selected;
+    """,
+    )
+    code = _translate(tmp_path, source, "vulkan")
+    _validate_spirv(tmp_path, code)
+    env = _vulkan_runtime()
+    if not env or not shutil.which("spirv-as"):
+        pytest.skip("needs a Vulkan runtime with vkrun and spirv-as")
+    guard = bytes.fromhex("deadbeef") * 4
+    flags = struct.pack("<3I", 41, 72, 99) + guard
+    got = _run(tmp_path, env, code, [bytes(8) + guard, flags, guard])
+    assert got == [struct.pack("<2I", 41, 42) + guard, flags, guard]
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "part++;",
+        "part = &subs[1];",
+        "result[1] = part[1].flags;",
+        "constant Submesh* escaped = part;",
+        "{ uint part = 0; result[1] = part; }",
+        "part += 1;",
+    ],
+)
+def test_record_pointer_with_other_uses_still_requires_pointer_support(tmp_path, use):
+    body = f"constant Submesh* part = &subs[0]; {use} result[0] = part->flags;"
+    with pytest.raises(ArgumentBufferUnsupportedError):
+        _translate(tmp_path, KERNEL.replace("BODY", body), "vulkan")
 
 
 @pytest.mark.parametrize(
