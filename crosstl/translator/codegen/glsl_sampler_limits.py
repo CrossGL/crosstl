@@ -44,51 +44,122 @@ _VULKAN_ONLY_EXTENSION = re.compile(
 )
 _PER_PRIMITIVE_QUALIFIERS = frozenset({"perprimitive", "perprimitiveext"})
 
-_SIGNED_INT_TYPES = frozenset(
+_SIGNED_INT32_TYPES = frozenset(
     {
         "i8",
         "i16",
         "i32",
-        "i64",
         "char",
         "short",
         "int",
-        "long",
         "int8_t",
         "int16_t",
         "int32_t",
-        "int64_t",
         "signed",
         "signedchar",
         "signedshort",
         "signedint",
+    }
+)
+_SIGNED_INT64_TYPES = frozenset(
+    {
+        "i64",
+        "long",
+        "int64_t",
         "signedlong",
         "signedlonglong",
     }
 )
-_UNSIGNED_INT_TYPES = frozenset(
+_SIGNED_INT_TYPES = _SIGNED_INT32_TYPES | _SIGNED_INT64_TYPES
+_UNSIGNED_INT32_TYPES = frozenset(
     {
         "u8",
         "u16",
         "u32",
-        "u64",
         "uchar",
         "ushort",
         "uint",
-        "ulong",
-        "size_t",
         "uint8_t",
         "uint16_t",
         "uint32_t",
-        "uint64_t",
         "unsigned",
         "unsignedchar",
         "unsignedshort",
         "unsignedint",
+    }
+)
+_UNSIGNED_INT64_TYPES = frozenset(
+    {
+        "u64",
+        "ulong",
+        "size_t",
+        "uint64_t",
         "unsignedlong",
         "unsignedlonglong",
     }
 )
+_UNSIGNED_INT_TYPES = _UNSIGNED_INT32_TYPES | _UNSIGNED_INT64_TYPES
+
+
+class _Int32(int):
+    """32-bit signed GLSL integer with two's-complement wrap semantics."""
+
+
+class _Uint32(int):
+    """32-bit unsigned GLSL integer with modulo-2^32 wrap semantics."""
+
+
+class _Int64(int):
+    """64-bit signed GLSL integer with two's-complement wrap semantics."""
+
+
+class _Uint64(int):
+    """64-bit unsigned GLSL integer with modulo-2^64 wrap semantics."""
+
+
+_TYPED_INT_CLASSES = (_Int32, _Uint32, _Int64, _Uint64)
+
+
+def _wrap_i32(value: int) -> _Int32:
+    wrapped = int(value) & 0xFFFFFFFF
+    return _Int32(wrapped - 0x100000000 if wrapped >= 0x80000000 else wrapped)
+
+
+def _wrap_u32(value: int) -> _Uint32:
+    return _Uint32(int(value) & 0xFFFFFFFF)
+
+
+def _wrap_i64(value: int) -> _Int64:
+    wrapped = int(value) & 0xFFFFFFFFFFFFFFFF
+    return _Int64(
+        wrapped - 0x10000000000000000 if wrapped >= 0x8000000000000000 else wrapped
+    )
+
+
+def _wrap_u64(value: int) -> _Uint64:
+    return _Uint64(int(value) & 0xFFFFFFFFFFFFFFFF)
+
+
+def _int_bits(value: int) -> int:
+    return 64 if isinstance(value, (_Int64, _Uint64)) else 32
+
+
+def _is_unsigned_int(value: int) -> bool:
+    return isinstance(value, (_Uint32, _Uint64))
+
+
+def _wrap_int(value: int, *, bits: int, unsigned: bool) -> int:
+    if bits == 64:
+        return _wrap_u64(value) if unsigned else _wrap_i64(value)
+    return _wrap_u32(value) if unsigned else _wrap_i32(value)
+
+
+def _box_plain_int(value: int) -> int:
+    if isinstance(value, _TYPED_INT_CLASSES):
+        return value
+    return _wrap_i32(value) if -0x80000000 <= value <= 0x7FFFFFFF else _wrap_i64(value)
+
+
 _FLOAT_TYPES = frozenset(
     {
         "half",
@@ -244,23 +315,45 @@ def _coerce_constant_value(
     if value is None:
         return None
     normalized = _normalized_type(type_name)
-    if normalized in _SIGNED_INT_TYPES:
+    if normalized in _SIGNED_INT32_TYPES:
         if _is_exact_int(value):
-            return int(value)
+            return _wrap_i32(value)
         if explicit and isinstance(value, bool):
-            return int(value)
+            return _Int32(int(value))
         if explicit and _is_finite_float(value):
             truncated = math.trunc(value)
-            return truncated if -0x80000000 <= truncated <= 0x7FFFFFFF else None
+            return _Int32(truncated) if -0x80000000 <= truncated <= 0x7FFFFFFF else None
         return None
-    if normalized in _UNSIGNED_INT_TYPES:
+    if normalized in _SIGNED_INT64_TYPES:
         if _is_exact_int(value):
-            return int(value) if 0 <= value <= 0xFFFFFFFF else None
+            return _wrap_i64(value)
         if explicit and isinstance(value, bool):
-            return int(value)
+            return _Int64(int(value))
+        if explicit and _is_finite_float(value):
+            truncated = math.trunc(value)
+            return (
+                _Int64(truncated)
+                if -0x8000000000000000 <= truncated <= 0x7FFFFFFFFFFFFFFF
+                else None
+            )
+        return None
+    if normalized in _UNSIGNED_INT32_TYPES:
+        if _is_exact_int(value):
+            return _wrap_u32(value)
+        if explicit and isinstance(value, bool):
+            return _Uint32(int(value))
         if explicit and _is_finite_float(value) and value >= 0.0:
             truncated = math.trunc(value)
-            return truncated if 0 <= truncated <= 0xFFFFFFFF else None
+            return _Uint32(truncated) if 0 <= truncated <= 0xFFFFFFFF else None
+        return None
+    if normalized in _UNSIGNED_INT64_TYPES:
+        if _is_exact_int(value):
+            return _wrap_u64(value)
+        if explicit and isinstance(value, bool):
+            return _Uint64(int(value))
+        if explicit and _is_finite_float(value) and value >= 0.0:
+            truncated = math.trunc(value)
+            return _Uint64(truncated) if 0 <= truncated <= 0xFFFFFFFFFFFFFFFF else None
         return None
     if normalized in _FLOAT_TYPES:
         if _is_finite_float(value):
@@ -294,6 +387,38 @@ def _glsl_int_mod(left: int, right: int) -> int | None:
     return left - quotient * right
 
 
+def _glsl_round(value: float) -> float:
+    """GLSL ``round`` matching glslang's half-away-from-zero constant folding."""
+    truncated = math.trunc(value)
+    if abs(value - truncated) >= 0.5:
+        return float(truncated + (1 if value >= 0.0 else -1))
+    return float(truncated)
+
+
+def _eval_unary_op(operator: str | None, operand: Any) -> int | float | bool | None:
+    if operand is None or operator is None:
+        return None
+    if operator == "+" and _is_numeric(operand):
+        return operand
+    if operator == "-" and _is_numeric(operand):
+        if _is_exact_int(operand):
+            return _wrap_int(
+                -int(operand),
+                bits=_int_bits(operand),
+                unsigned=_is_unsigned_int(operand),
+            )
+        return -operand
+    if operator == "~" and _is_exact_int(operand):
+        return _wrap_int(
+            ~int(operand),
+            bits=_int_bits(operand),
+            unsigned=_is_unsigned_int(operand),
+        )
+    if operator == "!" and isinstance(operand, bool):
+        return not operand
+    return None
+
+
 def _eval_binary_op(
     operator: str | None, left: Any, right: Any
 ) -> int | float | bool | None:
@@ -302,10 +427,21 @@ def _eval_binary_op(
     if operator in {"==", "!="}:
         if isinstance(left, bool) != isinstance(right, bool):
             return None
+        if _is_exact_int(left) and _is_exact_int(right):
+            bits = max(_int_bits(left), _int_bits(right))
+            unsigned = _is_unsigned_int(left) or _is_unsigned_int(right)
+            lval = int(_wrap_int(left, bits=bits, unsigned=unsigned))
+            rval = int(_wrap_int(right, bits=bits, unsigned=unsigned))
+            return (lval == rval) if operator == "==" else (lval != rval)
         return (left == right) if operator == "==" else (left != right)
     if operator in {"<", "<=", ">", ">="}:
         if not (_is_numeric(left) and _is_numeric(right)):
             return None
+        if _is_exact_int(left) and _is_exact_int(right):
+            bits = max(_int_bits(left), _int_bits(right))
+            unsigned = _is_unsigned_int(left) or _is_unsigned_int(right)
+            left = int(_wrap_int(left, bits=bits, unsigned=unsigned))
+            right = int(_wrap_int(right, bits=bits, unsigned=unsigned))
         if operator == "<":
             return left < right
         if operator == "<=":
@@ -317,31 +453,56 @@ def _eval_binary_op(
         if isinstance(left, bool) and isinstance(right, bool):
             return left != right
         return None
-    if operator in {"<<", ">>", "&", "|", "^", "%"}:
+    if operator in {"<<", ">>"}:
         if not (_is_exact_int(left) and _is_exact_int(right)):
             return None
-        if operator == "<<":
-            return left << right if 0 <= right < 64 else None
-        if operator == ">>":
-            return left >> right if 0 <= right < 64 else None
+        left_bits = _int_bits(left)
+        left_unsigned = _is_unsigned_int(left)
+        shift = int(
+            _wrap_int(right, bits=_int_bits(right), unsigned=_is_unsigned_int(right))
+        )
+        if not 0 <= shift < left_bits:
+            return None
+        lval = int(_wrap_int(left, bits=left_bits, unsigned=left_unsigned))
+        shifted = (lval << shift) if operator == "<<" else (lval >> shift)
+        return _wrap_int(shifted, bits=left_bits, unsigned=left_unsigned)
+    if operator in {"&", "|", "^", "%"}:
+        if not (_is_exact_int(left) and _is_exact_int(right)):
+            return None
+        bits = max(_int_bits(left), _int_bits(right))
+        unsigned = _is_unsigned_int(left) or _is_unsigned_int(right)
+        lval = int(_wrap_int(left, bits=bits, unsigned=unsigned))
+        rval = int(_wrap_int(right, bits=bits, unsigned=unsigned))
         if operator == "&":
-            return left & right
+            return _wrap_int(lval & rval, bits=bits, unsigned=unsigned)
         if operator == "|":
-            return left | right
+            return _wrap_int(lval | rval, bits=bits, unsigned=unsigned)
         if operator == "^":
-            return left ^ right
-        return _glsl_int_mod(left, right)
+            return _wrap_int(lval ^ rval, bits=bits, unsigned=unsigned)
+        if rval == 0:
+            return None
+        rem = (lval % rval) if unsigned else _glsl_int_mod(lval, rval)
+        return None if rem is None else _wrap_int(rem, bits=bits, unsigned=unsigned)
     if operator in {"+", "-", "*", "/"}:
         if not (_is_numeric(left) and _is_numeric(right)):
             return None
         if _is_exact_int(left) and _is_exact_int(right):
+            bits = max(_int_bits(left), _int_bits(right))
+            unsigned = _is_unsigned_int(left) or _is_unsigned_int(right)
+            lval = int(_wrap_int(left, bits=bits, unsigned=unsigned))
+            rval = int(_wrap_int(right, bits=bits, unsigned=unsigned))
             if operator == "+":
-                return left + right
+                return _wrap_int(lval + rval, bits=bits, unsigned=unsigned)
             if operator == "-":
-                return left - right
+                return _wrap_int(lval - rval, bits=bits, unsigned=unsigned)
             if operator == "*":
-                return left * right
-            return _glsl_int_div(left, right)
+                return _wrap_int(lval * rval, bits=bits, unsigned=unsigned)
+            if rval == 0:
+                return None
+            quot = (lval // rval) if unsigned else _glsl_int_div(lval, rval)
+            return (
+                None if quot is None else _wrap_int(quot, bits=bits, unsigned=unsigned)
+            )
         fleft, fright = float(left), float(right)
         try:
             if operator == "+":
@@ -375,10 +536,17 @@ def _eval_builtin_call(
         if not _is_numeric(arg):
             return None
         if func_name == "abs":
+            if _is_exact_int(arg):
+                return _wrap_int(
+                    abs(int(arg)), bits=_int_bits(arg), unsigned=_is_unsigned_int(arg)
+                )
             return abs(arg)
         if func_name == "sign":
             if _is_exact_int(arg):
-                return 1 if arg > 0 else (-1 if arg < 0 else 0)
+                sign_val = 1 if arg > 0 else (-1 if arg < 0 else 0)
+                return _wrap_int(
+                    sign_val, bits=_int_bits(arg), unsigned=_is_unsigned_int(arg)
+                )
             return 1.0 if arg > 0.0 else (-1.0 if arg < 0.0 else 0.0)
         fval = float(arg)
         try:
@@ -388,7 +556,9 @@ def _eval_builtin_call(
                 result = float(math.ceil(fval))
             elif func_name == "trunc":
                 result = float(math.trunc(fval))
-            elif func_name in {"round", "roundEven"}:
+            elif func_name == "round":
+                result = _glsl_round(fval)
+            elif func_name == "roundEven":
                 result = float(round(fval))
             elif func_name == "fract":
                 result = fval - float(math.floor(fval))
@@ -426,11 +596,19 @@ def _eval_builtin_call(
             return None
         if func_name == "min":
             if _is_exact_int(left) and _is_exact_int(right):
-                return min(left, right)
+                bits = max(_int_bits(left), _int_bits(right))
+                unsigned = _is_unsigned_int(left) or _is_unsigned_int(right)
+                lval = int(_wrap_int(left, bits=bits, unsigned=unsigned))
+                rval = int(_wrap_int(right, bits=bits, unsigned=unsigned))
+                return _wrap_int(min(lval, rval), bits=bits, unsigned=unsigned)
             return min(float(left), float(right))
         if func_name == "max":
             if _is_exact_int(left) and _is_exact_int(right):
-                return max(left, right)
+                bits = max(_int_bits(left), _int_bits(right))
+                unsigned = _is_unsigned_int(left) or _is_unsigned_int(right)
+                lval = int(_wrap_int(left, bits=bits, unsigned=unsigned))
+                rval = int(_wrap_int(right, bits=bits, unsigned=unsigned))
+                return _wrap_int(max(lval, rval), bits=bits, unsigned=unsigned)
             return max(float(left), float(right))
         fleft, fright = float(left), float(right)
         try:
@@ -454,7 +632,18 @@ def _eval_builtin_call(
             if not (_is_numeric(first) and _is_numeric(second) and _is_numeric(third)):
                 return None
             if _is_exact_int(first) and _is_exact_int(second) and _is_exact_int(third):
-                return min(max(first, second), third)
+                bits = max(_int_bits(first), _int_bits(second), _int_bits(third))
+                unsigned = (
+                    _is_unsigned_int(first)
+                    or _is_unsigned_int(second)
+                    or _is_unsigned_int(third)
+                )
+                fval = int(_wrap_int(first, bits=bits, unsigned=unsigned))
+                sval = int(_wrap_int(second, bits=bits, unsigned=unsigned))
+                tval = int(_wrap_int(third, bits=bits, unsigned=unsigned))
+                return _wrap_int(
+                    min(max(fval, sval), tval), bits=bits, unsigned=unsigned
+                )
             return min(max(float(first), float(second)), float(third))
         if func_name == "mix":
             if not (_is_numeric(first) and _is_numeric(second)):
@@ -537,7 +726,7 @@ def _eval_text_constant(
     if stripped in constants:
         return constants[stripped]
     normalized = _FLOAT_SUFFIX.sub(r"\1", stripped)
-    normalized = _HEX_OR_DEC_UNSIGNED.sub(r"\1", normalized)
+    normalized = _HEX_OR_DEC_UNSIGNED.sub(r"uint(\1)", normalized)
     try:
         root = py_ast.parse(normalized, mode="eval").body
     except (SyntaxError, ValueError):
@@ -548,7 +737,9 @@ def _eval_text_constant(
             value = node.value
             if isinstance(value, bool):
                 return value
-            if _is_exact_int(value) or _is_finite_float(value):
+            if _is_exact_int(value):
+                return _box_plain_int(value)
+            if _is_finite_float(value):
                 return value
             return None
         if isinstance(node, py_ast.Name):
@@ -559,17 +750,13 @@ def _eval_text_constant(
             return constants.get(node.id)
         if isinstance(node, py_ast.UnaryOp):
             operand = _eval_py(node.operand)
-            if operand is None:
-                return None
-            if isinstance(node.op, py_ast.UAdd) and _is_numeric(operand):
-                return operand
-            if isinstance(node.op, py_ast.USub) and _is_numeric(operand):
-                return -operand
-            if isinstance(node.op, py_ast.Invert) and _is_exact_int(operand):
-                return ~operand
-            if isinstance(node.op, py_ast.Not) and isinstance(operand, bool):
-                return not operand
-            return None
+            unary_map = {
+                py_ast.UAdd: "+",
+                py_ast.USub: "-",
+                py_ast.Invert: "~",
+                py_ast.Not: "!",
+            }
+            return _eval_unary_op(unary_map.get(type(node.op)), operand)
         if isinstance(node, py_ast.BinOp):
             left = _eval_py(node.left)
             right = _eval_py(node.right)
@@ -622,7 +809,7 @@ def _eval_constant_value(
     if isinstance(expr, bool):
         return expr
     if _is_exact_int(expr):
-        return int(expr)
+        return _box_plain_int(expr)
     if _is_finite_float(expr):
         return expr
     if isinstance(expr, str):
@@ -655,18 +842,8 @@ def _eval_constant_value(
 
     if "UnaryOp" in class_name:
         operand = _eval_constant_value(getattr(expr, "operand", None), constants)
-        if operand is None:
-            return None
         operator = getattr(expr, "operator", getattr(expr, "op", None))
-        if operator == "+" and _is_numeric(operand):
-            return operand
-        if operator == "-" and _is_numeric(operand):
-            return -operand
-        if operator == "~" and _is_exact_int(operand):
-            return ~operand
-        if operator == "!" and isinstance(operand, bool):
-            return not operand
-        return None
+        return _eval_unary_op(operator, operand)
 
     if "TernaryOp" in class_name:
         cond = _eval_constant_value(getattr(expr, "condition", None), constants)
@@ -787,7 +964,7 @@ def evaluate_glsl_constant_int(
 ) -> int | None:
     """Evaluate a GLSL compile-time constant expression to an exact ``int``, or ``None``."""
     value = _eval_constant_value(expr, constants or {})
-    return value if _is_exact_int(value) else None
+    return int(value) if _is_exact_int(value) else None
 
 
 def opengl_combined_texture_image_units_limit(codegen) -> int:

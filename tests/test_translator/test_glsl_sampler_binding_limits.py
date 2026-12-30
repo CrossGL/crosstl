@@ -587,3 +587,81 @@ void main() {
     unsized_code = _translate(tmp_path, unsized_dynamic)
     assert "uniform sampler2D tex[gl_MaxTextureImageUnits];" in unsized_code
     _assert_glslang_accepts(tmp_path, unsized_code)
+
+
+@pytest.mark.parametrize(
+    ("expr", "control_expr"),
+    [
+        ("(0xffffffffu + 1u == 0u) ? 81 : 80", "(0xffffffffu + 1u == 1u) ? 81 : 80"),
+        ("(~0u == 0xffffffffu) ? 81 : 80", "(~0u == 0u) ? 81 : 80"),
+        ("(0u - 1u == 0xffffffffu) ? 81 : 80", "(0u - 1u == 0u) ? 81 : 80"),
+        ("(0x80000000u * 2u == 0u) ? 81 : 80", "(0x80000000u * 2u == 1u) ? 81 : 80"),
+        ("(-1u == 0xffffffffu) ? 81 : 80", "(-1u == 1u) ? 81 : 80"),
+        (
+            "(0x7fffffff + 1 == -2147483648) ? 81 : 80",
+            "(0x7fffffff + 1 == 0) ? 81 : 80",
+        ),
+    ],
+    ids=[
+        "uint-add-wrap",
+        "uint-bitnot-wrap",
+        "uint-sub-wrap",
+        "uint-mul-wrap",
+        "uint-neg-wrap",
+        "int-add-wrap",
+    ],
+)
+def test_unsigned_and_signed_32bit_wrap_constant_expression_sampler_array_limit(
+    tmp_path, expr, control_expr
+):
+    template = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = {expr};
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {{
+    color = texture(tex[0], uv);
+}}
+"""
+    ok_code = _translate(tmp_path, template.format(expr=control_expr))
+    assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in ok_code
+    _assert_glslang_accepts(tmp_path, ok_code)
+
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, template.format(expr=expr))
+
+    assert evaluate_glsl_constant_int("0xffffffffu + 1u") == 0
+
+
+def test_round_vs_roundeven_tie_constant_expression_sampler_array_limit(tmp_path):
+    template = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = {expr};
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {{
+    color = texture(tex[0], uv);
+}}
+"""
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, template.format(expr="int(round(80.5))"))
+
+    round_79_5 = _translate(tmp_path, template.format(expr="int(round(79.5))"))
+    assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in round_79_5
+    _assert_glslang_accepts(tmp_path, round_79_5)
+
+    round_even_80_5 = _translate(tmp_path, template.format(expr="int(roundEven(80.5))"))
+    assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in round_even_80_5
+    _assert_glslang_accepts(tmp_path, round_even_80_5)
+
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*82 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, template.format(expr="int(roundEven(81.5))"))
+
+    assert evaluate_glsl_constant_int("int(round(-80.5))") == -81
+    assert evaluate_glsl_constant_int("int(roundEven(-80.5))") == -80
