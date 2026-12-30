@@ -100,6 +100,7 @@ from .global_specialization_constants import split_global_specialization_constan
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_image_formats import texel_shape
+from .hlsl_matrix_initializers import without_double_transpose
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .lowering_refusals import LoweringRefusalMixin
@@ -1872,7 +1873,10 @@ class SlangCodeGen(
                 node.operation, node.query_expr, node.arguments
             )
         elif isinstance(node, FunctionCallNode):
-            return self.generate_slang_function_call_expression(node)
+            return without_double_transpose(
+                self.generate_slang_function_call_expression(node),
+                self.user_function_names,
+            )
         elif isinstance(node, ConstructorNode):
             return self.generate_slang_constructor_expression(node)
         elif isinstance(node, RayTracingOpNode):

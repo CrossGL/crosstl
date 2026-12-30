@@ -1165,6 +1165,7 @@ class OpenGLResourceSpecializationMixin:
                 "reflect",
                 "refract",
                 "saturate",
+                "select",
                 "smoothstep",
                 "step",
             }
