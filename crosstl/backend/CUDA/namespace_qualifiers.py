@@ -22,6 +22,7 @@ the same name would declare it twice. :func:`refuse_namespace_member_collisions`
 from __future__ import annotations
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..common_ast import FunctionNode
 
 __all__ = [
     "NamespaceMemberCollisionError",
@@ -53,13 +54,19 @@ class NamespaceScopes:
     member of the namespace outside its block, as ``float cfg::scale(float x) { ... }`` does.
     """
 
-    def __init__(self, paths, declarators=None):
+    def __init__(self, paths, declarators=None, imports=None, global_calls=False):
         self.paths = paths
         self.declarators = declarators or {}
+        self.imports = {}
+        for index, imported in (imports or {}).items():
+            self.imports.setdefault(imported, []).append(index)
+        self.global_calls = global_calls
 
     @property
     def has_namespaces(self):
-        return any(self.paths)
+        # Explicit global calls also need declaration order in a source
+        # without any named namespace blocks.
+        return self.global_calls or any(self.paths)
 
     def path_at(self, index):
         if 0 <= index < len(self.paths):
@@ -134,6 +141,7 @@ def strip_namespace_qualifiers(tokens, kind, value):
     paren_depth = 0
     offset = 0
     previous_index = 0
+    global_calls = False
     while offset < len(significant):
         index = significant[offset]
         path = next((entry for entry in reversed(stack) if entry is not None), "")
@@ -142,6 +150,13 @@ def strip_namespace_qualifiers(tokens, kind, value):
             namespace_scope[position] = None not in stack and paren_depth == 0
         previous_index = index + 1
         token_kind = kinds[index]
+        if (
+            token_kind == "SCOPE"
+            and at(offset - 1)[0] != "IDENTIFIER"
+            and at(offset + 1)[0] == "IDENTIFIER"
+            and at(offset + 2)[0] == "LPAREN"
+        ):
+            global_calls = True
         if token_kind == "NAMESPACE":
             offset = _scan_namespace_head(
                 offset,
@@ -179,11 +194,13 @@ def strip_namespace_qualifiers(tokens, kind, value):
         paths[position] = GLOBAL_NAMESPACE
 
     if not namespace_paths:
-        return list(tokens), NamespaceScopes(paths)
+        return list(tokens), NamespaceScopes(paths, global_calls=global_calls)
 
     # Pass 2: drop each qualifier that names a user namespace.
     dropped = set()
     declarators = {}
+    imports = {}
+    next_using = None
     for offset, index in enumerate(significant):
         if index in skipped or index in dropped:
             continue
@@ -193,11 +210,18 @@ def strip_namespace_qualifiers(tokens, kind, value):
         if first_kind != "IDENTIFIER" or at(first_offset + 1)[0] != "SCOPE":
             continue
         previous_kind, previous_value = at(offset - 1)
-        if previous_kind == "SCOPE" or (
-            previous_kind == "IDENTIFIER" and previous_value == "using"
-        ):
+        if previous_kind == "SCOPE":
             continue
-        if leading_scope and (previous_kind == "IDENTIFIER" or previous_value == ">"):
+        using = (
+            offset == next_using
+            or previous_kind == "IDENTIFIER"
+            and previous_value == "using"
+        )
+        if (
+            leading_scope
+            and not using
+            and (previous_kind == "IDENTIFIER" or previous_value == ">")
+        ):
             continue
         resolved = resolve_namespace(first_value, paths[index], leading_scope)
         if resolved is None:
@@ -215,18 +239,30 @@ def strip_namespace_qualifiers(tokens, kind, value):
         name_kind, name_value = at(name_offset)
         if name_kind != "IDENTIFIER" or name_value not in mentions.get(resolved, ()):
             continue
+        if using:
+            # A global using-declaration introduces the member for qualified
+            # lookup. A using-directive or a block-local import does not.
+            if namespace_scope[index] and not paths[index]:
+                imports[index] = (resolved, name_value)
+            if at(name_offset + 1)[1] == ",":
+                next_using = name_offset + 2
+            continue
         name_index = significant[name_offset]
         dropped.update(range(index, name_index))
         if namespace_scope[index]:
             declarators[name_index] = (resolved, name_value)
 
     if not dropped:
-        return list(tokens), NamespaceScopes(paths)
+        return list(tokens), NamespaceScopes(
+            paths, imports=imports, global_calls=global_calls
+        )
     kept = [index for index in range(len(tokens)) if index not in dropped]
     renumbered = {index: position for position, index in enumerate(kept)}
     scopes = NamespaceScopes(
         [paths[index] for index in kept],
         {renumbered[index]: entry for index, entry in declarators.items()},
+        {renumbered[index]: entry for index, entry in imports.items()},
+        global_calls=global_calls,
     )
     return [tokens[index] for index in kept], scopes
 
@@ -289,21 +325,42 @@ def _scan_namespace_head(
     return end
 
 
-def declared_names(item):
-    """The unqualified names a parsed program-scope declaration ``item`` declares."""
+def _named_items(item):
     if isinstance(item, (list, tuple)):
         for entry in item:
-            yield from declared_names(entry)
+            yield from _named_items(entry)
         return
     name = getattr(item, "name", None)
     if isinstance(name, str) and name and "::" not in name:
-        yield name
+        yield item
+
+
+def declared_names(item):
+    """The unqualified names a parsed program-scope declaration ``item`` declares."""
+    for declaration in _named_items(item):
+        yield declaration.name
 
 
 def step_declarations(scopes, start, end, items):
     """Yield ``(name, namespace path)`` for the declarations ``items`` parsed from tokens ``start`` to ``end``."""
-    for name in declared_names(items):
-        yield name, scopes.declaration_path(name, start, end)
+    for item in _named_items(items):
+        path = scopes.declaration_path(item.name, start, end)
+        if scopes.global_calls and isinstance(item, FunctionNode):
+            item.namespace_offset = start
+            # A global definition is visible immediately. A namespace
+            # member becomes visible to ::name through a subsequent using-
+            # declaration, never just because its name was flattened.
+            item.global_lookup_offset = start
+            if path:
+                item.global_lookup_offset = next(
+                    (
+                        index
+                        for index in scopes.imports.get((path, item.name), ())
+                        if index >= end
+                    ),
+                    None,
+                )
+        yield item.name, path
 
 
 def parse_step_declarations(scopes, steps, end, lists):
