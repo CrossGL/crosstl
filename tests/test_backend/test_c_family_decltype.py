@@ -392,7 +392,7 @@ def test_traits_know_references_and_qualifiers(tmp_path, suffix):
 POINTERS = (
     "bool c = n > 0; short v = 4; const short fixed = 5; const short* p = &v; short* q = &v; "
     "short* const top = &v; const short* const both = &v; volatile short* w = &v; short** pp = &q; "
-    "const short** cpp = &p; void* any = &v; const void* some = &v; short row[2] = {1, 2}; "
+    "const short** cpp = &p; const short* const* deep = &p; void* any = &v; const void* some = &v; short row[2] = {1, 2}; "
     "const short last[3] = {1, 2, 3}; "
 )
 # The types that GCC and Clang give to conditional expressions.
@@ -412,8 +412,10 @@ CHOSEN = {
     "c ? q : &v": "short*",
     "c ? &fixed : q": "const short*",
     "c ? q + 1 : p": "const short*",
-    "c ? pp : cpp": "const short* const*",
-    "c ? cpp : pp": "const short* const*",
+    "c ? pp : deep": "const short* const*",
+    "c ? deep : pp": "const short* const*",
+    "c ? cpp : deep": "const short* const*",
+    "c ? pp : pp + 1": "short**",
     "c ? any : p": "const void*",
     "c ? w : any": "volatile void*",
     "c ? some : any": "const void*",
@@ -522,9 +524,11 @@ def test_a_choice_of_pointers_has_their_common_type(tmp_path, suffix):
 
 
 @pytest.mark.parametrize("suffix", SUFFIXES)
-@pytest.mark.parametrize("text", ["c ? both : q", "c ? top : both"])
+@pytest.mark.parametrize(
+    "text", ["c ? both : q", "c ? top : both", "c ? pp : cpp", "c ? cpp : pp"]
+)
 def test_a_choice_that_compilers_read_differently_is_refused(tmp_path, suffix, text):
-    body = f"{{ {POINTERS} decltype({text}) r = {text}; o[0] = *r; }}"
+    body = f"{{ {POINTERS} decltype({text}) r = {text}; o[0] = r != nullptr; }}"
     with pytest.raises(
         ImportRefused, match="the type of the expression cannot be told"
     ):

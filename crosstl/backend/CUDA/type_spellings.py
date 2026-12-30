@@ -76,7 +76,9 @@ class TypeSpelling:
 def composite_pointer(left, right, same):
     """The type that the pointers ``left`` and ``right`` are both converted to ([expr.type]p4), or ``None``.
 
-    ``same(name, other)`` tells whether two names are those of one type.
+    ``same(name, other)`` tells whether two names are those of one type. The compilers do not agree on pointers to
+    pointers where neither side has the type already: for ``short**`` and ``const short**``, HIP Clang takes
+    ``const short* const*`` and NVCC ``const short**``. There is no answer for these.
     """
     for one, other in ((left, right), (right, left)):
         if one.name == "void" and len(one.pointers) == 1:
@@ -91,6 +93,11 @@ def composite_pointer(left, right, same):
     ):
         levels.append(one | other | ({"const"} if fixed else frozenset()))
         fixed = fixed or one != other
+    if len(levels) > 1 and not any(
+        tuple(levels) == (item.qualifiers, *item.pointers[:-1])
+        for item in (left, right)
+    ):
+        return None
     return replace(
         left, qualifiers=levels[0], pointers=(*levels[1:], frozenset()), reference=""
     )
