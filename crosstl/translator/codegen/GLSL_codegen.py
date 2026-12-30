@@ -10403,7 +10403,7 @@ class GLSLCodeGen(
                 signbit_result_type = self.glsl_signbit_result_type(func_name, args)
                 if signbit_result_type is not None:
                     return signbit_result_type
-            if func_name in {"normalize", "reflect"} and args:
+            if func_name in {"normalize", "reflect", "refract"} and args:
                 return self.expression_result_type(args[0])
             if (
                 func_name in {"max", "min", "fabs", "fmin", "fmax", "select"}

@@ -112,7 +112,7 @@ kernel void k(device float2* o [[buffer(0)]], device const float* n [[buffer(1)]
     w[0] = mulhi(u, m);
     w[1] = mad24(3, u, u);
     w[2] = rotate(u, 1);
-    w[3] = absdiff(3, u) ;
+    w[3] = absdiff(3, u);
     w[4] = hadd(u, 3);
     w[5] = subsat(u, m);
 }
@@ -147,3 +147,14 @@ def test_metal_output_compiles_with_the_vectors(tmp_path):
     code = crosstl.translate(str(path), backend="metal", format_output=False)
     assert re.search(r"fma\(float2\(s\), v, v\)", code)
     compile_where_available(tmp_path, code)
+
+
+def test_a_deduced_half_refraction_is_a_vector_in_opengl(tmp_path):
+    path = tmp_path / "k.metal"
+    path.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k(device half2* o [[buffer(0)]], device half* p [[buffer(1)]]) {\n"
+        "    half2 v = o[0]; half s = p[0]; auto bent = refract(s, v, s); o[1] = bent;\n}\n"
+    )
+    code = crosstl.translate(str(path), backend="opengl", format_output=False)
+    assert re.search(r"vec2 bent = \w+\(refract\(vec2\(s\), v, s\)\)", code)
