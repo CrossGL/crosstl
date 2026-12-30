@@ -104,7 +104,7 @@ class _DoubleMatrices(MatrixWalker):
 
     def __init__(self, program, target):
         super().__init__(program, target)
-        self.integers = False
+        self.lacking = ""
 
     def refuse(self, reason):
         raise DoubleMatrixError(
@@ -367,7 +367,7 @@ def hold_double_matrices(program, target) -> bool:
         for node in program.walk()
     ):
         return False
-    _Structures().visit(program)
+    _Structures("").visit(program)
     sizes = [(columns, rows) for columns in (2, 3, 4) for rows in (2, 3, 4)]
     structures = [_structure(*size) for size in sizes]
     program.structs[0:0] = structures

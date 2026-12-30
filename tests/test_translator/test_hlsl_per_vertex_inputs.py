@@ -11,7 +11,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import PerVertexInputUnsupportedError
 
 GLSL = """#version 460
 #extension GL_EXT_fragment_shader_barycentric : require
@@ -74,10 +73,13 @@ def test_a_variable_vertex_index_selects_among_literal_ones(tmp_path):
     ["vec3 copy[3] = colour; result.x = copy[0].x;", "result.x = colour[next++].x;"],
     ids=["whole", "side-effect"],
 )
-def test_other_uses_of_a_per_vertex_array_are_refused(tmp_path, use):
+def test_other_uses_of_a_per_vertex_array_read_a_copy(tmp_path, use):
     source = GLSL.replace("    vec3 total", f"    int next = 0; {use}\n    vec3 total")
-    with pytest.raises(PerVertexInputUnsupportedError, match="'colour'"):
-        translate(tmp_path, source, "frag")
+    code = translate(tmp_path, source, "frag")
+    for vertex in range(3):
+        assert re.search(
+            rf"colour\[{vertex}\] = GetAttributeAtVertex\([\w.]+, {vertex}\);", code
+        ), code
 
 
 PARAMETER = """shader P { fragment {
@@ -96,8 +98,8 @@ def test_per_vertex_entry_parameters(tmp_path):
     code = translate(tmp_path, PARAMETER % body, "cgl")
     assert re.search(r"colour, 2\) \* [\w.]+\), 1\.0\)", code), code
     whole = "vec3 copy[3] = colour; return vec4(copy[1], weight[0]);"
-    with pytest.raises(PerVertexInputUnsupportedError, match="'colour'"):
-        translate(tmp_path, PARAMETER % whole, "cgl")
+    code = translate(tmp_path, PARAMETER % whole, "cgl")
+    assert re.search(r"\[1\] = GetAttributeAtVertex\(\w+, 1\);", code), code
 
 
 def test_an_evaluated_input_keeps_its_width(tmp_path):

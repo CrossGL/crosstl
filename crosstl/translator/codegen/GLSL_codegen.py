@@ -57,6 +57,7 @@ from ..ast import (
 from ..matrix_shape import (
     crossgl_linear_algebra_product_type,
     crossgl_matrix_componentwise_type,
+    crossgl_matrix_function_type,
 )
 from ..refusals import OpenGLRefusal
 from ..semantics.hub_types import call_name
@@ -10544,9 +10545,11 @@ class GLSLCodeGen(
                 and args
             ):
                 return self.expression_result_type(args[0])
-            constructor = self.glsl_constructor_type(func_name)
-            if constructor:
+            if self.glsl_constructor_type(func_name):
                 return func_name
+            return crossgl_matrix_function_type(
+                func_name, args, self.expression_result_type
+            )
         if hasattr(expr, "__class__") and "Literal" in str(expr.__class__):
             literal_type = getattr(getattr(expr, "literal_type", None), "name", None)
             if literal_type:

@@ -415,6 +415,11 @@ the pointers and ``gpuResourceID`` for tables and textures (Metal 3):
   Any-hit and intersection shaders use ``intersection_resources``.
 * ``data`` in a record is what the shader reads as its ``shaderRecordEXT`` block.
 * The user id of an instance is its Vulkan custom index.
+* A hit shader that reads the corners of the triangle
+  (``gl_HitTriangleVertexPositionsEXT``, ``TriangleObjectPositions``) finds them
+  in the primitive data of the geometry. The host stores three ``packed_float3``
+  for each triangle, first in its data (``primitiveDataBuffer`` of the geometry
+  descriptor). Ray queries read the corners from there too.
 
 A payload that reaches any-hit or intersection shaders holds at most
 ``CROSSGL_MAX_RAY_PAYLOAD_SIZE`` bytes, 128 unless the host defines the macro.
@@ -422,8 +427,7 @@ Compile every shader of the pipeline with one value.
 
 Metal calls one function for a candidate hit. An intersection shader therefore
 does not run the any-hit shader of its hit group, and a program with both for one
-kind of hit is refused. Vertex positions in hit shaders and hit objects (shader
-execution reordering) are refused too. A shader that declares Metal's own
+kind of hit is refused. Hit objects (shader execution reordering) are refused too. A shader that declares Metal's own
 function tables or a ``primitive_acceleration_structure`` keeps them, and the
 rules above do not apply to it.
 

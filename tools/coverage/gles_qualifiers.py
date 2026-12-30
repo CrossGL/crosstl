@@ -6,7 +6,7 @@ import subprocess
 from . import validators
 
 
-def _tree(source, stage):
+def intermediate_tree(source, stage):
     command = validators.command("glslangValidator")
     if not command:
         raise RuntimeError("missing glslangValidator for the GLSL ES intermediate tree")
@@ -35,7 +35,7 @@ def _tree(source, stage):
 
 def qualified(source, name):
     if name == "invariant-position":
-        tree = _tree(source, "vert")
+        tree = intermediate_tree(source, "vert")
         match = re.search(
             r"(?:'gl_Position'|gl_Position: direct index for structure) \( (invariant )?gl_Position highp 4-component vector of float Position\)",
             tree,
@@ -44,7 +44,7 @@ def qualified(source, name):
             raise RuntimeError("missing gl_Position type in the ES vertex tree")
         return bool(match[1])
     if name == "conservative-depth":
-        tree = _tree(source, "frag")
+        tree = intermediate_tree(source, "frag")
         return "using depth_greater" in tree.splitlines()
     raise ValueError(name)
 

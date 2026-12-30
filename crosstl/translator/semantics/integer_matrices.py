@@ -15,8 +15,8 @@ columns. Operators and functions become calls of helper functions: ``*`` with a 
 linear algebra and every other operator works on each element, as in HLSL. An operand of a floating-point matrix
 operation becomes a floating-point matrix first.
 
-GLSL's generator writes these matrices itself (:mod:`~crosstl.translator.codegen.glsl_hlsl_matrix`), and HLSL has
-them.
+WebGL 2 has no arrays of arrays, so an array of these matrices could not be written there: its output holds each one in a
+structure (:mod:`~crosstl.translator.codegen.glsl_hlsl_matrix`). HLSL has them.
 
 Metal's ``matrix<bfloat, C, R>`` has ``C`` columns of ``R`` components, as its ``floatCxR``. No other language has such a
 matrix, so every target but Metal gets the array, with ``bfloat16`` columns.
@@ -58,10 +58,21 @@ _SHAPE = "cgl_matrix"
 WHOLE = "cgl_whole_matrices"
 _BFLOAT_VALUE = "cgl_bfloat_value"
 _TARGETS = frozenset(
-    {"vulkan", "spirv", "wgsl", "webgpu", "slang", "cuda", "hip", "rust", "mojo"}
+    {
+        "vulkan",
+        "spirv",
+        "wgsl",
+        "webgpu",
+        "slang",
+        "opengl",
+        "cuda",
+        "hip",
+        "rust",
+        "mojo",
+    }
 )
-# Metal has matrices of bfloat16 values. CrossGL output keeps the names.
-_BFLOAT_KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
+# CrossGL output keeps the names.
+_NAMING = frozenset({"cgl", "crossgl", ""})
 _NAME = re.compile(r"(int|uint|bool)([2-4])x([2-4])")
 _BFLOAT_NAME = re.compile(
     r"bfloat(?:16)?([2-4])x([2-4])|matrix<bfloat(?:16(?:_t)?)?,([2-4]),([2-4])>"
@@ -198,14 +209,23 @@ class _Shape:
         return node
 
 
-def _named_shape(name, integers=True):
-    """The shape a matrix name stands for; ``integers`` says whether the target lacks integer matrices."""
+def _lacking(target):
+    """The kinds of the matrices that ``target`` has not, or an empty string."""
+    if target in _NAMING:
+        return ""
+    if target == "metal":
+        return "biu"
+    return "biuh" if target in _TARGETS else "h"
+
+
+def _named_shape(name, lacking="biuh"):
+    """The shape a matrix name stands for, where it is one of the kinds ``lacking`` in the target."""
     name = str(name or "").replace(" ", "")
-    match = _BFLOAT_NAME.fullmatch(name)
+    match = _BFLOAT_NAME.fullmatch(name) if "h" in lacking else None
     if match is not None:
         columns, rows = match[1] or match[3], match[2] or match[4]
         return _Shape("h", int(rows), int(columns))
-    match = _NAME.fullmatch(name) if integers else None
+    match = _NAME.fullmatch(name) if "i" in lacking else None
     if match is None:
         return None
     return _Shape(_KINDS[match[1]], int(match[2]), int(match[3]))
@@ -255,8 +275,8 @@ def _argument_text(argument):
 class _Retype:
     """Gives every declaration of an integer matrix its array type."""
 
-    def __init__(self, integers=True):
-        self.integers = integers
+    def __init__(self, lacking):
+        self.lacking = lacking
         self.count = 0
         self.seen = set()
 
@@ -294,7 +314,7 @@ class _Retype:
             name = node.name
             if node.generic_args:
                 name = f"{name}<{','.join(map(_argument_text, node.generic_args))}>"
-            shape = _named_shape(name, self.integers)
+            shape = _named_shape(name, self.lacking)
             if shape is not None:
                 self.count += 1
                 return shape.type_node()
@@ -313,7 +333,7 @@ class MatrixWalker(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target
-        self.integers = target in _TARGETS
+        self.lacking = _lacking(target)
         self.definitions = {}
         self.parameters = {}
         for function in iter_functions(program):
@@ -393,7 +413,7 @@ class MatrixWalker(ScopedWalker):
 
     def named_shape(self, name):
         """The shape of the matrix that a constructor called ``name`` makes and the target lacks, or ``None``."""
-        return _named_shape(name, self.integers)
+        return _named_shape(name, self.lacking)
 
     def matrix(self, node):
         """The shape of ``node`` where it is a matrix, or ``None``."""
@@ -492,6 +512,13 @@ class MatrixWalker(ScopedWalker):
         made = call(name, arguments)
         if result.is_matrix:
             made.annotations[_SHAPE] = result
+            self.scope.functions[name] = (
+                A.MatrixType(
+                    A.PrimitiveType(_SCALARS[result.kind]), result.rows, result.columns
+                )
+                if result.is_native
+                else result.type_node()
+            )
         elif result.kind == "h":
             made.annotations[_BFLOAT_VALUE] = HubType("f", 16, result.rows)
         else:
@@ -562,6 +589,25 @@ class MatrixWalker(ScopedWalker):
             return self.selection(node)
         if isinstance(node, A.AssignmentNode):
             return self.assignment(node)
+        if isinstance(node, A.ArrayAccessNode):
+            return self.column_of(node)
+        return node
+
+    def column_of(self, node):
+        """A column of a constructed matrix. No target indexes a list of columns, so a function returns the matrix."""
+        matrix = node.array_expr
+        shape = self.matrix(matrix)
+        if not isinstance(matrix, A.ArrayLiteralNode) or shape is None:
+            return node
+        columns = list(matrix.elements)
+        index = getattr(node.index_expr, "value", None)
+        if str(index).isdigit() and int(str(index)) < len(columns):
+            if all(map(is_pure, columns)):
+                return columns[int(str(index))]
+        vector = _Shape(shape.kind, shape.rows)
+        texts = "abcd"[: shape.columns]
+        made = self.helper("columns", shape, [vector] * shape.columns, texts, columns)
+        set_child(node, "array_expr", None, made)
         return node
 
     def integer(self, *nodes):
@@ -602,7 +648,7 @@ class MatrixWalker(ScopedWalker):
     def relates_matrices(self, node, op, left, right):
         """Whether ``op`` compares the elements of matrices the target has, and so yields a matrix it lacks."""
         if op in ("==", "!=") and (
-            not self.integers or (node is not None and WHOLE in node.annotations)
+            "i" not in self.lacking or (node is not None and WHOLE in node.annotations)
         ):
             return False
         return op in _COMPARISONS and bool(self.matrix(left) or self.matrix(right))
@@ -913,10 +959,10 @@ def whole_columns(shape, arguments, shapes):
     return columns
 
 
-def _uses(program, integers):
+def _uses(program, lacking):
     """Whether an expression of ``program`` constructs one of these matrices."""
     return any(
-        _named_shape(call_name(node), integers) is not None for node in _calls(program)
+        _named_shape(call_name(node), lacking) is not None for node in _calls(program)
     )
 
 
@@ -934,12 +980,12 @@ def _calls(program):
 def lower_integer_matrices(program, target) -> int:
     """Write the matrices ``target`` lacks as arrays of columns; returns the number of helpers."""
     target = str(target or "").lower()
-    if target in _BFLOAT_KEEPING:
+    lacking = _lacking(target)
+    if not lacking:
         return 0
-    integers = target in _TARGETS
-    retype = _Retype(integers)
+    retype = _Retype(lacking)
     retype.visit(program)
-    if not retype.count and not _uses(program, integers):
+    if not retype.count and not _uses(program, lacking):
         return 0
     walker = MatrixWalker(program, target)
     for constant in getattr(program, "constants", None) or []:

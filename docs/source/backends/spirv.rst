@@ -58,8 +58,19 @@ use the bindings of the generated SPIR-V module.
   suffix to avoid a collision. Device support for nonuniform indexing is
   required when threads select different descriptors.
 
-Select a record in the entry point before using its members. Recursive
-pointer chains and writes to a record pointer cannot use this layout.
+Other uses of such pointers have no table of starting indices: a chain that
+leads back to its own type, a pointer that a helper function follows, a
+writable one, and a null test. The module then reads the pointers themselves.
+Every member of the argument buffer keeps the place it has in Metal, and the
+host stores:
+
+* the ``VkDeviceAddress`` of a buffer where Metal's host stores its
+  ``gpuAddress``;
+* the 64-bit index of a texture or sampler in the descriptor heap where
+  Metal's host stores its ``gpuResourceID``.
+
+The module declares ``PhysicalStorageBufferAddresses`` when it follows an
+address. An array of pointers inside a record remains unsupported.
 
 Reading Colour Attachments
 --------------------------
