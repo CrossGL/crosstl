@@ -13,6 +13,7 @@ from . import gles_opencl_buffers as records
 from . import gles_opencl_functions
 from . import gles_opencl_ids as ids
 from . import gles_opencl_shared as exchanges
+from . import gles_opencl_uniforms as uniforms
 from . import opencl_atomics, opencl_compute, webgl
 from .model import PAIR, Feature
 
@@ -45,11 +46,12 @@ def _construct(feature):
     )
 
 
-COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.GROUPS | records.GROUPS
+RESOURCES = records.GROUPS | uniforms.GROUPS
+COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.GROUPS | RESOURCES
 
 
 def _known(feature):
-    category = "resource" if feature.name in records.GROUPS else "compute"
+    category = "resource" if feature.name in RESOURCES else "compute"
     return feature.name in COMPUTE and feature == Feature(
         feature.language, category, feature.name, None, group=COMPUTE[feature.name]
     )
@@ -144,6 +146,8 @@ def _per_invocation(body):
 
 
 def _interface(source, name, *, wide=False):
+    if name in uniforms.GROUPS:
+        return uniforms.inputs(name), "float"
     if name in records.GROUPS:
         layout = records.LAYOUTS[name]
         return layout.inputs, layout.output
@@ -161,6 +165,8 @@ def _interface(source, name, *, wide=False):
 def _count(name):
     from .execution import THREADS
 
+    if name in uniforms.GROUPS:
+        return uniforms.UPLOADS * THREADS
     if name in records.GROUPS:
         return THREADS * records.LAYOUTS[name].words
     return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
@@ -207,6 +213,8 @@ def _expected(feature, values, *, wide=False):
 
     from . import execution
 
+    if feature.name in uniforms.GROUPS:
+        return np.array_equal(uniforms.samples(feature.name, False)[-1], values)
     if feature.name in records.GROUPS:
         return np.array_equal(records.samples(feature.name)[1], values)
     if feature.name in gles_opencl_atomics.CELLS:
@@ -253,10 +261,18 @@ def reference(queue, source, name, *, wide=False, template=None):
             source, name, "opencl", wide, template, native=True
         ):
             return {"unrun": "unverified native OpenCL exchange"}
-        names, _ = _interface(source, name, wide=wide)
-        result = opencl_compute._dispatch(
-            queue, source, *_inputs(names, name, wide=wide), grid=ids.grid(name, wide)
-        )
+        if name in uniforms.GROUPS:
+            if wide or not uniforms.layout.kernel(source, name, native=True):
+                return {"unrun": "unverified native OpenCL uniform layout or indexing"}
+            result = uniforms.cl_launch(queue, source, name, native=True)
+        else:
+            names, _ = _interface(source, name, wide=wide)
+            result = opencl_compute._dispatch(
+                queue,
+                source,
+                *_inputs(names, name, wide=wide),
+                grid=ids.grid(name, wide),
+            )
     except (cl.Error, RuntimeError, ValueError) as error:
         return {"unrun": str(error)}
     if result is None:
@@ -279,6 +295,8 @@ def dispatch(driver, identity, job):
         return {"version": version, "wrong": execution.REJECTED, "log": linked["log"]}
     output = job["output"]
     name, wide = job["feature"], job.get("wide", False)
+    if name in uniforms.GROUPS:
+        return uniforms.es_launch(job, version)
     if name in records.GROUPS:
         layout = records.LAYOUTS[name]
         valid = records.es(source, name, native=job.get("native", False))
@@ -499,7 +517,7 @@ def _launch(items, root, *, wide=False):
                 reason = record.get("unrun") or "no native OpenCL readback"
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
             elif not _expected(row.feature, record["words"], wide=wide):
-                kind = "storage" if row.feature.name in records.GROUPS else "scalar"
+                kind = "storage" if row.feature.name in RESOURCES else "scalar"
                 yield i, replace(
                     row,
                     unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the {kind} probe.",

@@ -652,6 +652,19 @@ preserve every named field, including the initial values of unwritten ones.
 Unverified strides, offsets outside a record and mismatched helpers prevent
 dispatch.
 
+The direct ES and OpenCL C uniform pairs exercise four uploads per program.
+Each launch uses 64 input lanes, fresh buffers and eight trailing guard words.
+The OpenCL kernel receives the last argument by value. ES receives the same
+logical data in a std140 block, with the binding determined by the source
+contract. An ES source specifies slot 3. An OpenCL source places the block
+after its storage arguments. The host checks the linked ES block's binding
+and size and verifies the OpenCL declaration before passing argument bytes.
+A scalar needs four OpenCL bytes and a sixteen-byte block. For a float3
+followed by a scalar, the scalar starts at byte sixteen in the OpenCL source
+and byte twelve in the ES source. The independent host calculation checks all
+four outputs word for word before the translation can receive a result.
+Each pair counts once.
+
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global

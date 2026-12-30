@@ -11,6 +11,7 @@ from . import gles_opencl_atomics
 from . import gles_opencl_buffers as records
 from . import gles_opencl_ids as ids
 from . import gles_opencl_shared as exchanges
+from . import gles_opencl_uniforms as uniforms
 from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
 from .model import PAIR
 
@@ -81,6 +82,12 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     """Only the expected positional arguments, accessed by the unchanged global ID."""
     if not source.startswith(_HEADER):
         return False
+    if name in uniforms.GROUPS:
+        return (
+            not wide
+            and tuple(names) == uniforms.inputs(name)
+            and uniforms.layout.kernel(source, name, native=False)
+        )
     if name in records.GROUPS:
         return (
             not wide
@@ -165,17 +172,20 @@ def dispatch(queue, job, name, started):
             return {
                 "unrun": f"cannot verify the unsigned atomic layout: {str(error)[:350]}"
             }
-    inputs = (
-        check.samples(name)[:2]
-        if check
-        else shared._inputs(names, name, wide=wide, from_es=True)
-    )
     started()
     version = queue.device.version
     try:
-        words = opencl_compute._dispatch(
-            queue, source, *inputs, grid=ids.grid(name, wide)
-        )
+        if name in uniforms.GROUPS:
+            words = uniforms.cl_launch(queue, source, name, native=False)
+        else:
+            inputs = (
+                check.samples(name)[:2]
+                if check
+                else shared._inputs(names, name, wide=wide, from_es=True)
+            )
+            words = opencl_compute._dispatch(
+                queue, source, *inputs, grid=ids.grid(name, wide)
+            )
     except cl.Error as error:
         if error.code in (
             cl.status_code.BUILD_PROGRAM_FAILURE,
@@ -204,6 +214,8 @@ def _unverified(row, native, *, wide=False):
         return f"on {RUNTIME}, its native probe changed an input or the output guard"
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
+    if row.feature.name in uniforms.GROUPS:
+        expected = uniforms.samples(row.feature.name, True)[-1]
     if row.feature.name in records.GROUPS:
         expected = records.samples(row.feature.name, from_es=True)[1]
     if row.feature.name in gles_opencl_atomics.CELLS:
