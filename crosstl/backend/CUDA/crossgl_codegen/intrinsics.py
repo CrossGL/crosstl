@@ -194,7 +194,9 @@ class CudaImportIntrinsicMixin:
         if fp16_intrinsic is not None:
             return fp16_intrinsic
 
-        type_cast_intrinsic = format_conversion_call(raw_name, args)
+        type_cast_intrinsic = format_conversion_call(
+            raw_name, args, self.lookup_variable_type
+        )
         if type_cast_intrinsic is not None:
             return type_cast_intrinsic
 

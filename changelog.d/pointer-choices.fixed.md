@@ -1,0 +1,3 @@
+- A function that returns one of several pointers, as in `if (i == 0) return a; return b;`, or a pointer to a constant table now translates to HLSL, GLSL, SPIR-V, WGSL, Slang and Rust. It was refused.
+- `(i == 0 ? a : b)[1] = 2.0;` and `sum(i == 0 ? a : b, 4)` on two buffers now write and read the chosen one. HLSL, GLSL and WGSL output was invalid.
+- A function of a header that returns a pointer and that the program never calls no longer makes HLSL output refuse the program.

@@ -37,6 +37,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import normalize_stage_name
 from .argument_buffer_data import _type_names
+from .composite_varyings import composite_parts, structures_used_whole
 from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
@@ -91,7 +92,7 @@ _NESTING_TARGETS = frozenset(
 # Targets that declare a vertex attribute and a varying of the same structure differently.
 _ROLE_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl", "metal"})
 # Targets whose generators number the members of a structure from the ``@location`` of the member that holds it.
-_LOCATED_TARGETS = _ROLE_TARGETS | {"vulkan", "spirv", "spir-v"}
+_LOCATED_TARGETS = (_ROLE_TARGETS - {"metal"}) | {"vulkan", "spirv", "spir-v"}
 # Targets whose generators split a matrix or an array of vectors into its vectors, and nothing larger.
 _VECTOR_TARGETS = frozenset({"metal", "wgsl", "webgpu"})
 _STAGES = frozenset({"vertex", "fragment"})
@@ -118,12 +119,15 @@ class NestedStageInterfaceError(TranslationDiagnostic):
     code = f"{CODE_PREFIX}nested-stage-interface-unsupported"
 
 
-def flatten_nested_stage_interfaces(program, target) -> None:
-    """Give the entry points of ``program`` between its vertex and fragment stage structures without nested ones."""
+def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
+    """Give the entry points of ``program`` between its vertex and fragment stage structures without nested ones.
+
+    Those in ``apart`` get a member for each element of an array and each column of a matrix, too.
+    """
     target = str(target or "").lower()
     if target in _NESTING_TARGETS - {"slang"} or not isinstance(program, A.ShaderNode):
         return
-    interfaces = StageInterfaces(program, target)
+    interfaces = StageInterfaces(program, target, apart)
     for function, _functions, structs in _entries(program):
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
@@ -220,7 +224,7 @@ def _names(node):
 class StageInterfaces:
     """The structures that the entry points of a program take and return in place of the declared ones."""
 
-    def __init__(self, program, target):
+    def __init__(self, program, target, apart=frozenset()):
         self.program = program
         self.target = target
         self.used = _global_names(program)
@@ -239,6 +243,32 @@ class StageInterfaces:
             if not _names(parameter) & _OUTPUT_QUALIFIERS
             and getattr(parameter.param_type, "name", None) in structs
         }
+        # Structures with matrices or arrays that the entry points alone exchange in parts.
+        self.split = (
+            self._split_structures()
+            if target == "metal"
+            else apart - self.vertex_inputs
+        )
+
+    def _split_structures(self):
+        varyings, structures = set(), {}
+        for function, _functions, structs in _entries(self.program):
+            if self.stage_of(function) not in _STAGES:
+                continue
+            types = [function.return_type]
+            for parameter in function.parameters or []:
+                types.append(parameter.param_type)
+            for kind in types:
+                name = getattr(kind, "name", None)
+                if name in structs:
+                    structures[name] = structs[name]
+                    if kind is types[0] or self.stage_of(function) == "fragment":
+                        varyings.add(name)
+        both = varyings & self.vertex_inputs
+        return structures_used_whole(
+            self.program,
+            [struct for name, struct in structures.items() if name not in both],
+        )
 
     @cached_property
     def called(self):
@@ -281,6 +311,8 @@ class StageInterfaces:
             or self.target in _NESTING_TARGETS
         ):
             return None
+        if struct.name in self.split:
+            return struct
         return (
             struct
             if any(
@@ -331,9 +363,23 @@ class StageInterfaces:
                     own = self.element_attributes(place, member, element)
                 held = {str(attribute.name).lower() for attribute in own}
                 own += [clone(m) for m in modifiers if m.name.lower() not in held]
-                found += split_member(place, member, own, self.target)
+                parts = None
+                if "imageblock_data" not in _names(member) and (
+                    self.target == "metal" or struct.name in self.split
+                ):
+                    parts = composite_parts(member, own)
+                if parts is None:
+                    found += split_member(place, member, own, self.target)
+                else:
+                    found += [
+                        ((*place, *index), part, part.attributes)
+                        for index, part in parts
+                    ]
                 continue
             outer = next((a for a in own if _is_semantic(a)), None)
+            if outer is None and "glsl_interface_block" in _names(inner):
+                # A member of the block without a location follows the one before.
+                outer = A.AttributeNode("location", [A.LiteralNode(0, None)])
             numbered = semantic or (outer and _Numbered(outer))
             count = _element_count(member.member_type) if is_array else None
             if is_array and (
@@ -394,10 +440,10 @@ class StageInterfaces:
         taken, members, places = set(), [], []
         leaves = self.leaves(struct, structs)
         self.refuse_repeated_semantics(leaves)
-        last = [place[-1] for place, _member, _attributes in leaves]
+        last = [member.name for _place, member, _attributes in leaves]
         for place, member, attributes in leaves:
-            short = isinstance(place[-1], str) and last.count(place[-1]) == 1
-            flat_name = _unique(place[-1] if short else _joined(place), taken)
+            short = last.count(member.name) == 1
+            flat_name = _unique(member.name if short else _joined(place), taken)
             copied = clone(member)
             copied.name = flat_name
             copied.attributes = [clone(attribute) for attribute in attributes]

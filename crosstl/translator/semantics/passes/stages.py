@@ -57,6 +57,7 @@ from ..inout_stage_parameters import (
 from ..interface_block_instances import declare_interface_block_instances
 from ..invariant_outputs import compute_invariant_outputs_precisely
 from ..linked_varyings import locate_tessellation_varyings
+from ..loose_composite_varyings import gather_composite_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
 from ..mesh_primitive_inputs import mark_primitive_inputs
@@ -89,6 +90,7 @@ from ..slang_patch_constants import drop_unread_patch_primitive_ids
 from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
+from ..stage_varying_links import link_stage_varyings
 from ..static_members import drop_static_members
 from ..storage_buffer_objects import (
     BUFFER_COUNTER_WORDS,
@@ -127,8 +129,10 @@ def run(program, report, entry_point=None) -> None:
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)
+    apart = link_stage_varyings(program, report.source, report.target)
+    gather_composite_varyings(program, report.target)
     pack_shared_locations(program, report.target)
-    flatten_nested_stage_interfaces(program, report.target)
+    flatten_nested_stage_interfaces(program, report.target, apart)
     carry_clip_distances(program, report.source, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
