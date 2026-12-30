@@ -93,14 +93,15 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("_rte"):
         # A conversion that rounds to even calls a function that some targets lack.
         define_builtin_functions(program, report.target, report.source)
+    families = source_families(report.source) | report.declared_families
     if lowerer.needs_binary64_math:
-        rewritten = lower_binary64_math(program, report.target, report.source)
+        rewritten = lower_binary64_math(
+            program, report.target, report.source, families=families
+        )
         if rewritten and report.target == "opencl":
             # The new range-reduction helpers use packDouble2x32 and unpackDouble2x32.
             define_builtin_functions(program, report.target, report.source)
-    discharge_program_families(
-        program, source_families(report.source) | report.declared_families, report
-    )
+    discharge_program_families(program, families, report)
     rename_wide_overloads(program, report.target)
     type_literal_arguments(program, report.source, report.target)
     lower_wide_switches(program, report.target)

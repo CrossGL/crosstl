@@ -37,12 +37,14 @@ from ...diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..helpers import HELPER_MARK, is_helper
 from ..hub_types import HubType, call_name, iter_functions
 from ..rewrite import call, clone
+from ..rule_table import FP_IEEE
 from ..scoped_walk import ScopedWalker
 from . import (
     bits,
     error_function,
     exp_log,
     extended,
+    fused,
     hyperbolic,
     inverse_trig,
     power,
@@ -138,9 +140,11 @@ def _definitions():
         + hyperbolic.sources()
         + rounding.sources()
         + trig.sources()
+        + fused.sources()
     )
 
 
+@functools.lru_cache(maxsize=None)
 def _dependencies(name):
     """The reserved functions the definition of ``name`` calls, each before its callers, then ``name``."""
     definitions = _definitions()
@@ -157,7 +161,7 @@ def _dependencies(name):
                 visit(other)
 
     visit(name)
-    return [other for other in order if other in needed]
+    return tuple(other for other in order if other in needed)
 
 
 def _lift_name(helper, lanes):
@@ -194,12 +198,14 @@ def helper_program_source(names) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed(key):
+def _parsed(key, portable_top=False):
     """The parsed ``FunctionNode`` of a definition (a name) or of a lift (``(helper, arity, lanes)``)."""
     from ...source_registry import SOURCE_REGISTRY, register_default_sources
 
     register_default_sources()
-    if isinstance(key, tuple):
+    if portable_top:
+        text = fused.PORTABLE_TOP
+    elif isinstance(key, tuple):
         text = _lift_source(*key)
     else:
         text = _definitions()[key]
@@ -213,7 +219,7 @@ def _parsed(key):
 class _Calls(ScopedWalker):
     """Rewrites binary64 calls in place and records the helpers they need."""
 
-    def __init__(self, program, target, user_names, source):
+    def __init__(self, program, target, user_names, source, ieee):
         super().__init__(program)
         self.target = target
         self.user_names = user_names
@@ -221,6 +227,8 @@ class _Calls(ScopedWalker):
         if not (target == "directx" and source in ("directx", "hlsl")):
             # A program's own ``sqrt(d)`` in HLSL computes in ``float``.
             self.functions.update(TARGET_FUNCTIONS.get(target, {}))
+        if ieee and target in BINARY64_TARGETS:
+            self.functions["fma"] = (fused.FMA, 3)
         self.needed = []
         self.count = 0
 
@@ -288,7 +296,7 @@ def _order_key(key, order):
     return (0, order.index(key), 0)
 
 
-def lower_binary64_math(program, target, source=None) -> int:
+def lower_binary64_math(program, target, source=None, *, families=()) -> int:
     """Rewrite the binary64 calls of the FUNCTIONS built-ins for ``target``; returns their count."""
     target = str(target or "").lower()
     if target not in BINARY64_TARGETS and target not in TARGET_FUNCTIONS:
@@ -303,10 +311,17 @@ def lower_binary64_math(program, target, source=None) -> int:
                 target=target,
             )
     user_names = set(existing)
-    walker = _Calls(program, target, user_names, source)
+    walker = _Calls(program, target, user_names, source, FP_IEEE in families)
     walker.run_program()
     if not walker.count:
         return 0
+    if fused.FMA in walker.needed:
+        for builtin in ("packDouble2x32", "unpackDouble2x32"):
+            if builtin in user_names:
+                raise Binary64MathError(
+                    f"binary64 fma requires the built-in {builtin}, which the program redefines",
+                    target=target,
+                )
     program_functions = getattr(program, "functions", None)
     if not isinstance(program_functions, list):
         raise Binary64MathError(
@@ -319,7 +334,8 @@ def lower_binary64_math(program, target, source=None) -> int:
         name = _lift_name(key[0], key[2]) if isinstance(key, tuple) else key
         if name in existing:
             continue
-        function = clone(_parsed(key))
+        portable_top = key == fused.TOP and "findMSB" in user_names
+        function = clone(_parsed(key, portable_top))
         function.annotations[HELPER_MARK] = _MARK
         added.append(function)
         existing[name] = function
