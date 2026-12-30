@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from ..binding_constants import fold_binding_constants
 from ..builtin_definitions import define_builtin_functions
+from ..c_library_arguments import FUNCTIONS as C_LIBRARY_FUNCTIONS
+from ..c_library_arguments import promote_c_library_arguments
 from ..compile_time_calls import fold_compile_time_calls
 from ..computed_constants import set_computed_constants
 from ..constant_calls import fold_constant_calls
@@ -67,6 +69,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(SQUARED_LENGTHS):
         write_squared_lengths(program, report.target)
     lower_integer_dot_products(program, report.target)
+    if report.may_use(C_LIBRARY_FUNCTIONS):
+        promote_c_library_arguments(program, report.source)
     define_builtin_functions(program, report.target, report.source)
     lower_integer_math(program, report.target)
     lower_fixed_width_math(program, report.target)

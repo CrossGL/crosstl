@@ -1079,7 +1079,12 @@ class MetalExpressionTypeMixin:
                 return self.metal_pointer_pointee_type_once(
                     self.expression_metal_type(expr.operand)
                 )
-            return self.expression_metal_type(expr.operand)
+            operand_type = self.expression_metal_type(expr.operand)
+            if expr.op in ("-", "~", "+"):
+                operand_info = self.metal_scalar_arithmetic_type_info(operand_type)
+                if operand_info is not None and operand_info[0] == "integer":
+                    return self.promoted_metal_integer_type(operand_info)[0]
+            return operand_type
         if isinstance(expr, CastNode):
             return self.resolve_type_alias(expr.target_type)
         if isinstance(expr, VectorConstructorNode):

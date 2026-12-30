@@ -14,6 +14,8 @@ _FIRST_OPERAND = frozenset("""
     dFdx dFdy dFdxCoarse dFdyCoarse dFdxFine dFdyFine fwidth fwidthCoarse fwidthFine
     ddx ddy ddx_coarse ddy_coarse ddx_fine ddy_fine
     """.split())
+# Functions on integers that compute in the type of their operands (:mod:`.fixed_width_math`).
+_FIXED_WIDTH = frozenset("addsat hadd madhi madsat mulhi rhadd rotate subsat".split())
 # GLSL's comparisons of vectors, one boolean for each lane.
 _LANE_TESTS = frozenset(
     "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual not".split()
@@ -45,8 +47,12 @@ def builtin_result(name, scope, arguments):
         return FLOAT32.with_lanes(_UNPACKED_LANES[name])
     if name in _HALF_UNPACKS:
         return HubType("f", 16, 2)
-    if name in _FIRST_OPERAND and arguments:
+    if (name in _FIRST_OPERAND or name in _FIXED_WIDTH) and arguments:
         return scope.infer(arguments[0])
+    if name == "absdiff" and arguments:
+        operand = scope.infer(arguments[0])
+        # The distance of two ``short`` is a ``ushort`` (MSL section 6.4).
+        return HubType("u", operand.bits, operand.lanes) if operand else None
     if name in _LANE_TESTS and arguments:
         operand = scope.infer(arguments[0])
         return BOOL.with_lanes(operand.lanes) if operand is not None else None
