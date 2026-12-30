@@ -7,6 +7,7 @@ from ....translator.codegen.array_utils import (
     split_array_type_suffix,
 )
 from ....translator.host_workgroup_size import host_workgroup_size_attribute_text
+from ..array_braces import without_array_braces
 from ..array_designators import (
     has_array_designators,
     positional_array_initializer,
@@ -351,14 +352,19 @@ class MetalDeclarationMixin:
         )
 
     def array_initializer_without_designators(self, declaration, initializer):
-        """``initializer`` of ``declaration`` with its C array designators resolved to positions.
+        """``initializer`` of ``declaration`` with its C array designators resolved to positions, one brace per array.
 
         See :mod:`array_designators`; any other initializer is returned unchanged.
         """
         if not isinstance(declaration, VariableNode) or not has_array_designators(
             initializer
         ):
-            return initializer
+            return without_array_braces(
+                self,
+                initializer,
+                getattr(declaration, "vtype", None),
+                len(getattr(declaration, "array_sizes", None) or []),
+            )
         element_type = getattr(declaration, "vtype", None)
         extents = list(getattr(declaration, "array_sizes", None) or [])
         if not extents:

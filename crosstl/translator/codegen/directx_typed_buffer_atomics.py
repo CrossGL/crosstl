@@ -1319,6 +1319,9 @@ class DirectXTypedBufferAtomicMixin:
                     expr,
                 )
                 return self.generate_statement_code("\n".join(statements), indent)
+            array_value = self.hlsl_array_value_arguments.argument(expr, expected_type)
+            if array_value is not None:
+                return f"{'    ' * indent}{target} = {array_value};\n"
             if not self.hlsl_repeatable_array_assignment_target(expr):
                 self.hlsl_aggregate_conditional_error(
                     expr,
@@ -1367,6 +1370,11 @@ class DirectXTypedBufferAtomicMixin:
         aggregate_type = self.hlsl_aggregate_conditional_type(expr, expected_type)
         if aggregate_type is None:
             return None
+        if self.hlsl_aggregate_value_type(expected_type) and self.hlsl_outer_array_type(
+            self.map_type(expected_type)
+        ):
+            # A call returns an array as a vector or a structure; the destination is the array.
+            aggregate_type = self.hlsl_aggregate_value_type(expected_type)
         if operator != "=":
             self.hlsl_aggregate_conditional_error(
                 expr,
