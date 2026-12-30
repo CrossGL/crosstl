@@ -392,6 +392,7 @@ class HipTypeConversionMixin:
             "atan2f": "atan2",
             "fmaf": "fma",
             "__fmaf_rn": "fma",
+            "__fmaf_ieee_rn": "fma",
             "__fma_rn": "fma",
             "fmodf": "fmod",
             "fminf": "fmin",
