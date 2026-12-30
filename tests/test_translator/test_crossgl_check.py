@@ -237,3 +237,94 @@ def test_check_rejects_unrecognized_backend():
         crosstl.check(program(""), backend="opencl_typo")
     with pytest.raises(TypeError, match="backend"):
         crosstl.check(program(""), backend=3)
+
+
+@pytest.mark.parametrize(
+    "arguments, count", [("", 0), ("1.0, 2.0", 2), ("1.0, 2.0, 3.0, 4.0, 5.0", 5)]
+)
+def test_call_must_fit_an_overload_before_generation(
+    tmp_path, monkeypatch, arguments, count
+):
+    from crosstl import _crosstl
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the generator received an invalid call")
+
+    monkeypatch.setattr(_crosstl, "_generate_target_code", unexpected)
+    source = program(
+        f"fin[i] = pick({arguments});",
+        "float pick(float x) { return x; } "
+        "float pick(float x, float y, float z, float w = 0.0) { return x+y+z+w; }",
+    )
+    path = tmp_path / "count.cgl"
+    path.write_text(source)
+    for action in (
+        lambda: crosstl.check(source),
+        lambda: crosstl.translate(path, "directx"),
+        lambda: crosstl.translate(path, "opengl"),
+    ):
+        with pytest.raises(TranslationDiagnostic) as error:
+            action()
+        diagnostic = error.value
+        assert (
+            diagnostic.project_diagnostic_code
+            == "project.translate.crossgl-argument-count"
+        )
+        assert diagnostic.function_name == "pick"
+        assert diagnostic.argument_count == count
+        assert diagnostic.accepted_counts == (1, 3, 4)
+
+
+@pytest.mark.parametrize("arguments", ["", "1.0", "1.0, 2.0"])
+def test_empty_call_and_trailing_defaults(arguments):
+    crosstl.check(
+        program(
+            f"fin[i] = pick({arguments});",
+            "float pick() { return 1.0; } "
+            "float pick(float x, float y = 0.0) { return x+y; }",
+        )
+    )
+
+
+def test_builtin_count_can_differ_from_user_overload():
+    crosstl.check(
+        program(
+            "fin[i] = clamp(fin[i], 0.0, 1.0) + clamp(fin[i]);",
+            "float clamp(float x) { return x; }",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "expression, accepted",
+    [
+        ("abs()", (1,)),
+        ("sqrt(1.0, 2.0)", (1,)),
+        ("dot(outp[i])", (2,)),
+        ("atan(1.0, 2.0, 3.0)", (1, 2)),
+        ("mix(1.0, 2.0)", (3,)),
+    ],
+)
+def test_math_calls_report_the_same_counts_before_generation(
+    tmp_path, expression, accepted
+):
+    source = program(f"fin[i] = {expression};")
+    path = tmp_path / "math.cgl"
+    path.write_text(source)
+    for action in (
+        lambda: crosstl.check(source),
+        lambda: crosstl.translate(path, "vulkan"),
+        lambda: crosstl.translate(path, "metal"),
+    ):
+        with pytest.raises(TranslationDiagnostic) as error:
+            action()
+        assert (
+            error.value.project_diagnostic_code
+            == "project.translate.crossgl-argument-count"
+        )
+        assert error.value.accepted_counts == accepted
+        assert error.value.function_name == expression.split("(")[0]
+
+
+def test_atan_takes_one_or_two_arguments():
+    crosstl.check(program("fin[i] = atan(fin[i]) + atan(fin[i], 1.0);"))
