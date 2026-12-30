@@ -124,3 +124,12 @@ a loaded runner inflates the first far more than the second. Translations are jo
 `translations.jsonl` as they finish, so `--resume` continues an interrupted run. `.github/workflows/corpus.yml`
 runs the Linux job (HLSL, GLSL, GLSL ES and SPIR-V outputs) on pull requests that touch the translator or the
 tier, and adds the macOS job (MSL outputs) nightly, on demand and on pull requests labelled `ci:full`.
+
+When latency exceeds a budget, the corpus runner repeats slow translations in isolation. It checks the tail
+and maximum first. For the median it starts close to the limit and stops once half the cells meet it.
+Every cell retains its original measurement unless a matching repeat improves it. Crashes and timeouts
+still count at the full per-cell limit.
+
+CI passes `--repeat-until-seconds 18000` to reserve time to write and upload the report in the 330-minute
+job. After that point the runner starts no more repeats. The first translation, native checks, comparisons
+and budgets still apply to every cell. Local runs have no cutoff by default.

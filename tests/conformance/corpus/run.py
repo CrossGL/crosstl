@@ -500,6 +500,13 @@ def percentile(values, fraction):
     return ordered[max(0, math.ceil(fraction * len(ordered)) - 1)]
 
 
+def _wall_seconds(record, timeout):
+    """Charge the full timeout for a missing measurement, crash or timeout."""
+    if record["outcome"] in ("timeout", "worker-crash") or record["seconds"] is None:
+        return timeout
+    return record["seconds"]
+
+
 def summarize(records, timeout):
     pairs = defaultdict(Counter)
     seconds = defaultdict(list)
@@ -509,14 +516,9 @@ def summarize(records, timeout):
         pairs[pair][record["feasibility"]] += 1
         if record["feasibility"] == "feasible":
             pairs[pair][record["outcome"]] += 1
-        # A timed-out or crashed translation took at least the time limit; it is never dropped from latency.
-        value = (
-            record["seconds"]
-            if record["outcome"] not in ("timeout", "worker-crash")
-            else timeout
-        )
-        seconds[record["language"]].append(value if value is not None else timeout)
-        seconds[pair].append(value if value is not None else timeout)
+        value = _wall_seconds(record, timeout)
+        seconds[record["language"]].append(value)
+        seconds[pair].append(value)
         # CPU time exists only for a translation that returned; a timeout is charged the limit here too.
         cpu = record.get("cpuSeconds")
         cpu_seconds[record["language"]].append(
@@ -632,60 +634,113 @@ def check_budgets(summary, budgets):
     return failures
 
 
-def time_again(records, units, output, budgets, timeout, worker=Worker):
-    """Time the translations over an exceeded budget once more, alone on the machine; returns how many.
-
-    The workers of a run share the caches and the clock speed of the machine, and a hosted runner shares both with
-    other machines, which adds to the wall and the CPU time of a translation and never takes from it. The lower of
-    two times is closer to what the translation costs.
-    """
+def _repeat_plan(records, budgets, timeout):
+    """Return the order of the rechecks and the passes each median still needs."""
     latency = summarize(records, timeout)["latency"]
-    slow = {}
+    tail = {}
+    median = {}
+    median_shortfall = {}
     for language, measured in latency.items():
         for key, _kind, _statistic in LATENCY_BUDGETS:
             limit = budgets.get(key, {}).get(language)
             if limit is None or measured[key] <= limit:
                 continue
             field = "cpuSeconds" if key == "p95CpuSeconds" else "seconds"
+            candidates = median if key == "p50Seconds" else tail
+            if key == "p50Seconds":
+                # The nearest-rank median needs half the cells at or below the
+                # limit. Keep timeouts and crashes in that denominator.
+                median_shortfall[language] = math.ceil(measured["cells"] / 2) - sum(
+                    _wall_seconds(record, timeout) <= limit
+                    for record in records
+                    if record["language"] == language
+                )
             for record in records:
                 if (
                     record["language"] == language
                     and record["outcome"] not in ("timeout", "worker-crash")
                     and (record.get(field) or 0) > limit
                 ):
-                    slow[record["cell"]] = record
-    if not slow:
+                    candidates[record["cell"]] = record
+
+    # Recheck every p95 and maximum candidate first. For the median alone
+    # start just above the limit. Each cell gets at most one repeat.
+    order = sorted(
+        median.keys() - tail.keys(), key=lambda cell: (median[cell]["seconds"], cell)
+    )
+    plan = [(tail[cell], True) for cell in sorted(tail)]
+    plan.extend((median[cell], False) for cell in order)
+    return plan, median_shortfall
+
+
+def time_again(
+    records, units, output, budgets, timeout, worker=Worker, *, deadline=None
+):
+    """Retime slow translations in isolation and return the number attempted.
+
+    The workers of a run share the caches and the clock speed of the machine, and a hosted runner shares both with
+    other machines, which adds to the wall and the CPU time of a translation and never takes from it. The lower of
+    two times is closer to what the translation costs.
+    """
+    plan, median_shortfall = _repeat_plan(records, budgets, timeout)
+    if not plan:
         return 0
     found = {unit.id: unit for unit in units}
-    jobs = {}
-    for cell, record in sorted(slow.items()):
-        unit = found[cell.rsplit("|", 1)[0]]
-        jobs[cell] = translation_job(
-            unit,
+
+    def job(record):
+        return translation_job(
+            found[record["cell"].rsplit("|", 1)[0]],
             record["target"],
             output / "again",
             entry_workers=record.get("entryWorkers", 1),
         )
+
+    def out_of_time():
+        if deadline is not None and time.perf_counter() >= deadline:
+            print(
+                "No time for more repeats. Keeping first-pass measurements for the remaining cells.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return True
+        return False
+
+    if out_of_time():
+        return 0
+    repeated = 0
     process = worker(timeout)
     try:
         # A new process imports the readers and generators during its first translation.
-        process.translate(next(iter(jobs.values())))
-        for cell, job in jobs.items():
-            result = process.translate(job)
+        process.translate(job(plan[0][0]))
+        for record, required_for_tail in plan:
+            language = record["language"]
+            if not required_for_tail and median_shortfall[language] <= 0:
+                continue
+            if out_of_time():
+                break
+            before = _wall_seconds(record, timeout)
+            result = process.translate(job(record))
+            repeated += 1
+            if repeated % 25 == 0:
+                print(f"repeated {repeated} translations", file=sys.stderr, flush=True)
             # An earlier refusal or a worker crash cannot improve a successful
             # translation's time. Keep the original measurements in that case.
-            expected = "refused" if slow[cell]["outcome"] == "refused" else "translated"
+            expected = "refused" if record["outcome"] == "refused" else "translated"
             if result.get("status") != expected or (
                 expected == "refused"
-                and result.get("diagnosticCode") != slow[cell].get("diagnosticCode")
+                and result.get("diagnosticCode") != record.get("diagnosticCode")
             ):
                 continue
             for field in ("seconds", "cpuSeconds"):
-                if result.get(field) is not None and slow[cell].get(field) is not None:
-                    slow[cell][field] = min(slow[cell][field], result[field])
+                if result.get(field) is not None and record.get(field) is not None:
+                    record[field] = min(record[field], result[field])
+            if language in median_shortfall:
+                limit = budgets["p50Seconds"][language]
+                if _wall_seconds(record, timeout) <= limit < before:
+                    median_shortfall[language] -= 1
     finally:
         process.stop()
-    return len(jobs)
+    return repeated
 
 
 def pair_shares(cells, manifest):
@@ -751,6 +806,11 @@ def parse_arguments(argv):
     )
     parser.add_argument("--timeout", type=float)
     parser.add_argument(
+        "--repeat-until-seconds",
+        type=int,
+        help="Stop starting optional second measurements this many seconds after startup",
+    )
+    parser.add_argument(
         "--scoreboard", type=Path, default=SCOREBOARDS / f"{profile()}.json"
     )
     parser.add_argument("--update-scoreboard", action="store_true")
@@ -766,6 +826,8 @@ def parse_arguments(argv):
         help="Measure only; do not compare or check budgets",
     )
     args = parser.parse_args(argv)
+    if args.repeat_until_seconds is not None and args.repeat_until_seconds <= 0:
+        parser.error("--repeat-until-seconds must be positive")
     if args.entry_workers < 1:
         parser.error("--entry-workers must be a positive integer")
     if args.entry_workers > 1 and os.name != "posix":
@@ -775,6 +837,11 @@ def parse_arguments(argv):
 
 def main(argv=None):
     args = parse_arguments(argv)
+    deadline = (
+        time.perf_counter() + args.repeat_until_seconds
+        if args.repeat_until_seconds is not None
+        else None
+    )
     targets = [t for t in args.targets.split(",") if t]
     unknown = set(targets) - set(TARGETS)
     if unknown:
@@ -828,7 +895,14 @@ def main(argv=None):
     )
     repeated = 0
     if not args.no_gate:
-        repeated = time_again(records, units, args.output, budgets, timeout)
+        print(
+            f"checked {len(records)} cells in {time.perf_counter() - started:.1f} s",
+            file=sys.stderr,
+            flush=True,
+        )
+        repeated = time_again(
+            records, units, args.output, budgets, timeout, deadline=deadline
+        )
         if repeated:
             print(f"timed {repeated} slow translations again", file=sys.stderr)
     summary = summarize(records, timeout)
