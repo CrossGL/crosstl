@@ -1,5 +1,6 @@
 """A missing verdict can be investigated independently of translation defects."""
 
+import shlex
 from collections import Counter
 from dataclasses import replace
 
@@ -1916,6 +1917,67 @@ def test_metal_pipeline_rejections_form_one_reference_issue_until_both_direction
         )
     fixed = _rows(_metal(passed), _metal(passed, direction="output"))
     assert [a.kind for a in _plan(fixed, issue)] == ["close"]
+
+
+def test_shared_pipeline_replays_cover_only_the_named_failures_in_each_direction():
+    from tools.coverage.__main__ import _parser
+
+    common = [
+        "atomic_min",
+        "atomic_max",
+        "atomic_min_explicit",
+        "atomic_max_explicit",
+        "interleave",
+        "deinterleave",
+    ]
+    failed = [_supported(name, unrun=[_PIPELINE]) for name in common]
+    new = _supported("simd_min", unrun=[_PIPELINE])
+    measured = _supported("simd_min", runtime="metal-apple")
+    source = _metal(new, *failed)
+    target = _metal(*failed, measured, direction="output")
+    (finding,) = _rows(source, target).findings
+    assert len(items_of(finding.body)) == 13 and finding.weight == 13
+    section = finding.body.partition("### Affected checks")[2]
+    assert "more" not in section.split("###")[0]
+    commands = finding.body.partition("```bash\n")[2].partition("```")[0].splitlines()
+    assert len(commands) == 2
+    for command, direction in zip(commands, ("input", "output")):
+        argv = shlex.split(command)
+        assert argv[:3] == ["python", "-m", "tools.coverage"]
+        request = _parser().parse_args(argv[3:])
+        assert request.backend == ["metal"] and request.direction == direction
+        assert request.feature == sorted(
+            common + (["simd_min"] if direction == "input" else [])
+        )
+        assert request.execute and request.runtimes == "metal-apple"
+        assert (
+            str(request.keep) == direction + "-probes"
+            and str(request.output) == direction + "-check.json"
+        )
+        for name in request.feature:
+            assert f"{direction} `{name}`" in section
+    assert "output `simd_min`" not in section
+    reordered = _metal(*reversed(failed), new)
+    assert not _plan(_rows(target, reordered), _issue(finding))
+
+
+def test_large_or_mixed_pipeline_groups_keep_the_bounded_example():
+    failed = [_supported(f"case_{n}", unrun=[_PIPELINE]) for n in range(11)]
+    other = _supported(
+        "other",
+        unrun=["on metal-apple, its native probe changed an input or the output guard"],
+    )
+    for source, target, omitted in (
+        (failed, failed[:1], 2),
+        (failed[:6], failed[:5] + [other], 1),
+        (failed[:6], failed[:5] + [_supported("not a symbol", unrun=[_PIPELINE])], 2),
+    ):
+        (finding,) = _rows(
+            _metal(*source), _metal(*target, direction="output")
+        ).findings
+        assert finding.body.count("python -m tools.coverage run ") == 1
+        assert finding.body.count("--feature ") == 1
+        assert f"and {omitted} more" in finding.body
 
 
 def test_metal_pipeline_failures_need_a_live_apple_row_and_exact_stage_diagnostic():
