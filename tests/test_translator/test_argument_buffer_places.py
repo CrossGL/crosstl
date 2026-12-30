@@ -190,9 +190,9 @@ def _variables(assembly):
 
 
 def _run(tmp_path, target, source, buffers, textures):
-    """The floats of ``buffers`` after one invocation, or a skip where the kernel cannot run here.
+    """The contents of ``buffers`` after one invocation, or a skip where the kernel cannot run here.
 
-    ``buffers`` has floats and ``textures`` a number of textures, by the name of their variable.
+    ``buffers`` has floats or packed bytes and ``textures`` a number of textures, by the name of their variable.
     """
     code = _translate(tmp_path, source, target)
     language = LANGUAGES[target]
@@ -211,11 +211,15 @@ def _run(tmp_path, target, source, buffers, textures):
     )
     variables = _variables(assembly)
     arguments, manifest, first = [], [], 0
-    for name, floats in buffers.items():
+    for name, values in buffers.items():
         spelled = (name, f"{name}Buffer", f"{name}Uniform")
         group, binding, kind = next(variables[v] for v in spelled if v in variables)
         path = tmp_path / f"{name}.bin"
-        path.write_bytes(struct.pack(f"<{len(floats)}f", *floats))
+        path.write_bytes(
+            values
+            if isinstance(values, bytes)
+            else struct.pack(f"<{len(values)}f", *values)
+        )
         arguments.append(f"{group}.{binding}:{kind}:{path}")
     for name, count in textures.items():
         group, binding, kind = variables[name]
@@ -246,7 +250,11 @@ def _run(tmp_path, target, source, buffers, textures):
     results = []
     for name in buffers:
         data = (tmp_path / f"{name}.bin").read_bytes()
-        results.append(list(struct.unpack(f"<{len(data) // 4}f", data)))
+        results.append(
+            data
+            if isinstance(buffers[name], bytes)
+            else list(struct.unpack(f"<{len(data) // 4}f", data))
+        )
     return results
 
 
@@ -364,3 +372,32 @@ def test_uses_without_separate_resources_are_refused(
 def test_metal_output_keeps_the_members_of_an_argument_buffer(tmp_path):
     code = _translate(tmp_path, POINTER_ARRAYS, "metal")
     assert "constant Spot* spots;" in code and "buffer_layout" not in code
+
+
+PARTS = HEADER + """
+struct Part { texture2d<float> image; float4 tint; };
+struct Mesh { constant Part* parts; };
+struct Scene { constant Mesh* meshes; };
+kernel void draw(constant Scene* scenes [[buffer(0)]], device float4* out [[buffer(1)]],
+                 uint i [[thread_position_in_grid]]) {
+  constant Mesh* mesh = &scenes[i].meshes[0];
+  constant Part& part = mesh->parts[i + 1u];
+  out[i] = part.image.read(uint2(1, 0)) + part.tint;
+}
+"""
+
+
+@pytest.mark.parametrize("mesh, first", [(1, 2), (2, 1)])
+def test_vulkan_follows_record_offsets_for_data_and_descriptors(tmp_path, mesh, first):
+    # Mesh 0 would select a third part. Reversing the two levels also changes the result.
+    tints = [[10.0 * k + lane for lane in range(4)] for k in range(4)]
+    buffers = {
+        "scenes_meshes_offsets": struct.pack("<I", mesh),
+        "scenes_meshes_parts_offsets": struct.pack("<3I", 0, 2, 1),
+        "scenes_meshes_parts": sum(tints, []),
+        "out_": [-1.0] * 8,
+    }
+    results = _run(tmp_path, "vulkan", PARTS, buffers, {"scenes_meshes_parts_image": 4})
+    assert results[:3] == list(buffers.values())[:3]
+    index = first + 1
+    assert results[-1] == [*_add(_texels(index)[1], tints[index]), *([-1.0] * 4)]

@@ -29,6 +29,7 @@ import re
 from .. import ast as A
 from .assignment_order import assignment_order
 from .expression_effects import ExpressionEffects
+from .hub_types import call_name
 from .match_values import type_node
 from .rewrite import child_slot_list, clone, get_child, iter_subtree_nodes, set_child
 from .scoped_walk import ScopedWalker
@@ -182,6 +183,8 @@ class _Settler(StatementSplitter):
         self.finding = True
 
     def parts(self, statement):
+        if self.finding and isinstance(statement, A.ExpressionStatementNode):
+            self._write_as_assignment(statement)
         before = []
         for holder, field, key in list(_own_assignments(statement)):
             assignment = get_child(holder, field, key)
@@ -202,6 +205,26 @@ class _Settler(StatementSplitter):
         if assignment is not None:
             before += self._evaluated_before(assignment, False)
         return [*before, statement] if before else None
+
+    def _write_as_assignment(self, statement):
+        """Write ``buffer_store(b, i, v)``, as the Metal reader spells ``b[i] = v``, as an assignment where its order
+        matters."""
+        store = statement.expression
+        if call_name(store) != "buffer_store" or len(store.arguments) != 3:
+            return
+        buffer, index, value = store.arguments
+        if not isinstance(buffer, A.IdentifierNode) or not any(
+            isinstance(node, (A.FunctionCallNode, A.UnaryOpNode, A.AssignmentNode))
+            for side in (index, value)
+            for node in iter_subtree_nodes(side)
+        ):
+            return
+        if self.effects is None:
+            self.effects = ExpressionEffects(self.program)
+        if _conflict(self.effects.of(value), self.effects.of(index)):
+            statement.expression = A.AssignmentNode(
+                A.ArrayAccessNode(buffer, index), value
+            )
 
     def _evaluated_before(self, assignment, nested):
         """The locals that hold what ``assignment`` has to evaluate first, which it reads from then on."""

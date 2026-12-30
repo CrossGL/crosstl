@@ -70,7 +70,11 @@ OPERATORS = {
         "int a = iin[i] + 7;\noutp[i] = float(a / 3 + a % 5);"
     ),
     "unsigned-division": Template(
-        "uint a = uint(iin[i]) + 7u;\noutp[i] = float(a / 3u + a % 5u);"
+        # The high-bit witness adds 0xffffff00, divisible by both 3 and 5.
+        # XOR out its quotient (0x55555500) and toggle bit 4 so truncating
+        # the input also fails. Keep unit errors visible through float32.
+        "uint a = uint(iin[i]) + 7u;\nuint bias = (a >> 31u) * 1431655696u;\n"
+        "outp[i] = float(((a / 3u) ^ bias) + a % 5u);"
     ),
     # An arithmetic shift keeps the sign of a negative operand, and a logical one fills a set top bit with zeros.
     "signed-shift": Template(

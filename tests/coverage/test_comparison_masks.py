@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tests.conformance import runner
-from tools.coverage import comparison_masks, execution, lowering, probes, validators
+from tools.coverage import execution, lowering, probes, scalar_operators, validators
 from tools.coverage.model import Result, Signature, Type
 
 from .construct_grammar import construct_feature
@@ -43,7 +43,7 @@ def test_every_threshold_is_hit_without_changing_any_expected_mask(name, thresho
     np.testing.assert_array_equal(flags, _flags(name, before))
     if name == "float-comparison":
         np.testing.assert_array_equal(flags[0], (before - 8) * 0.5 < 0.25)
-    words, operation, active, _ = comparison_masks.reference(
+    words, operation, active, _ = scalar_operators.reference(
         name, data, count, execution.WORDS, execution._UNWRITTEN
     )
     assert operation == name and active == count
@@ -64,10 +64,10 @@ def test_no_input_changes_for_other_resources_or_nonmatching_probes():
         dict(stage="fragment"),
         dict(signature=Signature(Type("bool"), ())),
         dict(target="vulkan"),
-        dict(name="unsigned-division"),
+        dict(name="integer-division"),
     ):
         altered = replace(feature, **changes)
-        assert not comparison_masks.accepts(altered)
+        assert not scalar_operators.accepts(altered)
         np.testing.assert_array_equal(
             execution.probe_inputs(altered, "iin"), execution.inputs("iin")
         )
@@ -79,7 +79,7 @@ def test_reference_fingerprint_requires_the_same_shader_inputs_and_expected_word
     data = execution.inputs("iin")
 
     def rule(source="source", module="module", inputs=data):
-        return comparison_masks.reference(
+        return scalar_operators.reference(
             "signed-comparison",
             inputs,
             execution.THREADS,
@@ -97,9 +97,9 @@ def test_reference_fingerprint_requires_the_same_shader_inputs_and_expected_word
     changed = data.copy()
     changed[-1] += 1
     assert rule(inputs=changed) != original
-    expected = comparison_masks.expected("signed-comparison", data, execution.THREADS)
+    expected = scalar_operators.expected("signed-comparison", data, execution.THREADS)
     expected[-1] ^= 1
-    monkeypatch.setattr(comparison_masks, "expected", lambda *_: expected)
+    monkeypatch.setattr(scalar_operators, "expected", lambda *_: expected)
     assert rule() != original
 
 
@@ -117,6 +117,10 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
         ("signed-comparison", "a < 3", "a <= 3"),
         ("unsigned-comparison", "a >= 2147483648u", "a > 2147483648u"),
         ("float-comparison", "f < 0.5", "f <= 0.5"),
+        ("unsigned-division", "a / 3u", "uint(int(a) / 3)"),
+        ("unsigned-division", "a % 5u", "uint(int(a) % 5)"),
+        ("unsigned-division", "a / 3u", "((a / 3u) & 0x3fffffffu)"),
+        ("unsigned-division", "uint(iin[i])", "(uint(iin[i]) & 255u)"),
     ],
 )
 def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, new):
@@ -143,4 +147,11 @@ def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, n
     for broken in (bad_reference, both_wrong):
         assert broken.outcome == "supported" and not broken.runtime
         assert "its native probe diverged from the expected output" in broken.unrun
-        assert name in broken.unrun and "comparison mask" in broken.unrun
+        rule = (
+            "unsigned quotient and remainder"
+            if name == "unsigned-division"
+            else "comparison mask"
+        )
+        assert name in broken.unrun and rule in broken.unrun
+        if name == "unsigned-division":
+            assert "word 3," in broken.unrun

@@ -87,7 +87,8 @@ def test_buffer_element_reference_is_global_in_both_declarations(tmp_path, saved
 def test_out_and_inout_are_inferred_independently(tmp_path):
     code = _opencl(tmp_path, _PROGRAM % "bump(words[i++], localWords[0]);")
     assert code.count("void bump(__global uint* x, __local uint* y)") == 2
-    assert "bump(&words[(i++)], &localWords[0])" in code
+    assert "uint index_0 = (i++);" in code
+    assert "bump(&words[index_0], &localWords[0])" in code
     assert code.count("i++") == 1
     _without_generic_addresses(code)
 

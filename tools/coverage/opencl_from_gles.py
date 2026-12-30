@@ -132,7 +132,7 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     if check:
         return (
             names == [check.layout(name)[0]]
-            and not prefix
+            and (not prefix or opencl_es_vectors.safe_prefix(name, prefix))
             and check.kernel_bounded(body, name)
         )
     # A logical && followed by a buffer read does not take its address.

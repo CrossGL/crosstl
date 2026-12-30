@@ -659,6 +659,49 @@ def _runtime_cell(target, *features, source="spirv"):
     }
 
 
+def test_desktop_sampler_reference_needs_both_draws_to_recover():
+    from tools.coverage import execution, opengl_sampler_pairs
+
+    host = opengl_sampler_pairs.RUNTIME
+    failure = opengl_sampler_pairs.comparison(
+        [
+            {
+                "wrong": (
+                    f"{execution.DIVERGED}\nGradient draw 1, pixel (2, 4), channel 3 differs."
+                )
+            }
+        ]
+    )
+    failed = _supported(
+        "textureProjOffset",
+        group="texture-functions",
+        linked=host,
+        unrun=[f"on {host}, {failure['unrun']}"],
+    )
+    linked = failed | {"unrun": []}
+    passed = linked | {"runtime": host}
+
+    def scan(native, output):
+        return _rows(
+            _row(native, language="glsl", direction="input"),
+            _row(output, language="glsl"),
+        )
+
+    both = scan(failed, failed)
+    (finding,) = both.findings
+    assert finding.key == f"probe/glsl/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/glsl/{side}/function/textureProjOffset"
+        for side in ("input", "output")
+    }
+    issue = _issue(finding)
+    assert not _plan(both, issue)
+    assert not _plan(scan(passed, linked), issue)
+    assert not _plan(scan(passed, passed | {"runtime": "vulkan-lavapipe"}), issue)
+    (closed,) = _plan(scan(passed, passed), issue)
+    assert closed.kind == "close"
+
+
 def test_a_failed_native_mat4_keeps_all_six_target_measurements_together():
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "hlsl", "slang", "spirv", "wgsl")
@@ -790,6 +833,12 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ),
         ("stage", "fragment", PIXELS),
         ("graphics", "front-facing", PIXELS),
+        ("graphics", "conservative-depth", "native fragment tree lacks depth_greater"),
+        (
+            "graphics",
+            "invariant-position",
+            "native vertex tree lacks invariant gl_Position",
+        ),
         ("control-flow", "discard", PIXELS),
         ("stage", "vertex", VERTICES),
         ("graphics", "vertex-index", VERTICES),
@@ -1051,6 +1100,10 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
         ),
         ("vertex-index", "its native probe returned incomplete vertex feedback"),
         ("vertex-index", VERTICES + "\nunrelated diagnostic"),
+        ("vertex-index", "native vertex tree lacks invariant gl_Position"),
+        ("conservative-depth", "native vertex tree lacks invariant gl_Position"),
+        ("invariant-position", "native fragment tree lacks depth_greater"),
+        ("invariant-position", "native vertex tree lacks invariant gl_Position\nextra"),
         ("vertex-index", PIXELS),
         ("vertex-index", GEOMETRY),
         (
@@ -1613,19 +1666,24 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
     assert finding.key == f"pair-check/wgsl/runtime/{other}"
 
 
-def _mask_failure():
+def _operator_failure(name="unsigned-comparison"):
+    if name == "unsigned-division":
+        expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    else:
+        expected, rule = "0x40c00000", "comparison mask"
     return _supported(
-        "unsigned-comparison",
+        name,
         category="operator",
         unrun=[
             "on vulkan-lavapipe, its native probe diverged from the expected output\n"
-            "the native unsigned-comparison wrote 0x40800000 at word 3, "
-            f"expected 0x40c00000 (comparison mask, reference {'a' * 64})"
+            f"the native {name} wrote 0x40800000 at word 3, "
+            f"expected {expected} ({rule}, reference {'a' * 64})"
         ],
     )
 
 
-def test_one_hlsl_reference_preserves_each_blocked_comparison_until_measured():
+@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "rust", "slang", "spirv", "wgsl")
 
@@ -1637,13 +1695,12 @@ def test_one_hlsl_reference_preserves_each_blocked_comparison_until_measured():
             )
         )
 
-    failed = _mask_failure()
+    failed = _operator_failure(name)
     initial = scan(*[failed] * len(targets))
     (finding,) = initial.findings
     assert finding.key == f"pair-check/hlsl/runtime/{host}"
     assert items_of(finding.body) == {
-        f"runtime/{host}/hlsl/{target}/operator/unsigned-comparison"
-        for target in targets
+        f"runtime/{host}/hlsl/{target}/operator/{name}" for target in targets
     }
     issue = _issue(finding)
     assert not _plan(initial, issue)
@@ -1651,13 +1708,11 @@ def test_one_hlsl_reference_preserves_each_blocked_comparison_until_measured():
     assert unseen.kind == "edit" and unseen.key == finding.key
     assert items_of(unseen.body) == items_of(issue.body)
     # The only remaining failing target retains the original report key.
-    passed = _supported("unsigned-comparison", category="operator", runtime=host)
+    passed = _supported(name, category="operator", runtime=host)
     partial = [passed] * (len(targets) - 1)
     (edited,) = _plan(scan(*partial, failed), issue)
     assert edited.kind == "edit" and edited.key == finding.key
-    assert items_of(edited.body) == {
-        f"runtime/{host}/hlsl/wgsl/operator/unsigned-comparison"
-    }
+    assert items_of(edited.body) == {f"runtime/{host}/hlsl/wgsl/operator/{name}"}
     assert not _plan(scan(*partial), issue)
     assert not _plan(scan(*partial, passed | {"runtime": ""}), issue)
     assert not _plan(scan(*partial, passed | {"runtime": "d3d12-warp"}), issue)
@@ -1665,8 +1720,9 @@ def test_one_hlsl_reference_preserves_each_blocked_comparison_until_measured():
     assert closed.kind == "close"
 
 
-def test_comparison_causes_and_compiler_errors_stay_separate():
-    failed = _mask_failure()
+@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+def test_operator_causes_and_compiler_errors_stay_separate(name):
+    failed = _operator_failure(name)
     reason = failed["unrun"][0]
 
     def keys(*features):
@@ -1684,7 +1740,7 @@ def test_comparison_causes_and_compiler_errors_stay_separate():
         reason.replace("a" * 64, "b" * 64),
         reason.replace("word 3", "word 4"),
         reason.replace("40800000", "40800001"),
-        reason.replace("40c00000", "40c00001"),
+        reason.replace("expected 0x4", "expected 0x5"),
     ):
         assert keys(failed, failed | {"unrun": [changed]}) == {
             "pair-check/gles/runtime/vulkan-lavapipe",
@@ -1694,10 +1750,17 @@ def test_comparison_causes_and_compiler_errors_stay_separate():
         "pair-check/hlsl/runtime/vulkan-lavapipe",
         "pair-check/wgsl/runtime/vulkan-lavapipe",
     }
+    other = (
+        "unsigned-comparison" if name == "unsigned-division" else "unsigned-division"
+    )
+    wrong_rule = _operator_failure(other)["unrun"][0].replace(other, name)
+    assert keys(failed | {"unrun": [wrong_rule]}) == {
+        "pair-check/gles/runtime/vulkan-lavapipe"
+    }
 
 
 def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
-    failed = _mask_failure()
+    failed = _operator_failure()
     diagnosed = set()
     probes.rows(
         coverage_report(_row(failed, language="hlsl")), "o/r", diagnosed=diagnosed
@@ -1715,7 +1778,7 @@ def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
 
 
 def test_comparison_group_needs_a_direct_vulkan_source_and_a_complete_proof():
-    failed = _mask_failure()
+    failed = _operator_failure()
     reason = failed["unrun"][0]
 
     def checker(feature, source="hlsl"):

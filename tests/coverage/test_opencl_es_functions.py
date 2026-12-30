@@ -25,7 +25,7 @@ def _members(name):
     }
     argument = "int" if name == "as_float" else "float"
     result = {"as_int": "int", "as_uint": "uint"}.get(name, "float")
-    arity = 2 if name in {"step", "distance"} else 1
+    arity = 3 if name == "fma" else 2 if name in {"step", "distance"} else 1
     group = {"step": "common", "distance": "geometric"}.get(name, "math")
     spelling = "roundEven" if name == "rint" else name
     f = Feature(
@@ -178,3 +178,111 @@ def test_native_function_words_detect_missing_stores_and_changed_payloads():
             assert "Word 19" in mutated.detail
         assert not reference.runtime and "native probe diverged" in reference.unrun
         assert not unsafe.runtime and "indexing" in unsafe.unrun
+
+
+def test_fma_requires_all_three_inputs_and_a_single_rounding():
+    import numpy as np
+
+    from tools.coverage import opencl_from_gles
+
+    cl, es = _members("fma")
+    assert gles_from_opencl.matches(cl, es)
+    assert not opencl_from_gles.matches(es, cl)
+    for feature in (cl, es):
+        bad = replace(
+            feature,
+            signature=replace(feature.signature, params=feature.signature.params[:2]),
+        )
+        arguments = (bad, es) if feature == cl else (cl, bad)
+        assert not gles_from_opencl.matches(*arguments)
+
+    source = probes.build(cl, "opencl").source
+    check = gles_opencl_functions.ternary_bounded
+    body = source.split("uint i = get_global_id(0);")[1]
+    assert check(body)
+    for bad in ("fin[i + 3u]", "fin[i + i]", "fin[i + 2u]++", "*(&fin[i + 2u])"):
+        assert not check(body.replace("fin[i + 2u]", bad))
+
+    (x,), words = gles_opencl_functions.samples("fma")
+    # These small dyadics fit exactly in binary64, including the sum.
+    a, b, c = (x[i : i + 64] for i in range(3))
+    fused = (a.astype(np.float64) * b + c).astype(np.float32)
+    split = a * b + c
+    np.testing.assert_array_equal(words, fused.view(np.uint32))
+    assert words[[0, 32]].tolist() == [0xB2800000, 0x32800000]
+    assert np.flatnonzero(split != fused).tolist() == [0, 32]
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PoCL and llvmpipe"
+)
+def test_fma_reports_the_original_es_readback_even_when_the_driver_splits(tmp_path):
+    from tools.coverage import linking
+
+    cl, es = _members("fma")
+    probe = probes.build(cl, "opencl")
+    assert validators.validate("opencl", probe.source, "compute", probe.entry).accepted
+    row = pairs.run_pair(cl, "opencl", "gles", es)
+    assert execution.executable(row) and row.sources[0] == probe.source, row
+    src, out = row.sources
+    store = "outp[i] = r;"
+    assert store in out
+    # Keep the exact compiled program. Observe it independently of the
+    # comparison so the expected verdict tracks a driver that does fuse.
+    raw, identity = linking._link_chunk(
+        "opengles",
+        [
+            {
+                "id": 0,
+                "feature": "fma",
+                "opencl_pair": out,
+                "inputs": ["fin"],
+                "output": "float",
+                "first_binding": 0,
+            }
+        ],
+        tmp_path / "raw",
+    )
+    assert identity == gles_from_opencl.DEVICES[1]
+    got = raw[0]["words"]
+    _, words = gles_opencl_functions.samples("fma")
+    assert len(got) == len(words)
+    changes = [i for i, w in enumerate(words) if w != got[i]]
+
+    def changed(value):
+        return replace(row, sources=(src, out.replace(store, f"outp[i] = {value};")))
+
+    # All intermediates of this rearrangement are exact for the test inputs.
+    correct = changed("(a0 - 1.0) * a1 + (a1 + a2)")
+    bad = changed("a0")
+    unsafe = replace(row, sources=(src, out.replace("i + 2u", "i + 3u")))
+    wrong_native = src.replace("fma(a0, a1, a2)", "a0")
+    assert wrong_native != src
+    both = replace(
+        bad,
+        direct=replace(row.direct, source=wrong_native),
+        sources=(wrong_native, bad.sources[1]),
+    )
+    verified, used = execution.run(
+        [row, correct, bad, unsafe, both], gles_from_opencl.RUNTIME
+    )
+    assert set(used) == set(gles_from_opencl.DEVICES)
+    actual, good, wrong, missing, reference = verified
+    for item in (actual, good, wrong):
+        assert item.runtime == gles_from_opencl.RUNTIME, item
+    assert actual.sources == row.sources
+    if changes:
+        assert all(i in (0, 32) and got[i] == 0 for i in changes)
+        i = changes[0]
+        assert actual.outcome == "wrong" and execution.DIVERGED in actual.detail, actual
+        assert (
+            f"Word {i}: expected 0x{words[i]:08x}, got 0x{got[i]:08x}" in actual.detail
+        )
+    else:
+        assert actual.outcome == "supported", actual
+    assert good.outcome == "supported", good
+    assert wrong.outcome == "wrong" and "Word 0:" in wrong.detail, wrong
+    assert not missing.runtime and "indexing" in missing.unrun, missing
+    assert (
+        not reference.runtime and "native probe diverged" in reference.unrun
+    ), reference
