@@ -81,12 +81,27 @@ def _holds_narrow(program) -> bool:
     return False
 
 
+def _is_laid_out_as_metal(program) -> bool:
+    """Whether a block has MSL's layout, whose ``float3`` is longer than in any layout of GLSL."""
+    return any(
+        attribute.name == "buffer_layout"
+        and getattr(attribute.arguments[0], "name", "") == "metal"
+        for struct in program.structs
+        if is_buffer_reference(struct)
+        for attribute in struct.attributes
+        if attribute.arguments
+    )
+
+
 def legalize_buffer_references(program, target) -> None:
     """Refuse the buffer references ``program`` uses for a ``target`` without them, and drop the unused ones."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode):
         return
-    if target in _TARGETS and not (target in _NARROWED and _holds_narrow(program)):
+    if target in _TARGETS and not (
+        target in _NARROWED
+        and (_holds_narrow(program) or _is_laid_out_as_metal(program))
+    ):
         return
     names = {struct.name for struct in program.structs if is_buffer_reference(struct)}
     if not names:

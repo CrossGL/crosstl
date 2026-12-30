@@ -349,6 +349,8 @@ METAL_ATTRIBUTE_SEMANTICS = {
 METAL_INTERPOLATION_SEMANTICS = {
     "center_perspective": "smooth",
     "center_no_perspective": "noperspective",
+    # Written by :mod:`..vertex_values`; MSL has a type for it.
+    "pervertex": "pervertex",
     "centroid_perspective": "centroid",
     "centroid_no_perspective": "noperspective @centroid",
     "sample_perspective": "sample",

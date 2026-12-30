@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.conformance.corpus import checks
 
 HIT = """struct [raypayload] Payload { float4 color : read(caller) : write(anyhit, closesthit); };
 RWStructuredBuffer<float3> outp : register(u0);
@@ -84,6 +85,11 @@ def _translate(tmp_path, source, target, stage, suffix=".hlsl"):
     path = tmp_path / f"corners{suffix}"
     path.write_text(source)
     code = crosstl.translate(str(path), backend=target, format_output=False)
+    if target == "metal":
+        (tmp_path / "out.metal").write_text(code)
+        verdict = checks.check(tmp_path / "out.metal", "metal", ["compute"])
+        assert verdict["verdict"] in {"accepted", "unavailable"}, verdict.get("log")
+        return code
     # Ray tracing stages are SPIR-V 1.4, and a ray query needs less.
     if target == "directx":
         _check_hlsl(tmp_path, code, stage)
@@ -160,11 +166,62 @@ def test_spirv_corners_reach_hlsl(tmp_path):
     assert hlsl.count("TriangleObjectPositions()") == 6
 
 
-def test_other_uses_of_the_array_are_refused_in_hlsl(tmp_path):
-    source = GLSL_HIT.replace(
-        "void main() { color = gl_HitTriangleVertexPositionsEXT[1]; }",
-        "vec3 first(vec3 p[3]) { return p[0]; }\n"
-        "void main() { color = first(gl_HitTriangleVertexPositionsEXT); }",
+WHOLE = """vec3 first(vec3 p[3]) { return p[0]; }
+vec3 corner(int i) { return gl_HitTriangleVertexPositionsEXT[i]; }
+void main() {
+    vec3 p[3] = gl_HitTriangleVertexPositionsEXT;
+    color = first(gl_HitTriangleVertexPositionsEXT) + corner(2) + p[1];
+}
+"""
+
+
+def test_the_array_as_an_argument_is_a_copy_in_hlsl(tmp_path):
+    source = GLSL_HIT[: GLSL_HIT.index("void main()")] + WHOLE
+    code = _translate(tmp_path, source, "directx", "rchit", ".rchit")
+    for number in range(3):
+        read = f"[{number}] = TriangleObjectPositions().p{number};"
+        assert f"crossgl_triangle_corners{read}" in code and f" p{read}" in code
+    assert "first(crossgl_triangle_corners)" in code
+
+
+def test_a_metal_hit_shader_reads_the_primitive_data(tmp_path):
+    source = GLSL_HIT[: GLSL_HIT.index("void main()")] + WHOLE
+    code = _translate(tmp_path, source, "metal", "rchit", ".rchit")
+    assert "const device packed_float3* vertex_positions;" in code
+    assert "return float3(crossgl_ray.vertex_positions[i]);" in code
+    assert "first(crossgl_triangle_corners)" in code
+    assert "gl_HitTriangle" not in code
+
+
+def test_a_metal_any_hit_shader_takes_the_primitive_data(tmp_path):
+    body = "if (gl_HitTriangleVertexPositionsEXT[1].x > 0.5) { ignoreIntersectionEXT; }"
+    source = GLSL_HIT.replace("color = gl_HitTriangleVertexPositionsEXT[1];", body)
+    parameter = (
+        "const device packed_float3* crossgl_vertex_positions [[primitive_data]]"
     )
-    with pytest.raises(ValueError, match="the hit triangle's vertex positions"):
-        _translate(tmp_path, source, "directx", "rchit", ".rchit")
+    code = _translate(tmp_path, source, "metal", "rahit", ".rahit")
+    assert parameter in code
+    assert "crossgl_incoming.vertex_positions = crossgl_vertex_positions;" in code
+    source = GLSL_HIT.replace("gl_HitTriangleVertexPositionsEXT[1]", "vec3(0.0)")
+    assert "[[primitive_data]]" not in _translate(
+        tmp_path, source, "metal", "rahit", ".rahit"
+    )
+
+
+@pytest.mark.parametrize("source, suffix", [(HIT, "rchit"), (QUERY, "comp")])
+def test_hlsl_corners_reach_metal(tmp_path, source, suffix):
+    code = _translate(tmp_path, source, "metal", suffix)
+    assert "TriangleObjectPositions" not in code
+    if suffix == "comp":
+        assert "query.get_committed_primitive_data())[index]" in code
+        assert "query.get_candidate_primitive_data())[index]" in code
+    else:
+        assert "float3(crossgl_ray.vertex_positions[2])" in code
+
+
+def test_a_ray_query_fills_an_array_in_metal(tmp_path):
+    code = _translate(tmp_path, GLSL_QUERY, "metal", "comp", ".comp")
+    for number in range(3):
+        for state in ("candidate", "committed"):
+            read = f"cgl_ray_query_{state}_triangle_vertex_position(q, {number});"
+            assert f"p[{number}] = {read}" in code

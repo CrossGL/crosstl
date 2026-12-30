@@ -697,7 +697,9 @@ def _workgroup_programs(feature, target, probe):
     native = (
         gles_opencl_exchange.companion(feature.name, probes.DIALECTS[language])
         if feature.name in gles_opencl_shared.GROUPS
-        else gles_opencl_ids.larger_group(probe, language)
+        else gles_opencl_ids.larger_group(
+            probe, language, swizzle=feature.name == "swizzle"
+        )
     )
     if not native:
         return (), "missing native workgroup or address"

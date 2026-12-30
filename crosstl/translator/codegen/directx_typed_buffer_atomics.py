@@ -50,6 +50,11 @@ from .image_access_contracts import (
     image_atomic_result_kind_mismatch,
 )
 
+# Functions of vectors and matrices that compute a value and do nothing else.
+_VECTOR_FUNCTIONS = frozenset(
+    {"cross", "determinant", "faceforward", "reflect", "refract", "transpose"}
+)
+
 
 class DirectXTypedBufferAtomicMixin:
     """Typed buffer atomic members of ``HLSLCodeGen``."""
@@ -1183,6 +1188,7 @@ class DirectXTypedBufferAtomicMixin:
                     and (
                         (name == "buffer_load" and len(arguments) == 2)
                         or is_pure_callee(str(name))
+                        or name in _VECTOR_FUNCTIONS
                     )
                     and not self.hlsl_function_name_is_shadowed(name)
                 ):

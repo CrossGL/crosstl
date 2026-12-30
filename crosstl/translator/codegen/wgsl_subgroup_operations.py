@@ -192,8 +192,10 @@ def wgsl_wave_operation(codegen, node):
     operation = node.operation
     args = list(node.arguments)
     builtin = WGSL_WAVE_BUILTIN_INPUTS.get(operation)
-    if builtin is not None and args:
-        _refuse(operation, "it takes no operands")
+    if builtin is not None:
+        if args:
+            _refuse(operation, "it takes no operands")
+        builtin = codegen.input_builtin_name(builtin)
     if operation in {"WaveGetLaneIndex", "WaveGetLaneCount"}:
         return builtin
     if operation == "WaveIsFirstLane":
@@ -236,8 +238,7 @@ def wgsl_wave_operation(codegen, node):
                 function = "subgroupShuffle"
             else:
                 function = "subgroupShuffle"
-                lanes = [
-                    "((subgroup_invocation_id & 4294967292u) | " f"({lanes[0]} & 3u))"
-                ]
+                invocation = codegen.input_builtin_name("subgroup_invocation_id")
+                lanes = [f"(({invocation} & 4294967292u) | ({lanes[0]} & 3u))"]
         return back(f"{function}({', '.join([text, *lanes])})")
     _refuse(operation, "WGSL has no subgroup built-in function for it")

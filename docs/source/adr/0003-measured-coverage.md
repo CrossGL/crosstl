@@ -127,6 +127,13 @@ independently computes the small quotient and remainder, adding 16 only for a
 negative signed input. A raster row without a repeated sample keeps its original
 inputs.
 
+Unsigned wraparound reads the full sum, product and difference through four
+exact 24-bit integers. The first component preserves the old answer on all
+sixteen inputs. The remaining components expose the low 24 bits of each of
+the product and difference, and the remaining high bits. The compute rows
+use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
+input. The host computes each result modulo 2³² before checking every word.
+
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
 Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
@@ -292,6 +299,17 @@ at least its memory classes and scope before the translated store. For example, 
 memory fence covers atomic counters too. A missing native operation or an unrecognized tree
 leaves the check unmeasured. This compile check confers no additional device coverage.
 
+For these six direct GLSL ES functions, llvmpipe must also run the original one-invocation
+program and its translation, then a separate two-invocation exchange and its translation.
+Each lane publishes through shared memory, a coherent buffer, a coherent unsigned image
+or an atomic counter. The memory fence must precede an unconditional workgroup barrier.
+The host checks both operations in glslang's full tree before dispatching a known schedule.
+It checks the zero stores, exchanged words, image or counter contents, input buffers and
+unused words. The input round trip currently widens `memoryBarrierAtomicCounter()` to
+`memoryBarrier()`. The direct output must retain the original counter fence.
+The exchange tests the resulting behavior in one workgroup. It cannot establish
+ordering between workgroups or prove that removing the fence alone would change a value.
+
 The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
 `OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
 SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
@@ -310,6 +328,12 @@ wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+The direct desktop GLSL `barrier()` rows check the same published word on OpenGL llvmpipe.
+The host checks the shader text handed to the driver for a single publisher and an unconditional
+workgroup barrier before the read. A Vulkan replay checks the compiled SPIR-V instead.
+An incorrect native word leaves the comparison unmeasured even if both shaders agree.
+A translation missing the rendezvous is withheld. Only a verified native readback on the
+same device can establish that failure, which earns no execution credit.
 For the direct GLSL ES `barrier()` rows, llvmpipe runs this exchange twice with different inputs.
 Both programs must link in the same ES context. The host requires a single in-bounds publisher
 and an unconditional barrier before any shared read. It checks every word, the input and the

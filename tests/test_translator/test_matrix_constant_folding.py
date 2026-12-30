@@ -243,8 +243,9 @@ def test_a_function_that_returns_a_matrix_is_no_constructor(tmp_path):
         " return mat2(b, a, d, c); } const mat2 M = f(1.0, 2.0, 3.0, 4.0);"
         " RWStructuredBuffer<float> o; compute { void main() { o[0] = M[0].x; } } }"
     )
-    with pytest.raises(ValueError, match="Cannot lower call to 'f' to SPIR-V"):
-        _raw_spirv(tmp_path, program)
+    buffers = [("f", [0.0])]
+    (written,) = kernel_values(tmp_path, program, "vulkan", buffers, 1, suffix=".cgl")
+    assert [*written] == [2.0]
 
 
 def test_spirv_matrix_output_assembles_and_validates(tmp_path):

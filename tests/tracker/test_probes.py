@@ -1222,6 +1222,57 @@ def test_gles_counter_report_requires_a_confirmed_mismatch(reason):
 TRANSLATED = INVALID.replace("its native probe", "the translation")
 
 
+def test_matrix_keeps_a_failed_check_beside_an_independent_wrong_result():
+    mixed = "vulkan-lavapipe-to-webgpu-vulkan"
+    name = "specialization-array-size"
+    source = _supported(name, category="compute", runtime=mixed)
+    wrong = {
+        **source,
+        "outcome": "wrong",
+        "detail": (
+            f"on {mixed}, the translation computes different results from the native probe\n64 output words differ."
+        ),
+        "unrun": [TRANSLATED],
+    }
+
+    def scan(feature, **fields):
+        return _matrix(_runtime_cell("wgsl", feature, source="glsl") | fields)
+
+    (same_check,) = scan(dict(source, unrun=[TRANSLATED])).findings
+    dual = scan(wrong)
+    assert dual.findings == [same_check]
+    assert same_check.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert items_of(same_check.body) == {
+        f"runtime/vulkan-lavapipe/glsl/wgsl/compute/{name}"
+    }
+    assert "--runtimes vulkan-lavapipe " in same_check.body
+    assert f"runtime/{mixed}/glsl/wgsl/compute/{name}" in dual.observed
+    issue = _issue(same_check)
+    assert _plan(dual, issue) == []
+    assert _plan(scan(source), issue) == []
+    (close,) = _plan(scan(dict(source, runtime="vulkan-lavapipe")), issue)
+    assert close.kind == "close"
+
+    for unverified in (
+        scan(wrong, executed=0),
+        scan(wrong, executions={mixed: 2}),
+        scan(dict(wrong, runtime="vulkan-lavapipe")),
+        scan(dict(wrong, detail="the target compiler rejects this shader")),
+        scan(dict(wrong, runtime_failures={"vulkan-lavapipe": "timeout"})),
+        scan(dict(wrong, unrun=[TRANSLATED, f"on {mixed}, timeout"])),
+        scan(
+            dict(
+                wrong,
+                unrun=[
+                    "on vulkan-lavapipe, its native probe did not run (driver-rejected)"
+                ],
+            )
+        ),
+    ):
+        assert not unverified.findings
+        assert _plan(unverified, issue) == []
+
+
 def test_invalid_reference_spirv_follows_the_source_checker_across_targets():
     reason = INVALID.replace(
         "invalid layout", "error: line 33: Invalid explicit layout decorations"
@@ -1676,6 +1727,8 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
 def _operator_failure(name="unsigned-comparison"):
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    elif name == "unsigned-wraparound":
+        expected, rule = "0x4b512dfd", "wrapped sum, product and difference"
     else:
         expected, rule = "0x40c00000", "comparison mask"
     return _supported(
@@ -1689,7 +1742,9 @@ def _operator_failure(name="unsigned-comparison"):
     )
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+)
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "rust", "slang", "spirv", "wgsl")
@@ -1727,7 +1782,9 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
     assert closed.kind == "close"
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name", ["unsigned-comparison", "unsigned-division", "unsigned-wraparound"]
+)
 def test_operator_causes_and_compiler_errors_stay_separate(name):
     failed = _operator_failure(name)
     reason = failed["unrun"][0]
@@ -1763,6 +1820,16 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
     wrong_rule = _operator_failure(other)["unrun"][0].replace(other, name)
     assert keys(failed | {"unrun": [wrong_rule]}) == {
         "pair-check/gles/runtime/vulkan-lavapipe"
+    }
+    # The last written word is part of the reference. A write into the
+    # output guard does not prove that the same operation failed.
+    length = 256 if name == "unsigned-wraparound" else 64
+    last = failed | {"unrun": [reason.replace("word 3", f"word {length - 1}")]}
+    guard = failed | {"unrun": [reason.replace("word 3", f"word {length}")]}
+    assert keys(last, last) == {"pair-check/hlsl/runtime/vulkan-lavapipe"}
+    assert keys(guard, guard) == {
+        "pair-check/gles/runtime/vulkan-lavapipe",
+        "pair-check/glsl/runtime/vulkan-lavapipe",
     }
 
 

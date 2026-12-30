@@ -113,6 +113,7 @@ from . import (
     float_results,
     gles_compute,
     gles_from_opencl,
+    gles_shared,
     gles_vulkan,
     glsl_opencl_desktop,
     half_words,
@@ -462,6 +463,14 @@ def executable(result: Result) -> bool:
         return host.accepts(result)
     if not result.into and (host := _DIRECT.get(result.feature.language)):
         return host.accepts(result)
+    if (
+        result.feature.language == "glsl"
+        and result.feature.name == "barrier"
+        and not result.into
+        and (THREADS != 64 or not _glsl_barrier(result))
+    ):
+        # Never fall through to an unchecked launch of a different exchange.
+        return False
     native = input_buffers(result.sources[0])
     if not native or not set(_SCALAR_INPUTS.values()).issuperset(native):
         return False
@@ -1673,6 +1682,37 @@ def _assembly_environment(language: str, source: str) -> str:
     return target
 
 
+def _glsl_barrier(result: Result) -> bool:
+    """Only the two direct GLSL rows use this one-publisher workgroup."""
+    return (
+        not result.into
+        and not result.reference
+        and result.direction in ("input", "output")
+        and result.feature == gles_shared.DESKTOP_BARRIER
+    )
+
+
+def _workgroup_order(
+    result: Result, source: str, text: str, *, desktop: bool
+) -> bool | None:
+    """OpenGL checks the submitted source. Vulkan also checks the compiled ordering."""
+    glsl = _glsl_barrier(result)
+    if glsl:
+        # On replay through Vulkan the GLSL still identifies the single in-bounds
+        # publisher. On OpenGL the driver may need the lowered version directive.
+        schedule = gles_shared.barrier_schedule(
+            text if desktop else source, desktop=True
+        )
+        if desktop or schedule is None:
+            return schedule
+    compiled = workgroup_barrier.synchronized(
+        text, _spirv_buffers(text)[0], THREADS, operation=result.feature.name
+    )
+    if glsl and compiled != schedule:
+        return None
+    return compiled
+
+
 def _execute(
     language: str,
     chunk: list[tuple[int, Result]],
@@ -1897,7 +1937,11 @@ def _execute(
             continue
         word_reference = dst_reference or half_reference or matrix_reference
         dxil_barrier = None
-        if lanes.checked_group_barrier(result.feature):
+        glsl_exchange = _glsl_barrier(result)
+        if glsl_exchange or lanes.checked_group_barrier(result.feature):
+            desktop = (
+                glsl_exchange and runs_as == "glsl" and runtime == "opengl-llvmpipe"
+            )
             warp = (
                 runs_as == "hlsl"
                 and runtime == "d3d12-warp"
@@ -1905,7 +1949,7 @@ def _execute(
                 and result.feature.language == "hlsl"
             )
             vulkan = runs_as == "spirv" and runtime == "vulkan-lavapipe"
-            if not (warp or vulkan) or result.reference:
+            if not (warp or vulkan or desktop) or result.reference:
                 skipped[index] = "the shared word exchange needs its direct reference"
                 continue
             word_reference = workgroup_barrier.reference(
@@ -1927,14 +1971,12 @@ def _execute(
                 )
             else:
                 native, translated = (
-                    workgroup_barrier.synchronized(
-                        text,
-                        _spirv_buffers(text)[0],
-                        THREADS,
-                        operation=result.feature.name,
-                    )
-                    for text in texts
+                    _workgroup_order(result, source, text, desktop=desktop)
+                    for source, text in zip(result.sources, texts)
                 )
+                if glsl_exchange and native is None:
+                    skipped[index] = "cannot verify the native GLSL workgroup exchange"
+                    continue
                 if not native:
                     skipped[index] = cannot_verify
                     continue
@@ -2234,10 +2276,14 @@ def _judge(
         and result.feature.language == "hlsl"
         and lanes.checked_group_barrier(result.feature)
     )
-    lost_barrier = (
-        rebound == LOST_BARRIER
-        and (via_spirv or (result.feature.language == "spirv" and not result.into))
-        and lanes.checked_group_barrier(result.feature)
+    glsl_exchange = _glsl_barrier(result)
+    desktop = glsl_exchange and not via_spirv
+    lost_barrier = rebound == LOST_BARRIER and (
+        glsl_exchange
+        or (
+            (via_spirv or (result.feature.language == "spirv" and not result.into))
+            and lanes.checked_group_barrier(result.feature)
+        )
     )
     withheld = rebound and (
         lost_barrier
@@ -2249,6 +2295,15 @@ def _judge(
         return replace(result, unrun=f"the harness recorded no run of {role}")
     if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
+    if glsl_exchange:
+        host = "opengl-llvmpipe" if desktop else "vulkan-lavapipe"
+        for role, record in (("native", native), ("translated", translated)):
+            if (
+                record
+                and record["outcome"] == "preserved"
+                and not workgroup_barrier.verified(record, f"{index:05d}-{role}", host)
+            ):
+                return replace(result, unrun=f"missing verified {role} GLSL exchange")
     if dxil:
         for role, record in (("native", native), ("translated", translated)):
             if record["outcome"] == "preserved" and (
@@ -2294,6 +2349,7 @@ def _judge(
     if lost_barrier:
         if translated is not None or (
             not dxil
+            and not glsl_exchange
             and not workgroup_barrier.verified(
                 native, f"{index:05d}-native", "vulkan-lavapipe"
             )
@@ -2310,9 +2366,10 @@ def _judge(
                 else "workgroup"
             )
         )
+        code = "GLSL" if desktop else "DXIL" if dxil else "SPIR-V"
         detail = (
             f"{where}, the translation {LOST_BARRIER}\n"
-            f"The native exchange matched every lane. The translated {'DXIL' if dxil else 'SPIR-V'} lacks a "
+            f"The native exchange matched every lane. The translated {code} lacks a "
             f"{memory} memory barrier between the write and read, so it was not dispatched."
         )
         # Only the native shader ran. Keep the diagnostic and replay host
