@@ -22,6 +22,7 @@ from tools.coverage import (
     gles_fragments,
     gles_image_functions,
     gles_images,
+    gles_qualifiers,
     gles_samplers,
     gles_shared,
     ir,
@@ -588,7 +589,11 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
         *gles_feedback.STAGES.values(),
     ):
         if name in probes and probe.category == probes[name]:
-            return message == mismatch and not detail
+            if detail:
+                return False
+            return message == mismatch or message == gles_qualifiers.NATIVE_MISSING.get(
+                name
+            )
     if name in gles_atomics.OPERATIONS:
         return probe.category == "function" and message in {
             "native atomic update differs from the expected words",

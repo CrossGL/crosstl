@@ -41,7 +41,7 @@ def test_feedback_needs_one_known_position_input(name):
     assert execution.executable(row)
     assert not execution.executable(replace(row, into="glsl"))
     for changes in (
-        dict(name="invariant-position"),
+        dict(name="unknown-position"),
         dict(language="glsl"),
         dict(category="resource"),
         dict(stage="geometry"),
