@@ -12,6 +12,9 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
+from crosstl.translator.codegen.metal_codegen import MetalCodeGen
+from crosstl.translator.codegen.metal_threadgroup_forwarding import _storage_uses
 
 STAGE_BLOCK = """shader S {
     compute {
@@ -120,6 +123,60 @@ def _translate(tmp_path, source, language="cgl"):
 
 def _kernel(code):
     return code[code.index("kernel void") :]
+
+
+def test_repeated_threadgroup_lookups_skip_only_absent_words(monkeypatch):
+    generator = MetalCodeGen()
+    body = A.BlockNode(
+        [
+            A.IdentifierNode("hit"),
+            A.VariableNode("local", A.PrimitiveType("int")),
+            A.IdentifierNode("local"),
+            "raw[i] = record->field;",
+        ]
+    )
+    function = A.FunctionNode("helper", A.PrimitiveType("void"), [], body)
+    exact = generator.node_uses_identifier
+    scans = []
+
+    def record(node, name):
+        if node is body:
+            scans.append(name)
+        return exact(node, name)
+
+    monkeypatch.setattr(generator, "node_uses_identifier", record)
+    names = ("hit", "missing", "raw", "local", "record->field", "field", "absent")
+    uses = _storage_uses(generator, names)
+    for name in names:
+        assert uses(function, name) == exact(body, name)
+    # A mention of a local is not a reference to the shared variable.
+    assert not exact(body, "local")
+    assert scans == ["hit", "raw", "local", "record->field", "field"]
+
+    # A later pass must see edits to the same body.
+    body.statements.append(A.IdentifierNode("missing"))
+    fresh = _storage_uses(generator, names)
+    assert not fresh(function, "absent")
+    assert fresh(function, "missing")
+
+
+def test_a_single_shared_variable_uses_only_the_direct_search(monkeypatch):
+    generator = MetalCodeGen()
+    function = A.FunctionNode(
+        "helper", A.PrimitiveType("void"), [], A.BlockNode([A.IdentifierNode("tile")])
+    )
+    monkeypatch.setattr(
+        "crosstl.translator.codegen.metal_threadgroup_forwarding.mentioned_words",
+        pytest.fail,
+    )
+    assert _storage_uses(generator, ["tile"])(function, "tile")
+
+
+def test_unused_groupshared_variables_do_not_change_the_kernel(tmp_path):
+    extra = "".join(f"groupshared int scratch{i}[8];\n" for i in range(12))
+    before = _translate(tmp_path, PROGRAM_SCOPE, "hlsl")
+    after = _translate(tmp_path, extra + PROGRAM_SCOPE, "hlsl")
+    assert before == after
 
 
 def test_stage_block_shared_storage_is_a_threadgroup_reference_parameter(tmp_path):
