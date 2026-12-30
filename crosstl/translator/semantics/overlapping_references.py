@@ -254,17 +254,17 @@ class _Calls(ScopedWalker):
 
     def _moving_pointers(self, function):
         """The names of pointer variables that may point at something else later."""
-        moving, declared = set(), set()
+        moving = set()
         for node in iter_subtree_nodes(function.body):
-            if isinstance(node, A.VariableNode):
-                (moving if node.name in declared else declared).add(node.name)
-            elif isinstance(node, A.AssignmentNode):
+            if isinstance(node, A.AssignmentNode):
                 moving.add(getattr(node.target, "name", None))
             elif isinstance(node, A.UnaryOpNode) and node.operator in _MOVES:
                 moving.add(getattr(node.operand, "name", None))
         return moving
 
     def visit_declaration(self, node):
+        # A block before this one may have had a pointer of this name. :mod:`.pointed_locals` renames those in scope.
+        self.pointers.pop(node.name, None)
         if not isinstance(node.var_type, A.PointerType) or node.name in self.moving:
             return
         found = _pointee(node.initial_value, self.pointers, self.scope)

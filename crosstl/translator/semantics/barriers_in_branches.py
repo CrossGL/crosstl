@@ -18,12 +18,17 @@ in WGSL it is an error (WGSL section 15.2, "Uniformity"). CUDA's ``__syncthreads
     workgroupBarrier();
     if (taken) { sum += shared[at + 1]; }
 
+A branch that returns behind its barrier takes what follows it as its ``else``.
+
 A loop around a barrier runs as often for every invocation, so its header must have one value in the workgroup and must
 not depend on what the branch computes. So must the value that a ``switch`` around a barrier tests. The invocations
-outside the branch only wait. A branch stays as it is if its
-condition has one value in the workgroup, if a function it calls holds the barrier, or if a statement leaves it. So do
-the branches of a function that returns early and has subgroup operations in HLSL and GLSL output: the software
-subgroups converge its exits together with the barriers in the branches behind them.
+outside the branch only wait. A function called there that holds a barrier gets a copy for every invocation that is
+told which ones took the branch, as one behind an early return does (:mod:`.exits_before_barriers`). A branch stays as
+it is if its condition has one value in the workgroup or if a statement leaves it. So do the branches of a function
+that returns early and has subgroup operations in HLSL and GLSL output: the software subgroups converge its exits
+together with the barriers in the branches behind them.
+
+The branches of an ``if`` with an ``else`` that holds a barrier as well follow each other, each with its own flag.
 
 WGSL has no barriers of a subgroup, so there the whole workgroup waits in their place. One that orders no memory, as
 ``simdgroup_barrier(mem_flags::mem_none)``, has no effect that a program could see, and WGSL output leaves it out.
@@ -35,13 +40,18 @@ from .. import ast as A
 from .builtin_input_reads import stage_entries
 from .exits_before_barriers import (
     _LOOPS,
+    ROUNDS,
     SOFTWARE_SUBGROUPS,
 )
 from .exits_before_barriers import TARGETS as _WITHOUT_EXITS
 from .exits_before_barriers import (
     _branches,
+    _declare_beside,
+    _exit_names,
+    _Exits,
     _expression,
     _is_shared,
+    _loop_header,
     _names,
     _nodes,
     _Program,
@@ -50,13 +60,16 @@ from .exits_before_barriers import (
     _root,
     _statements,
     _Uniformity,
+    _Unproven,
     _uses_subgroups,
     _written,
+    drop_uncalled,
     workgroup_parameters,
 )
 from .hub_types import call_name, iter_functions
 from .rewrite import child_values, clone
 from .static_locals import zero_value
+from .uneven_loop_rounds import declare_rounds, loop_in_rounds
 
 __all__ = ["share_barriers_in_branches"]
 
@@ -84,12 +97,23 @@ def share_barriers_in_branches(
     if not kernels:
         return 0
     facts = _Program(program, target)
+    # A program with a name of its own for it keeps its uneven loops.
+    facts.counts_rounds = target == "wgsl" and not any(
+        getattr(node, "name", None) == ROUNDS for node in program.walk()
+    )
+    if facts.counts_rounds:
+        facts.branching |= facts.looping
     functions = None
     uniformity = {} if align_exits else None
     changed = 0
     if share and not facts.initial_sync.isdisjoint(facts.branching):
         functions = workgroup_parameters(facts, kernels)
         changed = _share_branches(facts, functions, target, uniformity)
+        for origin, function in facts.added:
+            _declare_beside(program, origin, function)
+        drop_uncalled(program, [origin for origin, _ in facts.added])
+        if changed and facts.counts_rounds:
+            declare_rounds(program)
     if align_exits:
         # A branch rewrite moves barriers and can introduce new calls and
         # declarations. Share the scan only when every body stayed intact.
@@ -124,6 +148,7 @@ def _share_branches(facts, functions, target, uniformity):
         ):
             continue
         rewrite = _Branches(facts, function, uniform)
+        changed += rewrite.leaving(_statements(function.body))
         changed += rewrite.block(function.body)
         # opened() restores the original analysis after trying the branch
         # with all invocations. Only unchanged bodies can use it for exits.
@@ -156,12 +181,42 @@ class _Branches:
         self.values = None
         self.names = None
 
+    def leaving(self, statements):
+        """Rewrite the branches of a function's body that run a barrier and return; returns how many changed.
+
+        What follows such a branch is what the other invocations run, so it becomes the ``else`` of the branch.
+        """
+        changed = 0
+        for position in reversed(range(len(statements) - 1)):
+            statement = statements[position]
+            if (
+                not isinstance(statement, A.IfNode)
+                or any(_branches(statement)[1:])
+                or not self.facts.synchronizes(_statements(statement.then_branch))
+            ):
+                continue
+            whole = clone(statement)
+            body = _statements(whole.then_branch)
+            if not isinstance(body[-1], A.ReturnNode) or body[-1].value is not None:
+                continue
+            body.pop()
+            whole.else_branch = A.BlockNode(
+                [clone(later) for later in statements[position + 1 :]]
+            )
+            made = self.opened(whole, [*statements[:position], whole], position)
+            if made is not None:
+                statements[position:] = [made]
+                changed += 1
+        return changed
+
     def block(self, block):
         """Rewrite the statements of ``block``, outer branches first; returns how many branches changed."""
         changed, result = 0, []
         statements = _statements(block)
         for position, statement in enumerate(statements):
             made = self.opened(statement, statements, position)
+            if made is None and self.runs_unevenly(statement):
+                made = self.in_step(statement, statements, position)
             if made is None:
                 for inner in _lists(statement):
                     if inner and self.facts.synchronizes(inner):
@@ -192,21 +247,24 @@ class _Branches:
 
     def opened(self, statement, statements, position):
         """The block in place of the branch ``statement``, or ``None`` where it stays."""
-        parts = self.parts(statement)
-        if parts is None:
+        if not isinstance(statement, A.IfNode) or not any(
+            map(self.facts.synchronizes, _branches(statement))
+        ):
             return None
         # Straight-line barriers need neither uniformity analysis nor new names.
-        if self.values is None:
-            self.values = _Uniformity(self.facts, self.function, self.uniform)
-        if self.values.value(statement.condition):
+        self.analyze()
+        if all(
+            self.values.value(condition)
+            for condition in [statement.condition, *statement.else_if_conditions]
+        ):
             return None
-        if self.names is None:
-            self.names = (
-                _names(self.function.body) | self.values.locals | self.values.varying
-            )
-            self.names |= {p.name for p in self.function.parameters or []}
+        self.name()
+        parts = self.parts(statement)
+        if parts is None:
+            return self.chain(statement, statements, position)
         condition, branch, otherwise = parts
-        names, outside = set(self.names), self.values
+        names, outside, added = set(self.names), self.values, dict(self.facts.held)
+        count = len(self.facts.added)
         body = clone(branch)
         # Analyze the cloned body as though every invocation takes the
         # branches with barriers. Restore its nested statement lists before
@@ -229,10 +287,122 @@ class _Branches:
             )
             return A.BlockNode([flag, *made])
         except _Unreachable:
-            self.names = names
+            self.names, self.facts.held = names, added
+            del self.facts.added[count:]
             return None
         finally:
             self.values = outside
+
+    def analyze(self):
+        """Find the values that every invocation has in common, once for the function."""
+        if self.values is None:
+            self.values = _Uniformity(self.facts, self.function, self.uniform)
+
+    def name(self):
+        """Find the names that the function uses, once for the function."""
+        if self.names is None:
+            self.names = (
+                _names(self.function.body) | self.values.locals | self.values.varying
+            )
+            self.names |= {p.name for p in self.function.parameters or []}
+
+    def runs_unevenly(self, statement):
+        """Whether ``statement`` is a loop around a barrier that WGSL refuses, as invocations may leave it early."""
+        if (
+            not self.facts.counts_rounds
+            or not isinstance(statement, _LOOPS)
+            or not self.facts.synchronizes(statement.body)
+        ):
+            return False
+        self.analyze()
+        return not self.values.even_loop(statement)
+
+    def in_step(self, loop, statements, position):
+        """The block in place of ``loop`` that every invocation runs equally often, or ``None`` where it stays."""
+        self.name()
+        names, outside, added = set(self.names), self.values, dict(self.facts.held)
+        count = len(self.facts.added)
+        whole = clone(loop)
+        first = [whole.init] if getattr(whole, "init", None) is not None else []
+        # Which values the body has in common, if every invocation runs it.
+        statements[position] = A.BlockNode([*first, *_statements(whole.body)])
+        self.values = _Uniformity(self.facts, self.function, self.uniform)
+        self.computed, self.settled = set(), set()
+        try:
+            return A.BlockNode(self.rounds(whole, None))
+        except _Unreachable:
+            self.names, self.facts.held = names, added
+            del self.facts.added[count:]
+            return None
+        finally:
+            statements[position], self.values = loop, outside
+
+    def rounds(self, loop, taken):
+        """The statements that run ``loop`` in step, for the invocations that ``taken`` names or for all."""
+        if (
+            not self.facts.counts_rounds
+            or not isinstance(loop, (A.ForNode, A.WhileNode, A.DoWhileNode))
+            or self.facts.synchronizes(_loop_header(loop))
+            or _returns(loop.body)
+        ):
+            raise _Unreachable
+        whole = [*_loop_header(loop), *_statements(loop.body)]
+        computed = _computed(self.facts, whole) | set(_declared(whole))
+        counters = {
+            node.init.name
+            for node in _nodes(loop.body)
+            if isinstance(node, A.ForNode) and isinstance(node.init, A.VariableNode)
+        }
+        outside = self.computed
+        self.computed = outside | computed
+        self.values.varying |= computed - counters
+        try:
+            made = loop_in_rounds(loop, taken, self.unique, self.moved, self.guarded)
+            if made is None:
+                raise _Unreachable
+            return made
+        finally:
+            self.computed = outside
+
+    def chain(self, statement, statements, position):
+        """The branches of ``statement`` one after another, each for the invocations whose flag names it."""
+        names, outside, added = set(self.names), self.values, dict(self.facts.held)
+        count = len(self.facts.added)
+        whole = clone(statement)
+        statements[position] = A.BlockNode(
+            [A.BlockNode(body) for body in _branches(whole)]
+        )
+        self.values = _Uniformity(self.facts, self.function, self.uniform)
+        self.settle(statements[position])
+        try:
+            return A.BlockNode(self.arms(whole))
+        except _Unreachable:
+            self.names, self.facts.held = names, added
+            del self.facts.added[count:]
+            return None
+        finally:
+            statements[position], self.values = statement, outside
+
+    def arms(self, statement, taken=None):
+        """The branches of ``statement`` one after another, for the invocations that ``taken`` names or for all."""
+        first, last, *between = _branches(statement)
+        bodies = [first, *between, *([last] if last else [])]
+        conditions = [statement.condition, *statement.else_if_conditions, None]
+        flags, result = [], []
+        for condition in conditions[: len(bodies)]:
+            outside = [A.UnaryOpNode("!", A.IdentifierNode(flag)) for flag in flags]
+            within = [A.IdentifierNode(taken)] if taken else []
+            terms = [*within, *outside, *([condition] if condition else [])]
+            both = terms[0]
+            for term in terms[1:]:
+                both = A.BinaryOpNode(both, "&&", term)
+            flags.append(self.unique("taken"))
+            result.append(
+                A.VariableNode(flags[-1], A.PrimitiveType("bool"), initial_value=both)
+            )
+        for body, flag in zip(bodies, flags):
+            result.append(A.BlockNode(self.guarded(body, flag)))
+        return result
 
     def settle(self, body):
         """Find what ``body`` computes, and its variables that every invocation can compute as well.
@@ -313,7 +483,8 @@ class _Branches:
             raise _Unreachable  # The other branch means another variable of that name.
         close()
         for item in declared:
-            item.initial_value = zero_value(item.var_type)
+            if not isinstance(item.var_type, A.ArrayType):
+                item.initial_value = zero_value(item.var_type)
             item.qualifiers = [
                 q for q in item.qualifiers or [] if str(q) not in _CONSTANT
             ]
@@ -326,7 +497,11 @@ class _Branches:
             return [item]
         if isinstance(item, A.BlockNode):
             return [A.BlockNode(self.guarded(item.statements, taken))]
+        if isinstance(item, A.ExpressionStatementNode):
+            return [self.called(item, taken)]
         parts = self.parts(item)
+        if parts is None and isinstance(item, A.IfNode):
+            return [A.BlockNode(self.arms(item, taken))]
         if parts is not None:
             condition, branch, otherwise = parts
             inner = self.unique("taken")
@@ -346,7 +521,18 @@ class _Branches:
             for statements in _lists(item):
                 self.guard_case(statements, taken)
             return [item]
+        if isinstance(item, _LOOPS):
+            return [A.BlockNode(self.rounds(item, taken))]
         raise _Unreachable
+
+    def called(self, item, taken):
+        """The call ``item`` of a function that holds a barrier, for every invocation."""
+        held = _Exits(self.facts, self.function, self.values)
+        held.flag, held.indirect = taken, _exit_names(self.function)[1]
+        try:
+            return held._held_call(item)
+        except _Unproven:
+            raise _Unreachable from None
 
     def chooses(self, switch):
         """Whether every invocation can compute what ``switch`` tests and finds the same."""
@@ -441,7 +627,10 @@ def _is_movable(declaration):
     return (
         declared is not None
         and getattr(declared, "name", None) != "auto"
-        and not isinstance(declared, (A.PointerType, A.ReferenceType, A.ArrayType))
+        and not isinstance(declared, (A.PointerType, A.ReferenceType))
+        and not (
+            isinstance(declared, A.ArrayType) and declaration.initial_value is not None
+        )
     )
 
 

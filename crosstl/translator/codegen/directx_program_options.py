@@ -77,6 +77,7 @@ from .hlsl_vk_locations import validate_vulkan_points
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
 from .lane_symmetry import UNIFORM, LaneSymmetryAnalysis, SymmetryRules
 from .loop_induction import fixed_stride_loop_terminates, geometric_loop_terminates
+from .point_sprite_contracts import with_hlsl_point_sprites
 from .pointer_reinterpret import scalar_storage_layout
 from .relational_builtins import lower_relational_builtins
 from .stage_utils import (
@@ -675,6 +676,9 @@ class DirectXProgramOptionMixin:
         finally:
             self.hlsl_immutable_storage_names = frozenset()
         code = with_hlsl_fixed_samplers(code, fixed_samplers, ast)
+        code = with_hlsl_point_sprites(
+            code, ast, lambda program: self.stage_entry_names(program, target_stage)
+        )
         if records:
             code = with_metadata_precondition_header(code, records)
         if immutable:

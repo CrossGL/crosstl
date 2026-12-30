@@ -15,9 +15,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen import hlsl_private_pointer_variants as variants
-from crosstl.translator.codegen.directx_codegen import (
-    DirectXPrivatePointerParameterError,
-)
 from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_codegen.test_directx_codegen import (
     assert_directx_warnings_clean_if_available,
@@ -113,21 +110,19 @@ def test_unrecorded_call_keeps_the_default_backing(tmp_path):
     assert_directx_warnings_clean_if_available(generated, tmp_path, profile="cs_6_2")
 
 
-def test_indistinguishable_written_backings_are_refused(tmp_path):
-    # A helper that writes the record's bytes cannot work on a copy of them.
+def test_a_helper_that_writes_bytes_changes_the_record_and_the_array(tmp_path):
     body = (
         "    accumulate(plain, 1.0f, result);\n"
-        "    accumulate((thread uint8_t*)&w_local, 1.0f, result);"
+        "    accumulate((thread uint8_t*)&w_local, 1.0f, result);\n"
+        "    result[0] += w_local.wi[1];"
     )
     source = _source(body).replace("const thread uint8_t* w", "thread uint8_t* w")
     source = source.replace("{\n  for (int i", "{\n  w[1] = 9;\n  for (int i", 1)
-    path = tmp_path / "kernel.metal"
-    path.write_text(source, encoding="utf-8")
-    with pytest.raises(DirectXPrivatePointerParameterError) as error:
-        crosstl.translate(str(path), backend="directx")
-    assert error.value.reason == "indistinguishable-backing-variants"
-    assert error.value.function_name == "accumulate"
-    assert error.value.parameter_name == "w"
+    buffers = [("I", [0x08070605, 0xC80B0A09]), ("f", [0.0] * 4)]
+    options = {"narrow_buffer_layout": "source"}
+    values = kernel_values(tmp_path, source, "directx", buffers, 1, **options)[1]
+    # The second byte of ``plain`` and of both records is 9, also behind the calls.
+    assert list(values) == [17.0 + 2 * 9, 45.0, 27.0, 220.0]
 
 
 def test_a_record_view_and_an_array_share_one_helper(tmp_path):

@@ -47,6 +47,7 @@ from ..per_vertex_inputs import settle_per_vertex_inputs
 from ..placed_block_members import pad_placed_block_members
 from ..private_union_alignment import align_private_unions
 from ..push_constant_layouts import mark_push_constant_layouts
+from ..signed_system_value_members import read_signed_system_value_members
 from ..storage_blocks import normalize_spirv_storage_blocks
 from ..structured_layouts import StructuredLayoutUnsupportedError
 from ..unsized_arrays import legalize_unsized_arrays
@@ -117,6 +118,8 @@ def run(program, report, entry_point=None) -> None:
     normalize_spirv_storage_blocks(program, report.source, report.target)
     pad_placed_block_members(program, report.target)
     keep_subscripts(program, report.target)
+    # Reading a signed field for a compound store repeats its subscript. Keep any side effects first.
+    read_signed_system_value_members(program, report.target)
     lay_out_blocks_in_words(program, report.target)
     wrap_array_elements(program, report.target)
     split_block_increments(program, report.target)

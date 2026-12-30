@@ -25,6 +25,7 @@ from crosstl.translator.semantics.warp import (
     WarpLegalizer,
 )
 from tests.conformance import warp_cases
+from tests.test_translator.test_memory_views import _results
 
 EMULATING = ("metal", "directx", "opengl", "vulkan", "slang")
 
@@ -403,8 +404,6 @@ def test_multi_warp_glsl_validates(tmp_path):
 @pytest.mark.parametrize(
     "body",
     [
-        "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); } "
-        "else { v = __shfl_xor_sync(0xFFFFFFFF, v, 2); }",
         "for (int k = 0; k < v; k++) { v += __shfl_down_sync(0xFFFFFFFF, v, 1); }",
     ],
 )
@@ -413,6 +412,17 @@ def test_multi_warp_workgroup_refuses_at_lane_dependent_points(tmp_path, body, b
     # Warps may take different paths there, so not every invocation would reach the workgroup barrier.
     source = program(body, MULTI_WARP)
     assert refusal(tmp_path, source, backend) == "non-uniform-control-flow"
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "slang", "vulkan", "wgsl"])
+def test_two_branches_shuffle_one_after_the_other(tmp_path, target):
+    body = (
+        "if (i > 31u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); } "
+        "else { v = __shfl_xor_sync(0xFFFFFFFF, v, 2); }"
+    )
+    source = program(body, MULTI_WARP).replace("uniform int count;", "")
+    (data,) = _results(tmp_path, target, source, ".cgl", [list(range(64))])
+    assert data == [lane ^ (1 if lane > 31 else 2) for lane in range(64)]
 
 
 @pytest.mark.parametrize("backend", EMULATING + ("wgsl",))

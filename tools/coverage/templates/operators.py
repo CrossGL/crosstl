@@ -6,6 +6,7 @@ Mojo divides integers with ``//`` and has no matrices, and Rust converts with ``
 
 from __future__ import annotations
 
+from . import integer_outputs
 from .base import ABSENT, Template
 from .family import OPERATORS
 
@@ -33,9 +34,7 @@ def c_casts(unsigned: str) -> dict[str, Template]:
             f"{unsigned} a = ({unsigned})iin[i] | 2147483648u;\n"
             f"outp[i] = (float)((a >> 28u) + (({unsigned})iin[i] << 3u));"
         ),
-        "bitwise-logic": Template(
-            "int a = iin[i];\noutp[i] = (float)(((a & 6) | (a ^ 5)) + ~a);"
-        ),
+        "bitwise-logic": integer_outputs.bitwise("opencl"),
         "negation": Template("int a = -iin[i];\noutp[i] = -fin[i] + (float)a;"),
         "signed-comparison": Template(
             "int a = iin[i] - 8;\noutp[i] = (a < 3 ? 1.0f : 0.0f) + (a >= -2 ? 2.0f : 0.0f)"
@@ -64,7 +63,8 @@ def c_casts(unsigned: str) -> dict[str, Template]:
             f"outp[i] = (float)(int)fin[i] + (float)({unsigned})(fin[i] + 4.0f);"
         ),
         "integer-to-float": Template(
-            f"int a = iin[i] - 8;\noutp[i] = (float)a * 0.5f + (float)({unsigned})iin[i];"
+            f"int bias = 8 - (int)(({unsigned})iin[i] >> 31u) * 8;\n"
+            f"int a = iin[i] - bias;\noutp[i] = (float)a * 0.5f + (float)({unsigned})iin[i];"
         ),
         "signed-to-unsigned": Template(
             f"{unsigned} a = ({unsigned})(iin[i] - 8);\noutp[i] = (float)(a >> 28u) + (float)((int)a + 8);"
@@ -102,9 +102,7 @@ WGSL = {
     "unsigned-shift": Template(
         "let a = u32(iin[i]) | 2147483648u;\noutp[i] = f32((a >> 28u) + (u32(iin[i]) << 3u));"
     ),
-    "bitwise-logic": Template(
-        "let a = iin[i];\noutp[i] = f32(((a & 6) | (a ^ 5)) + ~a);"
-    ),
+    "bitwise-logic": integer_outputs.bitwise("wgsl"),
     "negation": Template("let a = -iin[i];\noutp[i] = -fin[i] + f32(a);"),
     "signed-comparison": Template(
         "let a = iin[i] - 8;\noutp[i] = select(0.0, 1.0, a < 3) + select(0.0, 2.0, a >= -2)"
@@ -134,7 +132,8 @@ WGSL = {
         "outp[i] = f32(i32(fin[i])) + f32(u32(fin[i] + 4.0));"
     ),
     "integer-to-float": Template(
-        "let a = iin[i] - 8;\noutp[i] = f32(a) * 0.5 + f32(u32(iin[i]));"
+        "let bias = 8 - i32(u32(iin[i]) >> 31u) * 8;\n"
+        "let a = iin[i] - bias;\noutp[i] = f32(a) * 0.5 + f32(u32(iin[i]));"
     ),
     "signed-to-unsigned": Template(
         "let a = u32(iin[i] - 8);\noutp[i] = f32(a >> 28u) + f32(i32(a) + 8);"
@@ -173,9 +172,7 @@ MOJO = {
     "unsigned-shift": Template(
         "var a = UInt32(iin[i]) | 2147483648\noutp[i] = Float32((a >> 28) + (UInt32(iin[i]) << 3))"
     ),
-    "bitwise-logic": Template(
-        "var a = iin[i]\noutp[i] = Float32(((a & 6) | (a ^ 5)) + ~a)"
-    ),
+    "bitwise-logic": integer_outputs.bitwise("mojo"),
     "negation": Template("var a = -iin[i]\noutp[i] = -fin[i] + Float32(a)"),
     "signed-comparison": Template(
         "var a = iin[i] - 8\noutp[i] = (Float32(1.0) if a < 3 else 0.0) + (Float32(2.0) if a >= -2 else 0.0)"
@@ -204,7 +201,8 @@ MOJO = {
         "outp[i] = Float32(Int32(fin[i])) + Float32(UInt32(fin[i] + 4.0))"
     ),
     "integer-to-float": Template(
-        "var a = iin[i] - 8\noutp[i] = Float32(a) * 0.5 + Float32(UInt32(iin[i]))"
+        "var bias = 8 - Int32(UInt32(iin[i]) >> 31) * 8\n"
+        "var a = iin[i] - bias\noutp[i] = Float32(a) * 0.5 + Float32(UInt32(iin[i]))"
     ),
     "signed-to-unsigned": Template(
         "var a = UInt32(iin[i] - 8)\noutp[i] = Float32(a >> 28) + Float32(Int32(a) + 8)"
@@ -238,9 +236,7 @@ RUST = {
     "unsigned-shift": Template(
         "let a = iin[i] as u32 | 2147483648;\noutp[i] = ((a >> 28) + ((iin[i] as u32) << 3)) as f32;"
     ),
-    "bitwise-logic": Template(
-        "let a = iin[i];\noutp[i] = (((a & 6) | (a ^ 5)) + !a) as f32;"
-    ),
+    "bitwise-logic": integer_outputs.bitwise("rust"),
     "negation": Template("let a = -iin[i];\noutp[i] = -fin[i] + a as f32;"),
     "signed-comparison": Template(
         "let a = iin[i] - 8;\noutp[i] = (if a < 3 { 1.0 } else { 0.0 }) + (if a >= -2 { 2.0 } else { 0.0 })"
@@ -270,7 +266,8 @@ RUST = {
         "outp[i] = fin[i] as i32 as f32 + (fin[i] + 4.0) as u32 as f32;"
     ),
     "integer-to-float": Template(
-        "let a = iin[i] - 8;\noutp[i] = a as f32 * 0.5 + iin[i] as u32 as f32;"
+        "let bias = 8 - ((iin[i] as u32) >> 31) as i32 * 8;\n"
+        "let a = iin[i] - bias;\noutp[i] = a as f32 * 0.5 + iin[i] as u32 as f32;"
     ),
     "signed-to-unsigned": Template(
         "let a = (iin[i] - 8) as u32;\noutp[i] = (a >> 28) as f32 + (a as i32 + 8) as f32;"

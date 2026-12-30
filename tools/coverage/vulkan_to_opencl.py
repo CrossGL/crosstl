@@ -6,10 +6,18 @@ import re
 from dataclasses import replace
 
 from . import gles_from_opencl as shared
-from . import lowering, opencl_compute, opencl_from_gles, opencl_named, validators
+from . import (
+    lowering,
+    opencl_compute,
+    opencl_from_gles,
+    opencl_named,
+    opencl_spirv,
+    scalar_operators,
+    validators,
+)
 from .model import PAIR
 
-LANGUAGES = ("glsl", *opencl_named.LANGUAGES)
+LANGUAGES = ("glsl", "spirv", *opencl_named.LANGUAGES)
 DEVICES = ("vulkan-lavapipe", opencl_compute.RUNTIME)
 RUNTIME = "-to-".join(DEVICES)
 NOT_SELECTED = "The Vulkan reference and translated PoCL device were not both selected"
@@ -28,7 +36,7 @@ def matches(feature, partner):
     )
 
 
-def _layout(source):
+def _layout(source, name=""):
     """Only known storage blocks at set zero, with a private word per invocation."""
     names = opencl_from_gles._inputs(source)
     if names not in (["fin"], ["iin"], ["fin", "iin"]):
@@ -48,15 +56,27 @@ def _layout(source):
         and not re.search(
             r"\b(?:buffer|uniform|layout|shared|uin)\b|#|/\*|//|\\", prelude + body
         )
-        and shared._per_invocation(body)
+        and shared._per_invocation(scalar_operators.block_stores(body, name))
     )
 
 
 def _inputs(row):
     language = row.feature.language
+    if language == "spirv":
+        return opencl_from_gles._inputs(row.direct.glsl_source)
     if language == "glsl":
         return opencl_from_gles._inputs(row.sources[0])
-    return opencl_named.inputs(language, row.sources[0])
+    return opencl_named.inputs(language, row.sources[0], row.feature.name)
+
+
+def _interface(row):
+    if row.feature.language == "spirv":
+        return _layout(row.direct.glsl_source, row.feature.name) and bool(
+            opencl_spirv.bindings(row.sources[0], _inputs(row))
+        )
+    if row.feature.language == "glsl":
+        return _layout(row.sources[0], row.feature.name)
+    return bool(_inputs(row))
 
 
 def accepts(row):
@@ -68,11 +88,7 @@ def accepts(row):
         and len(row.sources) == 2
         and shared._construct(row.feature)
         and shared.original(row)
-        and (
-            _layout(row.sources[0])
-            if row.feature.language == "glsl"
-            else bool(_inputs(row))
-        )
+        and _interface(row)
     )
 
 
@@ -104,6 +120,7 @@ def _case(index, row, root, capture):
     path = root / f"{identity}.spvasm"
     path.write_text(assembly)
     inputs, initial = shared._inputs(_inputs(row), row.feature.name)
+    count = shared._count(row.feature.name)
 
     def check(_, words):
         matched = bool(shared._expected(row.feature, words))
@@ -118,8 +135,8 @@ def _case(index, row, root, capture):
             rule=f"native {language} scalar result",
             inputs=inputs,
             out_dtype=np.uint32,
-            out_count=execution.THREADS,
-            out_init=initial[: execution.THREADS],
+            out_count=count,
+            out_init=initial[:count],
             check=check,
             group=1,
             threads=execution.THREADS,
@@ -200,15 +217,19 @@ def run(items, root):
     available = {
         lang
         for lang in {row.feature.language for _, row in items}
-        if lowering.can_lower(lang)
+        if lowering.can_lower("glsl" if lang == "spirv" else lang)
     }
     runnable = []
     for index, row in items:
         language = row.feature.language
-        if language in available:
+        if language == "spirv" and not validators.available("spirv"):
+            yield index, replace(
+                row, unrun=f"on {DEVICES[0]}, spirv-as or spirv-val is unavailable"
+            )
+        elif language in available:
             runnable.append((index, row))
         else:
-            compiler = validators.TOOLS[language]
+            compiler = validators.TOOLS["glsl" if language == "spirv" else language]
             yield index, replace(
                 row, unrun=f"on {DEVICES[0]}, {compiler} or spirv-dis is unavailable"
             )
@@ -244,7 +265,11 @@ def compare(batch, native, path, devices):
                 "translation": row.sources[1],
                 "inputs": _inputs(row),
             }
-            if row.feature.language in opencl_named.LANGUAGES:
+            if row.feature.language == "spirv":
+                job["spirv_order"] = opencl_spirv.bindings(
+                    row.sources[0], job["inputs"]
+                )
+            elif row.feature.language in opencl_named.LANGUAGES:
                 job["named"] = row.feature.language
             jobs.append((index, row.feature.name, "", job))
     if jobs:
