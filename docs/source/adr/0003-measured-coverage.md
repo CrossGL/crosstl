@@ -569,12 +569,59 @@ For signed atomic AND, OR, XOR and exchange, each invocation updates its own pre
 and records the previous word 64 slots later. The host verifies both ranges independently.
 The two legacy spellings and the explicitly relaxed C11 calls test values without contention.
 These launches do not test synchronization between invocations.
+For probes with helper functions, types or constants before the kernel, the complete original
+program must match the source template. Both compilers receive the whole program. Each
+OpenCL program-scope constant reserves its original binding before the ES storage buffers,
+even when ES emits an ordinary constant. The host computes the first buffer slot from
+the original OpenCL declarations and checks every ES binding, name and element type.
 Only then does llvmpipe link and run the unmodified ES translation with the same inputs in a
 separate ES context. The input buffers and eight trailing guard words must remain intact.
 Every output bit counts, including the sign of zero. A result can therefore disagree with the
 original kernel even when the ES language permits the observed behavior. An unsupported layout,
 an absent driver or a failed reference check earns no execution. This comparison uses neither
 a target-language substitute for the original kernel nor the Vulkan execution cache.
+
+In the reverse direction, `opengles-llvmpipe-to-opencl-pocl` starts with the complete ES
+compute probe for an operator, control-flow construct or type. The buffer names and types
+in that source determine the OpenCL argument order. Before launching the translation, the
+host verifies the native 64 words on llvmpipe against the same independent definitions.
+A native discrepancy, including loss of a zero sign, leaves the comparison unmeasured
+with a reference diagnostic. PoCL runs only kernels with the expected argument types,
+one work-item per work-group and per-invocation buffer indexing. Each readback checks
+both the input buffers and the trailing guards. Either mixed runtime selects only its
+own direction. Selecting both devices allows both directions.
+
+The reverse vector checks retain the ES overload, including when the matrix selects
+a scalar OpenCL operation with the same semantic key. Both std430 and OpenCL arrays
+give each three-component vector a four-word stride. The checks compare all 192
+defined components, skip only the fourth padding word of each element and verify
+the eight guard words after the array. Bit transfers retain NaN payloads and signs.
+Rounding probes include exact ties, and `step` includes equal operands. The scalar
+`distance` result uses three-component differences with exactly representable lengths.
+
+For the unsigned ES atomic AND, OR, XOR and exchange probes, each invocation has a
+distinct preloaded word. The second 64-word region records the complement of the
+returned word. Both regions must match the independent host values. Before a launch
+PoCL must confirm that the size and alignment of `atomic_uint` match those of `uint`.
+These disjoint accesses measure values and do not establish ordering between lanes.
+
+The shared signed atomic compute probes have exactly one invocation per group.
+The source and translation each initialize a local integer from the same input.
+Every output must preserve the value returned by each operation and the final
+cell encoded in that invocation's float. Signed inputs exercise both sides of
+the min/max limits and both outcomes of compare-exchange. The host checks
+all inputs and eight trailing guards. These checks do not measure contention
+or ordering between invocations.
+
+The direct ES and OpenCL C workgroup comparisons require two launches in each
+direction. The original single-invocation group stays intact. A second native
+program changes only the group size and the address calculation before translation.
+Eight groups of four by two invocations cover 32 columns and two rows. The independent
+reference distinguishes local X from the linear index on row two and the group
+index from global X in every group. It checks the X dimensions of group size and
+group count as well. Each direct or helper probe needs both readbacks, all 64
+input and output words and eight untouched guards. Failed native checks and
+missing companions leave the existing cell unmeasured.
 
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host

@@ -48,6 +48,7 @@ from .wgsl_frexp_modf import (
 from .wgsl_generic_functions import (
     WGSLGenericFunctionSpecializer,
 )
+from .wgsl_global_declarations import constant_globals
 from .wgsl_helper_stages import helper_stage_names
 from .wgsl_matrix_inverse import (
     wgsl_matrix_inverse_helpers,
@@ -198,7 +199,9 @@ class WGSLProgramSectionMixin:
         self._enum_type_names = collect_enum_type_names(enums)
         self._enum_variant_constants = collect_enum_variant_constants(enums)
         constants, _ = split_global_specialization_constants(ast)
-        self._constant_values = self.constant_literal_values(constants)
+        self._constant_values = self.constant_literal_values(
+            [*constants, *constant_globals(ast)]
+        )
         self._stage_output_lowerings = self.stage_output_lowerings(
             ast, target_stage, structs
         )

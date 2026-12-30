@@ -219,7 +219,7 @@ def _pairs(
                 "validator": validators.TOOLS[target],
                 **_execution(
                     execution.runs_pair(source, target)
-                    or execution.gles_from_opencl.supports(source, target)
+                    or (source, target) in execution.DIRECT_PAIRS
                     or execution.stands_in(source, target)
                     or execution.webgl_pairs.supports(source, target),
                     group,

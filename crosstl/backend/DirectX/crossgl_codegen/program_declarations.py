@@ -420,7 +420,7 @@ class ProgramDeclarationMixin:
         array_suffix = self.format_array_suffixes(node)
         variable_type = self.map_variable_type(node)
         if variable_type.startswith(
-            "ConstantBuffer<"
+            ("ConstantBuffer<", "TextureBuffer<")
         ) and not self.is_vk_push_constant_global(node):
             # A block with HLSL's register packing, as a cbuffer is, even without a register annotation.
             code += f"    @ {BUFFER_LAYOUT_ATTRIBUTE}({HLSL_CBUFFER_LAYOUT})\n"

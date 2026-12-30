@@ -2076,7 +2076,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
     rename_entry_arguments(
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
-    separate_pointer_names(work)
+    separate_pointer_names(work, passed_arrays=True)
     shared_arrays = None
     if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
         shared_arrays = pass_workgroup_arrays(work)

@@ -18,17 +18,19 @@ from tools.coverage import (
     runner,
     validators,
 )
-from tools.coverage.model import Feature, Result
+from tools.coverage.model import DirectCompute, Feature, Result
 
 
 def _row(name="integer-arithmetic", category="operator"):
     feature = Feature("opencl", category, name, None)
+    probe = probes.build(feature, feature.language)
     return Result(
         feature,
         "pair",
         "supported",
         into="gles",
-        sources=(probes.build(feature, "opencl").source, "shader"),
+        direct=DirectCompute(feature, probe.source),
+        sources=(probe.source, "shader"),
     )
 
 
