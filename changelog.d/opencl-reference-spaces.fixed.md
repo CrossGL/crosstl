@@ -1,0 +1,1 @@
+OpenCL C output now names the global or local address space of scalar and vector output references when every call supplies the same kind of storage. These calls compile without the optional generic address space feature.

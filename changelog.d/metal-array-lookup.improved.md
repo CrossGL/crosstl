@@ -1,0 +1,1 @@
+- Metal files with many kernels that pass arrays by reference to templates, such as PyTorch's `Sort.metal`, are read faster. Each call looked for the array's declaration from the start of the file.

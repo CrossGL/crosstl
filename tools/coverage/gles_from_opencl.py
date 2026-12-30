@@ -10,6 +10,7 @@ from . import (
     gles_opencl_atomics,
 )
 from . import gles_opencl_buffers as records
+from . import gles_opencl_calls as calls
 from . import gles_opencl_functions
 from . import gles_opencl_ids as ids
 from . import gles_opencl_shared as exchanges
@@ -47,11 +48,14 @@ def _construct(feature):
 
 
 RESOURCES = records.GROUPS | uniforms.GROUPS
-COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.GROUPS | RESOURCES
+COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.LANE_PROBES | RESOURCES
 
 
 def _known(feature):
-    category = "resource" if feature.name in RESOURCES else "compute"
+    if feature.name in calls.GROUPS:
+        category = calls.category(feature.name)
+    else:
+        category = "resource" if feature.name in RESOURCES else "compute"
     return feature.name in COMPUTE and feature == Feature(
         feature.language, category, feature.name, None, group=COMPUTE[feature.name]
     )
@@ -124,6 +128,8 @@ def accepts(row):
             if not original(row) or native.count("__kernel ") != 1:
                 return False
             native = _entry(native)
+    if row.feature.name == "cross":
+        return original(row) and _interface(native, "cross") is not None
     layout = opencl_compute._interface(native)
     if row.feature.category == "function":
         return layout == gles_opencl_functions.layout(
@@ -151,7 +157,7 @@ def _interface(source, name, *, wide=False):
     if name in records.GROUPS:
         layout = records.LAYOUTS[name]
         return layout.inputs, layout.output
-    if name in exchanges.GROUPS:
+    if name in exchanges.LANE_PROBES:
         return (exchanges.input_name(name, wide),), "float"
     if name in gles_opencl_atomics.CELLS:
         return ("iin",), "float"
@@ -159,6 +165,18 @@ def _interface(source, name, *, wide=False):
         return ("fin",), "float"
     if name in gles_opencl_atomics.OPERATIONS:
         return ("iin",), "int"
+    if name == "cross":
+        # The scalar host has no float4 output route. Verify this specific
+        # probe before allocating the full four-word destination on ES.
+        kernel = opencl_compute._KERNEL.fullmatch(source)
+        if (
+            not wide
+            and kernel
+            and kernel[2] == "__global float* fin, __global float4* outp"
+            and gles_opencl_functions.cross_bounded(kernel[3], kernel=True)
+        ):
+            return gles_opencl_functions.layout(name)
+        return None
     return opencl_compute._interface(_entry(source))
 
 
@@ -169,6 +187,8 @@ def _count(name):
         return uniforms.UPLOADS * THREADS
     if name in records.GROUPS:
         return THREADS * records.LAYOUTS[name].words
+    if name == "cross":
+        return 4 * THREADS
     return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
 
 
@@ -195,7 +215,7 @@ def _inputs(names, name, *, wide=False, from_es=False):
         buffers, _ = gles_opencl_functions.samples(name)
     elif name in gles_opencl_atomics.CELLS:
         buffers = [gles_opencl_atomics.cell_samples(name)[0]]
-    elif name in exchanges.GROUPS:
+    elif name in exchanges.LANE_PROBES:
         buffers = [exchanges.samples(name, wide)[0]]
     elif name in ids.NAMES:
         buffers = [ids.samples(name, False)[0]]
@@ -219,7 +239,7 @@ def _expected(feature, values, *, wide=False):
         return np.array_equal(records.samples(feature.name)[1], values)
     if feature.name in gles_opencl_atomics.CELLS:
         return np.array_equal(gles_opencl_atomics.cell_samples(feature.name)[1], values)
-    if feature.name in exchanges.GROUPS:
+    if feature.name in exchanges.LANE_PROBES:
         return np.array_equal(exchanges.samples(feature.name, wide)[1], values)
     if feature.name in ids.NAMES:
         return np.array_equal(ids.samples(feature.name, wide)[1], values)
@@ -257,16 +277,21 @@ def reference(queue, source, name, *, wide=False, template=None):
             wide or not records.kernel(source, name, native=True)
         ):
             return {"unrun": "unverified native OpenCL storage layout or indexing"}
-        if name in exchanges.GROUPS and not exchanges.safe(
+        if name in exchanges.LANE_PROBES and not exchanges.safe(
             source, name, "opencl", wide, template, native=True
         ):
+            if name in calls.GROUPS:
+                return {"unrun": "unverified native OpenCL helper or stage"}
             return {"unrun": "unverified native OpenCL exchange"}
         if name in uniforms.GROUPS:
             if wide or not uniforms.layout.kernel(source, name, native=True):
                 return {"unrun": "unverified native OpenCL uniform layout or indexing"}
             result = uniforms.cl_launch(queue, source, name, native=True)
         else:
-            names, _ = _interface(source, name, wide=wide)
+            layout = _interface(source, name, wide=wide)
+            if layout is None:
+                return {"unrun": "unverified native OpenCL storage layout or indexing"}
+            names, _ = layout
             result = opencl_compute._dispatch(
                 queue,
                 source,
@@ -311,7 +336,7 @@ def dispatch(driver, identity, job):
         if not valid:
             return {"version": version, "wrong": execution.REBOUND}
         return _read_es(job, version)
-    if name in exchanges.GROUPS:
+    if name in exchanges.LANE_PROBES:
         if (
             job["first_binding"] != 0
             or output != "float"
@@ -325,6 +350,12 @@ def dispatch(driver, identity, job):
                 native=job.get("native", False),
             )
         ):
+            if name in calls.GROUPS:
+                if not job.get("native") and calls.rebound(
+                    source, name, job.get("template")
+                ):
+                    return {"version": version, "wrong": execution.REBOUND}
+                return {"unrun": "unverified ES helper or stage"}
             return {"unrun": "unverified ES workgroup or shared storage"}
         return _read_es(job, version)
     types = {"iin": "int", "fin": "float", "uin": "uint", "outp": output}
@@ -366,6 +397,8 @@ def dispatch(driver, identity, job):
         bounded = check.bounded
     elif job["feature"] in gles_opencl_atomics.OPERATIONS:
         bounded = gles_opencl_atomics.bounded
+    elif name == "cross":
+        bounded = gles_opencl_functions.cross_bounded
     elif job["feature"] in gles_opencl_functions.FUNCTIONS:
         bounded = gles_opencl_functions.bounded
     version_line = "#version 320 es\n" if job.get("native") else "#version 310 es\n"
@@ -517,7 +550,9 @@ def _launch(items, root, *, wide=False):
                 reason = record.get("unrun") or "no native OpenCL readback"
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
             elif not _expected(row.feature, record["words"], wide=wide):
-                kind = "storage" if row.feature.name in RESOURCES else "scalar"
+                kind = "storage" if row.feature.category == "resource" else "scalar"
+                if row.feature.name == "cross":
+                    kind = "vector"
                 yield i, replace(
                     row,
                     unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the {kind} probe.",

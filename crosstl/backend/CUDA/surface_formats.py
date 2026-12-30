@@ -648,7 +648,7 @@ class SurfaceByteOffsetMixin:
         """Divide ``other * factor`` by the element size, or return None."""
         if factor[0] == "bytes" and factor[1] == 0:
             return ("0", "atom")
-        other_text = grouped_operand(self, other)
+        other_text = grouped_operand(self, other, surface_offset=True)
         if factor[0] == "size":
             return (other_text, "atom")
         count = factor[1]

@@ -33,7 +33,11 @@ from tools.coverage import (
     report,
     runner,
 )
-from tools.coverage.report import execution_verdicts, timed_out
+from tools.coverage.report import (
+    execution_verdicts,
+    including_device_failures,
+    timed_out,
+)
 
 from .. import text
 from ..model import LABEL, MARKER, Finding, Issue, Scan, items_marker, make_key
@@ -289,13 +293,13 @@ def own_gaps(report: dict) -> list[tuple[dict, dict]]:
     sources: dict[str, dict] = defaultdict(dict)
     targets: dict[str, dict] = defaultdict(dict)
     for row in report["backends"]:
-        for feature in row.get("features") or []:
+        for feature in including_device_failures(row):
             if feature["outcome"] not in _GAPS or timed_out(row, feature):
                 continue
             name = (feature["category"], feature["name"])
             language = row["language"]
             if row["direction"] == "input":
-                sources[language][name] = feature
+                sources[language].setdefault(name, []).append(feature)
             elif row["direction"] == "output":
                 semantic = keyed.get((language, *name))
                 if semantic is not None:
@@ -309,7 +313,7 @@ def own_gaps(report: dict) -> list[tuple[dict, dict]]:
             source, target = cell["source"], cell["target"]
             semantic = keyed.get((source, *name))
             rows = (
-                (source, sources[source].get(name)),
+                *((source, gap) for gap in sources[source].get(name, ())),
                 *((target, gap) for gap in targets[target].get(semantic, ())),
             )
             if feature["outcome"] == "refused":
