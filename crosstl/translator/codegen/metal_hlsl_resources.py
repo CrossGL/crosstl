@@ -967,8 +967,9 @@ class MetalHlslResourceMixin:
         Each resource keeps its register number when that slot is free in the Metal
         namespace and otherwise takes the next free slot. Resources are visited in
         register-class order (b, t, u, s), then register number, so the mapping does
-        not depend on declaration order. Overlapping registers of the same class
-        remain errors.
+        not depend on declaration order. Two resources with one register remain an
+        error. An array may reach over the registers after its own: that is HLSL for
+        Vulkan, where DXC gives an array a single binding.
         """
         deferred = sorted(
             self.metal_deferred_register_bindings,
@@ -987,7 +988,7 @@ class MetalHlslResourceMixin:
                 f"register {register_class}",
                 0,
                 register_index,
-                count,
+                1,
                 name,
                 stage_scope=self.metal_source_binding_stage_scope(node),
             )

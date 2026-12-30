@@ -40,7 +40,6 @@ from .fragment_colour_outputs import (
     FragmentColourOutputUnsupportedError,
     name_fragment_colour_outputs,
 )
-from .fragment_rate_barycentrics import MetalBarycentricsUnsupportedError
 from .geometry_streams import GeometryStreamUnsupportedError
 from .glsl_mesh_stages import GlslMeshStageUnsupportedError
 from .half import HalfFloatUnsupportedError, legalize_half_floats
@@ -190,7 +189,6 @@ __all__ = [
     "IntersectionResultUnsupportedError",
     "IntrinsicOverloadAmbiguousError",
     "LocalStructUnsupportedError",
-    "MetalBarycentricsUnsupportedError",
     "MetalRayDispatchUnsupportedError",
     "MetalRuntimeTypeUnsupportedError",
     "NarrowIntegerUnsupportedError",

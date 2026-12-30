@@ -1,0 +1,2 @@
+- A vertex shader that writes the structure whose members the pixel shader reads with `GetAttributeAtVertex` gives valid GLSL, SPIR-V and WGSL. Its outputs became arrays of three.
+- HLSL and Slang output takes per-vertex arrays that the shader copies, passes to a function or indexes with a side effect.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from functools import lru_cache
 
 from .model import VOID, Feature, Signature
@@ -15,6 +16,7 @@ BARRIER = Feature(
     group="shader-invocation-control-functions",
     crossgl="barrier",
 )
+DESKTOP_BARRIER = replace(BARRIER, language="glsl")
 NO_BARRIER = "its native probe lacks workgroup synchronization before the shared read"
 WORD_MISMATCH = "The results differ from the published workgroup word."
 
@@ -114,14 +116,17 @@ def source(name, dialect):
     )
 
 
-def _layout(text, lanes, blocks):
+def _layout(text, lanes, blocks, *, desktop=False):
     """Verify the workgroup and storage blocks and remove the two emitted block styles."""
-    text = re.sub(r"^#version 3[12]0 es\n", "", text)
+    version = (
+        r"^#version (?:4[35]0 core|460)\n" if desktop else r"^#version 3[12]0 es\n"
+    )
+    text = re.sub(version, "", text)
     text = re.sub(r"^// Compute Shader$", "", text, flags=re.M)
     text = "".join(text.split())
+    precision = () if desktop else ("precisionhighpfloat;", "precisionhighpint;")
     for declaration in (
-        "precisionhighpfloat;",
-        "precisionhighpint;",
+        *precision,
         f"layout(local_size_x={lanes},local_size_y=1,local_size_z=1)in;",
     ):
         if text.count(declaration) != 1:
@@ -138,16 +143,16 @@ def _layout(text, lanes, blocks):
     return text
 
 
-def barrier_schedule(text):
+def barrier_schedule(text, *, desktop=False):
     """True for a synchronized exchange, False for a proven unguarded read, None otherwise.
 
     Require one publisher in bounds, unconditional synchronization and only
     private stores. A different publisher or tag, an omitted store or a
     one-word shift into the guard is safe for the readback to distinguish.
     """
-    if not re.match(r"^#version 3[12]0 es\n", text):
+    if not text.startswith("#version "):
         return None
-    body = _layout(text, 64, ((0, "uint", "uin"), (1, "uint", "outp")))
+    body = _layout(text, 64, ((0, "uint", "uin"), (1, "uint", "outp")), desktop=desktop)
     if body is None:
         return None
     match = re.fullmatch(

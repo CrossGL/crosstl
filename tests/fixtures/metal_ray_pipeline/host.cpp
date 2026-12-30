@@ -135,7 +135,8 @@ static void trace(uint flags, uint mask, uint offset, uint miss_index, float3 or
     }
     float weight = 1 - hit.barycentrics.x - hit.barycentrics.y;
     p.color = colors[hit.primitive + 10 * instance.user_id + 100 * hit.geometry].xyz * weight +
-              float3{float(kind), float(hit.instance), low};
+              float3{float(kind), float(hit.instance), low} +
+              instance.geometries[hit.geometry].primitives[hit.primitive].b * 0.25f;
     p.distance = closest;
     if (p.depth < 1) {
         ReferencePayload reflected{{0, 0, 0}, 0, p.depth + 1, 0};

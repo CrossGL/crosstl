@@ -2,6 +2,10 @@
 
 import math
 
+from . import scalar_operators
+
+WITNESSES = {"unsigned-wraparound": "witness1, witness2, witness3"}
+
 
 def _mask(*bits):
     return sum(int(bit) << i for i, bit in enumerate(bits))
@@ -123,7 +127,7 @@ def values(k, f):
         "matrix-vector-product": 1 + 3 * f,
         "matrix-product": (7 * k + 0.5 * k * k) + 2 * (1 + 9.5 * k),
         "vector-matrix-product": 8 * k + 4,
-        "unsigned-wraparound": k + 16 * ((k * 2654435761 >> 28) & 15) + 3840,
+        "unsigned-wraparound": scalar_operators.wrap_values(k),
         "operator-precedence": (
             ((((k + 3) * 4 & 60) ^ (2 * k)) | 1)
             + 64 * (17 - k + k // 2 * 3)

@@ -46,6 +46,7 @@ struct CrossGLRayState {
     uint instance_id;
     uint primitive_index;
     uint geometry_index;
+    const device packed_float3* vertex_positions;
     bool reported;
     float4 attributes[2];
     float4x3 object_to_world;
@@ -210,6 +211,7 @@ FLAGS    ray query(description.Origin, description.Direction, description.TMin, 
     state.geometry_index = hit.geometry_id;
     state.object_to_world = hit.object_to_world_transform;
     state.world_to_object = hit.world_to_object_transform;
+    state.vertex_positions = static_cast<const device packed_float3*>(hit.primitive_data);
     if (hit.type == intersection_type::triangle) {
         state.hit_kind = hit.triangle_front_facing ? 254u : 255u;
         state.attributes[0] = float4(hit.triangle_barycentric_coord, 0.0f, 0.0f);

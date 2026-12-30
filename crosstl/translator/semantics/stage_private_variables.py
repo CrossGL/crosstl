@@ -34,6 +34,7 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from .computed_constants import functions_without_constants, passes_a_built_array
 from .hub_types import call_name, iter_functions
 from .rewrite import child_slots, get_child
 from .static_locals import (
@@ -84,7 +85,9 @@ _DECLARED_FIRST_TARGETS = TARGETS - _HELPER_ONLY_TARGETS - {"slang", "cuda", "hi
 # Targets that write a private variable before the constant buffers its initializer may read.
 _BLOCKS_LAST_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 
-_SCALAR_NAMES = frozenset({"bool", "int", "uint", "float", "half", "double"})
+_SCALAR_NAMES = frozenset(
+    "bool int uint float half double f16 f32 f64 i8 i16 i32 i64 u8 u16 u32 u64".split()
+)
 _SIZED_SCALAR = re.compile(r"u?int(?:8|16|32|64)_t|float(?:16|32|64)_t")
 _PRIVATE_QUALIFIERS = frozenset({"static"})
 _CONSTANT_QUALIFIERS = frozenset({"const", "constant"})
@@ -248,6 +251,9 @@ def assign_global_values_in_entry_points(program, target) -> int:
 
     ``static const float2 texel = 1.0 / size;`` for a member ``size`` of a constant buffer is a constant only in HLSL:
     it becomes such a variable for every target.
+
+    Metal output writes the other initializers itself. Only one that passes an array it builds,
+    ``f(float[2](1.0, 2.0))``, needs a statement ahead of it, so such values move there.
     """
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode):
@@ -255,6 +261,7 @@ def assign_global_values_in_entry_points(program, target) -> int:
     constant_only = target in _CONSTANT_INITIALIZER_TARGETS
     # The other generators initialize a private variable where the entry point starts, but not a constant.
     constants_only = not constant_only and target not in _DECLARED_FIRST_TARGETS
+    passed_only = target in _HELPER_ONLY_TARGETS
     first = _first_functions(program)
     if not first:
         # Nothing in a library would set the values, so the generators answer for its initializers.
@@ -265,11 +272,11 @@ def assign_global_values_in_entry_points(program, target) -> int:
     }
     variables = getattr(program, "global_variables", None) or []
     aliases = _aliases(variables, {})
-    functions = {function.name for function in iter_functions(program)}
+    functions = functions_without_constants(program, target)
     # The names an initializer may read where it stands.
     readable = _constant_names(program)
     runtime = _runtime_names(program, readable)
-    if constants_only and not runtime:
+    if constants_only and not passed_only and not runtime:
         return 0
     if not constant_only:
         readable |= _module_names(program)
@@ -285,11 +292,15 @@ def assign_global_values_in_entry_points(program, target) -> int:
             and _is_private(variable, structs, aliases)
         ):
             continue
-        if not (constant and _names_any(value, runtime)) and (
+        reads_runtime = constant and _names_any(value, runtime)
+        if (
             constants_only
+            and not reads_runtime
             and not assignments
-            or not _reads_values(value, readable, functions)
+            and not (passed_only and passes_a_built_array(value))
         ):
+            continue
+        if not reads_runtime and not _reads_values(value, readable, functions):
             continue
         variable.initial_value = None
         variable.is_mutable = True

@@ -9,6 +9,7 @@ from __future__ import annotations
 from ...codegen.spirv_inline_requirements import INLINE_REQUIREMENT_ATTRIBUTES
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
+from ..argument_buffer_addresses import write_argument_buffer_addresses
 from ..array_pointer_parameters import point_array_parameters
 from ..atomic_counter_buffers import lower_atomic_counters
 from ..atomic_subtraction import add_negated_floats
@@ -53,6 +54,7 @@ from ..module_requirements import (
     refuse_execution_modes,
 )
 from ..narrow_float_atomics import add_narrow_floats_in_words
+from ..null_resources import lower_null_resource_tests
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import (
@@ -185,6 +187,9 @@ def run(program, report, entry_point=None) -> None:
     name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
     evaluate_writes_before_references(program, report.target, report.source)
+    lower_null_resource_tests(program, report.target)
+    if write_argument_buffer_addresses(program, report.target, report.source):
+        report.add_names(DESCRIPTOR_HEAPS)
     lower_descriptor_heaps(
         program,
         report.target,
