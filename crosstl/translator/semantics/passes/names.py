@@ -178,7 +178,7 @@ def run(program, report, entry_point=None) -> None:
         write_stored_values_as_assignments(program)
     name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
-    evaluate_writes_before_references(program, report.target)
+    evaluate_writes_before_references(program, report.target, report.source)
     lower_descriptor_heaps(
         program,
         report.target,

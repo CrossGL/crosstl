@@ -382,20 +382,10 @@ class WGSLValueSideEffectsMixin:
                 getattr(expr, "function", None)
             ) or contains_value_side_effect(getattr(expr, "named_arguments", None)):
                 self.reject_unordered_side_effect(expr)
-            arguments, saved = [], set()
-            for argument in expr.arguments:
-                for index, earlier in enumerate(expr.arguments[: len(arguments)]):
-                    if index in saved or conditional:
-                        continue
-                    if self.runs_too_early(argument, earlier):
-                        arguments[index] = self._saved_operand(
-                            expr, index, arguments[index], prelude
-                        )
-                        saved.add(index)
-                arguments.append(hoist(argument, prelude, conditional))
+            arguments = self.hoist_in_order(expr, expr.arguments, prelude, conditional)
             return replaced(expr, arguments=arguments)
         if isinstance(expr, ArrayLiteralNode):
-            elements = [hoist(item, prelude, conditional) for item in expr.elements]
+            elements = self.hoist_in_order(expr, expr.elements, prelude, conditional)
             return replaced(expr, elements=elements)
         if isinstance(expr, MemberAccessNode):
             return replaced(
@@ -407,6 +397,8 @@ class WGSLValueSideEffectsMixin:
             )
         if isinstance(expr, ArrayAccessNode):
             array_expr = hoist(expr.array_expr, prelude, conditional)
+            if not conditional:
+                array_expr = self.kept_indices(array_expr, expr.index_expr, prelude)
             index_expr = hoist(expr.index_expr, prelude, conditional)
             return replaced(expr, array_expr=array_expr, index_expr=index_expr)
         if isinstance(expr, CastNode):
@@ -414,6 +406,34 @@ class WGSLValueSideEffectsMixin:
                 expr, expression=hoist(expr.expression, prelude, conditional)
             )
         self.reject_unordered_side_effect(expr)
+
+    def hoist_in_order(self, expr, operands, prelude, conditional):
+        """The ``operands`` of ``expr`` with their side effects in ``prelude``, and the values that these change kept."""
+        lowered, saved = [], set()
+        for operand in operands:
+            for index, earlier in enumerate(operands[: len(lowered)]):
+                if index in saved or conditional:
+                    continue
+                if self.runs_too_early(operand, earlier):
+                    lowered[index] = self._saved_operand(
+                        expr, index, lowered[index], prelude
+                    )
+                    saved.add(index)
+            lowered.append(self.hoist_value_side_effects(operand, prelude, conditional))
+        return lowered
+
+    def kept_indices(self, place, later, prelude):
+        """``place`` with the values of its indices from before the side effects in ``later``: ``grid[i][i++]``."""
+        if isinstance(place, ArrayAccessNode):
+            inner = self.kept_indices(place.array_expr, later, prelude)
+            index = place.index_expr
+            if self.runs_too_early(later, index):
+                index = self._saved_operand(place, 1, index, prelude)
+            return replaced(place, array_expr=inner, index_expr=index)
+        if isinstance(place, MemberAccessNode):
+            inner = self.kept_indices(place.object_expr, later, prelude)
+            return replaced(place, object_expr=inner)
+        return place
 
     def hoist_comma_expression(self, expr, prelude, conditional):
         """Run the discarded operands of ``(a, b)`` as statements and return the hoisted ``b``."""
