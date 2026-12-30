@@ -20,6 +20,7 @@ from ..CudaAst import (
     InitializerListNode,
     UnaryOpNode,
 )
+from ..enumerator_names import declare_scoped_enumeration
 from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
 from ..local_reference_import import local_variable_type, referenced_object
@@ -180,6 +181,7 @@ class CudaImportDeclarationMixin:
         layouts = getattr(self, "emitted_buffer_layouts", None)
         if layouts is not None:
             layouts.alias(name, suffix.removeprefix(" : ") or "i32")
+        declare_scoped_enumeration(self.identifier_name_scopes, name, node)
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 
