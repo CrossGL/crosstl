@@ -1,15 +1,15 @@
 """Metal refuses the stages it cannot write as entry points, with a typed diagnostic.
 
-Metal has no geometry stage, and a tessellation control stage is neither HLSL's nor GLSL's if it takes parameters and
-names no patch-constant function. These stages must not come out as plain functions that no Metal pipeline can call. A
-domain stage becomes a ``[[patch]]`` post-tessellation vertex function (``test_metal_post_tessellation.py`` and
-``test_metal_glsl_tessellation.py``) and a hull or control stage a compute kernel
-(``test_metal_tessellation_control.py`` and ``test_metal_glsl_tessellation_control.py``).
+A tessellation control stage is neither HLSL's nor GLSL's if it takes parameters and names no patch-constant function. It
+must not come out as a plain function that no Metal pipeline can call. A domain stage becomes a ``[[patch]]``
+post-tessellation vertex function (``test_metal_post_tessellation.py`` and ``test_metal_glsl_tessellation.py``), a hull
+or control stage a compute kernel (``test_metal_tessellation_control.py`` and
+``test_metal_glsl_tessellation_control.py``) and a geometry stage a mesh function
+(``test_metal_geometry_stages.py``).
 """
 
 import pytest
 
-import crosstl
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.metal_stage_refusals import MetalStageUnsupportedError
 from crosstl.translator.diagnostics import TranslationDiagnostic
@@ -68,33 +68,39 @@ shader TessControl {
 }
 """
 
-HLSL_GEOMETRY = """
-struct VSOut { float4 pos : SV_Position; float3 color : COLOR0; };
-
-[maxvertexcount(3)]
-void main(triangle VSOut input[3], inout TriangleStream<VSOut> stream) {
-    for (int i = 0; i < 3; i++) {
-        stream.Append(input[i]);
-    }
-    stream.RestartStrip();
-}
-"""
-
 
 def parse(code):
     return Parser(Lexer(code).get_tokens()).parse()
 
 
+def geometry_function_without_a_stage():
+    """A program whose geometry entry is a function with the stage's qualifier, as programs built by hand have it."""
+    ast = parse(GEOMETRY)
+    (stage,) = (stage for key, stage in ast.stages.items() if key.value == "geometry")
+    stage.entry_point.qualifiers = ["geometry"]
+    ast.functions = [*(ast.functions or []), stage.entry_point]
+    ast.stages = {key: other for key, other in ast.stages.items() if other is not stage}
+    return ast
+
+
 @pytest.mark.parametrize(
-    ("code", "stage", "phrase"),
+    ("program", "stage", "phrase"),
     [
-        (GEOMETRY, "geometry", "Metal has no geometry stage"),
-        (TESSELLATION_CONTROL, "tessellation_control", "compute kernel"),
+        (
+            geometry_function_without_a_stage,
+            "geometry",
+            "Metal has no geometry stage",
+        ),
+        (
+            lambda: parse(TESSELLATION_CONTROL),
+            "tessellation_control",
+            "compute kernel",
+        ),
     ],
 )
-def test_metal_refuses_stage_without_metal_entry_point(code, stage, phrase):
+def test_metal_refuses_stage_without_metal_entry_point(program, stage, phrase):
     with pytest.raises(MetalStageUnsupportedError) as raised:
-        MetalCodeGen().generate(parse(code))
+        MetalCodeGen().generate(program())
     error = raised.value
     assert isinstance(error, TranslationDiagnostic)
     assert error.code == CODE
@@ -104,7 +110,7 @@ def test_metal_refuses_stage_without_metal_entry_point(code, stage, phrase):
     assert phrase in str(error)
 
     with pytest.raises(MetalStageUnsupportedError):
-        MetalCodeGen().generate_stage(parse(code), stage)
+        MetalCodeGen().generate_stage(program(), stage)
 
 
 def test_metal_emits_the_other_stages_of_a_program_with_a_geometry_stage():
@@ -117,39 +123,3 @@ def test_metal_emits_the_other_stages_of_a_program_with_a_geometry_stage():
     for code in (vertex, fragment):
         assert "Stream" not in code
         assert "geometry_main" not in code
-
-
-GLSL_GEOMETRY = """#version 450
-layout(points) in;
-layout(points, max_vertices = 1) out;
-layout(location = 0) in vec3 inColor[];
-layout(location = 0) out vec3 outColor;
-void main() {
-    outColor = inColor[0];
-    gl_Position = gl_in[0].gl_Position;
-    EmitVertex();
-    EndPrimitive();
-}
-"""
-
-
-@pytest.mark.parametrize(
-    ("name", "source", "stage"),
-    [
-        ("points.geom", GLSL_GEOMETRY, "geometry"),
-    ],
-)
-def test_glsl_stage_to_metal_is_a_typed_refusal(tmp_path, name, source, stage):
-    path = tmp_path / name
-    path.write_text(source)
-    with pytest.raises(MetalStageUnsupportedError) as raised:
-        crosstl.translate(str(path), backend="metal")
-    assert raised.value.stage == stage
-
-
-def test_hlsl_geometry_shader_to_metal_is_a_typed_refusal(tmp_path):
-    source = tmp_path / "expand.gs.hlsl"
-    source.write_text(HLSL_GEOMETRY)
-    with pytest.raises(TranslationDiagnostic) as raised:
-        crosstl.translate(str(source), backend="metal")
-    assert raised.value.code == CODE

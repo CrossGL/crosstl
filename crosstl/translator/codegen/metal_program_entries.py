@@ -55,6 +55,7 @@ from .metal_fragment_interlock import (
     canonicalize_rasterizer_ordered_types,
     lower_metal_fragment_interlocks,
 )
+from .metal_geometry_stages import lower_metal_geometry
 from .metal_interpolation_qualifiers import metal_interpolation_qualifier
 from .metal_invariant_position import metal_invariant_attribute_suffix
 from .metal_keyword_identifiers import (
@@ -456,6 +457,7 @@ class MetalProgramEntryMixin:
         validate_pointer_reinterpretation_target(ast, "metal")
         validate_recursion_free(ast, "metal")
         ast, target_stage = lower_metal_tessellation_control(ast, self, target_stage)
+        ast, target_stage = lower_metal_geometry(ast, self, target_stage)
         self.validate_supported_stage_types(ast, target_stage)
         ast = lower_metal_fragment_interlocks(ast)
         ast = rename_metal_keyword_members(ast)

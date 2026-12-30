@@ -1,0 +1,1 @@
+- Metal output writes geometry shaders from HLSL, GLSL, SPIR-V and CrossGL as mesh functions. One mesh threadgroup runs the shader for one input primitive, which it reads from the buffer `<entry>_input_points`, and writes the points or strips that the shader appends, with their layers, viewports and primitive numbers.
