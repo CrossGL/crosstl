@@ -3,7 +3,8 @@
 A constant is a pair of its value and its :class:`IntegerType`. The type decides the result: ``5u % -2`` is 5, because
 the usual arithmetic conversions make the divisor unsigned ([expr.arith.conv]), and ``(unsigned char)5 % -2`` is 1,
 because the promotion gives an ``int`` ([conv.prom]). ``long`` has 64 bits, as on 64-bit Linux. The value is ``None``
-where C++ defines none, as for ``4 / 0``. Its type still counts in ``N ? 4 / N : 1u``.
+where C++ defines none, as for ``4 / 0``, or where it is not known here. Its type still counts in ``N ? 4 / N : 1u``.
+The type is ``None`` where only the value is known, and no operator takes such a constant.
 """
 
 from __future__ import annotations
@@ -13,20 +14,42 @@ __all__ = [
     "INT",
     "IntegerType",
     "SIZE",
+    "TypedText",
     "UNSIGNED",
     "binary_result",
     "common_type",
     "converted",
+    "crossgl_integer_type",
     "integer_type",
+    "integer_type_name",
     "literal",
     "promoted",
     "unary_result",
+    "variable_type",
     "wrapped",
 ]
 
 
 class _NotConstant(Exception):
     """The expression has no value that is known here."""
+
+
+class TypedText(str):
+    """The value of a template parameter as text, with the type ``vtype`` that the parameter declares.
+
+    A literal has a type of its own: ``1u`` for an ``unsigned short`` would be an ``unsigned int``.
+    """
+
+    # Without a ``__dict__``, which the walks of a program take for a node.
+    __slots__ = ("vtype",)
+
+    def __new__(cls, text, vtype):
+        made = super().__new__(cls, text)
+        made.vtype = vtype
+        return made
+
+    def __getnewargs__(self):
+        return str.__str__(self), self.vtype
 
 
 class IntegerType(int):
@@ -64,7 +87,14 @@ _NAMED = {
     **{f"int{bits}_t": IntegerType(-bits) for bits in (8, 16, 32, 64)},
     **{f"uint{bits}_t": IntegerType(bits) for bits in (8, 16, 32, 64)},
 }
+_SPELLED = {8: "char", 16: "short", 32: "int", 64: "long"}
+_CROSSGL = {
+    "bool": BOOL,
+    **{f"i{bits}": IntegerType(-bits) for bits in (8, 16, 32, 64)},
+    **{f"u{bits}": IntegerType(bits) for bits in (8, 16, 32, 64)},
+}
 _KEYWORDS = frozenset({"char", "short", "int", "long", "signed", "unsigned"})
+_QUALIFIERS = frozenset({"const", "volatile", "constexpr", "static"})
 _COMPARISONS = {
     "==": lambda a, b: a == b,
     "!=": lambda a, b: a != b,
@@ -94,6 +124,24 @@ def integer_type(text):
     if "long" in words:
         bits = 64
     return IntegerType(bits if "unsigned" in words else -bits)
+
+
+def integer_type_name(kind):
+    """How C++ spells ``kind``."""
+    if kind == BOOL:
+        return "bool"
+    return f"{'signed' if kind.is_signed else 'unsigned'} {_SPELLED[kind.bits]}"
+
+
+def crossgl_integer_type(text):
+    """The integer type that CrossGL calls ``text``, or ``None``."""
+    return _CROSSGL.get(str(text).strip())
+
+
+def variable_type(text):
+    """The integer type of a variable that is declared as ``text``, or ``None``: a reference names its object."""
+    words = str(text).replace("&", " ").split()
+    return integer_type(" ".join(word for word in words if word not in _QUALIFIERS))
 
 
 def wrapped(value, kind):
@@ -147,6 +195,11 @@ def common_type(left, right):
     return max(left, right, key=lambda kind: kind.bits)
 
 
+def _require(*kinds):
+    if None in kinds:
+        raise _NotConstant
+
+
 def _result(value, kind):
     if kind.is_signed and not kind.holds(value):
         # An overflow is no constant expression ([expr.const]).
@@ -164,6 +217,7 @@ def binary_result(op, left, right):
         if a is None or b is None:
             return None, BOOL
         return int(bool(a) and bool(b) if op == "&&" else bool(a) or bool(b)), BOOL
+    _require(a_kind, b_kind)
     if op in ("<<", ">>"):
         kind = promoted(a_kind)
         if a is None or b is None or not 0 <= b < kind.bits:
@@ -197,6 +251,7 @@ def unary_result(op, operand):
     value, kind = operand
     if op == "!":
         return (None if value is None else int(not value)), BOOL
+    _require(kind)
     kind = promoted(kind)
     if op == "+" or value is None:
         return value, kind

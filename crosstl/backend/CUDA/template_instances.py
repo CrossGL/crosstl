@@ -60,12 +60,21 @@ from .array_extents import (
     _UNSIGNED_WORDS,
     IntegerConstants,
     fold_integer_constant,
+    integer_expression_type,
     integral_constant_declaration_value,
 )
 from .deduced_types import DeducedTypes, names_deduced_types
 from .function_constants import member_scope, resolve_function_constants
 from .function_templates import _split_top_level, template_parameters
-from .integer_types import integer_type
+from .integer_types import (
+    LONG,
+    SIZE,
+    UNSIGNED,
+    TypedText,
+    integer_type,
+    integer_type_name,
+    promoted,
+)
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .matrix_library import is_unused_library_template
 from .member_templates import MemberTemplates, member_templates
@@ -139,6 +148,10 @@ _TYPE_NAMES = frozenset(
 )
 # Text that names no template parameter: members and the parts of a built-in variable.
 _FIXED_FIELDS = frozenset({"member", "component", "builtin_name", "op", "operator"})
+_EXTENT_TEXT = re.compile(r"\[([^\[\]]*)\]")
+_DECLTYPE = re.compile(r"\bdecltype\s*\(")
+# How many aliases may name each other in turn.
+_MAX_ALIASES = 8
 _MAX_INSTANCES = 512
 
 
@@ -517,9 +530,10 @@ class _Instances:
         self.pending.append(function)
 
     substitute = staticmethod(lambda node, bound: _substitute(node, bound))
-    keep_value_types = staticmethod(
-        lambda node, template, bound: _keep_value_types(node, template, bound)
-    )
+
+    def keep_value_types(self, node, template, bound):
+        _keep_value_types(node, template, bound, self.aliases)
+
     replace_words = staticmethod(lambda text, bound: _replace_words(text, bound))
 
     def unused_templates(self):
@@ -752,8 +766,26 @@ class _Instances:
         """Name the structure that ``auto c = a + b;`` declares, which later calls take."""
         if "auto" in str(getattr(node, "vtype", "")).split() and "value" in vars(node):
             text = self.types.initializer_type(node, function)
-            if text is not None:
+            if text is not None and not self.is_open_constant(node, function):
                 node.vtype = re.sub(r"\bauto\b", text, str(node.vtype))
+
+    def is_open_constant(self, node, function):
+        """Whether the constant ``node`` takes its type from a choice ``c ? a : b`` with an arm of an unknown type.
+
+        A ``static_assert`` depends on that type. The importers know the scopes of the names in the arms.
+        """
+        words = {*str(node.vtype).split(), *(getattr(node, "qualifiers", None) or ())}
+        if not words & {"const", "constexpr"}:
+            return False
+        return any(
+            isinstance(item, TernaryOpNode)
+            and arithmetic_type(
+                self.types.type_of(item.true_expr, function),
+                self.types.type_of(item.false_expr, function),
+            )
+            is None
+            for item in walk(node.value)
+        )
 
     def rewrite_operator(self, node, function):
         """Instantiate the operator template that ``node`` uses between structures."""
@@ -826,7 +858,7 @@ class _Instances:
             clone.qualifiers = [*(clone.qualifiers or []), "inline"]
         names = [item.name for item in template_parameters(template)]
         values = dict(zip(names, bound))
-        _keep_value_types(clone, template, values)
+        self.keep_value_types(clone, template, values)
         _substitute(clone, values)
         write_type_calls(clone)
         # Arguments have been substituted. The unqualified names left in
@@ -1217,6 +1249,8 @@ class TypeReader:
 
     def type_of(self, node, caller):
         """The type of the operand ``node`` in ``caller``, or ``None``."""
+        if isinstance(node, TypedText):
+            return node.vtype
         if isinstance(node, str):
             text = node.strip()
             return (
@@ -1236,7 +1270,12 @@ class TypeReader:
                 return self.members[name].get(str(node.member))
             return component_type(name, str(node.member)) if len(owner) == 1 else None
         if isinstance(node, TernaryOpNode):
-            return self.type_of(node.true_expr, caller)
+            taken = self.type_of(node.true_expr, caller)
+            other = self.type_of(node.false_expr, caller)
+            if taken == other:
+                return taken
+            # Two arithmetic types give their common one ([expr.cond]/7).
+            return arithmetic_type(taken, other) or taken
         if isinstance(node, FunctionCallNode):
             return self.result_type(node, caller)
         # Re-walking the operands after an unsuccessful overload lookup
@@ -1476,33 +1515,93 @@ def _has_pack(function):
     return any(item.pack for item in template_parameters(function))
 
 
-def _keep_value_types(node, template, bound):
-    """Note the type of each value parameter of ``template`` that is an operand in ``node``, before a literal replaces it."""
-    kinds = {}
-    for item in template_parameters(template) or ():
-        if not item.is_type and item.kind != "template":
-            words = _replace_words(item.kind, bound).split()
-            kinds[item.name] = integer_type(
-                " ".join(word for word in words if word != "const")
-            )
-    kinds = {name: kind for name, kind in kinds.items() if kind is not None}
-    if not kinds:
-        return
-    for item in walk(node):
-        if isinstance(item, (BinaryOpNode, UnaryOpNode, TernaryOpNode)):
-            found = {
-                field: kinds[value]
-                for field, value in vars(item).items()
-                if isinstance(value, str) and field != "op" and value in kinds
-            }
-        elif isinstance(item, FunctionCallNode) and item.name == "sizeof":
-            text = item.args[0] if len(item.args or ()) == 1 else None
-            known = isinstance(text, str) and text in kinds
-            found = {"args": kinds[text]} if known else {}
-        else:
+def _typed_parts(text, values, pattern):
+    """The type ``text`` with ``values`` in its extents and its ``decltype``, as operands of their types."""
+
+    def operand(match):
+        value = values[match[0]]
+        kind = integer_type(value.vtype)
+        number = re.fullmatch(r"(-?\d+)[uU]?", value)
+        if kind is None or number is None:
+            return str(value)
+        # The promoted value: an ``unsigned short`` is an ``int`` in each operator ([conv.prom]).
+        suffix = "u" if promoted(kind) == UNSIGNED else ""
+        suffix = {LONG: "l", SIZE: "ul"}.get(kind, suffix)
+        spelled = f"{number[1]}{suffix}"
+        return f"({spelled})" if spelled.startswith("-") else spelled
+
+    def extent(match):
+        inner = match[1].strip()
+        return match[0] if inner in values else f"[{pattern.sub(operand, inner)}]"
+
+    kinds = {name: integer_type(value.vtype) for name, value in values.items()}
+    text = _EXTENT_TEXT.sub(extent, text)
+    done, position = [], 0
+    for match in _DECLTYPE.finditer(text):
+        end = _closing_parenthesis(text, match.end())
+        if match.start() < position or end is None:
             continue
-        if found:
-            item.operand_types = {**getattr(item, "operand_types", {}), **found}
+        inner = text[match.end() : end].strip()
+        if inner in values:
+            named = values[inner].vtype
+        elif (kind := integer_expression_type(inner, kinds)) is not None:
+            named = integer_type_name(kind)
+        else:
+            named = f"decltype({pattern.sub(operand, inner)})"
+        done += [text[position : match.start()], named]
+        position = end + 1
+    return "".join([*done, text[position:]])
+
+
+def _closing_parenthesis(text, start):
+    """Where the parenthesis closes whose content starts at ``start``, or ``None``."""
+    depth = 1
+    for index in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[index], 0)
+        if depth == 0:
+            return index
+    return None
+
+
+def _keep_value_types(node, template, bound, aliases):
+    """Put the values of the value parameters of ``template`` in ``node``, each with the type of its parameter."""
+    values = {}
+    for item in template_parameters(template) or ():
+        if item.is_type or item.kind == "template" or item.name not in bound:
+            continue
+        vtype = " ".join(
+            word for word in _replace_words(item.kind, bound).split() if word != "const"
+        )
+        for _ in range(_MAX_ALIASES):
+            if vtype not in aliases:
+                break
+            vtype = aliases[vtype]
+        if vtype != "auto":
+            values[item.name] = TypedText(bound[item.name], vtype)
+    if not values:
+        return
+
+    pattern = _parameter_pattern(values)
+
+    def typed(value):
+        if type(value) is not str or value[:1] in ('"', "'"):
+            return value
+        if value in values:
+            return values[value]
+        if ("decltype" in value or "[" in value) and pattern.search(value):
+            return _typed_parts(value, values, pattern)
+        return value
+
+    for item in walk(node):
+        for field, value in vars(item).items():
+            if field in _FIXED_FIELDS:
+                continue
+            if type(value) is list:
+                value[:] = map(typed, value)
+            elif type(value) is dict:
+                value.update({key: typed(part) for key, part in value.items()})
+            elif type(value) is str and (made := typed(value)) is not value:
+                setattr(item, field, made)
 
 
 def _substitute(node, bound):
@@ -1519,6 +1618,8 @@ def _substitute(node, bound):
             if value not in spellings:
                 spellings[value] = _replace_words(value, bound, pattern)
             return spellings[value]
+        if isinstance(value, TypedText):
+            return value
         if isinstance(value, str):
             return _replace_words(value, bound, pattern)
         if isinstance(value, list):

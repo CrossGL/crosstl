@@ -100,6 +100,15 @@ def translate(request, tmp_path):
         path = tmp_path / f"kernel.{request.param}"
         body = body.replace("'", '"')
         path.write_text(f"""
+using Count = unsigned;
+struct Pair {{ unsigned v; }};
+template <unsigned short N> struct Block {{
+    static __device__ constexpr int size() {{ constexpr auto M = N; return sizeof(M); }}
+}};
+struct Other {{
+    template <unsigned short N> static __device__ constexpr int size() {{ constexpr auto M = N; return sizeof(M); }}
+}};
+template <unsigned short N> __device__ int extent() {{ float a[N - 2 < 0 ? 4 : 8]; a[1] = 2; return a[1]; }}
 template <int N> __device__ constexpr int twice() {{
     constexpr int M = N * 2;
     static_assert(M > N, "positive");
@@ -146,3 +155,134 @@ def test_the_constant_itself_stays_as_it_was(translate, target):
 def test_an_array_size_is_converted_too(translate, declaration, size):
     code = translate(f"{declaration} int a[N]; a[0] = 3; o[1] = a[0];", "metal")
     assert f"int a[{size}];" in code
+
+
+# Declarations of variables whose values are not known, and the size of what ``true ? 1 : y`` gives with each.
+VARIABLES = [
+    ("unsigned y = o[1];", 4, True),
+    ("const unsigned y = o[1];", 4, True),
+    ("unsigned x = o[1]; unsigned& y = x;", 4, True),
+    ("Count y = o[1];", 4, True),
+    ("using Local = unsigned; Local y = o[1];", 4, True),
+    ("int y = o[1]; o[2] = y; { } unsigned z = 1; { unsigned y = z;", 4, True),
+    ("size_t y = o[1];", 8, True),
+    ("long y = o[1];", 8, False),
+    ("int y = o[1];", 4, False),
+    ("unsigned short y = o[1];", 4, False),
+    ("signed char y = o[1];", 4, False),
+    ("bool y = o[1];", 4, False),
+]
+
+
+@pytest.mark.parametrize("expression", ["true ? 1 : y", "false ? y : 1"])
+@pytest.mark.parametrize("declaration, size, is_unsigned", VARIABLES)
+def test_a_variable_gives_its_type_to_a_choice(
+    translate, declaration, size, is_unsigned, expression
+):
+    body = (
+        f"{declaration} constexpr auto M = {expression}; static_assert(CONDITION, 'm');"
+    )
+    body += " }" * (body.count("{") - body.count("}"))
+    above = "!(M > -1)" if is_unsigned else "M > -1"
+    for condition in (above, f"sizeof(M) == {size}", "M == 1"):
+        assert "static_assert" not in translate(body.replace("CONDITION", condition))
+        with pytest.raises(Exception, match=r"m \(condition false\)"):
+            translate(body.replace("CONDITION", f"!({condition})"))
+
+
+@pytest.mark.parametrize("other", ["f", "s.v", "o[1]", "g"])
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_a_choice_without_a_known_type_is_not_decided(tmp_path, other, suffix):
+    """Of ``true ? 1 : other`` only the value is known."""
+    path = tmp_path / f"kernel{suffix}"
+
+    def assertion(condition):
+        path.write_text(
+            "struct Pair { unsigned v; };\n__global__ void k(int* o) { float f = 1; Pair s; s.v = 1; auto g = f;"
+            f' constexpr auto M = true ? 1 : {other}; static_assert({condition}, "m"); }}'
+        )
+        code = crosstl.translate(str(path), backend="cgl", format_output=False)
+        return code.partition("static_assert(")[2].partition(', "m"')[0]
+
+    for condition in ("M > -1", "!(M > -1)", "sizeof(M) == 4"):
+        assert assertion(condition) not in ("true", "false", "")
+    assert assertion("(int)M == 1") == "true"
+    assert assertion("(int)M == 2") == "false"
+
+
+# The types of a value parameter and its argument, with the size of the type and whether ``N > -1`` holds.
+PARAMETERS = [
+    ("unsigned short N", "1", 2, True),
+    ("const unsigned short N", "1", 2, True),
+    ("Small N", "1", 2, True),
+    ("uint8_t N", "200", 1, True),
+    ("bool N", "true", None, True),
+    ("short N", "3", 2, True),
+    ("long N", "1", 8, True),
+    ("size_t N", "1", 8, False),
+    ("unsigned N", "1", 4, False),
+    ("int N", "1", 4, True),
+    ("class T, T N", "unsigned char, 1", 1, True),
+    ("auto N", "1u", 4, False),
+]
+# Bodies that ask for the type of ``N``: with ``sizeof``, and as an operand.
+USES = {
+    "an initializer": ("constexpr auto M = N; return sizeof(M);", "size"),
+    "a const initializer": ("const auto M = N; return sizeof(M);", "size"),
+    "a copy": ("constexpr auto M = N; constexpr auto Q = M; return sizeof(Q);", "size"),
+    "a choice": ("constexpr auto M = true ? N : N; return sizeof(M);", "size"),
+    "a comparison": ("constexpr auto M = N; return M > -1;", "above"),
+    "an operand": ("return N > -1;", "above"),
+    "a size": ("return sizeof(true ? N : N);", "size"),
+    "a tested variable": ("if (auto M = N; M > -1) return 1; return 0;", "above"),
+    "an ordinary variable": ("auto x = N; return sizeof(x);", "size"),
+    "an ordinary operand": ("auto x = N; return x > -1;", "above"),
+    "a computed type": (
+        "constexpr decltype(true ? N : N) M = N; return M > -1;",
+        "above",
+    ),
+    "a declared type": ("constexpr decltype(N) M = N; return M > -1;", "above"),
+    "a result": ("return value<PARAMETER>() > -1;", "above"),
+    "an argument": ("return size(N);", "size"),
+}
+
+
+@pytest.mark.parametrize("use", USES)
+@pytest.mark.parametrize("parameters, arguments, size, is_above", PARAMETERS)
+def test_a_value_parameter_keeps_its_type(
+    tmp_path, parameters, arguments, size, is_above, use
+):
+    body, asked = USES[use]
+    if size is None and asked == "size":
+        pytest.skip("CrossGL gives a bool no size")
+    names = ", ".join(part.split()[-1] for part in parameters.split(","))
+    body = body.replace("PARAMETER", names)
+    expected = size if asked == "size" else int(is_above)
+    path = tmp_path / "kernel.cu"
+    source = (
+        "#include <stdint.h>\nusing Small = unsigned short;\n"
+        "template <class T> __device__ constexpr int size(T x) { return sizeof(T); }\n"
+        f"template <{parameters}> __device__ constexpr auto value() {{ return N; }}\n"
+        f"template <{parameters}> __device__ constexpr int f() {{ {body} }}\n"
+        f'__global__ void k(int* o) {{ static_assert(f<{arguments}>() RELATION {expected}, "m"); o[0] = 7; }}'
+    )
+    for suffix in (".cu", ".hip"):
+        path = path.with_suffix(suffix)
+        path.write_text(source.replace("RELATION", "=="))
+        code = crosstl.translate(str(path), backend="opengl", format_output=False)
+        assert "static_assert" not in code
+        path.write_text(source.replace("RELATION", "!="))
+        with pytest.raises(Exception, match=r"m \(condition false\)"):
+            crosstl.translate(str(path), backend="opengl", format_output=False)
+
+
+def test_a_value_parameter_keeps_its_type_in_a_structure(translate):
+    body = "static_assert(Block<1>::size() == {}, 'm'); static_assert(Other::size<1>() == 2, 'm');"
+    assert "static_assert" not in translate(body.format(2))
+    with pytest.raises(Exception, match=r"m \(condition false\)"):
+        translate(body.format(4))
+
+
+def test_an_extent_has_the_type_of_a_value_parameter(translate):
+    code = translate("o[1] = extent<1>();", "metal")
+    assert "float a[4];" in code
