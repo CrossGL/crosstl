@@ -60,6 +60,7 @@ from ..linked_varyings import locate_tessellation_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
 from ..mesh_primitive_inputs import mark_primitive_inputs
+from ..metal_clip_distances import carry_clip_distances
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
@@ -100,7 +101,11 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
-from ..threadgroup_memory import name_group_memory_apart, place_threadgroup_memory
+from ..threadgroup_memory import (
+    name_group_memory_apart,
+    place_threadgroup_memory,
+    share_function_memory,
+)
 from ..triangle_corners import read_triangle_corners
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
@@ -115,6 +120,7 @@ from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 from ..wgsl_read_only_blocks import mark_unwritten_blocks
+from ..workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = ["run"]
 
@@ -128,6 +134,7 @@ def run(program, report, entry_point=None) -> None:
     mark_primitive_inputs(program, report.target)
     pack_shared_locations(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
+    carry_clip_distances(program, report.source, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
     refuse_mixed_metal_barycentrics(program, report.target)
@@ -171,7 +178,12 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
+    if report.source == "cuda" and report.target == "metal":
+        # The helper still owns its static arrays here. Replace its pointer
+        # outputs before those declarations move to module scope.
+        pass_workgroup_arrays(program)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    share_function_memory(program, report.target, report.source)
     rename_workgroup_shadows(program, report.target)
     if report.target == "rust":
         place_threadgroup_memory(program, report.target)

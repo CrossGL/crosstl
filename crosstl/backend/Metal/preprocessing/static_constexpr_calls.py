@@ -31,6 +31,8 @@ from .support import (
 )
 
 _SPACES_RE = re.compile(r"\s*")
+# ``const constant T (&table)[N]``, or the pointer to an array that a lowered one is.
+_ARRAY_REFERENCE = re.compile(r"\(\s*&\s*(?P<name>[A-Za-z_]\w*)\s*\)\s*\[")
 
 
 def _skip_spaces(text: str, position: int) -> int:
@@ -517,6 +519,9 @@ class MetalStaticConstexprCallMixin:
         bindings: Dict[str, str] = {}
         visible = dict(template_bindings)
         for index, (name, value_type, default) in enumerate(parameters):
+            if value_type is None:
+                # An array that the function takes for its length alone.
+                continue
             expression = arguments[index] if index < len(arguments) else default
             if expression is None:
                 return None
@@ -539,7 +544,7 @@ class MetalStaticConstexprCallMixin:
     def _static_constexpr_function_parameters(
         self,
         function: _MetalConstexprFunction,
-    ) -> Optional[List[Tuple[str, str, Optional[str]]]]:
+    ) -> Optional[List[Tuple[str, Optional[str], Optional[str]]]]:
         body_start = self._find_next_top_level_char(function.source, 0, "{")
         if body_start is None:
             return None
@@ -554,9 +559,15 @@ class MetalStaticConstexprCallMixin:
         if not parameter_text.strip() or parameter_text.strip() == "void":
             return []
 
-        parameters: List[Tuple[str, str, Optional[str]]] = []
+        parameters: List[Tuple[str, Optional[str], Optional[str]]] = []
         for parameter in self._split_top_level_commas(parameter_text):
             declaration, default = self._split_top_level_assignment(parameter)
+            array = _ARRAY_REFERENCE.search(declaration)
+            if array is not None and not re.search(
+                rf"\b{array['name']}\b", function.source[body_start:]
+            ):
+                parameters.append((array["name"], None, None))
+                continue
             name = self._declared_local_name(declaration)
             if name is None:
                 return None

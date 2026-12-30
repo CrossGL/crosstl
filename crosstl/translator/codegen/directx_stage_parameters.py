@@ -223,34 +223,11 @@ class DirectXStageParameterMixin:
 
     def collect_sampler_parameter_names(self, root):
         sampler_names = set()
-        visited = set()
-
-        def visit(value):
-            if value is None or isinstance(value, (str, int, float, bool)):
-                return
-            if isinstance(value, dict):
-                for item in value.values():
-                    visit(item)
-                return
-            if isinstance(value, (list, tuple, set)):
-                for item in value:
-                    visit(item)
-                return
-            value_id = id(value)
-            if value_id in visited:
-                return
-            visited.add(value_id)
-
+        for value in self.walk_ast(root):
             for param in getattr(value, "parameters", getattr(value, "params", [])):
                 param_type = getattr(param, "param_type", getattr(param, "vtype", None))
                 if self.is_sampler_type(param_type):
                     sampler_names.add(param.name)
-
-            if hasattr(value, "__dict__"):
-                for child in vars(value).values():
-                    visit(child)
-
-        visit(root)
         return sampler_names
 
     def collect_comparison_sampler_parameters(self, root):

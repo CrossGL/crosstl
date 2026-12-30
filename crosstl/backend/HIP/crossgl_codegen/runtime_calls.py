@@ -502,10 +502,12 @@ class HipRuntimeCallMixin:
             var_type = self.convert_hip_variable_type_to_crossgl(raw_type, stmt.name)
             self.register_vector1_name(stmt.name, raw_type)
             self.register_variable_type(stmt.name, var_type)
+            self.integer_constants.declare(stmt.name)
+            name = self.register_identifier_name(stmt.name)
             if hasattr(stmt, "value") and stmt.value:
                 value = self.format_variable_initializer_value(stmt.value)
-                return f"var {stmt.name}: {var_type} = {value}"
-            return f"var {stmt.name}: {var_type}"
+                return f"var {name}: {var_type} = {value}"
+            return f"var {name}: {var_type}"
         if isinstance(stmt, AssignmentNode):
             left = self.visit_lvalue_expression(stmt.left)
             right = self.visit(stmt.right)

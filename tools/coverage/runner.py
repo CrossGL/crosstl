@@ -31,7 +31,7 @@ from . import (
     spirv_input,
     tint,
     validators,
-    vulkan_derivatives,
+    vulkan_projections,
     wgsl_queries,
 )
 from .features.spirv import is_core
@@ -386,6 +386,8 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
         dialect = probes.DIALECTS[language]
         if gles_fragments.derivative(feature):
             source = gles_fragments.derivative_source(feature.name, dialect)
+        elif gles_fragments.interpolant(feature):
+            source = gles_fragments.interpolation_source(feature.name, dialect)
         elif gles_fragment_textures.accepts(feature):
             source = gles_fragment_textures.source(feature.name, dialect)
         else:
@@ -415,6 +417,22 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
 def _output_reference(feature: Feature, language: str) -> probes.Probe:
     if language == "wgsl" and (query := wgsl_queries.reference(feature)):
         return query
+    if language == "webgl" and feature == Feature(
+        "webgl", "control-flow", "struct-conditional", None, group=feature.group
+    ):
+        # WebGL rejects ?: with structure operands. The CrossGL source keeps
+        # both selections. Only its native output reference uses branches.
+        from . import webgl
+        from .templates.values import BRANCHED_PAIR
+
+        dialect = probes.DIALECTS[language]
+        source = dialect.kernel(
+            [("float", "fin"), ("int", "iin"), ("float", "outp")],
+            BRANCHED_PAIR.body.splitlines(),
+            declarations=BRANCHED_PAIR.declarations.splitlines(),
+            fragment_color=webgl.projection(feature),
+        )
+        return probes.Probe(language, source, dialect.entry, dialect.suffix)
     return _row_probe(feature, language)
 
 
@@ -462,37 +480,39 @@ def _with_sources(result: Result, native: str, translated: str) -> Result:
     return replace(result, sources=(native, translated))
 
 
-def _derivative_draw(result: Result) -> Result:
+def _varying_draw(result: Result) -> Result:
     """Check an additional, race-free projection after the ordinary row has passed."""
     feature = result.feature
     language = feature.language
-    target = vulkan_derivatives.profile(language, feature.name)
+    family = vulkan_projections.family(feature)
+    operation = family.LABEL
+    target = vulkan_projections.profile(language, feature.name)
     suffix = validators.suffix(language, "fragment")
     into = result.into or language
-    partner = vulkan_derivatives.counterpart(language, feature.name, into)
-    profile = vulkan_derivatives.profile(into, partner)
+    partner = vulkan_projections.counterpart(language, feature.name, into)
+    profile = vulkan_projections.profile(into, partner)
 
     def keep(name, source):
         folder = f"to-{into}" if result.direction == PAIR else result.direction
         _keep(feature, folder, language, "draw-" + name, source)
 
-    native = vulkan_derivatives.source(feature)
+    native = family.source(feature)
     if language == "spirv":
         keep("basis.frag", native)
         if not lowering.can_lower("glsl"):
             return replace(
                 result,
-                unrun="a SPIR-V derivative draw requires glslangValidator and spirv-dis",
+                unrun=f"a SPIR-V {operation} draw requires glslangValidator and spirv-dis",
             )
         native, reason = lowering.lower(
             "glsl", native, "main", stage="fragment", debug=False, keep_bindings=True
         )
         if not native:
-            return replace(result, unrun=f"no native derivative draw: {reason}")
+            return replace(result, unrun=f"no native {operation} draw: {reason}")
     keep("native" + suffix, native)
     checked = _validated(language, native, "fragment", "main", target)
     if not checked.accepted:
-        return replace(result, unrun=f"invalid native derivative draw: {checked.log}")
+        return replace(result, unrun=f"invalid native {operation} draw: {checked.log}")
     try:
         if result.direction == PAIR:
             translated = translate(
@@ -512,17 +532,17 @@ def _derivative_draw(result: Result) -> Result:
                     **probe_options(feature),
                 )
             else:
-                crossgl = vulkan_derivatives.source(feature, crossgl=True)
+                crossgl = family.source(feature, crossgl=True)
             keep("probe.cgl", crossgl)
             translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except (Refused, Broken) as error:
         outcome = "refused" if isinstance(error, Refused) else "wrong"
-        return replace(result, outcome=outcome, detail=f"derivative draw: {error}")
+        return replace(result, outcome=outcome, detail=f"{operation} draw: {error}")
     keep("translated" + validators.suffix(into, "fragment"), translated)
     checked = _validated(into, translated, "fragment", "", profile)
     if not checked.accepted:
         return replace(
-            result, outcome="wrong", detail=f"derivative draw: {checked.log}"
+            result, outcome="wrong", detail=f"{operation} draw: {checked.log}"
         )
     return replace(
         result,
@@ -614,9 +634,9 @@ def run_output(feature: Feature, language: str) -> Result:
     if (
         not driver
         and language == feature.language
-        and vulkan_derivatives.supports(feature)
+        and vulkan_projections.supports(feature)
     ):
-        return _derivative_draw(result("supported"))
+        return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
         try:
             native = (
@@ -772,9 +792,9 @@ def run_input(feature: Feature, language: str) -> Result:
     if (
         not driver
         and language == feature.language
-        and vulkan_derivatives.supports(feature)
+        and vulkan_projections.supports(feature)
     ):
-        return _derivative_draw(result("supported"))
+        return _varying_draw(result("supported"))
     if not driver and _runs(feature, language):
         return _with_sources(result("supported"), probe.source, translated)
     return result("supported")

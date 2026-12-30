@@ -1,0 +1,5 @@
+- Metal and WGSL output split a stage input or output that is an array of arrays or an array of matrices into vectors, with the locations and semantics that GLSL and HLSL give the parts. The outputs did not compile.
+- Metal output gives a structure of an HLSL structured or constant buffer that also passes between the stages a second declaration with the stage's attributes. The one of the buffer has packed members, and the stages had no position.
+- HLSL semantics such as `ID`, `OUT`, `SHARED` and `CENTER` stay semantics. CrossGL read them as attributes, so Metal and GLSL output was refused or wrong.
+- Metal output takes every form of HLSL's and GLSL's clip distances: vectors, several semantic indices, and fragment shaders that read them, which get user varyings. It refused them or gave a fragment function an input that Metal does not have.
+- OpenGL output writes and reads HLSL's clip and cull distances that are parameters of the entry point, vectors and later semantic indices included. It wrote `gl_ClipDistance = clip`, which is no GLSL.

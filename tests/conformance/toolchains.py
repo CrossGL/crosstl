@@ -167,7 +167,8 @@ def vkrun():
         if compiler is None:
             return Tool("vkrun", (), None, "no C compiler is available to build vkrun")
         binary.parent.mkdir(parents=True, exist_ok=True)
-        staging = binary.with_suffix(".tmp")
+        # Several test processes can build at once, so each links into a file of its own.
+        staging = binary.with_name(f"{binary.name}.{os.getpid()}.tmp")
         result = run(
             [
                 compiler,
