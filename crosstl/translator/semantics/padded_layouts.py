@@ -52,6 +52,7 @@ from .structured_layouts import (
     _is_buffer_array,
     _layout,
     _parse_helpers,
+    _rename_hiding_locals,
     _round,
     _same_layout,
     _Shape,
@@ -793,10 +794,12 @@ def pad_structured_layouts(program, target) -> int:
             struct.annotations[PLACED_MEMBERS] = True
         program.structs.extend(source.declared)
     rewriter = _Rewriter(program, target, parameter_plans)
+    fresh = None
     for function in iter_functions(program):
         rewriter.buffers = visible[id(function)]
         if getattr(function, "body", None) is None or not rewriter.buffers:
             continue
+        fresh = _rename_hiding_locals(program, function, rewriter.buffers, fresh)
         _canonicalize_buffer_calls(function.body, set(rewriter.buffers))
         rewriter.element_arguments.rewrite(function)
         rewriter.statement(function.body)

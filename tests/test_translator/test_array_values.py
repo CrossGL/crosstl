@@ -13,10 +13,7 @@ import pytest
 import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator import parse
-from crosstl.translator.codegen.cuda_refusals import CudaLoweringRefused
 from crosstl.translator.codegen.GLSL_codegen import OpenGLAggregateInitializerError
-from crosstl.translator.codegen.hip_refusals import HipLoweringRefused
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 from crosstl.translator.semantics.array_values import (
     ArrayConstructorUnsupportedError,
     array_constructor_shape,
@@ -514,7 +511,7 @@ def test_metal_declarations_and_aggregates_take_array_values(tmp_path):
     _validate_metal(tmp_path, code)
 
 
-def test_metal_refuses_array_copies_with_effectful_operands(tmp_path):
+def test_metal_evaluates_effectful_operands_of_array_copies_once(tmp_path):
     source = """#version 450
 layout(location = 0) out vec4 color;
 int advance(inout int i) {
@@ -529,8 +526,12 @@ void main() {
     color = vec4(rows[0][0]);
 }
 """
-    with pytest.raises(MetalLoweringRefused, match="array assignment"):
-        _translate(tmp_path, source, ".frag", "metal")
+    code = _translate(tmp_path, source, ".frag", "metal")
+
+    assert "int cgl_result_0 = advance(i);" in code
+    assert code.count("advance(i)") == 1
+    assert re.search(r"rows\[cgl_result_0\]\[(\w+)\] = row\[\1\];", code)
+    _validate_metal(tmp_path, code)
 
 
 def test_metal_stage_output_arrays_take_their_elements_in_order(tmp_path):
@@ -732,7 +733,7 @@ def test_cuda_and_hip_copy_whole_arrays_element_by_element(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", ["cuda", "hip"])
-def test_cuda_and_hip_refuse_whole_array_copies_with_effectful_operands(
+def test_cuda_and_hip_evaluate_effectful_operands_of_array_copies_once(
     tmp_path, target
 ):
     source = """
@@ -751,9 +752,12 @@ shader Probe {
     }
 }
 """
-    expected = {"cuda": CudaLoweringRefused, "hip": HipLoweringRefused}[target]
-    with pytest.raises(expected, match="array assignment"):
-        _translate(tmp_path, source, ".cgl", target)
+    code = _translate(tmp_path, source, ".cgl", target)
+
+    assert "int cgl_result_0 = advance(i);" in code
+    assert code.count("advance(i)") == 1
+    assert re.search(r"b\[(\w+)\] = rows\[cgl_result_0\]\[\1\];", code)
+    {"cuda": _validate_cuda, "hip": _validate_hip}[target](tmp_path, code)
 
 
 WHOLE_ARRAY_2D_CGL = """

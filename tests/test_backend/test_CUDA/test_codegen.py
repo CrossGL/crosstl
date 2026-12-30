@@ -95,7 +95,7 @@ class TestCudaCodeGen:
             unsigned int in) {
             unsigned int lane = 0;
             asm volatile(
-                "add.u32 %0, %1, 1;"
+                "ld.global.u32 %0, [%1];"
                 : [result] "=r"(lane)
                 : [source] "r"(in)
                 : "memory"
@@ -115,10 +115,10 @@ class TestCudaCodeGen:
         assert "// CUDA block size: (128)" in result
         # Inline PTX is opaque to every other target, so it is refused rather than dropped.
         assert (
-            'CUDA inline PTX asm volatile("add.u32 %0, %1, 1;"): CrossGL has no inline assembly'
+            'CUDA inline PTX asm volatile("ld.global.u32 %0, [%1];"): CrossGL has no inline assembly'
             in message
         )
-        assert "add.u32" not in result
+        assert "ld.global" not in result
         assert "CudaAsmNode" not in result
 
     def test_typedef_struct_with_alignment_conversion(self):

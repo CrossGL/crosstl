@@ -27,6 +27,7 @@ from ..libm_binary64 import lower_binary64_math
 from ..literal_arguments import type_literal_arguments
 from ..lower import Lowerer
 from ..metal_double_copies import copy_double_words
+from ..metal_integer_reciprocals import preserve_integer_reciprocals
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
@@ -121,9 +122,10 @@ def run(program, report, entry_point=None) -> None:
         limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
+    preserve_integer_reciprocals(program, report)
     if (
         report.target == "metal"
         and report.source in {"cuda", "hip"}
         and report.may_use_part("double", "f64")
     ):
-        copy_double_words(program)
+        copy_double_words(program, report.source)

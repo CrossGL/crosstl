@@ -12,7 +12,7 @@ argument buffers that the host binds, with the commands recorded on the host. Th
 12 and Vulkan expose no coordinate mapping. The type names are CrossGL built-ins so that the Metal generator can emit
 them, but the other generators would copy them verbatim. :func:`refuse_metal_runtime_types` raises
 :class:`MetalRuntimeTypeUnsupportedError` for a use reachable from a stage entry (directly, or through a structure
-that holds one) for every target other than Metal. A use behind a function constant is left out of HLSL and GLSL output
+that holds one) for every target other than Metal. A use behind a function constant is left out of HLSL, GLSL and SPIR-V output
 instead (:mod:`.switched_off_constants`).
 """
 

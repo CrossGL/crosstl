@@ -7,7 +7,8 @@ _RENDER = 0x8D41
 _FRAMEBUFFER, _RGBA32F, _COMPLETE = 0x8D40, 0x8814, 0x8CD5
 _COLOR0 = 0x8CE0
 SIDE = 6
-_VERTEX_SHADER, _FRAGMENT_SHADER = 0x8B31, 0x8B30
+_VERTEX_SHADER, _FRAGMENT_SHADER, _GEOMETRY_SHADER = 0x8B31, 0x8B30, 0x8DD9
+_TESS_CONTROL_SHADER, _TESS_EVALUATION_SHADER = 0x8E88, 0x8E87
 _COMPILE_STATUS, _LINK_STATUS = 0x8B81, 0x8B82
 # Blending, depth, scissor, culling, rasterizer discard, stencil,
 # sample coverage and alpha-to-coverage would invalidate the pixel oracle.
@@ -62,11 +63,21 @@ def prepare(driver, stack):
     viewport(1, 1, 4, 4)
 
 
-def program(driver, stack, vertex, fragment, *, feedback=()):
-    """Link both original stages, capturing the requested vertex outputs if present."""
+def program(
+    driver, stack, vertex, fragment, *, feedback=(), geometry=None, tessellation=None
+):
+    """Register any requested transform feedback and link the draw stages."""
     program = driver.glCreateProgram()
     stack.callback(driver.glDeleteProgram, program)
-    for kind, text in ((_VERTEX_SHADER, vertex), (_FRAGMENT_SHADER, fragment)):
+    stages = [(_VERTEX_SHADER, vertex), (_FRAGMENT_SHADER, fragment)]
+    if tessellation is not None:
+        control, evaluation = tessellation
+        stages.extend(
+            [(_TESS_CONTROL_SHADER, control), (_TESS_EVALUATION_SHADER, evaluation)]
+        )
+    if geometry is not None:
+        stages.append((_GEOMETRY_SHADER, geometry))
+    for kind, text in stages:
         shader = driver.glCreateShader(kind)
         stack.callback(driver.glDeleteShader, shader)
         source = ctypes.c_char_p(text.encode())

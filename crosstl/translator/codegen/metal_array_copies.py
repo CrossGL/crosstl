@@ -154,10 +154,11 @@ def _generate_metal_array_literal_copy(codegen, target, value, target_type):
 
     The source language evaluates every element before it stores any. Storing each element as it is evaluated is
     the same only when no element reads the assigned array or has effects, and when ``target``, evaluated once per
-    element, has no effects either; any other list assignment is refused.
+    element, has no effects either; any other list assignment is refused. The elements that the list leaves out are
+    zero, as in C++ ([dcl.init.aggr]).
     """
-    extent = metal_array_extent(target_type)
-    if len(value.elements) != extent:
+    element_type, extent = _array_parts(target_type)
+    if len(value.elements) > extent:
         return codegen.refuse_lowering(
             f"array assignment: '{target_type}' is assigned a list of {len(value.elements)} elements"
         )
@@ -176,6 +177,14 @@ def _generate_metal_array_literal_copy(codegen, target, value, target_type):
     for index, element in enumerate(value.elements):
         assignment = AssignmentNode(_element(target, index), element, "=")
         lines.append(str(codegen.generate_assignment(assignment)))
+    for index in range(len(value.elements), extent):
+        place = _element(target, index)
+        if metal_array_extent(element_type) is not None:
+            empty = AssignmentNode(place, ArrayLiteralNode([]), "=")
+            lines.append(str(codegen.generate_assignment(empty)))
+        else:
+            zero = f"{codegen.map_type(element_type)}{{}}"
+            lines.append(f"{codegen.generate_expression(place)} = {zero}")
     return "\n".join(lines)
 
 

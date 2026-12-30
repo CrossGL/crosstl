@@ -363,6 +363,16 @@ class Feature:
         return f"{self.language}/{self.category}/{self.name}"
 
 
+@dataclass(frozen=True)
+class DirectCompute:
+    """Native template and optional second launch prepared with a matrix translation."""
+
+    feature: Feature
+    source: str
+    companion: tuple[str, str] = ()
+    error: str = ""
+
+
 @dataclass
 class Result:
     feature: Feature
@@ -375,6 +385,11 @@ class Result:
     # ``"spirv"`` when an output result is not supported but CrossTL translates the CrossGL probe to valid SPIR-V with
     # the same semantic id, so the CrossGL IR row (:mod:`.ir`) counts the feature as expressible; empty otherwise.
     expressed: str = ""
+    # WebGL texture offsets and derivatives also need a draw with varying arguments.
+    # Like sources this is transient execution input, never part of the report.
+    companion_sources: tuple[str, str] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # The native probe and the translation the validator accepted, which :mod:`.execution` runs; empty otherwise.
     sources: tuple[str, str] = field(default=(), compare=False, repr=False)
     # The runtime :mod:`.execution` ran both on, when it did.
@@ -405,6 +420,8 @@ class Result:
     storage_format: str = ""
     # A timeout keeps the gap in the score, but proves neither rejection nor recovery.
     validation_timeout: str = ""
+    # Like sources, only available to the current measurement, never in a report.
+    direct: DirectCompute | None = field(default=None, compare=False, repr=False)
 
     @property
     def rust_profile(self) -> str:

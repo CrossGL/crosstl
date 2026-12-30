@@ -42,6 +42,8 @@ _SCALAR_SPELLINGS = {
     ("f", 16): "half",
     ("f", 64): "double",
     ("b", 1): "bool",
+    ("i", 64): "i64",
+    ("u", 64): "u64",
 }
 _VECTOR_PREFIXES = {"int": "ivec", "uint": "uvec", "float": "vec", "bool": "bvec"}
 _TYPE_PARAMETER_FIELDS = ("generic_args",)

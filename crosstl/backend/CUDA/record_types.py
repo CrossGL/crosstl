@@ -145,6 +145,26 @@ def _template_base(text):
 _DEDUCTION_DEPTH = 8
 
 
+# The names of the members that :mod:`.anonymous_members` adds.
+ANONYMOUS_PREFIXES = ("cgl_union", "cgl_struct")
+
+
+def with_anonymous_members(fields, known):
+    """``fields``, the types of a structure's members, with those of its unnamed members.
+
+    ``known`` gives the fields of the structures declared so far.
+    """
+    if not any(name.startswith(ANONYMOUS_PREFIXES) for name in fields):
+        return fields
+    found = {}
+    for name, vtype in fields.items():
+        found.setdefault(name, vtype)
+        if name.startswith(ANONYMOUS_PREFIXES):
+            for inner, text in known.get(type_words(str(vtype)), {}).items():
+                found.setdefault(inner, text)
+    return found
+
+
 class RecordTypes:
     """The declared types of a program's structures, functions and globals."""
 
@@ -166,6 +186,8 @@ class RecordTypes:
             }
             for name, struct in self.records.items()
         }
+        for name, fields in self.fields.items():
+            self.fields[name] = with_anonymous_members(fields, self.fields)
         self.methods = {
             name: list(getattr(struct, "methods", None) or [])
             for name, struct in self.records.items()

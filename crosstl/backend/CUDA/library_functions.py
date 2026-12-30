@@ -2,9 +2,10 @@
 
 NVIDIA's headers declare many small functions on packed integers and half-precision values. The importers write the
 common ones as CrossGL expressions. The definition of each other one is CUDA source (:mod:`.packed_integers`,
-:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`), and :func:`define_library_functions` reads
-it with the program: ``__vsubss4(a, b)`` calls the function ``cgl_vsubss4``, because GLSL and C++ reserve names
-with two underscores. A function that the program defines itself stays the one it calls.
+:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`, :mod:`.matrix_instructions`,
+:mod:`.ptx_instructions`), and :func:`define_library_functions` reads it with the program: ``__vsubss4(a, b)`` calls the
+function ``cgl_vsubss4``, because GLSL and C++ reserve names with two underscores. A function that the program defines
+itself stays the one it calls.
 """
 
 from __future__ import annotations
@@ -13,10 +14,17 @@ from ..common_ast import FunctionCallNode, FunctionNode
 from .complex_functions import complex_definition
 from .half_functions import half_definition
 from .math_functions import math_definition
+from .matrix_instructions import matrix_instruction_definition
 from .minifloats import _PROGRAM_LISTS, _walk
 from .packed_integers import packed_integer_definition
+from .ptx_instructions import (
+    assign_ptx_result,
+    is_ptx_function,
+    ptx_function_name,
+    ptx_instruction_definition,
+)
 
-__all__ = ["define_library_functions"]
+__all__ = ["define_library_functions", "drop_inlined_instructions"]
 
 
 def _portable(name):
@@ -30,6 +38,26 @@ def _calls(functions):
                 yield function, node
 
 
+def drop_inlined_instructions(program, instructions):
+    """Drop only generated instructions whose last use disappeared during import.
+
+    A call with several outputs in the same array can become a copy of the
+    instruction body. An unused definition would leave a warp operation
+    outside the entry point even after every call had been inlined.
+    """
+    from .unreferenced_functions import _follow_uses, _names_in
+
+    candidates = [(function.name, function) for function in instructions]
+    ids = {id(function) for function in instructions}
+    live = _follow_uses(candidates, _names_in(program, omit=ids))
+    unused = ids - live
+    if unused:
+        for field in _PROGRAM_LISTS:
+            items = getattr(program, field, None)
+            if isinstance(items, list):
+                items[:] = [item for item in items if id(item) not in unused]
+
+
 def _definition(name, bfloat):
     return (
         packed_integer_definition(name)
@@ -39,12 +67,13 @@ def _definition(name, bfloat):
     )
 
 
-def define_library_functions(program, type_of, parse) -> None:
+def define_library_functions(program, type_of, parse) -> bool:
     """Add the definitions of the library functions that ``program`` calls, in place.
 
     ``type_of(expression, function)`` gives the source type of an operand in ``function``, or ``None``, and ``parse(source)`` the functions of a
-    source text.
+    source text. Return whether any of the generated functions implements a matrix instruction.
     """
+    uses_matrix = False
     items = [
         item for field in _PROGRAM_LISTS for item in getattr(program, field, None) or []
     ]
@@ -52,9 +81,33 @@ def define_library_functions(program, type_of, parse) -> None:
     definitions, made, added, pending = {}, {}, [], items
     while pending:
         sources = []
+        instructions = set()
         for caller, node in _calls(pending):
             name = node.name.removeprefix("::")
             if name in defined:
+                continue
+            if is_ptx_function(name):
+                # Another type of an operand holds the same bits: a function for each.
+                result, *types = (type_of(item, caller) for item in node.args)
+                key = name, tuple(types)
+                if key not in made:
+                    count = sum(other == name for other, _ in made)
+                    made[key] = ptx_function_name(name, count)
+                    sources.append(ptx_instruction_definition(name, made[key], types))
+                assign_ptx_result(node, name, made[key], result)
+                continue
+            matrix = matrix_instruction_definition(name)
+            if matrix:
+                uses_matrix = True
+                types = tuple(type_of(item, caller) for item in node.args)
+                key = name, types
+                if key not in made:
+                    count = sum(other == name for other, _ in made)
+                    made[key] = f"{name}_{count}" if count else name
+                    instructions.add(made[key])
+                    source = matrix_instruction_definition(name, types)
+                    sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
+                node.name = made[key]
                 continue
             # The operand type selects a spelling, never whether the
             # library defines this name. Skip type lookup for other calls.
@@ -74,9 +127,13 @@ def define_library_functions(program, type_of, parse) -> None:
                 sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
             node.name = made[key]
         pending = parse("".join(sources)) if sources else []
+        if instructions:
+            for function in pending:
+                if function.name in instructions:
+                    function.generated_matrix_instruction = True
         added = [*pending, *added]
     if not added:
-        return
+        return False
     functions = getattr(program, "functions", None)
     if not isinstance(functions, list):
         functions = program.statements
@@ -85,3 +142,4 @@ def define_library_functions(program, type_of, parse) -> None:
         len(functions),
     )
     functions[first:first] = added
+    return uses_matrix

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any, Container, Iterable, Mapping, Sequence
 
 from .scalar_type_identity import canonical_scalar_type_spelling
@@ -13,6 +14,7 @@ def _strip_metal_attribute_blocks(text: str) -> str:
     return re.sub(r"\[\[[^\]]*\]\]", " ", str(text or ""))
 
 
+@lru_cache(maxsize=8192)
 def _normalize_metal_type_text(type_text: str) -> str:
     # Strip C/C++ comments first: a type spelling never legitimately contains a
     # comment, but extraction can pick one up (e.g. a trailing `// ...` after a

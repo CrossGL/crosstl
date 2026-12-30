@@ -19,7 +19,8 @@ in WGSL it is an error (WGSL section 15.2, "Uniformity"). CUDA's ``__syncthreads
     if (taken) { sum += shared[at + 1]; }
 
 A loop around a barrier runs as often for every invocation, so its header must have one value in the workgroup and must
-not depend on what the branch computes. The invocations outside the branch only wait. A branch stays as it is if its
+not depend on what the branch computes. So must the value that a ``switch`` around a barrier tests. The invocations
+outside the branch only wait. A branch stays as it is if its
 condition has one value in the workgroup, if a function it calls holds the barrier, or if a statement leaves it. So do
 the branches of a function that returns early and has subgroup operations in HLSL and GLSL output: the software
 subgroups converge its exits together with the barriers in the branches behind them.
@@ -33,6 +34,7 @@ from __future__ import annotations
 from .. import ast as A
 from .builtin_input_reads import stage_entries
 from .exits_before_barriers import (
+    _LOOPS,
     SOFTWARE_SUBGROUPS,
 )
 from .exits_before_barriers import TARGETS as _WITHOUT_EXITS
@@ -40,7 +42,6 @@ from .exits_before_barriers import (
     _branches,
     _expression,
     _is_shared,
-    _jumps,
     _names,
     _nodes,
     _Program,
@@ -54,7 +55,7 @@ from .exits_before_barriers import (
     workgroup_parameters,
 )
 from .hub_types import call_name, iter_functions
-from .rewrite import clone
+from .rewrite import child_values, clone
 from .static_locals import zero_value
 
 __all__ = ["share_barriers_in_branches"]
@@ -162,7 +163,7 @@ class _Branches:
         for position, statement in enumerate(statements):
             made = self.opened(statement, statements, position)
             if made is None:
-                for inner in _branches(statement):
+                for inner in _lists(statement):
                     if inner and self.facts.synchronizes(inner):
                         changed += self.block(inner)
             changed += made is not None
@@ -220,7 +221,7 @@ class _Branches:
                 changed, original = edits.pop()
                 changed[:] = original
         try:
-            self.computed = _computed(self.facts, body)
+            self.settle(body)
             taken = self.unique("taken")
             made = self.guarded(_statements(body), taken, otherwise)
             flag = A.VariableNode(
@@ -233,12 +234,40 @@ class _Branches:
         finally:
             self.values = outside
 
+    def settle(self, body):
+        """Find what ``body`` computes, and its variables that every invocation can compute as well.
+
+        ``int kind = n + 1;`` is one of these if ``n`` has one value in the workgroup and ``body`` writes neither. The
+        parameters of an inlined function become such variables.
+        """
+        declared = [node for node in _nodes(body) if isinstance(node, A.VariableNode)]
+        names = _declared(body)
+        written = _computed(self.facts, body)
+        self.computed, self.settled = written | set(names), set()
+        left = [
+            node
+            for node in declared
+            if names.count(node.name) == 1
+            and node.name not in written
+            and _is_movable(node)
+            and not _is_shared(node)
+            and _is_harmless(node.initial_value)
+            and self.values.value(node.initial_value)
+        ]
+        while left:
+            known = [n for n in left if not _names(n.initial_value) & self.computed]
+            if not known:
+                return
+            self.settled.update(node.name for node in known)
+            self.computed -= self.settled
+            left = [node for node in left if node not in known]
+
     def entered(self, statement, edits):
         """Temporarily enter the arm with a barrier, saving each changed list in ``edits``."""
         parts = self.parts(statement)
         if parts is not None:
             return self.entered(A.BlockNode(_statements(parts[1])), edits)
-        for statements in _branches(statement):
+        for statements in _lists(statement):
             if statements and self.facts.synchronizes(statements):
                 edits.append((statements, statements[:]))
                 statements[:] = [self.entered(inner, edits) for inner in statements]
@@ -246,7 +275,7 @@ class _Branches:
 
     def guarded(self, body, taken, otherwise=None):
         """The statements of ``body`` for the invocations that ``taken`` names, and its barriers for all."""
-        shared, declared, result, segment = [], [], [], []
+        shared, declared, settled, result, segment = [], [], [], [], []
         elsewhere = _names(_statements(otherwise))
 
         def close():
@@ -260,10 +289,12 @@ class _Branches:
             if self.facts.synchronizes([item]):
                 close()
                 result += self.shared(item, taken)
-            elif _returns(item) or _jumps(item):
+            elif _returns(item) or _leaves(item):
                 raise _Unreachable
             elif isinstance(item, A.VariableNode) and _is_shared(item):
                 shared.append(item)
+            elif isinstance(item, A.VariableNode) and item.name in self.settled:
+                settled.append(item)
             elif (
                 isinstance(item, A.VariableNode)
                 and (
@@ -278,7 +309,7 @@ class _Branches:
                 declared.append(item)
             else:
                 segment.append(item)
-        if {item.name for item in [*shared, *declared]} & elsewhere:
+        if {item.name for item in [*shared, *settled, *declared]} & elsewhere:
             raise _Unreachable  # The other branch means another variable of that name.
         close()
         for item in declared:
@@ -287,7 +318,7 @@ class _Branches:
                 q for q in item.qualifiers or [] if str(q) not in _CONSTANT
             ]
             item.is_mutable = True
-        return [*shared, *declared, *result]
+        return [*shared, *settled, *declared, *result]
 
     def shared(self, item, taken):
         """The statements in place of ``item``, which holds a barrier."""
@@ -311,7 +342,31 @@ class _Branches:
             made = self.guarded(_statements(item.body), taken)
             item.body = A.BlockNode(made)
             return [item]
+        if isinstance(item, A.SwitchNode) and self.chooses(item):
+            for statements in _lists(item):
+                self.guard_case(statements, taken)
+            return [item]
         raise _Unreachable
+
+    def chooses(self, switch):
+        """Whether every invocation can compute what ``switch`` tests and finds the same."""
+        value = switch.expression
+        return (
+            switch.default_case is None
+            and self.values.value(value)
+            and not _names(value) & self.computed
+        )
+
+    def guard_case(self, statements, taken):
+        """Guard one case of a ``switch`` that every invocation enters."""
+        if not statements:
+            return
+        body, end = _statements(statements), []
+        while len(body) == 1 and isinstance(body[0], A.BlockNode):
+            body = _statements(body[0])
+        if isinstance(body[-1], A.BreakNode):
+            body, end = body[:-1], [body[-1]]
+        statements[:] = [A.BlockNode(self.guarded(body, taken)), *end]
 
     def counts(self, loop):
         """Whether every invocation can run the header of ``loop`` and finds the same number of rounds."""
@@ -319,6 +374,7 @@ class _Branches:
         if (
             not isinstance(counter, A.VariableNode)
             or counter.name in _computed(self.facts, loop.body)
+            or counter.name in _declared(loop.body)
             or not self.values.value(counter.initial_value)
             or not self.values.value(loop.condition)
             or counter.name not in _names(loop.condition)
@@ -361,6 +417,24 @@ class _Branches:
         return name
 
 
+def _lists(statement):
+    """The statement lists directly inside a block, a branch, a loop or a ``switch``."""
+    if isinstance(statement, A.SwitchNode):
+        return [case.statements for case in statement.cases]
+    return _branches(statement)
+
+
+def _leaves(statement, jumps=(A.BreakNode, A.ContinueNode)):
+    """Whether a jump in ``statement`` leaves a loop or a ``switch`` around it."""
+    if isinstance(statement, jumps):
+        return True
+    if isinstance(statement, A.SwitchNode):
+        jumps = A.ContinueNode
+    return not isinstance(statement, _LOOPS) and any(
+        _leaves(child, jumps) for child in child_values(statement)
+    )
+
+
 def _is_movable(declaration):
     """Whether the variable of ``declaration`` can be declared first and assigned later."""
     declared = declaration.var_type
@@ -371,13 +445,33 @@ def _is_movable(declaration):
     )
 
 
+def _is_harmless(value):
+    """Whether an invocation outside the branch can compute ``value`` too: it reads no memory and cannot fail."""
+    return value is not None and all(
+        isinstance(
+            node,
+            (
+                A.IdentifierNode,
+                A.LiteralNode,
+                A.CastNode,
+                A.MemberAccessNode,
+                A.UnaryOpNode,
+            ),
+        )
+        or (isinstance(node, A.BinaryOpNode) and node.operator not in ("/", "%"))
+        for node in _nodes(value)
+    )
+
+
+def _declared(body):
+    return [node.name for node in _nodes(body) if isinstance(node, A.VariableNode)]
+
+
 def _computed(facts, body):
-    """The names that ``body`` declares, writes or hands to a function by reference."""
+    """The names that ``body`` writes or hands to a function by reference."""
     found = set()
     for node in _nodes(body):
-        if isinstance(node, A.VariableNode):
-            found.add(node.name)
-        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+        if isinstance(node, A.UnaryOpNode) and node.operator == "&":
             found.add(_root(node.operand))
         elif isinstance(node, A.FunctionCallNode):
             found.update(map(_root, facts.written_arguments(node)))

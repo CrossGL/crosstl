@@ -140,10 +140,17 @@ def test_hlsl_refuses_subscripts_with_side_effects(tmp_path):
         _translate(tmp_path, SIDE_EFFECT_SOURCE, "directx")
 
 
-@pytest.mark.parametrize("backend", ["slang", "metal"])
-def test_other_backends_refuse_subscripts_with_side_effects(tmp_path, backend):
+def test_slang_refuses_subscripts_with_side_effects(tmp_path):
     with pytest.raises(Exception, match="effects"):
-        _translate(tmp_path, SIDE_EFFECT_SOURCE, backend)
+        _translate(tmp_path, SIDE_EFFECT_SOURCE, "slang")
+
+
+def test_metal_evaluates_a_subscript_with_side_effects_once(tmp_path):
+    metal = "".join(_translate(tmp_path, SIDE_EFFECT_SOURCE, "metal").split())
+
+    assert metal.count("cgl_rule_wrap_postinc(i)") == 1
+    for offset in ("", "+4", "+8"):
+        assert f"(data+(cgl_result_0*12{offset}))" in metal
 
 
 def _run(command):

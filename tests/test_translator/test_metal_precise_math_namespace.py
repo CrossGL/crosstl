@@ -29,7 +29,9 @@ only value is a sum and that is an equality operand, such as MLX's ``log1p``
 ``xp1``, is declared ``precise`` so ``(1 + x) == 1`` is not rewritten to
 ``x == 0``.
 
-The DirectX backend reads the annotation for sinh and tanh, whose DXIL Hsin
+The DirectX backend also reduces precise tangent in binary32 on WARP. Its
+native tangent loses accuracy near odd multiples of pi/2. The other
+DirectX helpers handle sinh and tanh, whose DXIL Hsin
 and Htan lose the sign of zero on WARP, which also returns NaN for tanh once
 exp(2|x|) overflows and 1 - 2^-24 for tanh(20).  Their helpers return NaN and
 operands below 2^-12 unchanged, saturate tanh at the first binary32 operand
@@ -329,7 +331,7 @@ def test_opengl_odd_precise_functions_keep_sign_and_nan(tmp_path):
         threshold = "1.0" if operation in ("sinh", "tanh") else "0.5"
         assert (
             f"uint bits = floatBitsToUint(magnitude < {threshold} ? small : "
-            f"{operation}(magnitude)) & 0x7fffffffu;" in generated
+            f"abs({operation}(magnitude)));" in generated
         )
         assert f"{helper}(" in generated.split("void main()", 1)[1]
         assert f"crossgl_precise_{operation}" not in plain
@@ -339,7 +341,9 @@ def test_opengl_odd_precise_functions_keep_sign_and_nan(tmp_path):
     assert "mix(result, value, isnan(value))" in generated
     assert "isnan(value) ? value : result" in generated
     assert "bits | (floatBitsToUint(value) & 0x80000000u)" in generated
-    assert "mix(sinh(magnitude), small, lessThan(magnitude, vec4(1.0)))" in generated
+    assert (
+        "mix(abs(sinh(magnitude)), small, lessThan(magnitude, vec4(1.0)))" in generated
+    )
     # Unannotated calls keep the builtins, as do even functions and functions
     # without the Mesa defect.
     assert "float p = (sinh(x) + tanh(x));" in generated
@@ -740,8 +744,25 @@ def test_directx_precise_sinh_and_tanh_use_exact_helpers(tmp_path):
         assert f"__crossgl_{operation}_float(" in body
         assert f"__crossgl_{operation}_float(" in plain
         assert f"__crossgl_precise_{operation}" not in generated
-    for operation in ("tan", "cosh", "log2", "log10"):
+    assert "__crossgl_precise_tan_float(x)" in body
+    assert "__crossgl_precise_tan_float" not in plain
+    assert "tan(x)" in plain
+    for operation in ("cosh", "log2", "log10"):
         assert f"__crossgl_precise_{operation}_float" not in generated
+    _compile(generated, "directx", tmp_path)
+
+
+def test_directx_precise_tan_reserves_names_and_evaluates_vectors_once(tmp_path):
+    source = _kernel("""    float __crossgl_precise_tan_float = fast::tan(x);
+    float2 angle = metal::precise::tan(float2(x++, 1.0f));
+    data[i] = precise::tan(x) + angle.y + __crossgl_precise_tan_float + angle.x + x;
+""")
+    generated = _translate_text(tmp_path, source, "directx", "tangent.metal")
+    body = generated.split("void CSMain(", 1)[1]
+    assert "float __crossgl_precise_tan_float = tan(x);" in body
+    assert "__crossgl_precise_tan_float_(x)" in body
+    assert "__crossgl_precise_tan_float2(float2(x++, 1.0))" in body
+    assert generated.count("x++") == 1
     _compile(generated, "directx", tmp_path)
 
 
@@ -752,9 +773,11 @@ def test_directx_precise_helpers_apply_to_narrow_float_operands(tmp_path):
     half t = precise::sinh(h);
     half2 w = precise::tanh(hv);
     half2 s = precise::sinh(hv);
+    half2 a = precise::tan(hv);
+    bfloat16_t c = metal::precise::tan(b);
     bfloat16_t u = metal::precise::tanh(b);
     bfloat16_t z = metal::precise::sinh(b);
-    data[i] = float(t) + float(w.y) + float(s.x) + float(u) + float(z);
+    data[i] = float(t) + float(w.y) + float(s.x) + float(u) + float(z) + float(a.y) + float(c);
 """)
     generated = _translate_text(tmp_path, source, "directx", "narrow.metal")
     body = generated.split("void CSMain(", 1)[1]
@@ -781,6 +804,12 @@ def test_directx_precise_helpers_apply_to_narrow_float_operands(tmp_path):
     assert "__crossgl_precise_sinh_float16_t2(hv)" in body
     assert "__crossgl_precise_tanh_float(__crossgl_bfloat16_to_float(" in body
     assert "__crossgl_precise_sinh_float(__crossgl_bfloat16_to_float(" in body
+    assert "__crossgl_precise_tan_float16_t2(hv)" in body
+    assert (
+        "__crossgl_round_half1(__crossgl_precise_tan_float((float)value.y))"
+        in generated
+    )
+    assert "__crossgl_precise_tan_float(__crossgl_bfloat16_to_float(" in body
     _compile(generated, "directx", tmp_path)
 
 
@@ -988,6 +1017,42 @@ def test_round_trip_matches_original_precise_bits_for_every_half(tmp_path):
         ),
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize("operation", ODD_OPERATIONS)
+def test_opengl_precise_odd_product_with_trig(tmp_path, operation):
+    _skip_without_native({"opengl"})
+    # MLX's complex cosh evaluates these two products together. In isolation
+    # every function was accurate, but the second product became subnormal.
+    source = """#include <metal_stdlib>
+using namespace metal;
+
+kernel void paired_math(device const uint* values [[buffer(0)]],
+                        device uint* results [[buffer(1)]],
+                        uint i [[thread_position_in_grid]]) {
+    float x = as_type<float>(values[2u * i]);
+    float y = as_type<float>(values[2u * i + 1u]);
+    results[2u * i] = as_type<uint>(precise::cosh(x) * precise::cos(y));
+    results[2u * i + 1u] = as_type<uint>(precise::OP(x) * precise::sin(y));
+}
+""".replace("::OP(", f"::{operation}(")
+    pairs = [(-0.375, -0.75), (0.25, -0.5), (0.875, 0.25), (-0.125, 1.5)]
+    inputs = [_bits(v) for pair in pairs for v in pair]
+    shader = _translate_text(tmp_path, source, "opengl", "paired.metal")
+    actual = _execute(
+        tmp_path / "generated",
+        "opengl",
+        shader,
+        inputs,
+        [0] * len(inputs) + GUARD,
+        check_outputs=_words,
+        invocations=len(pairs),
+    ).pop("maxUlpError")
+    for row, (x, y) in enumerate(pairs):
+        real = math.cosh(x) * math.cos(y)
+        imag = getattr(math, operation)(x) * math.sin(y)
+        assert _float(actual[2 * row]) == pytest.approx(real, rel=1e-6)
+        assert _float(actual[2 * row + 1]) == pytest.approx(imag, rel=1e-6)
 
 
 def test_opengl_odd_functions_keep_sign_of_zero_and_nan_natively(tmp_path):

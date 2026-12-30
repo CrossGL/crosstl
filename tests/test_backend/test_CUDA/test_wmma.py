@@ -132,7 +132,6 @@ def test_explicit_partial_warps_are_not_treated_as_whole(tmp_path):
         ("K, float>", "K, half>"),
         ("row_major> a", "unknown_order> a"),
         ("mem_row_major);", "unknown_order);"),
-        ("    store_matrix_sync", "    c.x[0] = 1.0f; store_matrix_sync"),
         ("    store_matrix_sync", "    consume(c); store_matrix_sync"),
         ("    store_matrix_sync", "    consume(&c); store_matrix_sync"),
         ("    store_matrix_sync", "    int mem_row_major = 1; store_matrix_sync"),

@@ -198,6 +198,35 @@ class MetalMatrixBuiltins:
         one = LiteralNode(1.0, PrimitiveType("float"))
         return AssignmentNode(expr.operand, one, f"{expr.op[0]}=")
 
+    def scale(self, matrix_type, factor_type, factor):
+        """Match an integer scale to the component type of a native MSL matrix.
+
+        MSL's matrix-scalar operators deduce one type from both operands,
+        so an integer literal also needs a conversion. Cast the completed
+        expression, preserving integer division and evaluating it once.
+        """
+        if (
+            not isinstance(matrix_type, str)
+            or "x" not in matrix_type
+            or factor_type not in {
+                "char",
+                "uchar",
+                "short",
+                "ushort",
+                "int",
+                "uint",
+                "long",
+                "ulong",
+                "int64_t",
+                "uint64_t",
+            }
+        ):
+            return factor
+        shape = self.generator.metal_matrix_dimensions(matrix_type)
+        if shape is None:
+            return factor
+        return f"{shape[0]}({factor})"
+
     def componentwise(self, operator, left_expr, right_expr, left, right):
         """MSL for a componentwise matrix ``+``, ``-`` or ``/`` that MSL has no operator for, or ``None``.
 

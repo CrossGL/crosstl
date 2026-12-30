@@ -30,6 +30,8 @@ _PREDECLARED_TYPES = frozenset("""
     texture_storage_2d_array texture_storage_3d u32 vec2 vec2f vec2h vec2i vec2u vec3 vec3f vec3h vec3i vec3u vec4
     vec4f vec4h vec4i vec4u
     """.split())
+# A module's variable with one of these names would hide the address space from the declarations after it.
+_ADDRESS_SPACES = frozenset({"function", "private", "storage", "uniform", "workgroup"})
 
 
 class WGSLIdentifierMixin:
@@ -309,6 +311,7 @@ class WGSLIdentifierMixin:
             name in self.WGSL_RESERVED_IDENTIFIERS
             or name in self._used_access_mode_identifiers
             or name in _PREDECLARED_TYPES
+            or name in _ADDRESS_SPACES
             or name == "_"
             or name.startswith("__")
         )

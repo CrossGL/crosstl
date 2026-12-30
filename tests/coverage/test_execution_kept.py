@@ -233,6 +233,9 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/execution.py",
         "tools/coverage/executed.py",
         "tools/coverage/gles_shared.py",
+        "tools/coverage/gles_opencl_ids.py",
+        "tools/coverage/opencl_from_gles.py",
+        "tools/coverage/gles_from_opencl.py",
         "tools/coverage/slang_aligned.py",
         "tests/conformance/runner.py",
         "tests/conformance/runtimes.py",
@@ -242,11 +245,19 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/webgpu/webgl.mjs",
         "tools/coverage/webgl_pairs.py",
         "tools/coverage/webgl_pair_draw.py",
+        "tools/coverage/webgl_pair_feedback.py",
+        "tools/coverage/webgl_vectors.py",
+        "tools/coverage/webgl_uniforms.py",
+        "tools/coverage/webgl_pair_textures.py",
+        "tools/coverage/webgl_textures.py",
+        "tools/coverage/webgl_encoding.py",
     ):
         assert name in found, name
     # The report, the probe templates, the harness's own tests and its size budgets run no probe.
     for name in (
         "tools/coverage/publish.py",
+        "tools/coverage/pairs.py",
+        "tools/coverage/probes.py",
         "tools/coverage/runner.py",
         "tools/coverage/templates/__init__.py",
         "tools/coverage/features/slang.py",

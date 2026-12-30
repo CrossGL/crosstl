@@ -43,6 +43,24 @@ _FUNCTIONS = dict(_functions())
 NAMES = frozenset(_FUNCTIONS.keys() | _RESOURCES.keys())
 
 
+def named(category, name):
+    return (
+        category == "resource"
+        and name in _RESOURCES
+        or category == "function"
+        and name in _FUNCTIONS
+    )
+
+
+def exact_function(feature):
+    return (
+        feature.category == "function"
+        and feature.name in _FUNCTIONS
+        and not feature.counterpart
+        and feature.signature == _FUNCTIONS[feature.name]
+    )
+
+
 def projection(feature):
     if (
         feature.name in _RESOURCES
@@ -52,13 +70,7 @@ def projection(feature):
         and not feature.counterpart
     ):
         return "vec4(outp[0], 1.0, 2.0, 3.0)"
-    if (
-        feature.name not in _FUNCTIONS
-        or feature.stage != "fragment"
-        or feature.category != "function"
-        or feature.counterpart
-        or feature.signature != _FUNCTIONS[feature.name]
-    ):
+    if feature.stage != "fragment" or not exact_function(feature):
         return ""
     if feature.name == "textureSize":
         return "vec4(vec2(outp[0]), 2.0, 3.0)"
@@ -113,7 +125,7 @@ def _resource(name, k):
     return (u,), (value, 1, 2, 3)
 
 
-def _sample(name, k):
+def _sample(name, k, shifted):
     offset = name.endswith("Offset")
     if name == "textureSize":
         level = k % 4
@@ -137,13 +149,17 @@ def _sample(name, k):
             # independently changes the selected mip.
             dx, dy = (1 << level) / 8, (1 << level) / 4
             args += (dx, 0, 0, dy / 4) if k // 4 % 2 else (dx / 4, 0, 0, dy)
-    return args, _texel(x + offset, y - offset, level=level)
+    # Use the same coordinates for both draws. Only the fetch offset changes.
+    delta = offset and shifted
+    return args, _texel(x + delta, y - delta, level=level)
 
 
-@lru_cache(maxsize=len(NAMES))
-def cases(name):
-    draw = _resource if name in _RESOURCES else _sample
-    rows = [draw(name, k) for k in range(16)]
+@lru_cache(maxsize=2 * len(NAMES))
+def cases(name, *, shifted=True):
+    rows = [
+        _resource(name, k) if name in _RESOURCES else _sample(name, k, shifted)
+        for k in range(16)
+    ]
     return {input_name(name): [samples for samples, _ in rows]}, [
         v for _, pixel in rows for v in pixel
     ]

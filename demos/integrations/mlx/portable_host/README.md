@@ -1589,12 +1589,14 @@ translation input and checks its digest against the package descriptor.
 
 ## Wide compiled OpenGL kernels
 
-MLX can fuse enough inputs to exceed Mesa's limit of 16 compute storage
-blocks. For a larger parameter list, the OpenGL host shares storage among
-read-only arrays of the same element type. A single table of element offsets
-lets the same shader handle different extents. Each load still uses the
-original scalar, contiguous or strided index. The output bindings, launch
-checks and per-output guards stay separate. Smaller kernels, Metal and
+MLX can fuse enough arrays to exceed Mesa's limit of 16 compute storage
+blocks. For larger signatures, the OpenGL host shares storage only between
+arrays of the same element type and access mode. Inputs and outputs never
+share a binding. A single table of element offsets lets the same shader
+handle different extents. Input loads keep the original scalar, contiguous
+or strided index. Each output has its own trailing guard, including those
+inside a shared buffer. The host checks every guard before copying any
+results back to MLX. Smaller kernels, Metal and
 DirectX use the original bindings.
 
 The package cache retains the original MLX source and checks the translated

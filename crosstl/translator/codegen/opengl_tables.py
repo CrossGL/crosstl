@@ -93,7 +93,7 @@ class OpenGLTableMixin:
         "ray_miss": "GL_MISS_SHADER_EXT",
         "ray_callable": "GL_CALLABLE_SHADER_EXT",
     }
-    TEXTURE_SIZE_NO_LOD_SUFFIXES = ("2DRect", "Buffer")
+    TEXTURE_SIZE_NO_LOD_SUFFIXES = ("2DRect", "2DRectShadow", "Buffer")
     RECTANGLE_TYPES = {
         name: name
         for name in (

@@ -134,7 +134,7 @@ def swizzle_access_type(type_name, length):
 
 # Componentwise functions whose genType parameters share one type and whose scalar parameters broadcast, so the
 # result has the first argument's scalar and the widest argument's width (GLSL 4.60 sections 8.1-8.5, 8.8 and 8.14).
-_COMPONENTWISE = frozenset(
+COMPONENTWISE_BUILTINS = frozenset(
     {
         "abs", "sign", "floor", "trunc", "round", "roundEven", "ceil", "fract", "frac", "mod", "fmod",
         "min", "max", "clamp", "mix", "lerp", "step", "smoothstep", "saturate", "fma", "ldexp", "frexp", "modf",
@@ -149,7 +149,7 @@ _COMPONENTWISE = frozenset(
 # Functions that keep a matrix argument's type (sections 8.6).
 _MATRIX_PRESERVING = frozenset({"inverse", "matrixCompMult"})
 # Functions whose result is the scalar of their first argument (sections 8.5 and 8.6).
-_SCALAR_OF_FIRST = frozenset({"length", "distance", "dot", "determinant"})
+SCALAR_RESULT_BUILTINS = frozenset({"length", "distance", "dot", "determinant"})
 # Componentwise relational functions return a bool vector of their arguments' width (section 8.7).
 _BOOL_VECTOR = frozenset(
     {"lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual", "equal", "notEqual", "not", "isnan", "isinf"}
@@ -284,7 +284,7 @@ def builtin_call_result_type(name, argument_types, family):
         )
     if any(shape is not None and shape.matrix is not None for shape in shapes):
         return None
-    if name in _SCALAR_OF_FIRST:
+    if name in SCALAR_RESULT_BUILTINS:
         return format_type(first.scalar, 1, result_family)
     if name in _BOOL_SCALAR:
         return "bool"
@@ -297,7 +297,7 @@ def builtin_call_result_type(name, argument_types, family):
         return format_type("bool", first.width, result_family)
     if name in _FIXED_SCALAR:
         return format_type(_FIXED_SCALAR[name], first.width, result_family)
-    if name in _COMPONENTWISE:
+    if name in COMPONENTWISE_BUILTINS:
         if any(shape is None for shape in shapes):
             return None
         width = max(shape.width for shape in shapes)

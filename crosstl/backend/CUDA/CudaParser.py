@@ -7,6 +7,8 @@ from crosstl.translator.loop_controls import (
 )
 from crosstl.translator.refusals import CudaSyntaxError
 
+from .anonymous_members import name_anonymous_members
+from .block_collectives import block_collective_tokens
 from .comparison_tokens import mark_comparisons
 from .CudaAst import (
     BreakNode,
@@ -19,12 +21,13 @@ from .CudaAst import (
     TypeAliasNode,
 )
 from .CudaLexer import CudaLexer
+from .matrix_library import matrix_library_tokens
 from .namespace_qualifiers import (
     parse_step_declarations,
     refuse_namespace_member_collisions,
     strip_namespace_qualifiers,
 )
-from .nested_records import name_anonymous_records, place_records
+from .nested_records import name_anonymous_records, name_typedef_records, place_records
 from .parsing.aliases import CudaAliasMixin
 from .parsing.control_flow import CudaControlFlowMixin
 from .parsing.expressions import CudaExpressionMixin
@@ -381,16 +384,32 @@ class CudaParser(
     }
 
     def __init__(self, tokens):
-        # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
-        tokens, self.namespace_scopes = strip_namespace_qualifiers(
-            tokens, kind=lambda token: token[0], value=lambda token: token[1]
+        tokens = matrix_library_tokens(
+            tokens,
+            lambda token: token[1],
+            lambda token, text: (token[0], text, *token[2:]),
+            lambda text: CudaLexer(text).tokenize()[:-1],
         )
-        tokens = name_anonymous_records(
+        tokens = block_collective_tokens(
             tokens,
             lambda token: token[1],
             lambda text: CudaLexer(text).tokenize()[:-1],
         )
+        # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
+        tokens, self.namespace_scopes = strip_namespace_qualifiers(
+            tokens, kind=lambda token: token[0], value=lambda token: token[1]
+        )
         self.source_type_names = {}
+        for name_records in (
+            name_typedef_records,
+            name_anonymous_members,
+            name_anonymous_records,
+        ):
+            tokens = name_records(
+                tokens,
+                lambda token: token[1],
+                lambda text: CudaLexer(text).tokenize()[:-1],
+            )
         tokens = place_records(
             tokens,
             lambda token: token[1],

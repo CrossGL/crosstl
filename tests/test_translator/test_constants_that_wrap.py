@@ -66,3 +66,35 @@ def test_only_functions_with_large_known_values_allow_overflow(tmp_path):
         "__global__ void k(unsigned* o) { unsigned n = 3u; n = n * 5u; o[0] = n; }"
     )
     assert "arithmetic_overflow" not in crosstl.translate(str(path), backend="rust")
+
+
+NAMED = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer B { int o[]; };
+const uint HIGH = 0xffffffffu << 4;
+const int SHIFT = 5;
+const uint MASK = (~0u) << SHIFT;
+uint seed = HIGH << 8;
+void main() {
+    o[0] = int(HIGH);
+    o[1] = int(MASK);
+    o[2] = int(seed);
+    o[3] = int(2u | (~(2u * 31u) << (2u & 7u)));
+    const uint all = ~0u;
+    { const uint all = 1u; o[4] = int(all << SHIFT); }
+    o[5] = int(all << SHIFT);
+    o[6] = (-3 * 2) << 30;
+    o[7] = 0x7fffffff + SHIFT;
+    int SHIFT = o[8];
+    o[8] = int(all << SHIFT);
+}
+"""
+NAMED_VALUES = [-16, -32, -4096, 2 | -252, 32, -32, -(2**31), -(2**31) + 4, -2]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan", "wgsl", "rust"])
+def test_named_constants_wrap(tmp_path, target):
+    values = kernel_values(
+        tmp_path, NAMED, target, [("i", [0] * 8 + [1])], 1, suffix=".comp"
+    )
+    assert list(values[0]) == NAMED_VALUES

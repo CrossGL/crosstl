@@ -357,11 +357,16 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
     if language in ("opencl", "crossgl") and opencl_wide.supports(feature):
         return probes.build(feature, language, keep_high_word=True)
     if feature.language == "gles" and language in ("gles", "crossgl"):
-        from . import gles_fragments, gles_shared
+        from . import gles_fragment_textures, gles_fragments, gles_shared
 
         dialect = probes.DIALECTS[language]
         if gles_fragments.derivative(feature):
             source = gles_fragments.derivative_source(feature.name, dialect)
+        elif gles_fragment_textures.accepts(feature):
+            source = gles_fragment_textures.source(feature.name, dialect)
+        else:
+            source = None
+        if source:
             return probes.Probe(
                 language,
                 source,
@@ -408,7 +413,7 @@ def _native_rejection(
 
 def _runs(feature: Feature, language: str) -> bool:
     """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
-    if feature.language == language and execution.vulkan_fragments.supports(feature):
+    if feature.language == language and execution.vulkan_draws.supports(feature):
         return True
     return (feature.stage == "compute" and execution.runs(language)) or linking.links(
         feature, language

@@ -2,7 +2,6 @@
 
 import re
 from bisect import (
-    bisect_left,
     bisect_right,
 )
 from functools import cache
@@ -19,7 +18,7 @@ from typing import (
     Tuple,
 )
 
-from ..identifier_scan import reference_identifiers
+from ..identifier_index import called_identifiers, mentioned_identifiers
 from ..member_address_types import merge_receiver_variable_types
 from ..mesh_object_templates import add_mesh_object_types
 from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
@@ -29,7 +28,6 @@ from ..text_scanners import next_template_head
 from ..typedef_structs import typedef_struct_definitions
 from .support import (
     CONTAINING_SPAN_CACHE_LIMIT,
-    SCAN_STOP_RE,
     SOURCE_ANALYSIS_CACHE_LIMIT,
     MetalTemplateSpecializationError,
     _MetalContainingSpanLookup,
@@ -698,10 +696,9 @@ class MetalFunctionDefinitionMixin:
         owners = member_owner_names or set()
         return {
             name
-            for name, start in reference_identifiers(
-                code, function_names, calls_only=True
-            )
-            if not self._function_reference_is_member_call(code, start, owners)
+            for name, start in called_identifiers(code)
+            if name in function_names
+            and not self._function_reference_is_member_call(code, start, owners)
         }
 
     def _function_reference_is_member_call(
@@ -735,7 +732,7 @@ class MetalFunctionDefinitionMixin:
         code: str,
         identifiers: Set[str],
     ) -> Set[str]:
-        return {name for name, _ in reference_identifiers(code, identifiers)}
+        return identifiers & mentioned_identifiers(code) if identifiers else set()
 
     def _find_template_declaration_spans(self, code: str) -> List[Tuple[int, int]]:
         analysis = self._source_analysis(code)
@@ -1047,47 +1044,6 @@ class MetalFunctionDefinitionMixin:
             if boundary_index >= 0:
                 return containing_spans[boundary_index]
         return None
-
-    def _next_scan_stop(
-        self, code: str, start: int, *span_lists: Optional[List[Tuple[int, int]]]
-    ) -> int:
-        """First position at or after ``start`` where a source scanner can act.
-
-        That is a quote, ``/``, an identifier character (any non-ASCII
-        character counts) or a boundary of one of ``span_lists``. A scanner that
-        only advances one character at every other position may jump here.
-        """
-        match = SCAN_STOP_RE.search(code, start)
-        stop = len(code) if match is None else match.start()
-        for spans in span_lists:
-            if not spans:
-                continue
-            boundaries = self._containing_span_boundaries(spans)
-            index = bisect_left(boundaries, start)
-            if index < len(boundaries) and boundaries[index] < stop:
-                stop = boundaries[index]
-        return stop
-
-    def _containing_span_boundaries(self, spans: List[Tuple[int, int]]) -> List[int]:
-        cache = self._containing_span_cache
-        key = id(spans)
-        cached = cache.get(key)
-        if (
-            cached is None
-            or cached.spans is not spans
-            or cached.span_count != len(spans)
-            or cached.first_span != spans[0]
-            or cached.last_span != spans[-1]
-        ):
-            cached = self._build_containing_span_lookup(spans)
-            cache[key] = cached
-            if len(cache) > CONTAINING_SPAN_CACHE_LIMIT:
-                del cache[next(iter(cache))]
-        if cached.all_boundaries is None:
-            cached.all_boundaries = sorted(
-                {position for span in spans for position in span}
-            )
-        return cached.all_boundaries
 
     @staticmethod
     def _build_containing_span_lookup(

@@ -19,6 +19,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import VulkanRefusal
+from ..semantics.switched_off_constants import switched_off_reason
 from .array_utils import evaluate_literal_int_expression
 from .spirv_constant_folding import spirv_evaluated_scalar_initializer
 from .spirv_image_texels import SHADER_IMAGE_FORMATS
@@ -1448,6 +1449,11 @@ class SpirvTypeConstantMixin:
         type_id = self.map_crossgl_type(type_source)
         value = getattr(node, "value", getattr(node, "initial_value", None))
         spec_id = self.spirv_specialization_constant_id(node)
+        if switched_off_reason(node) is not None:
+            # The program is the one with this constant off: write it as an ordinary
+            # false constant, so no SpecId remains that a pipeline could specialize on.
+            spec_id = None
+            value = False
 
         if spec_id is not None:
             scalar_value = self.coerce_scalar_constant_value(value, type_id)

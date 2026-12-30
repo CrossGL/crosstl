@@ -372,15 +372,18 @@ def test_other_structure_members_retain_their_update_semantics(tmp_path, body):
     assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)
 
 
-def test_half_storage_array_values_require_element_access():
+def test_half_storage_arrays_are_copied_as_one_value(tmp_path):
     declarations = "struct Cell { float16 elements[2]; };"
-    with pytest.raises(DirectXHalfStorageError) as error:
-        HLSLCodeGen().generate(
-            _program(
-                "results[0].elements = values[0].elements;", declarations, scalar="Cell"
-            )
+    generated = HLSLCodeGen().generate(
+        _program(
+            "results[0].elements = values[0].elements;", declarations, scalar="Cell"
         )
-    assert error.value.reason == "array-storage-value-unsupported"
+    )
+    assert (
+        "results[uint(0)].elements = __crossgl_half_store_array("
+        "__crossgl_half_load_array(values[uint(0)].elements).elements).elements;"
+    ) in generated
+    assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)
 
 
 @pytest.mark.parametrize(

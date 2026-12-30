@@ -177,7 +177,7 @@ class CudaExpressionMixin:
         elif self.current_token[0] in ["INCREMENT", "DECREMENT"]:
             op = self.current_token[1]
             self.eat(self.current_token[0])
-            operand = self.parse_postfix_expression()
+            operand = self.parse_unary_expression()
             return UnaryOpNode(op, operand)
         elif (
             self.current_token == ("IDENTIFIER", "sizeof")

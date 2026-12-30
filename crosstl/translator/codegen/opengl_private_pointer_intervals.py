@@ -872,10 +872,11 @@ class OpenGLPrivatePointerIntervalMixin:
             )
             or []
         )
+        if len(arguments) != 1:
+            return None
         destination = self.glsl_value_type_info(function_name)
         if (
-            len(arguments) != 1
-            or destination is None
+            destination is None
             or destination["family"] not in {"int", "uint"}
             or destination["width"] != 1
         ):
@@ -961,15 +962,8 @@ class OpenGLPrivatePointerIntervalMixin:
                 )
                 or []
             )
-            cast_interval = self.glsl_integer_cast_interval(
-                function_name,
-                arguments,
-                intervals,
-                constants,
-                self.glsl_private_pointer_affine_interval,
-            )
-            if cast_interval is not None:
-                return cast_interval
+            # The scalar constructor check above already handled casts,
+            # including those whose operand could not be bounded.
             constant_return = self.glsl_constant_return_integer_interval(
                 expression,
                 constants,
@@ -1065,23 +1059,27 @@ class OpenGLPrivatePointerIntervalMixin:
             return f"{name}.[{index}]"
         return None
 
-    def glsl_private_pointer_interval(self, expression, intervals, constants):
+    def glsl_private_pointer_interval(
+        self, expression, intervals, constants, operand_bounds=None
+    ):
         if expression is None:
             return None
         if isinstance(expression, ArrayAccessNode):
             bounds = getattr(expression, "_glsl_lowered_pointer_offset_interval", None)
             if bounds is not None:
                 return bounds
-        returned_interval = scalar_return_interval(
-            self, expression, intervals, constants
-        )
-        if returned_interval is not None:
-            return returned_interval
-        element_interval = self.glsl_metadata_element_interval(
-            expression, intervals, constants
-        )
-        if element_interval is not None:
-            return element_interval
+        if isinstance(expression, FunctionCallNode):
+            returned_interval = scalar_return_interval(
+                self, expression, intervals, constants
+            )
+            if returned_interval is not None:
+                return returned_interval
+        if isinstance(expression, (FunctionCallNode, ArrayAccessNode)):
+            element_interval = self.glsl_metadata_element_interval(
+                expression, intervals, constants
+            )
+            if element_interval is not None:
+                return element_interval
         if isinstance(expression, (MemberAccessNode, ArrayAccessNode)):
             if isinstance(expression, ArrayAccessNode):
                 name = self.expression_name(expression.array)
@@ -1136,8 +1134,10 @@ class OpenGLPrivatePointerIntervalMixin:
             if expression.op in {"++", "--"}:
                 return None
             operand = self.glsl_private_pointer_interval(
-                expression.operand, intervals, constants
+                expression.operand, intervals, constants, operand_bounds
             )
+            if operand_bounds is not None:
+                operand_bounds[id(expression.operand)] = operand
             if operand is None:
                 return None
             if expression.op == "+":
@@ -1153,11 +1153,14 @@ class OpenGLPrivatePointerIntervalMixin:
                 if mask is not None and mask >= 0:
                     return 0, mask
             left = self.glsl_private_pointer_interval(
-                expression.left, intervals, constants
+                expression.left, intervals, constants, operand_bounds
             )
             right = self.glsl_private_pointer_interval(
-                expression.right, intervals, constants
+                expression.right, intervals, constants, operand_bounds
             )
+            if operand_bounds is not None:
+                operand_bounds[id(expression.left)] = left
+                operand_bounds[id(expression.right)] = right
             if left is None or right is None:
                 return None
             if self.map_operator(expression.op) in {"<<", ">>"}:
@@ -1258,15 +1261,8 @@ class OpenGLPrivatePointerIntervalMixin:
                 )
                 or []
             )
-            cast_interval = self.glsl_integer_cast_interval(
-                function_name,
-                arguments,
-                intervals,
-                constants,
-                self.glsl_private_pointer_interval,
-            )
-            if cast_interval is not None:
-                return cast_interval
+            # The scalar constructor check above already handled casts,
+            # including those whose operand could not be bounded.
             constant_return = self.glsl_constant_return_integer_interval(
                 expression,
                 constants,

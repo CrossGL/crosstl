@@ -128,6 +128,9 @@ class OpenGLMeshLayoutMixin:
                 self.reserve_resource_binding_range(
                     used_bindings, "OpenGL", namespace, binding, 1, node.name
                 )
+        self.reserve_deferred_hlsl_register_bindings(
+            self.glsl_texture_buffer_registers, used_bindings
+        )
 
     def generate_cbuffers(self, ast, target_stage=None, resource_bindings=None):
         """The uniform blocks of the constant buffers; ``resource_bindings`` holds the bindings the program's other
@@ -189,7 +192,14 @@ class OpenGLMeshLayoutMixin:
                 1,
                 node.name,
             )
+        namespace = "uniform buffer binding"
         for node in cbuffers:
+            taken = {
+                namespace: [
+                    *(resource_bindings or {}).get(namespace, []),
+                    *used_cbuffer_bindings.get(namespace, []),
+                ]
+            }
             explicit_binding = self.explicit_resource_binding_index(node)
             if explicit_binding is not None:
                 if self.should_remap_stage_entry_cbuffer_binding_conflict(
@@ -200,29 +210,15 @@ class OpenGLMeshLayoutMixin:
                     # Its register numbers are those of textures, so they may coincide with a cbuffer's.
                     self.is_hlsl_tbuffer_block(node)
                     and self.resource_binding_range_conflicts(
-                        used_cbuffer_bindings,
-                        "uniform buffer binding",
-                        explicit_binding,
-                        1,
-                        node.name,
+                        taken, namespace, explicit_binding, 1, node.name
                     )
                 ):
                     resource_binding = self.next_available_resource_binding_from(
-                        used_cbuffer_bindings,
-                        "uniform buffer binding",
-                        explicit_binding,
-                        1,
+                        taken, namespace, explicit_binding, 1
                     )
                 else:
                     resource_binding = explicit_binding
             else:
-                namespace = "uniform buffer binding"
-                taken = {
-                    namespace: [
-                        *(resource_bindings or {}).get(namespace, []),
-                        *used_cbuffer_bindings.get(namespace, []),
-                    ]
-                }
                 resource_binding = self.next_available_resource_binding(
                     taken, cbuffer_binding_cursors, namespace, 1
                 )

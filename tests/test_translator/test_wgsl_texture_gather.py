@@ -216,7 +216,7 @@ def test_named_constant_components_are_written_as_their_value(tmp_path):
         ),
         (
             "uint levels = textureQueryLevels(colorMap); iout[i] = int(levels);",
-            "var levels: u32 = textureNumLevels(colorMap);",
+            "var levels: u32 = u32(i32(textureNumLevels(colorMap)));",
         ),
         ("iout[i] = textureSamples(msColor);", "i32(textureNumSamples(msColor))"),
         ("iout[i] = textureSamples(msMask);", "i32(textureNumSamples(msMask))"),

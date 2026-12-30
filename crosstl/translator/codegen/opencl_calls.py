@@ -13,7 +13,7 @@ from .opencl_layouts import unpack
 from .opencl_names import cl_name
 from .opencl_pointer_writes import written_pointer_parameters
 from .opencl_refusals import refuse
-from .opencl_types import declaration
+from .opencl_types import CLType, declaration
 
 __all__ = ["OpenCLCallMixin"]
 
@@ -123,7 +123,10 @@ class OpenCLCallMixin:
 
     def _reference_argument(self, name, argument, t, mode, space, before, after):
         """The address passed to an ``out`` or ``inout`` parameter of type ``t``."""
-        text, source, own_space = self.lvalue(argument)
+        qualifiers = {}
+        text, source, own_space = self.lvalue(argument, qualifiers)
+        if qualifiers.get("const"):
+            refuse(f"function: the {mode} argument of '{name}' is read-only")
         if own_space == "__constant":
             refuse(f"function: a constant passed to the {mode} parameter of '{name}'")
         lane = self._is_vector_lane(argument)
@@ -154,6 +157,21 @@ class OpenCLCallMixin:
             refuse(
                 f"function: the {mode} argument of '{name}' is not in the memory its parameter refers to"
             )
+        if qualifiers.get("volatile"):
+            if space or t.kind == "array":
+                refuse(
+                    f"function: the {mode} argument of '{name}' would discard volatile memory access"
+                )
+            # The helper takes a value-result parameter. Keep the actual
+            # volatile access in its caller and evaluate the address once.
+            pointer = CLType("pointer", element=t, space=own_space, volatile=True)
+            saved = self.temporary(argument, "address", pointer)
+            copy = self.temporary(argument, "argument", t)
+            before.append(f"{saved} = &{text}")
+            if mode != "out":
+                before.append(f"{copy} = *{saved}")
+            after.append(f"*{saved} = {copy}")
+            return f"&{copy}"
         return text if t.kind == "array" else f"&{text}"
 
     def stored(self, target, text, t):

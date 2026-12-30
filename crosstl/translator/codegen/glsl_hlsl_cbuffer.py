@@ -63,6 +63,7 @@ from .glsl_block_layout import (
     packed_layout_type,
 )
 from .glsl_buffer_references import holds_buffer_references
+from .glsl_version_floor import glsl_version_reaches
 from .hlsl_buffer_layout import (
     BYTE_BOOL,
     CBUFFER_REGISTER_SIZE,
@@ -116,6 +117,15 @@ MATRIX_PATTERN = re.compile(
 )
 MATRIX_SCALARS = {"i": "int", "u": "uint", "b": "bool"}
 ARRAY_PATTERN = re.compile(r"(?P<element>.+?)\s*\[\s*(?P<count>\d+)\s*\]")
+
+
+def holds_narrow_scalar(layout_type):
+    """Whether ``layout_type`` holds a value of 8 or 16 bits."""
+    if layout_type.kind == "array":
+        return holds_narrow_scalar(layout_type.element)
+    if layout_type.kind == "struct":
+        return any(holds_narrow_scalar(member) for _name, member in layout_type.members)
+    return layout_type.scalar_size < WORD_SIZE
 
 
 class OpenGLHlslConstantBufferError(TranslationRefusal):
@@ -388,8 +398,6 @@ class GLSLHlslConstantBuffers:
             narrow = narrow_layout_type(raw_type)
             if narrow is not None:
                 return narrow
-            if NARROW_SPELLING.match(raw_type) is not None:
-                raise HlslLayoutError(f"'{raw_type}' is not read from its bytes")
         mapped = str(self.map_type(raw_type) or "").strip()
         if mapped in GLSL_SCALARS:
             return scalar_type(GLSL_SCALARS[mapped])
@@ -399,6 +407,9 @@ class GLSLHlslConstantBuffers:
                 VECTOR_SCALARS[vector.group("prefix")], int(vector.group("width"))
             )
         matrix = MATRIX_PATTERN.fullmatch(mapped)
+        halves = self.glsl_block_narrow_bytes and NARROW_SPELLING.match(raw_type)
+        if halves and (matrix is None or not mapped.startswith("mat")):
+            raise HlslLayoutError(f"'{raw_type}' is not read from its bytes")
         if matrix is not None and not (
             matrix.group("emulated") and matrix.group("double")
         ):
@@ -406,6 +417,8 @@ class GLSLHlslConstantBuffers:
             rows = int(matrix.group("rows") or columns)
             if matrix.group("emulated"):
                 scalar = MATRIX_SCALARS[matrix.group("emulated")]
+            elif halves:
+                scalar = "float16"
             else:
                 scalar = "double" if matrix.group("double") else "float"
             return oriented_matrix_type(scalar, columns, rows, row_major)
@@ -514,9 +527,10 @@ class GLSLHlslConstantBuffers:
         if source_layout is None and (
             any(member_explicit_offset(member) is not None for member in members)
             or self.glsl_hlsl_cbuffer_holds_struct_placements(members)
+            or self.glsl_hlsl_cbuffer_is_narrow(node, members)
         ):
-            # A block without a declared layout is declared std140 here; its ``@ offset`` members, and the members
-            # of the structs it holds, keep their bytes.
+            # A block without a declared layout is declared std140 here; its ``@ offset`` members, its members of 8
+            # and 16 bits, and the members of the structs it holds, keep their bytes.
             source_layout = "std140"
         if source_layout != HLSL_CBUFFER_LAYOUT and source_layout not in BLOCK_LAYOUTS:
             return None
@@ -601,21 +615,43 @@ class GLSLHlslConstantBuffers:
             [member_explicit_alignment(member) for member in members],
         )
 
+    def glsl_hlsl_cbuffer_narrow_root_type(self, node, members, source_layout):
+        """The layout type of a block with values of 8 or 16 bits, ``None`` for a block without one.
+
+        GLSL has no such type for the members of a block, so they are read from the bytes that the source gives them.
+        """
+        self.glsl_block_narrow_bytes = True
+        try:
+            layout_type = self.glsl_hlsl_cbuffer_root_type(node, members)
+        finally:
+            self.glsl_block_narrow_bytes = False
+        with_bytes = None
+        if source_layout == METAL_LAYOUT:
+            with_bytes = with_byte_booleans(layout_type)
+        if with_bytes is None and not holds_narrow_scalar(layout_type):
+            return None
+        return with_bytes or layout_type
+
+    def glsl_hlsl_cbuffer_is_narrow(self, node, members):
+        """Whether a block without a declared layout holds values of 8 or 16 bits."""
+        try:
+            return (
+                self.glsl_hlsl_cbuffer_narrow_root_type(node, members, None) is not None
+            )
+        except HlslLayoutError:
+            return False
+
     def glsl_hlsl_cbuffer_placements(self, node, members, source_layout):
         """The ``(placements, size)`` of ``node``'s members under ``source_layout``, or ``None`` when the
         std140 declaration this generator writes already places every scalar there."""
+        narrow_type = self.glsl_hlsl_cbuffer_narrow_root_type(
+            node, members, source_layout
+        )
+        if narrow_type is not None:
+            if source_layout == HLSL_CBUFFER_LAYOUT:
+                return cbuffer_struct_placements(narrow_type)
+            return block_struct_placements(narrow_type, source_layout, root=True)
         layout_type = self.glsl_hlsl_cbuffer_root_type(node, members)
-        if source_layout == METAL_LAYOUT:
-            with_bytes = with_byte_booleans(layout_type)
-            if with_bytes is not None:
-                self.glsl_block_narrow_bytes = True
-                try:
-                    with_bytes = with_byte_booleans(
-                        self.glsl_hlsl_cbuffer_root_type(node, members)
-                    )
-                finally:
-                    self.glsl_block_narrow_bytes = False
-                return block_struct_placements(with_bytes, source_layout, root=True)
         if source_layout == HLSL_CBUFFER_LAYOUT:
             placements, size = cbuffer_struct_placements(layout_type)
         else:
@@ -820,11 +856,15 @@ class GLSLHlslConstantBuffers:
             packed = parts[0] if width == 1 else f"uvec{width}({', '.join(parts)})"
             return glsl_value_from_words("bool", width, packed)
         if layout_type.scalar_size < WORD_SIZE:
+            has_bitfields = "float" in scalar or glsl_version_reaches(
+                self, "built-in function 'bitfieldExtract'", 400, 310
+            )
             parts = [
                 glsl_value_from_word_part(
                     scalar,
                     self.glsl_hlsl_cbuffer_word(loader, part),
                     8 * (part.byte % WORD_SIZE),
+                    has_bitfields,
                 )
                 for part in (
                     location.shifted(index * layout_type.scalar_size)
@@ -915,13 +955,23 @@ def glsl_value_from_words(scalar, width, words):
     }[scalar]
 
 
-def glsl_value_from_word_part(scalar, word, shift):
-    """The 8- or 16-bit value that starts at bit ``shift`` of ``word``, as the 32-bit type GLSL output gives it."""
+def glsl_value_from_word_part(scalar, word, shift, has_bitfields=True):
+    """The 8- or 16-bit value that starts at bit ``shift`` of ``word``, as the 32-bit type GLSL output gives it.
+
+    GLSL ES 3.00 has no ``bitfieldExtract``, so an integer is moved to the top of the word and back there.
+    """
     if scalar == "float16":
         return f"unpackHalf2x16({word}).{'y' if shift else 'x'}"
     if scalar == "bfloat16":
         bits = f"{word} & 0xffff0000u" if shift else f"{word} << 16u"
         return f"uintBitsToFloat({bits})"
+    bits = int(scalar.lstrip("uint"))
+    if not has_bitfields:
+        above = 32 - bits - shift
+        raised = f"({word} << {above}u)" if above else word
+        if scalar.startswith("int"):
+            raised = f"int({raised})"
+        return f"({raised} >> {32 - bits}u)"
     if scalar.startswith("int"):
         word = f"int({word})"
-    return f"bitfieldExtract({word}, {shift}, {scalar.lstrip('uint')})"
+    return f"bitfieldExtract({word}, {shift}, {bits})"
