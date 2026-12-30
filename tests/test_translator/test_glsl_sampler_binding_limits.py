@@ -665,3 +665,75 @@ void main() {{
 
     assert evaluate_glsl_constant_int("int(round(-80.5))") == -81
     assert evaluate_glsl_constant_int("int(roundEven(-80.5))") == -80
+
+
+@pytest.mark.parametrize(
+    ("expr", "control_expr"),
+    [
+        (
+            "((true ? -1 : 0u) > 0) ? 81 : 80",
+            "80 + int((true ? -1 : 0u) < 0)",
+        ),
+        (
+            "((true ? -1 : (0u / 0u)) > 0) ? 81 : 80",
+            "80 + int((true ? -1 : (0u / 0u)) < 0)",
+        ),
+        (
+            "((false ? (0u / 0u) : -1) > 0) ? 81 : 80",
+            "80 + int((false ? (0u / 0u) : -1) < 0)",
+        ),
+        (
+            "((true ? 1 : 2.0) / 2 == 0.5) ? 81 : 80",
+            "80 + int((true ? 1 : 2.0) / 2 == 0.0)",
+        ),
+        (
+            "((true ? 1 : 2.0lf) / 2 == 0.5) ? 81 : 80",
+            "80 + int((true ? 1 : 2.0lf) / 2 == 0.0)",
+        ),
+    ],
+    ids=[
+        "signed-unsigned-ternary",
+        "dead-unsigned-div-zero-false-arm",
+        "dead-unsigned-div-zero-true-arm",
+        "int-float-ternary-promotion",
+        "int-double-ternary-promotion",
+    ],
+)
+def test_ternary_common_type_conversion_sampler_array_limit(
+    tmp_path, expr, control_expr
+):
+    template = """#version 460
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+const int COUNT = {expr};
+layout(set = 0, binding = 0) uniform sampler2D tex[COUNT];
+void main() {{
+    color = texture(tex[0], uv);
+}}
+"""
+    ok_code = _translate(tmp_path, template.format(expr=control_expr))
+    assert "layout(binding = 0) uniform sampler2D tex[COUNT];" in ok_code
+    _assert_glslang_accepts(tmp_path, ok_code)
+
+    with pytest.raises(
+        OpenGLRefusal, match=r"tex.*81 units.*gl_MaxCombinedTextureImageUnits"
+    ):
+        _translate(tmp_path, template.format(expr=expr))
+
+
+def test_ternary_text_constant_common_type_and_dead_branch_non_eval():
+    assert evaluate_glsl_constant_int("81 if ((-1 if true else 0u) > 0) else 80") == 81
+    assert evaluate_glsl_constant_int("80 + int((-1 if true else 0u) < 0)") == 80
+    assert (
+        evaluate_glsl_constant_int("81 if ((-1 if true else (0u / 0u)) > 0) else 80")
+        == 81
+    )
+    assert evaluate_glsl_constant_int("(0u / 0u) if false else -1") == 0xFFFFFFFF
+    assert (
+        evaluate_glsl_constant_int("81 if (((1 if true else 2.0) / 2) == 0.5) else 80")
+        == 81
+    )
+    assert (
+        evaluate_glsl_constant_int("80 + int(((1 if true else 2.0) / 2) == 0.0)") == 80
+    )
+    assert evaluate_glsl_constant_int("-1 if true else unknown_sym") is None

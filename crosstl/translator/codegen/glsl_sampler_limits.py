@@ -173,7 +173,31 @@ _FLOAT_TYPES = frozenset(
         "float64_t",
     }
 )
+_DOUBLE_TYPES = frozenset({"double", "f64", "float64_t"})
 _BOOL_TYPES = frozenset({"bool"})
+_INT_TYPE_TAGS = frozenset({"i32", "u32", "i64", "u64"})
+_FLOAT_UNARY_BUILTINS = frozenset(
+    {
+        "floor",
+        "ceil",
+        "trunc",
+        "round",
+        "roundEven",
+        "fract",
+        "sqrt",
+        "inversesqrt",
+        "exp",
+        "exp2",
+        "log",
+        "log2",
+        "sin",
+        "cos",
+        "tan",
+        "radians",
+        "degrees",
+    }
+)
+_FLOAT_BINARY_BUILTINS = frozenset({"mod", "pow", "step"})
 _VECTOR_ELEMENT_TYPES = {
     "ivec2": "int",
     "ivec3": "int",
@@ -307,6 +331,186 @@ def _type_name(node: Any) -> str | None:
 
 def _normalized_type(type_name: Any) -> str:
     return "".join(str(_type_name(type_name) or "").split()).lower()
+
+
+def _value_scalar_type(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, _Int32):
+        return "i32"
+    if isinstance(value, _Uint32):
+        return "u32"
+    if isinstance(value, _Int64):
+        return "i64"
+    if isinstance(value, _Uint64):
+        return "u64"
+    if _is_exact_int(value):
+        return "i32" if -0x80000000 <= value <= 0x7FFFFFFF else "i64"
+    if _is_finite_float(value):
+        return "float"
+    return None
+
+
+def _canonical_scalar_type(type_name: Any) -> str | None:
+    normalized = _normalized_type(type_name)
+    if normalized in _SIGNED_INT32_TYPES:
+        return "i32"
+    if normalized in _UNSIGNED_INT32_TYPES:
+        return "u32"
+    if normalized in _SIGNED_INT64_TYPES:
+        return "i64"
+    if normalized in _UNSIGNED_INT64_TYPES:
+        return "u64"
+    if normalized in _DOUBLE_TYPES:
+        return "double"
+    if normalized in _FLOAT_TYPES:
+        return "float"
+    if normalized in _BOOL_TYPES:
+        return "bool"
+    return None
+
+
+def _common_glsl_type(t1: str | None, t2: str | None) -> str | None:
+    """Common scalar result type under the GLSL 4.60 §4.1.10 / §5.7 conversion lattice."""
+    if t1 is None or t2 is None:
+        return None
+    if t1 == t2:
+        return t1
+    if "bool" in (t1, t2):
+        return None
+    pair = {t1, t2}
+    if "double" in pair:
+        return "double"
+    if "float" in pair:
+        return "float"
+    if "u64" in pair:
+        return "u64"
+    if "i64" in pair and pair <= {"i64", "i32", "u32"}:
+        return "i64"
+    if pair == {"u32", "i32"}:
+        return "u32"
+    return None
+
+
+def _convert_to_scalar_type(
+    value: int | float | bool, tag: str
+) -> int | float | bool | None:
+    if tag == "i32":
+        return _wrap_i32(int(value))
+    if tag == "u32":
+        return _wrap_u32(int(value))
+    if tag == "i64":
+        return _wrap_i64(int(value))
+    if tag == "u64":
+        return _wrap_u64(int(value))
+    if tag in {"float", "double"}:
+        converted = float(value)
+        return converted if math.isfinite(converted) else None
+    if tag == "bool":
+        return bool(value)
+    return None
+
+
+def _infer_unary_op_type(operator: str | None, operand_type: str | None) -> str | None:
+    if operator is None or operand_type is None:
+        return None
+    if operator == "!":
+        return "bool" if operand_type == "bool" else None
+    if operator in {"+", "-"}:
+        return operand_type if operand_type != "bool" else None
+    if operator == "~":
+        return operand_type if operand_type in _INT_TYPE_TAGS else None
+    return None
+
+
+def _infer_binary_op_type(
+    operator: str | None, left_type: str | None, right_type: str | None
+) -> str | None:
+    if operator is None or left_type is None or right_type is None:
+        return None
+    if operator in {"==", "!="}:
+        return (
+            "bool"
+            if (
+                left_type == right_type
+                or _common_glsl_type(left_type, right_type) is not None
+            )
+            else None
+        )
+    if operator in {"<", "<=", ">", ">="}:
+        return (
+            "bool"
+            if (
+                left_type != "bool"
+                and right_type != "bool"
+                and _common_glsl_type(left_type, right_type) is not None
+            )
+            else None
+        )
+    if operator in {"&&", "||", "^^", "and", "or"}:
+        return "bool" if (left_type == "bool" and right_type == "bool") else None
+    if operator in {"<<", ">>"}:
+        return (
+            left_type
+            if (left_type in _INT_TYPE_TAGS and right_type in _INT_TYPE_TAGS)
+            else None
+        )
+    if operator in {"&", "|", "^", "%"}:
+        common = _common_glsl_type(left_type, right_type)
+        return common if common in _INT_TYPE_TAGS else None
+    if operator in {"+", "-", "*", "/"}:
+        return _common_glsl_type(left_type, right_type)
+    return None
+
+
+def _infer_builtin_call_type(
+    func_name: str | None, arg_types: list[str | None]
+) -> str | None:
+    if not func_name:
+        return None
+    if len(arg_types) == 1:
+        ctor_type = _canonical_scalar_type(func_name)
+        if ctor_type is not None:
+            return ctor_type
+    if not arg_types or any(arg_type is None for arg_type in arg_types):
+        return None
+    if len(arg_types) == 1:
+        arg_type = arg_types[0]
+        if func_name in {"abs", "sign"}:
+            return arg_type if arg_type != "bool" else None
+        if func_name in _FLOAT_UNARY_BUILTINS:
+            if arg_type == "bool":
+                return None
+            return "double" if arg_type == "double" else "float"
+        return None
+    if len(arg_types) == 2:
+        if func_name in {"min", "max"}:
+            common = _common_glsl_type(arg_types[0], arg_types[1])
+            return common if common != "bool" else None
+        if func_name in _FLOAT_BINARY_BUILTINS:
+            if "bool" in arg_types:
+                return None
+            return "double" if "double" in arg_types else "float"
+        return None
+    if len(arg_types) == 3:
+        if func_name == "clamp":
+            common = _common_glsl_type(
+                _common_glsl_type(arg_types[0], arg_types[1]), arg_types[2]
+            )
+            return common if common != "bool" else None
+        if func_name == "mix":
+            if arg_types[2] == "bool":
+                if "bool" in (arg_types[0], arg_types[1]):
+                    return None
+                return _common_glsl_type(arg_types[0], arg_types[1])
+            if "bool" in arg_types:
+                return None
+            return "double" if "double" in arg_types else "float"
+        if func_name == "fma":
+            if "bool" in arg_types:
+                return None
+            return "double" if "double" in arg_types else "float"
+    return None
 
 
 def _coerce_constant_value(
@@ -680,7 +884,7 @@ def _swizzle_index(component: Any) -> int | None:
     return None
 
 
-def _eval_swizzle(expr: Any, constants: dict[str, Any]) -> int | float | bool | None:
+def _swizzle_parts(expr: Any) -> tuple[int, str, list[Any]] | None:
     components = getattr(expr, "member", None)
     vector_expr = getattr(expr, "object_expr", None)
     if components is None:
@@ -705,12 +909,193 @@ def _eval_swizzle(expr: Any, constants: dict[str, Any]) -> int | float | bool | 
     element_type = _VECTOR_ELEMENT_TYPES.get(vec_type or "")
     if element_type is None or not args:
         return None
+    return index, element_type, args
+
+
+def _eval_swizzle(expr: Any, constants: dict[str, Any]) -> int | float | bool | None:
+    parts = _swizzle_parts(expr)
+    if parts is None:
+        return None
+    index, element_type, args = parts
     arg = args[0] if len(args) == 1 else (args[index] if index < len(args) else None)
     if arg is None:
         return None
     return _coerce_constant_value(
         element_type, _eval_constant_value(arg, constants), explicit=True
     )
+
+
+def _normalize_text_constant(text: str) -> str:
+    normalized = _FLOAT_SUFFIX.sub(r"\1", text)
+    return _HEX_OR_DEC_UNSIGNED.sub(r"uint(\1)", normalized)
+
+
+_PY_UNARY_OPS = {
+    py_ast.UAdd: "+",
+    py_ast.USub: "-",
+    py_ast.Invert: "~",
+    py_ast.Not: "!",
+}
+_PY_BINARY_OPS = {
+    py_ast.Add: "+",
+    py_ast.Sub: "-",
+    py_ast.Mult: "*",
+    py_ast.Div: "/",
+    py_ast.FloorDiv: "/",
+    py_ast.Mod: "%",
+    py_ast.LShift: "<<",
+    py_ast.RShift: ">>",
+    py_ast.BitAnd: "&",
+    py_ast.BitOr: "|",
+    py_ast.BitXor: "^",
+}
+_PY_COMPARE_OPS = {
+    py_ast.Eq: "==",
+    py_ast.NotEq: "!=",
+    py_ast.Lt: "<",
+    py_ast.LtE: "<=",
+    py_ast.Gt: ">",
+    py_ast.GtE: ">=",
+}
+
+
+def _infer_py_scalar_type(node: py_ast.AST, constants: dict[str, Any]) -> str | None:
+    if isinstance(node, py_ast.Constant):
+        value = node.value
+        if isinstance(value, bool):
+            return "bool"
+        if _is_exact_int(value):
+            return _value_scalar_type(_box_plain_int(value))
+        if _is_finite_float(value):
+            return "float"
+        return None
+    if isinstance(node, py_ast.Name):
+        if node.id in {"true", "false"}:
+            return "bool"
+        return _value_scalar_type(constants.get(node.id))
+    if isinstance(node, py_ast.UnaryOp):
+        return _infer_unary_op_type(
+            _PY_UNARY_OPS.get(type(node.op)),
+            _infer_py_scalar_type(node.operand, constants),
+        )
+    if isinstance(node, py_ast.BinOp):
+        return _infer_binary_op_type(
+            _PY_BINARY_OPS.get(type(node.op)),
+            _infer_py_scalar_type(node.left, constants),
+            _infer_py_scalar_type(node.right, constants),
+        )
+    if isinstance(node, py_ast.Compare) and len(node.ops) == 1:
+        return _infer_binary_op_type(
+            _PY_COMPARE_OPS.get(type(node.ops[0])),
+            _infer_py_scalar_type(node.left, constants),
+            _infer_py_scalar_type(node.comparators[0], constants),
+        )
+    if isinstance(node, py_ast.IfExp):
+        return _common_glsl_type(
+            _infer_py_scalar_type(node.body, constants),
+            _infer_py_scalar_type(node.orelse, constants),
+        )
+    if isinstance(node, py_ast.Call) and isinstance(node.func, py_ast.Name):
+        if node.keywords:
+            return None
+        return _infer_builtin_call_type(
+            node.func.id,
+            [_infer_py_scalar_type(arg, constants) for arg in node.args],
+        )
+    return None
+
+
+def _infer_text_scalar_type(text: str, constants: dict[str, Any]) -> str | None:
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if stripped in {"true", "false"}:
+        return "bool"
+    if stripped in constants:
+        return _value_scalar_type(constants[stripped])
+    try:
+        root = py_ast.parse(_normalize_text_constant(stripped), mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+    return _infer_py_scalar_type(root, constants)
+
+
+def _infer_scalar_type(expr: Any, constants: dict[str, Any]) -> str | None:
+    """Statically infer a GLSL scalar type tag without evaluating subexpressions."""
+    if expr is None:
+        return None
+    if isinstance(expr, bool):
+        return "bool"
+    if _is_exact_int(expr):
+        return _value_scalar_type(expr)
+    if _is_finite_float(expr):
+        return "float"
+    if isinstance(expr, str):
+        return _infer_text_scalar_type(expr, constants)
+
+    class_name = expr.__class__.__name__
+    if "Assignment" in class_name:
+        return None
+    if ("Literal" in class_name or "Number" in class_name) and hasattr(expr, "value"):
+        literal_type = _type_name(getattr(expr, "literal_type", None))
+        if literal_type is not None:
+            canonical = _canonical_scalar_type(literal_type)
+            if canonical is not None:
+                return canonical
+        return _infer_scalar_type(expr.value, constants)
+
+    name = getattr(expr, "name", None)
+    if isinstance(name, str) and (
+        "Identifier" in class_name or not hasattr(expr, "arguments")
+    ):
+        if name in {"true", "false"}:
+            return "bool"
+        if name in constants:
+            return _value_scalar_type(constants[name])
+        return None
+
+    if "UnaryOp" in class_name:
+        operator = getattr(expr, "operator", getattr(expr, "op", None))
+        return _infer_unary_op_type(
+            operator, _infer_scalar_type(getattr(expr, "operand", None), constants)
+        )
+
+    if "TernaryOp" in class_name:
+        return _common_glsl_type(
+            _infer_scalar_type(getattr(expr, "true_expr", None), constants),
+            _infer_scalar_type(getattr(expr, "false_expr", None), constants),
+        )
+
+    if "BinaryOp" in class_name:
+        operator = getattr(expr, "operator", getattr(expr, "op", None))
+        return _infer_binary_op_type(
+            operator,
+            _infer_scalar_type(getattr(expr, "left", None), constants),
+            _infer_scalar_type(getattr(expr, "right", None), constants),
+        )
+
+    if "Cast" in class_name:
+        return _canonical_scalar_type(getattr(expr, "target_type", None))
+
+    if "Constructor" in class_name:
+        return _canonical_scalar_type(getattr(expr, "constructor_type", None))
+
+    if "FunctionCall" in class_name:
+        func_name = _type_name(getattr(expr, "function", getattr(expr, "name", None)))
+        args = list(getattr(expr, "arguments", getattr(expr, "args", ())) or ())
+        if len(args) == 1:
+            ctor_type = _canonical_scalar_type(func_name)
+            if ctor_type is not None:
+                return ctor_type
+        return _infer_builtin_call_type(
+            func_name, [_infer_scalar_type(arg, constants) for arg in args]
+        )
+
+    if "MemberAccess" in class_name or "Swizzle" in class_name:
+        parts = _swizzle_parts(expr)
+        return _canonical_scalar_type(parts[1]) if parts is not None else None
+
+    return None
 
 
 def _eval_text_constant(
@@ -725,10 +1110,8 @@ def _eval_text_constant(
         return False
     if stripped in constants:
         return constants[stripped]
-    normalized = _FLOAT_SUFFIX.sub(r"\1", stripped)
-    normalized = _HEX_OR_DEC_UNSIGNED.sub(r"uint(\1)", normalized)
     try:
-        root = py_ast.parse(normalized, mode="eval").body
+        root = py_ast.parse(_normalize_text_constant(stripped), mode="eval").body
     except (SyntaxError, ValueError):
         return None
 
@@ -750,47 +1133,36 @@ def _eval_text_constant(
             return constants.get(node.id)
         if isinstance(node, py_ast.UnaryOp):
             operand = _eval_py(node.operand)
-            unary_map = {
-                py_ast.UAdd: "+",
-                py_ast.USub: "-",
-                py_ast.Invert: "~",
-                py_ast.Not: "!",
-            }
-            return _eval_unary_op(unary_map.get(type(node.op)), operand)
+            return _eval_unary_op(_PY_UNARY_OPS.get(type(node.op)), operand)
         if isinstance(node, py_ast.BinOp):
             left = _eval_py(node.left)
             right = _eval_py(node.right)
-            op_map = {
-                py_ast.Add: "+",
-                py_ast.Sub: "-",
-                py_ast.Mult: "*",
-                py_ast.Div: "/",
-                py_ast.FloorDiv: "/",
-                py_ast.Mod: "%",
-                py_ast.LShift: "<<",
-                py_ast.RShift: ">>",
-                py_ast.BitAnd: "&",
-                py_ast.BitOr: "|",
-                py_ast.BitXor: "^",
-            }
-            return _eval_binary_op(op_map.get(type(node.op)), left, right)
+            return _eval_binary_op(_PY_BINARY_OPS.get(type(node.op)), left, right)
         if isinstance(node, py_ast.Compare) and len(node.ops) == 1:
             left = _eval_py(node.left)
             right = _eval_py(node.comparators[0])
-            cmp_map = {
-                py_ast.Eq: "==",
-                py_ast.NotEq: "!=",
-                py_ast.Lt: "<",
-                py_ast.LtE: "<=",
-                py_ast.Gt: ">",
-                py_ast.GtE: ">=",
-            }
-            return _eval_binary_op(cmp_map.get(type(node.ops[0])), left, right)
+            return _eval_binary_op(_PY_COMPARE_OPS.get(type(node.ops[0])), left, right)
         if isinstance(node, py_ast.IfExp):
             cond = _eval_py(node.test)
             if not isinstance(cond, bool) and not _is_exact_int(cond):
                 return None
-            return _eval_py(node.body if cond else node.orelse)
+            live_node, dead_node = (
+                (node.body, node.orelse) if cond else (node.orelse, node.body)
+            )
+            live_val = _eval_py(live_node)
+            if live_val is None:
+                return None
+            live_type = _value_scalar_type(live_val)
+            if (
+                live_type == "float"
+                and _infer_py_scalar_type(live_node, constants) == "double"
+            ):
+                live_type = "double"
+            dead_type = _infer_py_scalar_type(dead_node, constants)
+            common_type = _common_glsl_type(live_type, dead_type)
+            if common_type is None:
+                return None
+            return _convert_to_scalar_type(live_val, common_type)
         if isinstance(node, py_ast.Call) and isinstance(node.func, py_ast.Name):
             if node.keywords:
                 return None
@@ -849,12 +1221,26 @@ def _eval_constant_value(
         cond = _eval_constant_value(getattr(expr, "condition", None), constants)
         if not isinstance(cond, bool) and not _is_exact_int(cond):
             return None
-        branch = (
-            getattr(expr, "true_expr", None)
-            if cond
-            else getattr(expr, "false_expr", None)
-        )
-        return _eval_constant_value(branch, constants)
+        if cond:
+            live_expr = getattr(expr, "true_expr", None)
+            dead_expr = getattr(expr, "false_expr", None)
+        else:
+            live_expr = getattr(expr, "false_expr", None)
+            dead_expr = getattr(expr, "true_expr", None)
+        live_val = _eval_constant_value(live_expr, constants)
+        if live_val is None:
+            return None
+        live_type = _value_scalar_type(live_val)
+        if (
+            live_type == "float"
+            and _infer_scalar_type(live_expr, constants) == "double"
+        ):
+            live_type = "double"
+        dead_type = _infer_scalar_type(dead_expr, constants)
+        common_type = _common_glsl_type(live_type, dead_type)
+        if common_type is None:
+            return None
+        return _convert_to_scalar_type(live_val, common_type)
 
     if "BinaryOp" in class_name:
         operator = getattr(expr, "operator", getattr(expr, "op", None))
