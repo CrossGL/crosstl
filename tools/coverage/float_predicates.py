@@ -1,6 +1,8 @@
-"""Verify the scalar words stored by floating-point classification probes."""
+"""Verify floating-point classification and comparison masks in compute probes."""
 
 from __future__ import annotations
+
+import operator
 
 from .model import Param, Signature, Type
 
@@ -29,6 +31,61 @@ _RUST_METHODS = {
     "is_normal": "normal",
     "is_subnormal": "subnormal",
 }
+
+_RELATIONS = {
+    "equal": operator.eq,
+    "notEqual": operator.ne,
+    "lessThan": operator.lt,
+    "lessThanEqual": operator.le,
+    "greaterThan": operator.gt,
+    "greaterThanEqual": operator.ge,
+}
+_RUST_RELATIONS = {
+    "Vec3::cmpeq": "equal",
+    "Vec3::cmpne": "notEqual",
+    "Vec3::cmplt": "lessThan",
+    "Vec3::cmple": "lessThanEqual",
+    "Vec3::cmpgt": "greaterThan",
+    "Vec3::cmpge": "greaterThanEqual",
+}
+_RELATION_SIGNATURE = Signature(Type("bool", (3,)), (Param(Type("float", (3,))),) * 2)
+
+
+def _relation(feature):
+    """Only comparisons of two adjacent float triples returning one mask."""
+    if feature.language == "glsl" and feature.group == "vector-relational-functions":
+        name = feature.name
+    elif feature.language == "rust" and feature.group == "vec3":
+        name = _RUST_RELATIONS.get(feature.name)
+    else:
+        return None
+    if (
+        name in _RELATIONS
+        and feature.signature == _RELATION_SIGNATURE
+        and not (feature.counterpart or feature.target or feature.extension)
+    ):
+        return name
+    return None
+
+
+def _components(values, width, threads):
+    import numpy as np
+
+    return np.concatenate([values[i : i + threads] for i in range(width)])
+
+
+def _compare(name, values, threads):
+    import numpy as np
+
+    # Invocation i compares fin[i:i+3] to fin[i+3:i+6]. Keep the random
+    # tail, but give X, Y and Z ties of both signed zeros and equal nonzero
+    # numbers as well as an adjacent pair one binary32 step apart.
+    prefix = (-2, 1, -0.0, 1, -2, 0.0, 1 + 2**-23, -2, -1)
+    if len(values) < max(len(prefix), threads + 5):
+        return None
+    values[: len(prefix)] = prefix
+    flags = _RELATIONS[name](values[:-3], values[3:])
+    return _components(flags, 3, threads).astype(np.uint32)
 
 
 def _rust_operation(feature):
@@ -72,7 +129,10 @@ def vector_mask(feature):
         feature.stage == "compute"
         and feature.category == "function"
         and not feature.counterpart
-        and _operation(feature, building=True) is not None
+        and (
+            _operation(feature, building=True) is not None
+            or _relation(feature) is not None
+        )
         and bool(feature.signature.result.shape)
     )
 
@@ -92,15 +152,18 @@ def prepare(result, runtime, names, inputs, threads):
     ):
         return None
     operation = _operation(result.feature)
-    if not operation:
+    relation = _relation(result.feature)
+    if not operation and not relation:
         return None
-    kind, span = operation
-    shape = result.feature.signature.result.shape
 
     import numpy as np
 
     if len(inputs) != 1 or inputs[0].dtype != np.float32 or inputs[0].ndim != 1:
         return None
+    if relation:
+        return _compare(relation, inputs[0], threads)
+    kind, span = operation
+    shape = result.feature.signature.result.shape
     width = shape[0] if shape else span
     if len(inputs[0]) < threads + width - 1 or (shape and result.feature.counterpart):
         return None
@@ -115,9 +178,7 @@ def prepare(result, runtime, names, inputs, threads):
         # The native Rust method must distinguish both ends from zero and normal.
         words[10:14] = (1, 0x007FFFFF, 0x80000001, 0x807FFFFF)
     if shape:
-        samples = np.lib.stride_tricks.sliding_window_view(words, shape[0])[
-            :threads
-        ].T.ravel()
+        samples = _components(words, shape[0], threads)
     elif span > 1:
         # Invocation i loads fin[i:i+span]. Put each exceptional value by
         # itself in every component, including the last column of a Mat4.

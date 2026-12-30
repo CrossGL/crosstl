@@ -66,6 +66,7 @@ from ..value_checks import check_values
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
+from ..volatile_unions import check_volatile_union_storage
 from ..weak_compare_exchange import lower_weak_compare_exchange
 from ..workgroup_initializers import settle_workgroup_initializers
 from ..wrapped_constants import fold_wrapped_constants
@@ -84,6 +85,8 @@ def run(program, report, entry_point=None) -> None:
     join_match_arms(program, report.source)
     drop_unused_templates(program, report.target, source=report.source)
     drop_unused_unions(program, report.target)
+    if report.may_use_part("volatile"):
+        check_volatile_union_storage(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
