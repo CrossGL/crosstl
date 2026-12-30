@@ -86,6 +86,7 @@ from ..ray_queries import adapt_ray_queries
 from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
 from ..rust_stage_builtins import drop_builtin_declarations
+from ..signed_system_value_members import read_signed_system_value_members
 from ..single_mesh_dispatch import join_mesh_dispatches
 from ..single_mesh_output_counts import join_mesh_output_counts
 from ..slang_patch_constants import drop_unread_patch_primitive_ids
@@ -180,6 +181,7 @@ def run(program, report, entry_point=None) -> None:
     return_integer_builtin_outputs(program, report.target)
     release_unused_colour_structures(program, report.target)
     deliver_unsigned_system_values(program, report.target)
+    read_signed_system_value_members(program, report.target)
     declare_unread_control_points(program, report.target)
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)

@@ -338,6 +338,7 @@ from .private_vector_views import lower_private_vector_views
 from .reference_aliases import lower_reference_aliases
 from .resource_aggregates import lower_resource_aggregates
 from .sampler_pairs import canonicalize_separate_textures
+from .signed_input_reads import signed_input_read
 from .software_quad_reductions import SOFTWARE_QUAD_REDUCTIONS
 from .stage_utils import (
     collect_stage_local_structs,
@@ -4833,8 +4834,11 @@ class HLSLCodeGen(
                     continue
                 # An input that already carries the system value delivers it; a second one would overlap it.
                 existing = explicit_stage_builtins.get(semantic.lower())
+                self.current_identifier_aliases[name] = signed_input_read(
+                    existing or name
+                )
+                self.local_variable_types[name] = "int"
                 if existing:
-                    self.current_identifier_aliases[name] = existing
                     continue
                 declaration = f"{param_type} {name}"
                 if semantic:
@@ -4843,7 +4847,6 @@ class HLSLCodeGen(
                     params_str, declaration
                 )
                 param_names.add(name)
-                self.local_variable_types[name] = param_type
         elif effective_shader_type == "fragment":
             explicit_stage_builtins = self.explicit_hlsl_fragment_builtin_parameters(
                 param_list

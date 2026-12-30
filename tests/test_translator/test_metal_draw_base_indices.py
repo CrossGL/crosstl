@@ -139,7 +139,7 @@ def test_metal_instance_index_and_instance_id_share_one_attribute(tmp_path):
     base = re.search(r"uint (\w+) \[\[base_instance\]\]", signature).group(1)
     # gl_InstanceID is the difference; gl_InstanceIndex is the attribute itself.
     assert re.search(rf"uint \w+ =\s*uint\({instance} - {base}\);", metal)
-    assert re.search(rf"as_type<uint>\({instance}\)", metal)
+    assert re.search(rf"as_type<uint>\(int\({instance}\)\)", metal)
     _compile_metal(tmp_path, metal)
 
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 __all__ = (
     "GLSL_HIT_METHODS",
     "GLSL_QUERY_METHODS",
+    "GLSL_SIGNED_INDICES",
     "RAY_QUERY_CONSTANTS",
     "canonical_ray_query_type",
     "RayQueryConstant",
@@ -232,6 +233,15 @@ GLSL_QUERY_METHODS = {
     "rayQueryGetWorldRayOriginEXT": "WorldRayOrigin",
     "rayQueryGetWorldRayDirectionEXT": "WorldRayDirection",
 }
+# The functions that return an ``int`` in GLSL_EXT_ray_query, where DXR's methods return a ``uint``.
+GLSL_SIGNED_INDICES = frozenset(
+    {
+        "rayQueryGetIntersectionPrimitiveIndexEXT",
+        "rayQueryGetIntersectionInstanceIdEXT",
+        "rayQueryGetIntersectionGeometryIndexEXT",
+        "rayQueryGetIntersectionInstanceCustomIndexEXT",
+    }
+)
 # Functions that read the candidate or the committed hit, by their second argument.
 GLSL_HIT_METHODS = {
     "rayQueryGetIntersectionTypeEXT": ("CandidateType", "CommittedStatus"),
