@@ -60,6 +60,7 @@ from ..linked_varyings import locate_tessellation_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
 from ..mesh_primitive_inputs import mark_primitive_inputs
+from ..metal_clip_distances import carry_clip_distances
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
@@ -129,6 +130,7 @@ def run(program, report, entry_point=None) -> None:
     mark_primitive_inputs(program, report.target)
     pack_shared_locations(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
+    carry_clip_distances(program, report.source, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
     refuse_mixed_metal_barycentrics(program, report.target)
