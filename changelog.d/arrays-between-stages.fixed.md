@@ -1,1 +1,0 @@
-- Metal and WGSL output split a stage input or output that is an array of arrays or an array of matrices into vectors, with the locations and semantics that GLSL and HLSL give the parts. The outputs did not compile.

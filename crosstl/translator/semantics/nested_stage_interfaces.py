@@ -40,6 +40,11 @@ from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
 from .stage_varyings import explicit_location, literal_int, location_span, stages
+from .stored_stage_structures import (
+    mesh_output_parameters,
+    separate_mesh_outputs,
+    stored_structures,
+)
 from .written_stage_inputs import (
     _declared_names,
     _entries,
@@ -107,6 +112,16 @@ def flatten_nested_stage_interfaces(program, target) -> None:
     for function, _functions, structs in _entries(program):
         if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
+    if interfaces.stored:
+        # Metal's tessellated vertex function reads its patch in a form of its own, but returns an ordinary structure.
+        for function, _functions, structs in _entries(
+            program, frozenset({"tessellation_evaluation"})
+        ):
+            if function.body is not None:
+                interfaces.flatten(function, structs, parameters=False)
+        for stage in stages(program):
+            if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
+                interfaces.separate_mesh_outputs(stage)
     interfaces.release_members()
 
 
@@ -199,6 +214,8 @@ class _Interfaces:
         )  # Structure name -> (flat structure name, [(flat member name, path, array elements)])
         self.visited = {}
         self.stage_of = _stage_lookup(program)
+        # Structures whose members Metal output declares for a buffer, so no stage can take them.
+        self.stored = stored_structures(program) if target == "metal" else frozenset()
         self.vertex_inputs = {
             getattr(parameter.param_type, "name", None)
             for function, _functions, structs in _entries(program)
@@ -263,8 +280,11 @@ class _Interfaces:
 
         GLSL and Metal declare the two roles of a member differently: an attribute, and a varying that both stages name.
         On every target a position is an attribute in the first role and the position built-in in the second.
+        For Metal, a structure that a buffer holds needs a second one too (:mod:`.stored_stage_structures`).
         """
         name = getattr(type_node, "name", None)
+        if name in self.stored and isinstance(type_node, A.NamedType):
+            return structs.get(name)
         if name not in self.vertex_inputs or not isinstance(type_node, A.NamedType):
             return None
         struct = structs.get(name)
@@ -414,6 +434,36 @@ class _Interfaces:
                 for member in struct.members:
                     member.attributes = []
 
+    def separate_mesh_outputs(self, stage):
+        """Give a mesh shader's vertices and primitives structures of their own where a buffer holds the declared one."""
+        structs = {
+            struct.name: struct
+            for holder in (self.program.structs, getattr(stage, "local_structs", None))
+            for struct in holder or []
+            if isinstance(struct, A.StructNode)
+        }
+        entry = stage.entry_point
+        for parameter in mesh_output_parameters(entry):
+            struct = self.shared(parameter.param_type.element_type, structs)
+            if struct is None:
+                continue
+            names = self.used | _declared_names(entry)
+            flat, places = self.flat_struct(struct, structs)
+            use = separate_mesh_outputs(
+                entry,
+                parameter,
+                flat,
+                places,
+                lambda preferred, names=names: _unique(preferred, names),
+                _copies,
+            )
+            if use is not None:
+                self.refuse(
+                    (parameter.name,),
+                    f"is an array of '{struct.name}', which a buffer holds too, and is used other than by an "
+                    "assignment to an element or its member",
+                )
+
     # Entry points ------------------------------------------------------------
 
     def only_reads_members(self, function, parameter, structs):
@@ -433,19 +483,21 @@ class _Interfaces:
                 members += 1
         return uses == members
 
-    def flatten(self, function, structs):
+    def flatten(self, function, structs, parameters=True):
         returned = self.nested(function.return_type, structs) or self.shared(
             function.return_type, structs
         )
         vertex = self.stage_of(function) == "vertex"
         parameters = [
             (parameter, struct)
-            for parameter in function.parameters or []
+            for parameter in (function.parameters or [] if parameters else [])
             if (
                 struct := self.nested(parameter.param_type, structs)
                 or (
                     None
-                    if vertex and not _names(parameter) & _OUTPUT_QUALIFIERS
+                    if vertex
+                    and not _names(parameter) & _OUTPUT_QUALIFIERS
+                    and getattr(parameter.param_type, "name", None) not in self.stored
                     else self.shared(parameter.param_type, structs)
                 )
             )

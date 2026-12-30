@@ -55,6 +55,18 @@ def test_semantics_named_like_attributes_stay_semantics(tmp_path):
     translate(tmp_path, ATTRIBUTE_NAMES, "opengl")
 
 
+@pytest.mark.parametrize("name", ["ID", "OUT", "SHARED", "USER", "CONST", "CENTER"])
+def test_a_metal_varying_keeps_a_semantic_named_like_a_qualifier(tmp_path, name):
+    source = f"""
+struct V {{ float4 p : SV_Position; float2 a : {name}; nointerpolation uint b : {name}1; }};
+V VSMain(float4 q : POSITION) {{ V v = (V)0; v.p = q; v.a = q.xy; v.b = 3; return v; }}
+float4 PSMain(V v) : SV_Target {{ return float4(v.a, v.b, 1); }}
+"""
+    code = translate(tmp_path, source, "metal")
+    assert f"float2 a [[user({name}0)]];" in code
+    assert f"uint b [[user({name}1)]] [[flat]];" in code
+
+
 INOUT = """
 void main(inout float4 p : POSITION, inout float2 uv : TEXCOORD0, out float4 o : SV_Position) {
     o = p; uv *= 2; p.x += uv.y;
