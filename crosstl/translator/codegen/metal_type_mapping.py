@@ -198,7 +198,9 @@ class MetalTypeMappingMixin:
         if vtype_str not in self.type_mapping:
             if sized_float_spelling(vtype_str) != vtype_str:
                 return self.map_type(sized_float_spelling(vtype_str))
-            if re.fullmatch(r"double(?:[234](?:x[234])?)?", vtype_str):
+            if re.fullmatch(
+                r"double(?:[234](?:x[234])?)?|dvec[234]|dmat[234](?:x[234])?", vtype_str
+            ):
                 # Refused with the specification's reason by ``refuse_metal_double_values``.
                 return vtype_str
             return written_type_name(

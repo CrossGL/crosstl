@@ -10,6 +10,17 @@ from crosstl.translator.wide_image_types import wide_image_type
 from ..hlsl_matrix_import import crossgl_matrix_type_name
 from ..import_tables import CONSERVATIVE_DEPTH_LAYOUTS, CROSSGL_ATTRIBUTE_SEMANTICS
 
+_FIXED_WIDTH_ALIASES = {
+    "float32_t": "float",
+    "float64_t": "double",
+    "int32_t": "int",
+    "uint32_t": "uint",
+    "unsigned int": "uint",
+    # HLSL declares the packed 8-bit dot-product types as uint aliases.
+    "int8_t4_packed": "uint",
+    "uint8_t4_packed": "uint",
+}
+
 
 class TypeMappingMixin:
     """Type mapping members of ``HLSLToCrossGLConverter``."""
@@ -64,111 +75,16 @@ class TypeMappingMixin:
         return f"{prefix}{transposed.group(3)}x{transposed.group(2)}"
 
     def canonical_composite_type(self, type_name):
-        """Normalize HLSL C-style signedness spellings before CrossGL mapping."""
+        """The usual name of an HLSL number type; ``number_type_names`` has named vectors and matrices already."""
         text = str(type_name).strip()
-        fixed_width_aliases = {
-            "float32_t": "float",
-            "float64_t": "double",
-            "int32_t": "int",
-            "uint32_t": "uint",
-            # HLSL declares the packed 8-bit dot-product types as uint aliases.
-            "int8_t4_packed": "uint",
-            "uint8_t4_packed": "uint",
-        }
-        if text in fixed_width_aliases:
-            return fixed_width_aliases[text]
-
-        vector_alias_match = re.fullmatch(
-            r"(float32_t|float64_t|int32_t|uint32_t)([1-4])", text
-        )
-        if vector_alias_match:
-            scalar, width = vector_alias_match.groups()
-            scalar_prefix = {
-                "float32_t": "float",
-                "float64_t": "double",
-                "int32_t": "int",
-                "uint32_t": "uint",
-            }[scalar]
-            return f"{scalar_prefix}{width}"
-
-        matrix_alias_match = re.fullmatch(r"(float64_t)([1-4])x([1-4])", text)
-        if matrix_alias_match:
-            scalar, rows, cols = matrix_alias_match.groups()
-            scalar_prefix = {
-                "float64_t": "double",
-            }[scalar]
-            return f"{scalar_prefix}{rows}x{cols}"
-
-        match = re.fullmatch(r"(signed|unsigned)\s+(.+)", text)
-        if not match:
-            return text
-
-        signedness, base = match.groups()
-        base = base.strip()
-        if signedness == "unsigned":
-            if base == "int":
-                return "uint"
-            if base == "int1":
-                return "uint1"
-            if base == "dword":
-                return "uint"
-            if base == "min16int":
-                return "min16uint"
-            if base == "int16_t":
-                return "uint16_t"
-            if base == "int32_t":
-                return "uint32_t"
-            if base == "int64_t":
-                return "uint64_t"
-            if re.fullmatch(r"int[2-4]", base):
-                return "u" + base
-            dword_vector_match = re.fullmatch(r"dword([1-4])", base)
-            if dword_vector_match:
-                return f"uint{dword_vector_match.group(1)}"
-            min16_vector_match = re.fullmatch(r"min16int([1-4])", base)
-            if min16_vector_match:
-                return f"min16uint{min16_vector_match.group(1)}"
-            fixed_width_vector_match = re.fullmatch(r"int(16|32|64)_t([1-4])", base)
-            if fixed_width_vector_match:
-                width, lanes = fixed_width_vector_match.groups()
-                return f"uint{width}_t{lanes}"
-            int_matrix_match = re.fullmatch(r"int([1-4])x([1-4])", base)
-            if int_matrix_match:
-                rows, cols = int_matrix_match.groups()
-                return f"uint{rows}x{cols}"
-            dword_matrix_match = re.fullmatch(r"dword([1-4])x([1-4])", base)
-            if dword_matrix_match:
-                rows, cols = dword_matrix_match.groups()
-                return f"uint{rows}x{cols}"
-            if base in {"uint", "dword"} or re.fullmatch(r"uint[2-4]", base):
-                return base
-            if re.fullmatch(r"uint[1-4]x[1-4]", base):
-                return base
-
-        if signedness == "signed":
-            if (
-                base == "int"
-                or base == "int1"
-                or re.fullmatch(r"int[2-4]", base)
-                or re.fullmatch(r"int[1-4]x[1-4]", base)
-            ):
-                return base
-
-        dword_vector_match = re.fullmatch(r"dword([1-4])", text)
-        if dword_vector_match:
-            return f"uint{dword_vector_match.group(1)}"
-
-        dword_matrix_match = re.fullmatch(r"dword([1-4])x([1-4])", text)
-        if dword_matrix_match:
-            rows, cols = dword_matrix_match.groups()
-            return f"uint{rows}x{cols}"
-
+        if text in _FIXED_WIDTH_ALIASES:
+            return _FIXED_WIDTH_ALIASES[text]
         return text
 
     def map_hlsl_matrix_alias_type(self, type_name):
         matrix_match = re.fullmatch(
             r"(float|half|fixed|double|min16float|min10float|float16_t|int|uint|bool|"
-            r"min16int|min12int|int16_t|min16uint|uint16_t)([1-4])x([1-4])",
+            r"min16int|min12int|int16_t|min16uint|uint16_t|int64_t|uint64_t)([1-4])x([1-4])",
             str(type_name).strip(),
         )
         if not matrix_match:
@@ -340,19 +256,8 @@ class TypeMappingMixin:
             return self.map_template_vector_type(scalar_type, cols)
         if cols == 1:
             return self.map_template_vector_type(scalar_type, rows)
-        scalar_type = self.resolve_type_alias(scalar_type)
-        prefixes = {
-            "float": "mat",
-            "half": "f16mat",
-            "fixed": "mat",
-            "min16float": "f16mat",
-            "min10float": "f16mat",
-            "float16_t": "f16mat",
-            "double": "dmat",
-        }
-        if prefixes.get(str(scalar_type).strip()) is None:
-            return None
-        return crossgl_matrix_type_name(str(scalar_type).strip(), rows, cols)
+        scalar_type = str(self.resolve_type_alias(scalar_type)).strip()
+        return crossgl_matrix_type_name(scalar_type, rows, cols)
 
     def map_rasterizer_ordered_buffer_type(self, base_type, element_type):
         buffer_type = {
