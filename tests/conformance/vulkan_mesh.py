@@ -35,6 +35,8 @@ layout(location = {location}) perprimitiveEXT in vec4 attributeColor;"""
     elif name not in (
         "mesh",
         "mesh-layer",
+        "mesh-cull-primitive",
+        "mesh-local-invocation-index",
         "mesh-viewport-index",
         *_GROUPS,
         *_POINTS_LINES,
@@ -51,6 +53,9 @@ void main() {{
 
 def expected(name):
     """The base viewport maps the vertices to (1,1), (4,1), (1,3) in a 4x4 image."""
+    if name in ("mesh-cull-primitive", "mesh-local-invocation-index"):
+        # The companion must separately produce the three front-facing pixels.
+        return [-11, -12, -13, -14] * 16
     # The layer probe draws only in layer one. Viewport one moves the
     # triangle one pixel right and confines writes to the right half.
     pixels = [-11, -12, -13, -14] * 16 if name == "mesh-layer" else []

@@ -535,9 +535,9 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
     label = {
         ".vert": "vertex",
         ".geom": "geometry",
-        ".task": "task",
         ".tesc": "tessellation control",
         ".tese": "tessellation evaluation",
+        ".task": "task",
         ".frag": "fragment",
     }[source.suffix]
     for tool, args in (
@@ -830,6 +830,7 @@ def _module(
     profile: str,
     origin: str = "",
     scalar: bool = False,
+    visible: bool = False,
     input_points: int = 3,
 ):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
@@ -968,13 +969,15 @@ def _module(
     retained = True
     try:
         if mesh:
-            symbol = vulkan_mesh.entry(assembly, name, uv_location, language=language)
-        elif evaluation:
-            symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
+            symbol = vulkan_mesh.entry(
+                assembly, name, uv_location, language=language, visible=visible
+            )
         elif name in vulkan_control.PROBES:
             symbol = vulkan_control.entry(
                 assembly, name, language, supplied=input_points
             )
+        elif evaluation:
+            symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
             symbol = vulkan_geometry.entry(assembly, name, language)
         elif vertex:
@@ -1191,6 +1194,8 @@ def _draw_pairs(items):
             # their coordinates. Vary the first patch on a second draw with
             # the very same evaluation module and a fresh attachment.
             yield "visible-" + key, row, row.sources, True
+        if row.feature.name in vulkan_mesh.WITH_CONTROL and row.visible_mesh:
+            yield "visible-" + key, row, row.visible_mesh, True
 
 
 def _join_control(index, records, outputs, description):
@@ -1350,6 +1355,7 @@ def run(items, selection, root: Path):
                     profile,
                     origin if capture or topology or evaluation or mesh else "",
                     scalar,
+                    visible and name == vulkan_mesh.LOCAL,
                     input_points,
                 )
                 if key not in modules:
@@ -1414,11 +1420,11 @@ def run(items, selection, root: Path):
                 route = topology
             elif mesh:
                 vertex, fragment, route = None, helper, mesh_reader.route(name)
+                options["mesh"] = module.binary
                 if side == "native" and profile == rustgpu.MESH_POINTS_LINES:
                     references[label] = _MeshReference(
                         text, profile, module, fragment, route
                     )
-                options["mesh"] = module.binary
             elif control_probe:
                 fragment, route = helper, (
                     "control-32" if input_points == 32 else "control"
@@ -1446,9 +1452,10 @@ def run(items, selection, root: Path):
                 **options,
             )
             # Both halves must retain the source overload's component count.
+            # The visible mesh control must draw the fixed triangle.
             jobs[job] = (
                 label,
-                name,
+                "mesh" if visible and mesh else name,
                 source,
                 module.mode_kept,
                 input_points,
@@ -1467,13 +1474,16 @@ def run(items, selection, root: Path):
                     language,
                     mode_kept,
                     reference=references.get(label),
-                    single_first=label.startswith("visible-"),
+                    single_first=name == vulkan_tessellation.ISOLINES
+                    and label.startswith("visible-"),
                     input_points=input_points,
                 )
             )
     for i, row in items:
         if row.feature.name == vulkan_tessellation.ISOLINES:
             _join_control(i, records, outputs, "single-line patch")
+        elif row.feature.name in vulkan_mesh.WITH_CONTROL:
+            _join_control(i, records, outputs, "visible mesh")
     found = {
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items

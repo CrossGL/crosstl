@@ -462,3 +462,33 @@ METAL_CROSSGL = {
         "vec4 color @ location(0)", "color", f"vec4({_COLOR})"
     ),
 }
+
+
+def visible_source(feature, *, crossgl=False):
+    """Build a visible triangle from the input template, before translation."""
+    templates = {
+        "glsl": GLSL,
+        "spirv": GLSL,
+        "hlsl": HLSL,
+        "slang": SLANG,
+        "rust": RUST,
+    }
+    dialect = CROSSGL if crossgl else templates[feature.language]
+    original = dialect[feature.name].program
+    if feature.name == "mesh-local-invocation-index":
+        # All three original vertices lie on y=0. Keep the same lane-indexed
+        # assignments and map the low two bits to the observed unit triangle.
+        if not crossgl and feature.language == "rust":
+            coordinates = "index as f32, 0.0,"
+            projected = "(index & 1) as f32, (index >> 1) as f32,"
+        else:
+            glsl = not crossgl and feature.language in ("glsl", "spirv")
+            index = "gl_LocalInvocationIndex" if glsl else "index"
+            coordinates = f"float({index}), 0.0,"
+            projected = f"float({index} & 1u), float({index} >> 1u),"
+        if original.count(coordinates) != 1:
+            raise ValueError("Expected one lane-indexed mesh vertex")
+        return original.replace(coordinates, projected)
+    if original.count(" = true;") != 1:
+        raise ValueError("Expected a single cull flag in the mesh probe")
+    return original.replace(" = true;", " = false;")
