@@ -1,0 +1,1 @@
+Metal now uses each kernel's own argument types when several entries share a parameter name. A sibling kernel could cause floating-point `sign` to truncate fractions or integer `%` to use floating-point remainder.

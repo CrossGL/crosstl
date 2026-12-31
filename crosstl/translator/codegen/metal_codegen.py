@@ -688,6 +688,8 @@ class MetalCodeGen(
         self.metal_specialization_macro_constants = set()
         self.metal_type_aliases = {}
         self.cbuffer_variables = []
+        self.current_metal_cbuffers = None
+        self.metal_cbuffer_member_types = {}
         self.cbuffer_binding_indices = {}
         self.cbuffer_parameter_names = {}
         self.cbuffer_member_references = {}
@@ -1689,6 +1691,13 @@ class MetalCodeGen(
         )
         self.current_function_name = getattr(func, "name", None)
         self.current_metal_argument_table = metal_entry_argument_table(func)
+        # Resolve member types and references against the same argument table.
+        function_cbuffers = [
+            cbuffer
+            for cbuffer in self.cbuffer_variables
+            if self.metal_current_entry_takes(cbuffer)
+        ]
+        self.current_metal_cbuffers = function_cbuffers
         self.current_function_return_wrapper = None
         self.current_local_identifier_remaps = {}
         self.current_metal_stage_output_return_active = False
@@ -1729,12 +1738,6 @@ class MetalCodeGen(
         )
 
         reserved_parameter_names.update(self.global_resource_parameter_names())
-        # An entry reads constant-block members through the blocks it takes.
-        function_cbuffers = [
-            cbuffer
-            for cbuffer in self.cbuffer_variables
-            if self.metal_current_entry_takes(cbuffer)
-        ]
         # A synthesized block parameter shares the function scope with
         # declarations in the body, including whole-array reads of that block.
         if function_cbuffers:
