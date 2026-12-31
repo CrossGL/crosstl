@@ -1,5 +1,6 @@
 """Compare Chromium WebGL 2 originals with real desktop and embedded GL targets."""
 
+import itertools
 import os
 from dataclasses import replace
 from functools import lru_cache
@@ -54,6 +55,26 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                 "outp[i] =",
                 "n[0][0] += 16.0; n[0][1] -= 1.0; outp[i] =",
             ),
+            (
+                "matrix-compound-assignment",
+                "outp[i] =",
+                "v.x += 16.0; v.y -= 1.0; outp[i] =",
+            ),
+            (
+                "vector-compound-assignment",
+                "outp[i] =",
+                "v.x += 64.0; v.y -= 1.0; outp[i] =",
+            ),
+            (
+                "indexed-compound-assignment",
+                "outp[i] =",
+                "a[1] += 16.0; a[2] -= 1.0; outp[i] =",
+            ),
+            (
+                "chained-assignment",
+                "outp[i] =",
+                "a += 32.0; b -= 1.0; outp[i] =",
+            ),
             ("outerProduct", "outp[0], r[1]", "outp[0], r[0]"),
             ("isnan", "float(r.y)", "float(r.z)"),
             ("unpackHalf2x16", "unpackHalf2x16(a0)", "unpackHalf2x16(a0).yx"),
@@ -81,21 +102,41 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                     "outp[i] =", "v += vec2(2.0, -1.0); outp[i] ="
                 )
                 add(replace(row, sources=(native, same_sum)), execution.DIVERGED)
-            if name == "matrix-negation":
-                # At sample eight the sum alone loses seven of these eight flips.
-                for field in (
-                    "n[0][0]",
-                    "n[0][1]",
-                    "n[1][0]",
-                    "n[1][1]",
-                    "p[0][0]",
-                    "p[0][1]",
-                    "p[1][0]",
-                    "p[1][1]",
+            if name in {"matrix-negation", "matrix-compound-assignment"}:
+                # At sample eight, the sum alone loses seven of eight negation
+                # flips and all four matrix update flips.
+                matrices = "np" if name == "matrix-negation" else "m"
+                for matrix, column, row_index in itertools.product(
+                    matrices, range(2), range(2)
                 ):
+                    field = f"{matrix}[{column}][{row_index}]"
                     flip = f"if (iin[i] == 8) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
                     altered = shader.replace(old, flip + old)
                     add(replace(row, sources=(native, altered)), execution.DIVERGED)
+            if name in {"vector-compound-assignment", "indexed-compound-assignment"}:
+                # A change in just the intermediate flag or index and the
+                # final write can cancel too. Check the native role separately.
+                damage = (
+                    "added = false; v.w -= 8.0; "
+                    if name == "vector-compound-assignment"
+                    else "a[3] += 16.0; k -= 1; "
+                )
+                both = tuple(src.replace(old, damage + old) for src in row.sources)
+                add(replace(row, sources=(native, both[1])), execution.DIVERGED)
+                add(replace(row, sources=both), "native")
+            if name == "chained-assignment":
+                # Breaking just the integer copy clears the flag. Compensate
+                # with c so that the original scalar still agrees.
+                place = "bool stored = "
+                assert place in native and place in shader
+                both = tuple(
+                    src.replace(place, "j += 1; c += 2048.0; " + place)
+                    for src in row.sources
+                )
+                add(replace(row, sources=(native, both[1])), execution.DIVERGED)
+                add(replace(row, sources=both), "native")
+                late = shader.replace(old, "if (iin[i] == 15) w.x += 1.0; " + old)
+                add(replace(row, sources=(native, late)), execution.DIVERGED)
             if name == "integer-arithmetic":
                 for needle, value in (
                     ("iin[32]", "iin[31]"),

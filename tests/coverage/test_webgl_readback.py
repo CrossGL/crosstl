@@ -417,6 +417,98 @@ def _negation_faults(rows):
             yield replace(row, sources=bad), None
 
 
+def _matrix_update_faults(rows):
+    # All edits preserve the scalar, even when both programs share the error.
+    for row in rows:
+        if row.feature.name != "matrix-compound-assignment":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            cancel = "m[0][0] += 16.0; m[0][1] -= 1.0; " + place
+            changed = shader.replace(place, cancel)
+            yield replace(row, sources=(native, changed)), 1
+            bad = tuple(source.replace(place, cancel) for source in row.sources)
+            yield replace(row, sources=bad), None
+        else:
+            cancel = "v.x += 16.0; v.y -= 1.0; " + place
+            yield replace(row, sources=(native, shader.replace(place, cancel))), 2
+            flip = "if (iin[i] == 8) v.x = uintBitsToFloat(floatBitsToUint(v.x) ^ 1u); "
+            yield (
+                replace(row, sources=(native, shader.replace(place, flip + place))),
+                34,
+            )
+
+
+def _vector_and_index_faults(rows):
+    # Damage each guard separately. Its sentinel must appear before the
+    # component that compensates for the error in the scalar.
+    edits = {
+        "vector-compound-assignment": (
+            ("added = false; v.z -= 128.0;", "v.w -= 1.0; v.z += 16.0;"),
+            ("v.y", "v.z"),
+        ),
+        "indexed-compound-assignment": (
+            ("a[0] += 256.0; a[2] -= 1.0;", "a[3] += 16.0; k -= 1;"),
+            ("a[2]", "a[3]"),
+        ),
+    }
+    for row in rows:
+        if row.feature.name not in edits:
+            continue
+        guards, fields = edits[row.feature.name]
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            for damage in guards:
+                changed = shader.replace(place, damage + " " + place)
+                yield replace(row, sources=(native, changed)), 1
+            bad = tuple(
+                source.replace(place, guards[1] + " " + place) for source in row.sources
+            )
+            yield replace(row, sources=bad), None
+        else:
+            for field, sample, slot in ((fields[0], 9, 38), (fields[1], 8, 35)):
+                flip = f"if (iin[i] == {sample}) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
+                yield (
+                    replace(row, sources=(native, shader.replace(place, flip + place))),
+                    slot,
+                )
+
+
+def _chain_faults(rows):
+    for row in rows:
+        if row.feature.name != "chained-assignment":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            # Leave stored unchanged for the last four edits. The color must
+            # reveal each bad copy even when the original flag is true.
+            for damage, slot in (
+                ("stored = false; c += 2048.0;", 1),
+                ("j += 1;", 1),
+                ("k += 1; c -= 64.0;", 1),
+                ("v.x += 1.0;", 2),
+                ("w.y += 1.0;", 3),
+            ):
+                altered = shader.replace(place, damage + " " + place)
+                yield replace(row, sources=(native, altered)), slot
+            both = tuple(
+                src.replace(place, "if (iin[i] == 15) v.y += 1.0; " + place)
+                for src in row.sources
+            )
+            yield replace(row, sources=both), None
+        else:
+            for field, slot in (("a", 33), ("b", 34), ("c", 35)):
+                flip = f"if (iin[i] == 8) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
+                altered = shader.replace(place, flip + place)
+                yield replace(row, sources=(native, altered)), slot
+
+
 def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
@@ -431,6 +523,15 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     negation = list(_negation_faults(cases))
     assert len(negation) == 4
     faults.extend(negation)
+    updates = list(_matrix_update_faults(cases))
+    assert len(updates) == 4
+    faults.extend(updates)
+    other_updates = list(_vector_and_index_faults(cases))
+    assert len(other_updates) == 10
+    faults.extend(other_updates)
+    chains = list(_chain_faults(cases))
+    assert len(chains) == 9
+    faults.extend(chains)
     row = _scalar("negation", "input")
     native, translated = row.sources
     # Only the last pixel changes. Both shader programs still read their uniforms.

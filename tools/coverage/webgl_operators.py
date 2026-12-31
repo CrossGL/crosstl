@@ -13,6 +13,25 @@ WITNESSES = {
     "vector-scalar-product": "w.x, w.y, 3.0",
     "matrix-product": "v.x, v.y, 3.0",
     "vector-matrix-product": "v.x, v.y, 3.0",
+    # Check each copy even if the compiler folds the stored flag to true.
+    # Any failed check returns a value outside the nonnegative range.
+    "chained-assignment": (
+        "stored && j == iin[i] + 1 && k == j ? a : -1.0, "
+        "v.x == 1.0 && v.y == float(iin[i] + 1) ? b : -1.0, "
+        "w.x == 1.0 && w.y == float(iin[i] + 1) ? c : -1.0"
+    ),
+    # The packed results can hide lost writes or a change to the flag
+    # or index. An incorrect guard yields -1 outside the expected range.
+    "vector-compound-assignment": "added && v.w == 3.0 ? v.x : -1.0, v.y, v.z",
+    "indexed-compound-assignment": (
+        "a[0] == 0.0 && k == (iin[i] & 1) + 2 ? a[1] : -1.0, a[2], a[3]"
+    ),
+    # Return the varying matrix entry and both column sums. Reserve -1
+    # for an error in any of the three constant entries.
+    "matrix-compound-assignment": (
+        "m[0][1] == 12.0 ? m[0][0] : -1.0, "
+        "m[1][0] == 4.0 && m[1][1] == 5.0 ? v.x : -1.0, v.y"
+    ),
     # The weighted sum omits three off-diagonal values. Read those back
     # directly and reserve 32 for any error in the other five components.
     "matrix-negation": (
@@ -44,7 +63,12 @@ def _vectors(k, f):
         "integer-vector-arithmetic": (
             (k ^ (doubled & 6)) * 100 + 70 + doubled // 3 + doubled % 4 + 6000
         ),
-        "vector-compound-assignment": _weighted(64, 0.5 * k, 1.125, 2) + 3 * 65536,
+        "vector-compound-assignment": (
+            _weighted(64, 0.5 * k, 1.125, 2) + 3 * 65536,
+            0.5 * k,
+            1.125,
+            2,
+        ),
         "unsigned-vector-arithmetic": (
             (tripled // 2 | (k & 8))
             + 15 * 64
@@ -97,10 +121,18 @@ def _updates(k, f):
     return {
         "increment-decrement": _weighted(10, k + 2, k + 2, k, k),
         "compound-assignment": ((((k + 2) * 5 // 2 % 7) * 2 & 13) | 16) ^ 5,
-        "matrix-compound-assignment": _weighted(16, *matrix),
-        "indexed-compound-assignment": _weighted(16, *indexed),
+        "matrix-compound-assignment": (
+            _weighted(16, *matrix),
+            matrix[0],
+            matrix[4],
+            matrix[5],
+        ),
+        "indexed-compound-assignment": (_weighted(16, *indexed), *indexed[1:4]),
         "chained-assignment": (
-            _weighted(32, 2 * k, doubled, doubled * 2) + (k + 1) * 65536 + 2097152
+            _weighted(32, 2 * k, doubled, doubled * 2) + (k + 1) * 65536 + 2097152,
+            2 * k,
+            doubled,
+            doubled * 2,
         ),
         "lvalue-increment": (
             (1, 8, 256)[k % 3] + 80 + 21 * 256 + k * 16384 + 6 * 524288 + 4 * f + 160
