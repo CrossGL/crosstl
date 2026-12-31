@@ -11,9 +11,11 @@ from tests.conformance.interface import InterfaceChanged
 from tools.coverage import (
     execution,
     lowering,
+    probes,
     runner,
     rustgpu,
     validators,
+    vulkan_control,
     vulkan_draws,
 )
 from tools.coverage import vulkan_tessellation as evaluation
@@ -516,6 +518,7 @@ def test_patch_evaluation_requires_two_matching_vector_profiles(language, partne
     assert not vulkan_draws.accepts(replace(pair, partner_target="vulkan"))
     for other in ("hlsl", "slang", "rust", "wgsl", "gles"):
         assert not vulkan_draws.accepts(replace(pair, into=other))
+    for other in ("slang", "rust", "wgsl", "gles"):
         assert not vulkan_draws.accepts(
             replace(row, feature=replace(feature, language=other))
         )
@@ -560,3 +563,141 @@ def test_the_patch_vector_is_independent_of_the_first_corner():
     assert wrong.runtime == runtime.id and wrong.outcome == "wrong"
     assert "16 output words differ" in wrong.detail
     assert not both.runtime and "native probe diverged" in both.unrun
+
+
+@pytest.mark.parametrize("language", ("hlsl", "slang"))
+def test_patch_domain_profiles_require_both_compilers(language):
+    name = evaluation.PATCH_INPUT
+    source = construct_feature(language, name)
+    direct = Result(source, "input", "supported", sources=("native", "translated"))
+    assert vulkan_draws.accepts(direct)
+    assert vulkan_draws.accepts(replace(direct, direction="output"))
+    wrong = replace(source, target="" if source.target else "hlsl")
+    assert not vulkan_draws.accepts(replace(direct, feature=wrong))
+    for target in ("glsl", "spirv", "slang" if language == "hlsl" else "hlsl"):
+        feature = construct_feature(target, name)
+        row = replace(
+            direct, direction=PAIR, into=target, partner_target=feature.target
+        )
+        assert vulkan_draws.accepts(row) and execution.executable(row)
+        assert not vulkan_draws.accepts(replace(row, reference=language))
+        assert not vulkan_draws.accepts(
+            replace(row, partner_target="" if feature.target else "hlsl")
+        )
+        if target in ("glsl", "spirv"):
+            # The reverse translations declare just one point.
+            inverse = replace(
+                row, feature=feature, into=language, partner_target=source.target
+            )
+            assert not vulkan_draws.accepts(inverse)
+        if language == "slang":
+            active = replace(row, runtime="vulkan-lavapipe")
+            assert {"slangc", "dxc"} <= execution.comparison_tools([active])
+            assert {"slangc", "dxc"} <= vulkan_draws.tools([active])
+
+
+def test_full_hull_domain_and_generated_single_entry_stay_distinct():
+    source = probes.build(
+        construct_feature("hlsl", evaluation.PATCH_INPUT), "hlsl"
+    ).source
+    prototype = "PatchConstants patch_constants(InputPatch<ControlPoint, 3> patch)"
+    assert prototype in source
+    repeated = source.replace(prototype, prototype + ";\n" + prototype)
+    assert not evaluation.patch_domain(repeated)
+    repeated = repeated.replace(
+        "ControlPoint hull_main", '[shader("hull")] ControlPoint hull_main'
+    )
+    assert evaluation.patch_domain(repeated)
+    assert not evaluation.patch_domain(repeated.replace(", 3>", ", 1>", 1))
+    assert not evaluation.patch_domain(repeated.replace("patch_constants", "other", 1))
+    assert not evaluation.patch_domain(repeated, domain_only=True)
+
+    standalone = (
+        source[: source.index(prototype)] + source[source.rindex('[domain("tri")]') :]
+    )
+    standalone = standalone.replace("float4 main(", '[shader("domain")] float4 main(')
+    assert evaluation.patch_domain(standalone, domain_only=True)
+    assert not evaluation.patch_domain(standalone)
+    for old, new in (
+        ("ControlPoint, 3", "ControlPoint, 32"),
+        ("ControlPoint, 3", "ControlPoint, 1"),
+        ('domain("tri")', 'domain("quad")'),
+        ('[shader("domain")]', '[shader("hull")]'),
+        ('[shader("domain")]', '[shader("domain")][outputcontrolpoints(3)]'),
+    ):
+        assert old in standalone
+        assert not evaluation.patch_domain(
+            standalone.replace(old, new), domain_only=True
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_dxc_and_glsl_patch_layouts_survive_the_same_batch(monkeypatch):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not validators.available("spirv") or not all(
+        lowering.can_lower(lang) for lang in ("glsl", "hlsl", "slang")
+    ):
+        pytest.skip("requires DXC, Slang, GLSL and SPIR-V tools")
+    name = evaluation.PATCH_INPUT
+    jobs = []
+    for language in ("hlsl", "slang"):
+        feature = construct_feature(language, name)
+        jobs.extend((feature, direction, language) for direction in ("input", "output"))
+        for target in ("glsl", "spirv", "slang" if language == "hlsl" else "hlsl"):
+            jobs.append((feature, PAIR, target, construct_feature(target, name)))
+    rows = runner.run(jobs, workers=1)
+    assert len(rows) == 10 and all(execution.executable(row) for row in rows)
+    for row in rows:
+        assert row.sources[0] == probes.build(row.feature, row.feature.language).source
+    (pair,) = (
+        row for row in rows if row.feature.language == "slang" and row.into == "glsl"
+    )
+    native, translated = pair.sources
+    wrong = native.replace("constants.extra *", "patch[0].position *")
+    changed = translated.replace("constants.extra *", "te_in_position[0] *")
+    assert wrong != native and changed != translated
+    broken = replace(pair, sources=(native, changed))
+    both = replace(pair, sources=(wrong, changed))
+    results, devices = execution.run([*rows, broken, both], runtime.id, workers=1)
+    assert devices == [runtime.id]
+    *good, bad, denied = results
+    assert len(good) == len(rows)
+    assert all(
+        item.runtime == runtime.id and item.outcome == "supported" for item in good
+    )
+    assert bad.runtime == runtime.id and bad.outcome == "wrong"
+    assert (
+        "slangc (HLSL) then dxc (native) and glslangValidator (translation)"
+        in bad.detail
+    )
+    assert "16 output words differ. The first, word 0," in bad.detail
+    assert not denied.runtime and "native probe diverged" in denied.unrun
+    command = validators.command
+    monkeypatch.setattr(
+        validators, "command", lambda tool: () if tool == "slangc" else command(tool)
+    )
+    (absent,), _ = execution.run([pair], runtime.id, workers=1)
+    assert not absent.runtime and "slangc is not installed" in absent.unrun
+
+
+def test_domain_output_does_not_hide_user_semantics():
+    position = "float4 p : POSITION;"
+    extra = "float4 e : EXTRA;"
+    output = "float4 r : SV_Position;"
+
+    def valid(code):
+        return vulkan_control.semantics(code, vulkan_control.EXTRA, domain=True)
+
+    for text in (position + extra + output, position + output + extra):
+        assert valid(text)
+        assert not vulkan_control.semantics(text, vulkan_control.EXTRA)
+        assert not valid(text + output)
+        assert not valid(text.replace("EXTRA", "TEXCOORD"))
+        assert not valid(text.replace("POSITION", "POSITION1"))
+        assert not valid(text.replace("SV_Position", "COLOR"))
+    assert not valid(extra + position + output)

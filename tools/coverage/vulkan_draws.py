@@ -95,7 +95,9 @@ def _supported(language: str, target: str, name: str) -> bool:
     if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
         return vulkan_control.direct_hull(language, name) and not target
     if name == vulkan_tessellation.PATCH_INPUT:
-        return language in ("glsl", "spirv") and not target
+        return (language in ("glsl", "spirv", "hlsl") and not target) or (
+            language == "slang" and target == "hlsl"
+        )
     if name in vulkan_tessellation.PROBES and (
         language == "wgsl"
         or (
@@ -182,6 +184,13 @@ def supports(feature: Feature) -> bool:
 
 
 def accepts(result: Result) -> bool:
+    if (
+        result.feature.name == vulkan_tessellation.PATCH_INPUT
+        and result.feature.language in ("glsl", "spirv")
+        and result.into in ("hlsl", "slang")
+    ):
+        # These translations declare OutputPatch<DomainInput, 1>.
+        return False
     if vulkan_projections.accepts(result):
         return True
     if not supports(result.feature) or result.reference:
@@ -219,7 +228,7 @@ def _wgsl_mask(language: str, name: str) -> bool:
 
 
 def slang_reference(language: str, name: str) -> bool:
-    """A mixed ES pair can consume a domain entry outside the direct draw set."""
+    """The HLSL target supplies both control and domain entries via DXC."""
     return slang_patch(language, name) or (
         language == "slang" and name == vulkan_tessellation.PATCH_INPUT
     )
@@ -955,7 +964,9 @@ def _module(
         "hlsl",
         "slang",
     )
-    if dxc_patch and not vulkan_tessellation.patch_domain(source):
+    if dxc_patch and not vulkan_tessellation.patch_domain(
+        source, domain_only=origin == "crossgl"
+    ):
         return None, {
             "outcome": "interface-changed",
             "message": "Expected three control points and a matching triangle hull",
@@ -969,7 +980,9 @@ def _module(
             }
         # Check both declarations. A renamed semantic can compile to the
         # same location, and the Vulkan draw only sees DXC's numbering.
-        if not vulkan_control.semantics(source, signature):
+        if not vulkan_control.semantics(
+            source, signature, domain=dxc_patch and origin == "crossgl"
+        ):
             return None, {
                 "outcome": "interface-changed",
                 "message": "Unexpected Slang control point or patch semantic",
@@ -994,7 +1007,9 @@ def _module(
     if language in ("hlsl", "slang"):
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
     if dxc_patch or vulkan_control.direct_hull(language, name):
-        if not vulkan_control.semantics(code, signature):
+        if not vulkan_control.semantics(
+            code, signature, domain=dxc_patch and origin == "crossgl"
+        ):
             return None, {
                 "outcome": "interface-changed",
                 "message": "Unexpected control point or patch semantic",
@@ -1485,7 +1500,7 @@ def run(items, selection, root: Path):
                     else _uv_location(source, language)
                 )
             profile = row.rust_profile if language == "rust" else ""
-            if slang_patch(language, name):
+            if slang_reference(language, name):
                 profile = (
                     row.feature.target if language == source else row.partner_target
                 )
@@ -1517,7 +1532,14 @@ def run(items, selection, root: Path):
                 # Only the DirectX semantic distinguishes two patch or geometry
                 # inputs with identical source. Reuse compiled modules,
                 # never a completed draw or its pixel buffer.
-                if topology or evaluation:
+                if name == vulkan_tessellation.PATCH_INPUT:
+                    # Only CrossGL output has a standalone domain template.
+                    origin = (
+                        "crossgl"
+                        if row.direction == "output" and side == "translated"
+                        else ""
+                    )
+                elif topology or evaluation:
                     origin = "hlsl" if origin in ("hlsl", "slang") else "crossgl"
                     if language not in ("hlsl", "slang"):
                         origin = ""
@@ -1590,7 +1612,7 @@ def run(items, selection, root: Path):
                     control_kind = "hull" if hull else "control"
                     patch_input = name == vulkan_tessellation.PATCH_INPUT
                     if patch_input:
-                        control_kind = "patch-input"
+                        control_kind = "patch-input-hull" if hull else "patch-input"
                     elif visible:
                         control_kind = "single-line"
                     control, reason = patch_fixture(

@@ -17,7 +17,7 @@ PROBES = {
     "tessellation-level-input": "graphics",
     "tessellation-winding-cw": "graphics",
 }
-# Only the GLSL and SPIR-V profiles supply the separate per-patch vector.
+# The vector is a separate input on both the GLSL and DXC patch layouts.
 EVALUATIONS = {**PROBES, PATCH_INPUT: "graphics"}
 _LEVELS = {"TessLevelOuter": "4", "TessLevelInner": "2"}
 _FLOAT = ("OpTypeFloat", ["32"])
@@ -309,8 +309,8 @@ def alternate(name, words, expected):
     return True
 
 
-def patch_domain(source, *, intermediate=False):
-    """The domain entry uses the control declarations from the original file."""
+def patch_domain(source, *, intermediate=False, domain_only=False):
+    """Check a full hull/domain file or an explicitly selected domain projection."""
     if ("#" in source and not intermediate) or "\\" in source:
         return False
     code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
@@ -325,6 +325,27 @@ def patch_domain(source, *, intermediate=False):
             and "inputpatch" not in compact
             and re.search(r"outputpatch<\w+,(?:3|int\(3\))>", compact) is not None
         )
+    if domain_only:
+        return (
+            compact.count('[domain("tri")]') == 1
+            and compact.count('[shader("domain")]') == 1
+            and "inputpatch" not in compact
+            and "outputcontrolpoints" not in compact
+            and "patchconstantfunc" not in compact
+            and re.search(r"outputpatch<\w+,3>", compact) is not None
+            and control_modes(code, PATCH_INPUT)
+        )
+    # Generated HLSL also emits a forward declaration. Discount it only
+    # when it is repeated verbatim on the definition.
+    prototype = re.search(
+        r"\b(\w+\s+\w+\s*\(\s*InputPatch<\w+,\s*3>\s+\w+\s*\))\s*;", code
+    )
+    if (
+        prototype
+        and prototype[1] + " {" in code
+        and compact.count('[shader("hull")]') == 1
+    ):
+        compact = compact.replace("".join(prototype[0].lower().split()), "", 1)
     return (
         compact.count('[domain("tri")]') == 2
         and compact.count("inputpatch") == 2
