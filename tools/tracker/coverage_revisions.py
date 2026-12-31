@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -107,39 +107,98 @@ def for_checkout(scans: list[Scan], github: GitHub, revision: str) -> list[Scan]
     return current
 
 
-def verified_results(data: dict, commit: str) -> frozenset[str]:
-    """A new diagnosis, a shorter inventory or a compile alone cannot prove a runtime fix."""
-    from tools.coverage.report import successful_executions, successful_links, timed_out
-
-    results = {}
+def _routes(data: dict, commit: str) -> Iterator[tuple[str, str, dict]]:
     for section, stamp in sections(data, published=True):
         if stamp != commit:
             continue
         for row in data.get(section, []):
             if section == "backends":
-                prefix = f"{row['language']}/{row['direction']}"
+                yield "row", f"{row['language']}/{row['direction']}", row
             else:
-                prefix = f"{row['source']}/{row['target']}"
-            for feature in row.get("features", []):
-                item = f"{prefix}/{feature['name']}"
-                # A repeated identity cannot tell us which probe passed.
-                if (
-                    item in results
-                    or feature.get("outcome") != "supported"
-                    or timed_out(row, feature)
-                ):
-                    results[item] = set()
-                else:
-                    results[item] = {item}
-            for kind, verdicts in (
-                ("runtime", successful_executions),
-                ("linked", successful_links),
-            ):
-                for feature, device in verdicts(row):
-                    item = f"{prefix}/{feature['name']}"
-                    if results.get(item):
-                        results[item].add(f"{kind}/{device}/{item}")
+                yield "pair", f"{row['source']}/{row['target']}", row
+
+
+def _supported(feature: dict) -> bool:
+    return (
+        feature.get("outcome") == "supported"
+        and not feature.get("validation_timeout")
+        and not feature.get("rejected")
+    )
+
+
+def _verified_devices(row: dict) -> Iterator[tuple[str, str, dict]]:
+    from tools.coverage.report import successful_executions, successful_links
+
+    for feature, device in successful_executions(row):
+        yield "runtime", device, feature
+    for feature, device in successful_links(row):
+        yield "linked", device, feature
+
+
+def verified_results(data: dict, commit: str) -> frozenset[str]:
+    """A new diagnosis, a shorter inventory or a compile alone cannot prove a runtime fix."""
+    results = {}
+    for _, prefix, row in _routes(data, commit):
+        for feature in row.get("features", []):
+            item = f"{prefix}/{feature['name']}"
+            # A repeated identity cannot tell us which probe passed.
+            results[item] = (
+                {item} if item not in results and _supported(feature) else set()
+            )
+        for kind, device, feature in _verified_devices(row):
+            item = f"{prefix}/{feature['name']}"
+            if results.get(item):
+                results[item].add(f"{kind}/{device}/{item}")
     return frozenset(value for values in results.values() for value in values)
+
+
+def verified_checks(data: dict, commit: str) -> dict[str, frozenset[str]]:
+    """Confirm checker inventories independently of the category-free coverage markers."""
+    from tools.coverage import validators
+
+    from .sources.probes import observations
+
+    inventory = list(_routes(data, commit))
+    counts = Counter(
+        (route, prefix, f"{feature['category']}/{feature['name']}")
+        for route, prefix, row in inventory
+        for feature in row.get("features", ())
+        if feature.get("category")
+    )
+    checked = defaultdict(set)
+    for route, prefix, row in inventory:
+        scope = "probe/" if route == "row" else "pair-check/"
+        tool = validators.TOOLS.get(row.get("target") or row.get("language"))
+        programs = set()
+        for feature in row.get("features", ()):
+            if not feature.get("category") or not _supported(feature):
+                continue
+            item = f"{feature['category']}/{feature['name']}"
+            if counts[route, prefix, item] != 1:
+                continue
+            programs.add(item)
+            if tool and feature.get("validator", row.get("validator")) == tool:
+                checked[scope].update(
+                    (f"{prefix}/{item}", f"validator/{tool}/{prefix}/{item}")
+                )
+        for kind, device, feature in _verified_devices(row):
+            if not feature.get("category"):
+                continue
+            item = f"{feature['category']}/{feature['name']}"
+            if item not in programs:
+                continue
+            checked[scope].add(f"{kind}/{device}/{prefix}/{item}")
+            if kind == "runtime":
+                # A runtime issue names the device and route in its key, not in its markers.
+                checked[f"runtime/{route}/{prefix}/{device}"].add(item)
+    return {
+        owner: (
+            observations(items)
+            if owner in ("probe/", "pair-check/")
+            else frozenset(items)
+        )
+        for owner, items in checked.items()
+    }
 
 
 def close_fixed(
@@ -149,9 +208,12 @@ def close_fixed(
     publication: str,
     *,
     passed: frozenset[str],
+    checks: dict[str, frozenset[str]] | None = None,
     apply: bool = False,
 ) -> int:
     """Retire only an unclaimed report confirmed fixed by this publication on main."""
+    from .sources.probes import observations
+
     if not all(
         isinstance(sha, str) and re.fullmatch("[0-9a-f]{40}", sha)
         for sha in (commit, publication)
@@ -159,12 +221,24 @@ def close_fixed(
         return 0
     # A push may carry a matrix from an earlier run. A matrix run can likewise
     # carry newer rows. Neither belongs to this checkout.
-    fresh = [
-        replace(s, observed=passed if s.observed is None else s.observed & passed)
-        for s in scans
-        if s.commit == commit and not s.create_only
-    ]
-    if not fresh or not passed or not github.current_coverage(commit, publication):
+    fresh = []
+    for scan in scans:
+        if scan.commit != commit or scan.create_only:
+            continue
+        confirmed = passed
+        if len(scan.owned) == 1 and scan.owned[0].startswith(
+            ("probe/", "pair-check/", "runtime/")
+        ):
+            confirmed = (checks or {}).get(scan.owned[0], frozenset())
+        elif any(owner.startswith("matrix/") for owner in scan.owned):
+            # Rebuild large-issue markers only from complete passing inventories.
+            confirmed = observations(passed)
+        if scan.observed is not None:
+            confirmed = scan.observed & confirmed
+        fresh.append(replace(scan, observed=confirmed))
+    if not any(scan.observed for scan in fresh) or not github.current_coverage(
+        commit, publication
+    ):
         return 0
     issues = {i.number: i for i in github.open_issues() if i.key}
     counts = Counter(i.key for i in issues.values())
