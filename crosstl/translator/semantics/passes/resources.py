@@ -23,6 +23,7 @@ from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
 from ..lod_queries import write_lod_queries
 from ..multisample_offsets import add_multisample_offsets
+from ..multisampled_images import read_multisampled_images
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
 from ..opengl_nonuniform_elements import select_nonuniform_elements
@@ -66,6 +67,7 @@ def run(program, report, entry_point=None) -> None:
         write_raw_gathers(program, report.target)
     textures = report.may_use_part(*TEXTURE_WORDS)
     if textures:
+        read_multisampled_images(program, report.target)
         write_texel_offset_forms(program, report.target)
         convert_texture_operands(program, report.target)
         check_texture_operands(program, report.target)
