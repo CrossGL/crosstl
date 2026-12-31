@@ -83,14 +83,18 @@ class AliasedBuffersUnsupportedError(TranslationDiagnostic):
         )
 
 
-def share_aliased_buffers(program, target, source=None) -> int:
+def share_aliased_buffers(
+    program, target, source=None, *, may_query_length=True
+) -> int:
     """Make the storage buffers of ``program`` at one binding one memory for ``target``; returns how many changed."""
     if not isinstance(program, A.ShaderNode):
         return 0
     by_register = target == "directx" and source in _REGISTER_SOURCES
     if not _groups(program, by_register):
         return 0
-    normalize_spirv_storage_blocks(program, source, target)
+    normalize_spirv_storage_blocks(
+        program, source, target, may_query_length=may_query_length
+    )
     changed = _drop_unused(program, _groups(program, by_register).values())
     for (*slot, _), group in _groups(program, by_register).items():
         together = _used_together(program, group)
