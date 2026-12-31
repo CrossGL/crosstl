@@ -55,6 +55,7 @@ from .array_extents import (
     integral_constant_declaration_value,
 )
 from .computed_places import ComputedPlaces
+from .constant_objects import ConstantObjects, members_for
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
 from .record_ranges import lower_record_ranges, returns_pointer
@@ -247,6 +248,13 @@ class _Operators:
         # The integral constants that the extents of the arrays in the current block may name.
         self.constants = Layouts(program, language).constants
         self.caller, self.owner, self.scope = None, None, {}
+        # Whether a structure has a function for constant objects and one of that name for the others.
+        self.asks_for_constness = any(
+            len(kinds) > 1
+            for methods in self.types.methods.values()
+            for kinds in _constness(methods).values()
+        )
+        self.objects = None
 
     # The functions of the program -------------------------------------------------------------------------------
     def run(self):
@@ -259,6 +267,8 @@ class _Operators:
             function, owner = self.pending.pop(0)
             self.caller, self.owner = function, owner
             self.scope = self.types.scope(function, owner)
+            if self.asks_for_constness:
+                self.objects = ConstantObjects(self.types, function, owner, self.scope)
             function.body = self.statement_list(function.body)
         for function, owner, name in self.called.values():
             if owner is None:
@@ -1096,7 +1106,8 @@ class _Operators:
             for method in self.types.methods.get(record or "", [])
             if str(method.name) == name
         ]
-        found = [_Candidate(method, record) for method in _without_twins(members)]
+        members = self.members_for(members, operands[0])
+        found = [_Candidate(method, record) for method in members]
         found += [_Candidate(function) for function in self.free.get(name, [])]
         return best_overload(self.types, found, given, self.converts)
 
@@ -1259,8 +1270,9 @@ class _Operators:
             return self.sequence(effects, result)
         found = [
             _Candidate(method, owner)
-            for method in _without_twins(
-                [m for m in self.types.methods.get(owner, []) if str(m.name) == name]
+            for method in self.members_for(
+                [m for m in self.types.methods.get(owner, []) if str(m.name) == name],
+                receiver,
             )
         ]
         given = [self.types.type_of(item, self.scope) for item in arguments]
@@ -1290,6 +1302,11 @@ class _Operators:
             name = f"{name}_{overloads.index(function)}"
         free = self.free_name(function, owner, name)
         return self.made_call(function, owner, free, [receiver, *arguments], unread)
+
+    def members_for(self, methods, receiver):
+        """The ones of ``methods`` that a call on ``receiver`` takes: a constant object has functions of its own."""
+        constant = len(methods) > 1 and self.asks_for_constness
+        return members_for(methods, constant and self.objects.is_constant(receiver))
 
     def has_twins(self, owner, name):
         return sum(str(m.name) == name for m in self.types.methods.get(owner, [])) > 1
@@ -1463,14 +1480,13 @@ def _names(value, name):
     return value == name
 
 
-def _without_twins(methods):
-    """``methods`` without the ones that another one repeats for constant objects, ``T at(int) const``."""
-    kept = {}
+def _constness(methods):
+    """Whether the functions of each name in ``methods`` are ``const``."""
+    found = {}
     for method in methods:
-        key = tuple(type_words(parameter_type(item)) for item in method.params or [])
-        if key not in kept or getattr(kept[key], "struct_method_is_const", False):
-            kept[key] = method
-    return list(kept.values())
+        is_const = bool(getattr(method, "struct_method_is_const", False))
+        found.setdefault(str(method.name), set()).add(is_const)
+    return found
 
 
 def _is_pure(node):
