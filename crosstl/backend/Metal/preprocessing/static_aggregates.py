@@ -1026,7 +1026,8 @@ class MetalStaticAggregateMixin:
         copy and returning it computes the value the reference form stores:
         callers lower ``x op= y`` to ``x = helper(x, y)``. Only that shape
         qualifies: a thread (or unqualified) non-const reference first
-        parameter, a value second parameter, a reference return of the same
+        parameter, a second parameter that is a value (a reference keeps both
+        parameters, and the helper updates ``x`` itself), a reference return of the same
         type and a body that ends with a ``return`` and whose every ``return``
         names the first parameter. Threadgroup and device overloads keep their
         templates, so their compound assignments stay unlowered.
@@ -1041,9 +1042,10 @@ class MetalStaticAggregateMixin:
             r"(?:thread\s+)?(?P<type>[A-Za-z_]\w*)\s*&", parameter_types[0].strip()
         )
         values = parameter_types[1:]
-        if reference is None or any("&" in v or "*" in v for v in values):
+        if reference is None or any("*" in value for value in values):
             return None
         value_type = reference.group("type")
+        by_reference = any("&" in value for value in values)
         returned = re.fullmatch(
             r"(?:thread\s+)?(?P<type>[A-Za-z_]\w*)\s*&",
             self._normalize_template_argument_text(return_type).strip(),
@@ -1056,6 +1058,9 @@ class MetalStaticAggregateMixin:
             re.findall(r"\breturn\b", masked)
         ) != len(re.findall(returned_name, masked)):
             return None
+        if by_reference:
+            # ``x += x`` lets the body see what it wrote, so the helper works on ``x`` itself: ``helper(x, x)``.
+            return value_type, parameters, tuple(parameter_types)
         if re.search(rf"&\s*{re.escape(names[0])}\b", masked):
             # A body that takes the parameter's address could leak the copy.
             return None

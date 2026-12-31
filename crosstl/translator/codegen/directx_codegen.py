@@ -54,6 +54,7 @@ from ..semantics.matrix_functions import MATRIX_FUNCTIONS
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
+from ..wide_image_types import WIDE_FORMAT_SCALARS
 from . import hlsl_private_pointer_call_intervals
 from .array_utils import (
     _UnsignedLiteralInt,
@@ -259,6 +260,7 @@ from .hlsl_groupshared_word_views import lower_groupshared_word_views
 from .hlsl_half_private_storage import lower_half_private_storage
 from .hlsl_half_storage import HLSLHalfStorage
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
+from .hlsl_image_formats import HLSL_WIDE_IMAGE_TYPES
 from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
     hlsl_static_global_initializer,
@@ -342,6 +344,7 @@ from .private_vector_views import lower_private_vector_views
 from .reference_aliases import lower_reference_aliases
 from .resource_aggregates import lower_resource_aggregates
 from .sampler_pairs import canonicalize_separate_textures
+from .signed_input_reads import signed_input_read
 from .software_quad_reductions import SOFTWARE_QUAD_REDUCTIONS
 from .stage_utils import (
     collect_stage_local_structs,
@@ -973,6 +976,7 @@ class HLSLCodeGen(
             "uimage2DArray": "RWTexture2DArray<uint>",
             "uimage2DMS": "RWTexture2DMS<uint>",
             "uimage2DMSArray": "RWTexture2DMSArray<uint>",
+            **HLSL_WIDE_IMAGE_TYPES,
             "image1D": "RWTexture1D<float4>",
             "image1DArray": "RWTexture1DArray<float4>",
             "image2D": "RWTexture2D<float4>",
@@ -4637,7 +4641,13 @@ class HLSLCodeGen(
                         p, param_type, semantic, emitted_param_names
                     )
                 )
-            if dispatch_thread_id_bridge is None and effective_shader_type == "compute":
+            if dispatch_thread_id_bridge is None and effective_shader_type in (
+                "compute",
+                "mesh",
+                "task",
+                "amplification",
+                "object",
+            ):
                 dispatch_thread_id_bridge = hlsl_narrow_compute_system_value_bridge(
                     self, p, param_type, semantic, emitted_param_names
                 )
@@ -4837,8 +4847,11 @@ class HLSLCodeGen(
                     continue
                 # An input that already carries the system value delivers it; a second one would overlap it.
                 existing = explicit_stage_builtins.get(semantic.lower())
+                self.current_identifier_aliases[name] = signed_input_read(
+                    existing or name
+                )
+                self.local_variable_types[name] = "int"
                 if existing:
-                    self.current_identifier_aliases[name] = existing
                     continue
                 declaration = f"{param_type} {name}"
                 if semantic:
@@ -4847,7 +4860,6 @@ class HLSLCodeGen(
                     params_str, declaration
                 )
                 param_names.add(name)
-                self.local_variable_types[name] = param_type
         elif effective_shader_type == "fragment":
             explicit_stage_builtins = self.explicit_hlsl_fragment_builtin_parameters(
                 param_list
@@ -8493,7 +8505,7 @@ class HLSLCodeGen(
                     else TEXEL_COMPONENTS
                 )
             return reshaped_texel_expression(
-                component_kind,
+                WIDE_FORMAT_SCALARS.get(image_format, component_kind),
                 component_kind,
                 load_expr,
                 element_count,
@@ -8537,7 +8549,7 @@ class HLSLCodeGen(
                 if value_count > element_count:
                     value = f"({value})"
                 value = reshaped_texel_expression(
-                    component_kind,
+                    WIDE_FORMAT_SCALARS.get(image_format, component_kind),
                     component_kind,
                     value,
                     value_count,

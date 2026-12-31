@@ -1027,4 +1027,5 @@ GLSL_CONVERTED_FRAGMENT_BUILTIN_TYPES = {
     "gl_ShadingRateEXT": "int",
     "gl_Layer": "int",
     "gl_ViewportIndex": "int",
+    "gl_ViewIndex": "int",
 }

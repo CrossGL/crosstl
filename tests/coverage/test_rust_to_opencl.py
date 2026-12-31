@@ -39,6 +39,12 @@ def test_rust_slice_arguments_on_lavapipe_and_pocl(monkeypatch):
     logic = _pair("control-flow", "short-circuit-logic", "OpLogicalAnd OpLogicalOr")
     vector = _pair("type", "vector-dynamic-index", "OpTypeVector OpAccessChain")
     constants = _pair("type", "const-local", "OpConstant")
+    wrapped = _pair("operator", "unsigned-wraparound", "OpIAdd OpIMul OpISub")
+    high = next(
+        line
+        for line in wrapped.sources[1].splitlines()
+        if "outp[(i + ((uint)(192)))] =" in line
+    )
     bad = _changed(array, "8.0f", "9.0f")
     original = array.sources[0].replace("8.0", "9.0")
     assert original != array.sources[0]
@@ -53,6 +59,8 @@ def test_rust_slice_arguments_on_lavapipe_and_pocl(monkeypatch):
         (logic, ""),
         (vector, ""),
         (constants, ""),
+        (wrapped, ""),
+        (_changed(wrapped, high, ""), "Word 192:"),
         (bad, "Word 3:"),
         (_changed(array, store, ""), "Word 0:"),
         (_changed(logic, "> 1.0f", ">= 1.0f"), "Word 3:"),

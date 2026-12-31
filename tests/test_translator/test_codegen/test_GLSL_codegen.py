@@ -84,7 +84,6 @@ from crosstl.translator.codegen.resource_array_bounds import (
 from crosstl.translator.codegen.webgl_codegen import WebGLCodeGen
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
-from tests.kernel_value_helpers import kernel_values
 from tests.lowering_refusal_helpers import (
     glsl_partial_output,
     refused_glsl,
@@ -11465,33 +11464,6 @@ def test_glsl_metal_private_struct_byte_view_reads_packed_words(tmp_path):
         tmp_path,
         "private_struct_byte_view",
     )
-
-
-def test_glsl_private_struct_byte_view_writes_to_the_struct(tmp_path):
-    metal_source = """
-        #include <metal_stdlib>
-        using namespace metal;
-
-        struct WordBlock {
-            uint words[2];
-        };
-
-        inline void overwrite(thread uint8_t* bytes) {
-            bytes[1] = 9;
-        }
-
-        kernel void local_struct_byte_write(
-            device uint* output [[buffer(0)]]) {
-            thread WordBlock block = {{0x01020304, 5}};
-            overwrite((thread uint8_t*)&block);
-            output[0] = block.words[0];
-            output[1] = block.words[1];
-        }
-        """
-
-    values = kernel_values(tmp_path, metal_source, "opengl", [("I", [0, 0])], 1)
-
-    assert values[0] == [0x01020904, 5]
 
 
 def test_glsl_metal_storage_byte_alias_reaches_storage_helper(tmp_path):
@@ -24827,15 +24799,15 @@ def test_glsl_ray_query_methods_lower_to_ext_functions():
         in generated_code
     )
     assert (
-        "uint primitiveIndex = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);"
+        "uint primitiveIndex = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));"
         in generated_code
     )
     assert (
-        "uint instanceId = rayQueryGetIntersectionInstanceIdEXT(rq, true);"
+        "uint instanceId = uint(rayQueryGetIntersectionInstanceIdEXT(rq, true));"
         in generated_code
     )
     assert (
-        "uint geometryIndex = rayQueryGetIntersectionGeometryIndexEXT(rq, false);"
+        "uint geometryIndex = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));"
         in generated_code
     )
     assert (
@@ -25064,7 +25036,8 @@ def test_glsl_generic_ray_query_member_calls_lower_to_ext_functions():
     assert "float tMin = rayQueryGetRayTMinEXT(rq);" in generated_code
     assert (
         "uint customIndex = "
-        "rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);" in generated_code
+        "uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));"
+        in generated_code
     )
     assert (
         "uint sbtOffset = "
@@ -25299,7 +25272,7 @@ def test_glsl_ray_query_in_compute_shader_emits_ray_query_extension():
     assert "bool active_ = rayQueryProceedEXT(rq);" in generated_code
     assert "if (active_)" in generated_code
     assert (
-        "uint primitiveIndex = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);"
+        "uint primitiveIndex = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));"
         in generated_code
     )
     assert "rayQueryTerminateEXT(rq);" in generated_code

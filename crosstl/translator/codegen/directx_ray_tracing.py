@@ -304,18 +304,35 @@ class DirectXRayTracingMixin:
                 )
 
     def validate_hlsl_thread_system_value_types(self, parameters, shader_type):
-        self.validate_hlsl_exact_semantic_type(
-            parameters, shader_type, "SV_GroupIndex", "uint", "scalar uint"
+        # A 16-bit unsigned parameter is declared with the 32-bit system value
+        # and narrowed in the body (hlsl_narrow_system_values).
+        narrow_scalars = {
+            name
+            for name in HLSL_NARROW_UNSIGNED_SYSTEM_VALUE_TYPES
+            if not name[-1].isdigit()
+        }
+        self.validate_hlsl_semantic_type_one_of(
+            parameters,
+            shader_type,
+            "SV_GroupIndex",
+            {"uint"} | narrow_scalars,
+            "scalar uint or a 16-bit unsigned scalar",
         )
-        for semantic in (
-            "SV_GroupID",
-            "SV_GroupThreadID",
-            "SV_DispatchThreadID",
-            "SV_DispatchMeshID",
-        ):
-            self.validate_hlsl_exact_semantic_type(
-                parameters, shader_type, semantic, "uint3", "uint3"
+        for semantic in ("SV_GroupID", "SV_GroupThreadID", "SV_DispatchThreadID"):
+            # HLSL accepts a scalar uint for these system values as a
+            # truncated (x-component) binding, matching Metal kernels that declare
+            # a 1-D `uint` [[threadgroup_position_in_grid]] / [[thread_position...]]
+            # parameter (e.g. softmax, rms_norm, logsumexp).
+            self.validate_hlsl_semantic_type_one_of(
+                parameters,
+                shader_type,
+                semantic,
+                {"uint", "uint2", "uint3"} | HLSL_NARROW_UNSIGNED_SYSTEM_VALUE_TYPES,
+                "scalar uint, uint2, or uint3, or a 16-bit unsigned form of one",
             )
+        self.validate_hlsl_exact_semantic_type(
+            parameters, shader_type, "SV_DispatchMeshID", "uint3", "uint3"
+        )
 
     def validate_hlsl_mesh_view_id_system_value(self, parameters, shader_type):
         if not any(
@@ -370,34 +387,6 @@ class DirectXRayTracingMixin:
             raise DirectXRefusal(
                 f"DirectX fragment stage SV_Coverage parameter '{parameter.name}' "
                 "must be scalar uint, or the one-word int, int[1] or uint[1] coverage input"
-            )
-
-    def validate_hlsl_compute_system_value_types(self, parameters):
-        # A 16-bit unsigned parameter is declared with the 32-bit system value
-        # and narrowed in the body (hlsl_narrow_system_values).
-        narrow_scalars = {
-            name
-            for name in HLSL_NARROW_UNSIGNED_SYSTEM_VALUE_TYPES
-            if not name[-1].isdigit()
-        }
-        self.validate_hlsl_semantic_type_one_of(
-            parameters,
-            "compute",
-            "SV_GroupIndex",
-            {"uint"} | narrow_scalars,
-            "scalar uint or a 16-bit unsigned scalar",
-        )
-        for semantic in ("SV_GroupID", "SV_GroupThreadID", "SV_DispatchThreadID"):
-            # HLSL accepts a scalar uint for these compute system values as a
-            # truncated (x-component) binding, matching Metal kernels that declare
-            # a 1-D `uint` [[threadgroup_position_in_grid]] / [[thread_position...]]
-            # parameter (e.g. softmax, rms_norm, logsumexp).
-            self.validate_hlsl_semantic_type_one_of(
-                parameters,
-                "compute",
-                semantic,
-                {"uint", "uint2", "uint3"} | HLSL_NARROW_UNSIGNED_SYSTEM_VALUE_TYPES,
-                "scalar uint, uint2, or uint3, or a 16-bit unsigned form of one",
             )
 
     def hlsl_ray_stage_types(self):

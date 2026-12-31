@@ -67,6 +67,7 @@ from ..source_licenses import source_license_comments
 from ..structure_conversions import StructureConversionKind
 from ..validation import expression_debug_name
 from ..vulkan_memory_scope import declares_vulkan_memory_model
+from ..wide_image_types import WIDE_IMAGE_TYPES
 from .array_utils import (
     collect_literal_int_constants,
     evaluate_literal_int_expression,
@@ -1106,10 +1107,10 @@ class GLSLCodeGen(
             "uimage2DArray": "uimage2DArray",
             "uimage2DMS": "uimage2DMS",
             "uimage2DMSArray": "uimage2DMSArray",
+            **{name: name for name in ("uimageBuffer", *WIDE_IMAGE_TYPES)},
             "samplerBuffer": "samplerBuffer",
             "imageBuffer": "imageBuffer",
             "iimageBuffer": "iimageBuffer",
-            "uimageBuffer": "uimageBuffer",
             "image1D": "image1D",
             "image1DArray": "image1DArray",
             "image2D": "image2D",
@@ -2914,13 +2915,10 @@ class GLSLCodeGen(
             )
         self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
-        self.glsl_functions_of_skipped_members = set()
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
             ast, target_stage
         )
-        self.glsl_functions_of_skipped_members = (
-            self.uncalled_functions_of_skipped_members(ast)
-        )
+        self.glsl_skipped_functions = None
         self.global_type_aliases = self.collect_glsl_type_aliases(ast)
         self.current_type_aliases = dict(self.global_type_aliases)
         self.glsl_builtin_option_available = self.glsl_ast_declares_type(ast, "Option")
@@ -3716,7 +3714,14 @@ class GLSLCodeGen(
                 if node.name in self.generic_struct_definitions:
                     continue
                 if self.is_glsl_interface_block_struct(node):
-                    code += self.generate_glsl_interface_block_declaration(node)
+                    block = self.generate_glsl_interface_block_declaration(node)
+                    if any(
+                        self.struct_member_references_type(node, name)
+                        for name in self.structs_by_name
+                    ):
+                        stage_io_code += block
+                    else:
+                        code += block
                     continue
                 if (
                     node.name in self.glsl_buffer_block_struct_names
@@ -10551,6 +10556,8 @@ class GLSLCodeGen(
                 return "bool"
             if func_name == "imageLoad" and args:
                 return self.image_load_result_type(args[0])
+            if is_image_atomic_operation(func_name) and args:
+                return self.vector_component_type(self.image_load_result_type(args[0]))
             if func_name in self.GLSL_SAMPLED_RESULT_FUNCTIONS and args:
                 return self.texture_sampling_result_type(args[0], func_name)
             if str(func_name).startswith("textureCompare"):

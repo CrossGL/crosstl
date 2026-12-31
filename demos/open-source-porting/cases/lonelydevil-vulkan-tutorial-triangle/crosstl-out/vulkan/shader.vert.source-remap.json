@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 86,
-        "endOffset": 2330,
+        "endLine": 85,
+        "endOffset": 2306,
         "file": "crosstl-out/vulkan/shader.vert.spvasm",
-        "length": 2330,
+        "length": 2306,
         "line": 1,
         "offset": 0
       },

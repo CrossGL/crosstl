@@ -222,7 +222,7 @@ def test_vulkan_glsl_texture_buffers_import_as_sampler_buffers(tmp_path):
 
 def test_msl_texture_buffer_width_is_a_scalar_size(tmp_path):
     crossgl = _crossgl(tmp_path, MSL_TEXEL_BUFFERS, ".metal")
-    assert "uint w = imageSize(inData);" in crossgl
+    assert "uint w = uint(imageSize(inData));" in crossgl
 
 
 @pytest.mark.parametrize("source", sorted(SOURCES))

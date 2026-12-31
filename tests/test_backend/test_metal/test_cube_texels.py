@@ -77,7 +77,7 @@ def test_writes_name_the_layer(tmp_path):
     code = translated(tmp_path, WRITES, "cgl")
     assert "imageStore(c, uvec3(g.xy, 2), buffer_load(o, 0))" in code
     assert "imageStore(ca, uvec3(g.xy, 3 * 6u + g.z), buffer_load(o, 1))" in code
-    assert "imageSize(ca).z / 6u" in code
+    assert "uint(imageSize(ca).z) / 6u" in code
 
 
 def test_a_sampled_cube_keeps_its_type(tmp_path):

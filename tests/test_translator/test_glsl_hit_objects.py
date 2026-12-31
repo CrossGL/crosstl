@@ -136,7 +136,18 @@ def test_a_payload_location_without_a_variable_is_refused(tmp_path):
         _translate(tmp_path, source)
 
 
-@pytest.mark.parametrize("target", ["metal", "wgsl"])
-def test_targets_without_hit_objects_refuse_them(tmp_path, target):
+def test_targets_without_hit_objects_refuse_them(tmp_path):
     with pytest.raises(HitObjectUnsupportedError):
-        _translate(tmp_path, EVERY_FUNCTION, target)
+        _translate(tmp_path, EVERY_FUNCTION, "wgsl")
+
+
+def test_every_function_reaches_metal(tmp_path):
+    metal = _translate(tmp_path, EVERY_FUNCTION, "metal")
+    assert "hitObject" not in metal and "dx::" not in metal
+    assert "reorder" not in metal.lower()
+    for call in ("empty_hit()", "make_miss(", "trace_hit(", "set_hit_record("):
+        assert f"crossgl_{call}" in metal
+    # hitObjectTraceReorderExecuteEXT traces and runs the shader.
+    kernel = metal[metal.index("kernel void") :]
+    assert kernel.count("crossgl_trace_hit(") == 3
+    assert kernel.count("crossgl_invoke_hit(") == 4

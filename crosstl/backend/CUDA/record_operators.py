@@ -196,6 +196,10 @@ def _statements(body):
     return body if isinstance(body, list) else [] if body is None else [body]
 
 
+class _Name(str):
+    """A name in the place of a call. Unlike a ``str`` it can keep the type that the function returns."""
+
+
 class _Candidate:
     """A function an operator can call, with the receiver of a member function as its first parameter."""
 
@@ -1369,6 +1373,12 @@ class _Operators:
             self.depth -= 1
         if isinstance(result, FunctionCallNode):
             return None
+        kind = str(function.return_type)
+        if not {"const", "volatile"}.isdisjoint(re.findall(r"\w+", kind)):
+            # The place itself can have fewer qualifiers, which tells overloads apart.
+            if isinstance(result, str):
+                result = _Name(result)
+            result.requalified_type = kind
         return result
 
     depth = 0

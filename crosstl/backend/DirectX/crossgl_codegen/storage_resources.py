@@ -2,6 +2,8 @@
 
 import re
 
+from crosstl.translator.wide_image_types import wide_element_kind
+
 from ...common_ast import ArrayAccessNode
 from ..DirectxAst import MemberAccessNode
 
@@ -228,7 +230,7 @@ class StorageResourceMixin:
             "uint",
             "int",
             "bool",
-        }:
+        } or wide_element_kind(component_type):
             return 1
         return None
 

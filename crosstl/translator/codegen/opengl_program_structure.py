@@ -35,7 +35,6 @@ from ..metadata_preconditions import (
 from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.declared_types import declared_type_names
-from ..semantics.hub_types import iter_functions
 from ..semantics.opengl_nonuniform_blocks import select_nonuniform_blocks
 from ..semantics.pointer_addresses import refuse_left_addresses
 from ..semantics.structured_buffer_counters import (
@@ -69,6 +68,7 @@ from .generic_function_utils import (
 )
 from .generic_pointer_spaces import (
     assign_generic_pointer_spaces,
+    program_function_nodes,
     refuse_written_generic_pointers,
 )
 from .generic_struct_utils import (
@@ -1453,53 +1453,55 @@ class OpenGLProgramStructureMixin:
                 names.add(generic_function_definition_name(self, name))
         return names
 
-    def uncalled_functions_of_skipped_members(self, program):
-        """The names of functions that no stage reaches and that call a member function which is left out for that."""
-        reachable_names = self.glsl_stage_reachable_function_names
-        if reachable_names is None:
-            return set()
-        functions = [
-            function
-            for function in iter_functions(program)
-            if function.name not in reachable_names
-            and not function_stage_name(function)
-        ]
-        skipped = {
-            function.name
-            for function in functions
-            if self.should_skip_unreachable_lowered_member_helper(function)
-        }
-        callers = {}
-        for function in functions if skipped else ():
-            for node in self.entry_code_nodes(function):
-                if isinstance(node, FunctionCallNode):
-                    callers.setdefault(self.function_call_name(node), set()).add(
-                        function.name
-                    )
-        found, pending = set(), list(skipped)
-        while pending:
-            for name in callers.get(pending.pop(), set()) - found:
-                found.add(name)
-                pending.append(name)
-        return found
-
     def should_skip_unreachable_lowered_member_helper(self, func):
-        if getattr(func, "name", None) in self.glsl_functions_of_skipped_members:
-            return True
         reachable_names = self.glsl_stage_reachable_function_names
         if reachable_names is None:
             return False
 
         name = getattr(func, "name", None)
-        if not name or name in reachable_names or "__" not in name:
+        if not name or name in reachable_names or function_stage_name(func):
             return False
-        if function_stage_name(func):
-            return False
+        return id(func) in self.glsl_skipped_function_ids()
 
+    def glsl_skipped_function_ids(self):
+        """The member helpers that no stage reaches, and the unreached functions that call one of them.
+
+        A caller of a function that is left out would not compile, so it is left out too.
+        """
+        if self.glsl_skipped_functions is not None:
+            return self.glsl_skipped_functions
+        reachable = self.glsl_stage_reachable_function_names
+        unreached = [
+            function
+            for function in program_function_nodes(self.glsl_lowered_program.root)
+            if function.name not in reachable and not function_stage_name(function)
+        ]
+        pending = [f for f in unreached if self.is_lowered_member_helper(f)]
+        skipped = set()
+        if pending:
+            # Calls identify a name, but each overload has its own body. Keep
+            # independent callers even when they share a name with a removed one.
+            callers = {}
+            for function in unreached:
+                for name in self.collect_called_function_names(function):
+                    callers.setdefault(name, []).append(function)
+            while pending:
+                function = pending.pop()
+                skipped.add(id(function))
+                pending.extend(callers.pop(function.name, ()))
+        self.glsl_skipped_functions = skipped
+        return skipped
+
+    @staticmethod
+    def is_lowered_member_helper(func):
         parameters = list(
             getattr(func, "parameters", getattr(func, "params", [])) or []
         )
-        return bool(parameters and getattr(parameters[0], "name", None) == "self")
+        return bool(
+            "__" in func.name
+            and parameters
+            and getattr(parameters[0], "name", None) == "self"
+        )
 
     def refuse_stageless_glsl_entry(self, func):
         reason = stageless_entry_refusal_reason(

@@ -165,45 +165,39 @@ void crossgl_write_payload(ray_data CrossGLRayPayload& payload, Payload value)
 
 """
 
-_TRACE = """template <typename Ray, typename Payload>
-void crossgl_trace_ray(thread const CrossGLRayState& caller, instance_acceleration_structure scene, uint flags,
-                       uint mask, uint record_offset, uint record_stride, uint miss_index, Ray description,
-                       thread Payload& payload)
+_FIND_HIT = """// Sets the state of `carried` to the ray and its hit, and returns 1 for a miss and 2 for a hit.
+template <typename Ray, typename Payload>
+uint crossgl_find_hit(thread const CrossGLRayState& caller, instance_acceleration_structure scene, uint flags,
+                      uint mask, uint record_offset, uint record_stride, Ray description, thread Payload& payload,
+                      thread CrossGLRayPayload& carried)
 {
     static_assert(sizeof(Payload) <= sizeof(CrossGLRayPayload::data), "raise CROSSGL_MAX_RAY_PAYLOAD_SIZE");
     constant CrossGLRayPipeline& pipeline = *caller.pipeline;
-    CrossGLRayPayload carried = {};
-    carried.state.pipeline = caller.pipeline;
-    carried.state.launch_id = caller.launch_id;
-    carried.state.launch_size = caller.launch_size;
-    carried.state.origin = description.Origin;
-    carried.state.direction = description.Direction;
-    carried.state.min_distance = description.TMin;
-    carried.state.distance = description.TMax;
-    carried.state.flags = flags;
-    carried.state.mask = mask & 0xffu;
-    carried.state.record_offset = record_offset & 0xfu;
-    carried.state.record_stride = record_stride & 0xfu;
+    thread CrossGLRayState& state = carried.state;
+    state.pipeline = caller.pipeline;
+    state.launch_id = caller.launch_id;
+    state.launch_size = caller.launch_size;
+    state.origin = description.Origin;
+    state.direction = description.Direction;
+    state.min_distance = description.TMin;
+    state.distance = description.TMax;
+    state.flags = flags;
+    state.mask = mask & 0xffu;
+    state.record_offset = record_offset & 0xfu;
+    state.record_stride = record_stride & 0xfu;
     intersector<TAGS> tracer;
 FLAGS    ray query(description.Origin, description.Direction, description.TMin, description.TMax);
     typename intersector<TAGS>::result_type hit;
     if (pipeline.intersection_functions != nullptr) {
         *reinterpret_cast<thread Payload*>(&carried.data[0]) = payload;
-        hit = tracer.intersect(query, scene, carried.state.mask,
-                               pipeline.intersection_functions[carried.state.record_offset].functions, carried);
+        hit = tracer.intersect(query, scene, state.mask,
+                               pipeline.intersection_functions[state.record_offset].functions, carried);
         payload = *reinterpret_cast<thread Payload*>(&carried.data[0]);
     } else {
-        hit = tracer.intersect(query, scene, carried.state.mask);
+        hit = tracer.intersect(query, scene, state.mask);
     }
-    thread CrossGLRayState& state = carried.state;
-    if (hit.type == intersection_type::none) {
-        constant CrossGLShaderRecord& record = pipeline.miss_records[miss_index & 0xffffu];
-        if (record.shader != 0xffffffffu)
-            pipeline.shaders[record.shader](&payload, state, record);
-        return;
-    }
-    if ((flags & 8u) != 0u)
-        return;
+    if (hit.type == intersection_type::none)
+        return 1u;
     state.distance = hit.distance;
     state.instance_index = hit.instance_id;
     state.instance_id = hit.user_instance_id;
@@ -216,9 +210,118 @@ FLAGS    ray query(description.Origin, description.Direction, description.TMin, 
         state.hit_kind = hit.triangle_front_facing ? 254u : 255u;
         state.attributes[0] = float4(hit.triangle_barycentric_coord, 0.0f, 0.0f);
     }
-    constant CrossGLShaderRecord& record = crossgl_hit_record(state);
+    return 2u;
+}
+
+"""
+
+_TRACE_RAY = """template <typename Ray, typename Payload>
+void crossgl_trace_ray(thread const CrossGLRayState& caller, instance_acceleration_structure scene, uint flags,
+                       uint mask, uint record_offset, uint record_stride, uint miss_index, Ray description,
+                       thread Payload& payload)
+{
+    constant CrossGLRayPipeline& pipeline = *caller.pipeline;
+    CrossGLRayPayload carried = {};
+    uint kind = crossgl_find_hit(caller, scene, flags, mask, record_offset, record_stride, description, payload,
+                                 carried);
+    if (kind == 2u && (flags & 8u) != 0u)
+        return;
+    constant CrossGLShaderRecord& record = kind == 2u ? crossgl_hit_record(carried.state)
+                                                      : pipeline.miss_records[miss_index & 0xffffu];
     if (record.shader != 0xffffffffu)
-        pipeline.shaders[record.shader](&payload, state, record);
+        pipeline.shaders[record.shader](&payload, carried.state, record);
+}
+
+"""
+
+_HIT_OBJECT = """// A hit object: `kind` is 0 for an empty one, 1 for a miss and 2 for a hit, `record` its shader record.
+struct CrossGLHitObject {
+    CrossGLRayState state;
+    uint kind;
+    uint record;
+
+    CrossGLHitObject() : state{}, kind(0u), record(0u)
+    {
+        state.object_to_world = float4x3(float3(1.0f, 0.0f, 0.0f), float3(0.0f, 1.0f, 0.0f),
+                                         float3(0.0f, 0.0f, 1.0f), float3(0.0f));
+        state.world_to_object = state.object_to_world;
+    }
+};
+
+"""
+
+_EMPTY_HIT = """CrossGLHitObject crossgl_empty_hit()
+{
+    return CrossGLHitObject();
+}
+
+"""
+
+_MAKE_MISS = """template <typename Ray>
+CrossGLHitObject crossgl_make_miss(thread const CrossGLRayState& caller, uint flags, uint miss_index, Ray description)
+{
+    CrossGLHitObject hit;
+    hit.state.pipeline = caller.pipeline;
+    hit.state.launch_id = caller.launch_id;
+    hit.state.launch_size = caller.launch_size;
+    hit.state.origin = description.Origin;
+    hit.state.direction = description.Direction;
+    hit.state.min_distance = description.TMin;
+    hit.state.distance = description.TMax;
+    hit.state.flags = flags;
+    hit.kind = 1u;
+    hit.record = miss_index & 0xffffu;
+    return hit;
+}
+
+"""
+
+_TRACE_HIT = """template <typename Ray, typename Payload>
+CrossGLHitObject crossgl_trace_hit(thread const CrossGLRayState& caller, instance_acceleration_structure scene,
+                                   uint flags, uint mask, uint record_offset, uint record_stride, uint miss_index,
+                                   Ray description, thread Payload& payload)
+{
+    CrossGLHitObject hit;
+    CrossGLRayPayload carried = {};
+    carried.state = hit.state;
+    hit.kind = crossgl_find_hit(caller, scene, flags, mask, record_offset, record_stride, description, payload,
+                                carried);
+    hit.state = carried.state;
+    hit.record = miss_index & 0xffffu;
+    if (hit.kind == 2u)
+        hit.record = caller.pipeline->instance_record_offsets[hit.state.instance_index]
+            + hit.state.geometry_index * hit.state.record_stride + hit.state.record_offset;
+    return hit;
+}
+
+"""
+
+_SET_HIT_RECORD = """void crossgl_set_hit_record(thread CrossGLHitObject& hit, uint index)
+{
+    if (hit.kind != 0u)
+        hit.record = index & (hit.kind == 2u ? 0x0fffffffu : 0xffffu);
+}
+
+"""
+
+_INVOKE_HIT = """template <typename Payload>
+void crossgl_invoke_hit(thread const CrossGLHitObject& hit, thread Payload& payload)
+{
+    if (hit.kind == 0u)
+        return;
+    constant CrossGLRayPipeline& pipeline = *hit.state.pipeline;
+    constant CrossGLShaderRecord& record = hit.kind == 2u ? pipeline.hit_records[hit.record]
+                                                          : pipeline.miss_records[hit.record];
+    if (record.shader != 0xffffffffu)
+        pipeline.shaders[record.shader](&payload, hit.state, record);
+}
+
+"""
+
+_READ_ATTRIBUTES = """template <typename Attributes>
+void crossgl_read_attributes(thread const CrossGLHitObject& hit, thread Attributes& attributes)
+{
+    attributes = crossgl_hit_attributes<Attributes>(hit.state);
 }
 
 """
@@ -243,13 +346,21 @@ def metal_ray_pipeline_support(helpers) -> str:
     code = _DECLARATIONS
     if "start" in helpers:
         code += _START
-    if {"trace", "record"} & set(helpers):
+    if {"trace_ray", "record"} & set(helpers):
         code += _HIT_RECORD
     for helper, text in (
         ("attributes", _ATTRIBUTES),
         ("report", _REPORT),
         ("any_hit", _ANY_HIT),
-        ("trace", _TRACE),
+        ("hit_object", _HIT_OBJECT),
+        ("empty_hit", _EMPTY_HIT),
+        ("find_hit", _FIND_HIT),
+        ("trace_ray", _TRACE_RAY),
+        ("trace_hit", _TRACE_HIT),
+        ("make_miss", _MAKE_MISS),
+        ("set_hit_record", _SET_HIT_RECORD),
+        ("invoke_hit", _INVOKE_HIT),
+        ("read_attributes", _READ_ATTRIBUTES),
         ("call", _CALL),
     ):
         if helper in helpers:

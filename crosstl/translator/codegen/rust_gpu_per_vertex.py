@@ -15,7 +15,11 @@ import copy
 from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode
 from .ast_walk import walk_ast_values
 
-__all__ = ["lower_per_vertex_builtins", "per_vertex_builtins"]
+__all__ = [
+    "lower_per_vertex_builtins",
+    "per_vertex_builtin_type",
+    "per_vertex_builtins",
+]
 
 _MEMBERS = {
     "gl_Position": ("position", "vec4"),
@@ -29,11 +33,17 @@ def _array_name(block, member):
     return f"{block}_{_MEMBERS[member][0]}"
 
 
+def per_vertex_builtin_type(member, count):
+    """The Rust entry attribute and array type for one per-vertex built-in."""
+    builtin, element = _MEMBERS[member]
+    return builtin, f"{element}[{count}]"
+
+
 def per_vertex_builtins(block, count):
     """``{array name: (rust-gpu built-in, CrossGL type)}`` of ``block``'s members with ``count`` vertices."""
     return {
-        _array_name(block, member): (builtin, f"{element}[{count}]")
-        for member, (builtin, element) in _MEMBERS.items()
+        _array_name(block, member): per_vertex_builtin_type(member, count)
+        for member in _MEMBERS
     }
 
 

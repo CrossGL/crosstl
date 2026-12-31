@@ -13,7 +13,8 @@ function of a program and decides how each parameter imports:
   ``inout`` copies the argument in at the call and back out at the return;
 * when a pointer and a reference name one private record, a helper accessing the reference solely through its
   array members can take a second pointer to that record, making writes visible during the call;
-* a reference the callee only reads, and every ``const T&``, imports as a value parameter, which reads the same value;
+* a reference the callee only reads imports as a value parameter. A function that takes a pointer output can
+  leave the caller with the address of a ``const T&``, so it marks that reference ``in``;
 * a reference to a pointer that the callee moves (``T*&``) imports as an ``inout`` pointer; one whose pointee alone is
   written imports as a pointer;
 * a written rvalue reference (``T&&``) raises :class:`ReferenceParameterError`: ``inout`` needs an lvalue argument.
@@ -477,6 +478,7 @@ class ReferenceParameters:
         self.shadowed_types = self.aliases.keys() | records.keys()
         self.by_name = {}
         self.kinds, self.pointer_arguments = {}, {}
+        self.pointer_outputs = set()
         self.resolved_types = {}
         declarators = {}
         instructions = []
@@ -490,8 +492,14 @@ class ReferenceParameters:
             for index, param in enumerate(parameters):
                 raw = self.resolve(_parameter_type(param))
                 if raw not in declarators:
-                    declarators[raw] = reference_kind(raw), _pointer_mode(raw)
-                kind, writable = declarators[raw]
+                    kind = reference_kind(raw)
+                    output = kind == "pointer" or (
+                        raw.count("*") >= 2 and _top_level_tokens(raw).count("*") >= 2
+                    )
+                    declarators[raw] = kind, _pointer_mode(raw), output
+                kind, writable, output = declarators[raw]
+                if output:
+                    self.pointer_outputs.add(id(function))
                 kinds.append(kind)
                 if writable is not None:
                     pointers = self.pointer_arguments.setdefault(
@@ -531,7 +539,7 @@ class ReferenceParameters:
 
     # Modes -------------------------------------------------------------------------------------------------------
     def mode(self, function, index):
-        """``"inout"`` when parameter ``index`` of ``function`` writes through to the caller, else ``None``."""
+        """How to import a write or a reference whose address a pointer output may retain."""
         kinds = self.kinds.get(id(function))
         if kinds is None:
             kind = reference_kind(
@@ -545,6 +553,10 @@ class ReferenceParameters:
             and index in self.written[id(function)]
         ):
             return "inout"
+        if kinds[index] == "const" and id(function) in self.pointer_outputs:
+            # A pointer output can keep the address of this const reference.
+            # The inliner needs to distinguish it from a value parameter.
+            return "in"
         return None
 
     def _inout_indices(self, name, count):
