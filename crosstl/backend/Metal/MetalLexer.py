@@ -89,7 +89,7 @@ TOKENS = tuple(
         ),
         (
             "PACKED_VECTOR",
-            r"\bpacked_(char|uchar|short|ushort|int|uint|half|float)[2-4]\b",
+            r"\bpacked_(char|uchar|short|ushort|int|uint|long|ulong|half|bfloat|float)[2-4]\b",
         ),
         ("SIMD_VECTOR", r"\bsimd_(float|int|uint)[2-4]\b"),
         # Scalar types

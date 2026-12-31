@@ -29,6 +29,10 @@ _THIN_MATRIX = re.compile(
     r"(float|half|fixed|double|min16float|min10float|float16_t|int|uint|bool|"
     r"min16int|min12int|int16_t|min16uint|uint16_t)([1-4])x([1-4])"
 )
+_ONE_COMPONENT = re.compile(
+    r"(?:float|half|fixed|double|min16float|min10float|float16_t|u?int|bool|min16u?int|"
+    r"min12int|u?int16_t|u?int64_t)1|vector\s*<[^<>,]*,\s*1\s*>"
+)
 
 
 class _SpreadType(str):
@@ -239,13 +243,25 @@ class HLSLThinMatrixMixin:
                 )
         shape = self.thin_matrix_shape(inner)
         if shape is None:
-            return None
+            return self._only_component(inner, is_main)
         if shape[1] == 1:
             # The only row is the whole vector.
             return self.generate_expression(inner, is_main)
         return self._thin_component(
             inner, shape, self.subscript_text(expr.index, is_main), "0", is_main
         )
+
+    def _only_component(self, vector, is_main):
+        """``c`` for ``c[0]`` of a ``float1``, which CrossGL reads as ``float``, else ``None``."""
+        if self.matrix_operand_is_array(vector):
+            return None
+        raw_type = self.expression_value_raw_type(vector)
+        if raw_type is None:
+            if self.hlsl_component_width(vector) != 1:
+                return None
+        elif not _ONE_COMPONENT.fullmatch(str(self.resolve_type_alias(raw_type))):
+            return None
+        return self.postfix_operand(vector, self.generate_expression(vector, is_main))
 
     def thin_matrix_member_expression(self, expr, is_main):
         """``m._m02`` and ``m._11_12`` of a one-row or one-column matrix, else ``None``."""

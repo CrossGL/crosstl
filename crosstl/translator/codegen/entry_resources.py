@@ -24,7 +24,6 @@ from copy import deepcopy
 from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import (
     GRAPHICS_ARGUMENT_ANNOTATION,
-    entry_argument_owner,
     entry_argument_owners,
     rename_module_references,
     rename_references,
@@ -87,9 +86,9 @@ class EntryResources:
         kept, names = [], set()
         variables = getattr(self.ast, "global_variables", None) or []
         for node in variables:
-            owner = entry_argument_owner(node)
-            if owner is not None:
-                self.pipelines.setdefault(node.name, set()).add(owner)
+            owners = entry_argument_owners(node)
+            if owners:
+                self.pipelines.setdefault(node.name, set()).update(owners)
                 if node.name in names:
                     continue
                 names.add(node.name)

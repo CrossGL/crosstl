@@ -53,6 +53,24 @@ def test_values_through_local_and_trait_selected_pointers(tmp_path, suffix, targ
     assert list(result[0]) == [11, 18, -3, 23]
 
 
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_a_number_in_a_block_hides_a_constant(tmp_path, suffix):
+    source = HEADER + """
+__global__ void eval(int* out) {
+    constexpr Op invoke = add<5>;
+    if (out[0] == 0) {
+        int invoke = 3;
+        out[1] = invoke;
+    }
+    out[0] = invoke(2);
+}
+"""
+    result = kernel_values(
+        tmp_path, source, "vulkan", [("i", [0, 0])], 1, suffix=suffix
+    )
+    assert list(result[0]) == [7, 3]
+
+
 @pytest.mark.parametrize(
     "lexer, parser", [(CudaLexer, CudaParser), (HipLexer, HipParser)]
 )
@@ -62,7 +80,6 @@ def test_values_through_local_and_trait_selected_pointers(tmp_path, suffix, targ
         "Op invoke = add<5>;",
         "constexpr Op invoke = add<5>; Op copy = invoke;",
         "constexpr Op invoke = add<5>; if (n) { constexpr Op invoke = add<9>; out[1] = invoke(0); }",
-        "constexpr Op invoke = add<5>; if (n) { int invoke = 0; out[1] = invoke; }",
         "constexpr Op invoke = other<5>;",
     ],
 )
