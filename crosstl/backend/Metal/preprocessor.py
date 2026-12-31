@@ -77,6 +77,7 @@ from .defaulted_template_arguments import (
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .discarded_statements import without_discarded_statements
 from .elaborated_types import name_elaborated_types
 from .elided_static_members import (
     has_dependent_member,
@@ -3008,6 +3009,7 @@ class MetalPreprocessor(
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
         materialized = integral_constants_as_numbers(self, materialized)
+        materialized = without_discarded_statements(self, materialized)
         if self._instantiated_aliases is not None:
             materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(
