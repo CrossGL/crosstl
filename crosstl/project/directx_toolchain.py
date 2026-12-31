@@ -42,6 +42,11 @@ _HLSL_INTEGER_TEXTURE_RE = re.compile(
 _HLSL_SAMPLED_RE = re.compile(
     r"(?<!\.)\b(\w+)\s*(?:\[[^\]]*\]\s*)*\.\s*Sample(?:Level|Bias|Grad)?\s*\("
 )
+# Explicit comparison levels arrived in 6.7. Gradients and bias followed in 6.8.
+_HLSL_DEPTH_TEXTURE_RE = re.compile(
+    r"\bTexture(?:1D|2D|Cube)(?:Array)?\b(?:\s*<[^<>;{}]+>)?\s*(\w+)"
+)
+_HLSL_COMPARISON_RE = re.compile(r"\.\s*SampleCmp(Level|Grad|Bias)\s*\(")
 # Stages that need Direct3D 12: DXR libraries (Shader Model 6.3) and mesh
 # shading (Shader Model 6.5). The dx10/dx11 HLSL profiles refuse them.
 _HLSL_DIRECTX_12_STAGE_RE = re.compile(
@@ -249,6 +254,40 @@ def samples_integers(code: str) -> bool:
     return bool(textures) and not textures.isdisjoint(_HLSL_SAMPLED_RE.findall(code))
 
 
+def _texture_before_dot(code: str, dot: int) -> str:
+    """Read the receiver name past any descriptor indices, including nested subscripts."""
+    index = dot - 1
+    depth = 0
+    while index >= 0:
+        char = code[index]
+        if char == "]":
+            depth += 1
+        elif char == "[" and depth:
+            depth -= 1
+        elif not depth and not char.isspace():
+            break
+        index -= 1
+    end = index + 1
+    while index >= 0 and (code[index].isalnum() or code[index] == "_"):
+        index -= 1
+    return code[index + 1 : end]
+
+
+def _comparison_shader_model(code: str) -> tuple[int, int] | None:
+    """Minimum model for comparisons on declared textures, excluding ordinary SampleCmp and SampleCmpLevelZero."""
+    if "SampleCmp" not in code:
+        return None
+    textures = set(_HLSL_DEPTH_TEXTURE_RE.findall(code))
+    minimum = None
+    for call in _HLSL_COMPARISON_RE.finditer(code):
+        if _texture_before_dot(code, call.start()) not in textures:
+            continue
+        if call.group(1) in {"Grad", "Bias"}:
+            return (6, 8)
+        minimum = (6, 7)
+    return minimum
+
+
 def minimum_shader_model(source: str, stage: str = "lib") -> tuple[int, int] | None:
     """Minimum model required by features of a stage or the complete library."""
 
@@ -269,6 +308,9 @@ def minimum_shader_model(source: str, stage: str = "lib") -> tuple[int, int] | N
         minimum_profile = max(
             minimum_profile or (0, 0), _DXC_INTEGER_SAMPLING_MINIMUM_PROFILE
         )
+    comparison = _comparison_shader_model(code)
+    if comparison is not None:
+        minimum_profile = max(minimum_profile or (0, 0), comparison)
     # A file can contain both vertex and fragment entries. Only vertex
     # shaders and libraries can consume the draw parameters.
     if stage in {"vs", "lib"} and _HLSL_DRAW_BASE_RE.search(code):
@@ -414,6 +456,7 @@ def directx_target_profiles_for_source(source: str) -> tuple[str, ...]:
         or _HLSL_DRAW_BASE_RE.search(code) is not None
         or _has_directx_12_stage_attribute(source, code)
         or samples_integers(code)
+        or _comparison_shader_model(code) is not None
         or _HLSL_WAVE_INTRINSIC_RE.search(code) is not None
     ):
         return _DIRECTX_12_TARGET_PROFILES
