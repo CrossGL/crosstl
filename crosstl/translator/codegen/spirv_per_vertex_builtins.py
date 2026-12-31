@@ -22,10 +22,12 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..semantics.rewrite import child_slots, get_child, set_child
-from ..semantics.stage_distances import distance_sizes
+from ..semantics.stage_distances import distance_sizes_from_nodes
+from .spirv_geometry_streams import is_stream_attribute
 
 __all__ = [
     "MAX_PATCH_VERTICES",
+    "VertexInputs",
     "lower_per_vertex_builtin_arrays",
     "per_vertex_builtin_info",
     "per_vertex_builtin_name",
@@ -76,7 +78,32 @@ def _parse_name(name):
     return None
 
 
-def lower_per_vertex_builtin_arrays(program, codegen):
+class VertexInputs:
+    """Inspect the original declarations once, before rewriting any of them."""
+
+    def __init__(self, program):
+        self.uses_blocks = False
+        self.may_have_streams = False
+        self.sizes = distance_sizes_from_nodes(self._nodes(program))
+
+    def _nodes(self, program):
+        for node in program.walk():
+            if not self.uses_blocks and isinstance(
+                node, (A.IdentifierNode, A.VariableNode)
+            ):
+                self.uses_blocks = getattr(node, "name", None) in ("gl_in", "gl_out")
+            # The stream reader runs after rewriting. This only rules it out
+            # when no declaration could have given a stream number.
+            if not self.may_have_streams and (
+                attributes := getattr(node, "attributes", None)
+            ):
+                self.may_have_streams = not isinstance(
+                    attributes, (list, tuple)
+                ) or any(is_stream_attribute(attribute) for attribute in attributes)
+            yield node
+
+
+def lower_per_vertex_builtin_arrays(program, codegen, inputs=None):
     """Rewrite ``gl_in[i].m``, ``gl_out[i].m`` and ``gl_in.length()`` in ``program``, in place; return the count.
 
     ``length()`` folds to the array length of the stage the call is in. A function outside every stage is folded
@@ -85,12 +112,17 @@ def lower_per_vertex_builtin_arrays(program, codegen):
     if program is None:
         return 0
     stages = list((getattr(program, "stages", None) or {}).items())
-    codegen.per_vertex_distance_sizes = distance_sizes(program)
+    inputs = inputs or VertexInputs(program)
+    codegen.per_vertex_distance_sizes = inputs.sizes
     _drop_distance_declarations(program, stages)
     count = 0
     for stage_type, stage in stages:
         model = codegen.spirv_execution_model(codegen.stage_key(stage_type))
+        # Even a stage that never reads a block has to declare a valid
+        # geometry input primitive or tessellation output patch size.
         lengths = _block_lengths(codegen, model, stage)
+        if not inputs.uses_blocks:
+            continue
         lowering = _PerVertexLowering(lengths)
         for function in [
             getattr(stage, "entry_point", None),
@@ -99,6 +131,8 @@ def lower_per_vertex_builtin_arrays(program, codegen):
             if function is not None:
                 count += lowering.visit(function)
     shared = _block_lengths(codegen, *_sole_stage(codegen, stages))
+    if not inputs.uses_blocks:
+        return 0
     lowering = _PerVertexLowering(shared)
     for function in getattr(program, "functions", None) or ():
         count += lowering.visit(function)
