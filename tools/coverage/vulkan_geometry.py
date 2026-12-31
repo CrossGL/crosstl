@@ -5,13 +5,14 @@ import re
 from . import vulkan_vertices as vertices
 
 INSTANCED = "geometry-invocations"
+STREAMS = "geometry-streams"
 STRIPS = {
     "geometry-output-line-strip": ("OutputLineStrip", 2),
     "geometry-output-triangle-strip": ("OutputTriangleStrip", 3),
 }
 
 
-TOPOLOGIES = {
+SINGLE_STREAM = {
     **dict.fromkeys(STRIPS, "points"),
     INSTANCED: "invocations",
     "geometry": "points",
@@ -20,6 +21,8 @@ TOPOLOGIES = {
     "geometry-input-lines-adjacency": "lines-adjacency",
     "geometry-input-triangles-adjacency": "triangles-adjacency",
 }
+
+TOPOLOGIES = {**SINGLE_STREAM, STREAMS: "points"}
 
 _MODES = {
     "invocations": ("InputPoints", 1),
@@ -238,6 +241,22 @@ def _check_instanced_access(definitions):
             raise vertices.IndirectOutput("Indirect geometry input")
 
 
+def require_input(source, array, count, decorations, definitions):
+    from tests.conformance.interface import InterfaceChanged
+
+    op, fields = definitions[array]
+    if (
+        decorations.pop(source, []) != ["Location", "0"]
+        or op != "OpTypeArray"
+        or not vertices._vec4(fields[0], definitions)
+        or definitions[fields[1]][0] != "OpConstant"
+        or definitions[fields[1]][1][1:] != [str(count)]
+    ):
+        raise InterfaceChanged(
+            f"Expected a geometry input vec4[{count}] at location zero"
+        )
+
+
 def entry(text: str, name: str, language: str) -> str:
     symbol, _ = interface(text, name, language)
     return symbol
@@ -253,7 +272,9 @@ def interface(text: str, name: str, language: str):
     _, entry_id, symbol, slots = entries[0]
     mode, count = _MODES[TOPOLOGIES[name]]
     invocations = 2 if name == INSTANCED else 1
-    output_mode, vertices_out = STRIPS.get(name, ("OutputPoints", 1))
+    output_mode, vertices_out = STRIPS.get(
+        name, ("OutputPoints", 2 if name == STREAMS else 1)
+    )
     required = [
         mode,
         output_mode,
@@ -263,6 +284,13 @@ def interface(text: str, name: str, language: str):
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\w+ (.+)$", text, re.M)
     if sorted(modes) != sorted(required):
         raise InterfaceChanged(f"Expected geometry modes {required}")
+    if name == STREAMS:
+        from . import vulkan_geometry_streams
+
+        return symbol, (
+            entry_id,
+            *vulkan_geometry_streams.outputs(text, slots, language),
+        )
     decorations, members, definitions = vertices._annotations(text)
     interface = set(slots.split())
     expected = {"Input", "Output"}
@@ -289,17 +317,7 @@ def interface(text: str, name: str, language: str):
             "Expected the declared geometry inputs and one position output"
         )
     source, array = variables["Input"]
-    op, fields = definitions[array]
-    if (
-        decorations.pop(source, []) != ["Location", "0"]
-        or op != "OpTypeArray"
-        or not vertices._vec4(fields[0], definitions)
-        or definitions[fields[1]][0] != "OpConstant"
-        or definitions[fields[1]][1][1:] != [str(count)]
-    ):
-        raise InterfaceChanged(
-            f"Expected a geometry input vec4[{count}] at location zero"
-        )
+    require_input(source, array, count, decorations, definitions)
     # rust-gpu retains the tightly packed stride on its private copy of the array.
     if language == "rust":
         for key, tag in list(decorations.items()):

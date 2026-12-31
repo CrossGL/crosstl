@@ -713,6 +713,15 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+The two-stream geometry probe runs in GLSL and SPIR-V. Only stream zero reaches the
+framebuffer. A second Vulkan draw captures both streams in disjoint ranges, each with four
+expected positions and four untouched guards. The copy adds only transform feedback
+declarations to the validated shader. Both original images and both captures must agree
+with a verified native reference. Point feedback cannot reveal an omitted primitive boundary
+or an exchange of whole streams in time, so the checked modules must also write, emit and
+end stream zero before doing the same on stream one. DXC can lower the two streams to
+ordinary point emissions on Vulkan. HLSL and Slang keep their compiler results alone.
+
 Each geometry strip uses two source pairs. The original vertices are homogeneous multiples
 of one point and must leave the clear frame unchanged. Translate a second program with
 distinct corners through the same path. Supply one input point in each quadrant of a

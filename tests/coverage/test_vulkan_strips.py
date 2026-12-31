@@ -204,6 +204,17 @@ def _words(*values):
 
 @pytest.mark.parametrize("block", ["", "%7"])
 def test_feedback_adds_only_the_five_declarations(tmp_path, monkeypatch, block):
+    _feedback_declarations(tmp_path, monkeypatch, block, ())
+
+
+@pytest.mark.parametrize("block", ["", "%7"])
+def test_two_streams_need_three_additional_binding_declarations(
+    tmp_path, monkeypatch, block
+):
+    _feedback_declarations(tmp_path, monkeypatch, block, ("%9",))
+
+
+def _feedback_declarations(tmp_path, monkeypatch, block, extra):
     # Opaque header and body words must remain exactly as received. The
     # execution mode and annotation are the two insertion points after it.
     header = _words(0x07230203, 0x10300, 97, 25, 0)
@@ -219,12 +230,17 @@ def test_feedback_adds_only_the_five_declarations(tmp_path, monkeypatch, block):
         + first
         + _words(0x30010, 5, 11)
         + mode
+        + (
+            _words(0x40047, 9, 36, 1, 0x40047, 9, 37, 16, 0x40047, 9, 35, 0)
+            if extra
+            else b""
+        )
         + _words(0x40047, 3, 36, 0, 0x40047, 3, 37, 16)
         + (_words(0x50048, 7, 0, 35, 0) if block else _words(0x40047, 3, 35, 0))
         + body
     )
     module = vulkan_draws._Module(
-        path, "draw", True, 0, False, position=("%5", "%3", block, "vulkan1.2")
+        path, "draw", True, 0, False, position=("%5", "%3", block, *extra, "vulkan1.2")
     )
     probe = vulkan_strip_feedback.capture
     monkeypatch.setattr(validators, "command", lambda name: ())
