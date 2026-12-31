@@ -1,4 +1,4 @@
-"""Check a bounded scalar conversion called by DXC's mesh entry wrapper."""
+"""Check a bounded scalar conversion called by a DXC stage wrapper."""
 
 import math
 import operator
@@ -126,7 +126,7 @@ def instructions(body):
     return rows
 
 
-def check(body, definitions, *, local=False):
+def check(body, definitions, *, local=False, inputs=(0, 1)):
     """Check every possible uint argument of the conversion.
 
     The original three-lane mesh is degenerate. Its image cannot by itself
@@ -145,7 +145,8 @@ def check(body, definitions, *, local=False):
         raise IndirectOutput("Expected one uint mesh conversion parameter")
     try:
         _check_body(rows, definitions, param)
-        for group in range(3 if local else 2):
+        arguments = range(3) if local else inputs
+        for group in arguments:
             result = _run(rows, definitions, param, group)
             if local and result != group:
                 raise IndirectOutput("Incorrect mesh invocation conversion")

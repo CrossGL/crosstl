@@ -24,7 +24,61 @@ _MODES = {
 }
 
 
-def require_position(text, definitions, entry_id, output, block, *, emit):
+def _check_scale(body, definitions, invocation, params, helper, converter):
+    """Only a pure conversion of InvocationId + 1 can branch inside the DXC wrapper."""
+    from . import vulkan_mesh_conversion as conversion
+
+    # Trace the uint through the entry's argument copies. DXC can cast it
+    # through a signed 32-bit local when the source is Rust. Inputs 1 and
+    # 2 are the only arguments we check through the conversion's branches.
+    ids = {invocation}
+    scales = set()
+    for key, op, args in conversion.instructions(body):
+        if op == "OpFunctionParameter" and params.get(key) in ids:
+            ids.add(key)
+        elif op == "OpLoad" and args[1] in ids:
+            ids.add(key)
+        elif (
+            op == "OpBitcast"
+            and args[1] in ids
+            and definitions[args[0]] in vertices._INT
+        ):
+            ids.add(key)
+        elif (
+            op == "OpIAdd"
+            and args[1] in ids
+            and definitions[args[2]] == ("OpConstant", [args[0], "1"])
+        ):
+            scales.add(key)
+        elif op == "OpStore":
+            pointer, value = args[:2]
+            kind, words = definitions[pointer]
+            if (
+                kind not in ("OpVariable", "OpAccessChain", "OpInBoundsAccessChain")
+                or pointer in ids
+                or pointer in scales
+            ):
+                raise vertices.IndirectOutput("Aliased geometry conversion input")
+            if value in ids or value in scales:
+                if kind != "OpVariable" or words[1:] != ["Function"]:
+                    raise vertices.IndirectOutput(
+                        "Expected a local geometry invocation copy"
+                    )
+                (ids if value in ids else scales).add(pointer)
+        elif op == "OpFunctionCall":
+            if (
+                len(args) != 3
+                or args[1] != helper
+                or args[2] not in scales
+                or definitions[args[0]] != ("OpTypeFloat", ["32"])
+            ):
+                raise vertices.IndirectOutput("Unknown geometry invocation conversion")
+    conversion.check(converter, definitions, inputs=(1, 2))
+
+
+def require_position(
+    text, definitions, entry_id, output, block, *, emit, invocation=None
+):
     """Prove a complete position write, before the single emission for a geometry shader."""
     from tests.conformance.interface import InterfaceChanged
 
@@ -32,15 +86,31 @@ def require_position(text, definitions, entry_id, output, block, *, emit):
     # to the function containing the stream append. Never draw through an
     # unproven branch or an indirect update of the per-vertex block.
     bodies = dict(
-        re.findall(r"^\s*(%\w+) = OpFunction (.*?)OpFunctionEnd", text, re.M | re.S)
+        re.findall(
+            r"^\s*(%\w+) = OpFunction [^\n]*\n(.*?)OpFunctionEnd", text, re.M | re.S
+        )
     )
     body = bodies[entry_id]
-    calls = list(re.finditer(r"^.*= OpFunctionCall %\w+ (%\w+).*$", body, re.M))
+    calls = list(re.finditer(r"^.*= OpFunctionCall %\w+ (%\w+)(.*)$", body, re.M))
     if len(calls) == 1:
         call = calls[0]
         body = body[: call.start()] + bodies[call[1]] + body[call.end() :]
+    if "OpFunctionCall" in body:
+        if (
+            not invocation
+            or len(calls) != 1
+            or len(bodies) != 3
+            or calls[0][1] == entry_id
+            or body.count("OpFunctionCall") != 1
+        ):
+            raise vertices.IndirectOutput("Unproven geometry call")
+        wrapper = calls[0][1]
+        (helper,) = bodies.keys() - {entry_id, wrapper}
+        params = re.findall(r"^\s*(%\w+) = OpFunctionParameter ", bodies[wrapper], re.M)
+        arguments = dict(zip(params, calls[0][2].split()))
+        _check_scale(body, definitions, invocation, arguments, helper, bodies[helper])
     if re.search(
-        r"\bOp(?:Branch\w*|Switch|FunctionCall|CopyMemory\w*|EmitStreamVertex|Unreachable)\b",
+        r"\bOp(?:Branch\w*|Switch|CopyMemory\w*|EmitStreamVertex|Unreachable)\b",
         body,
     ):
         raise vertices.IndirectOutput("Could not prove a straight-line position write")
@@ -218,5 +288,12 @@ def entry(text: str, name: str, language: str) -> str:
     block = position_block(output, target, definitions, decorations, members)
     if members or decorations:
         raise InterfaceChanged("Unexpected geometry decoration")
-    require_position(text, definitions, entry_id, output, block, emit=True)
+    invocation = (
+        variables["InvocationId"][0]
+        if name == INSTANCED and language == "hlsl"
+        else None
+    )
+    require_position(
+        text, definitions, entry_id, output, block, emit=True, invocation=invocation
+    )
     return symbol
