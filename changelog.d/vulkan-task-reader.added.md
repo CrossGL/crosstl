@@ -1,0 +1,1 @@
+The Vulkan conformance worker can now read a task shader's payload through a fixed mesh and fragment pipeline. Separate dispatches distinguish group IDs from a constant, with untouched pixels checked around every row.
