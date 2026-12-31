@@ -455,11 +455,14 @@ class MetalLocalVariableMixin:
                 [(begin - start, end - start, text) for begin, end, text in nested],
             )
 
+        previous = self._call_initializers
+        self._call_initializers = {}
         self._call_argument_rewriters.append((code, rewrite_range, None))
         try:
             return scan(0, len(code))
         finally:
             self._call_argument_rewriters.pop()
+            self._call_initializers = previous
 
     def _rewritten_call_arguments(
         self, code: str, arg_open: int, arg_close: int
