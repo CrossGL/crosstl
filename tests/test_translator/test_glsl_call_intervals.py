@@ -216,3 +216,47 @@ def test_scalar_calls_keep_their_operands_on_both_sides_of_a_shared_write(tmp_pa
     guard = 0xA5A5A5A5
     (result,) = _results(tmp_path, "opengl", CALLS, ".cgl", [[guard] * 6])
     assert result == [2, 3, 4, 5, guard, guard]
+
+
+def test_one_write_summary_per_overload_and_proof(monkeypatch):
+    program = parse("""shader Calls {
+        void update(inout int a, inout int b) { a += 1; }
+        void update(inout float a, inout float b) { a += 1.0; }
+        void run() {
+            int x = 1;
+            int y = 2;
+            int z = 3;
+            update(x, y);
+            update(z, y);
+            for (int i = 0; i < 4; ++i) {
+                update(x, y);
+                update(z, y);
+            }
+            int after = y;
+        }
+        void other(inout int a, inout int b) { b += 1; }
+    }""")
+    ints, floats, run, other = program.functions
+    generator = GLSLCodeGen()
+    generator.glsl_function_overloads_by_name = {"update": [ints, floats]}
+    summaries = Counter()
+    original = generator.glsl_function_mutated_interval_keys
+
+    def count(function):
+        summaries[id(function)] += 1
+        return original(function)
+
+    monkeypatch.setattr(generator, "glsl_function_mutated_interval_keys", count)
+    after = run.body.statements[-1]
+    generator.annotate_glsl_control_flow_intervals(run)
+    bounds = after._glsl_control_flow_intervals
+    assert "x" not in bounds and "z" not in bounds
+    assert bounds["y"] == (2, 2)
+    assert summaries == {id(ints): 1, id(floats): 1}
+
+    # The same overload can have a different body on the next proof.
+    ints.body = other.body
+    generator.annotate_glsl_control_flow_intervals(run)
+    bounds = after._glsl_control_flow_intervals
+    assert "x" not in bounds and "y" not in bounds and "z" not in bounds
+    assert summaries == {id(ints): 2, id(floats): 2}
