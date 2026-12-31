@@ -86,7 +86,7 @@ void nothing(inout Payload p) {{ p.distance = -1; }}
     assert "_Resources {" not in code
     hit, sky, nothing = (
         re.search(rf"void {name}\(.*?\n\}}\n", code, re.S)[0]
-        for name in ("closesthit_main", "miss_main", "miss_main_2")
+        for name in ("hit", "sky", "nothing")
     )
     # Each names the members that it reads.
     assert "crossgl_resources.colors" in hit and "resources.light" not in hit
