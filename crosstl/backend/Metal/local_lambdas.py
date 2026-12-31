@@ -42,7 +42,9 @@ from .local_scope_declarations import (
 __all__ = ["instantiate_lambda_templates", "lift_local_lambdas"]
 
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
-_LITERAL = re.compile(r"(?<![\w\])\[])\s*\[(?!\s*\[)")
+# Start at the bracket. Trying a run of whitespace at each position in
+# a masked comment is quadratic and can obscure the operand before it.
+_LITERAL = re.compile(r"\[(?!\s*\[)")
 _DECLARATION = re.compile(
     r"(?P<head>(?:(?:const|constexpr)\s+)*auto\s+(?:const\s+)?(?P<name>[A-Za-z_]\w*)\s*=\s*)\Z"
 )
@@ -255,8 +257,10 @@ def _has_lambda(masked: str) -> bool:
 def _lambda_expressions(text: str, masked: str, start: int = 0):
     """The lambda expressions of ``text`` in source order, an outer one before those in its body."""
     for match in _LITERAL.finditer(masked, start):
-        opening = match.end() - 1
-        if _is_subscript(masked, match.start()):
+        opening = match.start()
+        if (opening and masked[opening - 1] == "[") or _is_subscript(
+            masked, opening - 1
+        ):
             continue
         closing = matching_close(masked, opening)
         if closing is None:
@@ -301,6 +305,8 @@ def _is_subscript(masked: str, position: int) -> bool:
         position -= 1
     if position < 0 or not (masked[position].isalnum() or masked[position] in "_])"):
         return False
+    if not masked.endswith("return", 0, position + 1):
+        return True
     return re.search(r"\breturn\Z", masked[max(position - 6, 0) : position + 1]) is None
 
 
@@ -560,6 +566,9 @@ class _FunctionRewrite:
             closing = matching_close(self.masked, opening)
             arguments = split_arguments(self.text, self.masked, opening, closing)
             call = self.call(lifted, arguments, self.text, opening)
+            # In return[=]{...}() the bracket itself separated the tokens.
+            if self.masked.endswith("return", 0, expression.start):
+                call = " " + call
             edits = [(expression.start, closing + 1, call)]
         else:
             edits = [self.rewritten_template_call(expression.start, lifted)]
