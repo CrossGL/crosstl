@@ -251,7 +251,7 @@ def run(program, report, entry_point=None) -> None:
     convert_struct_constructor_arguments(program)
     if entry_point is None:
         locate_tessellation_varyings(program, report.target)
-    lower_tessellation_patches(program, report.target)
+    lower_tessellation_patches(program, report.target, entry_point)
     drop_builtin_declarations(program, report.target)
     lower_geometry_streams(program, report.target)
     raise_glsl_geometry_streams(program, report.target)
