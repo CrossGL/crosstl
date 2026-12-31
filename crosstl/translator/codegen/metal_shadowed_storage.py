@@ -216,7 +216,7 @@ def _block_member_names(ast):
     return names - others
 
 
-def _rename_targets(ast, functions, names, is_resource_type, always_renamed):
+def _rename_targets(ast, functions, names, codegen):
     """The names to rename in each function, keyed by ``id(function)``.
 
     A function renames its declarations of a name it reaches (it reads the program-scope variable, or calls a
@@ -225,7 +225,7 @@ def _rename_targets(ast, functions, names, is_resource_type, always_renamed):
     constant-buffer member is read through its block parameter, so an entry local of that name keeps it. Every
     function renames the names of program-scope resources, which Metal refused to generate before.
     """
-    walk = _ScopedWalk(names, is_resource_type)
+    walk = _ScopedWalk(names, codegen.is_resource_parameter_type)
     reads, calls, declared, resources = {}, {}, {}, {}
     for function in functions:
         walk.run(function)
@@ -249,17 +249,31 @@ def _rename_targets(ast, functions, names, is_resource_type, always_renamed):
             changed = changed or len(reached[id(function)]) != before
     entries = {id(function) for function in _entry_functions(ast)}
     entry_names = names - _block_member_names(ast)
+    always_renamed = _always_renamed_names(ast, codegen)
+    forwarded_names = None
     targets = {}
     for function in functions:
         wanted = reached[id(function)] | always_renamed
         if id(function) in entries:
             wanted = entry_names | always_renamed
         found = declared[id(function)] & wanted
-        if id(function) in resources and id(function) not in entries:
-            # Metal passes the same globals to every overload. Keep explicit resource arguments
-            # distinct from those implicit arguments, even when only a sibling uses the global.
+        if id(function) not in entries and (
+            id(function) in resources
+            or (declared[id(function)] and len(by_name[function.name]) > 1)
+        ):
+            # Metal passes the same globals to every overload. A parameter or local
+            # can hide the extra argument even when only a sibling uses the global.
+            if forwarded_names is None:
+                # Program constants become fields of a synthetic constant buffer.
+                forwarded_names = entry_names - {
+                    codegen.metal_variable_name(node)
+                    for node in getattr(ast, "global_variables", None) or []
+                    if codegen.is_hlsl_program_constant_global(node)
+                }
+            hidden = declared[id(function)] & forwarded_names
+            hidden.update(resources.get(id(function), ()))
             for overload in by_name[function.name]:
-                found.update(resources[id(function)] & reached[id(overload)])
+                found.update(hidden & reached[id(overload)])
         if found:
             targets[id(function)] = frozenset(found)
     return targets
@@ -273,21 +287,16 @@ def rename_metal_shadowing_declarations(ast, codegen, *, in_place=False):
     names = metal_program_storage_names(ast)
     if not names:
         return ast
-    is_resource_type = codegen.is_resource_parameter_type
-    targets = _rename_targets(
-        ast,
-        _program_functions(ast),
-        names,
-        is_resource_type,
-        _always_renamed_names(ast, codegen),
-    )
+    targets = _rename_targets(ast, _program_functions(ast), names, codegen)
     if not targets:
         return ast
     planned = [targets.get(id(function)) for function in _program_functions(ast)]
     if not in_place:
         ast = deepcopy(ast)
     walk = _ScopedWalk(
-        names, is_resource_type, codegen.collect_metal_program_identifier_names(ast)
+        names,
+        codegen.is_resource_parameter_type,
+        codegen.collect_metal_program_identifier_names(ast),
     )
     # The copy lists its functions in the order of the original.
     for function, function_targets in zip(_program_functions(ast), planned):

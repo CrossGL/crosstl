@@ -291,6 +291,100 @@ def test_component_index_is_captured_only_when_the_call_writes_its_vector(tmp_pa
     assert "tile[d.x] = __crossgl_ref3;" in kernel
 
 
+def _tile_argument(name):
+    return PROGRAM_SCOPE.replace(
+        "void bump(int k) { tile[k] = tile[k] + 1; }",
+        f"void bump(int {name}) {{ tile[{name}] = tile[{name}] + 1; }}",
+    )
+
+
+@pytest.mark.parametrize("slot", ["groupshared int slot[8];", "static int slot;"])
+def test_helper_argument_hides_shared_or_private_storage(tmp_path, slot):
+    shared = "groupshared" in slot
+    value = "slot[1]" if shared else "slot"
+    program = slot + "\n" + _tile_argument("slot")
+    code = _translate(
+        tmp_path,
+        program.replace("total = 100;", f"{value} = 100; total = {value};"),
+        "hlsl",
+    )
+    assert "void bump(int slot, threadgroup int (&tile)[4])" in code
+    assert "tile[slot] =" in code
+    kernel = _kernel(code)
+    assert ("threadgroup int slot[8];" if shared else "int slot = {};") in kernel
+    assert f"{value} = 100;" in kernel
+    assert f"total = {value};" in kernel
+    assert "bump(2, tile);" in kernel
+
+
+def test_unread_storage_is_not_passed_to_a_helper_with_a_matching_parameter(tmp_path):
+    code = _translate(
+        tmp_path, "groupshared int slot[8];\n" + _tile_argument("slot"), "hlsl"
+    )
+    assert "void bump(int slot, threadgroup int (&tile)[4])" in code
+    assert "slot" not in _kernel(code)
+
+
+def test_parameter_in_a_stage_helper_hides_storage_used_by_its_caller(tmp_path):
+    source = UNRELATED_LOCAL.replace(
+        "int peek(int k) { int tile = 3; return tile + k; }",
+        "int peek(int tile) { return tile + 3; }",
+    )
+    code = _translate(tmp_path, source)
+    assert "int peek(int tile) {" in code
+    assert "int poke(int k, threadgroup int (&tile)[4])" in code
+    assert "return peek(k);" in code
+
+
+def test_qualified_storage_still_reaches_the_helper(tmp_path):
+    source = "groupshared int slot[8];\n" + _tile_argument("slot")
+    source = source.replace(
+        "tile[slot] = tile[slot] + 1;",
+        "::slot[slot] = 1; tile[slot] = tile[slot] + ::slot[slot];",
+    )
+    code = _translate(tmp_path, source, "hlsl")
+    assert (
+        "void bump(int slot_local, threadgroup int (&slot)[8], threadgroup int (&tile)[4])"
+        in code
+    )
+    assert "slot[slot_local] = 1;" in code
+    assert "bump(2, slot, tile);" in _kernel(code)
+
+
+@pytest.mark.parametrize(
+    "overload, declaration",
+    [
+        (
+            "int bump(uint tile) { int tile_ = int(tile); return tile_; }",
+            "int tile_ = int(tile__);",
+        ),
+        ("int bump(uint k) { int tile = int(k); return tile; }", "int tile_ = int(k);"),
+    ],
+)
+def test_storage_needed_by_a_sibling_overload_keeps_its_name(
+    tmp_path, overload, declaration
+):
+    source = PROGRAM_SCOPE.replace("void bump(", overload + "\nvoid bump(")
+    code = _translate(tmp_path, source.replace("bump(2);", "bump(bump(2u));"), "hlsl")
+    assert re.search(
+        r"int bump\(uint (tile__|k), threadgroup int \(&tile\)\[4\]\)", code
+    )
+    assert "void bump(int k, threadgroup int (&tile)[4])" in code
+    assert declaration in code
+    assert "return tile_;" in code
+    assert "bump(bump(2u, tile), tile);" in _kernel(code)
+
+
+def test_a_constant_buffer_member_in_another_overload_keeps_the_argument_name(tmp_path):
+    overload = "const int index = 1;\nint bump(uint index) { return int(index); }"
+    source = PROGRAM_SCOPE.replace("void bump(", overload + "\nvoid bump(")
+    source = source.replace("tile[k] + 1;", "tile[k] + index;")
+    code = _translate(tmp_path, source.replace("bump(2);", "bump(bump(2u));"), "hlsl")
+    assert "int bump(uint index, constant HlslProgramConstants&" in code
+    assert "return int(index);" in code
+    assert "hlslProgramConstants.index" in code
+
+
 def test_helper_local_of_the_same_name_that_does_not_reach_the_storage(tmp_path):
     code = _translate(tmp_path, UNRELATED_LOCAL)
     assert "int peek(int k) {" in code
