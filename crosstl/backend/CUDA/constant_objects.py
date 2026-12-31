@@ -8,6 +8,8 @@ without their qualifiers, so this module reads the declarations again.
 
 from __future__ import annotations
 
+from operator import eq
+
 from ..common_ast import (
     ArrayAccessNode,
     AssignmentNode,
@@ -19,6 +21,7 @@ from ..common_ast import (
     TernaryOpNode,
     UnaryOpNode,
 )
+from .overload_ranks import pointer_or_null
 from .record_types import (
     best_overload,
     parameter_name,
@@ -26,7 +29,7 @@ from .record_types import (
     type_words,
     walk,
 )
-from .type_spellings import TypeSpelling, type_spelling
+from .type_spellings import TypeSpelling, composite_pointer, type_spelling
 
 __all__ = ["ConstantObjects", "members_for"]
 
@@ -104,12 +107,19 @@ class ConstantObjects:
                 None,
             )
         if isinstance(node, TernaryOpNode):
-            sides = [self.spelling(node.true_expr), self.spelling(node.false_expr)]
-            if None in sides:
+            left, right = self.spelling(node.true_expr), self.spelling(node.false_expr)
+            if (pointer := pointer_or_null(node, left, right)) is not None:
+                return pointer
+            if left is None or right is None:
                 return None
-            # Two pointers are converted to the one that points to a constant.
-            held = sides[1].pointee() if sides[1].is_pointer else sides[1]
-            return sides["const" in held.outer]
+            # References name the pointers themselves. Combining their
+            # pointed-to qualifications can involve more than one level.
+            if left.pointers and right.pointers:
+                joined = composite_pointer(left.decayed(), right.decayed(), eq)
+                if joined is not None:
+                    return joined
+            held = right.pointee() or right
+            return right if "const" in held.outer else left
         if isinstance(node, AssignmentNode):
             return self.spelling(node.left)
         if isinstance(node, FunctionCallNode):
@@ -118,6 +128,8 @@ class ConstantObjects:
 
     def named(self, name):
         """The type of the variable, the parameter or the member ``name``."""
+        if name == "nullptr":
+            return TypeSpelling("std::nullptr_t")
         if name == "this":
             constant = _CONSTANT if self.is_constant_member else frozenset()
             return self.owner and TypeSpelling(self.owner, constant, (frozenset(),))

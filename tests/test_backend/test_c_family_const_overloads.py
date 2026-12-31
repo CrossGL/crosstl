@@ -39,9 +39,45 @@ CALLS = {
     "a conditional": ("S b{1};", "(o[0] ? a : b).g()", 1),
     "a constexpr auto copy": ("constexpr auto x = S{1};", "x.g()", 2),
     "a conditional of pointers": ("auto x = o[0] ? &a : &c; auto y = o[0] ? &c : &a;", "x->g() * 10 + y->g()", 22),
+    "a reference to a pointer to const": ("const S* p = &a; const S*& r = p; auto* x = o[0] ? &a : r;", "x->g()", 2),
+    "a conditional receiver": ("const S* p = &a; const S*& r = p;", "(o[0] ? &a : r)->g()", 2),
+    "a reference to a const pointer": ("S* const p = &a; S* const& r = p; auto* x = o[0] ? &a : r;", "x->g()", 1),
+    "a pointer or null": ("auto* x = o[0] ? &c : nullptr;", "x->g()", 2),
+    "null or a pointer": ("auto* x = !o[0] ? 0u : &c;", "(*x).g()", 2),
+    "a named null": ("auto none = nullptr; auto x = !o[0] ? none : &c;", "x[0].g()", 2),
+    "a separated zero literal": ("auto* x = o[0] ? &c : 0'0;", "x->g()", 2),
+    "a mutable object or null": ("", "(o[0] ? &a : nullptr)->g()", 1),
+    "a condition evaluated once": ("int i = 0; auto* x = ++i ? &c : nullptr;", "10 * i + x->g()", 12),
+    "a const pointer and a pointer to const": ("const S* p = &a; S* const q = &a; S* const& r = q; auto* x = !o[0] ? p : r;", "x->g()", 2),
+    "a constexpr array": ("constexpr S v[1] = {{1}}; auto* x = v;", "x->g()", 2),
+    "a constexpr subarray": ("constexpr S v[1][1] = {{{1}}}; auto x = v[0];", "x->g()", 2),
+    "a copy from a constexpr array": ("constexpr S v[1] = {{1}}; auto x = v[0];", "x.g()", 1),
+    "a constant pointer to array elements": ("S v[1] = {{1}}; const auto x = v;", "x->g()", 1),
 }  # fmt: skip
 # What stands in front of a kernel, its statements, and what it stores in ``o[0]``.
 PROGRAMS = {
+    "two levels of pointers": (
+        "",
+        "S a{1}; const S* p = &a; S* q = &a; const S* const* cp = &p; S* const* mp = &q;"
+        " auto* x = o[0] ? cp : mp; auto* y = o[0] ? mp : cp; o[0] = 10 * (*x)->g() + (*y)->g();",
+        22,
+    ),
+    "a pointer alias and a nested conditional": (
+        "typedef const S* View;",
+        "S a{1}; View p = &a; View& r = p; auto* x = o[0] ? (o[0] ? &a : r) : nullptr; o[0] = x->g();",
+        2,
+    ),
+    "the array of a constexpr object": (
+        "struct T { S elements[2]; };",
+        "constexpr T t{{{1}, {2}}}; auto* x = t.elements + 1; o[0] = x->g();",
+        2,
+    ),
+    "a hidden constexpr array": (
+        "",
+        "constexpr S a[1] = {{1}}; auto* p = a; int s = p->g();"
+        " { S a[1] = {{1}}; auto* q = a; s += 10 * q->g(); } auto* r = a; o[0] = s + 100 * r->g();",
+        212,
+    ),
     "parameters": (
         "__device__ int f(S s) { return s.g(); } __device__ int f1(const S s) { return s.g(); }"
         "__device__ int f2(S& s) { return s.g(); } __device__ int f3(const S& s) { return s.g(); }"
@@ -115,6 +151,11 @@ PROGRAMS = {
 
 # HIP refuses a ``mutable`` member.
 MUTABLE = {
+    "pointers to array members": (
+        "struct O { S plain[1]; mutable S cache[1]; };",
+        "const O x{{{1}}, {{1}}}; auto* p = x.plain; auto* q = x.cache; o[0] = 10 * p->g() + q->g();",
+        21,
+    ),
     "members of a constant": (
         "struct O { S plain; mutable S cache; };",
         "const O x{{1}, {1}}; o[0] = 10 * x.plain.g() + x.cache.g();",

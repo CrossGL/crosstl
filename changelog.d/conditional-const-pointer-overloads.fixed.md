@@ -1,0 +1,1 @@
+CUDA and HIP select the const member overload through a conditional pointer, a reference to a pointer, or a pointer into a constexpr array. Pointers to mutable elements still select the writable overload.
