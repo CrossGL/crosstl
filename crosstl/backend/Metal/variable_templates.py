@@ -103,6 +103,8 @@ class ValueVariableTemplate:
     # The arguments that a specialization is written for, None for the primary template.
     patterns: Optional[Tuple[str, ...]] = None
     defaults: Dict[str, str] = field(default_factory=dict)
+    # The parameters that are values, such as ``int N``, with their types.
+    value_types: Dict[str, str] = field(default_factory=dict)
 
     @property
     def template(self) -> _MetalTemplateStruct:
@@ -113,6 +115,7 @@ class ValueVariableTemplate:
             span=self.span,
             source="",
             template_parameter_defaults=self.defaults,
+            template_parameter_types=self.value_types,
         )
 
 
@@ -180,6 +183,13 @@ def find_value_variable_templates(
                     record.name: record.default
                     for record in records
                     if record.name and record.default is not None
+                },
+                value_types={
+                    record.name: record.declared_type
+                    for record in records
+                    if record.name
+                    and not record.is_type_parameter
+                    and record.declared_type is not None
                 },
             )
         )
