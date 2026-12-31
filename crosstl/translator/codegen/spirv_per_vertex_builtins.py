@@ -255,7 +255,9 @@ def per_vertex_builtin_info(codegen, name):
     if storage == "Output":
         models = {"TessellationControl"}
         length = (
-            codegen.tessellation_control_output_vertices(codegen.current_stage)
+            codegen.tessellation_control_output_vertices(
+                _stage_for_model(codegen, model)
+            )
             if model == "TessellationControl"
             else 1
         )
@@ -263,11 +265,25 @@ def per_vertex_builtin_info(codegen, name):
         models = _INPUT_STAGES
         if model == "Geometry":
             length = _GEOMETRY_INPUT_VERTICES.get(
-                codegen.geometry_input_mode(codegen.current_stage), 1
+                codegen.geometry_input_mode(_stage_for_model(codegen, model)), 1
             )
         else:
             length = MAX_PATCH_VERTICES
     return f"{element_type}[{length}]{elements}", builtin, storage, models
+
+
+def _stage_for_model(codegen, model):
+    """A module helper inherits its caller's execution model but has no current stage."""
+    if codegen.current_stage is not None:
+        return codegen.current_stage
+    matches = [
+        stage
+        for key, stage in getattr(codegen, "per_vertex_program_stages", None) or ()
+        if codegen.spirv_execution_model(codegen.stage_key(key)) == model
+    ]
+    # Multiple geometry entries can use different primitives. Keep the
+    # existing missing-layout refusal when no single stage supplies a size.
+    return matches[0] if len(matches) == 1 else None
 
 
 def _per_vertex_stage(codegen):
