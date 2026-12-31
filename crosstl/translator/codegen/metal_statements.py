@@ -47,8 +47,8 @@ from .match_utils import (
 from .matrix_compound_assignment import matrix_product_assignment
 from .metal_array_copies import generate_metal_array_copy
 from .metal_debug_printf import metal_debug_printf_statement
-from .metal_narrow_vectors import metal_wrapped_by
 from .metal_identifier_uses import identifier_uses, unused_locals
+from .metal_narrow_vectors import metal_wrapped_by
 from .metal_safe_math import precise_namespace_eligible
 
 
