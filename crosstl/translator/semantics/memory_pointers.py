@@ -44,6 +44,7 @@ from ..codegen.generic_pointer_spaces import function_body_nodes, program_functi
 from ..codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
     GRAPHICS_ARGUMENT_ANNOTATION,
+    GRAPHICS_ENTRIES_ANNOTATION,
     rename_entry_arguments,
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
@@ -53,6 +54,7 @@ from ..codegen.union_layout import (
     union_size,
     valid_union_lane_layout,
 )
+from .argument_conditions import keep_argument_condition
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -1608,10 +1610,12 @@ def declare_entry_resources(program, function, resources):
     compute = resources and _is_compute_entry(program, function)
     for parameter in resources:
         declaration = _global_resource(parameter)
+        keep_argument_condition(parameter, declaration)
         if compute:
             declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
         else:
             declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
+            declaration.add_annotation(GRAPHICS_ENTRIES_ANNOTATION, (function.name,))
         declarations.append(declaration)
     function.parameters = [p for p in function.parameters if p not in resources]
     return declarations

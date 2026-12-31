@@ -24,6 +24,7 @@ from ..wide_image_types import WIDE_IMAGE_FORMATS, wide_image_kind
 from .array_utils import evaluate_literal_int_expression
 from .spirv_constant_folding import spirv_evaluated_scalar_initializer
 from .spirv_image_texels import SHADER_IMAGE_FORMATS
+from .spirv_pipeline_slots import PipelineSlots
 from .spirv_placed_blocks import matrix_from_column_array
 from .spirv_refusals import SpirvRefusals
 from .spirv_specialization_conversions import specialization_conversion_expression
@@ -282,6 +283,8 @@ class SpirvTypeConstantMixin:
         # The (combined-sampler half, node id) claims of each exactly bound slot, and the ids of the nodes that
         # share a slot as the image and sampler halves of one combined image sampler.
         self.binding_occupants = {}
+        # The stage of each graphics entry point, by name.
+        self.graphics_entry_stages = {}
         self.shared_binding_nodes = set()
         self.aliased_buffer_names = set()
         self.aliased_slots = {}
@@ -289,6 +292,8 @@ class SpirvTypeConstantMixin:
         self.hlsl_descriptor_slots = {}
         # Descriptor slots of the current entry point's buffer/texture/sampler parameters, by parameter name.
         self.entry_descriptor_slots = {}
+        # The slots that the parameters of the graphics entry points hold.
+        self.pipeline_slots = PipelineSlots()
         # Uniform-block arrays of matrix columns, by array type id, with the matrix type a load rebuilds.
         self.matrix_column_arrays = {}
         self.entry_point_resource_binding_baseline = None

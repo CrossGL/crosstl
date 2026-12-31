@@ -83,6 +83,20 @@ fragment float4 paint(
 }
 """
 
+# One of the buffers is read as words, so both become declarations of the module.
+SHARED_BUFFER_INDEX = HEADER + """
+constant bool aligned [[function_constant(9)]];
+constant bool loose = !aligned;
+uint pair(const device ushort* halves, uint i) { return halves[i]; }
+kernel void widen(uint i [[thread_position_in_grid]], constant uint& first [[buffer(0)]],
+                  const device uchar* bytes [[buffer(1), function_constant(loose)]],
+                  const device ushort* halves [[buffer(1), function_constant(aligned)]],
+                  device uint* result [[buffer(2)]]) {
+    result[i] = aligned ? pair(halves, first + i)
+                        : as_type<uint>(*reinterpret_cast<const device packed_uchar4*>(bytes + first + i));
+}
+"""
+
 
 @pytest.mark.parametrize("target", GRAPHICS_TARGETS)
 @pytest.mark.parametrize("source", [FRAGMENT, CONSTRUCTED])
@@ -113,6 +127,11 @@ def test_an_unset_depth_is_the_depth_of_the_fragment(tmp_path):
 @pytest.mark.parametrize("target", GRAPHICS_TARGETS)
 def test_arguments_that_share_an_index(tmp_path, target):
     assert compiled(tmp_path, SHARED_TEXTURE_INDEX, target)
+
+
+@pytest.mark.parametrize("target", GRAPHICS_TARGETS)
+def test_buffers_that_share_an_index(tmp_path, target):
+    assert compiled(tmp_path, SHARED_BUFFER_INDEX, target, ("compute",))
 
 
 def test_textures_that_share_an_index_get_their_own_vulkan_bindings(tmp_path):

@@ -138,7 +138,7 @@ def _name(node):
 def place_argument_table_slots(codegen, claims, taken):
     """Place ``claims`` of ``(table, index, order, scope, node)``; return ``{id(node): (set, binding)}``.
 
-    ``taken(slot)`` tells whether a ``(set, binding)`` slot is already held. Each placed slot is added to
+    ``taken(slot, node)`` tells whether a ``(set, binding)`` slot is already held. Each placed slot is added to
     ``codegen.reserved_resource_bindings``.
     """
     claimed = {}
@@ -154,7 +154,7 @@ def place_argument_table_slots(codegen, claims, taken):
             node,
         )
         binding = index
-        while taken((descriptor_set, binding)):
+        while taken((descriptor_set, binding), node):
             binding += 1
         codegen.reserved_resource_bindings.add((descriptor_set, binding))
         slots[id(node)] = (descriptor_set, binding)
@@ -166,7 +166,8 @@ def plan_entry_descriptor_slots(codegen, params, takes_descriptor):
 
     ``params`` are the entry point's parameters in declaration order and ``takes_descriptor(param)`` tells which of
     them the entry point declares as descriptors. The slots are reserved before any parameter is declared, so
-    parameters without an index take the bindings that remain.
+    parameters without an index take the bindings that remain. A graphics entry point goes around the slots of the
+    other stages (:mod:`.spirv_pipeline_slots`).
     """
     claims = []
     for order, param in enumerate(params):
@@ -176,10 +177,11 @@ def plan_entry_descriptor_slots(codegen, params, takes_descriptor):
         if index is not None:
             claims.append((index[0], index[1], order, None, param))
 
-    def taken(slot):
+    def taken(slot, param):
         return (
             slot in codegen.reserved_resource_bindings
             or slot in codegen.used_resource_bindings
+            or codegen.pipeline_slots.closed(slot, param)
         )
 
     slots = place_argument_table_slots(codegen, claims, taken)

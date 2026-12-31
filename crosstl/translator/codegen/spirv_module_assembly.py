@@ -456,7 +456,7 @@ class SpirvModuleAssemblyMixin:
         )
         ast = fold_workgroup_size_extents(ast, "SPIR-V", self.refuse_lowering)
         ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
-        ast = scope_spirv_entry_resources(ast)
+        ast = scope_spirv_entry_resources(self, ast)
         self.spirv_program_ast = ast
         self.per_vertex_program_stages = list(
             (getattr(ast, "stages", None) or {}).items()
