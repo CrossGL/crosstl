@@ -235,7 +235,9 @@ def collect_function_image_access_requirements(
         func_name = getattr(func, "name", None)
         if not func_name:
             continue
-        parameter_set = parameter_sets.get(func_name, set())
+        parameter_set = parameter_sets.get(func_name)
+        if not parameter_set:
+            continue
         for node in iter_nodes(getattr(func, "body", [])):
             if not isinstance(node, FunctionCallNode):
                 continue
@@ -254,7 +256,8 @@ def collect_function_image_access_requirements(
                 current, required_access
             )
 
-    changed = True
+    # Calls can forward only access requirements already found on a parameter.
+    changed = any(requirements.values())
     while changed:
         changed = False
         for func in functions:
