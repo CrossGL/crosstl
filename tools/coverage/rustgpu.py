@@ -133,6 +133,8 @@ MESH_PROFILES = dict.fromkeys(
         "mesh-viewport-index",
         "mesh-workgroup-id",
         "mesh-task-payload",
+        "mesh-cull-primitive",
+        "mesh-local-invocation-index",
     ),
     MESH_CORE,
 )

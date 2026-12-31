@@ -34,6 +34,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    vulkan_mesh,
     vulkan_projections,
     wgsl_queries,
     wgsl_samples,
@@ -580,10 +581,32 @@ def _with_sources(
         return replace(
             result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
         )
-    row = replace(result, sources=(native, translated))
+    row = _mesh_sources(result, native, translated)
     if execution.opengl_sampler_pairs.direct(row):
         return _sampler_draw(row)
     return row
+
+
+def _mesh_sources(result: Result, native: str, translated: str) -> Result:
+    """Keep both original programs and require the visible companion when applicable."""
+    if (
+        result.feature.name in vulkan_mesh.WITH_CONTROL
+        and execution.vulkan_draws.accepts(result)
+    ):
+        from .templates import meshes
+
+        control = _draw_sources(
+            result,
+            "mesh",
+            "visible triangle",
+            meshes.visible_source,
+            result.feature.target,
+            result.partner_target if result.into else result.feature.target,
+        )
+        if not control.sources:
+            return control
+        result = replace(result, visible_mesh=control.sources)
+    return replace(result, sources=(native, translated))
 
 
 def _sampler_draw(row: Result) -> Result:
@@ -637,30 +660,45 @@ def _varying_draw(result: Result) -> Result:
     )
     operation = family.LABEL
     target = vulkan_projections.profile(language, feature.name)
-    suffix = validators.suffix(language, "fragment")
     into = result.into or language
     partner = vulkan_projections.counterpart(language, feature.name, into)
     profile = vulkan_projections.profile(into, partner)
+    return _draw_sources(result, "fragment", operation, family.source, target, profile)
+
+
+def _draw_sources(result, stage, operation, build, target, profile):
+    """Compile a separate projection through the same input, output or pair path."""
+    feature = result.feature
+    language = feature.language
+    into = result.into or language
+    suffix = validators.suffix(language, stage)
 
     def keep(name, source):
         folder = f"to-{into}" if result.direction == PAIR else result.direction
         _keep(feature, folder, language, "draw-" + name, source)
 
-    native = family.source(feature)
+    native = build(feature)
     if language == "spirv":
-        keep("basis.frag", native)
+        keep("basis" + validators.suffix("glsl", stage), native)
         if not lowering.can_lower("glsl"):
             return replace(
                 result,
                 unrun=f"a SPIR-V {operation} draw requires glslangValidator and spirv-dis",
             )
         native, reason = lowering.lower(
-            "glsl", native, "main", stage="fragment", debug=False, keep_bindings=True
+            "glsl",
+            native,
+            "main",
+            stage=stage,
+            debug=False,
+            keep_bindings=True,
+            # Keep the IDs the regular SPIR-V input probe uses for mesh import.
+            raw_ids=stage != "mesh",
         )
         if not native:
             return replace(result, unrun=f"no native {operation} draw: {reason}")
     keep("native" + suffix, native)
-    checked = _validated(language, native, "fragment", "main", target)
+    checked = _validated(language, native, stage, "main", target)
     if not checked.accepted:
         reason = "could not verify" if checked.timed_out else "invalid"
         return replace(result, unrun=f"{reason} native {operation} draw: {checked.log}")
@@ -683,14 +721,14 @@ def _varying_draw(result: Result) -> Result:
                     **probe_options(feature),
                 )
             else:
-                crossgl = family.source(feature, crossgl=True)
+                crossgl = build(feature, crossgl=True)
             keep("probe.cgl", crossgl)
             translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except (Refused, Broken) as error:
         outcome = "refused" if isinstance(error, Refused) else "wrong"
         return replace(result, outcome=outcome, detail=f"{operation} draw: {error}")
-    keep("translated" + validators.suffix(into, "fragment"), translated)
-    checked = _validated(into, translated, "fragment", "", profile)
+    keep("translated" + validators.suffix(into, stage), translated)
+    checked = _validated(into, translated, stage, "", profile)
     if not checked.accepted:
         return replace(
             result,

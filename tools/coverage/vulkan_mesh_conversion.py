@@ -69,10 +69,11 @@ def _run(rows, definitions, group_slot, group):
             values[key] = _BINARY[op](a, b) & 0xFFFFFFFF
     if not isinstance(result, float) or not math.isfinite(result):
         raise IndirectOutput("Unproven mesh coordinate")
+    return result
 
 
 def _check_body(rows, definitions, group_slot):
-    """Check every block, even those skipped for both workgroup indices."""
+    """Check every block, even those skipped by all observed invocations."""
     local = set()
     visited = set()
     for key, op, args in rows:
@@ -114,12 +115,7 @@ def _check_body(rows, definitions, group_slot):
             raise IndirectOutput("Unknown mesh conversion operation")
 
 
-def check(body, definitions):
-    """A single read-only uint parameter can be only zero or one here.
-
-    A finite coordinate can still be wrong. Compare the original Vulkan
-    binary's rendering to the independent image after this safety check.
-    """
+def instructions(body):
     rows = []
     for line in body.splitlines():
         words = line.split()
@@ -127,6 +123,16 @@ def check(body, definitions):
             key = words[0] if words[0].startswith("%") else None
             op, *args = words[2:] if key else words
             rows.append((key, op, args))
+    return rows
+
+
+def check(body, definitions, *, local=False):
+    """Check every possible uint argument of the conversion.
+
+    The original three-lane mesh is degenerate. Its image cannot by itself
+    prove conversion accuracy, so require exact values for all three lanes.
+    """
+    rows = instructions(body)
     param, op, args = rows.pop(0)
     if op != "OpFunctionParameter":
         raise IndirectOutput("Expected one mesh conversion parameter")
@@ -139,7 +145,9 @@ def check(body, definitions):
         raise IndirectOutput("Expected one uint mesh conversion parameter")
     try:
         _check_body(rows, definitions, param)
-        for group in (0, 1):
-            _run(rows, definitions, param, group)
+        for group in range(3 if local else 2):
+            result = _run(rows, definitions, param, group)
+            if local and result != group:
+                raise IndirectOutput("Incorrect mesh invocation conversion")
     except (ValueError, TypeError, struct.error, KeyError) as error:
         raise IndirectOutput("Unknown mesh conversion operand") from error
