@@ -120,6 +120,11 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
         ("bitwise-logic", "a ^ 5", "(a ^ 5) & 255"),
         ("bitwise-logic", "~a", "~(a & 255)"),
         ("bitwise-logic", "masked | flipped", "masked ^ flipped"),
+        # Neither a middle bit of c nor a common error in b and d affects
+        # the original unsigned-negation summary.
+        ("unsigned-negation", "-(a + 1u) + 5u", "(-(a + 1u) + 5u) ^ 16u"),
+        ("unsigned-negation", "uint d = ~a + 1u", "b ^= 16u; uint d = (~a + 1u) ^ 16u"),
+        ("unsigned-negation", "~a + 1u", "(~a + 1u) ^ 16u"),
         ("unsigned-comparison", "a >= 2147483648u", "a > 2147483648u"),
         ("float-comparison", "f < 0.5", "f <= 0.5"),
         ("unsigned-division", "a / 3u", "uint(int(a) / 3)"),
@@ -170,6 +175,7 @@ def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, n
         assert "its native probe diverged from the expected output" in broken.unrun
         rule = {
             "bitwise-logic": "bitwise intermediates",
+            "unsigned-negation": "unsigned negations",
             "unsigned-division": "unsigned quotient and remainder",
             "unsigned-shift": "unsigned shifts",
             "integer-to-float": "signed and unsigned integer conversions",

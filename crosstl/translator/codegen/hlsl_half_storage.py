@@ -363,10 +363,18 @@ class HLSLHalfStorage:
             return None
         if isinstance(expression, FunctionCallNode):
             g.validate_buffer_call_access("buffer_load", expression.arguments)
+        raw = self.place(logical, pointer, index, write=write)
+        return (raw, logical) if raw is not None else None
+
+    def place(self, logical, pointer, index, *, write=False):
+        """The element ``pointer[index]`` of a buffer of ``logical`` values as it is stored."""
+        g = self.generator
         raw = g.generate_hlsl_resource_pointer_access(
             pointer, index, require_write=write, physical=True
         )
-        return (raw, logical) if raw is not None else None
+        if raw is None or not split_array_type_suffix(g.type_name_string(logical))[1]:
+            return raw
+        return f"{raw}.v"  # HlslStorageArrayElements puts an array into a structure
 
     def read(self, expression):
         if isinstance(expression, (str, IdentifierNode, VariableNode)):

@@ -113,6 +113,8 @@ class SpirvTypeConstantMixin:
         self.named_constants = {}
         self.computed_constants = {}
         self.computed_initializers = []
+        # The constant that each immutable array or structure variable of the module starts with.
+        self.module_constant_values = {}
         self.named_constant_debug_ids = set()
         self.resource_alias_variables = set()
         self.variable_value_types = {}

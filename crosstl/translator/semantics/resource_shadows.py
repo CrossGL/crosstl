@@ -8,10 +8,11 @@ part of the stage's interface, and so do pointer parameters, which stand for the
 
 The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
 WGSL output lets a local hide a resource as its source does. There a local may not hide a parameter that is passed by
-reference, so :func:`rename_reference_shadows` renames it. GLSL output calls a copy of a function for each image it is
-given, and :func:`rename_image_parameters` keeps the parameter apart from an image of the same name. The GLSL
-generator proves the ranges of its loops with the constants of the program and dropped ``for (int SIZE = 0; SIZE < 4;
-SIZE++)`` next to ``const int SIZE = 5;``, so :func:`rename_constant_shadows` renames such a local.
+reference, nor in Slang a reference to a constant, so :func:`rename_reference_shadows` renames it. GLSL output calls a
+copy of a function for each image it is given, and :func:`rename_image_parameters` keeps the parameter apart from an
+image of the same name. The GLSL generator proves the ranges of its loops with the constants of the program and dropped
+``for (int SIZE = 0; SIZE < 4; SIZE++)`` next to ``const int SIZE = 5;``, so :func:`rename_constant_shadows` renames
+such a local.
 """
 
 from __future__ import annotations
@@ -188,12 +189,15 @@ def rename_image_parameters(program, target) -> None:
 
 
 def rename_reference_shadows(program, target) -> None:
-    """Rename the locals of ``program`` that hide a parameter their function writes for its caller.
+    """Rename the locals of ``program`` that hide a parameter their function writes for its caller, or a reference.
 
-    WGSL passes such a parameter as a pointer, and its generator writes ``(*v)`` for every ``v`` in the function.
+    WGSL passes such a parameter as a pointer, and its generator writes ``(*v)`` for every ``v`` in the function. The
+    Slang generator writes ``uint(v)`` for every ``v`` in a kernel with a ``constant uint& v``.
     """
-    if str(target or "").lower() != "wgsl" or not isinstance(program, A.ShaderNode):
+    target = str(target or "").lower()
+    if target not in {"wgsl", "slang"} or not isinstance(program, A.ShaderNode):
         return
+    written = _WRITTEN if target == "wgsl" else frozenset()
     renamer = None
     names = set()
     for function in iter_functions(program):
@@ -201,7 +205,7 @@ def rename_reference_shadows(program, target) -> None:
         names.update(
             parameter.name
             for parameter in function.parameters or []
-            if any(str(word).lower() in _WRITTEN for word in parameter.qualifiers or [])
+            if any(str(word).lower() in written for word in parameter.qualifiers or [])
             or isinstance(parameter.param_type, A.ReferenceType)
         )
         body = getattr(function, "body", None)

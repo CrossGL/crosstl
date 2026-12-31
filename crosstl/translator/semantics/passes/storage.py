@@ -35,6 +35,8 @@ from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
 from ..memory_views import layout_rules
+from ..metal_placed_constructors import write_placed_constructors
+from ..metal_shared_records import split_shared_records
 from ..narrow_storage import (
     keep_source_bytes,
     legalize_narrow_storage,
@@ -139,6 +141,7 @@ def run(program, report, entry_point=None) -> None:
     pass_member_arrays_by_value(program, report.target)
     declare_constant_references_as_buffers(program, report.target)
     _lay_out_buffers(program, report.source, report.target)
+    split_shared_records(program, report.target)
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
     if layout_rules(report.source) == "cuda":
@@ -161,3 +164,4 @@ def run(program, report, entry_point=None) -> None:
     copy_written_stage_inputs(program, report.target)
     settle_per_vertex_inputs(program, report.target)
     align_private_unions(program, report.target)
+    write_placed_constructors(program, report.target)

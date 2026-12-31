@@ -236,6 +236,8 @@ def _resolve_name(generator, name: str):
     if generator.current_function_name is not None:
         return None
     constant_id = generator.named_constants.get(name)
+    if constant_id is None:
+        constant_id = generator.module_constant_values.get(name)
     if constant_id is not None:
         # Specialization constants have no entry in the value tables, so
         # expressions over them keep the OpSpecConstantOp path.

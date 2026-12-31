@@ -146,9 +146,7 @@ def values(k, f):
             16, int(s / (5 if odd else -3)), int(s / 2), s // 2, int(-5 * s / 4)
         ),
         "matrix-negation": -k - 16 - 3 * 256 - 9 * 4096 - 3 * k * 65536,
-        "unsigned-negation": (
-            (15 if k else 0) + (240 if k > 4 else 0) + 256 + ((4 - k) % 16) * 512
-        ),
+        "unsigned-negation": scalar_operators.negation_values(k),
         "float-remainder": _weighted(
             8,
             math.fmod(v, 2),
