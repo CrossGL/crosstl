@@ -50,7 +50,7 @@ from ..placed_block_members import pad_placed_block_members
 from ..private_union_alignment import align_private_unions
 from ..push_constant_layouts import mark_push_constant_layouts
 from ..signed_system_value_members import read_signed_system_value_members
-from ..storage_blocks import normalize_spirv_storage_blocks
+from ..storage_blocks import ARRAY_LENGTH, normalize_spirv_storage_blocks
 from ..structured_layouts import StructuredLayoutUnsupportedError
 from ..unsized_arrays import legalize_unsized_arrays
 from ..webgl_buffer_textures import read_buffers_from_textures
@@ -117,7 +117,12 @@ def run(program, report, entry_point=None) -> None:
     if report.target in {"rust", "opencl"}:
         # Their structures hold the bytes, so that the layout passes below compare those.
         legalize_bool_storage(program, report.source, report.target)
-    normalize_spirv_storage_blocks(program, report.source, report.target)
+    normalize_spirv_storage_blocks(
+        program,
+        report.source,
+        report.target,
+        may_query_length=report.may_use({ARRAY_LENGTH}),
+    )
     pad_placed_block_members(program, report.target)
     keep_subscripts(program, report.target)
     # Reading a signed field for a compound store repeats its subscript. Keep any side effects first.
