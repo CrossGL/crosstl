@@ -30,9 +30,7 @@ def test_control_routes_are_distinct_from_evaluation(language, name):
     feature = construct_feature(language, name)
     row = Result(feature, "input", "supported", sources=("native", "translated"))
     assert execution.executable(row)
-    assert execution.executable(replace(row, direction="output")) == (
-        name == vulkan_control.VERTICES
-    )
+    assert execution.executable(replace(row, direction="output"))
     for change in (
         dict(stage="tessellation-evaluation"),
         dict(stage="compute"),
@@ -287,3 +285,82 @@ def test_control_copy_requires_exactly_three_supplied_points():
     ):
         with pytest.raises(IndirectOutput):
             vulkan_control.entry(broken, CONTROL, "rust")
+
+
+@pytest.mark.parametrize("source", ["glsl", "spirv"])
+@pytest.mark.parametrize("name", [CONTROL, vulkan_control.VERTICES])
+def test_full_patch_is_specific_to_rust_pairs(source, name):
+    row = Result(
+        construct_feature(source, name),
+        PAIR,
+        "supported",
+        sources=("native", "generated"),
+        into="rust",
+        partner_target=rustgpu.CONTROL_CORE,
+    )
+    assert vulkan_draws.accepts(row)
+    assert vulkan_control.input_points(row) == 32
+    for other in (
+        replace(row, into="glsl", partner_target=""),
+        replace(row, partner_target=""),
+        replace(
+            row, feature=construct_feature("rust", name), into="", direction="output"
+        ),
+    ):
+        assert vulkan_control.input_points(other) == 3
+
+
+def test_both_halves_must_declare_a_full_patch_before_wide_reads():
+    upper = _MODULE.replace("%max =", "%last = OpConstant %int 31\n%max =").replace(
+        "%input %lane", "%input %last"
+    )
+    copied = _rust_copy("%max")
+    for assembly, language in ((upper, "glsl"), (copied, "rust")):
+        assert (
+            vulkan_control.entry(assembly, CONTROL, language, supplied=32) == "control"
+        )
+        with pytest.raises(IndirectOutput):
+            vulkan_control.entry(assembly, CONTROL, language)
+    with pytest.raises(InterfaceChanged):
+        vulkan_control.entry(_rust_copy("%three"), CONTROL, "rust", supplied=32)
+    with pytest.raises(IndirectOutput):
+        vulkan_control.entry(
+            upper.replace("%input %last", "%input %max"), CONTROL, "spirv", supplied=32
+        )
+    with pytest.raises(IndirectOutput):
+        vulkan_control.entry(
+            copied.replace("%position %lane", "%position %three"),
+            CONTROL,
+            "rust",
+            supplied=32,
+        )
+
+
+def test_typed_rust_hull_needs_a_matching_copy_before_the_barrier():
+    def shader(size):
+        return (
+            _rust_copy(size)
+            .replace(
+                "OpExecutionMode %main OutputVertices 3",
+                """OpExecutionMode %main OutputVertices 3
+OpExecutionMode %main Triangles
+OpExecutionMode %main SpacingEqual
+OpExecutionMode %main VertexOrderCw""",
+            )
+            .replace(
+                "OpStore %slot %value",
+                "OpStore %slot %value\nOpControlBarrier %two %four %zero",
+            )
+        )
+
+    three = shader("%three")
+    assert vulkan_control.entry(three, CONTROL, "rust", hull=True) == "control"
+    for invalid in (
+        shader("%max"),
+        three.replace("%lane %zero", "%zero %zero"),
+        three.replace("%array = OpLoad", "%other = OpLoad %in %input\n%array = OpLoad"),
+        three.replace("OpControlBarrier %two %four %zero", ""),
+    ):
+        assert invalid != three
+        with pytest.raises(IndirectOutput):
+            vulkan_control.entry(invalid, CONTROL, "rust", hull=True)

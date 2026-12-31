@@ -152,10 +152,6 @@ def accepts(result: Result) -> bool:
         return True
     if not supports(result.feature) or result.reference:
         return False
-    if result.direction == "output" and result.feature.name in vulkan_control.PROBES:
-        # The other CrossGL templates call patch helpers behind barriers.
-        if result.feature.name != vulkan_control.VERTICES:
-            return False
     if result.direction == PAIR:
         return (
             _supported(result.into, result.partner_target, result.feature.name)
@@ -228,7 +224,14 @@ def _sample_pixels(name: str):
                 yield (*uv, value, 1)
 
 
-def expected(name: str, language: str = "", *, single_first=False):
+def expected(
+    name: str,
+    language: str = "",
+    *,
+    input_points=3,
+    clockwise=False,
+    single_first=False,
+):
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
@@ -249,7 +252,9 @@ def expected(name: str, language: str = "", *, single_first=False):
         from tests.conformance import vulkan_patches
 
         words = vulkan_patches.control_expected(
-            patch_vertices=name == vulkan_control.VERTICES
+            patch_vertices=name == vulkan_control.VERTICES,
+            input_points=input_points,
+            clockwise=clockwise,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_tessellation.PROBES:
@@ -831,6 +836,7 @@ def _module(
     origin: str = "",
     scalar: bool = False,
     visible: bool = False,
+    input_points: int = 3,
 ):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
     from tests.conformance import validators as checks
@@ -970,7 +976,13 @@ def _module(
                 assembly, name, uv_location, language=language, visible=visible
             )
         elif name in vulkan_control.PROBES:
-            symbol = vulkan_control.entry(assembly, name, language)
+            symbol = vulkan_control.entry(
+                assembly,
+                name,
+                language,
+                supplied=input_points,
+                hull=origin == "crossgl",
+            )
         elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
@@ -1062,6 +1074,8 @@ def _readback(
     language="",
     mode_kept=True,
     reference=None,
+    input_points=3,
+    clockwise=False,
     *,
     single_first=False,
 ):
@@ -1075,7 +1089,13 @@ def _readback(
         return dict(outcome="harness-error", message="wrong Vulkan device")
     path = job.parent / "pixels.bin"
     data = path.read_bytes() if path.is_file() else b""
-    inputs = expected(name, language, single_first=single_first)
+    inputs = expected(
+        name,
+        language,
+        input_points=input_points,
+        clockwise=clockwise,
+        single_first=single_first,
+    )
     stencil = name == "stencil-export"
     if len(data) != (256 + 16 if stencil else inputs.nbytes):
         return dict(outcome="harness-error", message="incomplete fragment readback")
@@ -1284,6 +1304,12 @@ def run(items, selection, root: Path):
         topology = vulkan_geometry.TOPOLOGIES.get(name)
         evaluation = name in vulkan_tessellation.PROBES
         control_probe = name in vulkan_control.PROBES
+        input_points = vulkan_control.input_points(row) if control_probe else 3
+        clockwise = (
+            control_probe
+            and row.direction == "output"
+            and name != vulkan_control.VERTICES
+        )
         mesh = name in vulkan_mesh.PROBES
         source = row.feature.language
         scalar = name in vulkan_interpolants.NAMES and vulkan_interpolants.scalar(
@@ -1344,9 +1370,14 @@ def run(items, selection, root: Path):
                     operation or name,
                     location,
                     profile,
-                    origin if capture or topology or evaluation or mesh else "",
+                    (
+                        origin
+                        if capture or topology or evaluation or mesh or clockwise
+                        else ""
+                    ),
                     scalar,
                     visible and name == vulkan_mesh.LOCAL,
+                    input_points,
                 )
                 if key not in modules:
                     modules[key] = _module(root / f"module-{len(modules)}", *key)
@@ -1359,8 +1390,10 @@ def run(items, selection, root: Path):
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
                 if not reason:
                     observer, reason = patch_fixture(
-                        "patch-extra.tese" if extra else "patch-positions.tese",
-                        vulkan_patches.evaluation(patch_output=extra),
+                        f"patch-{extra}-{clockwise}.tese",
+                        vulkan_patches.evaluation(
+                            patch_output=extra, clockwise=clockwise
+                        ),
                     )
                 if not reason:
                     reader, reason = patch_fixture(
@@ -1416,7 +1449,9 @@ def run(items, selection, root: Path):
                         text, profile, module, fragment, route
                     )
             elif control_probe:
-                fragment, route = helper, "control"
+                fragment, route = helper, (
+                    "control-32" if input_points == 32 else "control"
+                )
             elif capture:
                 vertex, fragment = module.binary, helper
                 route = vulkan_vertices.route(name)
@@ -1446,10 +1481,12 @@ def run(items, selection, root: Path):
                 "mesh" if visible and mesh else name,
                 source,
                 module.mode_kept,
+                input_points,
+                clockwise,
             )
     if jobs:
         for path, result in zip(jobs, runtimes.execute(device, list(jobs), root)):
-            label, name, language, mode_kept = jobs[path]
+            label, name, language, mode_kept, input_points, clockwise = jobs[path]
             records[label].update(
                 _readback(
                     path,
@@ -1463,6 +1500,8 @@ def run(items, selection, root: Path):
                     reference=references.get(label),
                     single_first=name == vulkan_tessellation.ISOLINES
                     and label.startswith("visible-"),
+                    input_points=input_points,
+                    clockwise=clockwise,
                 )
             )
     for i, row in items:
