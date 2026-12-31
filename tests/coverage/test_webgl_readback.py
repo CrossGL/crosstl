@@ -372,6 +372,30 @@ def test_observable_operator_results_are_scoped_to_the_webgl_rows():
         assert runner._row_probe(feature, dialect) == probes.build(feature, dialect)
 
 
+def _product_faults(rows):
+    # Each edit leaves all sixteen scalar results unchanged. At the selected
+    # samples, flipping the low bit of the second lane rounds away in the sum.
+    edits = {
+        "matrix-product": ("v", "iin[i] == 3", 14),
+        "vector-matrix-product": ("v", "iin[i] == 4", 18),
+        "vector-scalar-product": ("w", "fin[i] == -3.75", 2),
+    }
+    for row in rows:
+        if row.feature.name not in edits:
+            continue
+        vector, condition, slot = edits[row.feature.name]
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        swap = "w = w.yx; " if vector == "w" else "v += vec2(2.0, -1.0); "
+        changed = shader.replace(place, swap + place)
+        yield replace(row, sources=(native, changed)), 1
+        yield replace(row, sources=(native.replace(place, swap + place), changed)), None
+        y = vector + ".y"
+        flip = f"if ({condition}) {y} = uintBitsToFloat(floatBitsToUint({y}) ^ 1u); "
+        yield replace(row, sources=(native, shader.replace(place, flip + place))), slot
+
+
 def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
@@ -381,6 +405,8 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
         for name in webgl.scalar_results("operator")
         for direction in ("input", "output")
     ]
+    faults = list(_product_faults(cases))
+    assert len(faults) == 3 * 2 * 3
     row = _scalar("negation", "input")
     native, translated = row.sources
     # Only the last pixel changes. Both shader programs still read their uniforms.
@@ -405,8 +431,15 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
         native, translated = row.sources
         assert old in translated
         cases.append(replace(row, sources=(native, translated.replace(old, new))))
-    results, used = execution.run(cases, webgl.RUNTIME)
+    results, used = execution.run(cases + [row for row, _ in faults], webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
+    for result, (_, slot) in zip(results[len(cases) :], faults, strict=True):
+        if slot is None:
+            assert not result.runtime and "native probe diverged" in result.unrun
+        else:
+            assert result.runtime == webgl.RUNTIME and result.outcome == "wrong"
+            assert f"Component {slot} " in result.detail
+    results = results[: len(cases)]
     for result in results[:-6]:
         assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
     value, offset, length, reference, unsigned, floating = results[-6:]
