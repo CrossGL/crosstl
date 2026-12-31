@@ -13,6 +13,7 @@ import pytest
 import crosstl
 from tests.conformance import toolchains
 from tests.kernel_value_helpers import vulkan_environment
+from tests.mesh_primitive_links import primitive_link
 from tests.test_translator.test_memory_pointers import _vulkan_runtime
 
 STAGES = {"vertex": "vert", "geometry": "geom", "fragment": "frag"}
@@ -99,7 +100,8 @@ def _spirv(tmp_path, code, target, stage, with_mesh=False):
     elif target == "directx":
         profile, entry = _PROFILES[stage], _ENTRIES[stage]
         renamed = "-fspv-entrypoint-name=main"
-        _run("dxc", "-T", profile, "-E", entry, written, "-Fo", module)
+        dxil = tmp_path / f"{stage}.dxil" if with_mesh else module
+        _run("dxc", "-T", profile, "-E", entry, written, "-Fo", dxil)
         options = ["-spirv", renamed, "-T", profile, "-E", entry]
         if with_mesh:
             options.append(f"-fspv-target-env={version}")
@@ -121,7 +123,7 @@ def _spirv(tmp_path, code, target, stage, with_mesh=False):
     return module
 
 
-def _link_by_semantic(tmp_path, modules):
+def _link_by_semantic(tmp_path, modules, *, destination=None):
     """Give the inputs of the second of DXC's shaders the locations of the outputs with the same semantics.
 
     Direct3D links by semantic, while DXC numbers the locations of its SPIR-V in the order of each shader.
@@ -155,7 +157,43 @@ def _link_by_semantic(tmp_path, modules):
     path = tmp_path / "linked.spvasm"
     path.write_text(text)
     numbers = "--preserve-numeric-ids"
-    _run("spirv-as", numbers, "--target-env", "vulkan1.2", path, "-o", modules[1])
+    _run(
+        "spirv-as",
+        numbers,
+        "--target-env",
+        "vulkan1.2",
+        path,
+        "-o",
+        destination or modules[1],
+    )
+
+
+def _mesh_fragment(tmp_path, modules, target):
+    """Link only shader models where the mesh determines primitive frequency.
+
+    HLSL and Slang bind by semantic. Metal links user fields and takes
+    primitive values without interpolation. Their fragment parameters alone
+    need not say which mesh array supplied a value. Keep and validate the
+    unlinked binaries too. Vulkan and WGSL supply their own qualifiers.
+    """
+    env = ("--target-env", "vulkan1.3")
+    for module in modules:
+        _run("spirv-val", *env, module)
+    mesh, fragment = modules
+    if target == "directx":
+        fragment = tmp_path / "semantic.spv"
+        _link_by_semantic(tmp_path, modules, destination=fragment)
+        _run("spirv-val", *env, fragment)
+    original = _run("spirv-dis", "--raw-id", fragment)
+    linked = primitive_link(_run("spirv-dis", "--raw-id", mesh), original)
+    if linked == original:
+        return fragment
+    source = tmp_path / "primitive.spvasm"
+    source.write_text(linked)
+    result = tmp_path / "primitive.spv"
+    _run("spirv-as", "--preserve-numeric-ids", *env, source, "-o", result)
+    _run("spirv-val", *env, result)
+    return result
 
 
 def _translations(tmp_path, sources, target):
@@ -222,14 +260,15 @@ def mesh_pixels(tmp_path, sources, target):
     must not write single components of outputs, which lavapipe 25.2 loses.
     """
     environment = _draw_environment()
+    model = target
     codes, target = _translations(tmp_path, sources, target)
     whole = next(iter(codes.values()))
     modules = [
         _spirv(tmp_path, codes.get(f".{short}", whole), target, stage, with_mesh=True)
         for stage, short in _MESH_STAGES.items()
     ]
-    if target == "directx":
-        _link_by_semantic(tmp_path, modules)
+    if model in ("directx", "slang", "metal"):
+        modules[1] = _mesh_fragment(tmp_path, modules, model)
     image = tmp_path / "pixels.bin"
     runner = environment["CROSSTL_CONFORMANCE_VKRUN"]
     result = subprocess.run(
