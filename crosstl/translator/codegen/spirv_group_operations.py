@@ -1258,6 +1258,7 @@ class SpirvGroupOperationMixin:
             "bool",
             "float",
             "double",
+            self.BFLOAT16_TYPE_NAME,
             *self.INTEGER_TYPE_NAMES,
         }:
             self.refuse_lowering(
@@ -1283,15 +1284,20 @@ class SpirvGroupOperationMixin:
             self.refuse_lowering(f"{operation} requires a scalar integer delta")
             return self.wave_result_default(operation, args)
 
+        # Transport the stored bits in 32-bit lanes. This avoids a floating-point
+        # conversion and does not require subgroup operations on 16-bit types.
+        payload_type = result_type
+        if component_type == self.BFLOAT16_TYPE_NAME:
+            width = result_vector[1] if result_vector is not None else None
+            payload_type = self._shaped_type("uint", width)
+            value = self._emit_typed("OpUConvert", payload_type, value)
+            fill = self._emit_typed("OpUConvert", payload_type, fill)
+
         self.require_group_non_uniform("GroupNonUniformShuffleRelative")
         scope = self.subgroup_scope_id()
-        shuffled_id = self.get_id()
-        self.emit(
-            f"%{shuffled_id} = OpGroupNonUniformShuffleUp %{result_type.id} "
-            f"%{scope.id} %{value.id} %{delta.id}"
+        shuffled = self._emit_typed(
+            "OpGroupNonUniformShuffleUp", payload_type, scope, value, delta
         )
-        shuffled = SpirvId(shuffled_id, result_type.type)
-        self.value_types[shuffled_id] = result_type
 
         invocation_variable = self.ensure_compute_builtin("gl_SubgroupInvocationID")
         if invocation_variable is None:
@@ -1310,7 +1316,10 @@ class SpirvGroupOperationMixin:
             selector_type = self.register_vector_type(bool_type, result_vector[1])
             in_range = self.splat_scalar_to_vector(in_range, selector_type)
         filling = self.shuffled_filling(fill, invocation_id, delta)
-        return self.select_operation(result_type, in_range, shuffled, filling)
+        selected = self.select_operation(payload_type, in_range, shuffled, filling)
+        if component_type == self.BFLOAT16_TYPE_NAME:
+            return self._emit_typed("OpUConvert", result_type, selected)
+        return selected
 
     def shuffled_filling(self, fill, lane, delta):
         """The filling value of lane ``lane + size - delta``, which the lanes below ``delta`` take."""
