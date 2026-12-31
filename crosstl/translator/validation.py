@@ -13,6 +13,7 @@ from .storage_image_qualifiers import (
     UnsupportedImageFormatError,
     unknown_storage_image_attribute,
 )
+from .wide_image_types import WIDE_IMAGE_TYPES, image_format_has_other_width
 
 TEXTURE_INTRINSIC_MIN_ARGUMENTS = {
     "texture": 2,
@@ -284,6 +285,8 @@ IMAGE_FORMAT_METADATA_NAMES = frozenset(
         "r32f",
         "r32i",
         "r32ui",
+        "r64i",
+        "r64ui",
         "rg8",
         "rg8_snorm",
         "rg8i",
@@ -322,6 +325,7 @@ STORAGE_IMAGE_BARE_ATTRIBUTE_NAMES = (
 
 STORAGE_IMAGE_TYPE_NAMES = frozenset(
     {
+        *(name.lower() for name in WIDE_IMAGE_TYPES),
         "image1d",
         "image1darray",
         "image2d",
@@ -1989,6 +1993,10 @@ def validate_image_format_metadata(node, context):
 
     node_type = _node_declared_type(node)
     if _is_storage_image_type(node_type):
+        type_name = _type_base_name(node_type)
+        for image_format in format_metadata:
+            if image_format_has_other_width(type_name, image_format):
+                raise UnsupportedImageFormatError(image_format, context, type_name)
         return
 
     format_list = ", ".join(sorted(f"@{name}" for name in format_metadata))

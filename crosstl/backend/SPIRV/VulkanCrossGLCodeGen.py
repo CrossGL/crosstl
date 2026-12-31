@@ -2,6 +2,7 @@
 
 from ...translator.codegen.image_access_contracts import SUPPORTED_IMAGE_FORMATS
 from ...translator.entry_names import stage_entry_attribute
+from ...translator.wide_image_types import STORAGE_IMAGE_PREFIXES
 from ..common_ast import InitializerListNode
 from .buffer_memory_qualifiers import storage_buffer_memory_attribute_suffix
 from .depth_layout_import import fragment_depth_layout_attribute
@@ -1331,7 +1332,7 @@ class VulkanToCrossGLConverter:
 
     def is_storage_image_type(self, type_name):
         return isinstance(type_name, str) and type_name.startswith(
-            ("image", "iimage", "uimage")
+            STORAGE_IMAGE_PREFIXES
         )
 
     def is_storage_image_buffer_type(self, type_name):

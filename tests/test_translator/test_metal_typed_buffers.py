@@ -210,7 +210,7 @@ ELEMENT_FORMS = {
     "size_statement": (
         "RWBuffer<float> v;",
         "uint n; buffer_dimensions(v, n); outp[i] = float(n);",
-        "n = uint(int(v.get_width()));",
+        "n = v.get_width();",
     ),
 }
 

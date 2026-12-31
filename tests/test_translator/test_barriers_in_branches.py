@@ -150,12 +150,96 @@ def test_a_loop_in_a_branch_keeps_the_workgroup_together(tmp_path, target):
     assert out == expected
 
 
-def test_a_loop_whose_length_the_branch_computes_stays(tmp_path):
+def test_a_loop_whose_length_the_branch_computes(tmp_path):
     source = LOOPS.replace("uint left =", "blocks += v[l]; uint left =")
     path = tmp_path / "k.hlsl"
     path.write_text(source)
-    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    code = crosstl.translate(str(path), backend="opengl", format_output=False)
     assert "taken" not in code
+    # WGSL counts the rounds of such a loop until no invocation goes on.
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "taken" in code and "uneven_rounds" in code
+    if validators.command("naga"):
+        result = validators.validate("wgsl", code, "compute")
+        assert result.accepted, result.log
+
+
+# MLX's steel_gather_mm_rhs: the size of a row's tile chooses one of four functions with barriers.
+ARMS = """
+#include <metal_stdlib>
+using namespace metal;
+template <bool wide> struct Align {};
+template <bool wide>
+void rounds(threadgroup uint* held, thread uint& sum, uint lane, constant uint& count, Align<wide>) {
+  for (uint k = 0; k < count; k++) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (wide) { held[lane] = lane + k; } else { held[lane] = 100 + lane; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sum += held[lane] + (wide ? 1 : 2);
+  }
+}
+kernel void run(constant uint& count [[buffer(0)]], device uint* o [[buffer(1)]], device uint* v [[buffer(2)]],
+                uint lane [[thread_index_in_threadgroup]]) {
+  threadgroup uint held[8];
+  const uint size = v[lane];
+  uint sum = 0;
+  if (size == 0 && v[lane + 4] == 1) {
+    rounds(held, sum, lane, count, Align<true>{});
+  } else if (v[lane + 4] == 1) {
+    rounds(held, sum, lane, count, Align<false>{});
+  } else if (size == 2) {
+    sum = 7;
+  } else {
+    sum += 1000;
+    rounds(held, sum, lane, count, Align<true>{});
+  }
+  if (size == 9) { sum += 5; } else { threadgroup_barrier(mem_flags::mem_threadgroup); sum += 10000; }
+  o[lane] = sum;
+}
+"""
+
+
+HLSL_ARMS = """
+StructuredBuffer<uint> count : register(t0);
+RWStructuredBuffer<uint> o : register(u1);
+RWStructuredBuffer<uint> v : register(u2);
+groupshared uint held[4];
+void rounds(inout uint sum, uint lane, bool wide) {
+  for (uint k = 0; k < 2; k++) {
+    GroupMemoryBarrierWithGroupSync();
+    if (wide) { held[lane] = lane + k; } else { held[lane] = 100 + lane; }
+    GroupMemoryBarrierWithGroupSync();
+    sum += held[lane] + (wide ? 1 : 2);
+  }
+}
+[numthreads(4, 1, 1)]
+void main(uint lane : SV_GroupIndex) {
+  uint size = v[lane];
+  bool even = v[lane + 4] == 1;
+  uint sum = 0;
+  if (size == 0 && even) {
+    rounds(sum, lane, true);
+  } else if (even) {
+    rounds(sum, lane, false);
+  } else if (size == 2) {
+    sum = 7;
+  } else {
+    sum += 1000;
+    rounds(sum, lane, true);
+  }
+  if (size == 9) {
+    sum += 5;
+  } else {
+    if (size == 3) {
+      sum += 50;
+    } else {
+      GroupMemoryBarrierWithGroupSync();
+      sum += 10000;
+    }
+  }
+  o[lane] = sum;
+}
+"""
 
 
 EARLY = """#include <metal_stdlib>

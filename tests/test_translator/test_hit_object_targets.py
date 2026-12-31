@@ -223,6 +223,6 @@ def test_a_copy_of_a_hit_object_is_refused(tmp_path):
 
 
 def test_other_targets_still_refuse(tmp_path):
-    for target in ("metal", "wgsl", "cuda"):
+    for target in ("wgsl", "cuda"):
         with pytest.raises(HitObjectUnsupportedError):
             _translate(tmp_path, "probe.hlsl", target)

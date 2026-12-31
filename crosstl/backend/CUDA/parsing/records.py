@@ -513,6 +513,7 @@ class CudaRecordMixin:
             token_type == "IDENTIFIER"
             and index + 1 < len(self.tokens)
             and self.tokens[index + 1][0] == "LPAREN"
+            and not self.is_decltype_type_start_at_index(index)
         ):
             return True
 

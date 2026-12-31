@@ -41,7 +41,10 @@ generic function does not have (``precise::sqrt(x)`` with ``T x``), so the impor
 So is a template with a local type that a trait of its parameters decides, as ``using acc = opmath_t<T>;``: which
 specialization of the trait applies is known only for a concrete type.
 
-Templates of the last two kinds and those that only read such a constant stay in a library without an entry point.
+So is a template that deduces a value from an integral constant (``deduced_tags.py``): a generic function would have
+the default of the value in its place.
+
+Templates of the last three kinds and those that only read such a constant stay in a library without an entry point.
 
 A struct template that nothing live names is not instantiated either ([temp.inst]/2), so the names its member functions
 spell are not live. It is removed only with a function template that its members would call.
@@ -59,6 +62,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Tuple
 
+from .deduced_tags import tag_deducing_template_names
 from .name_patterns import any_name
 
 __all__ = [
@@ -353,6 +357,8 @@ def prune_unreferenced_constrained_templates(preprocessor: Any, code: str) -> st
     }
     # A library without an entry point is translated for its templates, not for what they instantiate.
     has_entry_point = _ENTRY_POINT.search(masked) is not None
+    if has_entry_point:
+        constrained_names |= tag_deducing_template_names(preprocessor, code, templates)
     constrained_names |= {
         template.name
         for template in templates

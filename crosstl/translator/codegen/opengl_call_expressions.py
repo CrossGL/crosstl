@@ -44,6 +44,9 @@ class OpenGLCallExpressionMixin(OpenGLBuiltinCallFormMixin, OpenGLCallResolution
         )
         if numeric_trait_call is not None:
             return numeric_trait_call
+        ray_query_index = self.signed_ray_query_index(func_expr, expr.args)
+        if ray_query_index is not None:
+            return ray_query_index
 
         if (
             isinstance(func_expr, MemberAccessNode)

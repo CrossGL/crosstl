@@ -85,6 +85,30 @@ def test_naga_checks_the_blanked_source_and_tint_the_source_as_written(
         assert ("tint rejected it" in verdict.log) == bool(tint_status)
 
 
+@pytest.mark.parametrize(
+    "source, extension",
+    [
+        ("var x: texture_storage_2d<r32uint, atomic>;", True),
+        ("var x: texture_storage_2d_array < r64uint, read_write >;", True),
+        ("var x: texture_storage_3d<r32sint, /* data */ atomic>;", True),
+        ("const r64uint = 7u;", False),
+        ("var x: texture_storage_2d<r32uint, read_write>;", False),
+        ("// var x: texture_storage_2d<r64uint, atomic>;\n", False),
+        ("/* outer /* inner */ texture_storage_2d<r32uint, atomic> */", False),
+    ],
+)
+def test_only_extension_images_use_naga_alone(monkeypatch, tmp_path, source, extension):
+    commands = {
+        "naga": _recorder(tmp_path, "naga", 0),
+        "tint": _recorder(tmp_path, "tint", 1),
+    }
+    monkeypatch.setattr(validators, "command", lambda name: commands[name])
+    verdict = validators.validate("wgsl", source)
+    assert (tmp_path / "naga.wgsl").read_text() == source
+    assert (tmp_path / "tint.wgsl").exists() is not extension
+    assert verdict.accepted is extension
+
+
 def test_lowering_hands_naga_the_blanked_source(monkeypatch, tmp_path):
     commands = {
         "naga": _recorder(tmp_path, "naga", 1),
@@ -460,6 +484,52 @@ def test_webgpu_runs_a_host_sized_translation_and_catches_a_wrong_word(monkeypat
     assert wrong.outcome == "wrong" and wrong.runtime == used[0]
     assert execution.failure(wrong.detail) == execution.DIVERGED
     assert "lane 0" in wrong.detail and execution.STAND_IN in wrong.detail
+
+
+@pytest.mark.parametrize("single_group", [False, True])
+def test_translation_sends_only_host_workgroup_overrides(monkeypatch, single_group):
+    source = """
+@id(7) override crossgl_workgroup_size_x: u32;
+@id(8) override crossgl_workgroup_size_y: u32 = 2u;
+@id(9) override crossgl_workgroup_size_z: u32;
+@id(10) override user_constant: u32;
+"""
+    words = [0, 0xFFFFFFFF] * 32
+    expected = [0] * 65 + words
+
+    def run(payload):
+        native, generated, inputs, sizes, count, *dispatch = payload
+        assert native is None and generated == source and inputs == words
+        assert sizes == {"7": 1, "9": 1}
+        assert count == 65 and dispatch == ([None, True] if single_group else [])
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps(expected)), ""
+
+    monkeypatch.setattr(tint, "_run", run)
+    values, error = tint.translation(source, words, 65, single_group=single_group)
+    assert values == expected and not error
+
+
+@pytest.mark.skipif(not tint.command(), reason="Dawn is not installed")
+@pytest.mark.parametrize("single_group", [False, True])
+def test_translation_readback_respects_workgroup_dimensions(single_group):
+    source = """
+@id(7) override crossgl_workgroup_size_x: u32;
+@id(8) override crossgl_workgroup_size_y: u32 = 2u;
+@id(9) override crossgl_workgroup_size_z: u32;
+@group(0) @binding(0) var<storage, read> inputs: array<u32>;
+@group(0) @binding(1) var<storage, read_write> output_words: array<u32>;
+@compute @workgroup_size(crossgl_workgroup_size_x, crossgl_workgroup_size_y, crossgl_workgroup_size_z)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.y == 1u) { output_words[id.x] = inputs[id.x] + 17u; }
+}
+"""
+    words = list(range(64))
+    values, error = tint.translation(source, words, 65, single_group=single_group)
+    if error == "no Vulkan adapter":
+        pytest.skip(error)
+    written = 1 if single_group else 64
+    expected = [i + 17 for i in range(written)] + [0xA5A5A5A5] * (65 - written)
+    assert values == expected + words, error
 
 
 @pytest.mark.skipif(not tint.command(), reason="Dawn is not installed")

@@ -65,6 +65,7 @@ from ..local_case_labels import write_local_case_labels
 from ..loose_composite_varyings import gather_composite_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
 from ..mesh_output_order import order_mesh_outputs
+from ..mesh_output_values import mesh_parts_linked_apart, store_whole_mesh_values
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_clip_distances import carry_clip_distances
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
@@ -79,6 +80,7 @@ from ..output_parameter_results import return_output_parameters
 from ..packed_components import pack_shared_locations
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..per_vertex_inputs import receive_metal_vertex_values
+from ..point_sprites import draw_point_sprites
 from ..pointer_members import split_pointer_members
 from ..pointer_outputs import write_pointer_outputs
 from ..post_depth_coverage import settle_post_depth_coverage
@@ -116,6 +118,7 @@ from ..threadgroup_memory import (
     share_function_memory,
 )
 from ..triangle_corners import read_triangle_corners
+from ..uneven_loops import even_out_loops
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
@@ -150,6 +153,7 @@ def run(program, report, entry_point=None) -> None:
     apart = link_stage_varyings(program, report.source, report.target)
     gather_composite_varyings(program, report.target)
     pack_shared_locations(program, report.target)
+    apart |= mesh_parts_linked_apart(program, report.target)
     flatten_nested_stage_interfaces(program, report.target, apart)
     carry_clip_distances(program, report.source, report.target)
     widen_fragment_positions(program, report.target)
@@ -187,6 +191,7 @@ def run(program, report, entry_point=None) -> None:
     )
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
+    draw_point_sprites(program, report.target)
     canonicalize_builtin_values(program, report.target)
     split_inout_stage_parameters(program, report.target)
     return_integer_builtin_outputs(program, report.target)
@@ -259,6 +264,7 @@ def run(program, report, entry_point=None) -> None:
     set_counts_in_every_invocation(program, report.target)
     join_mesh_output_counts(program, report.target)
     join_mesh_dispatches(program, report.target)
+    store_whole_mesh_values(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
     if report.may_use_part("triangle"):
@@ -276,6 +282,7 @@ def run(program, report, entry_point=None) -> None:
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
+    even_out_loops(program, report.target)
     load_shared_values_uniformly(program, report.target)
     share_barriers_in_branches(program, report.target, align_exits=True)
     lower_metal_ray_dispatch(program, report.target)

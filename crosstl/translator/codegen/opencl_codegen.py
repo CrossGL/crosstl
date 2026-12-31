@@ -968,7 +968,7 @@ class OpenCLCodeGen(
                 a.name
                 for a in getattr(parameter, "attributes", None) or []
                 if glsl_builtin_name(a) is None
-                and not (a.name == "precise" and not a.arguments)
+                and not (a.name in ("precise", "maybe_unused") and not a.arguments)
             }
             if spaces and isinstance(parameter.param_type, A.PointerType):
                 unknown = [q for q in unknown if q != "volatile"]
@@ -1386,6 +1386,7 @@ class OpenCLCodeGen(
                     "restrict",
                     "buffer_layout",
                     "threadgroup",
+                    "maybe_unused",
                 )
                 and not (
                     attribute.name == "volatile"

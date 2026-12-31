@@ -34,6 +34,7 @@ from .hub_types import (
     arithmetic_result,
     call_name,
     element_type_node,
+    iter_functions,
     iter_structs,
     type_from_name,
     type_from_node,
@@ -45,6 +46,7 @@ from .rewrite import (
     get_child,
     is_pure,
     iter_subtree_nodes,
+    separate_shared_nodes,
     set_child,
 )
 from .scoped_walk import parameter_type
@@ -62,6 +64,7 @@ from .wide_integer_places import (
     placed_words,
 )
 from .wide_integer_vectors import LANES, SLOT, STRUCTURE
+from .wide_texels import wide_texel_call
 from .wide_vector_places import pad_wide_vectors
 
 __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
@@ -72,6 +75,7 @@ WIDE_TARGETS = {
     "wgsl": "WGSL has no 64-bit integer type (WGSL section 6.2.3)",
 }
 
+_BUILT_VECTORS = frozenset(f"{STRUCTURE}{lanes}" for lanes in (2, 3, 4))
 _MASK = (1 << 64) - 1
 _SIGNED, _UNSIGNED = HubType("i", 64), HubType("u", 64)
 
@@ -666,8 +670,18 @@ class WideLegalizer(TypeLegalizer):
             self.refuse("a method call with a 64-bit integer", node)
         value = self.visit(base)
         if len(lanes) == 1:
-            return A.MemberAccessNode(value, lanes)
+            return self.lane(value, lanes)
         return self.helper("swizzle", value, lanes=known.lanes, components=(lanes,))
+
+    @staticmethod
+    def lane(value, lane):
+        """One pair of a vector of them; of a vector that is built in place, the argument that becomes the pair."""
+        if call_name(value) in _BUILT_VECTORS and lane in LANES:
+            position = LANES.index(lane)
+            others = [a for i, a in enumerate(value.arguments) if i != position]
+            if all(map(is_pure, others)):
+                return value.arguments[position]
+        return A.MemberAccessNode(value, lane)
 
     def index(self, node):
         known = self.scope.infer(node.array_expr)
@@ -675,7 +689,7 @@ class WideLegalizer(TypeLegalizer):
             value = self.visit(node.array_expr)
             position = _literal_value(node.index_expr)
             if position is not None and 0 <= position < known.lanes:
-                return A.MemberAccessNode(value, LANES[position])
+                return self.lane(value, LANES[position])
             position = self.take_word(node.index_expr, UINT32)
             return self.helper("at", value, position, lanes=known.lanes)
         slot = _is_slot(element_type_node(self.scope.node_type(node.array_expr)))
@@ -716,6 +730,9 @@ class WideLegalizer(TypeLegalizer):
         types = [self.scope.infer(argument) for argument in arguments]
         if name in self.functions:
             return self.program_call(node, name, arguments)
+        texel = wide_texel_call(self, node, f"{STRUCTURE}4", _pair, _UNSIGNED)
+        if texel is not None:
+            return texel
         if name in _LIBRARY:
             operand, _result, helper = _LIBRARY[name]
             return self.helper(
@@ -909,6 +926,9 @@ def legalize_wide_integers(program, target) -> bool:
             or type_from_name(name) is not None
         }
         rename_functions(program, hiding, by_arity=True)
+        for function in iter_functions(program):
+            if getattr(function, "body", None) is not None:
+                separate_shared_nodes(function.body)
         # The GLSL generators declare aliases themselves, but the scope and the layouts below know only the types.
         resolve_type_aliases(program, target, keep=False)
         copy_vector_parts(program, _is_wide)

@@ -1,0 +1,4 @@
+- Mesh shaders whose vertices or primitives hold structures, arrays or matrices work in every target. DXC and slangc crash on or refuse some of these outputs and WGSL has none of them, so each target gets separate members where it needs them, and mesh shaders that read their outputs, which Vulkan and Direct3D forbid, keep the values in variables. SPIR-V, GLSL, HLSL and Slang took these programs before, but the output was invalid or refused.
+- GLSL mesh shaders: `layout(location = 8) perprimitiveEXT out Block {...}` is read as an output of primitives, and a block may hold structures.
+- Fragment shaders that take the vertex and the primitive structure of a mesh shader get locations that don't collide in GLSL and SPIR-V output.
+- HLSL output for mesh and amplification shaders accepts thread positions of one, two or three components and of 16 bits.

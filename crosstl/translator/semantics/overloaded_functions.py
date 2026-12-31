@@ -98,18 +98,30 @@ def rename_small_overloads(program, target, source=None) -> int:
     """Give overloads their own names where one takes a value ``target`` holds in 32 bits; returns how many.
 
     A CUDA, HIP or Metal call ``f(byte)`` takes ``f(int)`` rather than ``f(unsigned)`` too, which a target that holds the
-    byte as a ``uint`` would call.
+    byte as a ``uint`` would call. ``f(byte + byte)`` takes ``f(int)`` as well, while the targets that have small integers
+    add in their type.
     """
     if target not in _WIDENED:
         return 0
     wanted = _WIDENED[target]
     promotes = source in _CPP_SOURCES
-    if promotes and target in _PLAIN_NARROW_TARGETS and _has_small_unsigned(program):
+    plain = promotes and target in _PLAIN_NARROW_TARGETS
+    if plain and target != "opengl" and _has_small_unsigned(program):
 
         def wanted(group):
             return _WIDENED[target](group) or _takes_int_and_unsigned(group)
 
-    return _rename_overloads(program, target, wanted, promotes=promotes)
+    renames = _rename_overloads(program, target, wanted, promotes=promotes)
+    if plain:
+        # A call inside a generic function has the types of its instances, whose copies the generators write.
+        renames += _rename_overloads(
+            program,
+            target,
+            _takes_small_integers,
+            resolver_type=_LenientResolver,
+            promotes=True,
+        )
+    return renames
 
 
 def rename_enum_overloads(program, target) -> int:
@@ -297,8 +309,8 @@ def _is_word_in_metal(known, parameter):
 
 # The sources with C++'s integral promotions.
 _CPP_SOURCES = frozenset({"cuda", "hip", "metal", "msl"})
-# The targets whose own choice among overloads isn't C++'s for ``unsigned char`` and ``unsigned short``.
-_PLAIN_NARROW_TARGETS = frozenset({"directx", "metal", "slang"})
+# The targets whose own choice among overloads isn't C++'s for small integers.
+_PLAIN_NARROW_TARGETS = frozenset({"directx", "metal", "opengl", "slang"})
 _WIDENED = {
     "metal": _becomes_one_in_metal,
     "vulkan": lambda group: _takes_small_values(group) or _differs_in_memory(group),
@@ -334,6 +346,25 @@ def _takes_int_and_unsigned(group):
             if isinstance(known, HubType) and known.bits == 32 and known.lanes == 1:
                 kinds.setdefault(position, set()).add(known.kind)
     return any({"i", "u"} <= found for found in kinds.values())
+
+
+def _takes_small_integers(group):
+    """Whether one overload takes an integer of 8 or 16 bits where another takes something else."""
+    types = {}
+    for function in group:
+        for position, known in enumerate(_signature(function)):
+            types.setdefault(position, set()).add(known)
+    return any(
+        len(known) > 1
+        and any(
+            isinstance(type_, HubType)
+            and type_.kind in "iu"
+            and type_.bits < 32
+            and type_.lanes == 1
+            for type_ in known
+        )
+        for known in types.values()
+    )
 
 
 def _has_small_unsigned(program):

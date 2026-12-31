@@ -12,6 +12,11 @@ from ..validation import (
     texture_intrinsic_max_argument_count,
     texture_intrinsic_min_argument_count,
 )
+from ..wide_image_types import (
+    STORAGE_IMAGE_PREFIXES,
+    WIDE_FORMAT_SCALARS,
+    WIDE_IMAGE_TYPES,
+)
 from .lowering_refusals import refuse_unsupported
 from .texture_lod_clamp import (
     TEXTURE_COMPARE_LOD_CLAMP_INTRINSIC_NAMES,
@@ -33,8 +38,8 @@ IMAGE_ATOMIC_VALUE_INTRINSIC_NAMES = IMAGE_ATOMIC_INTRINSIC_NAMES - {
     "imageAtomicCompSwap"
 }
 
-IMAGE_ATOMIC_INTEGER_FORMATS = ("r32i", "r32ui")
-IMAGE_ATOMIC_EXCHANGE_FORMATS = ("r32i", "r32ui", "r32f")
+IMAGE_ATOMIC_INTEGER_FORMATS = ("r32i", "r32ui", "r64i", "r64ui")
+IMAGE_ATOMIC_EXCHANGE_FORMATS = ("r32i", "r32ui", "r32f", "r64i", "r64ui")
 
 
 def is_image_atomic_operation(operation):
@@ -56,6 +61,8 @@ SUPPORTED_IMAGE_FORMATS = frozenset(
         "r32f",
         "r32i",
         "r32ui",
+        "r64i",
+        "r64ui",
         "rg8",
         "rg8_snorm",
         "rg8i",
@@ -137,6 +144,7 @@ GLSL_INTEGER_IMAGE_TYPES = frozenset(
         "uimage2DMS",
         "uimage2DMSArray",
     }
+    | WIDE_IMAGE_TYPES
 )
 
 GLSL_FLOAT_IMAGE_RESOURCE_TYPES = frozenset(
@@ -567,8 +575,7 @@ def image_atomic_format_allowed_names(func_name):
 
 def image_atomic_format_requirement(func_name):
     """Return a readable explicit-format requirement for image atomics."""
-    allowed = image_atomic_format_allowed_names(func_name)
-    if len(allowed) == 2:
+    if func_name != "imageAtomicExchange":
         return "r32i or r32ui"
     return "r32i, r32ui, or r32f"
 
@@ -738,17 +745,28 @@ def unsupported_multisample_image_store_expression(backend_name, resource_type):
     )
 
 
+# HLSL's and Metal's names of the integer types.
+IMAGE_ATOMIC_HELPER_PREFIXES = {
+    "int": "i",
+    "uint": "u",
+    "int64_t": "i64",
+    "uint64_t": "u64",
+    "long": "i64",
+    "ulong": "u64",
+}
+
+
 def image_atomic_helper_descriptor_fields(
     operation, component_type, suffix_family, coord_type, exchanges_floats=False
 ):
     """Return shared descriptor fields for backend image atomic helpers."""
-    prefixes = {"int": "i", "uint": "u"}
+    prefix = IMAGE_ATOMIC_HELPER_PREFIXES.get(component_type)
     if exchanges_floats and operation == "imageAtomicExchange":
-        prefixes["float"] = "f"
-    if component_type not in prefixes or not suffix_family or not coord_type:
+        prefix = "f" if component_type == "float" else prefix
+    if prefix is None or not suffix_family or not coord_type:
         return None
     return {
-        "helper_name": f"{operation}_{prefixes[component_type]}{suffix_family}",
+        "helper_name": f"{operation}_{prefix}{suffix_family}",
         "return_type": component_type,
         "coord_type": coord_type,
     }
@@ -2751,6 +2769,8 @@ def image_format_component_type(
     uint_type="uint",
 ):
     """Return the backend scalar component type for a supported image format."""
+    if image_format in WIDE_FORMAT_SCALARS:
+        return WIDE_FORMAT_SCALARS[image_format]
     return {
         "float": float_type,
         "int": int_type,
@@ -2934,7 +2954,7 @@ def storage_image_store_value_expression(
 
 def is_glsl_storage_image_type(type_name):
     """Return true for GLSL image, iimage, and uimage resource spellings."""
-    return str(type_name).startswith(("image", "iimage", "uimage"))
+    return str(type_name).startswith(STORAGE_IMAGE_PREFIXES)
 
 
 def is_glsl_integer_image_type(type_name):

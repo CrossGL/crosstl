@@ -1,9 +1,9 @@
-"""``gl_PointCoord`` lowers to Metal's ``[[point_coord]]`` and is refused on HLSL.
+"""``gl_PointCoord`` lowers to Metal's ``[[point_coord]]`` and to a varying of a geometry shader in HLSL.
 
 Both generators used to emit the GLSL name verbatim, which left an undeclared
 identifier. Metal fragment functions receive the point coordinate as a
 ``[[point_coord]]`` input. Direct3D 10 and later have no point sprites, so
-HLSL has no counterpart and the use is refused.
+HLSL gets a geometry shader (``tests/test_translator/test_point_sprites.py``).
 """
 
 import re
@@ -54,11 +54,10 @@ def test_metal_reads_the_point_coordinate_input(tmp_path):
     assert result.returncode == 0, result.stderr[-2000:]
 
 
-def test_hlsl_refuses_the_point_coordinate(tmp_path):
-    with pytest.raises(
-        ValueError, match="HLSL has no system value for the built-in @gl_PointCoord"
-    ):
-        _translate(tmp_path, "directx")
+def test_hlsl_reads_the_point_coordinate_of_a_geometry_shader(tmp_path):
+    code = _translate(tmp_path, "directx")
+    assert re.search(r"float2 \w+ : POINTCOORD", code), code
+    assert "TriangleStream<" in code and not re.search(r"\bgl_PointCoord", code)
 
 
 @pytest.mark.parametrize(

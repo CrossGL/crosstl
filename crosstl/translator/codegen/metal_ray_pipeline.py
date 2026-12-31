@@ -56,6 +56,7 @@ from ..semantics.shader_records import (
     is_shader_record_buffer,
     shader_record_memory_layout,
 )
+from .metal_hit_objects import MetalHitObjects
 from .metal_ray_flags import constant_ray_flags, invalid_ray_flags_reason
 from .metal_ray_pipeline_support import (
     INTERSECTION_TAGS,
@@ -147,6 +148,15 @@ _ALLOWED_STAGES = {
     "IgnoreHit": (_ANY_HIT,),
     "AcceptHitAndEndSearch": (_ANY_HIT,),
 }
+# The functions that need the pipeline's tables.
+_CALLERS = frozenset(
+    {
+        "crossgl_trace_ray",
+        "crossgl_trace_hit",
+        "crossgl_make_miss",
+        "crossgl_call_shader",
+    }
+)
 _DECLARED = """
 shader CrossGLRayPipelineTypes {
     struct CrossGLRayState {
@@ -171,6 +181,7 @@ shader CrossGLRayPipelineTypes {
         mat4x3 object_to_world;
         mat4x3 world_to_object;
     };
+    struct CrossGLHitObject { CrossGLRayState state; uint kind; uint record; };
     struct CrossGLRayPipeline { uint shaders; };
     struct CrossGLAnyHit { bool accept; bool continue_search; };
     struct CrossGLReportedHit { bool accept; float distance; };
@@ -311,6 +322,7 @@ class _Lowering:
         self.defined = defined_function_names(program)
         self.helpers = set()
         self.reported = set()
+        self.hit_objects = MetalHitObjects(self, _STATE)
         self.names = {
             getattr(node, "name", None)
             for node in _walk(program)
@@ -356,6 +368,7 @@ class _Lowering:
         for stage, entry in entries:
             if stage == _ANY_HIT:
                 self.return_verdicts(entry)
+        self.hit_objects.rename_types(self.program)
         for function in self.functions():
             _transform(function, self.rewrite)
         for stage, entry in entries:
@@ -468,6 +481,9 @@ class _Lowering:
     def rewrite(self, node):
         if isinstance(node, A.RayTracingOpNode):
             return self.operation(node)
+        hit_object = self.hit_objects.rewrite(node)
+        if hit_object is not None:
+            return hit_object
         if isinstance(node, A.IdentifierNode) and node.name in _STATE_VARIABLES:
             return _state(_STATE_VARIABLES[node.name])
         if not isinstance(node, A.FunctionCallNode) or node.arguments:
@@ -511,7 +527,7 @@ class _Lowering:
             )
         return None
 
-    def trace(self, arguments):
+    def trace(self, arguments, function="crossgl_trace_ray"):
         if len(arguments) == 11:
             ray = _call("CrossGLRay", *arguments[6:10])
             arguments = [*arguments[:6], ray, arguments[10]]
@@ -529,8 +545,8 @@ class _Lowering:
         reason = invalid_ray_flags_reason(flags) if flags is not None else None
         if reason is not None:
             self.refuse(f"TraceRay flags: {reason}")
-        self.helpers.add("trace")
-        return _call("crossgl_trace_ray", _identifier(_STATE), *arguments)
+        self.helpers.update({"find_hit", function.replace("crossgl_", "")})
+        return _call(function, _identifier(_STATE), *arguments)
 
     # Entry points.
 
@@ -586,8 +602,7 @@ class _Lowering:
             _assign(_state("launch_size"), _identifier("gl_LaunchSizeEXT")),
         ]
         if any(
-            isinstance(node, A.FunctionCallNode)
-            and call_name(node) in {"crossgl_trace_ray", "crossgl_call_shader"}
+            isinstance(node, A.FunctionCallNode) and call_name(node) in _CALLERS
             for node in nodes
         ):
             start = _call(

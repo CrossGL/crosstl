@@ -143,7 +143,8 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
         )
         for language in ("hlsl", "slang", "wgsl")
     } | {
-        "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result"
+        "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result",
+        "tests/coverage/test_comparison_masks.py::test_hlsl_wrong_operator_requires_a_good_reference",
     }
 
 

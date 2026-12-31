@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .alias_template_types import before_replaced_type
 from .name_patterns import any_name
@@ -116,7 +116,10 @@ def _reference_pattern(names: Sequence[str]) -> re.Pattern[str]:
 
 
 def _expand_once(
-    preprocessor: Any, text: str, aliases: Mapping[str, Sequence[TraitAliasTemplate]]
+    preprocessor: Any,
+    text: str,
+    aliases: Mapping[str, Sequence[TraitAliasTemplate]],
+    applies: Callable[[TraitAliasTemplate, int], bool] | None,
 ) -> str:
     names = [name for name in sorted(aliases) if name in text]
     if not names:
@@ -144,6 +147,7 @@ def _expand_once(
             for alias in aliases[match.group("name")]
             if len(alias.parameters) == len(arguments)
             and _qualifier_matches(match.group("qualifier"), alias.namespace)
+            and (applies is None or applies(alias, match.start()))
         ]
         if len(candidates) != 1 or not all(arguments):
             pieces.append(text[position : angle_start + 1])
@@ -166,13 +170,19 @@ def expand_trait_alias_templates(
     preprocessor: Any,
     text: str,
     aliases: Mapping[str, Sequence[TraitAliasTemplate]],
+    applies: Callable[[str], Callable[[TraitAliasTemplate, int], bool]] | None = None,
 ) -> str:
-    """Replace alias-template references in ``text`` by the types they denote."""
+    """Replace alias-template references in ``text`` by the types they denote.
+
+    ``applies(text)`` tells whether an alias may be written out at a position of ``text``.
+    """
 
     if not aliases:
         return text
     for _ in range(_MAX_EXPANSION_ROUNDS):
-        expanded = _expand_once(preprocessor, text, aliases)
+        expanded = _expand_once(
+            preprocessor, text, aliases, None if applies is None else applies(text)
+        )
         if expanded == text:
             break
         text = expanded

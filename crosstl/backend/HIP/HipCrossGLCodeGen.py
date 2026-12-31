@@ -56,6 +56,7 @@ from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
+from ..CUDA.unknown_types import refuse_unknown_types
 from ..CUDA.unreferenced_functions import (
     drop_unreferenced_functions,
     drop_unused_static_variants,
@@ -726,6 +727,8 @@ class HipToCrossGLConverter(
             self.collect_generated_matrix_helper_types(ast_node),
         )
         drop_unused_static_variants(ast_node)
+        if refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import):
+            self.host_functions = host_functions(ast_node)
         reach_anonymous_members(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
         )

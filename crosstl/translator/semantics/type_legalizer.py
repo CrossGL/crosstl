@@ -433,7 +433,11 @@ class TypeLegalizer(ABC):
         if known == wanted:
             return replacement
         if known is None or wanted is None:
-            self.refuse(f"a {self.noun} where the type of the value is not known", expr)
+            name = call_name(expr)
+            what = f"a {self.noun} where the type of the value is not known"
+            if name.startswith("imageAtomic"):
+                what = f"the result of '{name}'"
+            self.refuse(what, expr)
         return self.converted(replacement, known, wanted, expr)
 
     def cast(self, node):
