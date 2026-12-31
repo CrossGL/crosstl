@@ -41,11 +41,14 @@ def test_exact_calls_keep_one_definition(tmp_path, suffix):
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
-@pytest.mark.parametrize("scalar,operator", [("unsigned char", "^"), ("unsigned", "-")])
-def test_distinguish_before_narrow_integers_widen(tmp_path, suffix, scalar, operator):
+@pytest.mark.parametrize(
+    "scalar,operator,metal",
+    [("unsigned char", "^", "uchar"), ("unsigned", "-", "uint")],
+)
+def test_distinguish_narrow_integers(tmp_path, suffix, scalar, operator, metal):
     code = _translate(tmp_path, suffix, HELPERS + KERNEL.replace("float", scalar))
-    assert code.count("uint pick(") == 1
-    assert operator in code.split("uint pick(", 1)[1].split("}", 1)[0]
+    assert re.findall(r"^(\w+) pick\(", code, re.MULTILINE) == [metal]
+    assert operator in code.split(f"{metal} pick(", 1)[1].split("}", 1)[0]
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])

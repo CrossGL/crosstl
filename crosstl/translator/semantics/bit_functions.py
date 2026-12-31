@@ -17,7 +17,6 @@ GLSL 4.60 section 8.8 with ``GL_EXT_shader_explicit_arithmetic_types`` overloads
 16-bit integers under ``-enable-16bit-types``, and MSL 3.2 section 6.13 defines ``popcount`` and ``reverse_bits``
 for every integer type. Several emitters compute 8- and 16-bit values in 32-bit carriers instead:
 
-- Metal keeps every narrow register in an ``int`` or ``uint`` carrier (``codegen/metal_narrow_vectors.py``);
 - the DirectX emitter keeps its 8-bit values in carriers, which HLSL has no type for;
 - GLSL output without the 16-bit extension keeps all of them in carriers;
 - SPIR-V and WGSL output do so after :mod:`.narrow`.

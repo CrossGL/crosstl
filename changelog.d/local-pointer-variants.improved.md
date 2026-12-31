@@ -1,0 +1,1 @@
+- Avoid rewriting a kernel library when local pointers start at null but need no special handling. Find the helpers for each pointer and array shape without searching the whole library for every function.

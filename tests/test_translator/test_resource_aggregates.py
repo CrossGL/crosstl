@@ -36,6 +36,7 @@ from crosstl.translator.codegen.resource_aggregates import (
     lower_resource_aggregates,
 )
 from crosstl.translator.semantics import UndeclaredFunctionError
+from crosstl.translator.semantics.selected_entry import drop_unselected_kernels
 from tests.ci_helpers import assert_paths_covered
 from tests.kernel_value_helpers import kernel_values
 from tests.metal_refusal_helpers import refused_metal
@@ -641,6 +642,34 @@ def _unused_pointer_ast(body="return int(value);", extra="", call="relay(nullptr
             cursor.data[0] = {call};
         }} }}
     }}""")
+
+
+def test_pointer_aggregates_wait_for_one_selected_compute_entry(monkeypatch):
+    ast = _unused_pointer_ast(extra="compute { void other() @stage_entry {} }")
+    # Repeated compute entries share a key in StageMap.
+    assert len(ast.stages) == 1 and len(list(ast.stages.values())) == 2
+
+    def unexpected_walk(*args):
+        pytest.fail("walked an unselected library for resource fields")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(ast), "walk", unexpected_walk)
+        assert lower_resource_aggregates(ast) is ast
+
+    drop_unselected_kernels(ast, "main")
+    assert [s.entry_point.name for s in ast.stages.values()] == ["main"]
+    before = pickle.dumps(ast)
+    lowered = lower_resource_aggregates(ast)
+    assert lowered is not ast and pickle.dumps(ast) == before
+    relay = next(f for f in lowered.functions if f.name == "relay")
+    assert [p.name for p in relay.parameters] == ["value", "crosstl_resource"]
+
+
+@pytest.mark.parametrize("stage", ["vertex", "fragment"])
+def test_graphics_stages_skip_the_compute_resource_walk(stage, monkeypatch):
+    ast = parse(f"shader Graphics {{ {stage} {{ void main() {{}} }} }}")
+    monkeypatch.setattr(type(ast), "walk", lambda *_: pytest.fail("walked graphics"))
+    assert lower_resource_aggregates(ast) is ast
 
 
 @pytest.mark.parametrize("stage_local", (False, True))

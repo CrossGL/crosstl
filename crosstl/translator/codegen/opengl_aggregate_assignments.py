@@ -27,8 +27,12 @@ from .builtin_variable_types import crossgl_builtin_variable_type
 from .glsl_draw_parameters import DRAW_PARAMETERS
 from .glsl_hlsl_matrix import emulated_matrix_shape
 from .glsl_instance_index import INSTANCE_INDEX
-from .glsl_mesh_builtin_values import glsl_mesh_builtin_value
+from .glsl_mesh_builtin_values import (
+    glsl_mesh_builtin_value,
+    glsl_mesh_distance_statement,
+)
 from .glsl_narrow_integer_literals import widened_integer_literal
+from .mesh_element_outputs import glsl_mesh_element_target
 from .opengl_values import OpenGLTemplateTypeError
 from .standard_constant_types import standard_constant_type
 
@@ -843,10 +847,17 @@ class OpenGLAggregateAssignmentMixin:
         op = self.map_operator(getattr(node, "operator", getattr(node, "op", "=")))
         indent_str = "    " * indent
 
-        target = self.mesh_output_assignment_target(left_node)
+        target = self.mesh_output_assignment_target(
+            left_node
+        ) or glsl_mesh_element_target(self, left_node)
         if target is not None:
             value_type = self.expression_result_type(left_node)
             right = self.generate_expression_with_expected(right_node, value_type)
+            distances = glsl_mesh_distance_statement(
+                self, target, right, value_type, indent_str
+            )
+            if distances is not None:
+                return distances
             right = glsl_mesh_builtin_value(self, target, right, value_type)
             return f"{indent_str}{target} {op} {right};\n"
 
@@ -876,6 +887,12 @@ class OpenGLAggregateAssignmentMixin:
                 value = f"{right}.{member_name}"
             else:
                 value = self.generate_expression_with_expected(value_expr, member_type)
+            distances = glsl_mesh_distance_statement(
+                self, target, value, member_type, indent_str
+            )
+            if distances is not None:
+                code += distances
+                continue
             value = glsl_mesh_builtin_value(self, target, value, member_type)
             code += f"{indent_str}{target} = {value};\n"
         return code

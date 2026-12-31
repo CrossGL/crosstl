@@ -21,6 +21,7 @@ from ..semantics.glsl_es_level_queries import lower_es_level_queries
 from ..semantics.glsl_es_shadow_offsets import lower_es_shadow_offsets
 from ..semantics.glsl_es_stage_arrays import flatten_stage_arrays
 from ..semantics.math_constants import lower_double_math_constants
+from ..semantics.multisampled_images import read_multisampled_images
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from ..semantics.overloaded_functions import rename_wide_overloads
 from ..semantics.resource_shadows import rename_resource_shadows
@@ -98,6 +99,7 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     def generate_program(self, ast, target_stage=None):
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_glsl_es_stages(ast, target_stage)
+        read_multisampled_images(ast, "gles")
         widen_one_dimensional_textures(ast)
         lower_es_level_clamps(ast, "gles")
         lower_es_level_queries(ast)

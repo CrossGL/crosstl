@@ -34,6 +34,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tools.coverage import validators
 
 SHADOW = """               OpCapability Shader
           %1 = OpExtInstImport "GLSL.std.450"
@@ -196,6 +197,34 @@ def test_integral_float_constants_import_as_float_literals(tmp_path):
 
     assert "float3(uv[0], uv[1], 0.5).xy, 0.5, 0.0)" in crossgl
     assert "float4(uv[0], uv[1], 1.0, 0.5)" in crossgl
+
+
+@pytest.mark.parametrize(
+    "target, language",
+    [
+        ("vulkan", "spirv"),
+        ("directx", "hlsl"),
+        ("opengl", "glsl"),
+        ("slang", "slang"),
+        ("wgsl", "wgsl"),
+        ("metal", None),
+    ],
+)
+def test_a_biased_comparison_stays_a_comparison(tmp_path, target, language):
+    module = SHADOW.replace(
+        "%22 %28 ConstOffset %27", "%22 %28 Bias|ConstOffset %float_0_5 %27"
+    )
+    module = module.replace("%35 %41 %42", "%35 %41 %42 Bias %float_0_5")
+    crossgl = _translate(tmp_path, "cgl", module)
+    assert "textureCompareOffset(shadowMap, float3(uv[0], uv[1], 0.5).xy," in crossgl
+    assert "textureCompare(cubeShadow, float4(uv[0], uv[1], 1.0, 0.5).xyz," in crossgl
+
+    code = _translate(tmp_path, target, module)
+    if language is None:
+        assert code.count("bias(0.5)") == 2
+    elif validators.available(language):
+        result = validators.validate(language, code, "fragment")
+        assert result.accepted, result.log
 
 
 def test_shadow_samples_round_trip_to_glsl(tmp_path):

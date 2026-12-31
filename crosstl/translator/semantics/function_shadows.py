@@ -50,6 +50,7 @@ _SPELLED = {
     "powr": ("pow",),
 }
 _HLSL_SPELLED = {
+    "atan": ("atan2",),
     "atomicAdd": ("InterlockedAdd",),
     "bitCount": ("countbits",),
     "bitfieldReverse": ("reversebits",),
@@ -124,6 +125,8 @@ _TARGET_SPELLED = {
         "unpackUnorm4x8": ("unpack4x8unorm",),
     },
 }
+# Targets that multiply matrices with a function.
+_MULTIPLYING = frozenset({"directx", "slang"})
 
 
 class _VariableRenamer(ScopedRenamer):
@@ -155,6 +158,8 @@ def _called(function, target):
         if isinstance(node, A.FunctionCallNode):
             name = call_name(node)
             names.update(written_names(name, target) - {declared})
+        elif target in _MULTIPLYING and getattr(node, "operator", "") in ("*", "*="):
+            names.add("mul")
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             # ``Light Light = ...`` names the type before the variable is declared.

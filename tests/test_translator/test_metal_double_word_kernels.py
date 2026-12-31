@@ -48,6 +48,11 @@ __device__ void save(double value, double *out, unsigned index) {
 }
 """ + _DISPATCH.replace("maximum[i] = choose(a, b);", "save(choose(a, b), maximum, i);")
 
+_OVERLOADED_SINK = (
+    "__device__ void save(unsigned x, unsigned *p, unsigned i) { p[i] = x; }\n"
+    + _WITH_SINK
+)
+
 _ACCUMULATE = """
 extern "C" __global__ void accumulate(const double *a, const double *b, double *dst) {
     const unsigned i = threadIdx.x + 1;
@@ -233,6 +238,7 @@ _KERNELS = pytest.mark.parametrize(
     [
         pytest.param(_DISPATCH, _dispatch_buffers, id="direct"),
         pytest.param(_WITH_SINK, _dispatch_buffers, id="void-helper"),
+        pytest.param(_OVERLOADED_SINK, _dispatch_buffers, id="overloaded-void-helper"),
         pytest.param(_ACCUMULATE, _addition_buffers, id="accumulation"),
         pytest.param(_MULTIPLY, _product_buffers, id="multiplication"),
         pytest.param(_DIVIDE, _quotient_buffers, id="division"),
@@ -284,11 +290,22 @@ def _check_vulkan(tmp_path, suffix, source, threads, buffers, expected):
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_keep_diagnostics_for_unresolved_double_stores(tmp_path, suffix):
-    ambiguous = (
-        "__device__ void save(unsigned x, unsigned *p, unsigned i) { p[i] = x; }\n"
-    )
+    # Neither conversion from unsigned to int or long long is better.
+    # An unresolved overload with double arguments fails during double lowering.
+    # Other unresolved pointer overloads reach address-space inference.
+    def ambiguous(typ, call):
+        helpers = f"""
+        __device__ void save({typ} x, {typ} *p, int i) {{ p[i] = -x; }}
+        __device__ void save({typ} x, {typ} *p, long long i) {{ p[i] = x; }}
+        """
+        return helpers + _DISPATCH.replace("maximum[i] = choose(a, b);", call)
+
     with pytest.raises(MetalLoweringRefused, match="matches no single overload"):
-        _translate(tmp_path, suffix, ambiguous + _WITH_SINK)
+        _translate(
+            tmp_path, suffix, ambiguous("unsigned long long", "save(x, words, i);")
+        )
+    with pytest.raises(DoubleUnsupportedError, match="overloaded 'save'"):
+        _translate(tmp_path, suffix, ambiguous("double", "save(a, maximum, i);"))
     effect = _ACCUMULATE.replace("dst[i] += b[i];", "unsigned j = i; dst[j++] += b[i];")
     # An earlier pass can save the address. If it reaches arithmetic
     # lowering still effectful, the read and write must not repeat it.

@@ -3,13 +3,24 @@
 import hashlib
 import re
 
-FOUR_BLOCKS = frozenset({"bitwise-logic", "unsigned-negation", "unsigned-wraparound"})
+FOUR_BLOCKS = frozenset(
+    {
+        "bitwise-logic",
+        "unsigned-float-conversion",
+        "unsigned-negation",
+        "unsigned-wraparound",
+    }
+)
 NAMES = FOUR_BLOCKS | frozenset(
     {
         "signed-comparison",
         "unsigned-comparison",
         "float-comparison",
         "integer-to-float",
+        "signed-to-unsigned",
+        "chained-assignment",
+        "integer-literal-limits",
+        "unsigned-vector-arithmetic",
         "unsigned-division",
         "unsigned-shift",
     }
@@ -18,9 +29,13 @@ TIE_LANE = 3
 TIE_INPUT = 8 - (1 << 31)
 
 
+def category(name):
+    return "type" if name == "integer-literal-limits" else "operator"
+
+
 def accepts(feature):
     return (
-        feature.category == "operator"
+        feature.category == category(feature.name)
         and feature.name in NAMES
         and feature.stage == "compute"
         and not feature.signature
@@ -43,7 +58,12 @@ def seed(name, values, threads):
         k = int(values[TIE_LANE])
         if 0 <= k < 16 and (values[:threads] == k).sum() > 1:
             values[TIE_LANE] = k - 256
-    elif name in ("unsigned-shift", "integer-to-float", "bitwise-logic"):
+    elif name in (
+        "unsigned-shift",
+        "integer-to-float",
+        "bitwise-logic",
+        "signed-to-unsigned",
+    ):
         active = values[:threads]
         if name == "bitwise-logic":
             # Separately exercise sign extension and truncation. Every
@@ -54,6 +74,16 @@ def seed(name, values, threads):
             # drops the usual bias of 8 here, keeping both operands and
             # their sums exact multiples of the binary32 spacing below 2**32.
             witnesses = (-512, -(1 << 30))
+        elif name == "signed-to-unsigned":
+            # The shader subtracts 8 before casting. Cross both signed
+            # boundaries at 8, 16 and 24 bits, still exact in binary32.
+            witnesses = tuple(
+                8 + value
+                for width in (7, 15, 23)
+                for value in (1 << width, -(1 << width) - 1)
+            )
+            # The seeded random upload does not include every low value.
+            witnesses += tuple(k for k in range(16) if k not in active)
         else:
             # Bits 29 and 30 disappear on the left shift but reach the low
             # result bits on the right. The last input carries up to 2**24,
@@ -68,12 +98,22 @@ def seed(name, values, threads):
 
 
 def _rule(name):
+    if name == "unsigned-vector-arithmetic":
+        return "unsigned vector arithmetic"
+    if name == "integer-literal-limits":
+        return "integer literal boundaries"
+    if name == "chained-assignment":
+        return "chained assignments"
     if name == "bitwise-logic":
         return "bitwise intermediates"
     if name == "integer-to-float":
         return "signed and unsigned integer conversions"
+    if name == "signed-to-unsigned":
+        return "signed and unsigned integer casts"
     if name == "unsigned-shift":
         return "unsigned shifts"
+    if name == "unsigned-float-conversion":
+        return "float and unsigned conversions"
     if name == "unsigned-negation":
         return "unsigned negations"
     if name == "unsigned-wraparound":
@@ -87,6 +127,21 @@ def _rule(name):
 
 def value(name, sample):
     """Compute a scalar result independently of the shader's operations."""
+    if name == "unsigned-vector-arithmetic":
+        # b.y wraps to UINT_MAX. Its quotient by 7 is 613566756,
+        # with upper byte 36, and its remainder modulo 3 is zero.
+        n = int(sample)
+        b = 3 * n + 1
+        low = b // 2 | (n & 8)
+        return low + 15 * 64 + (b // 5 + b % 4) * 1024 + 36 * 65536
+    if name == "integer-literal-limits":
+        # The four high fields are 127, -8, 15 and 1. The cast of
+        # 0xfffffff0 to signed contributes -16 before adding the input.
+        return 131_072 * int(sample) - 1_972_097
+    if name == "chained-assignment":
+        # Expand the weights of 2s, 2s + 1, 4s + 2 and s + 1.
+        # Correct integer and vector stores add another 2**21.
+        return 69_698 * int(sample) + 2_164_768
     if name == "integer-to-float":
         n = int(sample)
         return 1.5 * n + (2**32 if n < 0 else -4)
@@ -100,6 +155,10 @@ def value(name, sample):
         # Only the unsigned upper-range sample sets the witness bit.
         return dividend // 3 + dividend % 5 + (16 if sample < 0 else 0)
     s = int(sample) - 8
+    if name == "signed-to-unsigned":
+        # The cast back must restore the original signed operand. The
+        # unsigned cast contributes its high nibble independently.
+        return int(sample) + (s // 2**28) % 16
     if name == "signed-comparison":
         flags = s < 3, s >= -2, s == 4, s != 0
     elif name == "unsigned-comparison":
@@ -161,6 +220,16 @@ def bitwise_values(sample):
     return combined - n - 1, masked, flipped, combined
 
 
+def unsigned_float_values(sample):
+    """Recover both high digits, the truncated fraction and the full converted value."""
+    k = int(sample) % 16
+    # The two uints are exact multiples of 2**28. Adding 2**31
+    # modulo 2**32 rotates the sixteen values by eight positions.
+    rotated = (k + 8) % 16
+    summary = k * 16 + rotated * 512 + (11 * k // 4) * 8192
+    return summary + (524288 if k < 8 else 0), 0, 0, rotated * 2**28
+
+
 def negation_values(sample):
     """Compute the two negations in Python integers before splitting into bytes."""
     b = -int(sample) % 2**32
@@ -178,6 +247,7 @@ def expected(name, inputs, threads):
     if name in FOUR_BLOCKS:
         operation = {
             "bitwise-logic": bitwise_values,
+            "unsigned-float-conversion": unsigned_float_values,
             "unsigned-negation": negation_values,
             "unsigned-wraparound": wrap_values,
         }[name]

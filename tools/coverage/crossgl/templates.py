@@ -413,6 +413,7 @@ CONSTRUCTS |= builtin_probes(CONSTRUCTS, "crossgl")
 FOR_LANGUAGE: dict[str, dict[str, Template]] = {
     "webgl": {
         "bitwise-logic": integer_outputs.bitwise("webgl"),
+        "unsigned-float-conversion": integer_outputs.unsigned_float("webgl"),
         "unsigned-negation": LEXICAL_WEBGL["unsigned-negation"],
         "unsigned-wraparound": integer_outputs.wraparound("webgl"),
     },

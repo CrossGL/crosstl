@@ -26,6 +26,7 @@ from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..literal_arguments import type_literal_arguments
+from ..logical_wave_operations import write_logical_wave_operations
 from ..lower import Lowerer
 from ..metal_double_calls import drop_unused_double_overloads
 from ..metal_double_copies import copy_double_words
@@ -78,7 +79,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part(*WAVE_WORDS):
         lower_partitioned_wave_operations(program, report.target)
         lower_wave_rotations(program, report.target)
-        # The helpers of both read other lanes' values, 64-bit ones too.
+        write_logical_wave_operations(program, report.target)
+        # These helpers read other lanes' values, including 64-bit values.
         move_wide_lanes_as_words(program, report.target)
     widen_mixed_operands(program)
     write_compound_conversions(program, report.source, report.target)

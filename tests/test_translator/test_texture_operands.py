@@ -5,6 +5,8 @@ TextureOperandUnsupportedError instead of dropping the operand or printing the c
 component of 0 is dropped, and one that is not an integer constant from 0 to 3 is refused for every target.
 """
 
+import re
+
 import pytest
 
 import crosstl
@@ -21,6 +23,7 @@ from crosstl.translator.validation import (
     texture_gather_component_argument_index,
     texture_intrinsic_max_argument_count,
 )
+from tools.coverage import validators
 
 FRAGMENT = """
 shader TextureOperands {
@@ -59,8 +62,16 @@ TARGETS = ["directx", "metal", "opengl", "vulkan", "slang", "wgsl"]
 UNREGISTERED_TARGETS = [
     target for target in TARGETS if target not in ("directx", "slang", "vulkan")
 ]
-# The other targets write the bias of a comparison (glsl_shadow_lod.py, metal_texture_operands.py).
-UNBIASED_TARGETS = ["wgsl"]
+
+
+@pytest.fixture
+def wgsl_without_bias(monkeypatch):
+    """Every target writes the bias of a comparison, so take one of them out of the table."""
+    targets = {
+        feature: set(names) for feature, names in texture_operands._TARGETS.items()
+    }
+    targets[texture_operands.COMPARE_BIAS].discard("wgsl")
+    monkeypatch.setattr(texture_operands, "_TARGETS", targets)
 
 
 def _write(tmp_path, body, name="probe.cgl"):
@@ -111,23 +122,28 @@ def test_crossgl_output_keeps_the_operands(tmp_path, body):
     assert body.removeprefix("return ").removesuffix(";") in out
 
 
-@pytest.mark.parametrize("target", UNBIASED_TARGETS)
 @pytest.mark.parametrize("form", sorted(COMPARE_BIAS_CALLS))
-def test_unregistered_targets_refuse_compare_bias(tmp_path, target, form):
+def test_unregistered_targets_refuse_compare_bias(tmp_path, wgsl_without_bias, form):
     path = _write(tmp_path, COMPARE_BIAS_CALLS[form])
     with pytest.raises(TextureOperandUnsupportedError) as caught:
-        crosstl.translate(path, backend=target)
+        crosstl.translate(path, backend="wgsl")
     assert caught.value.feature == texture_operands.COMPARE_BIAS
-    assert caught.value.missing_capabilities == (f"{target}.compare-bias",)
+    assert caught.value.missing_capabilities == ("wgsl.compare-bias",)
     assert "level-of-detail bias" in str(caught.value)
 
 
-def test_wgsl_cites_its_missing_compare_bias(tmp_path):
-    path = _write(tmp_path, COMPARE_BIAS_CALLS["separate"])
-    with pytest.raises(
-        TextureOperandUnsupportedError, match="textureSampleCompare takes no bias"
-    ):
-        crosstl.translate(path, backend="wgsl")
+@pytest.mark.parametrize("form", ["combined", "offset", "separate"])
+def test_wgsl_biases_a_comparison_in_a_helper(tmp_path, form):
+    path = tmp_path / "probe.cgl"
+    # WGSL has no arrays of multisampled textures.
+    path.write_text(
+        re.sub(r"uniform texture2DMS\w* \w+;", "", FRAGMENT) % COMPARE_BIAS_CALLS[form]
+    )
+    code = crosstl.translate(str(path), backend="wgsl")
+    assert re.search(r"return .*crosstl_compare_bias_2d\w*\(", code)
+    if validators.available("wgsl"):
+        result = validators.validate("wgsl", code, "fragment")
+        assert result.accepted, result.log
 
 
 def test_unbiased_comparisons_are_unchanged(tmp_path):
@@ -200,7 +216,9 @@ def test_glsl_cites_gl_sample_position(tmp_path):
         crosstl.translate(_write(tmp_path, SAMPLE_POSITION), backend="opengl")
 
 
-def test_biased_shadow_samples_stay_refused_until_a_target_registers(tmp_path):
+def test_biased_shadow_samples_stay_refused_until_a_target_registers(
+    tmp_path, wgsl_without_bias
+):
     body = "return vec4(texture(shadowMap, vec3(position.xy, 0.5), 1.0));"
     with pytest.raises(ShadowSampleUnsupportedError, match="level-of-detail bias"):
         crosstl.translate(_write(tmp_path, body), backend="wgsl")

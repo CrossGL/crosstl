@@ -85,7 +85,9 @@ OPENCL = {
         "uint2 a = (uint2)((uint)iin[i], 4294967295u);\nuint2 b = a * 3u + (uint2)(1u, 2u);\n"
         "uint2 c = (b >> (uint2)(1u, 28u)) | (a & (uint2)(8u, 8u));\n"
         "uint2 d = b / (uint2)(5u, 7u) + b % (uint2)(4u, 3u);\n"
-        "outp[i] = (float)c.x + (float)c.y * 64.0f + (float)d.x * 1024.0f + (float)(d.y >> 24u) * 65536.0f;"
+        "bool intact = b.y == 0xffffffffu && d.y == 613566756u;\n"
+        "outp[i] = (float)c.x + (float)c.y * 64.0f + (float)d.x * 1024.0f + (float)(d.y >> 24u) * 65536.0f"
+        " + (intact ? 0.0f : 4194304.0f);"
     ),
     "lvalue-increment": Template(
         c_body("lvalue-increment", "uint").replace("$ivec2(", "(int2)(")
@@ -113,15 +115,20 @@ WGSL = {
     ),
     "integer-literal-limits": Template(
         "let hi = 2147483647;\nlet lo = -2147483647 - 1;\nlet top = 4294967295u;\nlet mask = 0x80000000u;\n"
+        "let intact = hi == ((65535 << 15u) | 32767) && lo == -1073741824 - 1073741824"
+        " && top == ((65535u << 16u) | 65535u) && mask == (1u << 31u);\n"
         "let k = iin[i];\noutp[i] = "
         + _LIMIT_SUM.format(f="f32", u="u", uint="u32", int="i32", fff="0xFFFFFFF0u")
-        + ";"
+        + " + select(4194304.0, 0.0, intact);"
     ),
     "unsigned-vector-arithmetic": Template(
         "let a = vec2<u32>(u32(iin[i]), 4294967295u);\nlet b = a * 3u + vec2<u32>(1u, 2u);\n"
         "let c = (b >> vec2<u32>(1u, 28u)) | (a & vec2<u32>(8u, 8u));\n"
         "let d = b / vec2<u32>(5u, 7u) + b % vec2<u32>(4u, 3u);\n"
-        "outp[i] = " + _UVEC_SUM.format(f="f32", x=".x", y=".y", u="u") + ";"
+        "let intact = b.y == 0xffffffffu && d.y == 613566756u;\n"
+        "outp[i] = "
+        + _UVEC_SUM.format(f="f32", x=".x", y=".y", u="u")
+        + " + select(4194304.0, 0.0, intact);"
     ),
     "lvalue-increment": Template(
         "var counts = array<i32, 3>(0, 10, 20);\nlet j = iin[i] % 3;\ncounts[j]++;\ncounts[2]++;\nvar k = 0;\n"
@@ -152,15 +159,20 @@ RUST = {
     "integer-literal-limits": Template(
         "let hi: i32 = 2147483647;\nlet lo: i32 = -2147483647 - 1;\nlet top: u32 = 4294967295;\n"
         "let mask: u32 = 0x80000000;\nlet k = iin[i];\n"
+        "let intact = hi == ((65535 << 15) | 32767) && lo == -1073741824 - 1073741824"
+        " && top == ((65535u32 << 16) | 65535) && mask == (1u32 << 31);\n"
+        "let error = if intact { 0.0 } else { 4194304.0 };\n"
         "outp[i] = ((hi - k) >> 24) as f32 + (lo >> 28) as f32 * 256.0 + ((top - k as u32) >> 28) as f32 * 4096.0"
-        " + (mask >> 31) as f32 * 65536.0 + (0xFFFFFFF0u32 as i32 + k) as f32 * 131072.0;"
+        " + (mask >> 31) as f32 * 65536.0 + (0xFFFFFFF0u32 as i32 + k) as f32 * 131072.0 + error;"
     ),
     "unsigned-vector-arithmetic": Template(
         "let a = $uvec2::new(iin[i] as u32, 4294967295);\n"
         "let b = a.wrapping_mul($uvec2::splat(3)).wrapping_add($uvec2::new(1, 2));\n"
         "let c = (b >> $uvec2::new(1, 28)) | (a & $uvec2::new(8, 8));\n"
         "let d = b / $uvec2::new(5, 7) + b % $uvec2::new(4, 3);\n"
-        "outp[i] = c.x as f32 + c.y as f32 * 64.0 + d.x as f32 * 1024.0 + (d.y >> 24) as f32 * 65536.0;"
+        "let intact = b.y == 0xffffffff && d.y == 613566756;\n"
+        "let error = if intact { 0.0 } else { 4194304.0 };\n"
+        "outp[i] = c.x as f32 + c.y as f32 * 64.0 + d.x as f32 * 1024.0 + (d.y >> 24) as f32 * 65536.0 + error;"
     ),
     "lvalue-increment": Template(
         "let mut counts = [0, 10, 20];\nlet j = (iin[i] % 3) as usize;\ncounts[j] += 1;\ncounts[2] += 1;\n"
@@ -189,15 +201,22 @@ MOJO = {
     ),
     "integer-literal-limits": Template(
         "var hi: Int32 = 2147483647\nvar lo: Int32 = -2147483647 - 1\nvar top: UInt32 = 4294967295\n"
-        "var mask: UInt32 = 0x80000000\nvar k = iin[i]\noutp[i] = "
+        "var mask: UInt32 = 0x80000000\nvar k = iin[i]\n"
+        "var intact = hi == ((Int32(65535) << 15) | 32767) and lo == -1073741824 - 1073741824"
+        " and top == ((UInt32(65535) << 16) | 65535) and mask == (UInt32(1) << 31)\n"
+        "outp[i] = "
         + _LIMIT_SUM.format(
             f="Float32", u="", uint="UInt32", int="Int32", fff="UInt32(0xFFFFFFF0)"
         )
+        + " + (Float32(0.0) if intact else 4194304.0)"
     ),
     "unsigned-vector-arithmetic": Template(
         "var a = $uvec2(UInt32(iin[i]), 4294967295)\nvar b = a * 3 + $uvec2(1, 2)\n"
         "var c = (b >> $uvec2(1, 28)) | (a & $uvec2(8, 8))\nvar d = b // $uvec2(5, 7) + b % $uvec2(4, 3)\n"
-        "outp[i] = " + _UVEC_SUM.format(f="Float32", x="[0]", y="[1]", u="")
+        "var intact = b[1] == 0xffffffff and d[1] == 613566756\n"
+        "outp[i] = "
+        + _UVEC_SUM.format(f="Float32", x="[0]", y="[1]", u="")
+        + " + (Float32(0.0) if intact else 4194304.0)"
     ),
     "lvalue-increment": Template(
         "var counts = Array[Int32, 3](fill=0)\ncounts[1] = 10\ncounts[2] = 20\nvar j = Int(iin[i] % 3)\n"

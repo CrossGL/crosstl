@@ -25,7 +25,7 @@ from .metal_hlsl_matrix import (
     hlsl_emulated_matrix_shape,
     hlsl_emulated_matrix_type_name,
 )
-from .metal_narrow_storage_views import storage_is_widened
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_type_name_memo import (
     memoized_bare_metal_type,
     note_unmemoized_metal_mapping,
@@ -70,14 +70,10 @@ class MetalTypeMappingMixin:
         if cooperative_matrix is not None:
             return self.map_cooperative_matrix_type(vtype, cooperative_matrix)
         if isinstance(vtype, PointerType):
-            pointee_type = self.metal_native_narrow_bitcast_storage_type(
-                vtype.pointee_type
-            ) or self.map_type(vtype.pointee_type)
+            pointee_type = self.map_type(vtype.pointee_type)
             return f"{pointee_type}*"
         if isinstance(vtype, ReferenceType):
-            referent_type = self.metal_native_narrow_bitcast_storage_type(
-                vtype.referenced_type
-            ) or self.map_type(vtype.referenced_type)
+            referent_type = self.map_type(vtype.referenced_type)
             return f"{referent_type}&"
 
         if hasattr(vtype, "name") or hasattr(vtype, "element_type"):
@@ -106,9 +102,7 @@ class MetalTypeMappingMixin:
         if indirection is not None:
             base = indirection.group("base").strip()
             if base:
-                mapped_base = self.metal_native_narrow_bitcast_storage_type(
-                    base
-                ) or self.map_type(base)
+                mapped_base = self.map_type(base)
                 return f"{mapped_base}{indirection.group('suffix')}"
 
         tessellation_patch_type = self.metal_tessellation_patch_mapped_type(vtype)
@@ -171,13 +165,11 @@ class MetalTypeMappingMixin:
             vtype_str,
         )
         if fixed_width_vector is not None:
-            bits = fixed_width_vector.group("bits")
-            unsigned = bool(fixed_width_vector.group("unsigned"))
-            if bits == "64":
-                component = "ulong" if unsigned else "long"
-            else:
-                component = "uint" if unsigned else "int"
-            return f"{component}{fixed_width_vector.group('lanes')}"
+            component = {"8": "char", "16": "short", "32": "int", "64": "long"}[
+                fixed_width_vector.group("bits")
+            ]
+            unsigned = fixed_width_vector.group("unsigned")
+            return f"{unsigned}{component}{fixed_width_vector.group('lanes')}"
 
         fixed_float_vector = re.fullmatch(
             r"(?P<component>(?:float(?:16|32|64)|bfloat16)(?:_t)?)" r"(?P<lanes>[234])",
@@ -198,7 +190,9 @@ class MetalTypeMappingMixin:
         if vtype_str not in self.type_mapping:
             if sized_float_spelling(vtype_str) != vtype_str:
                 return self.map_type(sized_float_spelling(vtype_str))
-            if re.fullmatch(r"double(?:[234](?:x[234])?)?", vtype_str):
+            if re.fullmatch(
+                r"double(?:[234](?:x[234])?)?|dvec[234]|dmat[234](?:x[234])?", vtype_str
+            ):
                 # Refused with the specification's reason by ``refuse_metal_double_values``.
                 return vtype_str
             return written_type_name(
@@ -562,11 +556,6 @@ class MetalTypeMappingMixin:
                     expression, contract, "source-alignment-unproven", source_type
                 )
 
-        if storage_is_widened(self, self.assignment_target_root_name(source)):
-            self.metal_storage_pointer_reinterpret_error(
-                expression, contract, "source-storage-widened", source_type
-            )
-
         record = self.structs_by_name.get(contract["targetTypeName"])
         if contract.get("recordView") and (
             record is None or metal_struct_layout(self, record) is None
@@ -578,9 +567,7 @@ class MetalTypeMappingMixin:
         source_is_readonly = self.metal_storage_pointer_reinterpret_source_is_readonly(
             source, source_type
         )
-        target_type = self.metal_native_narrow_bitcast_storage_type(
-            contract["targetType"]
-        ) or self.map_type(contract["targetType"])
+        target_type = self.map_type(contract["targetType"])
         effective_is_mutable = contract["isMutable"]
         if source_is_readonly and contract["isMutable"]:
             if contract.get("readOnlyUse"):
@@ -590,9 +577,7 @@ class MetalTypeMappingMixin:
                 # or escape this pointer.
                 effective_is_mutable = False
             else:
-                source_storage_type = self.metal_native_narrow_bitcast_storage_type(
-                    source_pointee
-                ) or self.map_type(source_pointee)
+                source_storage_type = self.map_type(source_pointee)
                 if (
                     source_pointee is None
                     or source_storage_type != target_type
@@ -624,13 +609,11 @@ class MetalTypeMappingMixin:
             not contract["isMutable"] and contract["usage"] != "immediate-value-read"
         ):
             return None
-        target = self.metal_native_narrow_bitcast_storage_type(
-            contract["targetType"]
-        ) or self.map_type(contract["targetType"])
+        target = self.map_type(contract["targetType"])
         vector = lane.object_expr
         mapped = self.map_type(self.expression_result_type(vector))
         if (
-            target not in {"half", "float", "bfloat", "int", "uint"}
+            target not in {"half", "float", "bfloat", "int", "uint"} | NARROW_COMPONENTS
             or mapped not in (target + "2", target + "3", target + "4")
             or lane.member not in "xyzw"[: int(mapped[-1])] + "rgba"[: int(mapped[-1])]
             or not self.metal_argument_is_whole_storage_lvalue(vector)
@@ -656,9 +639,7 @@ class MetalTypeMappingMixin:
             return None
         target_type = self.map_type(contract["targetType"])
         value = self.generate_expression(source)
-        native_type = self.metal_native_narrow_bitcast_storage_type(
-            contract["sourceType"]
-        )
+        native_type = self.metal_narrow_integer_type(contract["sourceType"])
         if native_type is not None:
             value = f"{native_type}({value})"
         return f"{target_type}{{{value}}}"

@@ -130,3 +130,58 @@ def test_explicitly_flat_float_output_stays_flat_once(tmp_path):
         if "cgl_location_2" in line and "out " in line
     )
     assert line.split().count("flat") == 1
+
+
+HLSL = """
+struct V {
+    float4 position : SV_Position;
+    uint id : TEXCOORD0;
+    int2 pair : TEXCOORD1;
+    float weight : TEXCOORD2;
+    nointerpolation int kind : KIND;
+    uint list[2] : LIST;
+    uint layer : SV_RenderTargetArrayIndex;
+};
+V VSMain(uint v : SV_VertexID, uint2 a : NUMBERS) {
+    V o;
+    o.position = float4(v, 0, 0, 1);
+    o.id = v; o.pair = int2(a); o.weight = 0.5; o.kind = 3; o.list[0] = 1; o.list[1] = 2; o.layer = 0;
+    return o;
+}
+struct Targets { float4 color : SV_Target0; uint id : SV_Target1; };
+Targets PSMain(V i) {
+    Targets t;
+    t.color = float4(i.id, i.pair, i.weight + i.kind + i.list[1]);
+    t.id = i.id;
+    return t;
+}
+uint PSLoose(float4 position : SV_Position, uint id : TEXCOORD0, float weight : TEXCOORD2) : SV_Target {
+    return id + uint(weight);
+}
+"""
+
+
+def test_integer_varyings_are_flat_in_metal(tmp_path):
+    # HLSL does not interpolate integers, with or without ``nointerpolation``. Metal says so with [[flat]].
+    code = _translate(tmp_path, HLSL, "metal", "stages.hlsl")
+    varyings = [line.strip() for line in code.splitlines() if "[[user(" in line]
+    assert [line.split()[1] for line in varyings if "[[flat]]" in line] == [
+        "id",
+        "pair",
+        "kind",
+        "list_0",
+        "list_1",
+        "id",
+    ]
+    assert [line.split()[1] for line in varyings if "[[flat]]" not in line] == [
+        "weight",
+        "weight",
+    ]
+    assert code.count("[[flat]]") == 6
+
+
+@pytest.mark.parametrize("source", (VERTEX, FRAGMENT))
+def test_stage_level_integers_are_flat_in_metal(tmp_path, source):
+    code = _translate(tmp_path, source, "metal", "stage.cgl")
+    varyings = [line for line in code.splitlines() if "[[user(" in line]
+    assert ["[[flat]]" in line for line in varyings] == [True, True, False]

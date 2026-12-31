@@ -73,6 +73,7 @@ def declare_bound_uniform_values(program, target) -> int:
         )
         block.is_cbuffer = True
         block.source_location = node.source_location
+        block.annotations.update(node.annotations or {})
         if stage is not None:
             mark_stage_declaration(block, stage)
         scope[:] = [other for other in scope if other is not node]

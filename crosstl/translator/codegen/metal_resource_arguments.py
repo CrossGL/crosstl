@@ -925,9 +925,6 @@ class MetalResourceArgumentMixin:
             type_name,
         ):
             return type_name
-        native = self.metal_native_narrow_bitcast_storage_type(type_name)
-        if native is not None:
-            return native
         return self.map_type(type_name)
 
     def split_metal_array_resource_type(self, type_name):

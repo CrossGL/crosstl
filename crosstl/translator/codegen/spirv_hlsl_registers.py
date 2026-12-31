@@ -234,16 +234,18 @@ def _place_descriptor_heaps(codegen, nodes):
     return slots
 
 
-def _claim_registers(claimed, register, count, name):
+def _claim_registers(claimed, register, count, name, scope):
+    """Note that the entry points ``scope`` see ``name`` at ``count`` registers, which none of them may use twice."""
     register_class, index, space = register
     for number in range(index, index + count):
-        key = (register_class, number, space)
-        if key in claimed:
-            raise HlslRegisterOverlapError(
-                f"HLSL resources '{claimed[key]}' and '{name}' both claim register "
-                f"{register_class}{number} in space{space}"
-            )
-        claimed[key] = name
+        claims = claimed.setdefault((register_class, number, space), [])
+        for other, other_scope in claims:
+            if spirv_entry_scopes_meet(scope, other_scope):
+                raise HlslRegisterOverlapError(
+                    f"HLSL resources '{other}' and '{name}' both claim register "
+                    f"{register_class}{number} in space{space}"
+                )
+        claims.append((name, scope))
 
 
 def reserve_hlsl_descriptor_slots(
@@ -280,7 +282,7 @@ def reserve_hlsl_descriptor_slots(
             slots[id(node)] = exact
         elif register is not None:
             deferred.append((register, order, node, name))
-    claimed, aliased = {}, {}
+    claimed, aliased, placed = {}, {}, {}
     for register, _order, node, name in sorted(
         deferred,
         key=lambda entry: (
@@ -296,11 +298,17 @@ def reserve_hlsl_descriptor_slots(
             if register in aliased:
                 slots[id(node)] = aliased[register]
                 continue
-        _claim_registers(claimed, register, _register_count(codegen, node), name)
+        count = _register_count(codegen, node)
+        _claim_registers(claimed, register, count, name, spirv_entry_scope(node))
+        if (register, count) in placed:
+            # Another entry point's resource, which took the binding that this one has alone in its entry point too.
+            slots[id(node)] = placed[register, count]
+            continue
         descriptor_set = register[2]
         binding = _next_free_binding(codegen, descriptor_set, register[1])
         codegen.reserved_resource_bindings.add((descriptor_set, binding))
         slots[id(node)] = (descriptor_set, binding)
+        placed[register, count] = slots[id(node)]
         if is_aliased_buffer(node):
             aliased[register] = slots[id(node)]
     slots.update(

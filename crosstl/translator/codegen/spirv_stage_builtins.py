@@ -1345,6 +1345,7 @@ class SpirvStageBuiltinMixin:
         if (
             self.tessellation_control_stage is not None
             and self.tessellation_control_stage is not stage
+            and not getattr(stage, "independent_tessellation_modes", False)
         ):
             sources.append(self.tessellation_control_stage)
         return sources

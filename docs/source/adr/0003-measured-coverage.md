@@ -143,6 +143,32 @@ subtraction, keeping both conversions and their sum exact in binary32.
 The host checks each word against 1.5k + 2³² for negative inputs and
 1.5k − 4 for the original ramp.
 
+The signed-to-unsigned probe subtracts 8 before converting to unsigned,
+then casts that value back to signed. On compute hosts the 64 lanes include
+all inputs from 0 through 15 and the first operands outside each end of the
+signed 8-, 16- and 24-bit ranges. Only duplicate inputs change. The host
+expects the original input plus the high nibble of the unsigned value.
+Both terms and their sum are exact in binary32. The 16 distinct WebGL
+inputs stay unchanged.
+
+Chained assignment keeps the original weighted sum. Its high bit now
+requires both integer destinations to agree and both vector destinations
+to contain the expected two components. Equal but incorrect vectors fail
+this check. For input s, the scalar terms contribute 2s, 2s + 1, 4s + 2
+and s + 1 with weights 1, 32, 1024 and 65536. Including the 2²¹ check,
+the host independently expects 69698s + 2164768, exact in binary32 for
+all sixteen inputs.
+
+Integer literal limits retain the four shifted fields and the signed cast
+of 0xfffffff0. The shifts alone lose low bits. Comparing the four original
+integers with values built from smaller parts adds 2²² on any mismatch.
+The host expects 131072s − 1972097, exact for every input from 0 to 15.
+
+Unsigned vector arithmetic retains the high byte of the second component
+of the quotient and remainder sum. A mismatch in any bit of the wrapped
+product plus two or that component adds 2²². Their expected values are
+4294967295 and 613566756. The host independently checks the original sum.
+
 Unsigned wraparound reads the full sum, product and difference through four
 exact 24-bit integers. The first component preserves the old answer on all
 sixteen inputs. The remaining components expose the low 24 bits of each of
@@ -156,6 +182,14 @@ middle 24 bits of the second negation and matching errors in the equality
 operands. Three more words expose the low 24 bits of each negation and both
 upper bytes. The host checks the full results of −k and 4 − k modulo 2³²
 in four compute blocks or four WebGL channels, using the original inputs.
+
+Unsigned float conversion keeps its original summary of the high bits,
+fractional truncation and the comparison against 2³¹. The first conversion
+uses multiples of 2²⁸ and the unsigned addition wraps at 2³². Two more
+words check that every bit omitted from the two integers is zero. A fourth
+word checks the entire conversion back to binary32. All sixteen values
+are exactly representable. The host checks the same four results in
+compute buffers and WebGL pixels.
 
 The bitwise logic probe also returns four values. The first is the original
 sum of the OR and the complement. That sum alone hides changes to the upper
@@ -545,9 +579,11 @@ constant for both observable shaders.
 For structure selection the CrossGL input to the output row keeps both ternary
 expressions. Its WebGL reference selects the same whole structures with branches.
 The host checks the selected fields, the updated copy and the unchanged original.
-An input row still draws the original WebGL source. If the browser rejects its
-structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
-probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+For the direct input row, WebGL 2 disallows a structure as the result of a
+conditional expression. Each arm assigns the whole structure and yields a
+scalar member. Both conditions, the copy and its writeback remain observable.
+The pair matrix and IR comparisons keep the original probe shapes.
+Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
 overloads translated to desktop GLSL or GLSL ES,

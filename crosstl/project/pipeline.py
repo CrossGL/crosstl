@@ -273,6 +273,7 @@ from crosstl.translator.codegen.entry_selection import (
     wgsl_entry_points,
 )
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
+from crosstl.translator.codegen.glsl_lane_queries import import_software_lane_queries
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
@@ -23712,10 +23713,12 @@ def _project_template_materialization_for_artifact(
     qualified_call_names = _template_names_with_qualified_calls(
         preprocessor, materialized, remaining_templates
     )
+    # A template that a call still names, for want of the type of an argument such as `p.radius`, stays for the passes
+    # after member lowering.
     explicitly_materialized_names = {
         *explicit_template_names,
         *inferred_plain_template_names,
-    } - qualified_call_names
+    } - (qualified_call_names | reachable_template_names)
     structure_call_names = templates_called_by_structures(
         preprocessor, materialized, remaining_templates
     )
@@ -28261,6 +28264,11 @@ def _crossgl_ast_for_project_target(
     ).hexdigest()
     if imported_only:
         return ast
+    if (
+        source_backend == target == "opengl"
+        and source_options.get(SOFTWARE_SUBGROUP_WIDTH_SOURCE_OPTION) is not None
+    ):
+        import_software_lane_queries(ast, intermediate)
     link_sources(
         ast, input_path, split_linked_sources(source_options)[0], target, load=None
     )
