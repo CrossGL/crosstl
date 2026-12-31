@@ -16,6 +16,7 @@ from ..semantics.aliased_buffers import aliased_memory
 from .enum_utils import generic_type_parts
 from .precise_dataflow import declaration_is_precise
 from .spirv_conservative_depth import record_depth_layout
+from .spirv_constant_folding import spirv_computable_initializer
 from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
 from .spirv_hlsl_registers import (
     reserve_exact_binding,
@@ -164,13 +165,19 @@ class SpirvGlobalDeclarationMixin:
             storage_class == "Uniform"
             and self.current_struct_members.get(var_type.type.base_type) is not None
         ):
-            var_type = self.storage_layout_type(var_type, "std140")
+            var_type = self.uniform_struct_block_type(var_type)
 
-        initializer = None
+        initializer, computed = None, False
         initial_value = getattr(node, "initial_value", None)
         if storage_class == "Private" and initial_value is not None:
+            written = len(self.code_lines)
             initializer = self.process_constant_expression(initial_value, var_type)
-            if initializer is None:
+            computed = initializer is None and spirv_computable_initializer(
+                self, initial_value
+            )
+            if computed:
+                self.drop_computations(written)
+            elif initializer is None:
                 self.refuse_lowering(
                     f"SPIR-V module-scope variable {node.name} has an initializer "
                     "that is not a constant expression"
@@ -223,6 +230,8 @@ class SpirvGlobalDeclarationMixin:
             var_id = self.create_variable(
                 var_type, storage_class, node.name, initializer
             )
+            if computed:
+                self.computed_initializers.append((var_id, initial_value, node.name))
             if storage_class == "TaskPayloadWorkgroupEXT":
                 self.require_capability("MeshShadingEXT")
                 self.require_extension("SPV_EXT_mesh_shader")
@@ -260,6 +269,32 @@ class SpirvGlobalDeclarationMixin:
         if declaration_is_precise(node):
             self.precise_global_variables.add(node.name)
         return var_id
+
+    def uniform_struct_block_type(self, value_type: SpirvId) -> SpirvId:
+        """The block type of ``ConstantBuffer<T> name``: ``T`` with std140 strides.
+
+        A ``Block`` structure may be neither a member of another one nor an element of an array with a stride, so a
+        ``T`` that other types hold gets a structure of its own.
+        """
+        layout_type = self.storage_layout_type(value_type, "std140")
+        name = value_type.type.base_type
+        held = any(
+            self.held_struct_name(member_type) == name
+            for members in self.current_struct_members.values()
+            for member_type, _member_name in members
+        )
+        if not held and name not in self.array_element_struct_names:
+            return layout_type
+        members = self.current_struct_members[layout_type.type.base_type]
+        return self.register_layout_struct_type(value_type, "std140_block", members)
+
+    def held_struct_name(self, type_id: SpirvId) -> str:
+        """The name of the type that ``type_id``, or the innermost element of an array, is."""
+        array_info = self.array_type_info_from_type(type_id)
+        while array_info is not None:
+            type_id = array_info[0]
+            array_info = self.array_type_info_from_type(type_id)
+        return type_id.type.base_type
 
     def uniform_array_requires_block(self, type_id: SpirvId) -> bool:
         array_info = self.array_type_info_from_type(type_id)

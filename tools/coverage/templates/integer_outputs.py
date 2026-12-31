@@ -67,6 +67,22 @@ def negation(body, language=""):
     return _outputs(language, body, fields, start=1)
 
 
+def unsigned_float(language="", body=None):
+    if body is None:
+        body = (
+            "uint k = uint(iin[i] & 15);\nfloat big = float(k) * 268435456.0;\nuint u = uint(big);\n"
+            "uint v = u + 2147483648u;\nfloat back = float(v);\n"
+            "outp[i] = float(u >> 24u) + float(v >> 28u) * 512.0 + float(uint(float(k) * 2.75)) * 8192.0"
+            " + (back >= 2147483648.0 ? 524288.0 : 0.0);"
+        )
+    # The summary keeps the top byte of u and the top nibble of v.
+    # Their remaining bits must be zero. Even when a bad 28-bit residue
+    # rounds in binary32, no nonzero residue can round to zero.
+    suffix = "" if language in ("rust", "mojo") else "u"
+    fields = (f"u & 16777215{suffix}", f"v & 268435455{suffix}", "back")
+    return _outputs(language, body, fields, start=1)
+
+
 def _outputs(language, body, fields, start=0):
     cast = {
         "opencl": "(float)({})",

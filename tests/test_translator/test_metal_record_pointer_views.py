@@ -19,7 +19,9 @@ from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
 )
+from tests.metal_compiler import compile_where_available
 from tests.metal_compute_dispatch import dispatch_word_buffer
+from tests.metal_kernel_on_cpu import run_metal_kernel
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_REFERENCE_ALIASING_EXECUTION"
 
@@ -116,8 +118,8 @@ kernel void k(device uint* o [[buffer(0)]], uint i [[thread_position_in_grid]]) 
     o[i] = masks[i & 3] + local[i & 3];
 }""",
     )
-    assert "constant uint masks[4]" in metal
-    assert "uint local[4]" in metal
+    assert "constant uchar masks[4]" in metal
+    assert "uchar local[4]" in metal
 
 
 def test_views_read_and_write_the_source_bytes(tmp_path):
@@ -164,18 +166,20 @@ def test_a_record_with_a_pointer_member_keeps_its_cast():
     assert re.search(r"reinterpret_cast<const device Pair ?\*>\(words\)", metal), metal
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "return *((thread uint16*)(&value));",
-        "u8vec4 local = u8vec4(value); return *((thread uint16*)(&local));",
-    ],
-    ids=("value-parameter", "vector-local"),
-)
-def test_views_of_widened_registers_are_refused(body):
-    """A narrow value parameter and a narrow vector are 32 bits per component in Metal output."""
-    error = _refusal(f"shader main {{ uint16 read(uint8 value) {{ {body} }} }}")
-    assert error.reason == "source-storage-widened"
+def test_views_of_narrow_registers_read_their_bytes(tmp_path):
+    """A narrow parameter and a narrow vector have the bytes of the source in Metal output."""
+    metal = _translate(
+        tmp_path,
+        """uchar high(ushort value) { return ((thread uchar*)&value)[1]; }
+kernel void k(device uint* o [[buffer(0)]]) {
+    uchar4 local = uchar4(o[0], o[1], o[2], o[3]);
+    o[0] = ((thread ushort*)&local)[1];
+    o[1] = high(ushort(o[4]));
+}""",
+    )
+    compile_where_available(tmp_path, metal)
+    [words] = run_metal_kernel(tmp_path, metal, [("I", [1, 2, 3, 4, 0x1234])])
+    assert words[:2] == [0x0403, 0x12]
 
 
 def test_a_converted_read_through_a_cast_without_const_reads_a_const_view(tmp_path):

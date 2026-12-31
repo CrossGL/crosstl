@@ -139,6 +139,93 @@ OpFunctionEnd
 """
 
 
+@pytest.mark.parametrize(
+    "name,builtin", [("mesh-layer", "Layer"), ("mesh-viewport-index", "ViewportIndex")]
+)
+def test_only_constants_selecting_host_destinations_are_drawable(name, builtin):
+    base = (
+        _MODULE.replace("Location 0", "BuiltIn " + builtin)
+        .replace("%colors = OpTypeArray %vec", "%colors = OpTypeArray %uint")
+        .replace(
+            "%out = OpTypePointer",
+            "%uintptr = OpTypePointer Output %uint\n%out = OpTypePointer",
+        )
+        .replace("%col = OpAccessChain %out", "%col = OpAccessChain %uintptr")
+    )
+    for index in ("%zero", "%one"):
+        text = base.replace("OpStore %col %value", "OpStore %col " + index)
+        assert vulkan_mesh.entry(text, name, 0) == "probe"
+    with pytest.raises(
+        vulkan_vertices.IndirectOutput, match="available layer or viewport"
+    ):
+        vulkan_mesh.entry(
+            base.replace("OpStore %col %value", "OpStore %col %two"), name, 0
+        )
+    with pytest.raises(InterfaceChanged):
+        vulkan_mesh.entry(
+            base.replace("OpDecorate %color PerPrimitiveEXT", ""), name, 0
+        )
+
+
+def _workgroup():
+    # Keep only the two mandatory mesh outputs and one WorkgroupId input.
+    base = "\n".join(
+        line
+        for line in _MODULE.splitlines()
+        if line.startswith("OpEntryPoint")
+        or ("%col" not in line and "%c = " not in line)
+    )
+    return (
+        base.replace("%indices %color", "%indices %group")
+        .replace(
+            "OpDecorate %size",
+            "OpDecorate %group BuiltIn WorkgroupId\nOpDecorate %size",
+        )
+        .replace(
+            "%main =",
+            "%ip = OpTypePointer Input %tri\n%group = OpVariable %ip Input\n%main =",
+        )
+        .replace(
+            "OpStore %v1 %value",
+            """%vector = OpLoad %tri %group
+%lane = OpCompositeExtract %uint %vector 0
+%x = OpConvertUToF %float %lane
+%position = OpCompositeConstruct %vec %x %f %f %f
+OpStore %v1 %position""",
+        )
+    )
+
+
+def test_only_the_workgroup_draw_accepts_a_group_input():
+    text = _workgroup()
+    assert vulkan_mesh.entry(text, "mesh-workgroup-id", 0) == "probe"
+    with pytest.raises(InterfaceChanged):
+        vulkan_mesh.entry(text, "mesh", 0)
+    for other in ("LocalInvocationId", "GlobalInvocationId", "NumWorkgroups"):
+        with pytest.raises(InterfaceChanged):
+            vulkan_mesh.entry(
+                text.replace("WorkgroupId", other), "mesh-workgroup-id", 0
+            )
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("%vector 0", "%vector 3"),
+        ("%group\n%lane", "%group\n%extra = OpAccessChain %ip %group %three\n%lane"),
+        ("%group\n%lane", "%group\nOpStore %group %vector\n%lane"),
+        ("%float %lane", "%float %one"),
+        ("%vec %x %f", "%vec %f %x"),
+        ("OpStore %v2 %value", "OpStore %v2 %position"),
+        ("%vertices %one", "%vertices %lane"),
+        ("OpSetMeshOutputsEXT %three", "OpSetMeshOutputsEXT %lane"),
+    ],
+)
+def test_mesh_workgroup_draw_keeps_indices_and_other_coordinates_fixed(before, after):
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_mesh.entry(_workgroup().replace(before, after), "mesh-workgroup-id", 0)
+
+
 def test_one_supported_mesh_module():
     assert vulkan_mesh.entry(_MODULE, _COLOR, 0) == "probe"
     assert vulkan_draws._supported_module(_MODULE, "", _COLOR)
@@ -200,6 +287,9 @@ def test_uncertain_or_unsafe_mesh_shaders_are_never_submitted(before, after):
         ("mesh", "uvec3(0, 1, 2)", "uvec3(0, 2, 1)"),
         (_COLOR, "= vec4(1.0, 0.0, 0.0, 1.0);", "= vec4(1.0, 1.0, 0.0, 1.0);"),
         ("mesh-primitive-id", "gl_PrimitiveID = 7", "gl_PrimitiveID = 3"),
+        ("mesh-layer", "gl_Layer = 1", "gl_Layer = 0"),
+        ("mesh-viewport-index", "gl_ViewportIndex = 1", "gl_ViewportIndex = 0"),
+        ("mesh-workgroup-id", "gl_WorkGroupID.x", "gl_WorkGroupID.y"),
     ],
 )
 def test_mesh_triangle_requires_verified_pixels(name, before, after):
@@ -231,6 +321,14 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
                 (source.replace("location = 0", "location = 13"), translated),
             ]
         )
+    routing = name in ("mesh-layer", "mesh-viewport-index")
+    if name == "mesh-workgroup-id":
+        for replacement in ("0u", "1u"):
+            jobs.append((source, translated.replace(before, replacement)))
+    if routing:
+        for index in (-1, 2):
+            invalid = translated.replace(before, before[:-1] + str(index))
+            jobs.append((source, invalid))
     checked, devices = execution.run(
         [row, *(replace(row, sources=pair) for pair in jobs)], runtime.id, workers=1
     )
@@ -243,6 +341,16 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
     )
     assert not both.runtime and "native probe diverged" in both.unrun
     assert not unsafe.runtime and "supplied vertices" in unsafe.unrun
+    if name == "mesh-workgroup-id":
+        for constant in extra:
+            assert constant.outcome == "wrong"
+            assert execution.failure(constant.detail) == execution.DIVERGED
+    if routing:
+        for unbounded in extra:
+            assert (
+                not unbounded.runtime
+                and "available layer or viewport" in unbounded.unrun
+            )
     if name == _COLOR:
         rebound, untrusted = extra
         assert (

@@ -17,6 +17,7 @@ from ..ray_query_vocabulary import (
     ray_flag_value,
     ray_query_type_flags,
 )
+from .mesh_element_outputs import store_spirv_mesh_element
 from .spirv_exact_lookups import (
     spirv_mesh_output_builtin,
     spirv_mesh_output_refusal,
@@ -728,6 +729,14 @@ class SpirvMeshOutputMixin:
 
         builtin = self.mesh_output_member_builtin(role, semantic)
         refusal = spirv_mesh_output_refusal(role, semantic)
+        if (
+            builtin in ("ClipDistance", "CullDistance")
+            and self.array_type_info_from_type(member_type) is None
+        ):
+            refusal = (
+                f"mesh {role} output semantic '{semantic}' is an array of float in SPIR-V, "
+                f"and the member has another type"
+            )
         if refusal is not None:
             self.refuse_lowering(f"{refusal} (member '{member_name}')")
         location = (
@@ -912,7 +921,7 @@ class SpirvMeshOutputMixin:
         """Lower assignments to mesh output signature parameters."""
         access = self.mesh_output_assignment_access(target)
         if access is None:
-            return False
+            return store_spirv_mesh_element(self, target, value_expr)
 
         info, index_expr, member_name, member_component = access
         index = self.process_expression(index_expr)

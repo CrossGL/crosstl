@@ -397,7 +397,10 @@ def test_constructs_without_an_entry_parameter_form_are_refused(
         _translate(tmp_path, source, name, "directx")
     assert raised.value.reason_code == reason
     assert raised.value.code == f"{CODE_PREFIX}glsl-mesh-stage-unsupported"
-    if reason not in ("num-work-groups", "output-read"):
+    # Metal has the point size of a mesh vertex.
+    if reason not in ("num-work-groups", "output-read") and (
+        "gl_PointSize" not in source
+    ):
         with pytest.raises(GlslMeshStageUnsupportedError):
             _translate(tmp_path, source, name, "metal")
 

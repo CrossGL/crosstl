@@ -1,0 +1,1 @@
+The `hlsl-vulkan` profile now translates 32-bit and 64-bit integer atomics through GLSL buffer references and SPIR-V physical storage pointers. Each operation returns the previous value at the addressed word.

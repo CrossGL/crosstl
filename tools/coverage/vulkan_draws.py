@@ -12,6 +12,7 @@ from . import (
     lowering,
     rustgpu,
     validators,
+    vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
     vulkan_interpolants,
@@ -76,6 +77,8 @@ def _supported(language: str, target: str, name: str) -> bool:
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
         return False
+    if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
+        return False
     if name in vulkan_tessellation.PROBES and (
         language == "wgsl"
         or (
@@ -114,6 +117,10 @@ def supports(feature: Feature) -> bool:
                 and vulkan_vertices.PROBES.get(feature.name) == feature.category
             )
             or (
+                feature.stage == "tessellation-control"
+                and vulkan_control.PROBES.get(feature.name) == feature.category
+            )
+            or (
                 feature.stage == "tessellation-evaluation"
                 and vulkan_tessellation.PROBES.get(feature.name) == feature.category
             )
@@ -140,6 +147,10 @@ def accepts(result: Result) -> bool:
         return True
     if not supports(result.feature) or result.reference:
         return False
+    if result.direction == "output" and result.feature.name in vulkan_control.PROBES:
+        # The other CrossGL templates call patch helpers behind barriers.
+        if result.feature.name != vulkan_control.VERTICES:
+            return False
     if result.direction == PAIR:
         return (
             _supported(result.into, result.partner_target, result.feature.name)
@@ -229,6 +240,13 @@ def expected(name: str, language: str = ""):
         from tests.conformance import vulkan_mesh as mesh
 
         return np.asarray(mesh.expected(name), dtype="<f4").view("<u4")
+    if name in vulkan_control.PROBES:
+        from tests.conformance import vulkan_patches
+
+        words = vulkan_patches.control_expected(
+            patch_vertices=name == vulkan_control.VERTICES
+        )
+        return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_tessellation.PROBES:
         from tests.conformance import vulkan_patches
 
@@ -512,6 +530,7 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
         ".vert": "vertex",
         ".geom": "geometry",
         ".tesc": "tessellation control",
+        ".tese": "tessellation evaluation",
         ".frag": "fragment",
     }[source.suffix]
     for tool, args in (
@@ -574,6 +593,11 @@ def _lower_wgsl_mask(source: str, location: int):
 def _lower(language: str, source: str, profile: str, stage="fragment"):
     if language == "spirv":
         return source, ""
+    if language == "gles":
+        # Use glslang with the original #version and precision declarations.
+        if stage != "fragment" or profile or source != lowering.vulkan_glsl(source):
+            return "", "Expected an unchanged ES fragment shader"
+        language = "glsl"
     if not lowering.can_lower(language):
         return "", f"the {language} compiler or spirv-dis is unavailable"
     symbol = "main"
@@ -605,11 +629,26 @@ def _supported_module(
     capabilities = set(re.findall(r"^\s*OpCapability (\w+)", assembly, re.M))
     extensions = set(re.findall(r'^\s*OpExtension "([^"]+)"', assembly, re.M))
     required = {"Shader"}
+    if language == "gles" and (
+        (
+            not vulkan_derivatives.opcode(language, name)
+            and not vulkan_interpolants.opcode(language, name)
+        )
+        or profile
+        or parameters
+        or re.findall(r"^\s*OpSource (.*)$", assembly, re.M)
+        not in (["ESSL 310"], ["ESSL 320"])
+    ):
+        return False
     if parameters:
         required.add("DrawParameters")
     if name in ("clip-distance", "cull-distance"):
         required.add(vulkan_vertices.EXTRA[name])
-    if name in vulkan_geometry.TOPOLOGIES or name in vulkan_tessellation.PROBES:
+    if (
+        name in vulkan_geometry.TOPOLOGIES
+        or name in vulkan_tessellation.PROBES
+        or name in vulkan_control.PROBES
+    ):
         # Geometry and Tessellation each imply Shader. glslang and DXC can omit it.
         required.add(
             "Geometry" if name in vulkan_geometry.TOPOLOGIES else "Tessellation"
@@ -621,8 +660,18 @@ def _supported_module(
         if "SPV_EXT_mesh_shader" not in extensions:
             return False
         extensions.remove("SPV_EXT_mesh_shader")
-        if name == "mesh-primitive-id" and language == "hlsl":
-            required.add("Geometry")
+        # Slang declares the Vulkan 1.2 output capabilities. DXC uses
+        # Geometry or MultiViewport for the same per-primitive writes.
+        if language == "hlsl":
+            if name in ("mesh-primitive-id", "mesh-layer"):
+                required.add("Geometry")
+            elif name == "mesh-viewport-index":
+                required.add("MultiViewport")
+        elif language == "slang":
+            if name == "mesh-layer":
+                required.add("ShaderLayer")
+            elif name == "mesh-viewport-index":
+                required.add("ShaderViewportIndex")
         if profile:
             # SPIR-V 1.5 has the Vulkan memory model in core.
             required.add("VulkanMemoryModel")
@@ -724,6 +773,15 @@ def _module(
             return None, {
                 "outcome": "unavailable",
                 "message": "Expected the Vulkan 1.2 rust-gpu mesh profile",
+            }
+    if name in vulkan_control.PROBES:
+        stage = "tessellation-control"
+        if language == "rust" and (
+            not profile or profile != rustgpu.CONTROL_PROFILES.get(name)
+        ):
+            return None, {
+                "outcome": "unavailable",
+                "message": "Expected the optimized rust-gpu control profile",
             }
     if evaluation:
         stage = "tessellation-evaluation"
@@ -834,9 +892,11 @@ def _module(
     retained = True
     try:
         if mesh:
-            symbol = vulkan_mesh.entry(assembly, name, uv_location)
+            symbol = vulkan_mesh.entry(assembly, name, uv_location, language=language)
         elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
+        elif name in vulkan_control.PROBES:
+            symbol = vulkan_control.entry(assembly, name, language)
         elif geometry_probe:
             symbol = vulkan_geometry.entry(assembly, name, language)
         elif vertex:
@@ -940,7 +1000,7 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
     differs = not np.array_equal(words, inputs)
     if (
         differs
-        and name in vulkan_tessellation.PROBES
+        and (name in vulkan_tessellation.PROBES or name in vulkan_control.PROBES)
         and vulkan_tessellation.alternate(name, words, inputs)
     ):
         return dict(
@@ -1001,7 +1061,11 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
 def _variant(name):
     if name in vulkan_vertices.EXTRA:
         return "capture-extra"
-    if name in vulkan_vertices.PROBES or name in vulkan_tessellation.PROBES:
+    if (
+        name in vulkan_vertices.PROBES
+        or name in vulkan_tessellation.PROBES
+        or name in vulkan_control.PROBES
+    ):
         return "capture"
     if name in _SAMPLE_BUILTINS:
         return "multisample"
@@ -1085,6 +1149,7 @@ def run(items, selection, root: Path):
         capture = name in vulkan_vertices.PROBES
         topology = vulkan_geometry.TOPOLOGIES.get(name)
         evaluation = name in vulkan_tessellation.PROBES
+        control_probe = name in vulkan_control.PROBES
         mesh = name in vulkan_mesh.PROBES
         source = row.feature.language
         scalar = name in vulkan_interpolants.NAMES and vulkan_interpolants.scalar(
@@ -1104,7 +1169,7 @@ def run(items, selection, root: Path):
             else:
                 location = (
                     0
-                    if capture or topology or evaluation
+                    if capture or topology or evaluation or control_probe
                     else _uv_location(source, language)
                 )
             profile = row.rust_profile if language == "rust" else ""
@@ -1152,6 +1217,19 @@ def run(items, selection, root: Path):
             if module and capture:
                 extra = name if name in vulkan_vertices.EXTRA else ""
                 options["capture"], reason = geometry(module.block_members, extra)
+            if module and control_probe:
+                extra = name == vulkan_control.EXTRA
+                vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
+                if not reason:
+                    observer, reason = patch_fixture(
+                        "patch-extra.tese" if extra else "patch-positions.tese",
+                        vulkan_patches.evaluation(patch_output=extra),
+                    )
+                if not reason:
+                    reader, reason = patch_fixture(
+                        "triangles-reader-4.geom", vulkan_patches.reader(4)
+                    )
+                    options["evaluation"] = (module.binary, observer, reader)
             if module and evaluation:
                 domain = vulkan_tessellation.domain(name)
                 hull = language in ("hlsl", "slang") or domain == "isolines"
@@ -1189,8 +1267,10 @@ def run(items, selection, root: Path):
                 options["geometry"] = module.binary
                 route = topology
             elif mesh:
-                vertex, fragment, route = None, helper, "mesh"
+                vertex, fragment, route = None, helper, mesh_reader.route(name)
                 options["mesh"] = module.binary
+            elif control_probe:
+                fragment, route = helper, "control"
             elif capture:
                 vertex, fragment = module.binary, helper
                 route = vulkan_vertices.route(name)

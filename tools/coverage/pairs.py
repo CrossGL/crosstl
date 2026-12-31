@@ -950,6 +950,13 @@ def run_pair(
         if (
             feature.language == source
             and partner.language == target
+            and stage == feature.stage
+            and execution.gles_viewport_pairs.accepts(checked, partner)
+        ):
+            return replace(checked, sources=(probe.source, translated))
+        if (
+            feature.language == source
+            and partner.language == target
             and vulkan_projections.partners(feature, partner)
         ):
             return runner._varying_draw(checked)

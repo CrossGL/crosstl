@@ -72,6 +72,7 @@ from .image_access_contracts import (
 from .metal_buffer_coherence import memory_helper_token
 from .metal_compare_exchange import compare_exchange_loop
 from .metal_texel_buffers import texel_buffer_component_type
+from .metal_wide_images import is_wide_texture, wide_image_call
 from .storage_image_texels import (
     leading_components_suffix,
     load_context_allowed,
@@ -471,6 +472,8 @@ class MetalTextureOperationMixin:
 
     def image_load_result_type(self, image_arg):
         # imageLoad yields four components whatever the format, as ``read`` does.
+        if is_wide_texture(self.texture_argument_resource_type(image_arg)):
+            return "ulong4"
         image_format = self.image_resource_format(image_arg)
         if image_format:
             component_kind = image_format_component_kind(image_format)
@@ -930,14 +933,32 @@ class MetalTextureOperationMixin:
             if outermost:
                 self.explicit_sampler_answers = None
 
+    def metal_wide_texture_arguments(self, func_name, args):
+        """``args`` with the 8- and 16-bit integers of a texture operation converted to ``int`` or ``uint``.
+
+        MSL offsets are ``int2``, its coordinates and levels have 32 bits in most functions, and no vector converts to
+        another by itself.
+        """
+        if self.texture_argument_resource_type(args[0] if args else None) is None:
+            return args
+        return [
+            argument if index == 0 else self.metal_wide_integer_argument(argument)
+            for index, argument in enumerate(args)
+        ]
+
     def attempt_texture_call_value(self, func_name, args):
         if not func_name:
             return None
+        args = self.metal_wide_texture_arguments(func_name, args)
         texel_buffer_call = self.metal_texel_buffers.generate_call(func_name, args)
         if texel_buffer_call is not None:
             return texel_buffer_call
 
         self.validate_texture_call_arity(func_name, args)
+        wide_call = wide_image_call(self, func_name, args)
+        if wide_call is not None:
+            return wide_call
+
         self.validate_image_resource_argument(func_name, args)
         self.validate_image_access_argument(func_name, args)
         self.validate_texture_resource_argument(func_name, args)

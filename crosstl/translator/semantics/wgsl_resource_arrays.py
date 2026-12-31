@@ -32,6 +32,7 @@ import collections
 
 from .. import ast as A
 from ..diagnostics import TranslationDiagnostic
+from ..wide_image_types import STORAGE_IMAGE_PREFIXES
 from .constant_buffers import constant_buffer_element
 from .glsl_es_block_arrays import write_block_array_elements
 from .helpers import HELPER_MARK
@@ -85,7 +86,7 @@ def _needs_variables(node):
     """Whether the generator can't declare an array of ``node`` itself: a storage image, multisampled texture, sampler."""
     name = str(getattr(node, "name", "") or "").lower()
     return (
-        name.startswith(("image", "iimage", "uimage"))
+        name.startswith(STORAGE_IMAGE_PREFIXES)
         or name.endswith("2dms")
         or name in _SAMPLERS
     )

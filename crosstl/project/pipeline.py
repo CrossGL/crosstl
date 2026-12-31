@@ -130,6 +130,7 @@ from crosstl.backend.Metal.simd_group_template_overloads import (
     library_outranks_match,
     overloads_simd_group_function,
 )
+from crosstl.backend.Metal.template_argument_kinds import explicit_arguments_fit
 from crosstl.backend.Metal.template_hiding_objects import (
     rename_template_hiding_objects,
 )
@@ -18863,6 +18864,10 @@ def _infer_plain_template_helper_matches(
 ) -> list[tuple[Any, list[str], list[tuple[str, str, bool]]]]:
     matches: list[tuple[Any, list[str], list[tuple[str, str, bool]]]] = []
     for template in candidate_templates:
+        if not explicit_arguments_fit(
+            preprocessor, template, explicit_template_arguments
+        ):
+            continue
         source_explicit_arguments = tuple(explicit_template_arguments)
         if template_argument_alias_contexts and source_explicit_arguments:
             _aliases, call_position, call_source = template_argument_alias_contexts[0]
@@ -24253,6 +24258,7 @@ def _project_template_materialization_for_artifact(
         and not stripped_diagnostic_helpers
         and len(source_instantiations) == len(all_source_instantiations)
         and not dropped_unused_callers
+        and not constrained_instantiations(preprocessor)
     ):
         return None
     # The source is parsed without preprocessing, so the materialized return-type enablers are folded to the
@@ -26978,22 +26984,38 @@ def _specialization_source_attributes(
     return sorted(attributes, key=lambda attribute: attribute[0])
 
 
+def _specialization_source_statements(source: str) -> list[tuple[int, str]]:
+    """Collect candidate statements once, including the tail of long statements."""
+    statements: list[tuple[int, str]] = []
+    start = 0
+    marker = re.compile(r"constant", re.IGNORECASE)
+    for delimiter in re.finditer(r"[;{}]", source):
+        end = delimiter.start()
+        # Keep the previous 4096-character window before each semicolon.
+        begin = max(start, end - 4096)
+        start = end + 1
+        if delimiter[0] == ";" and marker.search(source, begin, start):
+            statements.append((begin, source[begin:start]))
+    return statements
+
+
 def _specialization_statement_source(
     unit: ProjectTranslationUnit,
     source: str,
+    statements: Sequence[tuple[int, str]],
     *,
     name: str,
     used_offsets: set[int],
 ) -> _ProjectSpecializationSource:
     identifier = re.compile(rf"\b{re.escape(name)}\b")
-    for statement in re.finditer(r"[^;{}]{0,4096};", source, re.DOTALL):
-        if not identifier.search(statement.group(0)):
+    for start, statement in statements:
+        if not identifier.search(statement):
             continue
-        source_attributes = _specialization_source_attributes(statement.group(0))
+        source_attributes = _specialization_source_attributes(statement)
         if not source_attributes:
             continue
         first_start, first_end, _attribute, _spelling = source_attributes[0]
-        offset = statement.start() + first_start
+        offset = start + first_start
         if offset in used_offsets:
             continue
         used_offsets.add(offset)
@@ -27112,15 +27134,19 @@ def _project_specialization_declarations(
 ) -> tuple[list[_ProjectSpecializationDeclaration], list[ProjectDiagnostic]]:
     declarations: list[_ProjectSpecializationDeclaration] = []
     diagnostics: list[ProjectDiagnostic] = []
+    statements = None
     used_offsets: set[int] = set()
     for node, default_value, has_default in _specialization_ast_declaration_items(ast):
         attributes = _specialization_attribute_records(node)
         if not attributes:
             continue
         name = str(getattr(node, "name"))
+        if statements is None:
+            statements = _specialization_source_statements(source)
         source_context = _specialization_statement_source(
             unit,
             source,
+            statements,
             name=name,
             used_offsets=used_offsets,
         )

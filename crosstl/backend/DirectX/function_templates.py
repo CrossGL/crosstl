@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from crosstl.translator.refusals import DirectXSyntaxError
 
 from ..common_ast import FunctionCallNode, FunctionNode, ReturnNode
-from .namespaces import source_name
 
 __all__ = [
     "TemplateParameter",
@@ -289,13 +288,9 @@ def template_function_generic_prefix(codegen, func):
         return ""
     rendered = []
     for parameter in parameters:
-        if not parameter.is_type and parameter.default is not None:
-            return codegen.refuse_import(
-                f"HLSL function template '{source_name(func)}' gives the value parameter "
-                f"'{parameter.kind} {parameter.name}' a default, which CrossGL generic functions cannot express"
-            )
         if not parameter.is_type:
-            # A value parameter is substituted by the value each call names (``scale<float, 3u>``).
+            # A value parameter is substituted by the value each call names (``scale<float, 3u>``). Templates that give
+            # one a default have instances instead.
             rendered.append(parameter.name)
             continue
         if not parameter.name:
@@ -509,19 +504,24 @@ def template_call_result_raw_type(codegen, expr):
             return None
         if bindings.setdefault(expected, actual) != actual:
             return None
-    result = _type_base(codegen, primary.return_type)
-    if result not in {parameter.name for parameter in parameters}:
-        return (
-            primary.return_type
-            if not _mentions(primary.return_type, parameters)
-            else None
-        )
-    if result in bindings:
-        return bindings[result]
     for parameter in parameters:
-        if parameter.name == result:
-            return parameter.default
-    return None
+        if parameter.default is not None:
+            bindings.setdefault(parameter.name, parameter.default)
+    result = _type_base(codegen, primary.return_type)
+    if result in names:
+        return bindings.get(result)
+    mentioned = [p for p in parameters if _mentions(primary.return_type, [p])]
+    if any(parameter.name not in bindings for parameter in mentioned):
+        return None
+    returned = str(primary.return_type)
+    if mentioned:
+        # ``Opt<T>`` of ``none<uint>()`` is ``Opt<uint>``.
+        found = "|".join(re.escape(parameter.name) for parameter in mentioned)
+        returned = re.sub(
+            rf"\b(?:{found})\b", lambda word: str(bindings[word[0]]), returned
+        )
+    vector = _TEMPLATE_VECTOR.match(returned)
+    return f"{vector['element']}{vector['size']}" if vector else returned
 
 
 def _vector_element(raw_type, size):

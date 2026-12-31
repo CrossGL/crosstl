@@ -328,6 +328,7 @@ def _inputs(names, name, *, wide=False, from_es=False):
             "unsigned-division",
             "unsigned-shift",
             "integer-to-float",
+            "signed-to-unsigned",
         }:
             scalar_operators.seed(name, k, execution.THREADS)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
@@ -375,6 +376,7 @@ def scalar_words(feature):
         "unsigned-division",
         "unsigned-shift",
         "integer-to-float",
+        "signed-to-unsigned",
     ):
         (samples,), _ = _inputs(("iin",), feature.name)
         return scalar_operators.expected(feature.name, samples, execution.THREADS)

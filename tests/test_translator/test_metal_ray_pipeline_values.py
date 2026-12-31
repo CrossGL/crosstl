@@ -142,6 +142,17 @@ ENTRY_POINTS = {
     "intersection": "intersection_main",
     "callable": "callable_main",
 }
+# A library keeps the names of its shaders.
+LIBRARY_ENTRY_POINTS = {
+    "raygen": "RayGeneration",
+    "sky": "Sky",
+    "nothing": "Nothing",
+    "triangle_hit": "TriangleShade",
+    "sphere_hit": "SphereShade",
+    "any_hit": "Holes",
+    "intersection": "SphereTest",
+    "callable": "Tone",
+}
 _VECTOR = re.compile(r"\b((?:float|uint|int)[234])\(")
 _FLOAT = re.compile(r"(?<![\w.])(\d+\.\d*(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)(?![\w.])")
 
@@ -178,8 +189,8 @@ def _fill_resources(shaders):
     return " ".join(lines)
 
 
-def _dispatch(kernel):
-    """The call of the ray generation kernel for pixel ``x``, ``y``."""
+def _dispatch(entry, kernel):
+    """The call of the ray generation kernel ``entry`` for pixel ``x``, ``y``."""
     arguments = []
     for parameter in kernel.split("[[")[:-1]:
         name = re.findall(r"\w+", parameter)[-1]
@@ -191,7 +202,7 @@ def _dispatch(kernel):
             }.get(name)
             or _host_value(name)
         )
-    return f"raygen::kernel_main({', '.join(arguments)});"
+    return f"raygen::{entry}({', '.join(arguments)});"
 
 
 def _run(tmp_path, shaders, entry_points):
@@ -200,7 +211,9 @@ def _run(tmp_path, shaders, entry_points):
     if compiler is None:
         pytest.skip("clang++ is not installed")
     kernel = re.search(
-        r"kernel void\s+kernel_main\((.*?\]\])\)\s*\{", shaders["raygen"], re.S
+        rf"kernel void\s+{entry_points['raygen']}\((.*?\]\])\)\s*\{{",
+        shaders["raygen"],
+        re.S,
     )
     cpp = {name: _as_cpp(text) for name, text in shaders.items()}
     parts = ['#include "metal_on_cpu.h"']
@@ -212,7 +225,7 @@ def _run(tmp_path, shaders, entry_points):
         {name: cpp.get(name, cpp["raygen"]) for name in entry_points}
     )
     parts.append(f"#define FILL_RESOURCES {resources}")
-    parts.append(f"#define DISPATCH {_dispatch(kernel[1])}")
+    parts.append(f"#define DISPATCH {_dispatch(entry_points['raygen'], kernel[1])}")
     parts.extend(
         f"#define {name.upper()} {name}::{entry}"
         for name, entry in entry_points.items()
@@ -248,12 +261,7 @@ def test_library_traces_what_the_reference_traces(tmp_path):
     metal = crosstl.translate(
         str(FIXTURES / "pipeline.hlsl"), backend="metal", format_output=False
     )
-    entry_points = {
-        **ENTRY_POINTS,
-        "nothing": "miss_main_2",
-        "sphere_hit": "closesthit_main_2",
-    }
-    _assert_same(_run(tmp_path, {"raygen": metal}, entry_points))
+    _assert_same(_run(tmp_path, {"raygen": metal}, LIBRARY_ENTRY_POINTS))
 
 
 # The trace of the ray generation shader in two steps. A value of the hit object that is wrong spoils the pixel.
@@ -329,12 +337,7 @@ def test_hit_objects_trace_what_the_reference_traces(tmp_path):
     path = tmp_path / "pipeline.hlsl"
     path.write_text(source, encoding="utf-8")
     metal = crosstl.translate(str(path), backend="metal", format_output=False)
-    entry_points = {
-        **ENTRY_POINTS,
-        "nothing": "miss_main_2",
-        "sphere_hit": "closesthit_main_2",
-    }
-    _assert_same(_run(tmp_path, {"raygen": metal}, entry_points))
+    _assert_same(_run(tmp_path, {"raygen": metal}, LIBRARY_ENTRY_POINTS))
 
 
 GLSL_TRACE = """hitObjectEXT h;

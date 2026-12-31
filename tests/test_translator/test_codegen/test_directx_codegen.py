@@ -13978,6 +13978,31 @@ def test_hlsl_metal_multi_element_thread_array_pointer_arithmetic_escape_fails_c
     assert excinfo.value.reason == "bare-pointer-expression"
 
 
+def test_hlsl_metal_returned_thread_array_is_read_where_it_is(tmp_path):
+    shader = tmp_path / "returned_array.metal"
+    shader.write_text("""
+        #include <metal_stdlib>
+        using namespace metal;
+        thread float* leak(thread float values[4]) {
+          values[0] += 1.0f;
+          return values;
+        }
+        kernel void probe(device float* output [[buffer(0)]]) {
+          float values[4] = {5, 6, 7, 8};
+          output[0] = *leak(values);
+          output[1] = leak(values)[2];
+        }
+        """)
+    generated = crosstl.translate(str(shader), backend="directx", format_output=False)
+    steps = re.findall(r"^\s*((?:values|output)\[\d\].*;)", generated, re.MULTILINE)
+    assert steps == [
+        "values[0] += 1.0;",
+        "output[0] = values[0];",
+        "values[0] += 1.0;",
+        "output[1] = values[2];",
+    ]
+
+
 def test_hlsl_metal_multi_element_thread_array_direct_decay_escapes_fail_closed(
     tmp_path,
 ):
@@ -13999,22 +14024,6 @@ def test_hlsl_metal_multi_element_thread_array_direct_decay_escapes_fail_closed(
             """,
             "compare",
             "left",
-        ),
-        (
-            "pointer_return",
-            """
-            thread float* leak(thread float values[4]) {
-              values[0] += 0.0f;
-              return values;
-            }
-
-            kernel void probe(device float* output [[buffer(0)]]) {
-              float values[4] = {0};
-              output[0] = *leak(values);
-            }
-            """,
-            "leak",
-            "values",
         ),
     ]
 
@@ -27690,7 +27699,7 @@ def test_directx_stage_entry_name_avoids_local_helper_collision():
     assert "return PSMain(uv);" in generated_code
 
 
-def test_directx_qualified_non_graphics_entries_use_stage_specific_names():
+def test_directx_qualified_non_graphics_entries_have_names_of_their_own():
     ast = ShaderNode(
         "QualifiedAdvancedEntries",
         ExecutionModel.GRAPHICS_PIPELINE,
@@ -27723,9 +27732,9 @@ def test_directx_qualified_non_graphics_entries_use_stage_specific_names():
 
     assert "void MSMain()" in generated_code
     assert '[shader("mesh")]\nvoid MSMain_2()' in generated_code
-    assert '[shader("raygeneration")]\nvoid RayGenMain()' in generated_code
+    # A state object names the shaders of a library.
+    assert '[shader("raygeneration")]\nvoid rayEntry()' in generated_code
     assert "void meshEntry()" not in generated_code
-    assert "void rayEntry()" not in generated_code
 
 
 def test_compute_stage_emits_default_numthreads_attribute():

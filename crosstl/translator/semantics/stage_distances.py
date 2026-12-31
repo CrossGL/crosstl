@@ -20,6 +20,7 @@ from .stage_varyings import int_literal, literal_int, member_type, semantic, typ
 __all__ = [
     "distance_reads",
     "distance_sizes",
+    "distance_slots",
     "distance_writes",
     "is_distance",
     "per_vertex_element",
@@ -59,7 +60,8 @@ def is_distance(member):
     return distance_semantic(semantic(member)) is not None
 
 
-def _slots(struct, refuse):
+def distance_slots(struct, refuse):
+    """The elements of the built-in arrays that each distance member of ``struct`` holds."""
     entries = []
     for member in struct.members:
         kind, size = member_type(member), None
@@ -87,7 +89,7 @@ def distance_writes(struct, refuse):
     The part is a function of the member's value, or ``None`` for all of it.
     """
     writes = []
-    for slot in _slots(struct, refuse):
+    for slot in distance_slots(struct, refuse):
         for index in range(slot.count):
             target = _element(A.IdentifierNode(slot.builtin), slot.offset + index)
             if slot.shape == "scalar":
@@ -133,7 +135,7 @@ def distance_reads(struct, block, refuse):
 
         return read
 
-    slots = _slots(struct, refuse)
+    slots = distance_slots(struct, refuse)
     for slot in slots:
         if slot.shape == "array" and any(
             other is not slot and other.builtin == slot.builtin for other in slots

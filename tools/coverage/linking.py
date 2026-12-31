@@ -481,6 +481,13 @@ def _serve(request: Path, answers: Path) -> int:
                 out.flush()
                 continue
             extension = job.get("extension")
+            if "es_viewport" in job:
+                from . import gles_viewport_pairs
+
+                reply = gles_viewport_pairs.capture(context, api, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             if "opencl_pair" in job:
                 from . import gles_from_opencl
 

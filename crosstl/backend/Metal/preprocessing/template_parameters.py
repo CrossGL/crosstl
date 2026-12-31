@@ -11,6 +11,7 @@ from typing import (
 )
 
 from ..source_analysis_cache import memoized
+from ..template_argument_kinds import argument_kind_fits
 from ..template_argument_text import unfolded_template_argument_text
 from ..template_function_parameters import template_function_pointer_parameter
 from ..text_scanners import (
@@ -912,6 +913,9 @@ class MetalTemplateParameterMixin:
                 argument_index += variadic_count
                 continue
             if argument_index < len(template_arguments):
+                argument = template_arguments[argument_index]
+                if not argument_kind_fits(self, template, name, argument):
+                    return False
                 argument_index += 1
                 continue
             if name not in defaults:

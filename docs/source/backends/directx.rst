@@ -99,6 +99,11 @@ reads ``gl_VertexID`` alone because WebGL 2 draws take no base vertex. OpenGL ES
 and WGSL draws can have one that their shaders cannot read, so output for them
 refuses it.
 
+Texture lookups through a sampler that return integers (Metal's
+``texture2d<uint>.sample``, GLSL's ``usampler2D``) need Shader Model 6.7, so
+compile such a shader with ``ps_6_7`` or later. Reading texels by their
+coordinates has no such limit.
+
 A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
 ``gl_VertexID``, which every target, OpenGL ES and WGSL included, can express.
@@ -233,10 +238,19 @@ referenced buffers alive, in bounds and aligned as declared by the source.
 The generated HLSL uses DXC's ``vk::RawBufferLoad`` and ``vk::RawBufferStore``
 with a byte address and the alignment guaranteed at that offset. Compile
 with ``-spirv -fspv-target-env=vulkan1.2``. Aggregate accesses follow the
-declared member offsets and array and matrix strides. The profile rejects
-atomics through a buffer reference, coherent or volatile accesses and
-8-bit or 16-bit elements. Standard DirectX output continues to reject
-Vulkan buffer references.
+declared member offsets and array and matrix strides.
+
+For signed or unsigned 32-bit and 64-bit integer atomics, the generated
+HLSL calls ``Interlocked`` operations on ``vk::BufferPointer``. Add,
+minimum, maximum, bitwise AND, OR and XOR, exchange and compare-exchange
+return the previous value. Use DXC with ``vk::BufferPointer`` support
+and a Shader Model 6.6 profile. Provide naturally aligned addresses and
+enable ``shaderBufferInt64Atomics`` for 64-bit operations.
+
+GLSL atomics must use relaxed memory semantics. CrossTL rejects stronger
+ordering, coherent or volatile accesses through a reference, and 8-bit
+or 16-bit elements. Standard DirectX output continues to reject Vulkan
+buffer references.
 
 Domain Shaders without Their Hull Shader
 ----------------------------------------

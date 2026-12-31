@@ -1,0 +1,2 @@
+- Metal aliases of enumerations (`using Mode = Shared::Mode;`, `Mode::Add`) translate, also in namespaces, structures and blocks.
+- A Metal constant with the name of an enumeration of a namespace (`constant Shared::Mode Mode = ...;`) keeps the type and the values apart.

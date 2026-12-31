@@ -1,4 +1,4 @@
-"""Check the mesh interface and prove the one-workgroup triangle draw is bounded."""
+"""Check the mesh interface and prove each workgroup emits at most one triangle."""
 
 import math
 import re
@@ -10,6 +10,15 @@ PROBES = {
     "mesh": "stage",
     "mesh-per-primitive-output": "graphics",
     "mesh-primitive-id": "graphics",
+    "mesh-layer": "graphics",
+    "mesh-viewport-index": "graphics",
+    "mesh-workgroup-id": "graphics",
+}
+_PRIMITIVE_ROLE = {
+    "mesh-per-primitive-output": "Color",
+    "mesh-primitive-id": "PrimitiveId",
+    "mesh-layer": "Layer",
+    "mesh-viewport-index": "ViewportIndex",
 }
 _NAMED = {"crossgl", "hlsl", "slang"}
 _MODES = [
@@ -88,7 +97,7 @@ def _block(element, definitions, decorations, members, per_primitive):
             if target not in per_primitive:
                 raise InterfaceChanged("Missing per-primitive mesh member")
             per_primitive.remove(target)
-    return names[0]
+    return names
 
 
 def _outputs(
@@ -98,16 +107,18 @@ def _outputs(
     from tests.conformance.interface import InterfaceChanged
 
     needed = {"Position", "PrimitiveTriangleIndicesEXT"}
-    if name != "mesh":
-        needed.add("PrimitiveId" if name == "mesh-primitive-id" else "Color")
+    primitive = _PRIMITIVE_ROLE.get(name)
+    if primitive:
+        needed.add(primitive)
     writes = {}
+    group = None
     for key, (op, args) in definitions.items():
         if op != "OpVariable" or args[1] == "Function":
             continue
         pointer, storage = args[:2]
         if (
             key not in interface
-            or storage not in ("Output", "Private")
+            or storage not in ("Output", "Private", "Input")
             or len(args) != 2
         ):
             raise InterfaceChanged(
@@ -116,6 +127,18 @@ def _outputs(
         interface.remove(key)
         array = definitions[pointer][1][1]
         opcode, fields = definitions[array]
+        if storage == "Input":
+            if (
+                name != "mesh-workgroup-id"
+                or group is not None
+                or decorations.pop(key, []) != ["BuiltIn", "WorkgroupId"]
+                or opcode != "OpTypeVector"
+                or fields[1:] != ["3"]
+                or definitions[fields[0]] != ("OpTypeInt", ["32", "0"])
+            ):
+                raise InterfaceChanged("Expected only one uint3 mesh WorkgroupId")
+            group = key
+            continue
         if opcode != "OpTypeArray":
             raise InterfaceChanged("Expected mesh output arrays")
         element, length = fields
@@ -128,7 +151,12 @@ def _outputs(
             continue
         block = definitions[element][0] == "OpTypeStruct"
         if block:
-            role = _block(element, definitions, decorations, members, per_primitive)
+            # glslang includes all built-in fields in gl_MeshPerPrimitiveEXT.
+            # Only the member named by this probe can supply the observed value.
+            names = _block(element, definitions, decorations, members, per_primitive)
+            role = primitive if names == _PRIMITIVE else "Position"
+            if role not in names:
+                raise InterfaceChanged("Unexpected mesh primitive block")
         else:
             tag = decorations.pop(key, [])
             if tag == ["Location", str(location)]:
@@ -137,7 +165,7 @@ def _outputs(
                 role = tag[1]
             else:
                 raise InterfaceChanged("Unexpected mesh primitive location")
-            if role in ("PrimitiveId", "Color"):
+            if role in _PRIMITIVE_ROLE.values():
                 if (key,) not in per_primitive:
                     raise InterfaceChanged("Missing per-primitive mesh output")
                 per_primitive.remove((key,))
@@ -145,27 +173,35 @@ def _outputs(
                 element, definitions
             ):
                 raise InterfaceChanged("Expected four float mesh components")
-            if role == "PrimitiveId" and definitions[element] not in vertices._INT:
-                raise InterfaceChanged("Expected a 32-bit primitive ID")
+            if role in _PRIMITIVE and definitions[element] not in vertices._INT:
+                raise InterfaceChanged("Expected a 32-bit mesh primitive output")
         if role not in needed or count != (3 if role == "Position" else 1):
             raise InterfaceChanged("Unexpected mesh output or array size")
         needed.remove(role)
         for index in range(count):
-            writes[key, (index, 0) if block else (index,)] = role
+            path = (index, names.index(role)) if block else (index,)
+            writes[key, path] = role
     if interface or needed or decorations or members or per_primitive:
         raise InterfaceChanged("Incomplete or additional mesh interface")
-    return writes
+    return writes, group
 
 
-def _value(role, value, definitions):
+def _value(role, value, definitions, group_x):
     if role == "PrimitiveTriangleIndicesEXT":
         indices = [_int(i, definitions) for i in _values(value, definitions)]
         if len(indices) != 3 or not all(0 <= index < 3 for index in indices):
             raise IndirectOutput("Mesh indices must select the three supplied vertices")
     elif role == "PrimitiveId":
         _int(value, definitions)
+    elif role in ("Layer", "ViewportIndex"):
+        if _int(value, definitions) not in (0, 1):
+            raise IndirectOutput(
+                "Mesh output must select an available layer or viewport"
+            )
     else:
-        for key in _values(value, definitions):
+        for component, key in enumerate(_values(value, definitions)):
+            if component == 0 and key in group_x:
+                continue
             op, args = definitions[key]
             # spirv-dis writes infinities and NaNs as hexadecimal literals.
             if (
@@ -176,21 +212,99 @@ def _value(role, value, definitions):
                 raise IndirectOutput("Expected finite literal mesh output components")
 
 
-def _writes(text, entry_id, definitions, writes):
+class _WorkgroupId:
+    """Trace only loads and component reads of this workgroup's three uints.
+
+    DXC forwards a local copy to its one unconditional call. Direct SPIR-V
+    may use the same copy in the entry function. No array index or primitive
+    output can depend on this value.
+    """
+
+    def __init__(self, slot, arguments, converter):
+        self.converter = converter
+        self.temporary = None
+        self.arguments = arguments
+        self.vectors = {slot}
+        self.components = set()
+        self.loads = set()
+        self.scalars = set()
+        self.coordinates = set()
+
+    def consume(self, key, op, args, definitions):
+        if op == "OpFunctionParameter" and self.arguments.get(key) in self.vectors:
+            self.vectors.add(key)
+        elif op == "OpLoad" and args[1] in self.vectors:
+            self.loads.add(key)
+        elif op == "OpStore" and args[1] in self.loads:
+            target, variable = definitions[args[0]]
+            if (
+                target != "OpVariable"
+                or variable[1:] != ["Function"]
+                or args[0] in self.vectors
+            ):
+                raise IndirectOutput("Expected one direct copy of mesh WorkgroupId")
+            self.vectors.add(args[0])
+        elif (
+            op in ("OpAccessChain", "OpInBoundsAccessChain") and args[1] in self.vectors
+        ):
+            if len(args) != 3 or not 0 <= _int(args[2], definitions) < 3:
+                raise IndirectOutput("Mesh workgroup component is out of bounds")
+            self.components.add(key)
+        elif op == "OpLoad" and args[1] in self.components:
+            self.scalars.add(key)
+        elif op == "OpCompositeExtract" and args[1] in self.loads:
+            if len(args) != 3 or args[2] not in ("0", "1", "2"):
+                raise IndirectOutput("Mesh workgroup component is out of bounds")
+            self.scalars.add(key)
+        elif self.converter and op == "OpStore" and args[1] in self.scalars:
+            target, variable = definitions[args[0]]
+            if target != "OpVariable" or variable[1:] != ["Function"] or self.temporary:
+                raise IndirectOutput(
+                    "Expected one local copy of the workgroup component"
+                )
+            self.temporary = args[0]
+        elif (
+            self.converter
+            and op == "OpFunctionCall"
+            and args[1:] == [self.converter, self.temporary]
+        ):
+            self.coordinates.add(key)
+            self.converter = None
+        elif op == "OpConvertUToF" and args[1] in self.scalars:
+            self.coordinates.add(key)
+        else:
+            return False
+        return True
+
+
+def _writes(text, entry_id, definitions, writes, group, language):
     """Accept straight-line bodies, including DXC's single unconditional forwarding call."""
     bodies = dict(
         re.findall(
             r"^\s*(%\w+) = OpFunction [^\n]*\n(.*?)OpFunctionEnd", text, re.M | re.S
         )
     )
+    body = bodies[entry_id]
+    arguments = {}
+    converter = None
+    call = re.search(r"^.*= OpFunctionCall %\w+ (%\w+)(.*)$", body, re.M)
+    if call:
+        target = bodies[call[1]]
+        params = re.findall(r"^\s*(%\w+) = OpFunctionParameter ", target, re.M)
+        arguments = dict(zip(params, call[2].split()))
+        body = body[: call.start()] + target + body[call.end() :]
+        # DXC at -O0 keeps the generated uint-to-float conversion out of line.
+        # The mesh wrapper and output stores must still be straight-line code.
+        if group and language == "hlsl" and len(bodies) == 3 and call[1] != entry_id:
+            from . import vulkan_mesh_conversion
+
+            (converter,) = bodies.keys() - {entry_id, call[1]}
+            vulkan_mesh_conversion.check(bodies.pop(converter), definitions)
     for function in bodies.values():
         if function.count("OpLabel") != 1 or function.count("OpReturn") != 1:
             raise IndirectOutput("Expected a single block for each mesh function")
-    body = bodies[entry_id]
-    call = re.search(r"^.*= OpFunctionCall %\w+ (%\w+).*$", body, re.M)
-    if call:
-        body = body[: call.start()] + bodies[call[1]] + body[call.end() :]
-    # Only direct literal stores are valid. Private shadow arrays written
+    ids = _WorkgroupId(group, arguments, converter) if group else None
+    # Only complete direct stores are valid. Private shadow arrays written
     # alongside an output are checked for bounds but do not count as outputs.
     started = False
     for line in body.splitlines():
@@ -198,6 +312,8 @@ def _writes(text, entry_id, definitions, writes):
         if not words:
             continue
         op, *args = words[2:] if words[0].startswith("%") else words
+        if ids and ids.consume(words[0], op, args, definitions):
+            continue
         if op in (
             "OpLabel",
             "OpReturn",
@@ -234,20 +350,24 @@ def _writes(text, entry_id, definitions, writes):
             if chain not in ("OpAccessChain", "OpInBoundsAccessChain"):
                 raise IndirectOutput("Expected indexed mesh writes")
             pointer = access[1]
-            if definitions[pointer][1][1] == "Private":
+            target, variable = definitions[pointer]
+            if target == "OpVariable" and variable[1] == "Private":
                 continue
             indices = tuple(_int(i, definitions) for i in access[2:])
             role = writes.pop((pointer, indices), None)
             if not role:
                 raise IndirectOutput("Repeated or unexpected mesh write")
-            _value(role, value, definitions)
+            varying = ids and role == "Position" and indices[0] == 1
+            _value(role, value, definitions, ids.coordinates if varying else ())
         else:
             raise IndirectOutput("Expected unconditional mesh output stores")
+    if ids and ids.converter:
+        raise IndirectOutput("Expected one call to the mesh conversion")
     if writes:
         raise IndirectOutput("Missing a complete mesh output write")
 
 
-def entry(text, name, location):
+def entry(text, name, location, *, language=""):
     """Check only the validated canonical module about to be submitted."""
     from tests.conformance.interface import InterfaceChanged
 
@@ -268,7 +388,7 @@ def entry(text, name, location):
             if [_int(i, definitions) for i in _values(key, definitions)] != [1, 1, 1]:
                 raise IndirectOutput("Expected a single mesh invocation")
             del decorations[key]
-    required = _outputs(
+    required, group = _outputs(
         name,
         location,
         set(slots.split()),
@@ -277,5 +397,5 @@ def entry(text, name, location):
         members,
         per_primitive,
     )
-    _writes(text, entry_id, definitions, required)
+    _writes(text, entry_id, definitions, required, group, language)
     return symbol

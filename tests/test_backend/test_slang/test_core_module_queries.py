@@ -68,16 +68,32 @@ RWStructuredBuffer<unorm float> f;
 
 SPELLING_VALUES = [5, 5, 7, 4, 1084227584, 7]
 
+# In a generic function slangc gives a truth value four bytes, elsewhere one.
+SIZES = """struct D { float a; uint2 b; half c; bool d; }
+struct Block<T, let N : int> { T v[N]; uint bytes() { return sizeof(T) * N; } }
+uint both<T>() { return sizeof(T) + 100 * alignof(T); }
+int quotient<T>(T a) { return -9 / sizeof(T); }
+RWStructuredBuffer<int> o;
+[shader("compute")][numthreads(1, 1, 1)] void main() {
+    D d; bool3 t = false; Block<float3, 2> b; b.v[0] = 1;
+    o[0] = sizeof(d); o[1] = sizeof(t); o[2] = sizeof(half3x3); o[3] = both<D>(); o[4] = both<bool>();
+    o[5] = quotient(1.5f); o[6] = quotient(uint3(1)); o[7] = b.bytes() + int(b.v[0].x); o[8] = -9 / alignof(half);
+    o[9] = sizeof(d.b) + 10 * sizeof(bool);
+}
+"""
+
+SIZE_VALUES = [15, 3, 18, 420, 404, -2, 0, 25, -4, 18]
+
 
 @pytest.mark.parametrize("target", ["spirv", "opengl", "directx", "slang"])
 @pytest.mark.parametrize(
     "source, expected",
-    [(QUERIES, QUERY_VALUES), (SPELLINGS, SPELLING_VALUES)],
-    ids=["queries", "spellings"],
+    [(QUERIES, QUERY_VALUES), (SPELLINGS, SPELLING_VALUES), (SIZES, SIZE_VALUES)],
+    ids=["queries", "spellings", "sizes"],
 )
 def test_values_match_slangc(tmp_path, target, source, expected):
     words, *_ = _results(tmp_path, target, source, ".slang", [[0] * 64] * 4)
-    assert list(words[: len(expected)]) == expected
+    assert list(words[: len(expected)]) == [value % 2**32 for value in expected]
 
 
 def _translated(tmp_path, source, target):
