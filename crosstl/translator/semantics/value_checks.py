@@ -28,8 +28,10 @@ from .initializer_shapes import (
     refuse_initializer_shape_mismatches,
 )
 from .lane_reads import type_spelling
+from .scalar_swizzles import _COMPONENT_NAMES, _positions, _swizzle_parts
 from .scoped_walk import parameter_type
 
+_SWIZZLE_LETTERS = frozenset("".join(_COMPONENT_NAMES))
 _COMPONENT_OPS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 _ASSIGNMENTS = {"="} | {op + "=" for op in _COMPONENT_OPS}
 
@@ -122,6 +124,30 @@ class InvalidConversionError(TranslationDiagnostic):
             )
         super().__init__(
             f"cannot implicitly convert '{self.source_type}' to '{self.target_type}' {where}",
+            target=target,
+        )
+
+
+class InvalidSwizzleError(TranslationDiagnostic):
+    """A vector selector names missing lanes or writes one lane twice."""
+
+    code = CODE_PREFIX + "crossgl-invalid-swizzle"
+
+    def __init__(self, node, selector, vector, reason, target):
+        self.source_location = getattr(node, "source_location", None)
+        self.selector = selector
+        self.vector_width = vector.lanes
+        self.swizzle_reason = reason
+        detail = {
+            "out-of-range": f"the vector has only {vector.lanes} components",
+            "mixed-components": (
+                "the component names must come from a single set (xyzw, rgba or stpq)"
+            ),
+            "too-many-components": "a swizzle selects at most four components",
+            "repeated-write": "a write cannot select the same component twice",
+        }[reason]
+        super().__init__(
+            f"invalid swizzle '.{selector}' on '{_type_name(vector)}' because {detail}",
             target=target,
         )
 
@@ -313,7 +339,27 @@ class _CheckedValues(ShapeWalker):
                 if result
                 else declared_shape(function.return_type)
             )
-            super().run(function, stage)
+            try:
+                super().run(function, stage)
+            except InvalidSwizzleError:
+                # A malformed stage input can make a valid component look
+                # missing. Report the interface error first, for example a
+                # float2 SV_DomainLocation on a triangular patch.
+                if (
+                    self.target == "slang"
+                    and stage is not None
+                    and stage.entry_point is function
+                    and function.parameters
+                ):
+                    from ..codegen.slang_codegen import SlangCodeGen
+
+                    validator = SlangCodeGen()
+                    validator.validate_slang_stage_parameter_semantics(
+                        validator.get_stage_name(stage.stage),
+                        function.parameters,
+                        function=function,
+                    )
+                raise
 
     def _vector(self, value):
         source = self._operand(value)
@@ -368,6 +414,7 @@ class _CheckedValues(ShapeWalker):
                 self.result, node.value, f"in return from '{self.function.name}'"
             )
         elif isinstance(node, A.AssignmentNode) and node.operator in _ASSIGNMENTS:
+            self._check_swizzle(node.target, writing=True)
             if node.operator in {"*=", "+=", "-=", "/="}:
                 # A compound assignment stores the result of the operation.
                 # For example, v *= m can produce a vector of the original width.
@@ -383,10 +430,54 @@ class _CheckedValues(ShapeWalker):
                 node.value,
                 "in assignment",
             )
+        elif isinstance(node, (A.MemberAccessNode, A.SwizzleNode)):
+            self._check_swizzle(node)
+        elif isinstance(node, A.UnaryOpNode) and node.op in {"++", "--"}:
+            self._check_swizzle(node.operand, writing=True)
         elif isinstance(node, A.BinaryOpNode) and node.operator in _COMPONENT_OPS:
             self._check_arithmetic(node)
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
+
+    def _repeated_write(self, value, positions):
+        # point.xxy.xy writes x twice, but point.xxy.xz writes x and y.
+        # Follow only selectors on vectors. A field named rr can itself
+        # hold a vector whose two components are independent.
+        if len(positions) < 2:
+            return False
+        while len(set(positions)) == len(positions):
+            base, selector = _swizzle_parts(value)
+            inner = _positions(selector)
+            if not inner or max(positions) >= len(inner) or not self._vector(base):
+                return False
+            positions = [inner[p] for p in positions]
+            value = base
+        return True
+
+    def _check_swizzle(self, node, *, writing=False):
+        value, selector = _swizzle_parts(node)
+        if (
+            not isinstance(selector, str)
+            or not selector
+            or not _SWIZZLE_LETTERS.issuperset(selector)
+        ):
+            return
+        positions = _positions(selector)
+        if writing:
+            if not positions or not self._repeated_write(value, positions):
+                return
+            reason = "repeated-write"
+        elif positions is None:
+            reason = "too-many-components" if len(selector) > 4 else "mixed-components"
+        elif max(positions) < 2:
+            return
+        else:
+            reason = "out-of-range"
+        # Struct fields can have any of these names. Only a known vector
+        # width establishes a violation, even for an apparent swizzle.
+        vector = self._vector(value)
+        if vector and (reason != "out-of-range" or max(positions) >= vector.lanes):
+            raise InvalidSwizzleError(node, selector, vector, reason, self.target)
 
     def _check_matrix_operands(self, node):
         # Component inference alone cannot represent a rectangular matrix.
