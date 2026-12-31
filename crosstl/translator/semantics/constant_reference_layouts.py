@@ -18,11 +18,11 @@ a stage entry into one: ``constant Params& params @buffer(2)`` becomes
 with the parameter's attributes, and the parameter is removed. The block holds exactly one ``Params`` at byte 0, so
 its bytes are the buffer's, and every ``params.member`` read in the entry and its callees reads the block member of
 the same name. Two entries share one block when they declare the same parameter. Where the parameters share a name but
-not a type or binding, the later entry's block and its references are renamed to ``<entry>_<name>``. HLSL output
-declares the other entries' resources at module level too, so there a block is renamed where one of those has its
-name. A block of one
-compute entry is marked with it, so that generators let another entry use its slot. A marked reference parameter of a function that is not a stage entry, and a marked parameter
-the function writes through, raise :class:`ConstantReferenceLayoutError`.
+not a type or binding, the later entry's block and its references are renamed to ``<entry>_<name>``. HLSL and SPIR-V
+output declare the other entries' resources at module level too, so there a block is renamed where one of those has its
+name. A block of one compute entry is marked with it, so that generators let another entry use its slot. A marked
+reference parameter of a function that is not a stage entry, and a marked parameter the function writes through, raise
+:class:`ConstantReferenceLayoutError`.
 
 Rust output reads a reference without a layout as std140 through the target's own structure, whose vectors of two and
 three components are aligned to their component. One whose members that moves is marked ``std140`` and becomes a block.
@@ -56,6 +56,7 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+_ONE_NAMESPACE = HLSL_TARGETS | {"vulkan", "spirv"}
 _BINDING_ATTRIBUTES = frozenset({"binding", "buffer", "sampler", "texture"})
 TARGETS = HLSL_TARGETS | {
     "opengl",
@@ -270,7 +271,9 @@ def hoist_constant_reference_layouts(program, target) -> int:
     taken = _module_names(program)
     compute = _compute_entries(program)
     declared = (
-        _resources_left_in_place(program, hoisted) if target in HLSL_TARGETS else set()
+        _resources_left_in_place(program, hoisted)
+        if target in _ONE_NAMESPACE
+        else set()
     ) | _module_values(program)
     blocks = {}
     for function, parameter, _layout in hoisted:

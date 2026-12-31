@@ -144,7 +144,7 @@ shader S {
     assert compiled is None or compiled == slots
 
 
-def test_a_resource_named_like_a_function_is_renamed(tmp_path):
+def test_a_function_named_like_a_resource_is_renamed(tmp_path):
     source = METAL + """
 float scale(float x) { return x * 2.0; }
 kernel void first(const device float* a [[buffer(1)]], device float* o [[buffer(0)]]) { o[0] = scale(a[0]); }
@@ -152,8 +152,9 @@ kernel void second(const device float* scale [[buffer(1)]], device float* o [[bu
 """
     code = _translate(tmp_path, source)
     slots = {name: slot for name, (slot, _register) in _slots(code).items()}
-    assert slots == {"a": 1, "o": 0, "second_scale": 1}
-    assert "= scale(a.Load(0))" in code and "= second_scale.Load(0)" in code
+    # The host finds the buffer by its own name.
+    assert slots == {"a": 1, "o": 0, "scale": 1}
+    assert "= scale_fn(a.Load(0))" in code and "= scale.Load(0)" in code
     _compiled_slots(tmp_path, code)
 
 

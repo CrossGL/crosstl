@@ -71,6 +71,7 @@ _TARGETS = frozenset(
         "mojo",
     }
 )
+_HLSL = frozenset({"directx", "hlsl"})
 # CrossGL output keeps the names.
 _NAMING = frozenset({"cgl", "crossgl", ""})
 _NAME = re.compile(r"(int|uint|bool)([2-4])x([2-4])")
@@ -78,12 +79,14 @@ _BFLOAT_NAME = re.compile(
     r"bfloat(?:16)?([2-4])x([2-4])|matrix<bfloat(?:16(?:_t)?)?,([2-4]),([2-4])>"
 )
 _NATIVE = re.compile(r"(d?)mat([2-4])(?:x([2-4]))?|(float|double)([2-4])x([2-4])")
+_HALF = re.compile(r"f16mat([2-4])(?:x([2-4]))?|(?:float16|half)([2-4])x([2-4])")
 _LOCAL = re.compile(r"(?<![.\w])([a-pr])\b")
 _KINDS = {
     "bool": "b",
     "int": "i",
     "uint": "u",
     "bfloat16": "h",
+    "float16": "e",
     "float": "f",
     "double": "d",
 }
@@ -93,10 +96,12 @@ _VECTORS = {
     "i": "ivec",
     "u": "uvec",
     "h": "bfloat16vec",
+    "e": "f16vec",
     "f": "vec",
     "d": "dvec",
 }
-_RANK = "biuhfd"
+_NATIVE_PREFIXES = {"e": "f16", "f": "", "d": "d"}
+_RANK = "biuhefd"
 _ARITHMETIC = {
     "+": "add",
     "-": "sub",
@@ -150,7 +155,7 @@ class _Shape:
 
     @property
     def is_native(self):
-        return self.is_matrix and self.kind in "fd"
+        return self.is_matrix and self.kind in _NATIVE_PREFIXES
 
     @property
     def column(self):
@@ -185,7 +190,7 @@ class _Shape:
 
     @property
     def native(self):
-        return f"{'d' if self.kind == 'd' else ''}mat{self.columns}x{self.rows}"
+        return f"{_NATIVE_PREFIXES[self.kind]}mat{self.columns}x{self.rows}"
 
     @property
     def result(self):
@@ -239,6 +244,16 @@ def native_matrix_shape(name):
         return _Shape(_KINDS[match[4]], int(match[5]), int(match[6]))
     columns = int(match[2])
     return _Shape("d" if match[1] else "f", int(match[3] or columns), columns)
+
+
+def _half_matrix_shape(name):
+    """The shape of a matrix of 16-bit floats, which only converts from the matrices of this module."""
+    match = _HALF.fullmatch(str(name or ""))
+    if match is None:
+        return None
+    if match[3]:
+        return _Shape("e", int(match[3]), int(match[4]))
+    return _Shape("e", int(match[2] or match[1]), int(match[1]))
 
 
 def _type_shape(node):
@@ -341,10 +356,12 @@ class MatrixWalker(ScopedWalker):
             if known is not (function.parameters or known):
                 self.parameters[function.name] = None
         self.returned = None
+        self.own_parameters = frozenset()
 
     # Walking ----------------------------------------------------------------------------------------------------
     def run(self, function, stage):
         self.returned = self.type_shape(getattr(function, "return_type", None))
+        self.own_parameters = {p.name for p in function.parameters or []}
         super().run(function, stage)
 
     def _walk(self, node):
@@ -359,6 +376,8 @@ class MatrixWalker(ScopedWalker):
             if isinstance(node, A.ExpressionStatementNode):
                 child = self.step(child)
             replacement = self.rewritten(child)
+            if isinstance(node, A.ExpressionStatementNode):
+                replacement = self.stored(replacement)
             if replacement is not get_child(node, field, key):
                 set_child(node, field, key, replacement)
         if isinstance(node, A.VariableNode):
@@ -378,6 +397,32 @@ class MatrixWalker(ScopedWalker):
             one = A.LiteralNode(1, A.PrimitiveType("int"))
             return A.AssignmentNode(node.operand, one, f"{node.op[0]}=")
         return node
+
+    def stored(self, node):
+        """The statement ``m = value`` for a reference ``m``, as a call that stores each column in HLSL.
+
+        The HLSL generator reads the assignment of a parameter that is an array as one of a pointer.
+        """
+        if (
+            self.target not in _HLSL
+            or not isinstance(node, A.AssignmentNode)
+            or node.operator != "="
+            or not isinstance(node.target, A.IdentifierNode)
+            or node.target.name not in self.own_parameters
+        ):
+            return node
+        shape = self.matrix(node.target)
+        if shape is None or shape.is_native:
+            return node
+        name = f"{PREFIX}store_{shape.tag}"
+        if name not in self.definitions:
+            columns = "\n".join(
+                f"    cgl_a[{index}] = cgl_b[{index}];"
+                for index in range(shape.columns)
+            )
+            parameters = f"inout {shape.parameter('cgl_a')}, {shape.parameter('cgl_b')}"
+            self.definitions[name] = f"void {name}({parameters}) {{\n{columns}\n}}"
+        return call(name, [node.target, node.value])
 
     def declare(self, node):
         wanted = self.type_shape(node.var_type)
@@ -827,9 +872,11 @@ class MatrixWalker(ScopedWalker):
         ordered = name in _NATIVE_COMPARISONS and any(map(self.matrix, arguments))
         if not ordered and not self.integer(*arguments):
             return node
-        native = native_matrix_shape(name)
+        native = native_matrix_shape(name) or _half_matrix_shape(name)
         if native is not None and len(arguments) == 1:
             return self.converted(arguments[0], native)
+        if name in self.scope.structs or name in _READS_AND_WRITES:
+            return node
         shapes = [self.shape(argument, name) for argument in arguments]
         if name in ("any", "all") and len(arguments) == 1:
             (shape,) = shapes
@@ -868,8 +915,6 @@ class MatrixWalker(ScopedWalker):
                 for index in range(size.columns)
             ]
             return self.helper(name, result, shapes, columns, arguments)
-        if name in self.scope.structs or name in _READS_AND_WRITES:
-            return node
         return self.refuse(f"there is no form of '{name}' for it")
 
     def bits(self, name, shape, arguments):

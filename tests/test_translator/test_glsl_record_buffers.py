@@ -159,9 +159,9 @@ def test_hlsl_uses_only_each_entrys_own_storage_argument(tmp_path, monkeypatch, 
     class Inspected(Exception):
         pass
 
-    def check(program, target):
+    def check(program, target, *entries):
         assert target == "directx"
-        assert not choose(program, target)
+        assert not choose(program, target, *entries)
         raise Inspected
 
     monkeypatch.setattr(translator, "needs_word_views", check)
@@ -187,8 +187,8 @@ def test_a_mixed_file_keeps_the_ordinary_form(tmp_path, monkeypatch, other):
     choose = translator.needs_word_views
     seen = []
 
-    def check(program, target):
-        selected = choose(program, target)
+    def check(program, target, *entries):
+        selected = choose(program, target, *entries)
         seen.append(selected)
         return selected
 

@@ -58,7 +58,16 @@ def bitwise(language=""):
     )
 
 
-def _outputs(language, body, fields):
+def negation(body, language=""):
+    # Keep the original checksum, including d == b. The three extra words
+    # reveal all of b and c even if b and d are corrupted identically.
+    fields = ("b & 16777215u", "c & 16777215u", "(b >> 24u) | ((c >> 24u) << 8u)")
+    if language in ("rust", "mojo"):
+        fields = tuple(field.replace("u", "") for field in fields)
+    return _outputs(language, body, fields, start=1)
+
+
+def _outputs(language, body, fields, start=0):
     cast = {
         "opencl": "(float)({})",
         "cuda": "(float)({})",
@@ -67,7 +76,7 @@ def _outputs(language, body, fields):
         "mojo": "Float32({})",
     }.get(language, "float({})")
     suffix = "" if language in ("rust", "mojo") else "u"
-    for i, field in enumerate(fields):
+    for i, field in enumerate(fields, start):
         if i and language == "webgl":
             # The fragment wrapper projects these locals into the other channels.
             target = f"float witness{i}"
