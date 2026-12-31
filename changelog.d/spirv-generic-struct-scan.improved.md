@@ -1,0 +1,1 @@
+- Skip a scan of the entire program when SPIR-V output has no generic structures to specialize.

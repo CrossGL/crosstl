@@ -14,6 +14,14 @@ import textwrap
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
+from crosstl.translator import parse
+from crosstl.translator.codegen import spirv_module_phases
+from crosstl.translator.codegen.SPIRV_codegen import VulkanSPIRVCodeGen
+from crosstl.translator.codegen.spirv_generic_structs import (
+    materialize_generic_struct_instance,
+)
+from tests.kernel_value_helpers import kernel_values
 from tests.spirv_friendly_names import friendly_spirv
 
 PROGRAM = textwrap.dedent("""
@@ -129,6 +137,70 @@ def test_spirv_declares_one_structure_per_instance(tmp_path):
     assert "%Pair_float = OpTypeStruct %Box_float %float" in output
     assert "%Ring_float_4 = OpTypeStruct %_arr_float_int_4 %uint" in output
     assert "Unknown type" not in output
+
+
+def test_spirv_keeps_float_and_integer_instances_separate(tmp_path):
+    values, counts = kernel_values(
+        tmp_path,
+        PROGRAM,
+        "vulkan",
+        [
+            ("f", [101.0, -134.25, 103.125, 104.25]),
+            ("i", [-23, 1_000_003, -2_147_483_648, 2_147_483_647]),
+        ],
+        1,
+        suffix=".cgl",
+    )
+    # The pair adds the original float to its double. Only the nested
+    # integer box contributes to the second buffer.
+    assert list(values) == [-402.75, -134.25, 103.125, 104.25]
+    assert list(counts) == [2_000_006, 1_000_003, -2_147_483_648, 2_147_483_647]
+
+
+def test_spirv_skips_the_parameter_scan_without_generic_structures(monkeypatch):
+    def unexpected(program):
+        pytest.fail("An ordinary structure needs no generic instance")
+
+    monkeypatch.setattr(
+        spirv_module_phases, "collect_generic_parameter_names", unexpected
+    )
+    program = parse("""
+        shader main {
+            struct Pair { int first; int second; }
+            generic<T> T twice(T x) { return x + x; }
+            compute {
+                buffer int* results;
+                void main() { results[0] = twice(3); }
+            }
+        }
+    """)
+    generator = VulkanSPIRVCodeGen()
+    generator.begin_spirv_module(program)
+    assert "Pair" in generator.struct_declarations
+
+
+def test_spirv_checks_open_arguments_of_a_nested_structure_in_a_repeated_stage():
+    box = A.StructNode("Box", [], generic_params=[A.GenericParameterNode("T")])
+    wrapper = A.StructNode("Outer", [box])
+    function = A.FunctionNode(
+        "later",
+        A.PrimitiveType("void"),
+        [],
+        generic_params=[A.GenericParameterNode("U")],
+    )
+    compute = A.ShaderStage.COMPUTE
+    program = A.ShaderNode("main", A.ExecutionModel.COMPUTE_KERNEL)
+    program.stages.append(compute, A.StageNode(compute, None, local_structs=[wrapper]))
+    program.stages.append(
+        compute, A.StageNode(compute, None, local_functions=[function])
+    )
+    generator = VulkanSPIRVCodeGen()
+    generator.begin_spirv_module(program)
+    names = generator.program_generic_parameter_names
+    assert materialize_generic_struct_instance(generator, "Box<Pair<U>>", names) is None
+    assert (
+        materialize_generic_struct_instance(generator, "Box<int>", names) == "Box_int"
+    )
 
 
 @pytest.mark.parametrize(
