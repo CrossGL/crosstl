@@ -158,3 +158,58 @@ def test_rewriting_nested_struct_copies_updates_both_assignment_aliases():
     assert unwrap_struct_copies(program) == 3
     assert local.initial_value is value
     assert assignment.value is assignment.right is rhs
+
+
+def test_slot_visitors_can_opt_in_to_childless_calls():
+    program = parse("shader K { void read() {} }")
+    call = A.FunctionCallNode("notify", [])
+    program.functions[0].body = A.BlockNode([call])
+    seen = []
+
+    class Reader(ScopedWalker):
+        def visit_slots(self, node, slots):
+            seen.append((node, slots))
+
+    reader = Reader(program)
+    reader.run_program()
+    assert seen == [(program.functions[0].body, [("statements", 0)])]
+    reader.visit_empty_slots = True
+    seen.clear()
+    reader.run_program()
+    assert seen == [(call, []), (program.functions[0].body, [("statements", 0)])]
+
+
+def test_read_only_step_visitors_take_one_snapshot_per_visit(monkeypatch):
+    from crosstl.translator.semantics import (
+        call_argument_order,
+        kept_subscripts,
+        scoped_walk,
+        value_steps,
+    )
+
+    program = parse("shader K { void read(int i) {} }")
+    call = A.FunctionCallNode("f", [])
+    # Both arguments are the same object. The call also has an ``args`` alias.
+    outer = A.FunctionCallNode("g", [call, call])
+    local = A.VariableNode("x", A.PrimitiveType("int"), outer)
+    body = A.BlockNode([local])
+    program.functions[0].body = body
+    snapshot = scoped_walk.child_slot_list
+    visits, calls = [], []
+
+    def record(node):
+        visits.append(node)
+        return snapshot(node)
+
+    def visit_call(self, node):
+        calls.append(node)
+
+    for module in (scoped_walk, value_steps, kept_subscripts):
+        monkeypatch.setattr(module, "child_slot_list", record, raising=False)
+    monkeypatch.setattr(value_steps.ValueStepTypes, "visit_call", visit_call)
+    for visitor in (kept_subscripts._Repeated, call_argument_order._Reordered):
+        visits.clear()
+        calls.clear()
+        visitor(program, "directx").run_program()
+        assert visits == [body, local, outer, call, call]
+        assert calls == [call, call, outer]
