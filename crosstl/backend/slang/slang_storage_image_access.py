@@ -85,10 +85,10 @@ _FLOAT_BITWISE = {
 }
 
 _TEXEL_SCALAR = re.compile(
-    r"(?:(?:unorm|snorm)\s*)?(?P<scalar>float|half|int|uint|dword)(?P<count>[1-4]?)"
+    r"(?:(?:unorm|snorm)\s*)?(?P<scalar>float|half|u?int64_t|int|uint|dword)(?P<count>[1-4]?)"
 )
 _TEXEL_GENERIC = re.compile(
-    r"(?:(?:unorm|snorm)\s*)?vector\s*<\s*(?P<scalar>float|half|int|uint|dword)"
+    r"(?:(?:unorm|snorm)\s*)?vector\s*<\s*(?P<scalar>float|half|u?int64_t|int|uint|dword)"
     r"\s*,\s*(?P<count>[1-4])\s*>"
 )
 _SCALAR_FAMILY = {
@@ -97,10 +97,18 @@ _SCALAR_FAMILY = {
     "int": "int",
     "uint": "uint",
     "dword": "uint",
+    "int64_t": "int64_t",
+    "uint64_t": "uint64_t",
 }
-_VECTOR_PREFIX = {"float": "vec", "int": "ivec", "uint": "uvec"}
-_ZERO = {"float": "0.0", "int": "0", "uint": "0u"}
-_ONE = {"float": "1.0", "int": "1", "uint": "1u"}
+_VECTOR_PREFIX = {
+    "float": "vec",
+    "int": "ivec",
+    "uint": "uvec",
+    "int64_t": "i64vec",
+    "uint64_t": "u64vec",
+}
+_ZERO = {"float": "0.0", "int": "0", "uint": "0u", "int64_t": "0", "uint64_t": "0u"}
+_ONE = {"float": "1.0", "int": "1", "uint": "1u", "int64_t": "1", "uint64_t": "1u"}
 _NARROWING = {1: ".x", 2: ".xy", 3: ".xyz", 4: ""}
 _INCREMENTS = {
     "POST_INCREMENT": ("+", "++"),

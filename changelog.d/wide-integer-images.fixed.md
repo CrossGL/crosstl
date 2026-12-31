@@ -1,0 +1,2 @@
+- SPIR-V output no longer cuts the texels of `RWTexture2D<uint64_t>` to 32 bits.
+- `OpAtomicUMax` and its relatives on 64-bit memory are read from SPIR-V instead of being refused.

@@ -4,7 +4,8 @@ CrossGL spells the hit object of HLSL Shader Model 6.9 (DirectX Raytracing 1.2, 
 way HLSL does, ``dx::HitObject``, and the DirectX generator writes the type and its static methods
 (``dx::HitObject::MakeNop()``) back unchanged. Generators that do not lower them copied the HLSL spelling into
 the target verbatim, which no other target compiler accepts. Slang has the type under another name
-(:mod:`..codegen.slang_hit_objects`), GLSL and SPIR-V have ``hitObjectEXT`` (:mod:`.glsl_hit_objects`).
+(:mod:`..codegen.slang_hit_objects`), GLSL and SPIR-V have ``hitObjectEXT`` (:mod:`.glsl_hit_objects`), and Metal
+output declares a structure (:mod:`..codegen.metal_hit_objects`).
 :func:`refuse_hit_objects` refuses the other targets with
 :class:`HitObjectUnsupportedError` before generation.
 """
@@ -20,6 +21,7 @@ __all__ = [
     "HitObjectUnsupportedError",
     "declare_hit_objects_locally",
     "hit_object_transform_type",
+    "names_hit_object",
     "refuse_hit_objects",
 ]
 
@@ -27,6 +29,7 @@ HIT_OBJECT_TYPE = "dx::HitObject"
 # Targets that have hit objects: the Direct3D generators, CrossGL itself and those with a lowering of their own.
 HIT_OBJECT_TARGETS = frozenset(
     {
+        "metal",
         "slang",
         "vulkan",
         "opengl",
@@ -62,11 +65,12 @@ class HitObjectUnsupportedError(TranslationDiagnostic):
         )
 
 
-def _names_hit_object(node):
+def names_hit_object(node):
+    """Whether this type or call names a DirectX hit object, even without a constructor."""
     if isinstance(node, A.NamedType):
         return node.name == HIT_OBJECT_TYPE
     if isinstance(node, A.FunctionCallNode):
-        return call_name(node).startswith(f"{HIT_OBJECT_TYPE}::")
+        return str(call_name(node)).startswith(f"{HIT_OBJECT_TYPE}::")
     return False
 
 
@@ -111,10 +115,21 @@ def declare_hit_objects_locally(program, target) -> None:
 def refuse_hit_objects(program, target) -> None:
     """Raise :class:`HitObjectUnsupportedError` for the first hit object ``target`` cannot declare."""
     target = str(target or "").lower()
-    if target in HIT_OBJECT_TARGETS or not isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode):
+        return
+    detail = None
+    if target == "metal":
+        from .metal_ray_dispatch import uses_metal_ray_pipeline
+
+        if uses_metal_ray_pipeline(program):
+            return
+        detail = "a Metal hit object requires a ray tracing pipeline"
+    elif target in HIT_OBJECT_TARGETS:
         return
     for node in program.walk():
-        if _names_hit_object(node):
+        if names_hit_object(node):
             raise HitObjectUnsupportedError(
-                target, source_location=getattr(node, "source_location", None)
+                target,
+                detail=detail,
+                source_location=getattr(node, "source_location", None),
             )

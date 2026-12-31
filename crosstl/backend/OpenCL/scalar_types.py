@@ -100,6 +100,10 @@ def _call_type(converter, call):
     if named is not None:
         known = converter.convert_hip_type_to_crossgl(named[1])
         return known if _SCALAR.fullmatch(known) else None
+    if name == "abs":
+        # The magnitude of a signed integer has the unsigned type of the same size.
+        value = _operand_type(converter, arguments[0])
+        return value and value.replace("i", "u")
     if name not in _OPERAND_FUNCTIONS:
         return None
     typed = [argument for argument in arguments if not isinstance(argument, str)]

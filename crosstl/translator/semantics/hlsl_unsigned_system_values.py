@@ -6,7 +6,7 @@ CrossGL types the vertex, instance, primitive and sample indices ``int``, as GLS
 ``SV_SampleIndex`` to be ``uint``, and DXC's validator rejects an ``int`` entry-point parameter carrying one ("SV_VertexID
 must be uint"). The sample index, the view index and the coverage mask are read with a DXIL operation that returns 32
 bits, so a 16-bit parameter (MSL's ``ushort amp [[amplification_id]]``) fails too ("DXIL intrinsic overload must be
-valid").
+valid"), and so do the draw's base vertex and base instance. Vulkan takes no 16-bit vertex or instance index.
 
 slangc takes ``int`` parameters, and no 16-bit ones for any of these values.
 
@@ -37,6 +37,7 @@ _UNSIGNED = frozenset(
 
 
 _READ_BY_OPERATION = frozenset({"gl_SampleID", "gl_SampleMaskIn", "gl_ViewIndex"})
+_DELIVERED_WIDE = _UNSIGNED | _READ_BY_OPERATION | {"gl_BaseVertex", "gl_BaseInstance"}
 _SLANG = "slang"
 _NARROW = frozenset({"int8", "uint8", "int16", "uint16", "short", "ushort"})
 
@@ -61,11 +62,10 @@ def _converted_type(parameter, target):
         return None
     name = str(getattr(type_node, "name", type_node))
     if target == _SLANG:
-        delivered = builtin in _UNSIGNED or builtin in _READ_BY_OPERATION
-        return name if name in _NARROW and delivered else None
+        return name if name in _NARROW and builtin in _DELIVERED_WIDE else None
     if name == "int" and builtin in _UNSIGNED:
         return name
-    return name if name in _NARROW and builtin in _READ_BY_OPERATION else None
+    return name if name in _NARROW and builtin in _DELIVERED_WIDE else None
 
 
 def declared_names(function):
@@ -126,7 +126,9 @@ def deliver_unsigned_system_values(program, target) -> int:
                 )
             )
             parameter.name = raw
-            parameter.param_type = A.PrimitiveType("uint")
+            # A base vertex may be negative, and SV_StartVertexLocation is int.
+            signed = _builtin(parameter) == "gl_BaseVertex"
+            parameter.param_type = A.PrimitiveType("int" if signed else "uint")
             changed += 1
         body.statements[0:0] = conversions
     return changed

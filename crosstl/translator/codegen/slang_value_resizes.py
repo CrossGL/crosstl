@@ -48,7 +48,7 @@ def slang_resize_constructor(codegen, constructor_type, args):
     source_width = codegen.value_component_count(arg_type)
     if not width or not source_width or source_width <= width:
         return None
-    rendered = postfix_operand(codegen.generate_expression(arg))
+    rendered = postfix_operand(codegen.generate_expression_without_expected(arg))
     return f"{codegen.convert_type(constructor_type)}({rendered}.{_SWIZZLES[width]})"
 
 

@@ -745,7 +745,14 @@ def _direct_compute(row, probe):
         templates = (target.source, "")
     return replace(
         row,
-        direct=model.DirectCompute(feature, probe.source, companion, error, templates),
+        direct=model.DirectCompute(
+            feature,
+            probe.source,
+            companion,
+            error,
+            templates,
+            glsl_source=probe.glsl_source,
+        ),
         storage_offset=_storage_offset(feature.language, probe.source),
     )
 

@@ -17,6 +17,7 @@ alone does not determine the format, through an attribute:
 import re
 
 from ..refusals import DirectXRefusal
+from ..wide_image_types import WIDE_IMAGE_FORMATS, WIDE_IMAGE_SCALARS
 from .image_access_contracts import (
     image_format_channel_count,
     image_format_component_kind,
@@ -61,6 +62,32 @@ DXC_DERIVED_FORMATS = {
 }
 
 
+# HLSL names the texel's type alone; one 64-bit integer has one format.
+HLSL_WIDE_IMAGE_TYPES = {
+    f"{kind}image{shape}": f"RW{resource}<{scalar}>"
+    for kind, scalar in WIDE_IMAGE_SCALARS.items()
+    for shape, resource in (
+        ("1D", "Texture1D"),
+        ("1DArray", "Texture1DArray"),
+        ("2D", "Texture2D"),
+        ("2DArray", "Texture2DArray"),
+        ("3D", "Texture3D"),
+        ("Buffer", "Buffer"),
+    )
+}
+
+
+# Slang has no cube of storage texels: its faces are layers, as for other images.
+SLANG_WIDE_IMAGE_TYPES = {
+    **HLSL_WIDE_IMAGE_TYPES,
+    **{
+        f"{kind}image{shape}": f"RWTexture2DArray<{scalar}>"
+        for kind, scalar in WIDE_IMAGE_SCALARS.items()
+        for shape in ("Cube", "CubeArray")
+    },
+}
+
+
 def normalized_texel_type(image_format, component_type):
     """Return ``component_type`` with the format's unorm/snorm modifier."""
     modifier = NORMALIZED_FORMAT_MODIFIERS.get(image_format)
@@ -71,6 +98,8 @@ def normalized_texel_type(image_format, component_type):
 
 def dxc_derived_format(image_format):
     """Return the format DXC derives from the texel type CrossTL writes."""
+    if image_format in WIDE_IMAGE_FORMATS.values():
+        return image_format
     key = (
         image_format_component_kind(image_format),
         image_format_channel_count(image_format),
@@ -123,9 +152,9 @@ CROSSGL_TEXEL_TYPES = {
 def crossgl_image_component_kind(image_type):
     """Return ``float``, ``int`` or ``uint``: the component kind of a CrossGL image type."""
     text = str(image_type).strip()
-    if text.startswith("iimage"):
+    if text.startswith(("iimage", "i64image")):
         return "int"
-    if text.startswith("uimage"):
+    if text.startswith(("uimage", "u64image")):
         return "uint"
     return "float"
 
@@ -186,7 +215,7 @@ def declared_texel_type(node, image_type, explicit_format, attribute_value_to_st
 
 
 _TEXEL_MODIFIER_PREFIX = re.compile(r"^(?:unorm|snorm)\s+")
-_TEXEL_SHAPE = re.compile(r"(float|int|uint)([1-4]?)")
+_TEXEL_SHAPE = re.compile(r"(float|int64_t|uint64_t|int|uint)([1-4]?)")
 
 
 def strip_texel_modifier(element_type):

@@ -10539,7 +10539,7 @@ def test_translate_project_lowers_glsl_vertex_index_for_graphics_targets(tmp_pat
 
     assert "SV_VertexID" in directx
     assert "gl_VertexIndex" in directx
-    assert "__crossgl_uint_to_float1(gl_VertexIndex)" in directx
+    assert "float(int(gl_VertexIndex))" in directx
     assert "gl_VertexID" not in directx
 
 
@@ -50858,8 +50858,8 @@ def test_metal_materialization_reuses_defaulted_zero_argument_helper(tmp_path):
         }
 
         [[kernel]] void launch(device uint* out [[buffer(0)]]) {
-            constexpr int explicit_bytes = get_bytes_per_pack<8>();
-            constexpr int default_bytes = get_bytes_per_pack();
+            int explicit_bytes = get_bytes_per_pack<8>();
+            int default_bytes = get_bytes_per_pack();
             out[0] = explicit_bytes + default_bytes;
         }
         """).strip()

@@ -12,7 +12,11 @@ from crosstl.translator.parsing.vocabulary import WAVE_INTRINSICS
 from crosstl.translator.refusals import OpenGLSourceRefusal
 from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
-from ...translator.ray_query_vocabulary import GLSL_HIT_METHODS, GLSL_QUERY_METHODS
+from ...translator.ray_query_vocabulary import (
+    GLSL_HIT_METHODS,
+    GLSL_QUERY_METHODS,
+    GLSL_SIGNED_INDICES,
+)
 from ..switch_clauses import ordered_switch_clauses
 from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
@@ -535,6 +539,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 "image",
                 "iimage",
                 "uimage",
+                "i64image",
+                "u64image",
             )
         )
 
@@ -922,7 +928,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def _is_image_resource_type(self, type_name):
         if not type_name:
             return False
-        return str(type_name).startswith(("image", "iimage", "uimage"))
+        return str(type_name).startswith(
+            ("image", "iimage", "uimage", "i64image", "u64image")
+        )
 
     def supports_image_format_metadata(self, type_name):
         return self._is_image_resource_type(type_name)
@@ -3206,7 +3214,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         candidate_method, committed_method = self.RAY_QUERY_COMMITTED_METHODS[name]
         method = committed_method if committed else candidate_method
         method_args = ", ".join(self.generate_expression(arg) for arg in args[2:])
-        return f"{query}.{method}({method_args})"
+        call = f"{query}.{method}({method_args})"
+        return f"int({call})" if name in GLSL_SIGNED_INDICES else call
 
     def ray_query_committed_argument(self, arg):
         if isinstance(arg, str):

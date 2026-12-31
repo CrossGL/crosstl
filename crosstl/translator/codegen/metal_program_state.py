@@ -4,6 +4,7 @@ from ..ast import (
     StructNode,
 )
 from ..semantics.rewrite import pure_user_function_names
+from ..semantics.unsigned_promotion import promote_in_generic_copies
 from .array_utils import (
     collect_literal_int_constants,
     collect_struct_member_types,
@@ -276,7 +277,6 @@ class MetalProgramStateMixin:
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.metal_ray_payload_parameter_types = set()
         self.function_metal_mesh_dispatch_contexts = {}
@@ -669,6 +669,9 @@ class MetalProgramStateMixin:
                 **metal_generic_buffer_resource_types(self, global_vars),
             },
             ast=ast,
+        )
+        promote_in_generic_copies(
+            ast, generic_function_specializations.values(), "metal"
         )
         self.function_return_types.update(
             {
