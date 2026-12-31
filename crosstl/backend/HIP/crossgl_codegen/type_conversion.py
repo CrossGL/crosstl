@@ -464,6 +464,7 @@ class HipTypeConversionMixin:
             # Atomic functions
             "atomicAdd": "atomicAdd",
             "hipAtomicAdd": "atomicAdd",
+            "atomicAddNoRet": "atomicAdd",
             "atomicSub": "atomicSub",
             "hipAtomicSub": "atomicSub",
             "atomicMax": "atomicMax",

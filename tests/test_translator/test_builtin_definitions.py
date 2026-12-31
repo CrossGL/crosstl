@@ -216,10 +216,12 @@ def test_a_shared_helper_precedes_the_functions_that_call_it(tmp_path):
     assert order == sorted(order)
 
 
-def test_a_binary64_operand_of_lgamma_has_no_definition(tmp_path):
+def test_lgamma_is_defined_in_the_precision_of_its_operand(tmp_path):
     source = program("double d = double(a.x); f[2].x = float(lgamma(d));")
-    with pytest.raises(ValueError):
-        translate(tmp_path, source, "opengl")
+    assert f"double {PREFIX}lgamma" in translate(tmp_path, source, "opengl")
+    single = translate(tmp_path, program("f[2].x = lgamma(a.x);"), "opengl")
+    assert f"float {PREFIX}lgamma" in single
+    assert "double" not in single
 
 
 def _binary32_results(tmp_path, target, expression, inputs, count):

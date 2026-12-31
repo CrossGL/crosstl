@@ -20,7 +20,8 @@ and adds the helper to the program once, ahead of the program's functions.
   in steps that do not round before the last one. Metal's and Slang's ``min3``, ``max3``, ``median3``, their ``fmin3``
   forms and ``divide`` are defined as MSL 4.1 sections 6.4 and 6.5 do.
 - Functions of ``double`` operands that a target declares for ``float`` only (:mod:`.double_definitions`).
-- C's math functions that no shading language has, from ``cbrt`` to ``tgamma`` (:mod:`.special_functions`).
+- C's math functions that no shading language has, from ``cbrt`` to ``tgamma`` (:mod:`.special_functions`, and
+  :mod:`.special_binary64` for ``double``).
 - Vector relations: ``lessThan`` to ``notEqual`` and ``not``.
 - ``outerProduct``, a matrix from its columns.
 
@@ -60,6 +61,7 @@ from .metal_packed_colors import METAL_PACKS, metal_pack_definition
 from .rewrite import call, clone, is_pure, iter_subtree_nodes
 from .rule_table import LIBM_INTRINSICS
 from .scoped_walk import ScopedWalker
+from .special_binary64 import SHARED_BINARY64, SPECIAL_BINARY64
 from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
 from .wide_bit_casts import DOUBLE_WORDS, WIDE_BIT_CASTS
 
@@ -639,6 +641,7 @@ _HALF_VALUE = """float {p}half_value(uint bits) {
 
 _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
+    **SHARED_BINARY64,
     "half_fma": (
         half_helper_source("cgl_half_fma", 1).replace("cgl_half_fma", "{p}half_fma")
     ),
@@ -822,12 +825,15 @@ def _core_definitions(text):
     return definitions
 
 
-def _component_definitions(name, value):
+def _component_definitions(name, value, source=None):
     """The sources of the helper of ``name`` for one component of ``value``, and for all of them."""
     _kinds, result, parameters, body = _COMPONENTS[name]
     prefix = _WRITING_PREFIX if "out " in parameters else PREFIX
     helper = f"{prefix}{name.replace('.', '_')}_{value.kind}{value.bits}"
     scalar = value_spelling(value.scalar)
+    if name == "j1.d":
+        # HIP's OCML applies the sign only for x < 0. CUDA preserves negative zero.
+        body = body.replace("$J1_ZERO", "0.0" if source == "hip" else "x")
     if name.startswith("findMSB"):
         folded = "x"
         if value.kind == "i":
@@ -989,6 +995,7 @@ def _takes(kinds, value):
 
 
 _COMPONENTS.update(DOUBLE_COMPONENTS)
+_COMPONENTS.update(SPECIAL_BINARY64)
 _DOUBLE = HubType("f", 64)
 _HALF = HubType("f", 16)
 
@@ -1000,6 +1007,7 @@ class _Calls(ScopedWalker):
 
     def __init__(self, program, target, user_names, source):
         super().__init__(program)
+        self.source = source
         self.missing = MISSING[target]
         self.signed_modf = target == "opengl"
         self.doubles_only = target == SOFTWARE_DOUBLES
@@ -1251,9 +1259,11 @@ class _Calls(ScopedWalker):
                 argument = call(value_spelling(wanted), [argument])
                 argument.annotations["cgl_rule_type"] = wanted
             operands.append(argument)
-        helper, definitions = _component_definitions(name, common)
+        helper, definitions = _component_definitions(name, common, self.source)
         if self.keeps_order and (
-            name in SPECIAL_FUNCTIONS or name in {"divmodQuotient", "divmodRemainder"}
+            name in SPECIAL_FUNCTIONS
+            or name in SPECIAL_BINARY64
+            or name in {"divmodQuotient", "divmodRemainder"}
         ):
             definitions = {
                 defined: f"@precise\n{text}" for defined, text in definitions.items()
@@ -1305,10 +1315,11 @@ def define_builtin_functions(program, target, source=None) -> int:
         if name not in names:
             function = clone(parsed_function(text))
             function.annotations[HELPER_MARK] = _MARK
+            computed = _DOUBLE if "double" in text else HubType("f", 32)
             for node in iter_subtree_nodes(function):
                 if call_name(node) in LIBM_INTRINSICS:
-                    # Helpers are not annotated again, and these compute in binary32 only.
-                    node.annotations["cgl_rule_type"] = HubType("f", 32)
+                    # Helpers are not annotated again, and these compute in one type only.
+                    node.annotations["cgl_rule_type"] = computed
             added.append(function)
     program_functions[0:0] = added
     return len(added)
