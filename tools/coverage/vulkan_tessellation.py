@@ -8,6 +8,7 @@ from . import vulkan_vertices as vertices
 QUADS = "tessellation-domain-quads"
 ISOLINES = "tessellation-domain-isolines"
 POINTS = "tessellation-point-mode"
+PATCH_INPUT = "tessellation-patch-input"
 PROBES = {
     POINTS: "graphics",
     QUADS: "graphics",
@@ -16,6 +17,8 @@ PROBES = {
     "tessellation-level-input": "graphics",
     "tessellation-winding-cw": "graphics",
 }
+# Keep the direct and same-runtime profiles separate from the mixed ES pairs.
+EVALUATIONS = {*PROBES, PATCH_INPUT}
 _LEVELS = {"TessLevelOuter": "4", "TessLevelInner": "2"}
 _FLOAT = ("OpTypeFloat", ["32"])
 
@@ -137,6 +140,9 @@ def entry(text, name, language):
     corners = None
     inputs = {}
     levels = name == "tessellation-level-input"
+    patch_input = name == PATCH_INPUT
+    if patch_input and language not in ("glsl", "spirv"):
+        raise InterfaceChanged("Unsupported evaluation patch profile")
     supplied = {QUADS: 4, ISOLINES: 2}.get(name, 3)
     seen = set()
     for key, storage, target in geometry.interface_pointers(
@@ -156,6 +162,8 @@ def entry(text, name, language):
         tag = decorations.pop(key, [])
         if tag == ["Location", "0"]:
             kind = "corners"
+        elif patch_input and tag == ["Location", "1"]:
+            kind = "extra"
         elif (
             len(tag) == 2 and tag[0] == "BuiltIn" and tag[1] in ("TessCoord", *_LEVELS)
         ):
@@ -176,6 +184,10 @@ def entry(text, name, language):
             and not re.search(rf"\bOpFunction\b.*{re.escape(key)}\b", text, re.S)
         ):
             raise InterfaceChanged(f"Missing evaluation input {kind}")
+        if kind == "extra":
+            if not vertices._vec4(target, definitions):
+                raise InterfaceChanged("Expected a single patch vec4 at location one")
+            continue
         op, args = definitions[target]
         if kind == "TessCoord":
             if (
@@ -201,6 +213,8 @@ def entry(text, name, language):
             raise InterfaceChanged(f"Unexpected {kind} format")
 
     required = {"TessCoord", "corners"}
+    if patch_input:
+        required.add("extra")
     # A domain template can carry unused patch levels. DirectX isolines
     # have two outer factors and no inner factors.
     if levels or language in ("hlsl", "slang") or inputs.keys() & _LEVELS.keys():
@@ -209,8 +223,13 @@ def entry(text, name, language):
             required.add("TessLevelInner")
     if not output or seen != interface or set(inputs) != required:
         raise InterfaceChanged("Incomplete evaluation interface")
-    if patches != {inputs[k] for k in _LEVELS if k in inputs}:
-        raise InterfaceChanged("Expected Patch on exactly the tessellation levels")
+    patch_slots = {inputs[k] for k in _LEVELS if k in inputs}
+    if patch_input:
+        patch_slots.add(inputs["extra"])
+    if patches != patch_slots:
+        raise InterfaceChanged(
+            "Expected Patch on exactly the tessellation levels and declared patch inputs"
+        )
     block = geometry.position_block(*output, definitions, decorations, members)
     if members or decorations:
         raise InterfaceChanged("Unexpected evaluation decoration")

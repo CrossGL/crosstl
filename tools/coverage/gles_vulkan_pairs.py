@@ -79,7 +79,9 @@ def runtime(source, target, name, category):
         and category == gles_evaluation_pairs.PROBES[name]
     ):
         partners = _PARTNERS
-        if name in {"tessellation-winding-cw", "tessellation-point-mode"}:
+        if name == vulkan_tessellation.PATCH_INPUT:
+            partners = {"glsl", "spirv"}
+        elif name in {"tessellation-winding-cw", "tessellation-point-mode"}:
             partners = partners - {"hlsl", "slang"}
     elif name in gles_vertex_pairs.GROUPS and category == vulkan_vertices.PROBES[name]:
         partners = _PARTNERS | {"wgsl"}
@@ -400,14 +402,16 @@ def _vulkan(items, root, input_points):
             domain = vulkan_tessellation.domain(name)
             hull = language in {"hlsl", "slang"} or domain == "isolines"
             points_only = name == "tessellation-point-mode"
+            patch_input = name == vulkan_tessellation.PATCH_INPUT
             count = module.block_members
             stages = []
             for filename, text in (
                 ("patch.vert", vulkan_patches.VERTEX),
                 (
-                    f"control-{domain}-{hull}.tesc",
+                    f"control-{domain}-{hull}-{patch_input}.tesc",
                     vulkan_patches.control(
                         hull_modes=hull,
+                        patch_input=patch_input,
                         domain=domain,
                         single_first=domain == "isolines",
                     ),

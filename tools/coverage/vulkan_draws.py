@@ -308,12 +308,13 @@ def expected(
             clockwise=clockwise,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
-    if name in vulkan_tessellation.PROBES:
+    if name in vulkan_tessellation.EVALUATIONS:
         from tests.conformance import vulkan_patches
 
         words = vulkan_patches.expected(
             domain=vulkan_tessellation.domain(name),
             levels=name == "tessellation-level-input",
+            patch_input=name == vulkan_tessellation.PATCH_INPUT,
             clockwise=name == "tessellation-winding-cw",
             points=name == vulkan_tessellation.POINTS,
             single_first=single_first,
@@ -714,7 +715,7 @@ def _supported_module(
         required.add(vulkan_vertices.EXTRA[name])
     if (
         name in vulkan_geometry.TOPOLOGIES
-        or name in vulkan_tessellation.PROBES
+        or name in vulkan_tessellation.EVALUATIONS
         or name in vulkan_control.PROBES
     ):
         # Geometry and Tessellation each imply Shader. glslang and DXC can omit it.
@@ -900,7 +901,7 @@ def _module(
 
     vertex = name in vulkan_vertices.PROBES
     geometry_probe = name in vulkan_geometry.TOPOLOGIES
-    evaluation = name in vulkan_tessellation.PROBES
+    evaluation = name in vulkan_tessellation.EVALUATIONS
     mesh = name in vulkan_mesh.PROBES
     stage = "geometry" if geometry_probe else "vertex" if vertex else "fragment"
     task = name in vulkan_task.PROBES
@@ -1205,7 +1206,7 @@ def _readback(
     differs = not np.array_equal(words, inputs)
     if (
         differs
-        and (name in vulkan_tessellation.PROBES or name in vulkan_control.PROBES)
+        and (name in vulkan_tessellation.EVALUATIONS or name in vulkan_control.PROBES)
         and vulkan_tessellation.alternate(name, words, inputs)
     ):
         return dict(

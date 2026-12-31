@@ -434,3 +434,40 @@ def test_one_line_patch_keeps_every_guard_and_endpoint():
         changed[index : index + 2] = expected[index : index + 2][::-1]
         # Only active lines can have an alternative legal endpoint order.
         assert evaluation.alternate(name, changed, expected) == (index in (0, 16, 20))
+
+
+def test_one_patch_input_at_location_one_and_separate_corner_array():
+    module = _MODULE.replace("%inner %position", "%inner %extra %position")
+    module = module.replace(
+        "OpDecorate %position",
+        "OpDecorate %extra Location 1\nOpDecorate %extra Patch\nOpDecorate %position",
+    )
+    module = module.replace(
+        "%position = OpVariable", "%extra = OpVariable %f Input\n%position = OpVariable"
+    )
+    module = module.replace(
+        "OpStore %position %value",
+        "%read = OpLoad %vec4 %extra\nOpStore %position %read",
+    )
+    for language in ("glsl", "spirv"):
+        assert evaluation.entry(module, evaluation.PATCH_INPUT, language) == (
+            "evaluate",
+            0,
+        )
+        for before, after in (
+            ("OpDecorate %extra Patch", ""),
+            ("OpDecorate %extra Patch", "OpDecorate %corners Patch"),
+            ("Location 1", "Location 2"),
+            ("%extra = OpVariable %f", "%extra = OpVariable %a"),
+            ("%extra = OpVariable %f", "%extra = OpVariable %b"),
+            ("%inner %extra %position", "%inner %position"),
+        ):
+            assert before in module
+            with pytest.raises(InterfaceChanged):
+                evaluation.entry(
+                    module.replace(before, after), evaluation.PATCH_INPUT, language
+                )
+        with pytest.raises(InterfaceChanged):
+            evaluation.entry(module, _NAME, language)
+    with pytest.raises(InterfaceChanged):
+        evaluation.entry(module, evaluation.PATCH_INPUT, "hlsl")

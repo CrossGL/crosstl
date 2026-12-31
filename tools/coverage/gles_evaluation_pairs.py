@@ -9,6 +9,7 @@ STAGE = "tessellation-evaluation"
 PROBES = gles_tessellation.PROBES
 GROUPS = {
     STAGE: "ExecutionModel.TessellationEvaluation",
+    vulkan_tessellation.PATCH_INPUT: "Decoration.Patch",
     vulkan_tessellation.QUADS: "ExecutionMode.Quads",
     vulkan_tessellation.ISOLINES: "ExecutionMode.Isolines",
     "tessellation-level-input": "BuiltIn.TessLevelOuter BuiltIn.TessLevelInner",
@@ -89,6 +90,16 @@ def shape(source, name):
     if body.count(layout) != 1:
         return False
     body = body.replace(layout, "")
+    patch = name == vulkan_tessellation.PATCH_INPUT
+    if patch:
+        declaration = "layout(location=1)patchinvec4extra;"
+        if (
+            body.count(declaration) != 1
+            or "\\" in source
+            or "main_domain_point" in body
+        ):
+            return False
+        body = body.replace(declaration, "")
     wrapper = "main_domain_point" in body
     if wrapper:
         pattern = re.escape("".join(_wrapper(corners).split())).replace(
@@ -98,6 +109,8 @@ def shape(source, name):
         pattern = r"layout\(location=0\)invec4position\[\];voidmain\(\)\{gl_Position=([^;]+);(?:return;)?\}"
     variable = "te_in_position" if wrapper else "position"
     reads = rf"{variable}\[[0-{corners-1}]\]"
+    if patch:
+        reads += r"|extra"
     if domain == "triangles":
         reads += (
             r"|constants\.(?:edges\[[012]\]|inside)|coord\.[xyz]"
@@ -121,6 +134,10 @@ def _triangles(name, input_points=3):
     points = positions(input_points)
     for start in range(0, len(points), input_points):
         a, b, c = points[start : start + 3]
+        if name == vulkan_tessellation.PATCH_INPUT:
+            a = (a[0], a[1], a[2] + 32, a[3])
+            b = (b[0] + 19, b[1] + 37, b[2] + 71, b[3] + 107)
+            c = (0, 0, 0, 0)
         for i, j, k in order:
             coords = (i, j, k, a[3])
             if name == "tessellation-level-input":
@@ -195,7 +212,9 @@ def calibrate(driver, name, *, input_points=3):
     calibration = _values(name, coordinates=True, input_points=input_points)
     domain = vulkan_tessellation.domain(name)
     control = (
-        gles_tessellation.control(name, levels=_LEVELS)
+        gles_tessellation.control(
+            name, levels=_LEVELS, paired_patch=name == vulkan_tessellation.PATCH_INPUT
+        )
         if domain == "triangles"
         else _control(domain)
     )
