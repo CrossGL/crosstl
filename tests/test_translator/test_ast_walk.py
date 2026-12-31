@@ -14,7 +14,11 @@ import pytest
 from crosstl.translator.ast import (
     AST_CHILD_FIELD_EXCLUSIONS,
     ASTNode,
+    ConstructorPatternNode,
+    FunctionCallNode,
     IdentifierNode,
+    IdentifierPatternNode,
+    StructPatternNode,
     iter_ast_child_nodes,
 )
 from crosstl.translator.codegen.ast_walk import walk_ast_values
@@ -203,6 +207,55 @@ def test_child_nodes_match_generator_reference():
         assert [id(child) for child in iter_ast_child_nodes(value)] == [
             id(child) for child in reference_iter_ast_child_nodes(value)
         ]
+
+
+def test_scalar_nodes_in_call_fields_are_visited_once():
+    class LabelNode(str, ASTNode):
+        pass
+
+    class CountNode(int, ASTNode):
+        pass
+
+    callee, argument = LabelNode(""), CountNode(0)
+    call = FunctionCallNode(callee, [argument])
+    call.value = argument
+    call.value_alias = call.value
+    # A direct field and a list element are distinct uses. The aliases
+    # function/name, arguments/args and value/value_alias are not.
+    expected = [callee, argument, argument]
+    assert list(reference_child_nodes(call)) == expected
+    assert list(call.child_nodes()) == expected
+    assert list(call.walk()) == [call, callee, argument]
+
+
+def test_structural_fields_do_not_require_a_truth_value():
+    class Expression(ASTNode):
+        def __bool__(self):
+            raise AssertionError("expressions cannot be used as Python conditions")
+
+    root, child = ASTNode(), Expression()
+    root.expression = child
+    root.alias = child
+    assert list(root.child_nodes()) == [child]
+
+
+def test_pattern_container_aliases_do_not_require_a_truth_value():
+    class Members(dict):
+        def __bool__(self):
+            raise AssertionError("members cannot be used as Python conditions")
+
+    class Arguments(list):
+        def __bool__(self):
+            raise AssertionError("arguments cannot be used as Python conditions")
+
+    leaf = IdentifierPatternNode("value")
+    variant = ConstructorPatternNode("Some", Arguments([leaf]))
+    variant.alias = variant.arguments
+    record = StructPatternNode("Record", Members(payload=variant))
+    record.alias = record.field_patterns
+    assert list(record.child_nodes()) == [variant]
+    assert list(variant.child_nodes()) == [leaf]
+    assert list(record.walk()) == [record, variant, leaf]
 
 
 def test_child_snapshot_survives_layout_reuse_and_field_replacement():
