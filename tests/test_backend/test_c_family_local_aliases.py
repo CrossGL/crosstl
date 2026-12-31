@@ -147,6 +147,12 @@ template <class T> __device__ int from_a_reference(const T& x) { return 10 * siz
 template <class T> __device__ int kind(T x) {
     return std::is_same<T, const short*>::value ? 2 : std::is_same<T, short*>::value ? 1 : 0;
 }
+template <class T> __device__ int set_pointer(T y, T z) { y = z; return (int)y[0]; }
+template <class T> __device__ int set_element(T y, T z) { y[0] = z[0]; return (int)y[0]; }
+__device__ int plain_pointer(short y[3], short z[3]) { y = z; y[1] = 9; return (int)y[0]; }
+__device__ int next_element(short y[3]) { ++y; y[0] = 8; return (int)y[1]; }
+__device__ int through_its_address(short y[3]) { short** q = &y; (*q)++; return (int)y[0]; }
+__device__ int set_rows(short y[2][3], short z[2][3]) { y = z; return (int)y[1][0]; }
 __device__ int kinds(short x[3], const short y[3]) { return 10 * kind(x) + kind(y); }
 __device__ int plain(short x[3]) { return (int)sizeof(x); }
 __device__ int hidden(short x[3]) { int s = 10 * (int)sizeof(x); { short x[3] = {1, 2, 3}; s += (int)sizeof(x); } return s; }
@@ -220,6 +226,44 @@ ARRAYS = {
         21,
     ),
     "constant elements passed on": ("o[0] = kinds(a, a);", 12),
+    "a template that changes the pointer": (
+        "W b = {4, 5, 6}; int x = set_pointer(a, b); o[0] = 10 * x + a[0];",
+        41,
+    ),
+    "a template that changes an element": (
+        "W b = {4, 5, 6}; int x = set_element(a, b); o[0] = 10 * x + a[0];",
+        44,
+    ),
+    "a function that changes the pointer": (
+        "W b = {4, 5, 6}; int x = plain_pointer(a, b); o[0] = 100 * x + 10 * a[1] + b[1];",
+        429,
+    ),
+    "a function that moves the pointer": (
+        "int x = next_element(a); o[0] = 10 * x + a[1];",
+        38,
+    ),
+    "a function that takes its address": ("o[0] = through_its_address(a);", 2),
+    "a function that changes a pointer to rows": (
+        "short m[2][3] = {{1, 2, 3}, {4, 5, 6}}, n[2][3] = {{7, 8, 9}, {10, 11, 12}};"
+        " int x = set_rows(m, n); o[0] = 10 * x + m[0][0];",
+        101,
+    ),
+    "a lambda expression that changes the pointer": (
+        "W b = {4, 5, 6}; auto f = [](W y, W z) { y = z; return (int)y[0]; }; int x = f(a, b); o[0] = 10 * x + a[0];",
+        41,
+    ),
+    "a lambda expression that moves the pointer": (
+        "auto f = [](W y) { ++y; return (int)y[1]; }; o[0] = f(a);",
+        3,
+    ),
+    "the address of a parameter": (
+        "auto f = [](W y) { return (int)sizeof(*&y); }; o[0] = f(a);",
+        8,
+    ),
+    "the address of a reference": (
+        "auto f = [](W& y) { return (int)sizeof(*&y); }; o[0] = f(a);",
+        6,
+    ),
 }
 
 

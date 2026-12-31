@@ -1444,14 +1444,14 @@ class TypeReader:
         if isinstance(node, TernaryOpNode):
             return self.common_type(node.true_expr, node.false_expr, caller)
         if isinstance(node, AssignmentNode):
-            return self.type_of(node.left, caller)
+            return self.argument_type(node.left, caller)
         if isinstance(node, FunctionCallNode):
             return self.result_type(node, caller)
         # Re-walking the operands after an unsuccessful overload lookup
         # doubles the work at each level of a nested arithmetic expression.
         # Keep types only for this query: another pass can change a declaration.
         if isinstance(node, BinaryOpNode) and node.op == ",":
-            return self.type_of(node.right, caller)
+            return self.argument_type(node.right, caller)
         if isinstance(node, BinaryOpNode):
             left = self.type_of(node.left, caller)
             right = self.type_of(node.right, caller)
@@ -1462,7 +1462,7 @@ class TypeReader:
                     return result
             return self.operation_type(node, left, right)
         if isinstance(node, UnaryOpNode):
-            inner = self.type_of(node.operand, caller)
+            inner = self.argument_type(node.operand, caller)
             if node.op != "&":
                 result = self.operator_result(node, (inner,))
                 if result is not None:
@@ -1481,7 +1481,7 @@ class TypeReader:
                 (promoted_type(inner) or inner) if node.op in ("-", "+", "~") else None
             )
         if isinstance(node, PostfixOpNode):
-            return self.type_of(node.operand, caller)
+            return self.argument_type(node.operand, caller)
         return None
 
     def common_type(self, first, second, caller):
@@ -1856,6 +1856,8 @@ def _pointee(text):
         return None
     text = text.replace("__restrict__", "").replace("__restrict", "")
     text = text.strip().rstrip("& ")
+    if "(*)" in text:
+        return text.replace("(*)", "", 1)
     pointer = _POINTER_END.fullmatch(text)
     if pointer is not None:
         return pointer[1].strip()
