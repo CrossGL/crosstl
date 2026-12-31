@@ -255,6 +255,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tests/conformance/runner.py",
         "tests/conformance/runtimes.py",
         "tests/conformance/worker.py",
+        "tests/conformance/vulkan_batch.py",
         "tests/conformance/vkrun.c",
         "tools/coverage/webgpu/tint.mjs",
         "tools/coverage/webgpu/samples.mjs",
