@@ -2,6 +2,7 @@
 
 import pytest
 
+from crosstl.translator.semantics.bit_reinterpretations import glsl_bit_reinterpretation
 from tests.kernel_value_helpers import kernel_values
 
 MIXED = """#version 450
@@ -64,3 +65,18 @@ def test_crossgl_keeps_its_own_function_when_the_argument_can_widen(tmp_path):
     }"""
     (out,) = kernel_values(tmp_path, source, "vulkan", [("I", [0])], 1, suffix=".cgl")
     assert out == [21]
+
+
+@pytest.mark.parametrize(
+    "name, operand, expected",
+    [
+        ("halfBitsToUint16", "half", "float16BitsToUint16"),
+        ("float16BitsToUint16", "half", "float16BitsToUint16"),
+        ("halfBitsToUint16", "float", None),
+        ("halfBitsToUint16", None, None),
+        ("halfBitsToUint", "half", None),
+        ("pack48", "uint", None),
+    ],
+)
+def test_only_registered_glsl_signatures_select_a_builtin(name, operand, expected):
+    assert glsl_bit_reinterpretation(name, operand) == expected

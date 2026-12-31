@@ -268,7 +268,8 @@ _GENERIC = {
     "unpack16": 16,
     "unpack32": 32,
 }
-_GLSL_OVERLOADS = _HALF.union(_ALIASES, _GENERIC)
+_GLSL_HALF_NAMES = {**{name: name for name in _HALF}, **_ALIASES}
+_GLSL_OVERLOADS = frozenset(_GLSL_HALF_NAMES).union(_GENERIC)
 
 
 def _generic_function(name, operand):
@@ -295,7 +296,7 @@ def glsl_bit_reinterpretation(name, operand):
         return None
     if name in _GENERIC:
         return _generic_function(name, operand)
-    name = _ALIASES.get(name, name)
+    name = _GLSL_HALF_NAMES[name]
     parameter = _FUNCTIONS[name][0]
     if name in _LANEWISE:
         parameter = parameter.with_lanes(operand.lanes)
