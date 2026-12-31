@@ -14,6 +14,7 @@ from . import (
     lowering,
     rustgpu,
     validators,
+    vulkan_callables,
     vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
@@ -123,6 +124,8 @@ def _supported(language: str, target: str, name: str) -> bool:
         name in ("conservative-depth", "stencil-export") or name in _ROUTES
     ):
         return False
+    if name == vulkan_callables.NAME:
+        return language in vulkan_callables.LANGUAGES and not target
     if language == "rust":
         return name in rustgpu.DRAW_PROFILES and target == rustgpu.DRAW_PROFILES[name]
     return language in LANGUAGES and target == ""
@@ -147,6 +150,12 @@ def supports(feature: Feature) -> bool:
             or (
                 feature.stage == "tessellation-evaluation"
                 and vulkan_tessellation.PROBES.get(feature.name) == feature.category
+            )
+            or (
+                feature.stage == "ray-generation"
+                and feature.category == "graphics"
+                and feature.name == vulkan_callables.NAME
+                and feature.group == vulkan_callables.GROUP
             )
             or (
                 feature.stage == "task"
@@ -590,6 +599,7 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
     binary = source.with_suffix(".spv")
     source.write_text(shader)
     label = {
+        ".rcall": "callable",
         ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
@@ -1351,6 +1361,13 @@ def run(items, selection, root: Path):
         return unavailable("no Vulkan device for graphics comparisons")
     runtime, device = available[0]
     root.mkdir()
+    callers = [
+        (i, row) for i, row in items if row.feature.name == vulkan_callables.NAME
+    ]
+    if callers:
+        items = [
+            (i, row) for i, row in items if row.feature.name != vulkan_callables.NAME
+        ]
     modules, jobs, records, outputs = {}, {}, {}, {}
     references = {}
 
@@ -1663,4 +1680,10 @@ def run(items, selection, root: Path):
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items
     }
+    if callers:
+        found.update(
+            vulkan_callables.run(
+                callers, runtime, device, root / "callable", _lower, _fixture
+            )
+        )
     return found, runtime.id, {}
