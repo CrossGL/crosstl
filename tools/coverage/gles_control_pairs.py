@@ -8,10 +8,12 @@ from . import gles_feedback
 
 STAGE = "tessellation-control"
 EXTRA = "tessellation-patch-output"
+VERTICES = "tessellation-patch-vertices"
 PROBES = gles_control.PROBES
 GROUPS = {
     STAGE: "ExecutionModel.TessellationControl",
     EXTRA: "Decoration.Patch",
+    VERTICES: "BuiltIn.PatchVertices",
 }
 
 
@@ -58,34 +60,40 @@ def shape(source, name):
     for value in match.groups():
         if "++" in value or "--" in value:
             return False
+        if name == VERTICES:
+            value = value.replace("float(gl_PatchVerticesIn)", "0")
         value = re.sub(r"position\[(?:gl_InvocationID|[012])\]|vec4", "0", value)
         if not re.fullmatch(r"[0-9.,()\-+*]+", value):
             return False
     return True
 
 
-def expected(name):
+def expected(name, *, input_points=3):
     """The original paired shaders use unit levels, unlike the direct ES tests."""
     import numpy as np
 
     values = []
-    for corner, (_, point) in enumerate(evaluation._triangles(evaluation.STAGE)):
-        values.extend(2 * component for component in point)
+    scale = input_points if name == VERTICES else 2
+    points = evaluation.positions(input_points)
+    for corner, (_, point) in enumerate(
+        evaluation._triangles(evaluation.STAGE, input_points)
+    ):
+        values.extend(scale * component for component in point)
         values.extend((1, 1, 1, 1))
         if name == EXTRA:
             # Every patch emits the same unscaled first input for all corners.
-            values.extend(evaluation._POSITIONS[corner // 3 * 3])
+            values.extend(points[corner // 3 * input_points])
     values.extend([gles_feedback._GUARD] * (3 * (12 if name == EXTRA else 8) + 4))
     return np.asarray(values, dtype="<f4").view("<u4")
 
 
-def read(driver, shader, name):
-    evaluation.calibrate(driver, evaluation.STAGE)
+def read(driver, shader, name, *, input_points=3):
+    evaluation.calibrate(driver, evaluation.STAGE, input_points=input_points)
     return gles_feedback._read(
         driver,
         shader,
         name,
-        len(expected(name)),
-        positions=evaluation._POSITIONS,
-        patch=(gles_control.evaluation(name), 3),
+        len(expected(name, input_points=input_points)),
+        positions=evaluation.positions(input_points),
+        patch=(gles_control.evaluation(name), input_points),
     )

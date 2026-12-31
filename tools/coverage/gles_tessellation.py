@@ -122,12 +122,15 @@ def modes(driver, stack, program, name, *, input_width):
         if value.value != expected_value:
             raise RuntimeError("tessellation layout differs from the expected draw")
     patch_vertices = 0x8E72
-    driver._gl("glGetIntegerv", None, ctypes.c_uint, ctypes.c_void_p)(
-        patch_vertices, ctypes.byref(value)
-    )
+    get = driver._gl("glGetIntegerv", None, ctypes.c_uint, ctypes.c_void_p)
+    get(patch_vertices, ctypes.byref(value))
     patch = driver._gl("glPatchParameteri", None, ctypes.c_uint, ctypes.c_int)
     stack.callback(patch, patch_vertices, value.value)
     patch(patch_vertices, input_width)
+    value.value = -1
+    get(patch_vertices, ctypes.byref(value))
+    if value.value != input_width:
+        raise RuntimeError("ES input patch width differs from the requested draw")
     return _PATCHES, (
         _POINTS
         if layout.points
