@@ -7,6 +7,7 @@ their type. HLSL, GLSL and CrossGL keep the narrow type for both, so a scalar's 
 import pytest
 
 import crosstl
+from tests.metal_compiler import compile_where_available
 from tests.metal_kernel_on_cpu import run_metal_kernel
 from tools.coverage import validators
 
@@ -179,7 +180,10 @@ shader Narrow {
 
 
 def test_stage_inputs_and_outputs_have_types_that_metal_takes(tmp_path):
-    code = _metal(tmp_path, STAGES, ".cgl")
+    path = tmp_path / "stages.cgl"
+    path.write_text(STAGES)
+    code = crosstl.translate(str(path), backend="metal", format_output=False)
+    compile_where_available(tmp_path, code)
     # A vertex's number may be a ``ushort``, a primitive's and a sample's only a ``uint``.
     assert "ushort vid [[vertex_id]]" in code and "ushort iid [[instance_id]]" in code
     assert "uint _crossglPrimitiveID [[primitive_id]]" in code
