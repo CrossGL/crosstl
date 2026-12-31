@@ -2954,45 +2954,6 @@ class MetalCodeGen(
                 previous_unsupported_locals
             )
 
-    def node_uses_identifier(self, node, name):
-        if node is None:
-            return False
-        if isinstance(node, str):
-            return re.search(rf"\b{re.escape(name)}\b", node) is not None
-        if isinstance(node, IdentifierNode):
-            return getattr(node, "name", None) == name
-        if isinstance(node, VariableNode):
-            if (
-                getattr(node, "initial_value", None) is not None
-                or getattr(node, "var_type", None) is not None
-                or getattr(node, "vtype", None) is not None
-            ):
-                return self.node_uses_identifier(
-                    getattr(node, "initial_value", None),
-                    name,
-                )
-            return getattr(node, "name", None) == name
-        if isinstance(node, ArrayNode):
-            return False
-        if isinstance(node, dict):
-            return any(
-                self.node_uses_identifier(value, name) for value in node.values()
-            )
-        if isinstance(node, (list, tuple, set)):
-            return any(self.node_uses_identifier(value, name) for value in node)
-        if hasattr(node, "__dict__"):
-            for key, value in vars(node).items():
-                if key in {"name", "type_name", "var_type", "vtype", "parent"}:
-                    continue
-                if key in {"body", "if_body", "else_body", "statements"}:
-                    if self.statement_body_uses_identifier(value, name):
-                        return True
-                    continue
-                if self.node_uses_identifier(value, name):
-                    return True
-            return False
-        return False
-
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into Metal expression syntax."""
         if expr is None:
