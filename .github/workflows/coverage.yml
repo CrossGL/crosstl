@@ -711,6 +711,26 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: *tint-check
 
+      # An indexed viewport pair needs the original ES fragment on llvmpipe
+      # as well as the Rust fragment on lavapipe. Check both before the matrix.
+      - name: Install Mesa llvmpipe for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
+          recommends: "false"
+
+      - name: Check Rust and OpenGL ES viewport readbacks
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_gles_viewport_pairs.py::test_rust_and_es_draw_both_viewports
+
       # The nightly run also measures the translation matrix into this leg's languages (tools/coverage/pairs.py). The
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
       - name: Measure the translation matrix
