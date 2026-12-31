@@ -9,6 +9,15 @@ WITNESSES = {
     "struct-copy": "a.a, b.a, b.b",
     "struct-array-copy": "a[j].b, b[j].b, b[0].a",
     "struct-array-member": "b.v[0], b.v[1], b.v[2]",
+    # The scalar sum skips three components on some inputs and may hide
+    # low bits in the others. Return each skipped component directly,
+    # reserving a value outside the sample range for a bad packed one.
+    "vector-array": (
+        "pts[0].x == fin[i] ? pts[1].x : 16777216.0, "
+        "pts[1].y == float(iin[i] + 100 * int(iin[i] - iin[i] / 3 * 3 == 1))"
+        " ? pts[0].y : 16777216.0, "
+        "pts[2].x == fin[i] + 2.0 ? pts[2].y : 16777216.0"
+    ),
     "vector-dynamic-index": "v.y, v.z, v.w",
     "matrix-indexing": "c.x, c.y, m[0][0]",
     "matrix-array": "ms[0][0][0], ms[0][1][1], ms[1][1][1]",
@@ -36,7 +45,7 @@ def _arrays(k, f):
         "array-copy": (11 * k + 12, k, 9, k + 3),
         "struct-array-member": (bins[0] * 64 + bins[1] * 8 + bins[2] + k * 512, *bins),
         "constant-array": weights[j] * f + weights[3 - j] * 16,
-        "vector-array": pts,
+        "vector-array": (pts, f + 1, 100 * (t == 0), 2 * k + 100 * (t == 2)),
         "bool-array": ((k & 2) == 0) + 2 * bool(k & 4) + 4 * bool(k & 9) + 8 * k,
         "global-array": (total, *table[:3]),
         "constant-array-size": (k + 3) * (1 + 7 * 32) + (k + j) * (k % 8) * 8192,
