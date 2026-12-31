@@ -130,3 +130,75 @@ def test_nested_arms_are_restored_even_when_analysis_fails(monkeypatch, fail):
     assert copied.statements[0] is middle
     assert middle.then_branch is middle.if_body
     assert middle.then_branch.statements[0] is inner
+
+
+def _watch_branch(program, body, monkeypatch):
+    function = program.functions[-1]
+    facts = exits._Program(program, "opengl")
+    rewrite = branches._Branches(facts, function, set())
+    rewrite.values = exits._Uniformity(facts, function, set())
+    nodes = branches._nodes
+    scans = []
+
+    def record(root):
+        if root is body:
+            scans.append(root)
+        return nodes(root)
+
+    monkeypatch.setattr(branches, "_nodes", record)
+    return rewrite, scans
+
+
+def test_branch_declarations_and_writes_share_one_walk(monkeypatch):
+    program = parse("""shader K {
+            void change(out uint p) { p = gl_LocalInvocationID.x; }
+            void work() {
+                uint stable = 3u;
+                uint direct = 1u;
+                uint indirect = 2u;
+                uint alias = 4u;
+                uint repeated = 5u;
+                { uint repeated = 7u; }
+                direct++;
+                change(indirect);
+            }
+        }""")
+    function = program.functions[-1]
+    body = function.body.statements
+    body.append(
+        A.ExpressionStatementNode(A.UnaryOpNode("&", A.IdentifierNode("alias")))
+    )
+    rewrite, scans = _watch_branch(program, body, monkeypatch)
+    rewrite.settle(body)
+    assert rewrite.settled == {"stable"}
+    assert rewrite.computed == {"direct", "indirect", "alias", "repeated"}
+    assert scans == [body]
+    body.append(
+        A.ExpressionStatementNode(A.UnaryOpNode("++", A.IdentifierNode("stable")))
+    )
+    rewrite.settle(body)
+    assert not rewrite.settled
+    assert "stable" in rewrite.computed
+    assert scans == [body, body]
+
+
+@pytest.mark.parametrize("extra", ["", "{ uint i = 2u; }", "i++;", "change(i);"])
+def test_only_an_untouched_loop_counter_can_keep_all_lanes_in_step(monkeypatch, extra):
+    program = parse(
+        """shader K {
+            void change(out uint p) { p = gl_LocalInvocationID.x; }
+            void work() {
+                for (uint i = 0u; i < 3u; i += 1u) {
+                    barrier(); """
+        + extra
+        + """
+                }
+            }
+        }"""
+    )
+    function = program.functions[-1]
+    loop = function.body.statements[0]
+    rewrite, scans = _watch_branch(program, loop.body, monkeypatch)
+    rewrite.computed = set()
+    assert rewrite.counts(loop) is (not extra)
+    assert scans == [loop.body]
