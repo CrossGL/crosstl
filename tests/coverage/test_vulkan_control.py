@@ -24,7 +24,7 @@ from .construct_grammar import construct_feature
 CONTROL = "tessellation-control"
 
 
-@pytest.mark.parametrize("name", vulkan_control.PROBES)
+@pytest.mark.parametrize("name", vulkan_control.GLSL_PROBES)
 @pytest.mark.parametrize("language", ["glsl", "spirv"])
 def test_control_routes_are_distinct_from_evaluation(language, name):
     feature = construct_feature(language, name)

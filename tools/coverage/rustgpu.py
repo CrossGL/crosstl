@@ -106,7 +106,12 @@ GEOMETRY_PROFILES = dict.fromkeys(
 # The control reader additionally proves every dynamic control-point index.
 CONTROL_CORE = "vulkan1.1-tessellation-control-opt1"
 CONTROL_PROFILES = dict.fromkeys(
-    ("tessellation-control", "tessellation-patch-vertices"), CONTROL_CORE
+    (
+        "tessellation-control",
+        "tessellation-patch-vertices",
+        "tessellation-control-winding-ccw",
+    ),
+    CONTROL_CORE,
 )
 # Optimize both sides before validation so rust-gpu can narrow a whole
 # [Vec4; 32] load to the two, three or four supplied patch inputs.

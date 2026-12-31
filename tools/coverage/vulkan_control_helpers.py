@@ -50,7 +50,7 @@ def _extract(data, path):
     return parts
 
 
-def _functions(text, entry, *, language):
+def _functions(text, entry, *, language, wrapped):
     """Only the entry can branch. All lanes meet once in its first block."""
     functions = {}
     for key, body in re.findall(
@@ -64,7 +64,8 @@ def _functions(text, entry, *, language):
             _require(not params and any(op == "OpControlBarrier" for _, op, _ in first))
         else:
             _require(
-                len(params) <= (2 if language == "hlsl" else 1) and len(blocks) == 1
+                len(params) <= (2 if language == "hlsl" or wrapped else 1)
+                and len(blocks) == 1
             )
         functions[key] = (params, blocks)
     _require(
@@ -78,9 +79,10 @@ def _functions(text, entry, *, language):
 class _Lane:
     """Trace one invocation. Each helper runs at most once, so its SSA IDs stay unique."""
 
-    def __init__(self, lane, ids, definitions, language):
+    def __init__(self, lane, ids, definitions, language, *, wrapped):
         self.language = language
-        self.typed_patch = language in ("hlsl", "slang")
+        self.wrapped = wrapped
+        self.typed_patch = language in ("hlsl", "slang") or wrapped
         # Slang inlines the point computation and calls only the level writer.
         self.point_calls = 0 if language == "slang" else 1
         self.roles = {value: name for name, value in ids.items()}
@@ -199,6 +201,16 @@ class _Lane:
         root, path = self.local[base]
         fields, data = self.fields[root], self.memory[root]
         if isinstance(value, dict):
+            if path and self.wrapped:
+                # The helper copies each initialized ControlPoint into its
+                # own array slot. Never write through a pointer into a caller.
+                _require(
+                    len(path) == 1 and fields == _POINTS and value.keys() == {(0,)}
+                )
+                part = path + (0,)
+                _require(part not in data)
+                data[part] = value[(0,)]
+                return
             _require(not path and not data and value.keys() == fields)
             data.update(value)
         else:
@@ -212,6 +224,12 @@ class _Lane:
             # The helper can read an initialized InputPatch or invocation ID.
             # The single-assignment rules also forbid changes through aliases.
             for index, (param, arg) in enumerate(zip(params, actual)):
+                # Direct SPIR-V passes the invocation number by value.
+                if index == 1 and self.wrapped:
+                    value = self.number(arg)
+                    _require(0 <= value < 3)
+                    self.values[param] = value
+                    continue
                 expected = _POINTS if index == 0 else {()}
                 _require(self.fields[arg] == expected)
                 if index == 1 and not self.memory[arg]:
@@ -281,9 +299,10 @@ class _Lane:
                     _require(main and args[1] != fn)
                     # Both helpers receive the patch in DXC. Slang passes the
                     # patch to its sole helper. Only the point helper takes an ID.
-                    _require(
-                        len(args) == 2 + int(self.typed_patch) + int(not self.synced)
-                    )
+                    # Imported SPIR-V passes a complete patch to the point
+                    # helper and no arguments to the patch-level helper.
+                    patch = self.typed_patch and not (self.wrapped and self.synced)
+                    _require(len(args) == 2 + int(patch) + int(not self.synced))
                     if self.synced:
                         _require(self.calls == self.point_calls)
                     else:
@@ -321,11 +340,13 @@ class _Lane:
         _require(False)
 
 
-def check(text, entry, ids, definitions, *, language):
+def check(text, entry, ids, definitions, *, language, wrapped=False):
     """Require bounded accesses, one uniform barrier and unique output writers."""
     try:
-        functions = _functions(text, entry, language=language)
+        functions = _functions(text, entry, language=language, wrapped=wrapped)
         for lane in range(3):
-            _Lane(lane, ids, definitions, language).run(functions, entry, True, [])
+            _Lane(lane, ids, definitions, language, wrapped=wrapped).run(
+                functions, entry, True, []
+            )
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise vertices.IndirectOutput("Unrecognized triangle patch helper") from exc
