@@ -150,6 +150,13 @@ the product and difference, and the remaining high bits. The compute rows
 use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
 input. The host computes each result modulo 2³² before checking every word.
 
+Unsigned negation keeps the original summary, including the equality of
+the first negation and the complement plus one. The summary misses the
+middle 24 bits of the second negation and matching errors in the equality
+operands. Three more words expose the low 24 bits of each negation and both
+upper bytes. The host checks the full results of −k and 4 − k modulo 2³²
+in four compute blocks or four WebGL channels, using the original inputs.
+
 The bitwise logic probe also returns four values. The first is the original
 sum of the OR and the complement. That sum alone hides changes to the upper
 bits and one bit of the AND. The three remaining values expose the AND,

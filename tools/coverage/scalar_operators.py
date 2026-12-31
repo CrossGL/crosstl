@@ -3,7 +3,7 @@
 import hashlib
 import re
 
-FOUR_BLOCKS = frozenset({"bitwise-logic", "unsigned-wraparound"})
+FOUR_BLOCKS = frozenset({"bitwise-logic", "unsigned-negation", "unsigned-wraparound"})
 NAMES = FOUR_BLOCKS | frozenset(
     {
         "signed-comparison",
@@ -74,6 +74,8 @@ def _rule(name):
         return "signed and unsigned integer conversions"
     if name == "unsigned-shift":
         return "unsigned shifts"
+    if name == "unsigned-negation":
+        return "unsigned negations"
     if name == "unsigned-wraparound":
         return "wrapped sum, product and difference"
     return (
@@ -159,11 +161,26 @@ def bitwise_values(sample):
     return combined - n - 1, masked, flipped, combined
 
 
+def negation_values(sample):
+    """Compute the two negations in Python integers before splitting into bytes."""
+    b = -int(sample) % 2**32
+    c = (4 - int(sample)) % 2**32
+    # The third expression, complement plus one, must always equal b.
+    summary = b // 2**28 + (c // 2**28) * 16 + 256 + c % 16 * 512
+    upper_b, low_b = divmod(b, 2**24)
+    upper_c, low_c = divmod(c, 2**24)
+    return summary, low_b, low_c, upper_b + upper_c * 256
+
+
 def expected(name, inputs, threads):
     import numpy as np
 
     if name in FOUR_BLOCKS:
-        operation = bitwise_values if name == "bitwise-logic" else wrap_values
+        operation = {
+            "bitwise-logic": bitwise_values,
+            "unsigned-negation": negation_values,
+            "unsigned-wraparound": wrap_values,
+        }[name]
         values = [operation(k) for k in inputs[:threads]]
         return np.array(values, np.float32).T.flatten().view(np.uint32)
     values = np.fromiter(

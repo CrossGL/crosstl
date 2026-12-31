@@ -1072,6 +1072,7 @@ def rows(
 _OPERATOR_REFERENCES = {
     "float-comparison": "comparison mask",
     "bitwise-logic": "bitwise intermediates",
+    "unsigned-negation": "unsigned negations",
     "integer-to-float": "signed and unsigned integer conversions",
     "signed-comparison": "comparison mask",
     "unsigned-comparison": "comparison mask",
