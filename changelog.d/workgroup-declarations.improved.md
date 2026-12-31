@@ -1,0 +1,1 @@
+Avoid scanning all function bodies for names when workgroup declarations stay in their original scope. Collect declarations and free identifiers together when a workgroup variable needs a unique name.

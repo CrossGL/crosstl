@@ -104,6 +104,7 @@ from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..stage_varying_links import link_stage_varyings
 from ..static_members import drop_static_members
+from ..storage_blocks import ARRAY_LENGTH
 from ..storage_buffer_objects import (
     BUFFER_COUNTER_WORDS,
     QUEUE_WORDS,
@@ -220,7 +221,12 @@ def run(program, report, entry_point=None) -> None:
     join_group_arrays(program, report.target)
     share_group_memory(program, report.target)
     name_group_memory_apart(program, report.target)
-    share_aliased_buffers(program, report.target, report.source)
+    share_aliased_buffers(
+        program,
+        report.target,
+        report.source,
+        may_query_length=report.may_use({ARRAY_LENGTH}),
+    )
     lower_byte_address_wide_atomics(program, report.target)
     gather_chosen_locals(program, report.target)
     copy_private_views(program, report.target, report.source)
