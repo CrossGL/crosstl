@@ -8,7 +8,7 @@ buffers, images, shared variables or runtime-sized arrays, which GLSL ES 3.10 ad
 
 from __future__ import annotations
 
-from . import wraparound
+from . import integer_outputs
 from .abstractions import FAMILY as _ABSTRACTIONS
 from .abstractions import GLSL as _ABSTRACTIONS_GLSL
 from .aggregates import FAMILY as _AGGREGATES
@@ -111,7 +111,8 @@ _ABSENT = (
 
 WEBGL = {
     **C_FAMILY,
-    "unsigned-wraparound": wraparound.probe("webgl"),
+    "bitwise-logic": integer_outputs.bitwise("webgl"),
+    "unsigned-wraparound": integer_outputs.wraparound("webgl"),
     **_AGGREGATES,
     **_VALUES,
     **_EDGES,

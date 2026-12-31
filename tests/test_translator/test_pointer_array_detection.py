@@ -38,7 +38,8 @@ def test_generic_pointer_array_parameter_alone_needs_store_analysis(monkeypatch)
 
     monkeypatch.setattr(arrays, "_stored_parameters", record)
     arrays.index_pointer_arrays(program)
-    assert stored == {("load", 0)}
+    # The function's name and its number of parameters, then the parameter's position.
+    assert stored == {("load", 1, 0)}
 
 
 def test_pointer_alias_in_a_nested_stage_local_declaration_is_lowered():

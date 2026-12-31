@@ -35,6 +35,14 @@ _VARIABLE = re.compile(
     r"[;{]\s*(?!return\b|constexpr\b|const\b|static\b)[A-Za-z_]\w*\s+[A-Za-z_]\w*\s*[=;{]"
 )
 _CONSTEXPR_CONDITION = re.compile(r"if\s+constexpr\s*\(")
+_CONSTEXPR_VARIABLE = re.compile(
+    r"\bconstexpr\s+(?:[A-Za-z_][\w:]*\s+)+[A-Za-z_]\w*\s*=([^;{}]*);"
+)
+_MEMBER_FUNCTION = re.compile(
+    r"\b(?:static\s+constexpr|constexpr\s+static)\s+(?:inline\s+)?(?P<type>[A-Za-z_]\w*)\s+(?P<name>[A-Za-z_]\w*)\s*\("
+)
+_BODY = re.compile(r"\s*(?:const\s*)?(?:noexcept\s*)?\{")
+_ARGUMENT_LIST = re.compile(r"\w\s*<(?![<=])")
 _LABEL_END = re.compile(r"::|[?:;{}]")
 _NEXT_TOKEN = re.compile(r"\S")
 _DECLARED_TYPE = re.compile(r"([A-Za-z_]\w*)\s+$")
@@ -153,11 +161,17 @@ _LITERALS = {"uint": "uint", "ulong": "uint", "size_t": "uint", "uint32_t": "uin
 def fold_computed_calls(preprocessor, code):
     """Write the value of each call in ``code`` of a function that computes, where the arguments are constants.
 
-    A condition of ``if constexpr`` and a ``case`` label need the value of the other ``constexpr`` functions too.
+    A condition of ``if constexpr``, a ``case`` label, a ``constexpr`` variable and a template argument need the value
+    of the other ``constexpr`` functions too.
     """
     if "constexpr" not in code:
         return code
     functions = preprocessor._static_constexpr_function_index(code)
+    # Comments can sit inside a function header or a case label.
+    # Keep the original offsets for replacements and scope lookup.
+    masked = preprocessor._mask_comments_and_literals(code)
+    for function in _member_functions(preprocessor, code, masked):
+        functions.setdefault(function.name, []).append(function)
     if not functions or next(named_identifiers(code, set(functions), 0), None) is None:
         return code
     computing = {
@@ -166,9 +180,6 @@ def fold_computed_calls(preprocessor, code):
         if any(map(computes_its_value, candidates))
     }
     lengths = array_length_functions(preprocessor, functions)
-    # Comments can sit inside a function header or a case label.
-    # Keep the original offsets for replacements and scope lookup.
-    masked = preprocessor._mask_comments_and_literals(code)
     constants = _constant_contexts(preprocessor, masked)
     replacements = []
     for call in preprocessor._find_static_constexpr_calls(code, set(functions)):
@@ -176,6 +187,7 @@ def fold_computed_calls(preprocessor, code):
             call.name not in computing
             and call.name not in lengths
             and not any(start <= call.span[0] < end for start, end in constants)
+            and not _is_template_argument(preprocessor, masked, *call.span)
         ):
             continue
         if _is_declaration(masked, *call.span):
@@ -190,6 +202,42 @@ def fold_computed_calls(preprocessor, code):
     return preprocessor._apply_text_replacements(code, replacements)
 
 
+def _member_functions(preprocessor, code, masked):
+    """The ``static constexpr`` member functions of the structures, which a call names as those of a namespace."""
+    from .preprocessing.support import _MetalConstexprFunction
+
+    matches = list(_MEMBER_FUNCTION.finditer(masked))
+    if not matches:
+        return
+    structures = preprocessor._find_concrete_struct_definitions(code)
+    visibility = preprocessor._metal_namespace_visibility(code)
+    for match in matches:
+        owner = max(
+            (s for s in structures if s.span[0] < match.start() < s.span[1]),
+            key=lambda s: s.span[0],
+            default=None,
+        )
+        closing = preprocessor._find_matching_delimiter(
+            masked, match.end() - 1, "(", ")"
+        )
+        body = None if closing is None else _BODY.match(masked, closing + 1)
+        if owner is None or body is None:
+            continue
+        end = preprocessor._find_matching_brace(masked, body.end() - 1)
+        if end is None:
+            continue
+        outer = preprocessor._namespace_at(
+            list(visibility.namespace_spans), owner.span[0]
+        )
+        yield _MetalConstexprFunction(
+            name=match["name"],
+            span=(match.start(), end),
+            source=f"constexpr {code[match.start('type') : end]}",
+            namespace=f"{outer}::{owner.name}" if outer else owner.name,
+            namespace_visibility=visibility,
+        )
+
+
 def _is_declaration(code, start, end):
     """Whether ``code[start:end]`` declares or defines a function, ``constexpr short factor() {``, and calls none."""
     token = _NEXT_TOKEN.search(code, end)
@@ -200,9 +248,20 @@ def _is_declaration(code, start, end):
     return declared is not None and declared.group(1) not in _BEFORE_VALUES
 
 
+def _is_template_argument(preprocessor, code, start, end):
+    """Whether ``code[start:end]`` is in the argument list of a template, as in ``Block<square(2)>``."""
+    statement = max(code.rfind(mark, 0, start) for mark in ";{}") + 1
+    for match in _ARGUMENT_LIST.finditer(code, statement, start):
+        closing = preprocessor._find_matching_angle(code, match.end() - 1)
+        if closing is not None and closing >= end:
+            return True
+    return False
+
+
 def _constant_contexts(preprocessor, code):
-    """The spans of the conditions of ``if constexpr`` and of the ``case`` labels."""
-    spans = []
+    """The spans of the conditions of ``if constexpr``, of the ``case`` labels and of the values of ``constexpr``
+    variables."""
+    spans = [match.span(1) for match in _CONSTEXPR_VARIABLE.finditer(code)]
     for match in named_identifiers(code, {"if", "case"}):
         if match.group() == "case":
             end = _label_end(code, match.end())

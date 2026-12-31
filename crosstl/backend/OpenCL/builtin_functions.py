@@ -14,6 +14,7 @@ The rest need a conversion:
 - The scalar relational functions (section 6.15.6) return the ``int`` 1 or 0 of a comparison; ``isnotequal`` is
   true for unordered operands, as ``!=`` is.
 - The sub-group predicates take and return ``int``, the CrossGL ones ``bool``.
+- ``abs`` of a signed integer returns the unsigned type of the same size, CrossGL's the type of its operand.
 - ``bitselect`` takes each bit from its second operand where the third has a one, from its first elsewhere; a float
   operand is read and written through its bits.
 
@@ -27,6 +28,8 @@ from crosstl.translator.semantics.opencl_intrinsics import (
     APPROXIMATE_MATH,
     PORTABLE_MATH,
 )
+
+from .scalar_types import opencl_scalar_type
 
 __all__ = ["format_opencl_library_call"]
 
@@ -320,6 +323,15 @@ def _work_group_broadcast(converter, args):
     return f"workgroupBroadcast({value}, {index})"
 
 
+def _magnitude(converter, value):
+    """``abs`` of a signed integer in its unsigned type, or ``None`` for any other operand."""
+    kind = converter.opencl_expression_vector_type(value)
+    kind = kind or opencl_scalar_type(converter, value) or ""
+    if re.fullmatch(r"(?:vec\d<)?i\d+>?", kind) is None:
+        return None
+    return f"{kind.replace('i', 'u')}(abs({converter.visit(value)}))"
+
+
 def format_opencl_library_call(converter, func_name, args):
     """The CrossGL expression of the OpenCL C built-in call ``func_name(args)``, or ``None``."""
     if converter.is_user_defined_function(func_name):
@@ -371,6 +383,8 @@ def format_opencl_library_call(converter, func_name, args):
         return _relational(converter, func_name, args)
     if func_name == "bitselect":
         return _bitselect(converter, args)
+    if func_name == "abs" and len(args) == 1:
+        return _magnitude(converter, args[0])
     if func_name in (
         "bitfield_insert",
         "bitfield_extract_signed",

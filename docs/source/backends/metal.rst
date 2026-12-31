@@ -405,9 +405,14 @@ Compile every shader of the pipeline with one value.
 
 Metal calls one function for a candidate hit. An intersection shader therefore
 does not run the any-hit shader of its hit group, and a program with both for one
-kind of hit is refused. Hit objects (shader execution reordering) are refused too. A shader that declares Metal's own
-function tables or a ``primitive_acceleration_structure`` keeps them, and the
-rules above do not apply to it.
+kind of hit is refused. A shader that declares Metal's own function tables or a
+``primitive_acceleration_structure`` keeps them, and the rules above do not
+apply to it.
+
+A hit object (``dx::HitObject``, ``hitObjectEXT``) becomes the structure
+``CrossGLHitObject``. ``dx::HitObject::Invoke`` runs the shader of its record,
+whatever the ray flags say. Metal cannot reorder threads, so
+``dx::MaybeReorderThread`` is left out.
 
 Implementation Notes
 --------------------

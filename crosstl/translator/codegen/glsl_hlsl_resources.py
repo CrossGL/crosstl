@@ -9,6 +9,7 @@ format, which take the format of the bound image unit.
 import re
 
 from ..ast import FunctionCallNode
+from ..wide_image_types import WIDE_IMAGE_FORMATS, wide_image_kind
 
 
 class HlslRegisterOverlapError(ValueError):
@@ -309,7 +310,7 @@ class GLSLHlslResourceMixin:
                 return "r32i"
             if base_type.startswith("uimage"):
                 return "r32ui"
-            return "r32f"
+            return WIDE_IMAGE_FORMATS.get(wide_image_kind(base_type), "r32f")
         if usages & {"load", "call"}:
             self.glsl_formatted_image_load_names.update(names)
         else:

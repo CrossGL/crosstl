@@ -8,6 +8,7 @@ import pytest
 
 import crosstl
 from crosstl.translator import ast as A
+from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics import (
@@ -250,17 +251,29 @@ def test_resolution_drops_every_alias_declaration():
     assert [variable.name for variable in stage.local_variables] == ["iin", "outp"]
 
 
-def test_metal_keeps_program_aliases_with_resolved_chains():
-    program = _parse(SCOPED_ALIASES)
+def test_metal_keeps_the_aliases_whose_fields_a_literal_names():
+    program = _parse(
+        SCOPED_ALIASES.replace("Couple(p.x, twice(p.y))", "Couple { a: p.x, b: 2.0 }")
+    )
     apply_rule_carrying(program, "cgl", "metal")
-    aliases = {
-        variable.name: variable.var_type
+    aliases = [
+        variable
         for variable in program.global_variables
         if getattr(variable, "is_type_alias", False)
-    }
-    assert set(aliases) == {"real", "real3", "pt3", "Couple"}
-    assert isinstance(aliases["pt3"], A.VectorType)
-    assert aliases["pt3"] is program.global_variables[2].vtype
+    ]
+    assert [alias.name for alias in aliases] == ["Couple"]
+    assert aliases[0].var_type.name == "Pair"
+
+
+def test_metal_drops_the_aliases_of_values():
+    program = _parse(SCOPED_ALIASES)
+    apply_rule_carrying(program, "cgl", "metal")
+    assert not any(
+        getattr(variable, "is_type_alias", False)
+        for variable in program.global_variables
+    )
+    code = MetalCodeGen().generate(program)
+    assert "float3 p" in code and "Pair k" in code
 
 
 @pytest.mark.parametrize(

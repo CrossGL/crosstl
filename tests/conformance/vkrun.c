@@ -7,6 +7,7 @@
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
 //   --draw-viewports reads one color image split between two side-by-side viewports.
 //   --draw-views renders one pass into three views, leaving the last row of each image clear.
+//   --draw-mesh runs one workgroup of a mesh shader, whose entry point is main too, in place of <vertex.spv>.
 // usage: vkrun --evaluate-triangles <vertex.spv> <fragment.spv> <evaluation-entry> <output> <control.spv> <evaluation.spv> <geometry.spv> [--vulkan-memory-model]
 //   Draw four patches with one triangle each. The geometry reader forwards the three evaluated positions.
 // usage: vkrun --geometry-<input> <vertex.spv> <fragment.spv> <geometry-entry> <output> <geometry.spv> [--vulkan-memory-model]
@@ -415,10 +416,22 @@ static SampleReader sample_reader(VkDevice dev, VkImageView image) {
   return reader;
 }
 
+#ifdef VK_EXT_mesh_shader
+#define MESH_STAGE VK_SHADER_STAGE_MESH_BIT_EXT
+static void draw_mesh(VkDevice dev, VkCommandBuffer cb) {
+  PFN_vkCmdDrawMeshTasksEXT run = (PFN_vkCmdDrawMeshTasksEXT)vkGetDeviceProcAddr(dev, "vkCmdDrawMeshTasksEXT");
+  run(cb, 1, 1, 1);
+}
+#else
+// These Vulkan headers have no mesh shaders, and main ends before it needs them.
+#define MESH_STAGE VK_SHADER_STAGE_VERTEX_BIT
+static void draw_mesh(VkDevice dev, VkCommandBuffer cb) { (void)dev, (void)cb; }
+#endif
+
 typedef enum {
   DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VIEWS, DRAW_VERTICES, DRAW_INSTANCES,
   DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX,
-  DRAW_SIZE, DRAW_CLIP, DRAW_CULL, DRAW_STENCIL
+  DRAW_SIZE, DRAW_CLIP, DRAW_CULL, DRAW_STENCIL, DRAW_MESH
 } DrawRoute;
 typedef struct {
   const char *option;
@@ -476,7 +489,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
       exit(1);
     }
     stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[i].stage = kinds[i];
+    stages[i].stage = pass.route == DRAW_MESH && !i ? MESH_STAGE : kinds[i];
     stages[i].pName = kinds[i] == probe ? entry : "main";
     CHECK(vkCreateShaderModule(dev, &module, NULL, &stages[i].module));
     free((void *)module.pCode);
@@ -793,6 +806,8 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     vkCmdDraw(cb, 4 * primitive->vertices, 1, 0, 0);
   } else if (geometry) {
     capture_positions(pd, dev, cb, route);
+  } else if (route == DRAW_MESH) {
+    draw_mesh(dev, cb);
   } else {
     // The vertex fixture draws one four-pixel point or two quads with opposite winding.
     vkCmdDraw(cb, route == DRAW_POINT ? 1 : 12, 1, 0, 0);
@@ -850,6 +865,7 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-viewports")) route = DRAW_VIEWPORTS;
   if (argc > 1 && !strcmp(argv[1], "--draw-views")) route = DRAW_VIEWS;
   if (argc > 1 && !strcmp(argv[1], "--draw-stencil")) route = DRAW_STENCIL;
+  if (argc > 1 && !strcmp(argv[1], "--draw-mesh")) route = DRAW_MESH;
   if (argc > 1 && !strcmp(argv[1], "--capture-vertices")) route = DRAW_VERTICES;
   if (argc > 1 && !strcmp(argv[1], "--capture-instances")) route = DRAW_INSTANCES;
   if (argc > 1 && !strcmp(argv[1], "--capture-base-vertex")) route = DRAW_BASE_VERTEX;
@@ -1064,10 +1080,11 @@ int main(int argc, char **argv) {
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, NULL);
   VkExtensionProperties *dprops = calloc(n_dext ? n_dext : 1, sizeof *dprops);
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, dprops);
-  int has_subset = 0, stencil_export = 0;
+  int has_subset = 0, stencil_export = 0, mesh_shader = 0;
   for (uint32_t i = 0; i < n_dext; i++) {
     if (!strcmp(dprops[i].extensionName, "VK_KHR_portability_subset")) has_subset = 1;
     if (!strcmp(dprops[i].extensionName, "VK_EXT_shader_stencil_export")) stencil_export = 1;
+    if (!strcmp(dprops[i].extensionName, "VK_EXT_mesh_shader")) mesh_shader = props.apiVersion >= VK_API_VERSION_1_3;
   }
   const char *dexts[2];
   uint32_t enabled = 0;
@@ -1079,6 +1096,13 @@ int main(int argc, char **argv) {
     }
     dexts[enabled++] = "VK_EXT_shader_stencil_export";
   }
+  if (route == DRAW_MESH) {
+    if (!mesh_shader) {
+      printf("unavailable the device has no mesh shaders\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    dexts[enabled++] = "VK_EXT_mesh_shader";
+  }
   VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
@@ -1088,7 +1112,20 @@ int main(int argc, char **argv) {
     f11.pNext = &f12;
     if (props.apiVersion >= VK_API_VERSION_1_3) f12.pNext = &f13;
   }
+#ifdef VK_EXT_mesh_shader
+  VkPhysicalDeviceMeshShaderFeaturesEXT mesh = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+  if (route == DRAW_MESH) f13.pNext = &mesh;
+#else
+  if (route == DRAW_MESH) {
+    printf("unavailable vkrun was built without mesh shaders\n");
+    return VKRUN_UNAVAILABLE;
+  }
+#endif
   if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
+#ifdef VK_EXT_mesh_shader
+  // The mesh stage of one draw. These two need features which this runner does not enable.
+  mesh.multiviewMeshShader = mesh.primitiveFragmentShadingRateMeshShader = VK_FALSE;
+#endif
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
   if (standard_samples && !props.limits.standardSampleLocations) {
