@@ -11,6 +11,7 @@ from functools import cache
 from . import (
     gles_compute,
     gles_draw,
+    gles_evaluation_pairs,
     gles_fragments,
     gles_geometry_pairs,
     gles_vertex_pairs,
@@ -18,13 +19,14 @@ from . import (
     rustgpu,
     vulkan_draws,
     vulkan_geometry,
+    vulkan_tessellation,
     vulkan_vertices,
 )
 from .model import PAIR, Feature
 
 _FEEDBACK = {
     name: module
-    for module in (gles_vertex_pairs, gles_geometry_pairs)
+    for module in (gles_vertex_pairs, gles_geometry_pairs, gles_evaluation_pairs)
     for name in module.GROUPS
 }
 _VIEWPORT = "viewport-index"
@@ -57,6 +59,13 @@ def runtime(source, target, name, category):
         and category == gles_geometry_pairs.PROBES[name]
     ):
         partners = _PARTNERS
+    elif (
+        name in gles_evaluation_pairs.GROUPS
+        and category == gles_evaluation_pairs.PROBES[name]
+    ):
+        partners = _PARTNERS
+        if name in {"tessellation-winding-cw", "tessellation-point-mode"}:
+            partners = partners - {"hlsl", "slang"}
     elif name in gles_vertex_pairs.GROUPS and category == vulkan_vertices.PROBES[name]:
         partners = _PARTNERS | {"wgsl"}
         if name == "point-size":
@@ -195,6 +204,10 @@ def capture(driver, api, job):
     source = job["source"]
     name = job.get("name", _VIEWPORT)
     feedback = _FEEDBACK.get(name)
+    if feedback is gles_evaluation_pairs:
+        source, reason = feedback.select(source)
+        if reason:
+            return {"unrun": reason}
     if name != _VIEWPORT:
         if not feedback or not feedback.shape(source, name):
             stage = feedback.STAGE if feedback else "graphics"
@@ -247,6 +260,7 @@ def _viewport(source, location):
 def _vulkan(items, root):
     from tests.conformance import runtimes, vulkan_draw
     from tests.conformance import vulkan_geometry as scene
+    from tests.conformance import vulkan_patches
 
     runtime = runtimes.RUNTIMES[_VK]
     device = runtimes.provision(runtime)
@@ -265,6 +279,10 @@ def _vulkan(items, root):
     @cache
     def point_reader():
         return vulkan_draws._fixture(root / "point-reader.frag", scene.FRAGMENT)
+
+    @cache
+    def patch(filename, text):
+        return vulkan_draws._fixture(root / filename, text)
 
     @cache
     def geometry(count, extra):
@@ -301,11 +319,42 @@ def _vulkan(items, root):
                 )
             }
             continue
-        capture = None
+        capture = evaluation = None
         topology = vulkan_geometry.TOPOLOGIES.get(name)
         if name == _VIEWPORT:
             vertex, reason = viewport()
             pixel = module.binary
+        elif name in gles_evaluation_pairs.GROUPS:
+            domain = vulkan_tessellation.domain(name)
+            hull = language in {"hlsl", "slang"} or domain == "isolines"
+            points_only = name == "tessellation-point-mode"
+            count = module.block_members
+            stages = []
+            for filename, text in (
+                ("patch.vert", vulkan_patches.VERTEX),
+                (
+                    f"control-{domain}-{hull}.tesc",
+                    vulkan_patches.control(
+                        hull_modes=hull,
+                        domain=domain,
+                        single_first=domain == "isolines",
+                    ),
+                ),
+                (
+                    f"reader-{domain}-{count}-{points_only}.geom",
+                    vulkan_patches.reader(count, domain=domain, points=points_only),
+                ),
+            ):
+                binary, reason = patch(filename, text)
+                if not binary:
+                    break
+                stages.append(binary)
+            if len(stages) != 3:
+                records[i] = {"unrun": reason}
+                continue
+            vertex, control, reader = stages
+            evaluation = (control, module.binary, reader)
+            pixel, reason = fragment(False)
         elif topology:
             vertex, reason = points(topology)
             if not vertex:
@@ -333,7 +382,8 @@ def _vulkan(items, root):
             vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
             geometry_shader=module.geometry and not topology,
             geometry=module.binary if topology else None,
-            route=topology or name,
+            evaluation=evaluation,
+            route=domain if evaluation else topology or name,
             draw_parameters=module.parameters,
             capture=capture,
         )
@@ -345,7 +395,15 @@ def _vulkan(items, root):
             i, name = jobs[path]
             words = {}
             label = f"{i:05d}-{name}"
-            observed = vulkan_draws._readback(path, event, label, words, name, runtime)
+            observed = vulkan_draws._readback(
+                path,
+                event,
+                label,
+                words,
+                name,
+                runtime,
+                single_first=name == vulkan_tessellation.ISOLINES,
+            )
             if observed["outcome"] == "preserved":
                 records[i] = {
                     "device": _VK,
@@ -381,7 +439,9 @@ def _compare(row, es, vk):
         if device == _ES and name != _VIEWPORT:
             expected = _FEEDBACK[name].expected(name)
         else:
-            expected = vulkan_draws.expected(name)
+            expected = vulkan_draws.expected(
+                name, single_first=name == vulkan_tessellation.ISOLINES
+            )
         pixels = record.get("pixels", "")
         if (
             record.get("unrun")
@@ -411,15 +471,18 @@ def _compare(row, es, vk):
                 runtime=runtime,
                 detail=f"on {runtime}, the translation {execution.DIVERGED}\n{fault}",
             )
-    detail = (
-        "indexed viewports 0 and 1"
-        if name == _VIEWPORT
-        else (
-            "four emitted points"
-            if name in gles_geometry_pairs.GROUPS
-            else "four pre-rasterization vertices"
-        )
-    )
+    if name == _VIEWPORT:
+        detail = "indexed viewports 0 and 1"
+    elif name in gles_geometry_pairs.GROUPS:
+        detail = "four emitted points"
+    elif name == vulkan_tessellation.ISOLINES:
+        detail = "four isoline patches with one, two, two and two lines"
+    elif name == vulkan_tessellation.QUADS:
+        detail = "four quad patches"
+    elif name in gles_evaluation_pairs.GROUPS:
+        detail = "four triangle patches"
+    else:
+        detail = "four pre-rasterization vertices"
     note = f"{records[0][1]['context']} to {records[1][1]['context']}, {detail}"
     return replace(
         row,

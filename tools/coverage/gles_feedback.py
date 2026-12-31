@@ -139,10 +139,13 @@ def _expected(name, driver=None):
     yield from (_GUARD,) * 4
 
 
-def _read(driver, shader, name, count, *, positions=None, instances=_INSTANCES):
+def _read(
+    driver, shader, name, count, *, positions=None, instances=_INSTANCES, patch=None
+):
     gl = driver._gl
     geometry = shader if name in gles_geometry.PROBES else None
     tessellation = None
+    width = None
     varyings = [b"gl_Position"]
     if name in gles_control.PROBES:
         tessellation = (shader, gles_control.evaluation(name))
@@ -151,8 +154,14 @@ def _read(driver, shader, name, count, *, positions=None, instances=_INSTANCES):
         if name == "tessellation-patch-output":
             varyings.append(b"patchValue")
     elif name in gles_tessellation.PROBES:
-        tessellation = (gles_tessellation.control(name), shader)
-        positions = gles_tessellation.positions(name)
+        if patch is None:
+            positions = gles_tessellation.positions(name)
+            control = gles_tessellation.control(name)
+        else:
+            control, width = patch
+            if not positions or width <= 0 or len(positions) % width:
+                raise ValueError("expected complete input patches")
+        tessellation = (control, shader)
     elif positions is None:
         positions = gles_geometry.positions(name) if geometry else _POSITIONS
     vertex = shader if name in PROBES else _PASS_THROUGH_VERTEX
@@ -181,7 +190,7 @@ void main() {{ color = vec4(1.0); }}
         if tessellation:
             layout = "tessellation-evaluation" if name in gles_control.PROBES else name
             mode, capture = gles_tessellation.modes(
-                driver, stack, program, layout, input_width=len(positions)
+                driver, stack, program, layout, input_width=width or len(positions)
             )
         elif geometry:
             mode, capture = gles_geometry.modes(driver, program, name)
