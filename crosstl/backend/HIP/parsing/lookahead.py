@@ -561,7 +561,8 @@ class HipLookaheadMixin:
         if token_type != "IDENTIFIER":
             return False
 
-        if self.is_identifier_type_name(self.tokens[index].value):
+        # ``unsigned uint;`` declares ``uint``: no other name of a type may follow ``unsigned``.
+        if self.tokens[index].value == "__int64":
             return False
 
         next_type = (

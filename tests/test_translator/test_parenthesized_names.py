@@ -59,6 +59,7 @@ HIP = [
         4,
     ),
     ("enum class E : uint { A = 3 };", "(uint)E::A * a", 15),
+    ("typedef unsigned uint; typedef unsigned long ulong;", "uint(ulong(4))", 4),
 ]
 
 
