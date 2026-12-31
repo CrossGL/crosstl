@@ -156,3 +156,13 @@ def test_target_failures_on_the_same_host_keep_their_own_diagnostic():
             assert bad.unrun in update.body and good.unrun not in update.body
             after = engine.applied(active, [(update, 7, 1)])
             assert not engine.plan([partial], after)[0]
+
+
+def test_repeated_pocl_reference_does_not_require_another_failure():
+    for reason in (_FAILURE, _FAILURE.replace("Word 2", "Word 3")):
+        (finding,) = _scan(_row(), _row(reason)).findings
+        assert finding.key == _TARGET
+        assert "OpenCL C fract zero signs" in finding.title
+        assert items_of(finding.body) == {_ITEM}
+        assert "--output reference-check.json" not in finding.body
+        assert _FAILURE in finding.body

@@ -488,9 +488,10 @@ def _report(
     replay = _direction_commands(probes) if len(pipelines) == len(probes) else []
     pocl = next((p for p in probes if p.pocl_zero_sign), None)
     if pocl:
+        other_failure = next((p for p in probes if not p.pocl_zero_sign), None)
         title = (
             f"Check OpenCL C fract zero signs on {first.runtime}"
-            if len(probes) == 1
+            if other_failure is None
             else f"Restore OpenCL C to GLSL ES comparisons on {first.runtime}"
         )
     elif first.check == "uniform":
@@ -599,8 +600,8 @@ def _report(
             "from the host expectation. Check both the fraction and the integral output. "
             "The comparison with the GLSL ES translation remains unmeasured."
         )
-        if len(probes) > 1:
-            first = next(p for p in probes if not p.pocl_zero_sign)
+        if other_failure is not None:
+            first = other_failure
             extra = [pocl.command(prefix="reference-")]
             intro.append("The second command isolates the OpenCL C reference check.")
     elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):
