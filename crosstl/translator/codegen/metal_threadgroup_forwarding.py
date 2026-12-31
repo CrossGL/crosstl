@@ -124,7 +124,7 @@ def _storage_uses(codegen, variable_names):
                 words = mentions[key] = names.intersection(mentioned_words(body))
             if name not in words:
                 return False
-        return codegen.node_uses_identifier(body, name)
+        return codegen.metal_function_uses_global(func, name)
 
     return uses
 

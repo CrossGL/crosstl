@@ -2,6 +2,7 @@
 
 import os
 import re
+from functools import lru_cache
 from typing import (
     Dict,
     List,
@@ -27,6 +28,23 @@ from .support import (
 )
 
 TEMPLATE_ARGUMENTS_START_RE = re.compile(r"\s*<")
+
+
+# A large template library repeats a handful of delimiter rules across
+# many fragments. Retain only the rules, never the source or its offsets.
+@lru_cache(maxsize=16)
+def _paired_delimiters(opener: str, closer: str):
+    return re.compile("[" + re.escape(opener + closer + "\"'/") + "]")
+
+
+@lru_cache(maxsize=32)
+def _top_level_delimiters(target: str, stop_at: str, track_angles: bool):
+    return re.compile(
+        "["
+        + re.escape("()[]\"'/" + target + stop_at + ("<>;" if track_angles else ""))
+        + "]"
+        + (r"|\boperator" if track_angles else "")
+    )
 
 
 class MetalSourceTextMixin:
@@ -437,7 +455,7 @@ class MetalSourceTextMixin:
     ) -> Optional[int]:
         if start < 0 or start >= len(code) or code[start] != opener:
             return None
-        delimiters = re.compile("[" + re.escape(opener + closer + "\"'/") + "]")
+        delimiters = _paired_delimiters(opener, closer)
         depth = 0
         i = start
         while i < len(code):
@@ -445,25 +463,26 @@ class MetalSourceTextMixin:
             if match is None:
                 return None
             i = match.start()
-            if code[i] in "\"'":
+            ch = code[i]
+            if ch in "\"'":
                 _literal, consumed = self._read_string(code, i)
                 i += consumed
                 continue
-            if code.startswith("//", i):
+            if ch == "/" and code.startswith("//", i):
                 end = code.find("\n", i)
                 if end == -1:
                     return None
                 i = end + 1
                 continue
-            if code.startswith("/*", i):
+            if ch == "/" and code.startswith("/*", i):
                 end = code.find("*/", i + 2)
                 if end == -1:
                     return None
                 i = end + 2
                 continue
-            if code[i] == opener:
+            if ch == opener:
                 depth += 1
-            elif code[i] == closer:
+            elif ch == closer:
                 depth -= 1
                 if depth == 0:
                     return i
@@ -481,12 +500,7 @@ class MetalSourceTextMixin:
     ) -> Optional[int]:
         # Skip identifiers and whitespace without allocating a source substring.
         # Operator names still need their own angle-bracket handling below.
-        delimiters = re.compile(
-            "["
-            + re.escape("()[]\"'/" + target + stop_at + ("<>;" if track_angles else ""))
-            + "]"
-            + (r"|\boperator" if track_angles else "")
-        )
+        delimiters = _top_level_delimiters(target, stop_at, track_angles)
         paren_depth = 0
         bracket_depth = 0
         angle_depth = 0

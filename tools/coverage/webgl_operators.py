@@ -4,9 +4,15 @@ import math
 
 from . import scalar_operators
 
+# Keep the scalar in the first channel. The sum can hide a lane swap,
+# compensating errors, or the low bit of either product component.
 WITNESSES = {
-    name: "witness1, witness2, witness3"
-    for name in sorted(scalar_operators.FOUR_BLOCKS)
+    **dict.fromkeys(
+        sorted(scalar_operators.FOUR_BLOCKS), "witness1, witness2, witness3"
+    ),
+    "vector-scalar-product": "w.x, w.y, 3.0",
+    "matrix-product": "v.x, v.y, 3.0",
+    "vector-matrix-product": "v.x, v.y, 3.0",
 }
 
 
@@ -26,7 +32,7 @@ def _vectors(k, f):
     odd = bool(k & 1)
     eq = x == (not odd)
     return {
-        "vector-scalar-product": 2 * f + 2,
+        "vector-scalar-product": (2 * f + 2, 2 * f, 2, 3),
         "vector-comparison": _mask(x, x or y, x and y, k == 4),
         "integer-vector-arithmetic": (
             (k ^ (doubled & 6)) * 100 + 70 + doubled // 3 + doubled % 4 + 6000
@@ -108,6 +114,8 @@ def values(k, f):
     u = s & 0xFFFFFFFF
     high, odd = k > 7, bool(k & 1)
     v = k - 7.5
+    # M * (N * (1, k)), where N * (1, k) is (1 + k/2, 3*k).
+    x, y = 7 * k + 0.5 * k * k, 1 + 9.5 * k
     return {
         **_vectors(k, f),
         **_updates(k, f),
@@ -128,8 +136,8 @@ def values(k, f):
         "integer-to-float": 1.5 * k - 4,
         "signed-to-unsigned": k + (15 if k < 8 else 0),
         "matrix-vector-product": 1 + 3 * f,
-        "matrix-product": (7 * k + 0.5 * k * k) + 2 * (1 + 9.5 * k),
-        "vector-matrix-product": 8 * k + 4,
+        "matrix-product": (x + 2 * y, x, y, 3),
+        "vector-matrix-product": (8 * k + 4, 2 * k, 2 + 3 * k, 3),
         "unsigned-wraparound": scalar_operators.wrap_values(k),
         "operator-precedence": (
             ((((k + 3) * 4 & 60) ^ (2 * k)) | 1)

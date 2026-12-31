@@ -175,6 +175,43 @@ produce true. These replace duplicate compute inputs and preserve
 every original mask. The host checks both input vectors and the
 conversion of true and false back to numbers.
 
+The HLSL, Slang, WGSL and Rust matrix-product probes check all four
+entries of the intermediate matrix. A wrong matrix can still act
+correctly on the single vector (1, f). Both that product and the
+row-vector times matrix probe check the two final components before
+accepting the original sum x + 2y. The row-vector probe excludes
+Rust because glam multiplies by a column vector. All terms are
+exact for inputs 0 through 15. A failed check writes 2048, outside
+the range of valid sums. The host checks the native sum independently.
+
+The same four languages retain the original six-term sum for compound
+matrix assignment. They check every entry after multiplication, scaling
+and subtraction, plus both components of the final row-vector product.
+This catches a mistake even if the next operation cancels it. The host
+expects 10,704,071 + 131,074f for integer inputs f from 0 through 15.
+All intermediate values and sums are exact in binary32. A failed check
+writes 16,777,216, well above the largest valid sum of 12,670,181.
+The existing comparison tolerance remains unchanged.
+
+For matrix negation the same four languages retain the weighted sum of
+five entries. Independent scalar checks read all eight entries of both
+negated matrices, including three entries absent from the sum. An error
+writes 4,194,304. The host expects −196,609f − 37,648 for integer inputs
+f from 0 through 15. The sum is exact in binary32 throughout this range.
+
+The HLSL, Slang, Rust and WGSL vector-scalar arithmetic probes check
+all ten components after the original weighted sum. Opposing integer
+errors can cancel and rounding can hide a change to one floating-point
+component. The host preserves binary32 addition order while evaluating
+the integer contribution separately. A component mismatch writes
+16,777,216, above every sum for the bounded inputs.
+
+The vector-scalar product multiplies (f, 1) on the right by 4, then
+on the left by 0.5. A component swap in either product can leave the
+original sum unchanged. HLSL, Slang, Rust and WGSL keep the sum and
+check both products against scalar additions and constants. The host
+expects 2f + 2 in [−6, 10] and a failed component check writes 32.
+
 The HLSL, Slang, Rust and WGSL matrix-resize probes keep the
 weighted sum and check all 35 components of the four results. The sum
 misses 22 components and can hide a small change to the input. A

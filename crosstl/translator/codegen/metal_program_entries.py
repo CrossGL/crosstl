@@ -58,6 +58,7 @@ from .metal_fragment_interlock import (
     lower_metal_fragment_interlocks,
 )
 from .metal_geometry_stages import lower_metal_geometry
+from .metal_hlsl_functions import MetalHlslFunctionMixin
 from .metal_interpolation_qualifiers import metal_interpolation_qualifier
 from .metal_invariant_position import metal_invariant_attribute_suffix
 from .metal_keyword_identifiers import (
@@ -461,6 +462,24 @@ class MetalProgramEntryMixin:
         self.refusals.record(reason)
         return fallback
 
+    def _rename_metal_identifiers(self, program):
+        rename = self.rename_metal_reserved_program_identifiers
+        # A custom rewrite may replace functions without replacing the root.
+        builtin = (
+            getattr(rename, "__func__", None)
+            is MetalHlslFunctionMixin.rename_metal_reserved_program_identifiers
+        )
+        functions = [] if builtin else None
+        ast = rename_metal_keyword_members(program, functions=functions)
+        original = rename(ast)
+        ast = rename_msl_library_functions(original)
+        ast = rename_metal_namespace_names(ast, in_place=ast is not original)
+        # The member search can stop early on a keyword. Only an unchanged
+        # tree has the complete list of its original functions.
+        return rename_metal_keyword_parameters(
+            ast, functions=functions if ast is program else None
+        )
+
     def rewrite_rendered_program(self, ast, target_stage, *, private_copy=None):
         """The program ``render_program`` renders, with the Metal rewrites applied, and its stage."""
         target_stage = requested_stage_name(target_stage)
@@ -482,12 +501,7 @@ class MetalProgramEntryMixin:
         ast, target_stage = lower_metal_geometry(ast, self, target_stage)
         self.validate_supported_stage_types(ast, target_stage)
         ast = lower_metal_fragment_interlocks(ast)
-        ast = rename_metal_keyword_members(ast)
-        ast = self.rename_metal_reserved_program_identifiers(ast)
-        original = ast
-        ast = rename_msl_library_functions(ast)
-        ast = rename_metal_namespace_names(ast, in_place=ast is not original)
-        ast = rename_metal_keyword_parameters(ast)
+        ast = self._rename_metal_identifiers(ast)
         ast = lower_metal_post_tessellation(ast, self)
         # Intermediate rewrites can replace the root and share parts of the input.
         # Only reuse the exact pointer copy or a fresh copy made for the tables.

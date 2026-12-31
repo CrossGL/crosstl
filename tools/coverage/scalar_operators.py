@@ -49,12 +49,22 @@ FLOAT_SUMMARIES = frozenset(
         "vector-conversion",
         "vector-truncation",
         "vector-conditional",
+        "vector-scalar-arithmetic",
     }
 )
 MIXED_VECTORS = FLOAT_SUMMARIES | {"bool-vector-logic", "bool-vector-conversion"}
 INPUTS = {name: ("iin",) for name in NAMES}
 NAMED_VECTOR_SOURCES = ("hlsl", "slang", "rust", "wgsl")
+MATRIX_PRODUCTS = {
+    "matrix-compound-assignment": "OpMatrixTimesMatrix OpVectorTimesMatrix",
+    "matrix-product": "OpMatrixTimesMatrix",
+    "vector-matrix-product": "OpVectorTimesMatrix",
+}
 NAMED_VECTOR_GROUPS = {
+    **MATRIX_PRODUCTS,
+    "matrix-negation": "OpFNegate OpTypeMatrix",
+    "vector-scalar-product": "OpVectorTimesScalar",
+    "vector-scalar-arithmetic": "OpFSub OpFDiv",
     "matrix-resize": "OpTypeMatrix OpCompositeConstruct",
     "swizzle": "OpVectorShuffle",
     "vector-conditional": "OpSelect OpTypeVector",
@@ -81,14 +91,23 @@ def category(name):
     )
 
 
+def named_source(name, language):
+    # glam only implements multiplication by a column vector.
+    return language in NAMED_VECTOR_SOURCES and not (
+        name == "vector-matrix-product" and language == "rust"
+    )
+
+
 def input_names(feature):
     if feature.name in NAMED_VECTOR_GROUPS:
         if (
-            feature.language not in NAMED_VECTOR_SOURCES
+            not named_source(feature.name, feature.language)
             or feature.group != NAMED_VECTOR_GROUPS[feature.name]
             or feature.spelling
         ):
             return None
+        if feature.name in MATRIX_PRODUCTS or feature.name == "matrix-negation":
+            return ("iin",)
         return ("fin", "iin") if feature.name in MIXED_VECTORS else ("fin",)
     return INPUTS.get(feature.name)
 
@@ -168,6 +187,18 @@ def seed(name, values, threads):
 
 
 def _rule(name):
+    if name == "vector-scalar-arithmetic":
+        return "vector-scalar arithmetic"
+    if name == "vector-scalar-product":
+        return "vector-scalar products"
+    if name == "matrix-negation":
+        return "negated matrix components"
+    if name == "matrix-compound-assignment":
+        return "compound matrix assignments"
+    if name == "matrix-product":
+        return "matrix products"
+    if name == "vector-matrix-product":
+        return "vector-matrix products"
     if name == "matrix-resize":
         return "resized matrix components"
     if name == "vector-conditional":
@@ -233,6 +264,20 @@ def _rule(name):
 
 def value(name, sample):
     """Compute a scalar result independently of the shader's operations."""
+    if name == "vector-scalar-product":
+        return 2 * float(sample) + 2
+    if name == "matrix-negation":
+        # n = -m and p = -3m. The weighted entries are -s, -1, -3, -9 and -3s.
+        return -196_609 * int(sample) - 37_648
+    if name == "matrix-compound-assignment":
+        # Final columns (2s + 7, 12) and (4, 5), then (2s + 19, 9).
+        return 131_074 * int(sample) + 10_704_071
+    if name == "matrix-product":
+        # (7s + s²/2, 1 + 19s/2) with weights 1 and 2.
+        s = int(sample)
+        return s * s / 2 + 26 * s + 2
+    if name == "vector-matrix-product":
+        return 8 * int(sample) + 4
     if name == "diagonal-matrix":
         # The diagonal of d is s and the diagonal of e is s + 2.
         return 69_633 * int(sample) + 131_072
@@ -403,6 +448,16 @@ def negation_values(sample):
 
 
 def _mixed_vector(name, value, index):
+    if name == "vector-scalar-arithmetic":
+        import numpy as np
+
+        # The y components and the integer contribution are exact. Adding
+        # their weights to x in one step can round a midpoint the wrong way.
+        s = (1, 2, 4, 8)[index % 4]
+        x = np.float32(1 - value) + np.float32(2 * (value + 3))
+        y = np.float32(4 * (1 - s + 128 // s + 256 * (s + 3)))
+        integers = np.float32(16384 * (57 + 31 * index))
+        return x + y + integers + np.float32(4)
     if name == "vector-conditional":
         # Scaling a bounded binary32 input by a power of two is exact.
         return value * 16 + 1 if index > 7 else 32 + value * 4

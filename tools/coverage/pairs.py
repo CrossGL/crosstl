@@ -47,6 +47,7 @@ from . import (
     placeholders,
     probes,
     runner,
+    scalar_operators,
     spirv_fallback,
     spirv_input,
     storage_writes,
@@ -574,7 +575,7 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
                 return _width_probe(target, 1)
         if target == "spirv":
             return spirv_input.build(partner).source
-        if feature.name in ("swizzle", "vector-conditional", "matrix-resize"):
+        if feature.name in scalar_operators.NAMED_VECTOR_GROUPS:
             # Match the source's original single store, even in dialects
             # that add component checks on their own input and output rows.
             return probes.build(feature, target).source
