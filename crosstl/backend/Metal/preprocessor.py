@@ -24,6 +24,7 @@ from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
 from crosstl.backend.toolkit_headers import METAL_HEADERS
 from crosstl.translator.refusals import MetalSourceRefusal
 
+from ..assertions import include_assertions
 from .address_space_overloads import (
     address_space_overload_names,
     without_void_pointer_conversions,
@@ -256,6 +257,7 @@ from .simd_group_template_overloads import (
 from .source_analysis_cache import SourceAnalysisCache, memoized
 from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
+from .statement_expressions import write_statement_expressions
 from .static_assertion_sources import asserting_template_names
 from .static_member_constants import (
     materialized_struct_for_template_id,
@@ -523,6 +525,7 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = write_statement_expressions(blank_comments(code))
         code = leading_result_types(code)
         code = literal_template_arguments(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
@@ -4079,6 +4082,7 @@ class MetalPreprocessor(
     def _handle_include(
         self, rest: str, file_path: Optional[str], after_current: bool = False
     ) -> Optional[str]:
+        include_assertions(self.macros, rest)
         included = super()._handle_include(rest, file_path, after_current)
         if included is not None or self.strict:
             return included

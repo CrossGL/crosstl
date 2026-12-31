@@ -28,6 +28,7 @@ from ..static_member_constants import (
     canonicalize_materialized_template_ids,
     fold_argument_static_members,
 )
+from ..template_argument_kinds import explicit_arguments_fit
 from ..template_reference_accessors import _TemplateReferenceAccessor
 from ..text_scanners import call_name_start
 from .support import (
@@ -1040,7 +1041,7 @@ class MetalTemporaryFunctorMixin:
         # site forces to two different concrete types (`pick(float, int)` for
         # `T pick(T, T)`) must clean-fail, not silently keep the first guess.
         explicit_template_arguments = explicit_template_arguments or []
-        if len(explicit_template_arguments) > len(method.template_parameters):
+        if not explicit_arguments_fit(self, method, explicit_template_arguments):
             return None
         bindings: Dict[str, str] = {
             name: self._normalize_template_binding_type(argument)
