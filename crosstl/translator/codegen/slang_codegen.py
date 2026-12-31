@@ -870,6 +870,13 @@ class SlangCodeGen(
         type_names = {}
         visited = set()
 
+        def is_resource(type_name):
+            return bool(type_name) and (
+                self.is_sampler_state_type(type_name)
+                or self.separated_slang_texture_type(self.resource_base_type(type_name))
+                is not None
+            )
+
         def collect(current):
             if current is None or isinstance(current, (str, int, float, bool)):
                 return
@@ -897,7 +904,8 @@ class SlangCodeGen(
                     break
             if type_name is None:
                 type_name = getattr(current, "vtype", None)
-            if type_name and name:
+            # A number of one function may have the name of another function's texture.
+            if type_name and name and not is_resource(type_names.get(name)):
                 type_names[name] = type_name
 
             if hasattr(current, "__dict__"):

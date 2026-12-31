@@ -24,6 +24,7 @@ from copy import deepcopy
 from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import (
     GRAPHICS_ARGUMENT_ANNOTATION,
+    GRAPHICS_ENTRIES_ANNOTATION,
     entry_argument_owners,
     rename_module_references,
     rename_references,
@@ -240,6 +241,17 @@ def separate_entry_resources(ast, entries=None, is_resource=None):
     for _pipeline, _entry, _helpers, node in bound:
         resources.annotate(node)
         node.add_annotation(_ENTRIES_ANNOTATION, frozenset(entry_points[node.name]))
+    for block in blocks:
+        names = _annotation(block, GRAPHICS_ENTRIES_ANNOTATION)
+        if names and entries:
+            block.add_annotation(
+                _ENTRIES_ANNOTATION,
+                frozenset(
+                    id(stage.entry_point)
+                    for _stage_name, stage in entries(ast)
+                    if getattr(stage.entry_point, "name", None) in names
+                ),
+            )
     return ast, resources
 
 

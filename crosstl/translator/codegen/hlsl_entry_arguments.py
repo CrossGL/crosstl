@@ -30,6 +30,7 @@ from .stage_utils import declaration_signature
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
     "GRAPHICS_ARGUMENT_ANNOTATION",
+    "GRAPHICS_ENTRIES_ANNOTATION",
     "SHARED_ENTRY_ARGUMENT_ANNOTATION",
     "drop_other_entry_arguments",
     "entry_argument_names",
@@ -46,6 +47,8 @@ __all__ = [
 ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
 # Set on a declaration hoisted from a parameter of an entry point of the graphics pipeline.
 GRAPHICS_ARGUMENT_ANNOTATION = "graphics_argument"
+# The names of the graphics entry points that declare it, where the source numbers the resources of each from 0.
+GRAPHICS_ENTRIES_ANNOTATION = "graphics_entries"
 # The kernels that share one hoisted declaration, as a tuple of their names.
 SHARED_ENTRY_ARGUMENT_ANNOTATION = "shared_entry_argument"
 
