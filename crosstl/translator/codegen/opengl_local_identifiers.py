@@ -43,6 +43,7 @@ class OpenGLLocalIdentifierMixin:
 
     # The names with overloads and the calls that reach their own function, from the program's call graph.
     glsl_overloaded_names = frozenset()
+    glsl_has_self_calls = False
     glsl_self_calls = {}
 
     def glsl_scalar_array_view_locals(self, function, *, lexical=None):
@@ -623,6 +624,7 @@ class OpenGLLocalIdentifierMixin:
         )
         if not source_name:
             return set()
+        self_calls = self.glsl_self_calls.get(id(function), ())
         recursive_calls = {
             id(node): node
             for node in self.walk_ast(getattr(function, "body", []))
@@ -630,8 +632,7 @@ class OpenGLLocalIdentifierMixin:
             and self.function_call_name(node) == source_name
             # ``put(int v)`` that ends with ``put(float(v))`` calls another function.
             and (
-                source_name not in self.glsl_overloaded_names
-                or id(node) in self.glsl_self_calls
+                source_name not in self.glsl_overloaded_names or id(node) in self_calls
             )
         }
         if not recursive_calls:

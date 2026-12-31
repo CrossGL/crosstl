@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 
 from .slang_function_values import callable_bounds
@@ -65,6 +66,11 @@ _BUILTIN_INTERFACES = {
     "__BuiltinLogicalType": _INTEGERS | {"bool"},
     "__BuiltinSignedArithmeticType": _SIGNED | _FLOATS,
 }
+
+
+def _one_component(name):
+    """``vector<float, 1>`` for ``float``; other types stay."""
+    return f"vector<{name}, 1>" if name in _INTEGERS | _FLOATS | {"bool"} else name
 
 
 def split_member(text):
@@ -408,7 +414,11 @@ class GenericCopies:
             self.function_argument(argument) or self.type_of(argument)
             for argument in arguments
         ]
-        for function in candidates:
+        tried = [types]
+        if receiver is not None or len(self.generic_functions[base]) == len(candidates):
+            # A ``float1`` is read as ``float``, so a parameter ``vector<T, N>`` may take a number as its last choice.
+            tried.append([_one_component(actual) for actual in types])
+        for types, function in itertools.product(tried, candidates):
             values = self.call_values(function, explicit, types)
             if values is not None:
                 made = self.function_copy(function, values, receiver)

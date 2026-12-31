@@ -182,17 +182,47 @@ def indices_provably_differ(first, second, integer_value):
     )
 
 
+def _rewrite_field(value, rewrite, memo):
+    """Keep repeated fields shared without keeping a recursive closure for each node."""
+    if not isinstance(value, (ASTNode, list, tuple, dict)):
+        return value
+    key = id(value)
+    if key not in memo:
+        if isinstance(value, ASTNode):
+            memo[key] = rewrite(value)
+        elif isinstance(value, list):
+            memo[key] = [_rewrite_field(child, rewrite, memo) for child in value]
+        elif isinstance(value, tuple):
+            memo[key] = tuple(_rewrite_field(child, rewrite, memo) for child in value)
+        else:
+            memo[key] = {
+                name: _rewrite_field(child, rewrite, memo)
+                for name, child in value.items()
+            }
+    return memo[key]
+
+
 class _Lowering:
     def __init__(self, ast):
         self.ast = ast
         self.functions = {}
-        self.names = set()
+        calls = []
         for node in ast.walk():
-            name = getattr(node, "name", None)
-            if isinstance(name, str):
-                self.names.add(name)
             if isinstance(node, FunctionNode):
                 self.functions.setdefault(node.name, []).append(node)
+            elif isinstance(node, FunctionCallNode) and len(node.arguments) > 1:
+                calls.append(node)
+        self.candidates = {
+            name: functions[0]
+            for name, functions in self.functions.items()
+            if len(functions) == 1 and _can_share_references(functions[0])
+        }
+        # The first specialization must come from a call already in the tree.
+        # Rewriting nested calls cannot create a matching pair of locations,
+        # since a location must be pure and cannot itself contain a call.
+        self.needs_rewrite = bool(self.candidates) and any(
+            self.shared_arguments(node) for node in calls
+        )
         self.specializations = {}
         self.created = []
 
@@ -212,26 +242,9 @@ class _Lowering:
         # visit the arguments twice, which doubles the work with every level of nested calls.
         memo = {}
 
-        def transform(value):
-            if not isinstance(value, (ASTNode, list, tuple, dict)):
-                return value
-            key = id(value)
-            if key not in memo:
-                if isinstance(value, ASTNode):
-                    memo[key] = rewrite(value)
-                elif isinstance(value, list):
-                    memo[key] = [transform(child) for child in value]
-                elif isinstance(value, tuple):
-                    memo[key] = tuple(transform(child) for child in value)
-                else:
-                    memo[key] = {
-                        name: transform(child) for name, child in value.items()
-                    }
-            return memo[key]
-
         for name, value in vars(node).items():
             if name not in AST_CHILD_FIELD_EXCLUSIONS:
-                setattr(result, name, transform(value))
+                setattr(result, name, _rewrite_field(value, rewrite, memo))
         return result
 
     def rewrite(self, node, bindings):
@@ -282,17 +295,12 @@ class _Lowering:
         result = self.children(node, lambda child: self.rewrite(child, bindings))
         return self.call(result) if isinstance(result, FunctionCallNode) else result
 
-    def call(self, node):
+    def shared_arguments(self, node):
         name = getattr(node.function, "name", node.function)
-        if not isinstance(name, str):
-            return node
-        candidates = self.functions.get(name, ())
-        if len(candidates) != 1:
-            return node
-        function = candidates[0]
+        function = self.candidates.get(name) if isinstance(name, str) else None
+        if function is None or len(function.parameters) != len(node.arguments):
+            return None
         parameters = function.parameters
-        if len(parameters) != len(node.arguments) or function.generic_params:
-            return node
         groups = {}
         for index, (parameter, argument) in enumerate(zip(parameters, node.arguments)):
             if _reference(parameter) and _location(argument):
@@ -302,8 +310,14 @@ class _Lowering:
             for indices in groups.values()
             if len(indices) > 1 and any(_writable(parameters[i]) for i in indices)
         ]
-        if not aliases:
+        return (function, aliases) if aliases else None
+
+    def call(self, node):
+        match = self.shared_arguments(node)
+        if match is None:
             return node
+        function, aliases = match
+        parameters = function.parameters
         if not all(_pure(argument) for argument in node.arguments):
             raise ReferenceAliasError("argument-evaluation-unsupported", node)
         if function.body is None:
@@ -329,7 +343,7 @@ class _Lowering:
         selected = self.specializations.get(identity)
         if selected is None:
             selected = deepcopy(function)
-            selected.name = self.fresh(f"{name}_shared_references")
+            selected.name = self.fresh(f"{function.name}_shared_references")
             kept = [
                 i
                 for i, representative in enumerate(representatives)
@@ -358,20 +372,14 @@ class _Lowering:
         result.args = result.arguments
         return result
 
-    def may_alias(self):
-        """Whether some call could pass one location to two reference parameters, one of them writable.
-
-        Only a single, non-generic function with two reference parameters, one writable, gets a specialization
-        (:meth:`call`); without one the rewrite would only copy the program, so it is skipped.
-        """
-        return any(
-            len(functions) == 1 and _can_share_references(functions[0])
-            for functions in self.functions.values()
-        )
-
     def run(self):
-        if not self.may_alias():
+        if not self.needs_rewrite:
             return self.ast
+        self.names = {
+            name
+            for node in self.ast.walk()
+            if isinstance(name := getattr(node, "name", None), str)
+        }
         for functions in self.functions.values():
             for function in functions:
                 function.body = self.rewrite(function.body, {})

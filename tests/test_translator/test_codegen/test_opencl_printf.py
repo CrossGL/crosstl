@@ -3,9 +3,6 @@
 import pytest
 
 import crosstl
-from crosstl.backend.OpenCL.OpenCLCrossGLCodeGen import (
-    OpenCLPrintfValueUnsupportedError,
-)
 from crosstl.translator.codegen.opencl_refusals import OpenCLLoweringRefused
 from crosstl.translator.semantics.debug_printf import DebugPrintfValueUnsupportedError
 
@@ -75,9 +72,8 @@ def test_ordinary_debug_printf_still_has_no_value(tmp_path):
 def test_opencl_printf_is_only_a_builtin_on_its_own_target(tmp_path):
     native = tmp_path / "log.cl"
     native.write_text('kernel void k(global int* o) { o[0] = printf("ok"); }')
-    for backend in ("vulkan", "opengl", "directx", "cuda"):
-        with pytest.raises(OpenCLPrintfValueUnsupportedError):
-            crosstl.translate(str(native), backend=backend)
+    code = crosstl.translate(str(native), backend="cuda", format_output=False)
+    assert 'o[0] = (printf("ok"), 0);' in code
     exported = crosstl.translate(str(native), backend="cgl")
     assert 'opencl_printf("ok")' in exported
     for source, name in ((native.read_text(), "log.cl"), (exported, "log.cgl")):

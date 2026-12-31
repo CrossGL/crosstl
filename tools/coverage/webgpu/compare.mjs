@@ -82,7 +82,7 @@ async function execute(code, constants = {}) {
 
 // An incomplete reference cannot establish a verdict. For the translation,
 // return unwritten lanes, changed guards and the input buffer to the comparator.
-const expected = await execute(translationOnly ? translated : native);
+const expected = translationOnly ? await execute(translated, sizes) : await execute(native);
 if (!translationOnly) {
   const invalid = expected.findIndex((value, i) => {
     if (i >= lanes || (election && i % 3 === 0)) return value !== guard;

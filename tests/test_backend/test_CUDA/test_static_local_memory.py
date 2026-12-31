@@ -38,6 +38,13 @@ extern "C" __global__ void second(const float* in, float* out) {
 REDECLARED = """
 extern "C" __global__ void k(int* out) {
     { static __device__ int hits; out[0] = hits; }
+    { static __device__ int hits; out[1] = hits; }
+}
+"""
+
+BESIDE_A_LOCAL = """
+extern "C" __global__ void k(int* out) {
+    { static __device__ int hits; out[0] = hits; }
     { int hits = 3; out[1] = hits; }
 }
 """
@@ -115,6 +122,14 @@ def test_a_declaration_without_one_storage_is_refused(translate, source, message
     with pytest.raises(Exception, match=message) as refused:
         translate(source)
     assert getattr(refused.value, "code", None)
+
+
+def test_a_local_of_another_block_has_a_name_of_its_own(translate):
+    code = translate(BESIDE_A_LOCAL)
+    assert "var<storage, read_write> hits: i32;" in code
+    assert "out[0] = hits;" in code
+    local = re.search(r"var (\w+): i32 = 3;", code).group(1)
+    assert local != "hits" and f"out[1] = {local};" in code
 
 
 HOST_FILLED_TABLE = """

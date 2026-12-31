@@ -18,6 +18,7 @@ from .slang_type_names import (
     literal_type,
     matrix_parts,
     split_generic,
+    substitute,
     vector_parts,
 )
 from .SlangAst import (
@@ -53,7 +54,7 @@ SAME_TYPE_FUNCTIONS = frozenset(
     "abs acos asin atan atan2 ceil clamp cos cosh cross exp exp2 floor fmod frac lerp log log2 log10 mad max min "
     "normalize pow radians rcp degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
     "ddx ddx_coarse ddx_fine ddy ddy_coarse ddy_fine fwidth fwidth_coarse fwidth_fine faceforward fma ldexp "
-    "NonUniformResourceIndex sign reversebits WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
+    "NonUniformResourceIndex reversebits WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
     "WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor WavePrefixSum "
     "WavePrefixProduct QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal QuadReadLaneAt".split()
 )
@@ -70,6 +71,7 @@ OTHER_SCALAR_FUNCTIONS = {
     "isnan": "bool",
     "isinf": "bool",
     "isfinite": "bool",
+    "sign": "int",
     "asfloat16": "float16_t",
     "asint16": "int16_t",
     "asuint16": "uint16_t",
@@ -282,6 +284,8 @@ class ExpressionTypes:
             return struct.name
         if _CONSTRUCTIBLE.fullmatch(name):
             return name
+        if base_name in ("vector", "matrix") and explicit_args:
+            return substitute(self.resolved(name), {})
         variable = self.lookup(name)
         if str(variable).startswith("lambda:"):
             function = self.functions[variable.partition(":")[2]][0]

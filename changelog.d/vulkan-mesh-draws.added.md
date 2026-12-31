@@ -1,0 +1,1 @@
+Coverage now verifies the rendered triangle, per-primitive color and primitive ID of single-invocation mesh shaders on Vulkan. It checks the original shader independently before comparing each translation.

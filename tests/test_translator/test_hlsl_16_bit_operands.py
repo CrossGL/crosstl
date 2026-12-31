@@ -182,8 +182,8 @@ def test_the_shared_inference_knows_which_sources_promote(keeps, bits):
     for declaration in statements[:3]:
         scope.declare(declaration.name, declaration.var_type)
     values = [statement.expression.value for statement in statements[3:]]
-    # Values of one type keep it in ``?:``, in C++ as well.
-    assert [scope.infer(value).bits for value in values] == [bits] * 3 + [16, 32]
+    # Values of one type keep it in ``?:``, in C++ as well, and ``max`` exists for every integer type.
+    assert [scope.infer(value).bits for value in values] == [bits, bits, 16, 16, 32]
 
 
 def test_min_of_a_wrapped_and_a_plain_number_is_valid_in_glsl_es(tmp_path):

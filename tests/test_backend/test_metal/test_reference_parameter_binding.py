@@ -73,6 +73,8 @@ using namespace metal;
 struct Store {
   static void put(thread float& d, float v) { d = v; }
   static void put(int d, float v) { }
+  static void only(thread float& d, float v) { d = v; }
+  static void only(thread float& d, int2 v) { d = float(v.x); }
 };
 
 kernel void k(device float* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {
@@ -148,9 +150,23 @@ def test_temporary_binds_const_reference_overload(tmp_path, backend):
     assert re.search(r"Scale_+apply\(\(?x\+x\)?\)", output)
 
 
-def test_temporary_does_not_bind_non_const_reference_overload():
-    with pytest.raises(MetalStructMethodError, match="Store::put"):
-        MetalPreprocessor().preprocess(TEMPORARY_TO_NON_CONST_REFERENCE)
+@pytest.mark.parametrize("target", ("cgl", "directx", "opengl", "metal"))
+def test_temporary_does_not_bind_non_const_reference_overload(tmp_path, target):
+    path = tmp_path / "store.metal"
+    path.write_text(TEMPORARY_TO_NON_CONST_REFERENCE)
+    code = crosstl.translate(str(path), target, format_output=False)
+    # The temporary converts to the `int` of the second overload ([over.match.viable]).
+    taken, called = (
+        re.search(pattern, code)
+        for pattern in (r"(\w+)\(int d, float v\)", r"(\w+)\((?:int\()?\(?a \* 2")
+    )
+    assert taken[1] == called[1]
+
+
+def test_temporary_binds_no_overload_of_non_const_references():
+    source = TEMPORARY_TO_NON_CONST_REFERENCE.replace("Store::put", "Store::only")
+    with pytest.raises(MetalStructMethodError, match="Store::only"):
+        MetalPreprocessor().preprocess(source)
 
 
 @pytest.mark.parametrize(

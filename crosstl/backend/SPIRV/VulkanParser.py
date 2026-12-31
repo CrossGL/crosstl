@@ -29,7 +29,11 @@ from .import_exact_lookups import builtin_variable_name  # noqa: F401
 from .import_exact_lookups import constant_or_literal  # noqa: F401
 from .import_exact_lookups import keyword_safe_identifier  # noqa: F401
 from .import_exact_lookups import STORAGE_BUILTINS
-from .local_names import function_local_names, module_scope_names
+from .local_names import (
+    function_local_names,
+    module_scope_names,
+    separate_variable_names,
+)
 from .parsing.access_chain_expressions import VulkanAccessChainMixin
 from .parsing.assembly_declarations import VulkanAssemblyDeclarationMixin
 from .parsing.assembly_module import VulkanAssemblyModuleMixin
@@ -51,7 +55,6 @@ from .ray_tracing_import import (
     BUILTIN_VARIABLE_NAMES,
     ray_variable_locations,
     refuse_untranslated_statement,
-    separate_ray_variable_names,
 )
 from .replicated_composites import expand_replicated_composites
 from .sampled_images import sampled_image_arguments  # noqa: F401
@@ -1081,7 +1084,7 @@ class VulkanParser(
         self.spirv_geometry_module = any(
             entry_point["execution_model"] == "Geometry" for entry_point in entry_points
         )
-        separate_ray_variable_names(variables, names)
+        separate_variable_names(variables, names)
         self.spirv_register_struct_type_names(
             types, names, member_names, member_decorations
         )

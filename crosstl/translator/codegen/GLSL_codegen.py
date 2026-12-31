@@ -67,6 +67,7 @@ from ..source_licenses import source_license_comments
 from ..structure_conversions import StructureConversionKind
 from ..validation import expression_debug_name
 from ..vulkan_memory_scope import declares_vulkan_memory_model
+from ..wide_image_types import WIDE_IMAGE_TYPES
 from .array_utils import (
     collect_literal_int_constants,
     evaluate_literal_int_expression,
@@ -1106,10 +1107,10 @@ class GLSLCodeGen(
             "uimage2DArray": "uimage2DArray",
             "uimage2DMS": "uimage2DMS",
             "uimage2DMSArray": "uimage2DMSArray",
+            **{name: name for name in ("uimageBuffer", *WIDE_IMAGE_TYPES)},
             "samplerBuffer": "samplerBuffer",
             "imageBuffer": "imageBuffer",
             "iimageBuffer": "iimageBuffer",
-            "uimageBuffer": "uimageBuffer",
             "image1D": "image1D",
             "image1DArray": "image1DArray",
             "image2D": "image2D",
@@ -2912,6 +2913,7 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
+        self.glsl_index_self_calls(ast)
         self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
@@ -7981,18 +7983,7 @@ class GLSLCodeGen(
         )
         copied_nodes = {}
         clone = deepcopy(source_func, copied_nodes)
-        # Resource specialization changes bindings, not the proven control flow.
-        # Copy only facts attached to these exact source nodes, never by name.
-        for proven in (
-            self.glsl_software_subgroup_uniform_for_node_ids,
-            self.glsl_software_subgroup_uniform_if_node_ids,
-            self.glsl_software_subgroup_zero_trip_for_node_ids,
-        ):
-            proven.update(
-                id(copied_nodes[node_id])
-                for node_id in tuple(proven)
-                if node_id in copied_nodes
-            )
+        self.glsl_copy_control_flow(source_func, clone, copied_nodes)
         null_storage_pointer_parameters = {
             parameter_name
             for parameter_name, binding in bindings.values()
@@ -10555,6 +10546,8 @@ class GLSLCodeGen(
                 return "bool"
             if func_name == "imageLoad" and args:
                 return self.image_load_result_type(args[0])
+            if is_image_atomic_operation(func_name) and args:
+                return self.vector_component_type(self.image_load_result_type(args[0]))
             if func_name in self.GLSL_SAMPLED_RESULT_FUNCTIONS and args:
                 return self.texture_sampling_result_type(args[0], func_name)
             if str(func_name).startswith("textureCompare"):

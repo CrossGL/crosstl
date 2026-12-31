@@ -54,6 +54,7 @@ from .array_extents import (
     fold_integer_constant,
     integral_constant_declaration_value,
 )
+from .chosen_references import chosen_value, is_place
 from .computed_places import ComputedPlaces
 from .constant_objects import ConstantObjects, members_for
 from .keyword_renames import source_identifier_names
@@ -344,9 +345,22 @@ class _Operators:
             return self.statement(body)
         self.constants.push()
         try:
-            return [self.statement(item) for item in body]
+            written = []
+            for item in body:
+                made = self.statement(item)
+                written += self.effects_before(made)
+                written.append(made)
+            return written
         finally:
             self.constants.pop()
+
+    @staticmethod
+    def effects_before(node):
+        """The calls in front of ``node``, ``T& r = v.add(a);``, which binds ``v``, and takes them out of ``node``."""
+        if not isinstance(node, VariableNode) or "&" not in str(node.vtype):
+            return []
+        effects, (node.value,) = _effects([node.value])
+        return effects
 
     def statement(self, node):
         if isinstance(node, tuple) and len(node) == 2:
@@ -386,7 +400,7 @@ class _Operators:
         if value is not None:
             value = self.expression(value, written=reference)
             if reference and "const" not in str(node.vtype).split():
-                self.check_written(value)
+                self.check_written(_effects([value])[1][0])
         self.check_base(str(node.vtype), value)
         if not reference:
             value = self.as_value(value, str(node.vtype))
@@ -1347,7 +1361,9 @@ class _Operators:
         if len(statements) == 1 and isinstance(statements[0], ReturnNode):
             value = copy.deepcopy(statements[0].value)
         elif _returns_reference(function):
-            value = self.computed.element(function, owner)
+            value = copy.deepcopy(chosen_value(statements)) or self.computed.element(
+                function, owner
+            )
         else:
             return None
         receiver, arguments = None, operands
@@ -1376,11 +1392,14 @@ class _Operators:
         fields = set(self.types.fields.get(owner or "", {})) - set(given)
         methods = {str(m.name) for m in self.types.methods.get(owner or "", [])}
         result = _placed(value, given, receiver, fields, methods)
-        root = result
+        root, chosen = result, False
         while isinstance(root, (MemberAccessNode, ArrayAccessNode, TernaryOpNode)):
             if isinstance(root, TernaryOpNode):
-                return None
+                chosen = True
+                break
             root = root.object if isinstance(root, MemberAccessNode) else root.array
+        if chosen and "const" in str(function.return_type).split():
+            return None
         if self.depth >= _DEPTH:
             return None
         self.depth += 1
@@ -1388,7 +1407,7 @@ class _Operators:
             result = self.expression(result, written=True)
         finally:
             self.depth -= 1
-        if isinstance(result, FunctionCallNode):
+        if isinstance(result, FunctionCallNode) or (chosen and not is_place(result)):
             return None
         kind = str(function.return_type)
         if not {"const", "volatile"}.isdisjoint(re.findall(r"\w+", kind)):

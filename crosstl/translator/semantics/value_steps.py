@@ -276,6 +276,17 @@ class ValueStepTypes(ScopedWalker):
         if (
             inferred is None
             and declared is None
+            and isinstance(expression, A.FunctionCallNode)
+        ):
+            returned = self.scope.functions.get(name)
+            if (
+                isinstance(returned, A.MatrixType)
+                or getattr(returned, "name", None) in self.scope.structs
+            ):
+                return returned
+        if (
+            inferred is None
+            and declared is None
             and isinstance(expression, A.TernaryOpNode)
         ):
             return self.type_of(expression.true_expr)

@@ -1,0 +1,1 @@
+- Kernels that store `float` or 32-bit integers in a `device char*` buffer, as llama.cpp's and candle's do, are translated once to HLSL and GLSL. The first form was thrown away after most of the work.
