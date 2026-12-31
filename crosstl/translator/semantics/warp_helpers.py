@@ -477,6 +477,10 @@ class HelperInliner:
         """Whether ``parameter`` stands for the variable ``argument``, whose changes the body makes in place."""
         return False
 
+    def binds_reference(self, parameter):
+        """Whether the parameter must keep the argument's storage even for non-name arguments."""
+        return False
+
     def is_repeatable(self, node):
         """Whether evaluating ``node`` before or after the body of a call makes no difference."""
         return is_pure(node)
@@ -624,6 +628,10 @@ class HelperInliner:
                 continue
             local = self.fresh(parameter.name)
             renames[parameter.name] = local
+            if self.binds_reference(parameter):
+                reference = A.ReferenceType(kind, is_mutable="in" not in qualifiers)
+                statements.append(A.VariableNode(local, reference, argument))
+                continue
             if qualifiers & _REFERENCE_QUALIFIERS:
                 if not is_pure(argument):
                     self.refuse(

@@ -20,6 +20,7 @@ from ..validation import (
     texture_query_lod_coordinate_argument_index,
     texture_sample_index_argument_index,
 )
+from ..wide_image_types import STORAGE_IMAGE_PREFIXES
 from .generic_function_utils import generic_function_parameters
 from .image_access_contracts import (
     floating_coordinate_dimension_from_type_name,
@@ -347,7 +348,7 @@ class OpenGLTextureCallMixin:
         if texture_type and "Cube" in texture_type and is_storage_image:
             coordinate_dimension = 3
         elif texture_type and "Cube" not in texture_type:
-            for prefix in ("iimage", "uimage", "image"):
+            for prefix in STORAGE_IMAGE_PREFIXES:
                 if texture_type.startswith(f"{prefix}2DMSArray"):
                     coordinate_dimension = 3
                     break

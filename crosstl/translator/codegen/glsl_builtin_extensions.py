@@ -10,6 +10,8 @@ A directive the program already has, with any behaviour, is left as it stands.
 
 import re
 
+from ..wide_image_types import WIDE_IMAGE_TYPES
+
 __all__ = ["BUILTIN_EXTENSIONS", "require_builtin_extensions"]
 
 _BARYCENTRIC_EXT = "GL_EXT_fragment_shader_barycentric"
@@ -69,6 +71,8 @@ BUILTIN_EXTENSIONS = {
     "gl_FragFullyCoveredNV": _UNDERESTIMATION,
     # GL_ARB_shader_stencil_export, "New Built-in Variables": ``out int gl_FragStencilRefARB``.
     "gl_FragStencilRefARB": _STENCIL_EXPORT,
+    # Images of 64-bit integers.
+    **{name: "GL_EXT_shader_image_int64" for name in sorted(WIDE_IMAGE_TYPES)},
 }
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
@@ -78,7 +82,7 @@ _STRING = re.compile(r'"(?:\\.|[^"\\])*"')
 _PER_VERTEX_INPUT = re.compile(
     r"\bpervertexEXT\s+(?:(?:flat|smooth|noperspective|centroid|sample)\s+)*in\b"
 )
-_IDENTIFIER = re.compile(r"\bgl_\w+\b")
+_IDENTIFIER = re.compile(r"\b(?:gl_|pervertex|[iu]64image)\w+\b")
 _EXTENSION_DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*extension[ \t]+(\w+)", re.M)
 _VERSION = re.compile(r"^[ \t]*#[ \t]*version[^\n]*\n", re.M)
 

@@ -29,6 +29,7 @@ from collections import Counter, defaultdict
 
 from .. import ast as A
 from .hub_types import call_name, is_pure_callee, iter_functions
+from .memory_places import root_name
 from .pointer_members import _drop_functions, _nodes, _taken
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .warp_helpers import HelperInliner
@@ -316,6 +317,44 @@ def _changes_memory(function, chosen):
     return False
 
 
+def _addressed_references(written):
+    """Parameters of inlined helpers that must keep the address of their argument.
+
+    Follow an address back through calls such as ``forward(p, v)`` that
+    pass a reference on to a second helper writing ``p = &v``.
+    """
+    addressed, forwarded = set(), defaultdict(set)
+    for function in written.values():
+        references = {
+            p.name: id(p)
+            for p in function.parameters or []
+            if _pointee(p.param_type) is None
+            and _qualifiers(p) & {"in", "inout", "out"}
+        }
+        if not references:
+            continue
+        for node in _nodes(function.body):
+            place = _address(node)
+            if place is not None:
+                param = references.get(root_name(place))
+                if param is not None:
+                    addressed.add(param)
+            elif isinstance(node, A.FunctionCallNode):
+                called = written.get(call_name(node))
+                if called is not None:
+                    for formal, actual in zip(called.parameters, node.arguments or []):
+                        param = references.get(root_name(actual))
+                        if param is not None:
+                            forwarded[id(formal)].add(param)
+    pending = list(addressed)
+    while pending:
+        for caller in forwarded.get(pending.pop(), ()):
+            if caller not in addressed:
+                addressed.add(caller)
+                pending.append(caller)
+    return addressed
+
+
 class _PointerOutputs(HelperInliner):
     """Writes out the calls of the functions that assign their references other pointers."""
 
@@ -326,6 +365,7 @@ class _PointerOutputs(HelperInliner):
         self.chosen = chosen
         self.functions = [f for f in iter_functions(program) if f.body is not None]
         written = {f.name: f for f in self.functions if f.name in chosen}
+        self.addressed = _addressed_references(written)
         # The variables that the calls can change, and whether they can change memory too.
         self.changed = {
             item.name
@@ -355,7 +395,12 @@ class _PointerOutputs(HelperInliner):
         given = self.scope.node_type(argument)
         if isinstance(given, A.ArrayType):
             return _pointee(_pointee(parameter.param_type)) is not None
+        if self.binds_reference(parameter):
+            return True
         return _is_pointer_reference(parameter) and _pointee(given) is not None
+
+    def binds_reference(self, parameter):
+        return id(parameter) in self.addressed
 
     def is_repeatable(self, node):
         reads = [item for item in _nodes(node) if not isinstance(item, A.LiteralNode)]

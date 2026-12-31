@@ -41,6 +41,7 @@ from __future__ import annotations
 from .array_utils import evaluate_literal_int_expression
 
 __all__ = [
+    "HIT_KIND_CONSTANTS",
     "RAY_FLAG_CONSTANTS",
     "constant_ray_flags",
     "invalid_ray_flags_reason",
@@ -87,6 +88,14 @@ RAY_FLAG_CONSTANTS = {
     "gl_RayFlagsSkipTrianglesEXT": SKIP_TRIANGLES,
     "gl_RayFlagsSkipAABBEXT": SKIP_PROCEDURAL_PRIMITIVES,
     "gl_RayFlagsForceOpacityMicromap2StateEXT": FORCE_OMM_2_STATE,
+}
+
+# What HitKind() returns for a triangle, in both spellings.
+HIT_KIND_CONSTANTS = {
+    "HIT_KIND_TRIANGLE_FRONT_FACE": 0xFE,
+    "HIT_KIND_TRIANGLE_BACK_FACE": 0xFF,
+    "gl_HitKindFrontFacingTriangleEXT": 0xFE,
+    "gl_HitKindBackFacingTriangleEXT": 0xFF,
 }
 
 _OPACITY_BITS = (FORCE_OPAQUE, FORCE_NON_OPAQUE, CULL_OPAQUE, CULL_NON_OPAQUE)

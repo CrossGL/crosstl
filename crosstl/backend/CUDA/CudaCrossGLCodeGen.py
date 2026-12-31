@@ -104,7 +104,9 @@ from .texture_elements import (
     TEXTURE_SAMPLE_COORDINATES as CUDA_TEXTURE_SAMPLE_COORDINATES,
 )
 from .texture_elements import TextureElementMixin, typed_texture_sampler
+from .type_traits import TRAITS
 from .union_layout_import import UnionLayoutContracts
+from .unknown_types import refuse_unknown_types
 from .unreferenced_functions import (
     drop_unreferenced_functions,
     drop_unused_static_variants,
@@ -386,7 +388,7 @@ class CudaToCrossGLConverter(
         words = source_identifier_names(ast_node)
         if not words.isdisjoint(ARRAY_WORDS):
             lower_std_arrays(ast_node, TypeReader(ast_node))
-        if not words.isdisjoint(("auto", "decltype")):
+        if not words.isdisjoint(("auto", "decltype", *TRAITS)):
             DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         if not words.isdisjoint(SINGLE_PRECISION_NAMES):
             narrow_single_precision_arguments(ast_node, TypeReader(ast_node))
@@ -431,6 +433,10 @@ class CudaToCrossGLConverter(
         )
         lower_struct_methods(ast_node, self.refuse_import)
         drop_unused_static_variants(ast_node)
+        if "decltype" in words and refuse_unknown_types(
+            ast_node, TypeReader(ast_node), self.refuse_import
+        ):
+            self.host_functions = host_functions(ast_node)
         reach_anonymous_members(ast_node, TypeReader(ast_node), self.refuse_import)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
