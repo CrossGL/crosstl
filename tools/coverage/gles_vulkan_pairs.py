@@ -15,6 +15,7 @@ from . import (
     gles_evaluation_pairs,
     gles_fragments,
     gles_geometry_pairs,
+    gles_qualifiers,
     gles_vertex_pairs,
     gles_views,
     rustgpu,
@@ -85,6 +86,8 @@ def runtime(source, target, name, category):
         partners = _PARTNERS | {"wgsl"}
         if name == "point-size":
             partners -= {"hlsl", "wgsl"}
+        elif name == "invariant-position":
+            partners -= {"hlsl", "slang"}
         elif name == "cull-distance":
             partners -= {"wgsl"}
     else:
@@ -366,6 +369,7 @@ def _vulkan(items, root, input_points):
             continue
         capture = evaluation = None
         topology = vulkan_geometry.TOPOLOGIES.get(name)
+        route = topology or name
         if name == _VIEWPORT:
             vertex, reason = viewport()
             pixel = module.binary
@@ -436,6 +440,7 @@ def _vulkan(items, root, input_points):
         else:
             vertex = module.binary
             extra = name if name in vulkan_vertices.EXTRA else ""
+            route = vulkan_vertices.route(name)
             capture, reason = geometry(module.block_members, extra)
             if not capture:
                 records[i] = {"unrun": reason}
@@ -455,7 +460,7 @@ def _vulkan(items, root, input_points):
             geometry_shader=module.geometry and not topology,
             geometry=module.binary if topology else None,
             evaluation=evaluation,
-            route=domain if evaluation else topology or name,
+            route=domain if evaluation else route,
             draw_parameters=module.parameters,
             capture=capture,
         )
@@ -536,6 +541,20 @@ def _compare(row, es, vk, *, input_points=3):
             return replace(
                 row, unrun=f"on {runtime}, {role} did not run on {device}\n{reason}"
             )
+        if device == _ES and name == "invariant-position":
+            native = row.feature.language == "gles"
+            issue = gles_qualifiers.check(
+                row.sources[int(not native)], name, native=native
+            )
+            if issue:
+                if "unrun" in issue:
+                    return replace(row, unrun=f"on {runtime}, {issue['unrun']}")
+                return replace(
+                    row,
+                    outcome="wrong",
+                    runtime=runtime,
+                    detail=f"on {runtime}, the translation {issue['wrong']}",
+                )
         words = np.frombuffer(bytes.fromhex(pixels), dtype="<u4")
         changed = np.flatnonzero(words != expected)
         if len(changed):
