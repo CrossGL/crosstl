@@ -165,9 +165,14 @@ def _child_node_list(node):
     # building a layout tuple or retaining field names after the walk.
     exclusions = AST_CHILD_FIELD_EXCLUSIONS
     for field_name, value in node.__dict__.items():
-        if field_name in exclusions or not value:
+        if value is None or field_name in exclusions:
             continue
-        kind = kinds.get(type(value))
+        # Expressions and container subclasses need not have a Python
+        # truth value. Only skip known scalar text and empty plain lists.
+        value_type = type(value)
+        if value_type is str or (value_type is list and not value):
+            continue
+        kind = kinds.get(value_type)
         if kind is None:
             kind = field_kind(value)
         if kind == FIELD_LEAF:
