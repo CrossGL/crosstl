@@ -17,7 +17,7 @@ from crosstl.backend.DirectX.DirectxParser import HLSLParser
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
-from tests.metal_refusal_helpers import metal_partial_output, refused_metal
+from tests.metal_refusal_helpers import refused_metal
 
 
 def generate_crossgl(code: str, **options) -> str:
@@ -389,10 +389,8 @@ def test_metal_forwards_helper_thread_private_globals_by_reference(tmp_path):
     compile_metal_if_available(metal, tmp_path)
 
 
-def test_metal_refuses_shadowed_thread_private_global_stores():
-    metal, message = metal_partial_output(
-        generate_metal,
-        """
+def test_metal_forwards_private_storage_only_to_the_helper_that_uses_it(tmp_path):
+    metal = generate_metal("""
         static int counter;
         RWStructuredBuffer<int> results : register(u0);
 
@@ -412,11 +410,19 @@ def test_metal_refuses_shadowed_thread_private_global_stores():
         {
             results[0] = Bump(2) + Touch();
         }
-    """,
-    )
+    """)
 
-    assert "program-scope global store: global 'counter'" in message
-    assert "thread int& counter" not in metal
+    helpers, entry = metal.split("kernel void Execute")
+    assert "int Bump(int counter) {" in helpers
+    assert "return counter + 1;" in helpers
+    assert "int Touch(thread int& counter) {" in helpers
+    assert helpers.count("thread int& counter") == 1
+    assert "counter += 1;" in helpers
+    assert "return counter;" in helpers
+    assert "constant int counter" not in metal
+    assert "int counter = {};" in entry
+    assert "results[0] = Bump(2) + Touch(counter);" in entry
+    compile_metal_if_available(metal, tmp_path)
 
 
 def test_metal_1d_explicit_base_lod_samples_in_kernels(tmp_path):

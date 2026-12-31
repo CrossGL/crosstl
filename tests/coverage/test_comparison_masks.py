@@ -106,6 +106,198 @@ def test_boolean_vector_conversions_keep_the_original_masks_and_both_signs():
     np.testing.assert_array_equal(ramp, np.arange(16))
 
 
+@pytest.mark.parametrize(
+    "name", ("matrix-product", "vector-matrix-product", "matrix-compound-assignment")
+)
+def test_weighted_product_matches_direct_multiplication(name):
+    n = execution.THREADS
+    ramp = np.arange(n, dtype=np.int32) % 16
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        if language == "rust" and name == "vector-matrix-product":
+            assert not scalar_operators.accepts(
+                replace(construct_feature("hlsl", name), language=language)
+            )
+            continue
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature)
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert not scalar_operators.accepts(replace(feature, spelling="alternative"))
+        assert scalar_operators.input_names(feature) == ("iin",)
+        np.testing.assert_array_equal(
+            execution.probe_inputs(feature, "iin"), execution.inputs("iin")
+        )
+    assert not scalar_operators.accepts(construct_feature("glsl", name))
+
+    # Use the input matrices directly, independently of the host polynomial.
+    expected = []
+    for f in ramp:
+        m = np.array([[f, 2], [1, 3]], dtype=np.float32)
+        if name == "matrix-compound-assignment":
+            other = np.array([[1, 0], [2, 1]], dtype=np.float32)
+            final = (m @ other) * 2 - other
+            vector = np.ones(2, dtype=np.float32) @ final
+            fields = np.concatenate((final.T.flatten(), vector))
+            weights = np.array([1, 16, 256, 4096, 65536, 1048576], dtype=np.float32)
+            expected.append(fields @ weights)
+            continue
+        vector = np.array([1, f], dtype=np.float32)
+        if name == "matrix-product":
+            other = np.array([[1, 0.5], [f, 2]], dtype=np.float32)
+            x, y = m @ other @ vector
+        else:
+            x, y = vector @ m
+        expected.append(x + 2 * y)
+    words, _, active, _ = scalar_operators.reference(
+        name, ramp, n, execution.WORDS, execution._UNWRITTEN
+    )
+    assert active == n
+    if name == "matrix-compound-assignment":
+        assert max(expected) == 12_670_181
+        assert 2**24 - max(expected) > execution._ROUNDING * 2**24
+    else:
+        assert max(expected) <= 504.5
+    np.testing.assert_array_equal(
+        words[:n], np.asarray(expected, dtype=np.float32).view(np.uint32)
+    )
+    assert np.all(words[n:] == execution._UNWRITTEN)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ("swizzle", "matrix-resize", "vector-scalar-product"),
+)
+def test_an_integer_input_cannot_stand_in_for_the_required_float(tmp_path, name):
+    feature = construct_feature("hlsl", name)
+    native = probes.build(construct_feature("hlsl", "matrix-negation"), "hlsl").source
+    translated = probes.build(feature, "hlsl").source
+    assert execution.input_buffers(native) == ("iin",)
+    assert execution.input_buffers(translated) == ("fin",)
+    row = Result(feature, "input", "supported", sources=(native, translated))
+    assert execution._execute("hlsl", [(0, row)], {}, tmp_path, False) == (
+        {},
+        {0: f"the {name} probe needs a float input"},
+    )
+
+
+def test_vector_scalar_arithmetic_preserves_each_rounded_sum():
+    name = "vector-scalar-arithmetic"
+    count = execution.THREADS
+    values, indices = (execution.inputs(key) for key in ("fin", "iin"))
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature)
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert not scalar_operators.accepts(replace(feature, spelling="other"))
+        assert scalar_operators.input_names(feature) == ("fin", "iin")
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "fin"), values)
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "iin"), indices)
+    assert not scalar_operators.accepts(construct_feature("glsl", name))
+
+    s = (1 << (indices[:count] & 3)).astype(np.float32)
+    v = np.column_stack((values[:count], s))
+    a, c = 1 - v, v + 3
+    b = 16 / np.column_stack((s, np.full_like(s, 2)))
+    k = np.column_stack((indices[:count], np.full_like(indices[:count], 7)))
+    e, g = 20 - k, 1 + k
+
+    def packed():
+        integers = e[:, 0] + g[:, 0] * 32 + e[:, 1] - g[:, 1]
+        return (
+            a[:, 0]
+            + c[:, 0] * 2
+            + (a[:, 1] + b[:, 0] * 8 + c[:, 1] * 256) * 4
+            + integers.astype(np.float32) * np.float32(16384)
+            + b[:, 1] * 0.5
+        )
+
+    old = packed()
+    sentinel = 16777216
+    assert sentinel - float(max(old)) > execution._ROUNDING * sentinel
+    words, _, active, _ = scalar_operators.reference(
+        name, (values, indices), count, execution.WORDS, execution._UNWRITTEN
+    )
+    assert active == count
+    np.testing.assert_array_equal(words[:count], old.view(np.uint32))
+    assert np.all(words[count:] == execution._UNWRITTEN)
+
+    # All nine faults below reach a distinct component yet retain the old result.
+    e[0, 0] += 32
+    g[0, 0] -= 1
+    a[1, 0] += 2
+    c[1, 0] -= 1
+    e[2, 1] += 1
+    g[2, 1] += 1
+    flipped = ((a, 0), (b, 0), (b, 1), (a, 1), (c, 0), (c, 1))
+    for lane, (result, axis) in enumerate(flipped, 3):
+        before = result[lane, axis]
+        result.view(np.uint32)[lane, axis] ^= 1
+        assert result[lane, axis] != before
+    np.testing.assert_array_equal(packed(), old)
+
+    # Adding all the weights in binary64 and rounding only once gives
+    # 938503.4375. Each compiler rounds the intermediate addition first.
+    boundary = (np.array([-3.5314557552337646], np.float32), np.array([0], np.int32))
+    assert scalar_operators.expected(name, boundary, 1).view(np.float32)[0] == 938503.5
+
+
+def test_both_scalar_products_retain_the_original_vector_sum():
+    name = "vector-scalar-product"
+    count = execution.THREADS
+    values = execution.inputs("fin")
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature)
+        assert scalar_operators.input_names(feature) == ("fin",)
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert not scalar_operators.accepts(replace(feature, spelling="other"))
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "fin"), values)
+    assert not scalar_operators.accepts(construct_feature("glsl", name))
+
+    for ramp in (values[:count], np.linspace(-4, 4, count, dtype=np.float32)):
+        v = np.column_stack((ramp, np.ones_like(ramp))) * np.float32(4)
+        w = np.float32(0.5) * v
+        original = w[:, 0] + w[:, 1]
+        assert np.all((-6 <= original) & (original <= 10))
+        assert 32 - max(original) > execution._ROUNDING * 64
+        words, _, active, _ = scalar_operators.reference(
+            name, ramp, count, execution.WORDS, execution._UNWRITTEN
+        )
+        assert active == count
+        np.testing.assert_array_equal(words[:count], original.view(np.uint32))
+        assert np.all(words[count:] == execution._UNWRITTEN)
+
+
+def test_matrix_negation_keeps_the_five_term_sum():
+    name = "matrix-negation"
+    count = execution.THREADS
+    ramp = np.arange(count, dtype=np.int32) % 16
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature)
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert not scalar_operators.accepts(replace(feature, spelling="alternative"))
+        assert scalar_operators.input_names(feature) == ("iin",)
+        np.testing.assert_array_equal(
+            execution.probe_inputs(feature, "iin"), execution.inputs("iin")
+        )
+    assert not scalar_operators.accepts(construct_feature("glsl", name))
+
+    expected = []
+    for f in ramp:
+        m = np.array([[f, 1], [1, 3]], dtype=np.float32)
+        n = -m
+        p = -(m * 2) + n
+        fields = np.array([n[0, 0], n[0, 1], n[1, 1], p[1, 1], p[0, 0]])
+        expected.append(fields @ np.array([1, 16, 256, 4096, 65536], dtype=np.float32))
+    words, _, active, _ = scalar_operators.reference(
+        name, ramp, count, execution.WORDS, execution._UNWRITTEN
+    )
+    assert active == count and (min(expected), max(expected)) == (-2_986_783, -37_648)
+    assert 2**22 - max(expected) > execution._ROUNDING * 2**22
+    np.testing.assert_array_equal(words[:count], np.asarray(expected).view(np.uint32))
+    assert np.all(words[count:] == execution._UNWRITTEN)
+
+
 def test_resize_sum_keeps_the_original_terms_and_one_order_per_runtime():
     name = "matrix-resize"
     n = execution.THREADS
@@ -708,6 +900,108 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
         ("matrix-resize", "float3x2 n =", "b = transpose(b); float3x2 n ="),
         ("matrix-resize", "float3x2 n =", "c[1][3] = 1.0; float3x2 n ="),
         ("matrix-resize", "(float3x2)m;", "(float3x2)m; n[1][0] = 0.0;"),
+        # The new row has the same dot product with (1, f). The
+        # matrix product itself is wrong, even before weighting v.
+        ("matrix-product", "1.0, 0.5, f, 2.0", "1.0 + f, -0.5, f, 2.0"),
+        ("matrix-product", "outp[i] = v.x", "v.x += 2.0; v.y -= 1.0; outp[i] = v.x"),
+        # This row changes both components except where f is zero.
+        ("vector-matrix-product", "f, 2.0, 1.0, 3.0", "f, 2.0, 3.0, 2.0"),
+        (
+            "vector-matrix-product",
+            "outp[i] = v.x",
+            "if (i == 0u) { v.x = asfloat(asuint(v.x) ^ 1u); } "
+            "if (i == 2u) { v.y = asfloat(asuint(v.y) ^ 1u); } outp[i] = v.x",
+        ),
+        # Independently flip one low bit per field. The first eight
+        # fields no longer contribute to the weighted sum.
+        pytest.param(
+            "matrix-compound-assignment",
+            "outp[i] = m[0][0]",
+            "".join(
+                f"if (i == {lane}u) {{ {field} = asfloat(asuint({field}) ^ 1u); }} "
+                for lane, field in enumerate(
+                    [
+                        f"{matrix}[{row}][{col}]"
+                        for matrix in "psm"
+                        for row in range(2)
+                        for col in range(2)
+                    ]
+                    + ["v.x", "v.y"]
+                )
+            )
+            + "outp[i] = m[0][0]",
+            id="compound-matrix-low-bits",
+        ),
+        # The changes cancel in both the matrix and vector terms.
+        (
+            "matrix-compound-assignment",
+            "m -= n;",
+            "m -= n; m[1][0] += 16.0; m[0][1] -= 1.0;",
+        ),
+        # Flip one low bit in each of eight components, then change each of
+        # the three omitted entries and two pairs with cancelling errors.
+        pytest.param(
+            "matrix-negation",
+            "outp[i] = n[0][0]",
+            "".join(
+                f"if (i == {lane}u) {{ {field} = asfloat(asuint({field}) ^ 1u); }} "
+                for lane, field in enumerate(
+                    f"{matrix}[{row}][{col}]"
+                    for matrix in "np"
+                    for row in range(2)
+                    for col in range(2)
+                )
+            )
+            + "if (i == 8u) n[1][0] += 1.0; "
+            "if (i == 9u) p[0][1] += 1.0; "
+            "if (i == 10u) p[1][0] += 1.0; "
+            "if (i == 11u) { n[0][0] += 16.0; n[0][1] -= 1.0; } "
+            "if (i == 12u) { p[1][1] += 16.0; p[0][0] -= 1.0; } "
+            "if (i == 13u) p[0][0] += 1.0; "
+            # A restored value and an equivalent expression stay correct.
+            "if (i == 14u) { n[1][0] += 1.0; n[1][0] -= 1.0; } "
+            "if (i == 15u) p[1][0] *= 1.0; outp[i] = n[0][0]",
+            id="matrix-negation-components",
+        ),
+        # Equal sums can hide a swap, a single changed component or a
+        # pair of compensating errors. Exercise v and w independently.
+        pytest.param(
+            "vector-scalar-product",
+            "outp[i] = w.x + w.y;",
+            "if (i == 0u) { w.x = asfloat(asuint(w.x) + 1u); "
+            "w.y = asfloat(asuint(w.y) - 2u); } "
+            "if (i == 1u) v = v.yx; "
+            "if (i == 2u) w = w.yx; "
+            "if (i == 3u) { v = v.yx; w = w.yx; } "
+            "if (i == 4u) w.y = 0.0; "
+            "if (i == 5u) w.y = asfloat(asuint(w.y) ^ 1u); "
+            "if (i == 6u) w.x = asfloat(asuint(w.x) ^ 1u); "
+            "if (i == 7u) v.x = asfloat(asuint(v.x) ^ 1u); "
+            "if (i == 8u) v.y = asfloat(asuint(v.y) ^ 1u); "
+            "if (i == 9u) { w = w.yx; w = w.yx; } "
+            "if (i == 10u) w = v * 0.5; "
+            "outp[i] = w.x + w.y;",
+            id="vector-scalar-product-components",
+        ),
+        pytest.param(
+            "vector-scalar-arithmetic",
+            "int2 g = 1 + k;",
+            "int2 g = 1 + k; "
+            "if (i == 0u) { e.x += 32; g.x -= 1; } "
+            "if (i == 1u) { a.x += 2.0; c.x -= 1.0; } "
+            "if (i == 2u) { e.y += 1; g.y += 1; } "
+            "if (i == 3u) a.x = asfloat(asuint(a.x) ^ 1u); "
+            "if (i == 4u) b.x = asfloat(asuint(b.x) ^ 1u); "
+            "if (i == 5u) b.y = asfloat(asuint(b.y) ^ 1u); "
+            "if (i == 6u) a.y = asfloat(asuint(a.y) ^ 1u); "
+            "if (i == 7u) c.x = asfloat(asuint(c.x) ^ 1u); "
+            "if (i == 8u) c.y = asfloat(asuint(c.y) ^ 1u); "
+            "if (i == 9u) b.x *= 0.5; "
+            "if (i == 10u) e.x += 1; "
+            "if (i == 11u) { e.x += 1; e.x -= 1; } "
+            "if (i == 12u) a.x = 1.0 - v.x;",
+            id="vector-scalar-arithmetic-components",
+        ),
     ],
 )
 def test_hlsl_wrong_operator_requires_a_good_reference(
@@ -757,6 +1051,12 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
             "vector-conversion": "numeric vector conversions",
             "swizzle": "swizzled vector components",
             "matrix-resize": "resized matrix components",
+            "matrix-negation": "negated matrix components",
+            "vector-scalar-product": "vector-scalar products",
+            "vector-scalar-arithmetic": "vector-scalar arithmetic",
+            "matrix-compound-assignment": "compound matrix assignments",
+            "matrix-product": "matrix products",
+            "vector-matrix-product": "vector-matrix products",
             "vector-conditional": "selected vector components",
             "vector-truncation": "truncated vector components",
             "integer-vector-comparison": "integer vector comparisons",
@@ -776,6 +1076,36 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
         assert name in broken.unrun and rule in broken.unrun
         if name in ("unsigned-division", "bool-vector-conversion"):
             assert "word 3," in broken.unrun
+    if name == "vector-scalar-arithmetic":
+        # Nine hidden errors, two errors the sum already reported and two
+        # equivalent rewrites. The other 51 lanes must remain unchanged.
+        assert "\n11 output words differ." in wrong.detail
+        for result in (bad_reference, both_wrong):
+            assert "0x4b800000 at word 0," in result.unrun
+    if name == "vector-scalar-product":
+        assert "\n9 output words differ." in wrong.detail
+        for result in (bad_reference, both_wrong):
+            assert "0x42000000 at word 0," in result.unrun
+    if name == "matrix-negation":
+        assert "\n14 output words differ." in wrong.detail
+        for result in (bad_reference, both_wrong):
+            assert "0x4a800000 at word 0," in result.unrun
+    if name == "matrix-compound-assignment":
+        changed = 14 if "asuint" in new else execution.THREADS
+        assert f"\n{changed} output words differ." in wrong.detail
+        for result in (bad_reference, both_wrong):
+            assert "0x4b800000 at word 0," in result.unrun
+    if name in ("matrix-product", "vector-matrix-product"):
+        changed = execution.THREADS
+        if name == "vector-matrix-product":
+            changed = (
+                2
+                if "asuint" in new
+                else np.count_nonzero(execution.inputs("iin")[:changed])
+            )
+        assert f"\n{changed} output words differ." in wrong.detail
+        for result in (bad_reference, both_wrong):
+            assert "0x45000000 at word 0," in result.unrun
     if name == "matrix-resize":
         first = 26 if "asuint" in new else 0
         assert f"0x48800000 at word {first}," in bad_reference.unrun

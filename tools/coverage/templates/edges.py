@@ -28,6 +28,23 @@ _COPY_SUM = (
 _INDEXED = {"c0": "[0]", "c1": "[1]", "r0": "[0]", "r1": "[1]"}
 _AXES = {"c0": ".x_axis", "c1": ".y_axis", "r0": ".x", "r1": ".y"}
 
+
+def negated_components(language):
+    """Retain the weighted sum and also check the three omitted entries."""
+    # Both matrices are symmetric. Compare the eight entries with independent
+    # scalar expressions so mistakes in the observed terms cannot cancel.
+    mismatch = (
+        "n{c0}{r0} + f != 0.0 || n{c0}{r1} + 1.0 != 0.0"
+        " || n{c1}{r0} + 1.0 != 0.0 || n{c1}{r1} + 3.0 != 0.0"
+        " || p{c0}{r0} + 3.0 * f != 0.0 || p{c0}{r1} + 3.0 != 0.0"
+        " || p{c1}{r0} + 3.0 != 0.0 || p{c1}{r1} + 9.0 != 0.0"
+    ).format(**(_AXES if language == "rust" else _INDEXED))
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    # All valid sums are negative integers of magnitude below 2**22.
+    return [f"if {mismatch} {{", "    outp[i] = 4194304.0;", "}"]
+
+
 FAMILY = {
     # The body moves the counter forward in one loop and back in the other; the increment still runs after each.
     "loop-counter-write": Template(
