@@ -10,6 +10,7 @@ from functools import cache
 
 from . import (
     gles_compute,
+    gles_control_pairs,
     gles_draw,
     gles_evaluation_pairs,
     gles_fragments,
@@ -26,7 +27,12 @@ from .model import PAIR, Feature
 
 _FEEDBACK = {
     name: module
-    for module in (gles_vertex_pairs, gles_geometry_pairs, gles_evaluation_pairs)
+    for module in (
+        gles_vertex_pairs,
+        gles_geometry_pairs,
+        gles_evaluation_pairs,
+        gles_control_pairs,
+    )
     for name in module.GROUPS
 }
 _VIEWPORT = "viewport-index"
@@ -54,6 +60,11 @@ def runtime(source, target, name, category):
         if category != "graphics":
             return ""
         partners = _PARTNERS
+    elif (
+        name in gles_control_pairs.GROUPS
+        and category == gles_control_pairs.PROBES[name]
+    ):
+        partners = {"glsl", "spirv"}
     elif (
         name in gles_geometry_pairs.GROUPS
         and category == gles_geometry_pairs.PROBES[name]
@@ -324,6 +335,28 @@ def _vulkan(items, root):
         if name == _VIEWPORT:
             vertex, reason = viewport()
             pixel = module.binary
+        elif name in gles_control_pairs.GROUPS:
+            extra = name == gles_control_pairs.EXTRA
+            stages = []
+            for filename, text in (
+                ("patch.vert", vulkan_patches.VERTEX),
+                (
+                    f"observer-{extra}.tese",
+                    vulkan_patches.evaluation(patch_output=extra),
+                ),
+                ("control-reader.geom", vulkan_patches.reader(4)),
+            ):
+                binary, reason = patch(filename, text)
+                if not binary:
+                    break
+                stages.append(binary)
+            if len(stages) != 3:
+                records[i] = {"unrun": reason}
+                continue
+            vertex, observer, reader = stages
+            domain = "control"
+            evaluation = (module.binary, observer, reader)
+            pixel, reason = fragment(False)
         elif name in gles_evaluation_pairs.GROUPS:
             domain = vulkan_tessellation.domain(name)
             hull = language in {"hlsl", "slang"} or domain == "isolines"
@@ -479,7 +512,7 @@ def _compare(row, es, vk):
         detail = "four isoline patches with one, two, two and two lines"
     elif name == vulkan_tessellation.QUADS:
         detail = "four quad patches"
-    elif name in gles_evaluation_pairs.GROUPS:
+    elif name in gles_evaluation_pairs.GROUPS or name in gles_control_pairs.GROUPS:
         detail = "four triangle patches"
     else:
         detail = "four pre-rasterization vertices"

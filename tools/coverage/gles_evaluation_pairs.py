@@ -182,7 +182,7 @@ void main() {{
 """
 
 
-def read(driver, shader, name):
+def calibrate(driver, name):
     calibration = _values(name, coordinates=True)
     domain = vulkan_tessellation.domain(name)
     control = (
@@ -203,4 +203,8 @@ def read(driver, shader, name):
 
     if feedback(gles_tessellation.coordinates(name)) != calibration.tobytes():
         raise RuntimeError("unverified ES patch coordinates, order or guard")
-    return feedback(shader)
+    return feedback
+
+
+def read(driver, shader, name):
+    return calibrate(driver, name)(shader)

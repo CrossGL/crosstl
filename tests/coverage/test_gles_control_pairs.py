@@ -1,0 +1,251 @@
+"""The raw control shaders must preserve each corner and patch output."""
+
+import os
+import re
+import struct
+from dataclasses import replace
+
+import pytest
+
+from tests.conformance import runtimes
+from tools.coverage import (
+    execution,
+)
+from tools.coverage import gles_control_pairs as control
+from tools.coverage import gles_feedback
+from tools.coverage import gles_vulkan_pairs as host
+from tools.coverage import lowering, probes, runner, validators, vulkan_draws
+from tools.coverage.model import PAIR, Result
+from tools.tracker.sources import probes as tracker
+
+from .construct_grammar import construct_feature
+
+_ES, _VK = host.DEVICES
+_NAMES = ("tessellation-control", "tessellation-patch-output")
+
+
+def _pair(name, source, target):
+    return Result(
+        construct_feature(source, name),
+        PAIR,
+        "supported",
+        into=target,
+        partner_target=construct_feature(target, name).target,
+        sources=("source", "translation"),
+    )
+
+
+@pytest.mark.parametrize("name", _NAMES)
+def test_require_two_matching_control_interfaces(name):
+    for other in ("glsl", "spirv"):
+        for source, target in (("gles", other), (other, "gles")):
+            row = _pair(name, source, target)
+            partner = construct_feature(target, name)
+            assert execution.executable(row) and not vulkan_draws.accepts(row)
+            assert host.accepts(row, partner)
+            for delta in (
+                dict(category="function"),
+                dict(stage="vertex"),
+                dict(group="BuiltIn.PatchVertices"),
+                dict(target="another-profile"),
+                dict(extension="extension"),
+            ):
+                assert not host.accepts(
+                    replace(row, feature=replace(row.feature, **delta))
+                )
+                assert not host.accepts(row, replace(partner, **delta))
+            assert not host.accepts(replace(row, reference="glsl"))
+            assert not host.accepts(replace(row, partner_target="profile"))
+            assert not host.accepts(replace(row, companion_sources=("a", "b")))
+    category = control.PROBES[name]
+    for other in ("wgsl", "metal", "gles", "webgl", "hlsl", "slang", "rust"):
+        assert not host.runtime("gles", other, name, category)
+        assert not host.runtime(other, "gles", name, category)
+    assert not host.runtime("gles", "glsl", "tessellation-patch-vertices", "graphics")
+
+
+def test_only_single_owner_initialized_control_outputs():
+    feature = construct_feature("gles", _NAMES[1])
+    source = probes.build(feature, "gles").source
+    assert control.shape(source, feature.name)
+    for old, new in (
+        ("vertices = 3", "vertices = 4"),
+        ("location = 1", "location = 2"),
+        ("position[]", "position[3]"),
+        ("patch out", "out"),
+        ("gl_InvocationID == 0", "gl_InvocationID != 0"),
+        ("gl_InvocationID == 0", "true"),
+        ("outPosition[gl_InvocationID]", "outPosition[0]"),
+        ("position[0]", "position[3]"),
+        ("position[0]", "position[-1]"),
+        ("position[0]", "position[gl_PrimitiveID]"),
+        ("position[0]", "outPosition[0]"),
+        ("position[0]", "unknown(position[0])"),
+        ("gl_TessLevelInner[0] = 1.0;", ""),
+        ("gl_TessLevelOuter[2]", "gl_TessLevelOuter[0]"),
+        ("gl_TessLevelOuter[2]", "gl_TessLevelOuter[3]"),
+        ("extra = position[0];", "extra = position[0];\nextra = position[1];"),
+        ("extra =", "barrier();\nextra ="),
+        ("extra =", "// skip\\\nextra ="),
+        ("void main", "float f = 0.0;\nvoid main"),
+        ("1.0;", "2.0;"),
+        ("1.0;", "0.0;"),
+    ):
+        assert old in source
+        assert not control.shape(source.replace(old, new), feature.name), new
+    assert not control.shape(source, _NAMES[0])
+
+
+def test_reject_partial_input_patches_and_unverified_coordinates(monkeypatch):
+    class Driver:
+        _gl = None
+
+    for width in (0, -1, 4):
+        with pytest.raises(ValueError, match="complete input patches"):
+            gles_feedback._read(
+                Driver(),
+                "probe",
+                control.STAGE,
+                4,
+                positions=[()] * 3,
+                patch=("tes", width),
+            )
+
+    def bad_coordinates(driver, shader, name, count, *, positions, patch):
+        assert name == "tessellation-evaluation"
+        assert len(positions) == 12 and patch[1] == 3
+        # A failed calibration must stop before reading any control shader.
+        return bytes(4 * count)
+
+    monkeypatch.setattr(gles_feedback, "_read", bad_coordinates)
+    with pytest.raises(RuntimeError, match="unverified ES patch"):
+        control.read(Driver(), "probe", control.STAGE)
+
+
+@pytest.mark.parametrize("name", _NAMES)
+@pytest.mark.parametrize("source,target", [("gles", "glsl"), ("glsl", "gles")])
+def test_every_bounded_output_and_guard_word(name, source, target):
+    row = _pair(name, source, target)
+    es, vk = [], []
+    extra = name == _NAMES[1]
+    for start in (1, 4, 7, 10):
+        a, b, c = ((i, i * i, 13 - 2 * i, 1 + i**3) for i in range(start, start + 3))
+        for point in b, c, a:
+            es.extend(2 * v for v in point)
+            es.extend((1,) * 4)
+            if extra:
+                es.extend(a)
+        vk.extend(2 * v for point in (b, a, c) for v in point)
+        vk.extend((-11, -12, -13, -14))
+    es.extend([-99] * (40 if extra else 28))
+    records = [
+        dict(
+            device=device,
+            context="Mesa",
+            pixels=struct.pack(f"<{len(data)}f", *data).hex(),
+        )
+        for device, data in ((_ES, es), (_VK, vk))
+    ]
+    runtime = f"{_ES}-to-{_VK}" if source == "gles" else f"{_VK}-to-{_ES}"
+    good = host._compare(row, *records)
+    assert good.runtime == runtime and good.outcome == "supported"
+    for side, record in enumerate(records):
+        changed = records.copy()
+        changed[side] = record | dict(pixels=record["pixels"][:-8])
+        assert not host._compare(row, *changed).runtime
+        for word in range(len(record["pixels"]) // 8):
+            data = bytearray.fromhex(record["pixels"])
+            data[4 * word] ^= 1
+            changed[side] = record | dict(pixels=data.hex())
+            result = host._compare(row, *changed)
+            if side == int(source != "gles"):
+                assert not result.runtime and "native probe diverged" in result.unrun
+                assert f"word {word}," in result.unrun
+                blocked = result
+            else:
+                assert result.runtime == runtime and result.outcome == "wrong"
+                assert f"word {word}," in result.detail
+    cell = dict(
+        source=source,
+        target=target,
+        executes=True,
+        executed=0,
+        executions={},
+        features=[
+            dict(
+                category=row.feature.category,
+                name=name,
+                outcome="supported",
+                unrun=[blocked.unrun],
+            )
+        ],
+    )
+    (finding,) = tracker.matrix(
+        dict(pairs=[cell], matrix=dict(commit="abc")), "o/r"
+    ).findings
+    assert finding.key == f"pair-check/{source}/runtime/{runtime}"
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires ES and Vulkan"
+)
+def test_control_detects_a_bad_corner_level_and_patch_value():
+    from tests.coverage.test_linking import _context
+
+    device = runtimes.provision(runtimes.RUNTIMES[_VK])
+    if not device.available or not _context("opengles"):
+        pytest.skip("the two Mesa drivers are required")
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+    jobs = [
+        (construct_feature(a, name), PAIR, b, construct_feature(b, name))
+        for name in _NAMES
+        for a, b in (("gles", "glsl"), ("glsl", "gles"))
+    ]
+    cases = []
+    for row in runner.run(jobs, workers=1):
+        assert row.outcome == "supported" and execution.executable(row)
+        cases.append((row, None, ""))
+        extra = row.feature.name == _NAMES[1]
+        for side, source in enumerate(row.sources):
+            es = side == int(row.feature.language != "gles")
+            (value,) = re.findall(r"outPosition\[gl_InvocationID\] = ([^;]+);", source)
+            # A bad level or mismatch between extra and position[0] poisons
+            # all active Vulkan pixels, including each corner of each patch.
+            # The final doubled Z is already the patch mismatch marker -22.
+            changes = [
+                (
+                    value,
+                    f"({value}) * vec4(1,1,1,2)",
+                    (12, 3) if es or not extra else (47, 0),
+                ),
+                ("Outer[1] = 1.0;", "Outer[1] = 0.5;", (12, 5) if es else (48, 0)),
+            ]
+            if extra:
+                changes.append(
+                    (
+                        "extra = position[0]",
+                        "extra = position[1]",
+                        (48, 8) if es else (47, 0),
+                    )
+                )
+            for old, new, (count, first) in changes:
+                assert source.count(old) == 1
+                programs = list(row.sources)
+                programs[side] = source.replace(old, new)
+                reason = f"{count} output words differ. The first, word {first},"
+                cases.append((replace(row, sources=tuple(programs)), side, reason))
+    results, devices = execution.run(
+        [case for case, _, _ in cases], f"{_ES},{_VK}", workers=1
+    )
+    assert len(results) == 24 and set(devices) == {_ES, _VK}
+    for result, (_, side, reason) in zip(results, cases, strict=True):
+        runtime = f"{_ES}-to-{_VK}" if result.into == "glsl" else f"{_VK}-to-{_ES}"
+        if side is None:
+            assert result.runtime == runtime and result.outcome == "supported"
+        elif side == 0:
+            assert not result.runtime and "native probe diverged" in result.unrun
+            assert reason in result.unrun
+        else:
+            assert result.runtime == runtime and result.outcome == "wrong"
+            assert reason in result.detail

@@ -148,8 +148,12 @@ def _read(
     width = None
     varyings = [b"gl_Position"]
     if name in gles_control.PROBES:
-        tessellation = (shader, gles_control.evaluation(name))
-        positions = gles_control.positions(name)
+        if patch is None:
+            positions = gles_control.positions(name)
+            observer = gles_control.evaluation(name)
+        else:
+            observer, width = patch
+        tessellation = (shader, observer)
         varyings.append(b"levels")
         if name == "tessellation-patch-output":
             varyings.append(b"patchValue")
@@ -159,11 +163,13 @@ def _read(
             control = gles_tessellation.control(name)
         else:
             control, width = patch
-            if not positions or width <= 0 or len(positions) % width:
-                raise ValueError("expected complete input patches")
         tessellation = (control, shader)
     elif positions is None:
         positions = gles_geometry.positions(name) if geometry else _POSITIONS
+    if patch is not None and (
+        not positions or not width or width < 0 or len(positions) % width
+    ):
+        raise ValueError("expected complete input patches")
     vertex = shader if name in PROBES else _PASS_THROUGH_VERTEX
     attribute = b"position" if name in PROBES else b"data"
     if extra := _EXTRA.get(name):
