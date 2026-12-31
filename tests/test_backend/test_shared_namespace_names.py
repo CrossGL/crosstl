@@ -39,6 +39,24 @@ __global__ void k(float* o) {
 }
 """
 
+NESTED = """
+constexpr int K = 9;
+namespace Ns::Abc { constexpr int K = 3; }
+namespace NS::MID::INNER { constexpr int K = 5; }
+namespace short_name = ::NS::MID;
+namespace Ns::Abc { __device__ int value() { return K; } }
+namespace outer {
+namespace left::right { constexpr int L = 7; }
+__device__ int read_l() { using namespace left::right; return L; }
+}
+__global__ void k(float* o) {
+  o[0] = Ns::Abc::K * 10 + K;
+  o[1] = ::NS::MID::INNER::K * 10 + Ns::Abc::value();
+  o[2] = short_name::INNER::K;
+  o[3] = outer::read_l() * 10 + outer::left::right::L;
+}
+"""
+
 HIDDEN = """
 constexpr int K = 2;
 namespace n { constexpr int K = 10; __device__ int f(int a) { return a + K; } }
@@ -152,6 +170,7 @@ __global__ void k(float* o) {
 
 PROGRAMS = {
     "namespaces": (NAMESPACES, [615, 1431, 8.5, 43]),
+    "nested": (NESTED, [39, 53, 5, 77]),
     "hidden": (HIDDEN, [1003, 17, 21, 10]),
     "directives": (DIRECTIVES, [13, 13, 17, 9]),
     "lambdas": (LAMBDAS, [114, 9, 10.5, 3]),
