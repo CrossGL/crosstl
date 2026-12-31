@@ -1,0 +1,1 @@
+The CUDA and HIP importers write the type that an alias in a function stands for. A function made from a lambda expression or a template could name an alias that only the calling function declares, and an alias of a type that an inner block hides became the other type. An array parameter has the size of the pointer that it is, also where a template deduces its type.

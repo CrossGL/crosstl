@@ -34,6 +34,7 @@ from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
+from ..CUDA.local_aliases import name_local_aliases
 from ..CUDA.local_memory_spaces import drop_block_scope_externs
 from ..CUDA.local_records import refuse_local_records
 from ..CUDA.member_enumerations import lower_member_enumerations, settle_enumerations
@@ -691,6 +692,7 @@ class HipToCrossGLConverter(
         lower_member_enumerations(ast_node)
         settle_enumerations(ast_node)
         name_standard_functions(ast_node)
+        name_local_aliases(ast_node)
         separate_local_types(ast_node)
         # A lambda expression takes the types of what it captures along.
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)

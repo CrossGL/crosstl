@@ -11,6 +11,8 @@ array parameter of a CrossGL function is a copy, so a write imported that way wa
   where it only reads it. The array is a local of the caller, a member of one, or such a parameter of the caller;
 * any other call, as one that passes a pointer, shared memory, or an array of another length, gets the pointer
   ``T* v`` that the parameter is;
+* a function that changes the parameter itself, ``v = w`` or ``++v``, takes its address or passes it as a
+  ``T *&``, gets the pointer as well: the caller's array stays as it is;
 * ``T v[]`` has the extents that its calls pass, where all of them agree;
 * a parameter with several extents, whose pointer would point to arrays, stays a reference when the function writes
   it, and unchanged otherwise.
@@ -93,7 +95,7 @@ class _ArrayParameters:
         self.locals = {
             id(function): self._local_arrays(function) for function in self.functions
         }
-        self.pointers = set()
+        self.pointers, self.changed = set(), set()
 
     def _local_arrays(self, function):
         """The arrays and values that ``function`` declares in its own frame, by name, with their extents."""
@@ -160,7 +162,7 @@ class _ArrayParameters:
             (id(function), name)
             for function in self.functions
             for name, (_, extents) in self.candidates[id(function)].items()
-            if not extents[0] and (id(function), name) not in self.moved
+            if not extents[0] and (id(function), name) not in self.moved | self.pointers
         }
         found = True
         while found:
@@ -183,7 +185,46 @@ class _ArrayParameters:
                     found = True
         self.pointers |= unsized | self.moved
 
+    def _find_moved(self):
+        """The array parameters that their function changes as the pointers they are, not what they point to."""
+        for function in self.functions:
+            names = self.candidates[id(function)]
+            for node in _walk(getattr(function, "body", None)) if names else ():
+                if isinstance(node, FunctionCallNode):
+                    self.changed |= {
+                        (id(function), name)
+                        for name in self._pointer_references(node)
+                        if name in names
+                    }
+                    continue
+                if isinstance(node, AssignmentNode):
+                    target = node.left
+                elif hasattr(node, "operand") and (
+                    str(getattr(node, "op", "")) == "&"
+                    or any(step in str(getattr(node, "op", "")) for step in _STEPS)
+                ):
+                    target = node.operand
+                else:
+                    continue
+                if not isinstance(target, str) or target.strip() not in names:
+                    continue
+                self.changed.add((id(function), target.strip()))
+                value = str(getattr(node, "right", None) or "").strip()
+                if len(names[target.strip()][1]) > 1 and value in names:
+                    # Both are pointers to rows then, which have one type.
+                    self.changed.add((id(function), value))
+        self.pointers |= self.changed
+
+    def _pointer_references(self, call):
+        """The names that ``call`` passes to a parameter ``T *&``, which can change the pointer."""
+        for callee in self.by_name.get(_short_name(call.name), ()):
+            for parameter, argument in zip(_parameters(callee), call.args or []):
+                text = "".join(_parameter_type(parameter).split())
+                if isinstance(argument, str) and re.search(r"\*(const)?&", text):
+                    yield argument.strip()
+
     def find_pointers(self):
+        self._find_moved()
         passed = list(self.calls())
         self._find_lengths(passed)
         changed = True
@@ -262,7 +303,9 @@ class _ArrayParameters:
                 match = _ARRAY.fullmatch(_parameter_type(parameter).strip())
                 element = match["element"]
                 key = (id(function), name)
-                if key in self.pointers and not (len(extents) > 1 and extents[0]):
+                if key in self.changed or (
+                    key in self.pointers and not (len(extents) > 1 and extents[0])
+                ):
                     rest = "".join(f"[{extent}]" for extent in extents[1:])
                     _set_type(parameter, f"{element} {f'(*){rest}' if rest else '*'}")
                 elif extents[0]:
