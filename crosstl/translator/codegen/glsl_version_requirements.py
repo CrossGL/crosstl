@@ -835,26 +835,27 @@ def with_es_default_precisions(code):
     )
     if not missing:
         return code
-    insert_at = next(
-        (
-            index + 1
-            for index, line in enumerate(lines)
-            if line.strip().startswith("#version")
-        ),
-        0,
-    )
-    insert_at = extension_directives_end(lines, insert_at)
+    insert_at = extension_directives_end(lines)
     lines[insert_at:insert_at] = [f"precision highp {kind};" for kind in missing]
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
 
-def extension_directives_end(lines, start):
-    """Return the index after the ``#extension`` directives that start at ``start``.
+def extension_directives_end(lines, start=None):
+    """Return the index after the ``#extension`` directives at ``start``, by default just after the version.
 
     GLSL ES 3.20 section 3.4 requires ``#extension`` directives to precede every non-preprocessor token, so
     statements inserted after ``#version`` go after them. A conditional block counts as part of the directives
     when it holds nothing but ``#extension`` directives and nested conditionals.
     """
+    if start is None:
+        start = next(
+            (
+                index + 1
+                for index, line in enumerate(lines)
+                if line.strip().startswith("#version")
+            ),
+            0,
+        )
     index = start
     while index < len(lines):
         stripped = lines[index].strip()
