@@ -449,6 +449,7 @@ static const GeometryInput *geometry_input(const char *option) {
 typedef struct {
   const char *control;
   const char *evaluation;
+  int control_probe;
 } PatchStages;
 
 typedef struct {
@@ -471,7 +472,8 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
 #ifdef VK_EXT_mesh_shader
   if (mesh_draw(pass.route)) first = VK_SHADER_STAGE_MESH_BIT_EXT;
 #endif
-  const VkShaderStageFlagBits probe = evaluate ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+  const VkShaderStageFlagBits probe = pass.patch.control_probe ? VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT
+                                       : evaluate ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
                                        : pass.primitive ? VK_SHADER_STAGE_GEOMETRY_BIT
                                        : (capture || pass.route == DRAW_MESH_TRIANGLE) ? first : VK_SHADER_STAGE_FRAGMENT_BIT;
   const VkShaderStageFlagBits kinds[] = {first, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -892,7 +894,8 @@ int main(int argc, char **argv) {
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
   const GeometryInput *primitive = argc > 1 ? geometry_input(argv[1]) : NULL;
-  const int evaluate = argc > 1 && (!strcmp(argv[1], "--evaluate-triangles") ||
+  const int control_probe = argc > 1 && !strcmp(argv[1], "--control-triangles");
+  const int evaluate = argc > 1 && (control_probe || !strcmp(argv[1], "--evaluate-triangles") ||
       !strcmp(argv[1], "--evaluate-quads") || !strcmp(argv[1], "--evaluate-isolines"));
   if (primitive || evaluate) colors = 1;
   const int extra = evaluate ? 3 : capture || multisample || primitive;
@@ -917,7 +920,7 @@ int main(int argc, char **argv) {
   }
   const char *extra_stage = extra ? argv[argc - 1] : NULL;
   PatchStages patch = {0};
-  if (evaluate) patch = (PatchStages){argv[6], argv[7]};
+  if (evaluate) patch = (PatchStages){argv[6], argv[7], control_probe};
   argc -= extra;
   const char *spv_path = argv[1], *entry = argv[2];
   uint32_t gx = 0, gy = 0, gz = 0;
