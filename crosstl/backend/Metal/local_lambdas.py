@@ -122,7 +122,7 @@ class _Lifted:
     snapshots: str
     functions: dict[tuple[str, ...] | None, str] = field(default_factory=dict)
     # The names of the template copies that call these functions, by the template's place and its parameter.
-    copies: dict[tuple[int, int], str | None] = field(default_factory=dict)
+    copies: dict[tuple[int, int], str] = field(default_factory=dict)
     definitions: list[str] = field(default_factory=list)
 
 
@@ -971,11 +971,11 @@ class _FunctionRewrite:
         place = declared.index(bound[0])
         key = (template.span[0], slot)
         if key in lifted.copies:
-            if lifted.copies[key] is None:
-                # The template hands the lambda to itself, as ``const_for_loop`` does, which has a pass of its own.
-                raise _NotLifted
             return lifted.copies[key], place
-        lifted.copies[key] = None
+        if name == "const_for_loop" and self.preprocessor._has_const_for_loop_contract(
+            self.code
+        ):
+            raise _NotLifted  # It has a pass of its own (preprocessing/integral_constant_parameters.py).
         extra = []
         names = {}
         for capture in lifted.captures:
@@ -997,7 +997,6 @@ class _FunctionRewrite:
         if re.search(rf"\b{closure['type']}\b", body):
             raise _NotLifted
         lifted.definitions.append(f"{lead}{body}\n")
-        lifted.copies[key] = name
         self.copied.add(template.name)
         return name, place
 
