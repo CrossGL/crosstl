@@ -266,6 +266,7 @@ from crosstl.translator.codegen.entry_selection import (
     wgsl_entry_points,
 )
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
+from crosstl.translator.codegen.glsl_lane_queries import import_software_lane_queries
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
@@ -28236,6 +28237,11 @@ def _crossgl_ast_for_project_target(
     ).hexdigest()
     if imported_only:
         return ast
+    if (
+        source_backend == target == "opengl"
+        and source_options.get(SOFTWARE_SUBGROUP_WIDTH_SOURCE_OPTION) is not None
+    ):
+        import_software_lane_queries(ast, intermediate)
     link_sources(
         ast, input_path, split_linked_sources(source_options)[0], target, load=None
     )
