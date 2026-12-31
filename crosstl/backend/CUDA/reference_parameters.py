@@ -65,6 +65,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .arithmetic_types import promoted_type
 from .local_scopes import lvalue_roots, scoped_nodes
 from .ptx_instructions import is_half_conversion
 from .record_ranges import returns_pointer
@@ -480,21 +481,37 @@ def _address_place(argument, scope, fields, wanted):
     return True
 
 
-def _address_arguments(program, functions, name, record, fields):
-    """The places passed to an address accessor and any immediate member reads of a temporary.
+def _return_statement(function):
+    return function.body[0] if isinstance(function.body, list) else function.body
 
-    Check every use before changing the parameter. In particular, do not take the address of a value converted
+
+def _address_arguments(program, functions, helpers, record, fields):
+    """The places passed to related accessors and any immediate member reads of a temporary.
+
+    Check every use before changing the parameters. Do not take the address of a value converted
     to the parameter type, or turn the address of a reference into the address of the caller's own copy.
     """
     pending = set()
     for node in _walk(program):
-        if isinstance(node, FunctionCallNode) and _short_name(node.name) == name:
-            if node.name != name or len(node.args or []) != 1:
+        if isinstance(node, FunctionCallNode) and _short_name(node.name) in helpers:
+            if (
+                not isinstance(node.name, str)
+                or node.name not in helpers
+                or len(node.args or []) != 1
+            ):
                 return None
             pending.add(id(node))
-        elif isinstance(node, (VariableNode, RangeForNode)) and node.name == name:
+        elif (
+            isinstance(node, (VariableNode, RangeForNode))
+            and isinstance(node.name, str)
+            and node.name in helpers
+        ):
             return None
-    if not pending or any(text == name for _, _, text in _texts(program)):
+    # Between these helpers the argument will already be a pointer.
+    pending.difference_update(
+        id(_return_statement(helper).value) for helper in helpers.values()
+    )
+    if not pending or any(text in helpers for _, _, text in _texts(program)):
         return None
 
     def declared(node, scope):
@@ -503,7 +520,7 @@ def _address_arguments(program, functions, name, record, fields):
 
     places, members, inferred = [], [], []
     for function in functions:
-        if any(_parameter_name(param) == name for param in _parameters(function)):
+        if any(_parameter_name(param) in helpers for param in _parameters(function)):
             return None
         for node, scope in scoped_nodes(function.body, {}, declared):
             if isinstance(node, VariableNode) and id(node.value) in pending:
@@ -594,8 +611,8 @@ class ReferenceParameters:
             self.kinds[id(function)] = kinds
             if len(kinds) == 1 and kinds[0] == "const" and returns_pointer(function):
                 accessors.append(function)
-        for function in accessors:
-            self._return_address(program, function)
+        if accessors:
+            self._return_addresses(program, accessors)
         self.written = {id(function): set() for function in self.functions}
         self._find_writes()
         self._check_kinds()
@@ -607,30 +624,50 @@ class ReferenceParameters:
 
             drop_inlined_instructions(program, instructions)
 
-    def _return_address(self, program, function):
-        """Preserve the caller's address in ``const T* view(const T& s) { return &s; }``."""
-        name = function.name
-        param = _parameters(function)[0]
-        record = type_words(_parameter_type(param))
-        statement = (
-            function.body[0] if isinstance(function.body, list) else function.body
-        )
-        value = statement.value
-        if (
-            not isinstance(value, UnaryOpNode)
-            or value.op != "&"
-            or value.operand != _parameter_name(param)
-            or not isinstance(name, str)
-            or not name.isidentifier()
-            or len(self.by_name.get(name, ())) != 1
-            or getattr(function, "template_parameters", None)
-            or getattr(function, "generics", None)
-            or not record.isidentifier()
-            or type_words(function.return_type) != f"{record} *"
-        ):
-            return
+    def _return_addresses(self, program, accessors):
+        """Preserve the caller's address through a chain of const reference helpers."""
+        roots, callers = [], {}
+        for function in accessors:
+            name = function.name
+            param = _parameters(function)[0]
+            record = type_words(_parameter_type(param))
+            if (
+                not isinstance(name, str)
+                or not name.isidentifier()
+                or len(self.by_name.get(name, ())) != 1
+                or getattr(function, "template_parameters", None)
+                or getattr(function, "generics", None)
+                or (not record.isidentifier() and promoted_type(record) is None)
+                or type_words(function.return_type) != f"{record} *"
+            ):
+                continue
+            value = _return_statement(function).value
+            if (
+                isinstance(value, UnaryOpNode)
+                and value.op == "&"
+                and value.operand == _parameter_name(param)
+            ):
+                roots.append((record, function))
+            elif (
+                isinstance(value, FunctionCallNode)
+                and isinstance(value.name, str)
+                and value.args == [_parameter_name(param)]
+            ):
+                callers.setdefault((record, value.name), []).append(function)
+
+        # Start at return &s. Each caller returns just one call on s, so a
+        # cycle can never reach a root and is left alone.
+        for record, root in roots:
+            helpers, work = {}, [root]
+            while work:
+                helper = work.pop()
+                helpers[helper.name] = helper
+                work.extend(callers.get((record, helper.name), ()))
+            self._return_address(program, helpers, record)
+
+    def _return_address(self, program, helpers, record):
         sites = _address_arguments(
-            program, self.functions, name, record, self.record_fields
+            program, self.functions, helpers, record, self.record_fields
         )
         if sites is None:
             return
@@ -638,19 +675,24 @@ class ReferenceParameters:
         # Pointer lowering needs a pointer type on the local even when the
         # target replaces the call with the caller's address.
         for variable, fixed in inferred:
-            variable.vtype = function.return_type + (" const" if fixed else "")
+            result = helpers[variable.value.name].return_type
+            variable.vtype = result + (" const" if fixed else "")
         for call in places:
             call.args[0] = UnaryOpNode("&", call.args[0])
         for member in members:
             member.object = member.object.args[0]
             member.is_pointer = False
-        if isinstance(param, dict):
-            param["type"] = function.return_type
-        else:
-            param.vtype = function.return_type
-        statement.value = value.operand
-        self.kinds[id(function)][0] = None
-        self.pointer_arguments[name, 1] = {0: False}
+        for name, function in helpers.items():
+            param = _parameters(function)[0]
+            if isinstance(param, dict):
+                param["type"] = function.return_type
+            else:
+                param.vtype = function.return_type
+            statement = _return_statement(function)
+            if isinstance(statement.value, UnaryOpNode):
+                statement.value = statement.value.operand
+            self.kinds[id(function)][0] = None
+            self.pointer_arguments[name, 1] = {0: False}
 
     def resolve(self, type_text):
         """``type_text`` with the program's type aliases replaced by their declarators, as in ``Ref`` -> ``State &``."""

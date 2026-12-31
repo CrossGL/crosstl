@@ -148,3 +148,69 @@ def test_a_returned_address_still_names_the_variable_member_or_element(
     buffers = [("i", [-1] * 5 + [91])]
     (values,) = kernel_values(tmp_path, source, target, buffers, 1, suffix=suffix)
     assert values == [3, 13, 17, 19, 1, 91]
+
+
+@pytest.mark.parametrize(("suffix", "backend"), [(".cu", "cuda"), (".hip", "hip")])
+def test_forwarded_addresses_distinguish_the_argument_from_a_pointer_in_it(
+    tmp_path, suffix, backend
+):
+    original = """
+    struct Cell { int n; };
+    struct Box { const Cell* stored; };
+    __device__ const Cell* view(const Cell& s) { return &s; }
+    __device__ const Cell* relay(const Cell& v) { return view(v); }
+    __device__ const Cell* other(const Cell& w) { return view(w); }
+    __device__ const Cell* from_box(const Box& b) { return b.stored; }
+    __device__ const Cell* unpack(const Box& b) { return from_box(b); }
+    __device__ const unsigned* number(const unsigned& n) { return &n; }
+    __device__ const unsigned* forward_number(const unsigned& v) { return number(v); }
+    __global__ void addresses(float* out) {
+        Cell a{3};
+        Box box{&a};
+        unsigned n = 5;
+        auto p = relay(a);
+        auto q = other(a);
+        auto r = unpack(box);
+        auto s = forward_number(n);
+        int i = 7;
+        int old = relay(Cell{++i})->n;
+        a.n = 13;
+        n = 17;
+        out[0] = p->n;
+        out[1] = q->n;
+        out[2] = r->n;
+        out[3] = *s;
+        out[4] = old;
+        out[5] = i;
+    }
+    """
+    source = tmp_path / ("forward" + suffix)
+    source.write_text(original, encoding="utf-8")
+    code = crosstl.translate(str(source), backend=backend, format_output=False)
+    for kernel in (original, code):
+        assert run_on_host(tmp_path, kernel + CALL, {"result": [-1] * 6})["result"] == [
+            13,
+            13,
+            13,
+            17,
+            8,
+            8,
+        ]
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_chain_of_const_references_keeps_the_same_address(tmp_path, suffix, target):
+    helpers = """
+    __device__ const Cell* relay(const Cell& v) { return view(v); }
+    __device__ const Cell* again(const Cell& w) { return relay(w); }
+    """
+    source = (
+        OBSERVE.replace("__global__", helpers + "__global__")
+        .replace("const Cell* p = view", "auto p = relay")
+        .replace("const Cell* r = view", "auto* r = again")
+    )
+    (values,) = kernel_values(
+        tmp_path, source, target, [("i", [-1] * 5 + [91])], 1, suffix=suffix
+    )
+    assert values == [3, 13, 17, 19, 1, 91]
