@@ -130,9 +130,21 @@ __global__ void observe(int* values) {
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
 @pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize(
+    "bindings",
+    [
+        ("const Cell*",) * 3,
+        ("auto", "auto*", "auto"),
+        ("const auto", "auto* const", "const auto*"),
+    ],
+    ids=["declared", "deduced", "deduced-const"],
+)
 def test_a_returned_address_still_names_the_variable_member_or_element(
-    tmp_path, suffix, target
+    tmp_path, suffix, target, bindings
 ):
+    source = OBSERVE
+    for name, spelling in zip("pqr", bindings):
+        source = source.replace(f"const Cell* {name}", f"{spelling} {name}")
     buffers = [("i", [-1] * 5 + [91])]
-    (values,) = kernel_values(tmp_path, OBSERVE, target, buffers, 1, suffix=suffix)
+    (values,) = kernel_values(tmp_path, source, target, buffers, 1, suffix=suffix)
     assert values == [3, 13, 17, 19, 1, 91]

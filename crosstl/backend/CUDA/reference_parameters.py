@@ -501,11 +501,23 @@ def _address_arguments(program, functions, name, record, fields):
         text = _parameter_type(node)
         return None if "&" in text else type_words(text)
 
-    places, members = [], []
+    places, members, inferred = [], [], []
     for function in functions:
         if any(_parameter_name(param) == name for param in _parameters(function)):
             return None
         for node, scope in scoped_nodes(function.body, {}, declared):
+            if isinstance(node, VariableNode) and id(node.value) in pending:
+                tokens = _top_level_tokens(node.vtype)
+                if [token for token in tokens if token != "const"] in (
+                    ["auto"],
+                    ["auto", "*"],
+                ):
+                    # In const auto* the pointee is const, as in the return
+                    # type. In const auto and auto* const the pointer is too.
+                    fixed = tokens[-2:] == ["*", "const"] or (
+                        "*" not in tokens and "const" in tokens
+                    )
+                    inferred.append((node, fixed))
             if (
                 isinstance(node, MemberAccessNode)
                 and node.is_pointer
@@ -522,7 +534,7 @@ def _address_arguments(program, functions, name, record, fields):
                 return None
             places.append(node)
             pending.remove(id(node))
-    return None if pending else (places, members)
+    return None if pending else (places, members, inferred)
 
 
 class ReferenceParameters:
@@ -622,7 +634,11 @@ class ReferenceParameters:
         )
         if sites is None:
             return
-        places, members = sites
+        places, members, inferred = sites
+        # Pointer lowering needs a pointer type on the local even when the
+        # target replaces the call with the caller's address.
+        for variable, fixed in inferred:
+            variable.vtype = function.return_type + (" const" if fixed else "")
         for call in places:
             call.args[0] = UnaryOpNode("&", call.args[0])
         for member in members:
