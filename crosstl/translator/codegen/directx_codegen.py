@@ -513,7 +513,7 @@ class HLSLCodeGen(
         self.required_byteaddress_atomic_helpers = set()
         self.hlsl_float_atomic_helpers = {}
         self.hlsl_expected_compare_helpers = {}
-        self.hlsl_float_atomic_reserved_names = set()
+        self.hlsl_atomic_reserved_names = set()
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.comparison_sampler_parameters = {}
         self.regular_sampler_parameters = {}
@@ -1209,7 +1209,7 @@ class HLSLCodeGen(
         self.required_byteaddress_atomic_helpers = set()
         self.hlsl_float_atomic_helpers = {}
         self.hlsl_expected_compare_helpers = {}
-        self.hlsl_float_atomic_reserved_names = set()
+        self.hlsl_atomic_reserved_names = set()
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.comparison_sampler_parameters = {}
         self.regular_sampler_parameters = {}
@@ -1559,9 +1559,7 @@ class HLSLCodeGen(
         self.prepare_hlsl_unsigned_float_helper_names(functions)
         self.prepare_hlsl_half_selection_helper_names(functions)
         self.prepare_hlsl_physical_subgroup_id_helper_names(functions)
-        self.hlsl_float_atomic_reserved_names = self.hlsl_helper_reserved_names(
-            functions
-        )
+        self.hlsl_atomic_reserved_names = self.hlsl_helper_reserved_names(functions)
         self.vertex_entry_output_struct_names = (
             self.collect_hlsl_vertex_entry_output_struct_names(ast, target_stage)
         )
@@ -6069,7 +6067,7 @@ class HLSLCodeGen(
             device_access = expr.annotations.get("hlsl_device_access")
             if device_access:
                 verb, type_name = device_access
-                return self.map_type(type_name) if verb == "load" else "void"
+                return "void" if verb == "store" else self.map_type(type_name)
             ray_query_call = self.hlsl_ray_query_call_parts(expr)
             if ray_query_call is not None:
                 operation, _query_expr, _args = ray_query_call
