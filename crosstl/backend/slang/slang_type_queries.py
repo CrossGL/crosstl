@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 import re
 
-from .slang_object_nodes import ObjectProblem, node_name
+from .slang_object_nodes import ObjectProblem, node_name, nodes_below
 from .slang_type_names import (
     array_element,
     array_length,
@@ -17,9 +17,15 @@ from .slang_type_names import (
     strip_array,
     vector_parts,
 )
-from .SlangAst import ArrayAccessNode
+from .SlangAst import ArrayAccessNode, FunctionCallNode
 
-__all__ = ["TYPE_QUERIES", "has_three_components", "string_hash", "type_query"]
+__all__ = [
+    "TYPE_QUERIES",
+    "has_portable_size",
+    "mark_sizes_of_parameters",
+    "string_hash",
+    "type_query",
+]
 
 _SIZES = {
     "bool": 1,
@@ -96,9 +102,10 @@ def _matrix(name):
 class _Sizes:
     """Sizes and alignments in bytes under one of Slang's data layouts."""
 
-    def __init__(self, importer, layout):
+    def __init__(self, importer, layout, bool_bytes=1):
         self.importer = importer
         self.layout = layout
+        self.bool_bytes = bool_bytes
         self.blocks = layout in ("std140", "std430")
 
     def scalar(self, name):
@@ -107,7 +114,9 @@ class _Sizes:
         size = _SIZES.get(name)
         if size is None:
             raise ObjectProblem(f"the size of the type '{name}'")
-        return 4 if name == "bool" and self.blocks else size
+        if name == "bool":
+            return 4 if self.blocks else self.bool_bytes
+        return size
 
     def vector(self, name, lanes):
         size = self.scalar(name)
@@ -197,10 +206,24 @@ def _spelled(node):
     return node_name(node) or str(node)
 
 
-def has_three_components(kind):
-    """Whether the type is ``float3`` or a matrix with such rows or columns, whose size differs between languages."""
-    parts = vector_parts(kind)
-    return parts[1] == "3" if parts else 3 in (_matrix(str(kind)) or ())
+def has_portable_size(kind):
+    """Whether ``kind`` is a number or a vector of two or four, whose size is that of CrossGL's ``sizeof``.
+
+    Three components, truth values, matrices and structures take other sizes in other languages.
+    """
+    name, lanes = vector_parts(kind) or (kind, "1")
+    return name in _SIZES and name != "bool" and str(lanes) in ("1", "2", "4")
+
+
+def mark_sizes_of_parameters(copy, parameters):
+    """Mark the sizes of ``parameters`` in the ``copy`` of a generic declaration.
+
+    slangc computes them after it has specialized the generic, where a truth value takes four bytes instead of one.
+    """
+    for node in nodes_below(copy):
+        if isinstance(node, FunctionCallNode) and node.name in ("sizeof", "alignof"):
+            operands = {_spelled(argument) for argument in node.args}
+            node.of_parameter = not operands.isdisjoint(parameters)
 
 
 def type_query(importer, node):
@@ -222,16 +245,14 @@ def type_query(importer, node):
         written = [_spelled(item) for item in node.args]
         kind = importer.type_of(node.args[0]) or written[0]
         if name == "sizeof" and len(written) == 1:
-            element = strip_array(importer.resolved(kind))
-            if importer.struct_of(element) is None and not has_three_components(
-                element
-            ):
+            if has_portable_size(strip_array(importer.resolved(kind))):
                 return None
         layout = _LAYOUTS.get(written[1] if len(written) > 1 else "DefaultDataLayout")
         if layout is None:
             raise ObjectProblem(f"the data layout '{written[1]}'")
-        size, alignment = _Sizes(importer, layout).of(kind)
-        return f"{size if name == 'sizeof' else alignment}u"
+        bool_bytes = 4 if getattr(node, "of_parameter", False) else 1
+        size, alignment = _Sizes(importer, layout, bool_bytes).of(kind)
+        return str(size if name == "sizeof" else alignment)
     types = [importer.resolved(item) for item in types or []]
     if name == "__type_equals":
         return "true" if types[0] == types[1] else "false"

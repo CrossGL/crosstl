@@ -210,21 +210,18 @@ float widen<T, int M>(T x) {
     assert "float widen<T, M>(T x)" in crossgl
 
 
-@pytest.mark.parametrize(
-    "declaration,reason",
-    [
-        (
-            "float repeat<let N : int = 2>(float x) { return x * float(N); }",
-            "default value of generic parameter 'let N:int=2' of function 'repeat'",
-        ),
-    ],
-)
-def test_generic_parameters_crossgl_cannot_declare_are_refused(
-    tmp_path, declaration, reason
-):
-    source = COMPUTE + declaration + "\n" + entry("    outp[i] = fin[i];")
-    with pytest.raises(SlangImportRefused, match=re.escape(reason)):
-        to_crossgl(tmp_path, source)
+def test_default_values_of_generic_parameters(tmp_path):
+    """CrossGL's generic parameters have no default, so each call gets a function for its values."""
+    declaration = (
+        "float repeat<let N : int = 2>(float x) { return x * float(N); }\n"
+        "float unused<let N : int = 7>(float x) { return x * float(N); }\n"
+    )
+    body = "    outp[i] = repeat(fin[i]) + repeat<3>(fin[i]);"
+    crossgl = round_trip(tmp_path, COMPUTE + declaration + entry(body))
+
+    assert "return x * float(2);" in crossgl and "return x * float(3);" in crossgl
+    assert "outp[i] = repeat_2(fin[i]) + repeat_3(fin[i])" in crossgl
+    assert "unused" not in crossgl
 
 
 def test_a_variadic_function_no_entry_point_calls_is_refused(tmp_path):

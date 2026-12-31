@@ -27,8 +27,14 @@ from collections import Counter
 from itertools import chain
 
 from .. import ast as A
-from ..codegen.generic_value_arguments import substitute_value_parameters
+from ..codegen.generic_prototypes import reject_undefined_generic_instantiation
+from ..codegen.generic_value_arguments import (
+    substitute_value_parameters,
+    value_argument_expression,
+)
 from ..refusals import TargetRefusal
+from .binding_constants import _ConstantTable
+from .binding_constants import _Unresolved as _NoConstant
 from .double_constants import DOUBLE_LITERAL_SOURCES, literal_value
 from .empty_constructors import constructs_parameter
 from .generic_specificity import (
@@ -39,7 +45,6 @@ from .generic_specificity import (
 from .hub_types import FLOAT32, HubType, type_from_node
 from .narrow_generic_calls import (
     NarrowGenericCalls,
-    _Binding,
     _binding_from_value,
     _is_narrow,
     _substituted,
@@ -61,6 +66,9 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
 __all__ = ["instantiate_typed_calls"]
 
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# Of one generic function. Recursion that no specialization ends would go on for ever.
+_MAX_INSTANCES = 1024
 _HALF, _DOUBLE = ("f", 16), ("f", 64)
 # What the passes of each target write out for a type they must see.
 _TYPES = {
@@ -99,6 +107,18 @@ def _metal_double_overloads(functions):
     }
 
 
+def _group_variables(program):
+    """The names of the workgroup's variables, which Metal's generator hands to functions, but not to generic ones."""
+    declared = [*(program.global_variables or ())]
+    for stage in program_stages(program):
+        declared += getattr(stage, "local_variables", None) or ()
+    return frozenset(
+        variable.name
+        for variable in declared
+        if "groupshared" in {str(item) for item in variable.qualifiers or ()}
+    )
+
+
 def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
     """Give calls of generic functions for a type that a pass for ``target`` rewrites instances of their own.
 
@@ -123,7 +143,8 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
             if uses_types and target == "metal" and source in {"cuda", "hip"}
             else frozenset()
         )
-        unresolved = generics_to_instantiate(functions, required)
+        shared = _group_variables(program) if target == "metal" else frozenset()
+        unresolved = generics_to_instantiate(functions, target, required, shared)
     enumerations = enumeration_types(program)
     if constructs or any(
         separates_overloads(functions, target, enumerations)
@@ -228,6 +249,9 @@ class _Instances(NarrowGenericCalls):
         self.lists = lists
         self.replaced = []
         self.copies = {}
+        self.program = walker.program
+        self.constants = None
+        self.counts = Counter()
 
     def resolve(self, node):
         """Name the instance that ``node`` calls when a type argument is one of the wanted types."""
@@ -259,10 +283,18 @@ class _Instances(NarrowGenericCalls):
         primary, parameters, bindings = entry
         arguments = tuple(bindings[parameter] for parameter in parameters)
         callee = self._specialization(name, arguments)
+        self.replaced.append(primary)
         if callee is None:
+            spelled = [bound.spelling for bound in arguments]
+            reject_undefined_generic_instantiation(primary, (name, spelled))
             known = len(self.pending)
             callee = self._instance(primary, arguments, bindings, node)
-            self.replaced.append(primary)
+            self.counts[id(primary)] += len(self.pending) - known
+            if self.counts[id(primary)] > _MAX_INSTANCES:
+                raise TargetRefusal(
+                    f"generic function '{name}' calls itself with other template arguments without an end: "
+                    f"{_MAX_INSTANCES} instances were made"
+                )
             for function, _stage in self.pending[known:]:
                 spellings = {key: bound.spelling for key, bound in bindings.items()}
                 substitute_value_parameters(function, spellings, name)
@@ -320,24 +352,41 @@ class _Instances(NarrowGenericCalls):
         return binding
 
     def _bindings(self, primary, node, explicit):
-        """Also binds a value parameter to the number a call names for it, as in ``power<T, 2>(x)``."""
-        values = {
-            index: _Binding(None, argument, str(argument.value))
-            for index, argument in enumerate(explicit)
-            if isinstance(argument, A.LiteralNode)
-        }
-        if not values:
-            return super()._bindings(primary, node, explicit)
-        named = [
-            A.NamedType(values[index].spelling) if index in values else argument
-            for index, argument in enumerate(explicit)
-        ]
+        """Also binds a value parameter to the number a call names for it, as in ``power<T, N - 1>(x)``."""
+        named = [self._number(argument) for argument in explicit]
         return super()._bindings(primary, node, named)
 
+    def _spelled_binding(self, spelling):
+        named = self._number(spelling)
+        return super()._spelled_binding(getattr(named, "name", named))
+
+    def _number(self, argument):
+        """The number that ``argument``, a constant expression, is; any other template argument is returned."""
+        if isinstance(argument, A.LiteralNode):
+            return A.NamedType(str(argument.value))
+        text = str(getattr(argument, "name", argument)).strip()
+        if getattr(argument, "generic_args", None) or self._names_parameter(text):
+            return argument
+        if self.constants is None:
+            self.constants = _ConstantTable(self.program)
+        if _IDENTIFIER.fullmatch(text):
+            declared = self.constants.entries.get(text)
+            if not isinstance(declared, tuple) or declared[0] != "const":
+                return argument
+        expression = value_argument_expression(text)
+        if expression is None or isinstance(expression, A.LiteralNode):
+            return argument
+        try:
+            return A.NamedType(str(self.constants.evaluate(expression)))
+        except _NoConstant:
+            return argument
+
+    def _names_parameter(self, text):
+        return not self.legalizer.type_parameters.isdisjoint(_IDENTIFIER.findall(text))
+
     def _of_the_caller(self, bindings):
-        """Whether a type argument is a type parameter of the function around the call, whose instances name theirs."""
-        parameters = self.legalizer.type_parameters
-        return any(bound.spelling in parameters for bound in bindings.values())
+        """Whether an argument names a parameter of the function around the call, whose instances name theirs."""
+        return any(self._names_parameter(bound.spelling) for bound in bindings.values())
 
     def _wanted(self, bindings):
         if self.types is None:

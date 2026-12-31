@@ -69,6 +69,7 @@ from .import_tables import (
 )
 from .inline_spirv_builtins import builtin_conversions, place_builtins
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
+from .local_template_constants import write_local_constants_in_template_arguments
 from .memory_barriers import write_memory_barriers
 from .min_precision_storage import store_min_precision
 from .multiplication import HLSLProductMixin
@@ -767,6 +768,7 @@ class HLSLToCrossGLConverter(
         self.name_resource_element_types(ast)
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
+        write_local_constants_in_template_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
         convert_narrow_operands(ast)
         write_memory_barriers(ast, self.iter_ast_children)

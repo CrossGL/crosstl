@@ -107,7 +107,8 @@ shader main {
 def test_variable_argument_is_not_read_as_a_type_argument(tmp_path, backend):
     # inc(w, w) matches the two-parameter overload; the one-parameter overload must not be specialized for ``w``.
     code = translate(tmp_path, VARIABLE_ARGUMENT_OVERLOADS, backend)
-    assert "_overload1(w, w)" in code
+    assert "inc_vec2(w, w)" in code
+    assert code.count("inc_vec2(w") == 1 and "T(1.0)" not in code
     assert "inc_w" not in code
 
 

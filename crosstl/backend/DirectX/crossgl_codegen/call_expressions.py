@@ -146,6 +146,8 @@ class CallExpressionMixin:
             sizeof_value = self.generate_sizeof_expression(expr.args)
             if sizeof_value is not None:
                 return sizeof_value
+            # A structure of the program, or a template's type.
+            return self.unfolded_sizeof(expr.args, is_main)
         if func_name == "CheckAccessFullyMapped":
             return check_access_fully_mapped_expression(self, expr.args, is_main)
         interlocked_image_atomic = self.interlocked_storage_image_atomic_expression(

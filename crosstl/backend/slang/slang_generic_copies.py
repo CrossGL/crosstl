@@ -33,7 +33,7 @@ from .slang_type_names import (
     unify,
     vector_parts,
 )
-from .slang_type_queries import TYPE_QUERIES
+from .slang_type_queries import TYPE_QUERIES, mark_sizes_of_parameters
 from .SlangAst import (
     AssignmentNode,
     BlockNode,
@@ -84,11 +84,28 @@ def _sized_by_parameters(function):
     return any(sized.search(text) for text in texts(written, set()))
 
 
+def _moves_bytes_of_parameters(function):
+    """Whether a byte-address access has the type of a parameter, as ``Load<T>(i)`` and ``Store(i, v)`` may."""
+    names = "|".join(
+        item.name for item in generic_parameters_of(function) if not item.is_value
+    )
+    if not names:
+        return False
+    moved = re.compile(rf"(?:Load|Store)\w*<.*\b(?:{names})\b.*>|Store")
+    return any(moved.fullmatch(text) for text in texts([function.body], set()))
+
+
 def needs_values(ast, function):
-    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values, no vectors of
-    a generic length and no built-in interfaces in a ``where`` clause or after ``is``.
+    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values, no defaults of
+    values, no vectors of a generic length, no byte-address accesses of a generic type and no built-in interfaces in a
+    ``where`` clause or after ``is``.
     """
-    if _sized_by_parameters(function):
+    if _sized_by_parameters(function) or _moves_bytes_of_parameters(function):
+        return True
+    if any(
+        item.is_value and item.default is not None
+        for item in generic_parameters_of(function)
+    ):
         return True
     enums = {item.name for item in getattr(ast, "enums", None) or []}
     if generic_parameters_of(function) and any(
@@ -307,6 +324,7 @@ class GenericCopies:
     def substituted(self, node, values):
         """A copy of ``node`` with the generic parameters in ``values`` replaced."""
         made = copy.deepcopy(node)
+        mark_sizes_of_parameters(made, values)
         packs = {
             name: value for name, value in values.items() if isinstance(value, tuple)
         }
