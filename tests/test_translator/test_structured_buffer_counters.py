@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import textwrap
+from copy import copy
 from pathlib import Path
 
 import pytest
@@ -395,6 +396,36 @@ def test_materialization_leaves_its_input_unchanged():
     }
     assert "buffer_increment_counter" not in lowered_names
     assert "atomicAdd" in lowered_names
+    assert materialize_structured_buffer_counters(lowered) is lowered
+
+
+@pytest.mark.parametrize(
+    "name", ["buffer_increment_counter", "buffer_decrement_counter"]
+)
+def test_counter_search_follows_the_current_call_in_a_branch(name):
+    ast = parse_crossgl("""
+        shader main {
+            RWStructuredBuffer<uint> data;
+            compute {
+                @ numthreads(1, 1, 1)
+                void main() {
+                    if (data[0] > 0u) { data[1] = buffer_increment_counter(data); }
+                }
+            }
+        }
+        """)
+    call = next(
+        node
+        for node in ast.walk()
+        if getattr(getattr(node, "function", None), "name", None)
+        == "buffer_increment_counter"
+    )
+    ast.annotations["previous_call"] = copy(call)
+    call.function = call.name = "read_slot"
+    assert materialize_structured_buffer_counters(ast) is ast
+    call.function = call.name = name
+    lowered = materialize_structured_buffer_counters(ast)
+    assert [v.name for v in lowered.global_variables] == ["data", "dataCounter"]
     assert materialize_structured_buffer_counters(lowered) is lowered
 
 

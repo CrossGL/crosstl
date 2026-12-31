@@ -159,7 +159,7 @@ def _child_node_list(node):
     # Unary and binary nodes account for most walks. Retain their fields
     # by identity, and record ids only for additional distinct fields.
     first = second = None
-    yielded = ()
+    yielded = None
     kinds = FIELD_KINDS
     # Each node can gain or lose fields. Read its current items in order without
     # building a layout tuple or retaining field names after the walk.
@@ -187,9 +187,11 @@ def _child_node_list(node):
             continue
         else:
             value_id = id(value)
-            if value_id in yielded:
+            if yielded is None:
+                yielded = set()
+            elif value_id in yielded:
                 continue
-            yielded += (value_id,)
+            yielded.add(value_id)
         if kind == FIELD_NODE:
             children.append(value)
         elif kind == FIELD_LIST or kind == FIELD_TUPLE:
@@ -208,15 +210,31 @@ def _append_ast_child_nodes(value, children):
     if isinstance(value, ASTNode):
         children.append(value)
         return
-    if isinstance(value, dict):
-        value = value.values()
-    elif not isinstance(value, (list, tuple, set)):
+    if not isinstance(value, _AST_CHILD_CONTAINERS):
         return
-    for item in value:
-        if isinstance(item, ASTNode):
-            children.append(item)
-        elif isinstance(item, _AST_CHILD_CONTAINERS):
-            _append_ast_child_nodes(item, children)
+
+    # Track the active path only. The same list in two siblings must still
+    # contribute its children twice, in the order of the original iterators.
+    stack = [(value, _container_items(value))]
+    active = {id(value)}
+    while stack:
+        container, items = stack[-1]
+        for item in items:
+            if isinstance(item, ASTNode):
+                children.append(item)
+            elif isinstance(item, _AST_CHILD_CONTAINERS):
+                if id(item) in active:
+                    raise RecursionError("cycle in AST child containers")
+                active.add(id(item))
+                stack.append((item, _container_items(item)))
+                break
+        else:
+            active.remove(id(container))
+            stack.pop()
+
+
+def _container_items(value):
+    return iter(value.values() if isinstance(value, dict) else value)
 
 
 def iter_ast_child_nodes(value):
