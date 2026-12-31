@@ -9,6 +9,7 @@ depth and reciprocal W so even a homogeneous scale or a subpixel move changes th
 # Per-vertex weights in units of 1/32 and offsets in units of 1/128. All coordinates are binary fractions.
 TOPOLOGIES = {
     "points": ((32,), (0,)),
+    "invocations": ((32,), (0,)),
     "lines": ((16, 48), (-3, 3)),
     "triangles": ((8, 16, 40), (-7, 2, 5)),
     "lines-adjacency": ((1, 8, 16, 40), (13, -7, 2, 5)),
@@ -58,9 +59,20 @@ void main() {
 """
 
 
-def expected():
+def expected(topology="points"):
     """The complete RGBA32F readback, including all twelve untouched pixels."""
     pixels = [(-11.0, -12.0, -13.0, -14.0)] * 16
     for i, (x, y) in enumerate(_PIXELS):
-        pixels[4 * y + x] = (0.5, 0.5, (i + 1) / 8, 1 / (2 << i))
+        index = 4 * y + x
+        point = (0.5, 0.5, (i + 1) / 8, 1 / (2 << i))
+        if topology == "invocations":
+            # Vulkan orders geometry primitives by increasing invocation ID.
+            # The first point has half the clip W of the second. Each alpha
+            # is exactly its reciprocal W and weights the previous color.
+            first = (*point[:3], point[3] * 2)
+            point = tuple(
+                second + point[3] * (initial + first[3] * clear)
+                for second, initial, clear in zip(point, first, pixels[index])
+            )
+        pixels[index] = point
     return [word for pixel in pixels for word in pixel]

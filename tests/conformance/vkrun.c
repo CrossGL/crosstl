@@ -22,7 +22,8 @@
 //   --control-triangles and --control-32 select a control entry instead. Both expect three output
 //   points and capture the resulting triangle. The latter supplies 32 input points per patch.
 // usage: vkrun --geometry-<input> <vertex.spv> <fragment.spv> <geometry-entry> <output> <geometry.spv> [--vulkan-memory-model]
-//   Draw four primitives. Each emits one point. A fixed fragment stage reads its position and reciprocal W.
+//   Draw four primitives. Each invocation emits one point. A fixed fragment stage reads its position and reciprocal W.
+//   --geometry-invocations blends the two overlapping points in geometry invocation order.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
 //   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
 //   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
@@ -454,15 +455,17 @@ typedef struct {
   const char *option;
   VkPrimitiveTopology topology;
   uint32_t vertices;
+  int ordered_blend;
 } GeometryInput;
 
 static const GeometryInput *geometry_input(const char *option) {
   static const GeometryInput inputs[] = {
-      {"--geometry-points", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1},
-      {"--geometry-lines", VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 2},
-      {"--geometry-triangles", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 3},
-      {"--geometry-lines-adjacency", VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, 4},
-      {"--geometry-triangles-adjacency", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, 6},
+      {"--geometry-points", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 0},
+      {"--geometry-invocations", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 1, 1},
+      {"--geometry-lines", VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 2, 0},
+      {"--geometry-triangles", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 3, 0},
+      {"--geometry-lines-adjacency", VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, 4, 0},
+      {"--geometry-triangles-adjacency", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, 6, 0},
   };
   for (size_t i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i)
     if (!strcmp(option, inputs[i].option)) return &inputs[i];
@@ -585,6 +588,14 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
   for (uint32_t i = 0; i < pass.colors; ++i)
     blend[i].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
                              VK_COLOR_COMPONENT_A_BIT;
+  if (pass.primitive && pass.primitive->ordered_blend) {
+    // The points overlap after perspective division. Each one contributes
+    // its own color plus the previous color scaled by this point's 1/W.
+    blend[0].blendEnable = VK_TRUE;
+    blend[0].srcColorBlendFactor = blend[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend[0].dstColorBlendFactor = blend[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend[0].colorBlendOp = blend[0].alphaBlendOp = VK_BLEND_OP_ADD;
+  }
   VkPipelineColorBlendStateCreateInfo colors = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
   colors.attachmentCount = pass.colors;
   colors.pAttachments = blend;
@@ -712,8 +723,9 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   const VkImageUsageFlags color_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   const VkImageUsageFlags depth_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   const VkImageUsageFlags multisample_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-  require_draw_format(pd, color_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, color_usage, VK_SAMPLE_COUNT_1_BIT,
-                      layers, "RGBA32F color");
+  VkFormatFeatureFlags attachment = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+  if (primitive && primitive->ordered_blend) attachment |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+  require_draw_format(pd, color_format, attachment, color_usage, VK_SAMPLE_COUNT_1_BIT, layers, "RGBA32F color");
   if (unpack)
     require_draw_format(pd, color_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, multisample_usage,
                         VK_SAMPLE_COUNT_4_BIT, 1, "RGBA32F input");
