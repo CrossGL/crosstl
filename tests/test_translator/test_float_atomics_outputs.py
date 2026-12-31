@@ -81,3 +81,22 @@ def test_a_bitwise_atomic_on_a_float_is_refused_in_wgsl(tmp_path):
     )
     with pytest.raises(Exception, match="has no meaning on the float"):
         crosstl.translate(str(path), backend="wgsl", format_output=False)
+
+
+def test_exchange_float_values_without_add_or_minmax(tmp_path):
+    # Exchange needs float atomics enabled on the Vulkan device even
+    # without an AtomicFloat32AddEXT or AtomicFloat32MinMaxEXT capability.
+    source = """#version 460
+#extension GL_EXT_shader_atomic_float : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer F { float data[]; };
+shared float scratch;
+void main() {
+    scratch = -0.25;
+    data[1] = atomicExchange(data[0], 5.5);
+    data[2] = atomicExchange(scratch, data[1]);
+    data[3] = scratch;
+}
+"""
+    (memory,) = _results(tmp_path, "vulkan", source, ".comp", [_words(-1.5, 0, 0, 0)])
+    assert memory == _words(5.5, -1.5, -0.25, -1.5)

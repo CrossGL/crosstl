@@ -1090,16 +1090,18 @@ int main(int argc, char **argv) {
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, NULL);
   VkExtensionProperties *dprops = calloc(n_dext ? n_dext : 1, sizeof *dprops);
   vkEnumerateDeviceExtensionProperties(pd, NULL, &n_dext, dprops);
-  int has_subset = 0, stencil_export = 0, mesh_shader = 0;
+  int has_subset = 0, stencil_export = 0, mesh_shader = 0, atomic_float = 0, atomic_float2 = 0;
   for (uint32_t i = 0; i < n_dext; i++) {
     if (!strcmp(dprops[i].extensionName, "VK_KHR_portability_subset")) has_subset = 1;
     if (!strcmp(dprops[i].extensionName, "VK_EXT_shader_stencil_export")) stencil_export = 1;
+    if (!strcmp(dprops[i].extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)) atomic_float = 1;
+    if (!strcmp(dprops[i].extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME)) atomic_float2 = 1;
 #ifdef VK_EXT_mesh_shader
     if (!strcmp(dprops[i].extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME)) mesh_shader = 1;
 #endif
   }
-  // The only optional draw extensions select mutually exclusive routes.
-  const char *dexts[2];
+  // Portability, two floating-point atomic extensions and at most one draw extension.
+  const char *dexts[4];
   uint32_t enabled = 0;
   if (has_subset) dexts[enabled++] = "VK_KHR_portability_subset";
   if (route == DRAW_STENCIL) {
@@ -1137,6 +1139,21 @@ int main(int argc, char **argv) {
     features.pNext = &mesh;
   }
 #endif
+  // A driver can execute a floating-point atomic even when the device was
+  // created without permission to use it. Query and enable only the features
+  // it advertises. Min/max needs the second extension as well as the first.
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT af = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT af2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT};
+  if (atomic_float && props.apiVersion >= VK_API_VERSION_1_1) {
+    dexts[enabled++] = VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME;
+    af.pNext = features.pNext;
+    features.pNext = &af;
+    if (atomic_float2) {
+      dexts[enabled++] = VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME;
+      af2.pNext = features.pNext;
+      features.pNext = &af2;
+    }
+  }
   if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
 #ifdef VK_EXT_mesh_shader
   if (mesh_draw(route)) {
