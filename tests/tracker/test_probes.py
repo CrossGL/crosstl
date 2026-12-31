@@ -1778,6 +1778,16 @@ def _operator_failure(name="unsigned-comparison"):
         expected, rule = "0x4a1524a0", "chained assignments"
     elif name == "integer-literal-limits":
         expected, rule = "0xc9b0bc08", "integer literal boundaries"
+    elif name == "array-copy":
+        expected, rule = "0x42600000", "array copies"
+    elif name == "diagonal-matrix":
+        expected, rule = "0x48c80080", "diagonal matrix sums"
+    elif name == "vector-compound-assignment":
+        expected, rule = "0x48481280", "vector compound assignments"
+    elif name == "matrix-from-vectors":
+        expected, rule = "0x42f80000", "matrix columns"
+    elif name == "non-square-matrix":
+        expected, rule = "0x48c33940", "rectangular matrix products"
     elif name == "unsigned-vector-arithmetic":
         expected, rule = "0x4a103f18", "unsigned vector arithmetic"
     elif name == "bitwise-logic":
@@ -1792,7 +1802,17 @@ def _operator_failure(name="unsigned-comparison"):
         expected, rule = "0x40c00000", "comparison mask"
     return _supported(
         name,
-        category="type" if name == "integer-literal-limits" else "operator",
+        category=(
+            "type"
+            if name in (
+                "array-copy",
+                "diagonal-matrix",
+                "integer-literal-limits",
+                "non-square-matrix",
+                "matrix-from-vectors",
+            )
+            else "operator"
+        ),
         unrun=[
             "on vulkan-lavapipe, its native probe diverged from the expected output\n"
             f"the native {name} wrote 0x40800000 at word 3, "
@@ -1811,6 +1831,11 @@ def _operator_failure(name="unsigned-comparison"):
         "signed-to-unsigned",
         "chained-assignment",
         "integer-literal-limits",
+        "non-square-matrix",
+        "array-copy",
+        "diagonal-matrix",
+        "matrix-from-vectors",
+        "vector-compound-assignment",
         "unsigned-vector-arithmetic",
         "bitwise-logic",
         "unsigned-negation",
@@ -1866,6 +1891,11 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
         "signed-to-unsigned",
         "chained-assignment",
         "integer-literal-limits",
+        "non-square-matrix",
+        "array-copy",
+        "diagonal-matrix",
+        "matrix-from-vectors",
+        "vector-compound-assignment",
         "unsigned-vector-arithmetic",
         "bitwise-logic",
         "unsigned-negation",

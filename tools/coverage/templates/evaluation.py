@@ -49,8 +49,9 @@ HLSL = {
     "diagonal-matrix": Template(
         "float f = float(iin[i]);\nfloat2x2 d = float2x2(f, 0.0, 0.0, f);\n"
         "float2x2 e = float2x2(2.0, 0.0, 0.0, 2.0) + d;\n"
+        "bool added = e[0][0] == f + 2.0 && e[0][1] == 0.0;\n"
         "outp[i] = d[0][0] + d[1][0] * 16.0 + d[0][1] * 256.0 + d[1][1] * 4096.0 + e[1][1] * 65536.0"
-        " + e[1][0] * 1048576.0;"
+        " + e[1][0] * 1048576.0 + (added ? 0.0 : 2097152.0);"
     ),
 }
 
@@ -132,8 +133,9 @@ WGSL = {
     "diagonal-matrix": Template(
         "let f = f32(iin[i]);\nlet d = mat2x2<f32>(f, 0.0, 0.0, f);\n"
         "let e = mat2x2<f32>(2.0, 0.0, 0.0, 2.0) + d;\n"
+        "let added = e[0][0] == f + 2.0 && e[1][0] == 0.0;\n"
         "outp[i] = d[0][0] + d[0][1] * 16.0 + d[1][0] * 256.0 + d[1][1] * 4096.0 + e[1][1] * 65536.0"
-        " + e[0][1] * 1048576.0;"
+        " + e[0][1] * 1048576.0 + select(2097152.0, 0.0, added);"
     ),
 }
 
@@ -172,8 +174,9 @@ RUST = {
     "diagonal-matrix": Template(
         "let f = iin[i] as f32;\nlet d = $mat2::from_diagonal($vec2::splat(f));\n"
         "let e = $mat2::from_diagonal($vec2::splat(2.0)) + d;\n"
+        "let error = if e.x_axis.x == f + 2.0 && e.y_axis.x == 0.0 { 0.0 } else { 2097152.0 };\n"
         "outp[i] = d.x_axis.x + d.x_axis.y * 16.0 + d.y_axis.x * 256.0 + d.y_axis.y * 4096.0"
-        " + e.y_axis.y * 65536.0 + e.x_axis.y * 1048576.0;"
+        " + e.y_axis.y * 65536.0 + e.x_axis.y * 1048576.0 + error;"
     ),
 }
 
