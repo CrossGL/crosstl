@@ -132,7 +132,7 @@ PROGRAMS = {
 
 
 # A parameter by value of an array type is a pointer to the first element ([dcl.fct]p5, [temp.deduct.call]p2).
-ARRAYS_DECLARED = """
+ARRAYS_DECLARED = """#include <type_traits>
 template <class T> __device__ int width(T x) { return (int)sizeof(T); }
 template <class T> __device__ int whole(const T& x) { return (int)sizeof(T) + 10 * (int)sizeof(x); }
 template <class T> __device__ int both(T x) { return 10 * (int)sizeof(T) + (int)sizeof(x); }
@@ -140,6 +140,14 @@ template <class T> __device__ int element(T x) { return 10 * (int)sizeof(x[0]) +
 template <class T> __device__ int passed_on(T x) { return width(x) + x[2]; }
 template <class T> __device__ int through_a_copy(T x) { T y = x; y[1] = 7; return x[1]; }
 template <class T> __device__ void set(T x) { x[1] = 7; }
+template <class T> __device__ int sizer(const T& x) { return (int)sizeof(x); }
+template <class T> __device__ int sizer_of_type(T& x) { return (int)sizeof(T); }
+template <class T> __device__ int from_a_value(T x) { return 10 * sizer(x) + width(x); }
+template <class T> __device__ int from_a_reference(const T& x) { return 10 * sizer(x) + width(x); }
+template <class T> __device__ int kind(T x) {
+    return std::is_same<T, const short*>::value ? 2 : std::is_same<T, short*>::value ? 1 : 0;
+}
+__device__ int kinds(short x[3], const short y[3]) { return 10 * kind(x) + kind(y); }
 __device__ int plain(short x[3]) { return (int)sizeof(x); }
 __device__ int hidden(short x[3]) { int s = 10 * (int)sizeof(x); { short x[3] = {1, 2, 3}; s += (int)sizeof(x); } return s; }
 struct P {
@@ -187,6 +195,31 @@ ARRAYS = {
         "auto f = [](W& y) { y[1] = 7; }; f(a); o[0] = a[1];",
         7,
     ),
+    "a lambda expression that captures it": (
+        "auto f = [&](int i) { return 10 * sizer(a) + width(a) + 0 * i; }; o[0] = f(1);",
+        68,
+    ),
+    "a reference passed by value": ("W& p = a; o[0] = width(p);", 8),
+    "a reference passed by reference": ("W& p = a; o[0] = sizer(p);", 6),
+    "a value passed on both ways": ("o[0] = from_a_value(a);", 88),
+    "a reference passed on both ways": ("o[0] = from_a_reference(a);", 68),
+    "a lambda expression that passes a value on": (
+        "auto f = [](W y) { return 10 * sizer(y) + sizer_of_type(y); }; o[0] = f(a);",
+        88,
+    ),
+    "a lambda expression that passes a reference on": (
+        "auto f = [](W& y) { return 10 * sizer(y) + width(y); }; o[0] = f(a);",
+        68,
+    ),
+    "constant elements": (
+        "const W b = {4, 5, 6}; o[0] = 10 * kind(b) + kind(a);",
+        21,
+    ),
+    "a pointer to constant elements": (
+        "const W b = {4, 5, 6}; const short* q = b; short* r = a; o[0] = 10 * kind(q) + kind(r);",
+        21,
+    ),
+    "constant elements passed on": ("o[0] = kinds(a, a);", 12),
 }
 
 

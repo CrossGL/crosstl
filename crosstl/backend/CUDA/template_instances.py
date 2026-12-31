@@ -930,15 +930,19 @@ class _Instances:
         return spelled
 
     def keep_arrays(self, clone, template, bound, arguments, caller):
-        """Declare the parameters that take an array by value as ``short x[3]``, another spelling of ``short *x``.
+        """Declare the parameters that take an array as a pointer as ``short x[3]``, another spelling of ``short *x``.
 
         :mod:`.array_parameters` reads from it that the function gets a whole array.
         """
         for own, declared, argument in zip(
             clone.params or [], template.params or [], arguments
         ):
-            words = _type_words(_parameter(declared)[1])
-            given = (self.types.type_of(argument, caller) or "").rstrip("& ")
+            words = [
+                word
+                for word in _type_words(_parameter(declared)[1])
+                if word not in ("&", "&&")
+            ]
+            given = _array_object(self.types.type_of(argument, caller) or "")
             if (
                 len(words) == 1
                 and words[0] in bound
@@ -1114,7 +1118,7 @@ class _Instances:
             declared = _parameter(parameter)[1]
             if self.records.active:
                 pairs = self.records.deduce(
-                    template, declared, self.types.type_of(argument, caller)
+                    template, declared, self.types.argument_type(argument, caller)
                 )
                 if pairs is False:
                     return None
@@ -1126,7 +1130,9 @@ class _Instances:
                     types.add(name)
                 if pairs is not None:
                     continue
-            pairs = _array_arguments(declared, self.types.type_of(argument, caller))
+            pairs = _array_arguments(
+                declared, self.types.argument_type(argument, caller)
+            )
             if pairs is not None:
                 own = {item.name for item in parameters}
                 pairs = {name: pairs[name] for name in own & set(pairs)}
@@ -1179,12 +1185,18 @@ class _Instances:
         names = [word for word in words if word not in ("*", "&", "&&")]
         if len(names) != 1:
             return None, None
-        text = self.types.type_of(argument, caller) or ""
-        if not levels and "&" not in words and "&&" not in words:
-            # A parameter by value is a pointer to the first element ([temp.deduct.call]p2).
-            text = adjusted_parameter(text.rstrip("& "))
+        text = self.types.argument_type(argument, caller) or ""
+        if not levels:
+            if "&" not in words and "&&" not in words:
+                # A parameter by value is a pointer to the first element ([temp.deduct.call]p2).
+                text = adjusted_parameter(_array_object(text))
             if "(*)" in text:
                 return names[0], text
+            if "*" in text:
+                # What it points to stays ``const``, the pointer itself doesn't.
+                constant = "const " if "const" in text.partition("*")[0].split() else ""
+                given = [item for item in _type_words(text) if item not in ("&", "&&")]
+                return names[0], constant + " ".join(given)
         if levels and "*" not in text and _pointee(text) is not None:
             text = f"{_pointee(text)} *"  # an array decays ([temp.deduct.call]p2)
         given = _type_words(text)
@@ -1192,6 +1204,11 @@ class _Instances:
             return None, None
         given = [word for word in given if word not in ("&", "&&")]
         return names[0], " ".join(given[: len(given) - levels]) or None
+
+
+def _array_object(text):
+    """The type of the object that ``text`` refers to: ``short[3]`` for ``short (&)[3]``."""
+    return re.sub(r"\(\s*&&?\s*\)|&&?", "", text).strip()
 
 
 def takes_sized_arrays(function):
@@ -1642,6 +1659,15 @@ class TypeReader:
         known = self._declarations.get(id(caller))
         found = known and self.visible(known[1].get(name), name, caller)
         return found[0] if found and len(found) == 1 else None
+
+    def argument_type(self, node, caller):
+        """The type of ``node`` in ``caller``, where a parameter ``short x[3]`` is the pointer that it stands for."""
+        text = self.type_of(node, caller)
+        if text and isinstance(node, str):
+            declaration = self.declaration(node.strip(), caller)
+            if any(declaration is item for item in caller.params or []):
+                return adjusted_parameter(text)
+        return text
 
     def visible(self, declarations, name, caller):
         """Those of the ``declarations`` of ``name`` in ``caller`` that :attr:`place` sees, or the one of the program."""
