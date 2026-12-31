@@ -1893,6 +1893,36 @@ def test_mesh_receipts_do_not_guess_from_partial_legacy_or_unsupported_evidence(
 
 
 def _operator_failure(name="unsigned-comparison"):
+    if name == "matrix-resize":
+        return _supported(
+            name,
+            category="type",
+            unrun=[
+                "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+                "the native matrix-resize wrote 0x48800000 at word 63, "
+                f"expected 0x4808aba9 (resized matrix components, reference {'a' * 64})"
+            ],
+        )
+    if name == "vector-conditional":
+        return _supported(
+            name,
+            category="control-flow",
+            unrun=[
+                "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+                "the native vector-conditional wrote 0x43000000 at word 63, "
+                f"expected 0x420a4855 (selected vector components, reference {'a' * 64})"
+            ],
+        )
+    if name == "swizzle":
+        return _supported(
+            name,
+            category="type",
+            unrun=[
+                "on vulkan-lavapipe, its native probe diverged from the expected output\n"
+                "the native swizzle wrote 0x43800000 at word 255, "
+                f"expected 0xbf24854e (swizzled vector components, reference {'a' * 64})"
+            ],
+        )
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
     elif name == "unsigned-shift":
@@ -1929,6 +1959,10 @@ def _operator_failure(name="unsigned-comparison"):
         expected, rule = "0x42140000", "boolean vector conversions"
     elif name == "bool-vector-logic":
         expected, rule = "0x41400000", "boolean vector logic"
+    elif name == "vector-truncation":
+        expected, rule = "0x49e8a9a1", "truncated vector components"
+    elif name == "vector-conversion":
+        expected, rule = "0x4a7b42d0", "numeric vector conversions"
     elif name == "vector-comparison":
         expected, rule = "0x41700000", "floating vector comparisons"
     elif name == "integer-vector-comparison":
@@ -1958,6 +1992,8 @@ def _operator_failure(name="unsigned-comparison"):
                 "array-of-arrays",
                 "vector-dynamic-index",
                 "bool-vector-conversion",
+                "vector-conversion",
+                "vector-truncation",
                 "diagonal-matrix",
                 "integer-literal-limits",
                 "non-square-matrix",
@@ -1998,6 +2034,8 @@ def _operator_failure(name="unsigned-comparison"):
         "bool-vector-conversion",
         "bool-vector-logic",
         "vector-comparison",
+        "vector-conversion",
+        "vector-truncation",
         "integer-vector-comparison",
         "vector-shift",
         "vector-bitwise",
@@ -2006,6 +2044,9 @@ def _operator_failure(name="unsigned-comparison"):
         "unsigned-negation",
         "unsigned-float-conversion",
         "unsigned-wraparound",
+        "swizzle",
+        "vector-conditional",
+        "matrix-resize",
     ],
 )
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
@@ -2069,6 +2110,8 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
         "bool-vector-conversion",
         "bool-vector-logic",
         "vector-comparison",
+        "vector-conversion",
+        "vector-truncation",
         "integer-vector-comparison",
         "vector-shift",
         "vector-bitwise",
@@ -2193,6 +2236,34 @@ def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
     other = failed["unrun"][0].replace("a" * 64, "b" * 64)
     (finding,) = blocked(failed | {"unrun": [other]})
     assert finding.key == "pair-check/hlsl/runtime/vulkan-lavapipe"
+
+
+@pytest.mark.parametrize(
+    "name, extent, expected, actual",
+    [
+        ("swizzle", 256, "bf24854e", "43800000"),
+        ("vector-conditional", 64, "420a4855", "43000000"),
+        ("matrix-resize", 64, "4808aba9", "48800000"),
+    ],
+)
+def test_vector_reference_needs_a_checked_source_and_an_active_word(
+    name, extent, expected, actual
+):
+    failed = _operator_failure(name)
+    reason = failed["unrun"][0]
+
+    def checker(source, why):
+        cell = _runtime_cell("wgsl", failed | {"unrun": [why]}, source=source)
+        (finding,) = _matrix(cell).findings
+        return finding.key
+
+    target = "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert checker("hlsl", reason) == "pair-check/hlsl/runtime/vulkan-lavapipe"
+    assert checker("glsl", reason) == target
+    assert (
+        checker("hlsl", reason.replace(f"word {extent-1}", f"word {extent}")) == target
+    )
+    assert checker("hlsl", reason.replace(expected, actual)) == target
 
 
 def test_comparison_group_needs_a_direct_vulkan_source_and_a_complete_proof():

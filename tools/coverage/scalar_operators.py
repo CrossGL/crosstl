@@ -43,24 +43,60 @@ NAMES = (
         }
     )
 )
-VECTOR_COMPARISON = "vector-comparison"
-BOOL_VECTORS = frozenset(
-    {"bool-vector-logic", "bool-vector-conversion", VECTOR_COMPARISON}
+FLOAT_SUMMARIES = frozenset(
+    {
+        "vector-comparison",
+        "vector-conversion",
+        "vector-truncation",
+        "vector-conditional",
+    }
 )
+MIXED_VECTORS = FLOAT_SUMMARIES | {"bool-vector-logic", "bool-vector-conversion"}
 INPUTS = {name: ("iin",) for name in NAMES}
-INPUTS.update(dict.fromkeys(BOOL_VECTORS, ("fin", "iin")))
+NAMED_VECTOR_SOURCES = ("hlsl", "slang", "rust", "wgsl")
+NAMED_VECTOR_GROUPS = {
+    "matrix-resize": "OpTypeMatrix OpCompositeConstruct",
+    "swizzle": "OpVectorShuffle",
+    "vector-conditional": "OpSelect OpTypeVector",
+}
+INPUTS.update(dict.fromkeys(MIXED_VECTORS - NAMED_VECTOR_GROUPS.keys(), ("fin", "iin")))
 TIE_LANE = 3
 TIE_INPUT = 8 - (1 << 31)
 
 
 def category(name):
-    return "type" if name in _TYPES or name == "bool-vector-conversion" else "operator"
+    if name == "vector-conditional":
+        return "control-flow"
+    return (
+        "type"
+        if name in _TYPES
+        or name in (
+            "bool-vector-conversion",
+            "vector-conversion",
+            "vector-truncation",
+            "swizzle",
+            "matrix-resize",
+        )
+        else "operator"
+    )
+
+
+def input_names(feature):
+    if feature.name in NAMED_VECTOR_GROUPS:
+        if (
+            feature.language not in NAMED_VECTOR_SOURCES
+            or feature.group != NAMED_VECTOR_GROUPS[feature.name]
+            or feature.spelling
+        ):
+            return None
+        return ("fin", "iin") if feature.name in MIXED_VECTORS else ("fin",)
+    return INPUTS.get(feature.name)
 
 
 def accepts(feature):
     return (
         feature.category == category(feature.name)
-        and feature.name in INPUTS
+        and input_names(feature) is not None
         and feature.stage == "compute"
         and not feature.signature
         and not feature.counterpart
@@ -132,7 +168,17 @@ def seed(name, values, threads):
 
 
 def _rule(name):
-    if name == VECTOR_COMPARISON:
+    if name == "matrix-resize":
+        return "resized matrix components"
+    if name == "vector-conditional":
+        return "selected vector components"
+    if name == "swizzle":
+        return "swizzled vector components"
+    if name == "vector-truncation":
+        return "truncated vector components"
+    if name == "vector-conversion":
+        return "numeric vector conversions"
+    if name == "vector-comparison":
         return "floating vector comparisons"
     if name == "bool-vector-conversion":
         return "boolean vector conversions"
@@ -356,8 +402,25 @@ def negation_values(sample):
     return summary, low_b, low_c, upper_b + upper_c * 256
 
 
-def _boolean_mask(name, value, index):
-    if name == VECTOR_COMPARISON:
+def _mixed_vector(name, value, index):
+    if name == "vector-conditional":
+        # Scaling a bounded binary32 input by a power of two is exact.
+        return value * 16 + 1 if index > 7 else 32 + value * 4
+    if name == "vector-truncation":
+        # The 2- and 3-lane prefixes keep y=2, z=3, j.y=5 and c.y=7.
+        return value + 8 + 48 + (index + 80) * 64 + (index * 2 + 7 * 32) * 8192
+    if name == "vector-conversion":
+        # -5 modulo 2**32 starts with 15 in the high nibble. The float
+        # conversion truncates toward zero, including -2.75 in y.
+        return (
+            index
+            - 5 * 16
+            + int(value * 4) * 256
+            - 2 * 4096
+            + 15 * 65536
+            + (int(index != 0) + 2) * 1048576
+        )
+    if name == "vector-comparison":
         # The original less-than bits distinguish all four outcomes.
         # The finite first component always equals itself.
         less = (2, 7) if index < 8 else (0, 3)
@@ -382,11 +445,27 @@ def _boolean_mask(name, value, index):
     )
 
 
-def expected(name, inputs, threads):
+def expected(name, inputs, threads, *, ordered_adds=False):
     import numpy as np
 
-    if name in BOOL_VECTORS:
-        values = (_boolean_mask(name, float(f), int(k)) for f, k in zip(*inputs))
+    if name == "matrix-resize":
+        # One variable entry and the nonzero weighted terms of the four
+        # matrices. Strict DXIL preserves each binary32 addition. Lavapipe
+        # combines the constants before adding the input.
+        constants = (2, 12, 32, 128, 512, 32768, 40960, 65536)
+        values = inputs[:threads]
+        for term in constants if ordered_adds else (sum(constants),):
+            values = values + np.float32(term)
+        return values.view(np.uint32)
+    if name == "swizzle":
+        values = inputs[:threads]
+        # The original reads w+y. The next two stores read x through
+        # different permutations. The final one checks their other lanes.
+        return np.concatenate(
+            (np.full_like(values, 4), values, values * 2, -values)
+        ).view(np.uint32)
+    if name in MIXED_VECTORS:
+        values = (_mixed_vector(name, float(f), int(k)) for f, k in zip(*inputs))
         return np.fromiter(values, np.float32, count=threads).view(np.uint32)
     if name in FOUR_BLOCKS:
         operation = {
@@ -415,13 +494,15 @@ def identify(rule, native, *buffers):
     return f"{rule}, reference {digest.hexdigest()}"
 
 
-def reference(name, inputs, threads, words, unwritten, *, native=None):
+def reference(
+    name, inputs, threads, words, unwritten, *, native=None, ordered_adds=False
+):
     import numpy as np
 
     result = np.full(threads * words, unwritten, np.uint32)
-    active = expected(name, inputs, threads)
+    active = expected(name, inputs, threads, ordered_adds=ordered_adds)
     result[: active.size] = active
-    buffers = inputs if name in BOOL_VECTORS else (inputs,)
+    buffers = inputs if name in MIXED_VECTORS else (inputs,)
     return result, name, active.size, identify(_rule(name), native, *buffers, result)
 
 

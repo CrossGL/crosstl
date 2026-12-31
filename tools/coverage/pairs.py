@@ -574,6 +574,10 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
                 return _width_probe(target, 1)
         if target == "spirv":
             return spirv_input.build(partner).source
+        if feature.name in ("swizzle", "vector-conditional", "matrix-resize"):
+            # Match the source's original single store, even in dialects
+            # that add component checks on their own input and output rows.
+            return probes.build(feature, target).source
         return probes.build(partner, target).source
     except probes.ProbeError:
         return ""

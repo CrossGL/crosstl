@@ -1109,6 +1109,11 @@ _OPERATOR_REFERENCES = {
     "bool-vector-conversion": "boolean vector conversions",
     "bool-vector-logic": "boolean vector logic",
     "vector-comparison": "floating vector comparisons",
+    "vector-conversion": "numeric vector conversions",
+    "vector-truncation": "truncated vector components",
+    "swizzle": "swizzled vector components",
+    "matrix-resize": "resized matrix components",
+    "vector-conditional": "selected vector components",
     "integer-vector-comparison": "integer vector comparisons",
     "vector-shift": "shifted vector components",
     "vector-bitwise": "bitwise vector components",
@@ -1147,7 +1152,16 @@ def _operator_reference(probe: _Probe) -> bool:
         rf"expected (0x[0-9a-f]{{8}})(?: or (0x[0-9a-f]{{8}}))? \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
-    words = 4 if probe.name in scalar_operators.FOUR_BLOCKS else 1
+    if (
+        probe.name in scalar_operators.NAMED_VECTOR_GROUPS
+        and probe.source not in scalar_operators.NAMED_VECTOR_SOURCES
+    ):
+        return False
+    words = (
+        4
+        if probe.name in scalar_operators.FOUR_BLOCKS or probe.name == "swizzle"
+        else 1
+    )
     if not match or match[1] == match[3] or int(match[2]) >= words * execution.THREADS:
         return False
     return match[4] is None or (
