@@ -42,7 +42,7 @@ from .reference_parameters import (
 
 __all__ = ["adjust_array_parameters"]
 
-_ARRAY = re.compile(r"(?P<element>[^\[\]&*()]+?)\s*(?P<extents>(?:\[[^\[\]]*\])+)")
+_ARRAY = re.compile(r"(?P<element>[^\[\]&*()]+?)\s*(?P<extents>(?:\[[^\[\]]*\]\s*)+)")
 _STEPS = ("++", "--")
 
 

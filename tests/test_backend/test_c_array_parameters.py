@@ -9,6 +9,9 @@ from __future__ import annotations
 import pytest
 
 import crosstl
+from crosstl.backend.CUDA.CudaCrossGLCodeGen import CudaToCrossGLConverter
+from crosstl.backend.CUDA.CudaLexer import CudaLexer
+from crosstl.backend.CUDA.CudaParser import CudaParser
 
 _SUFFIX = {"cuda": ".cu", "hip": ".hip", "opencl": ".cl"}
 _HEADER = {
@@ -84,6 +87,25 @@ def test_an_array_of_arrays_is_inout(tmp_path, language):
         "fill(grid);",
     )
     assert "void fill(inout array<array<f32, 3>, 2> m)" in imported
+
+
+def test_expanded_array_dimensions_can_be_separated_by_spaces():
+    source = """
+    __device__ void put(short m[2][3]) { m[1][1] = 8; }
+    __device__ short get(short m[2][3]) { return m[1][1]; }
+    __global__ void run(int* o) {
+        short a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+        put(a);
+        o[0] = get(a);
+    }
+    """
+    program = CudaParser(CudaLexer(source).tokenize()).parse()
+    # Specializing a template for a local alias can leave spaces between the extents.
+    for function in program.functions:
+        function.params[0].vtype = "short[2] [3]"
+    imported = CudaToCrossGLConverter().generate(program)
+    assert "void put(inout array<array<i16, 3>, 2> m)" in imported
+    assert "i16 get(array<array<i16, 3>, 2> m)" in imported
 
 
 @languages
