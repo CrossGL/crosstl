@@ -16,6 +16,7 @@ from ..CUDA.namespace_qualifiers import (
     strip_namespace_qualifiers,
 )
 from ..CUDA.nested_records import name_typedef_records, place_records
+from ..CUDA.pointer_sizes import pointer_size_tokens
 from ..CUDA.pragma_pack import PragmaPack
 from ..CUDA.record_types import ANONYMOUS_PREFIXES
 from ..CUDA.template_type_names import TemplateTypeNames
@@ -467,6 +468,11 @@ class HipParser(
         source: str | None = None,
     ):
         tokens = block_collective_tokens(
+            tokens,
+            lambda token: token.value,
+            lambda text: HipLexer(text).tokenize(),
+        )
+        tokens = pointer_size_tokens(
             tokens,
             lambda token: token.value,
             lambda text: HipLexer(text).tokenize(),

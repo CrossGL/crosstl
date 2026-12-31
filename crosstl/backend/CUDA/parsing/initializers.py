@@ -209,6 +209,7 @@ class CudaInitializerMixin:
         if (
             operand_index < len(self.tokens)
             and self.tokens[operand_index][0] == "LPAREN"
+            and not saw_declarator_marker
             and not self.is_identifier_type_name(identifier_name)
             and not self.is_probable_identifier_type_name(identifier_name)
         ):

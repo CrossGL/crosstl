@@ -7,6 +7,7 @@ from ...CUDA.parenthesized_values import (
 from ..HipAst import (
     BinaryOpNode,
     DesignatedInitializerNode,
+    FunctionCallNode,
     HipBuiltinNode,
     InitializerListNode,
     NewNode,
@@ -169,6 +170,10 @@ class HipInitializerMixin:
             return f"({condition} ? {chosen} : {other})"
         if isinstance(expr, UnaryOpNode):
             return f"{expr.op}{self.expression_to_text(expr.operand)}"
+        if isinstance(expr, FunctionCallNode):
+            name = self.expression_to_text(expr.name)
+            args = ", ".join(self.expression_to_text(arg) for arg in expr.args)
+            return f"{name}({args})"
         return str(expr)
 
     def names_value_in_parentheses(self):
