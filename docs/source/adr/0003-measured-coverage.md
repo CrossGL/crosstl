@@ -545,9 +545,11 @@ constant for both observable shaders.
 For structure selection the CrossGL input to the output row keeps both ternary
 expressions. Its WebGL reference selects the same whole structures with branches.
 The host checks the selected fields, the updated copy and the unchanged original.
-An input row still draws the original WebGL source. If the browser rejects its
-structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
-probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+For the direct input row, WebGL 2 disallows a structure as the result of a
+conditional expression. Each arm assigns the whole structure and yields a
+scalar member. Both conditions, the copy and its writeback remain observable.
+The pair matrix and IR comparisons keep the original probe shapes.
+Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
 overloads translated to desktop GLSL or GLSL ES,
