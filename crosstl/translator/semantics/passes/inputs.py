@@ -20,6 +20,7 @@ from ..hit_objects import declare_hit_objects_locally, refuse_hit_objects
 from ..interpolation_qualifiers import canonicalize_interpolation_qualifiers
 from ..matrix_spellings import MATRIX_WORDS, refuse_ambiguous_matrix_spellings
 from ..metal_argument_buffers import legalize_metal_resource_types
+from ..optional_outputs import settle_optional_outputs
 from ..reference_members import point_reference_members
 from ..relative_vertex_ids import lower_relative_vertex_ids
 from ..required_wave_sizes import lower_required_wave_sizes
@@ -38,6 +39,7 @@ def run(program, report, entry_point=None) -> None:
     drop_argument_conditions(program, report.target)
     legalize_buffer_references(program, report.target)
     resolve_builtin_names(program, report.target)
+    settle_optional_outputs(program, report.target)
     canonicalize_interpolation_qualifiers(program, report.target)
     type_adaptive_literals(program, report.source)
     if report.may_use_part("double", "f64", "dvec", "dmat"):

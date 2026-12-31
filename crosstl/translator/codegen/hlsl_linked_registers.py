@@ -51,6 +51,8 @@ _SOURCES = {
     "GS": ("DS", "VS"),
     "PS": ("GS", "DS", "VS"),
 }
+_POSITION = ("SV_POSITION", 0)
+_CONSERVATIVE_DEPTHS = frozenset({"SV_DEPTHLESSEQUAL", "SV_DEPTHGREATEREQUAL"})
 # These take an input itself, not a copy of it.
 _INPUT_ONLY = re.compile(r"\b(?:EvaluateAttribute|GetAttribute)\w+")
 # What the rasterizer or the input assembler makes for a stage, when the one before does not write it.
@@ -89,6 +91,7 @@ class _Entry(NamedTuple):
 
 def link_registers(code: str) -> str:
     """``code`` with the inputs of each stage in the registers that the stage before writes."""
+    code = _with_centroid_positions(code)
     if len({match["stage"] for match in _ENTRY.finditer(code)}) < 2:
         return code
     code = _interpolated(code)
@@ -104,6 +107,41 @@ def link_registers(code: str) -> str:
                 break
         else:
             return code
+
+
+def _with_centroid_positions(code):
+    """``code`` whose pixel shaders with a conservative depth read the position at the centroid.
+
+    DXC refuses another interpolation than this one and the one per sample ("Interpolation mode for PS input position
+    must be linear_noperspective_centroid or linear_noperspective_sample when outputting oDepthGE or oDepthLE").
+    """
+    structs = _structs(code)
+    edits = {}
+    for entry in _entries(code):
+        written = (_written(entry, structs) or ()) if entry.stage == "PS" else ()
+        if not any(element.semantic[0] in _CONSERVATIVE_DEPTHS for element in written):
+            continue
+        parameters = list(entry.parameters)
+        for parameter, name, elements in _read(entry, structs) or ():
+            stated = [
+                (
+                    _with_interpolation(element, ("centroid", "noperspective"))
+                    if element.semantic == _POSITION
+                    and "sample" not in element.interpolation
+                    else element
+                )
+                for element in elements
+            ]
+            if stated == elements:
+                continue
+            if name is None:
+                parameters[parameters.index(parameter)] = stated[0].text
+            else:
+                body = "".join(f"{_member(element)}\n" for element in stated)
+                edits[structs[name].start] = (structs[name].end, body)
+        if parameters != entry.parameters:
+            edits[entry.start] = (entry.end, ", ".join(parameters))
+    return _edited(code, [(start, *edit) for start, edit in edits.items()])
 
 
 def _interpolated(code):

@@ -1144,10 +1144,12 @@ class MetalProgramEntryMixin:
         return self.METAL_INTERPOLATION_ATTRIBUTES.get(normalized)
 
     def metal_interpolation_attribute_suffix(self, node):
-        # The stage-value attributes that follow the semantic: interpolation, then invariance.
-        return self.metal_interpolation_only_suffix(
-            node
-        ) + metal_invariant_attribute_suffix(self, node)
+        # The attributes that follow a member's semantic: interpolation, invariance and the constant it is there with.
+        return (
+            self.metal_interpolation_only_suffix(node)
+            + metal_invariant_attribute_suffix(self, node)
+            + self.metal_conditional_resource_attribute(node)
+        )
 
     def metal_interpolation_only_suffix(self, node):
         # The mode and sampling attributes combine into one Metal attribute (metal_interpolation_qualifiers.py).

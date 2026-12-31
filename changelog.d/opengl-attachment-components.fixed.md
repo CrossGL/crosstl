@@ -1,0 +1,2 @@
+- OpenGL output reads and writes a color attachment with fewer than four components (`float d [[color(1)]]`) in the same fragment function.
+- OpenGL helper functions can read the images of a compute shader.
