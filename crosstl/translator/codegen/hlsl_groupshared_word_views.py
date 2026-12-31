@@ -32,7 +32,6 @@ from ..ast import (
     BlockNode,
     ExpressionStatementNode,
     FunctionCallNode,
-    FunctionNode,
     IdentifierNode,
     LiteralNode,
     MemberAccessNode,
@@ -45,11 +44,16 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
-from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
+from ..semantics.rewrite import clone, is_pure, set_child
+from .groupshared_inventory import (
+    has_word_views,
+    inventory,
+    is_workgroup,
+    program_names,
+)
+from .groupshared_inventory import rewrite_sites as _sites
 
 __all__ = ["lower_groupshared_word_views"]
-
-_WORKGROUP_SPACES = frozenset({"threadgroup", "workgroup", "groupshared", "shared"})
 
 # CrossGL scalar spelling -> (canonical spelling, kind, bits).
 _SCALARS = {
@@ -90,48 +94,12 @@ class _Unsupported(Exception):
     """An array use this pass does not rewrite; the array keeps its declaration."""
 
 
-class _Site:
-    """One node of the function, the slot that holds it and its depth below the function."""
-
-    __slots__ = ("node", "parent", "field", "key", "depth")
-
-    def __init__(self, node, parent, field, key, depth):
-        self.node = node
-        self.parent = parent
-        self.field = field
-        self.key = key
-        self.depth = depth
-
-
-def _sites(root):
-    """Every structural descendant of ``root`` once, with the slot that holds it."""
-    found = []
-    seen = {id(root)}
-    stack = [(root, 0)]
-    while stack:
-        parent, depth = stack.pop()
-        for field, key in child_slots(parent):
-            child = get_child(parent, field, key)
-            if id(child) in seen:
-                continue
-            seen.add(id(child))
-            found.append(_Site(child, parent, field, key, depth + 1))
-            stack.append((child, depth + 1))
-    return found
-
-
 def _scalar(type_node):
     if isinstance(type_node, NamedType) and getattr(type_node, "generic_args", None):
         return None
     if isinstance(type_node, (PrimitiveType, NamedType)):
         return _SCALARS.get(getattr(type_node, "name", None))
     return None
-
-
-def _is_workgroup(variable):
-    qualifiers = set(getattr(variable, "qualifiers", None) or [])
-    space = getattr(getattr(variable, "var_type", None), "address_space", None)
-    return bool(qualifiers & _WORKGROUP_SPACES) or space in _WORKGROUP_SPACES
 
 
 def _constant_int(node):
@@ -188,7 +156,7 @@ class _Function:
         arrays = {}
         for site in self.sites:
             node = site.node
-            if not isinstance(node, VariableNode) or not _is_workgroup(node):
+            if not isinstance(node, VariableNode) or not is_workgroup(node):
                 continue
             var_type = node.var_type
             if not isinstance(var_type, ArrayType) or node.initial_value is not None:
@@ -228,7 +196,7 @@ class _Function:
         if (
             scalar is None
             or not isinstance(node.var_type, PointerType)
-            or not _is_workgroup(node)
+            or not is_workgroup(node)
             or self.declared[node.name] != 1
             or not isinstance(site.key, int)
             or (offset * array.scalar[2]) % scalar[2]
@@ -486,26 +454,6 @@ class _Emitter:
         )
 
 
-def _names(program):
-    names = set()
-    for site in _sites(program):
-        name = getattr(site.node, "name", None)
-        if isinstance(name, str):
-            names.add(name)
-    return names
-
-
-def _program_names(program):
-    """Names declared at program scope, which a function-local array must not shadow, and user functions."""
-    names = set()
-    for field in ("global_variables", "constants", "functions", "structs", "cbuffers"):
-        for node in getattr(program, field, None) or []:
-            name = getattr(node, "name", None)
-            if isinstance(name, str):
-                names.add(name)
-    return names
-
-
 def _rewrite(function, array, accesses, fresh):
     emitter = _Emitter(array, fresh)
 
@@ -564,8 +512,10 @@ def lower_groupshared_word_views(ast):
 
     ``ast`` must be the generator's private copy; it is returned for chaining.
     """
-    taken = _program_names(ast)
-    used = _names(ast)
+    used, functions, shared = inventory(ast)
+    if not has_word_views(shared):
+        return ast
+    taken = program_names(ast)
     counter = Counter()
 
     def fresh(stem):
@@ -576,9 +526,6 @@ def lower_groupshared_word_views(ast):
                 used.add(name)
                 return name
 
-    functions = [
-        site.node for site in _sites(ast) if isinstance(site.node, FunctionNode)
-    ]
     writing_functions = {
         function.name
         for function in functions
