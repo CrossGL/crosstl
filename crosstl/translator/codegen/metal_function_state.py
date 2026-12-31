@@ -17,6 +17,8 @@ METAL_FUNCTION_STATE_ATTRIBUTES = (
     "local_variable_types",
     "current_address_space_variables",
     "current_generic_function_substitutions",
+    "current_metal_cbuffers",
+    "metal_cbuffer_member_types",
     "cbuffer_parameter_names",
     "cbuffer_member_references",
     "ambiguous_cbuffer_members",
