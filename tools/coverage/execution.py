@@ -3138,6 +3138,10 @@ def run(
                 results[index] = replace(result, unrun=gles_vulkan_pairs.NOT_SELECTED)
             continue
         if vulkan_draws.accepts(result):
+            # Both skipped draws and fresh verdicts use this row. Keep independent
+            # compiler and link evidence, but require a new device comparison.
+            result = replace(result, runtime="", unrun="", runtime_failures={})
+            results[index] = result
             draws.append((index, result))
             continue
         if opengl_sampler_pairs.direct(result):

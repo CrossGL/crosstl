@@ -112,6 +112,47 @@ def test_vertex_and_fragment_comparisons_cannot_cover_for_each_other():
     )
 
 
+@pytest.mark.parametrize("target", ["", "spirv"])
+def test_draw_replay_requires_fresh_evidence_without_losing_links(target):
+    row = replace(_row(), validator="glslangValidator", linked="opengl-llvmpipe")
+    if target:
+        row = replace(row, direction=PAIR, into=target, linked="")
+    stale = replace(row, runtime="vulkan-lavapipe")
+    [skipped], devices = execution.run([stale], "opengl-llvmpipe")
+    assert not devices
+    assert skipped == replace(row, unrun=vulkan_draws.NOT_SELECTED)
+    assert "runtime" not in report._verdict(skipped)
+    assert not execution.idle([skipped])
+
+
+def test_draw_replay_rechecks_the_source_and_reports_recovery(monkeypatch):
+    import numpy as np
+
+    runtime = "vulkan-lavapipe"
+    row = _row()
+    prior = replace(row, runtime=runtime)
+    held = replace(row, unrun="previous timeout", runtime_failures={runtime: "timeout"})
+
+    def draw(items, selection, root):
+        assert selection == runtime
+        assert [i for i, _ in items] == [0, 1]
+        good = {"runtime": runtime, "outcome": "preserved"}
+        invalid = {"runtime": runtime, "outcome": "invalid", "message": "bad input"}
+        words = np.arange(64, dtype="<u4")
+        output = {"00001-native": words, "00001-translated": words.copy()}
+        return {0: (invalid, good, {}), 1: (good, good, output)}, runtime, {}
+
+    monkeypatch.setattr(vulkan_draws, "run", draw)
+    [blocked, recovered], devices = execution.run([prior, held], runtime)
+    assert devices == [runtime]
+    assert not blocked.runtime and blocked.unrun.startswith(
+        f"on {runtime}, its native probe"
+    )
+    assert "bad input" in blocked.unrun and execution.idle([blocked]) == ["glsl"]
+    assert recovered == prior
+    assert held.runtime_failures == {runtime: "timeout"}
+
+
 def test_naga_only_keeps_clip_space_for_the_vertex_capture(monkeypatch):
     commands = []
 
