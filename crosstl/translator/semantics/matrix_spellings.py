@@ -9,8 +9,7 @@ and the HLSL and SPIR-V generators mixed the two. :func:`refuse_ambiguous_matrix
 of a program, so the translation fails with a typed diagnostic instead of changing the matrix's shape. The importers
 write ``matCxR`` and ``dmatCxR``.
 
-Square spellings (``float3x3``) have one shape in every language and stay aliases of ``matN``. Half-precision
-``halfNxM`` spellings are refused by :mod:`.half` for every shape. Integer and boolean matrices, which only HLSL
+Square spellings (``float3x3``) have one shape in every language and stay aliases of ``matN``. Integer and boolean matrices, which only HLSL
 has, keep HLSL's row-first spelling (ADR 0004) and are not affected.
 """
 
@@ -29,8 +28,10 @@ __all__ = [
     "refuse_ambiguous_matrix_spellings",
 ]
 
-_SPELLING = re.compile(r"(?:simd_)?(float|double|min16float|min10float)([234])x([234])")
-_PREFIX = {"double": "dmat"}
+_SPELLING = re.compile(
+    r"(?:simd_)?(float|half|double|min16float|min10float)([234])x([234])"
+)
+_PREFIX = {"double": "dmat", "half": "f16mat"}
 # Parts of every spelling above whose reading depends on the source language.
 MATRIX_WORDS = ("2x3", "2x4", "3x2", "3x4", "4x2", "4x3")
 
