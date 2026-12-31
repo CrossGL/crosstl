@@ -252,6 +252,19 @@ class RecordTypes:
             else None
         )
 
+    def is_mutable(self, record, name):
+        """Whether the member ``name`` of ``record`` is ``mutable``, so that a constant object can change it."""
+        for member in getattr(self.records.get(record), "members", None) or []:
+            if not isinstance(member, VariableNode):
+                continue
+            if str(member.name) == name:
+                return "mutable" in (member.qualifiers or ())
+            if str(member.name).startswith(ANONYMOUS_PREFIXES) and name in (
+                self.fields.get(held := self.record_of(member.vtype), ())
+            ):
+                return self.is_mutable(held, name)
+        return False
+
     def scope(self, function, owner=None):
         """The types of the names that the body of ``function`` can use, a member function's of ``owner`` too."""
         scope = {**self.globals, **self.fields.get(owner, {})}

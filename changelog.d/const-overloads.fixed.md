@@ -1,0 +1,1 @@
+CUDA and HIP programs whose structures have two versions of a member function, `T& at(int)` and `T at(int) const`, call the second one for constant objects, also through a `const` reference or pointer. They called the first one for every object.
