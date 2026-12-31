@@ -155,6 +155,7 @@ from .metal_texture_operations import MetalTextureOperationMixin
 from .metal_texture_validation import MetalTextureValidationMixin
 from .metal_threadgroup_forwarding import (
     METAL_GROUPSHARED_ENTRY_STAGES,
+    program_scope_storage,
 )
 from .metal_type_mapping import MetalTypeMappingMixin
 from .metal_wave_operations import MetalWaveOperationMixin
@@ -2370,28 +2371,24 @@ class MetalCodeGen(
         return root in getattr(self, "current_readonly_metal_parameters", set())
 
     def collect_metal_lowered_program_scope_groupshared_globals(
-        self, ast, target_stage, global_vars, all_functions
+        self, ast, target_stage, global_vars, all_functions, *, storage=None
     ):
-        groupshared_globals = [
-            node
-            for node in global_vars or []
-            if self.is_program_scope_groupshared_global(node)
-        ]
-        if not groupshared_globals:
+        if storage is None:
+            storage = program_scope_storage(self, global_vars)
+        variables, uses = storage
+        if not variables:
             return {}
 
         entries = self.metal_program_scope_groupshared_stage_entries(ast, target_stage)
         entry_ids = {id(func) for _stage_name, func, _stage_locals in entries}
         lowered_by_function = {}
 
-        for node in groupshared_globals:
-            name = self.metal_variable_name(node)
-            if not name or self.program_scope_groupshared_initializer(node) is not None:
+        for node, name in variables:
+            if not name:
                 continue
 
             referenced_by_helper = any(
-                id(func) not in entry_ids
-                and self.metal_function_uses_global(func, name)
+                id(func) not in entry_ids and uses(func, name)
                 for func in all_functions or []
             )
             if referenced_by_helper:
@@ -2400,7 +2397,7 @@ class MetalCodeGen(
             used_entries = []
             blocked_entry_reference = False
             for stage_name, func, stage_locals in entries:
-                if not self.metal_function_uses_global(func, name):
+                if not uses(func, name):
                     continue
                 if stage_name not in METAL_GROUPSHARED_ENTRY_STAGES or (
                     name in self.metal_entry_local_names(func, stage_locals)

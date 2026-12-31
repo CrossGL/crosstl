@@ -73,6 +73,7 @@ from .metal_texel_buffers import (
 from .metal_threadgroup_forwarding import (
     METAL_GROUPSHARED_ENTRY_STAGES,
     collect_metal_forwarded_threadgroup_storage,
+    program_scope_storage,
 )
 from .specialization_constants import declares_specialization_id
 from .stage_utils import (
@@ -475,9 +476,12 @@ class MetalProgramStateMixin:
             + stage_local_resource_variables,
             "Metal resource",
         )
+        # Both passes read the same function bodies. Keep the search local
+        # to this collection so later renders see edits to those bodies.
+        storage = program_scope_storage(self, global_vars)
         self.metal_lowered_program_scope_groupshared_globals_by_function = (
             self.collect_metal_lowered_program_scope_groupshared_globals(
-                ast, target_stage, global_vars, all_functions
+                ast, target_stage, global_vars, all_functions, storage=storage
             )
         )
         self.metal_lowered_program_scope_groupshared_global_ids = {
@@ -507,6 +511,7 @@ class MetalProgramStateMixin:
                 global_vars,
                 all_functions,
                 METAL_GROUPSHARED_ENTRY_STAGES,
+                storage=storage,
             )
         )
         for function_id, nodes in threadgroup_storage.items():

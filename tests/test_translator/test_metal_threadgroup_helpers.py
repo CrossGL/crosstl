@@ -14,6 +14,7 @@ import pytest
 
 import crosstl
 from crosstl.translator import ast as A
+from crosstl.translator.codegen import metal_threadgroup_forwarding as forwarding
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.metal_threadgroup_forwarding import _storage_uses
 
@@ -180,6 +181,31 @@ def test_unused_groupshared_variables_do_not_change_the_kernel(tmp_path):
     before = _translate(tmp_path, PROGRAM_SCOPE, "hlsl")
     after = _translate(tmp_path, extra + PROGRAM_SCOPE, "hlsl")
     assert before == after
+
+
+def test_entries_and_helpers_share_the_threadgroup_name_search(tmp_path, monkeypatch):
+    extra = "groupshared int unreadScratch[8];\n"
+    original = MetalCodeGen.node_uses_identifier
+    mentioned = forwarding.mentioned_words
+    searches = []
+    indexed = []
+
+    def words(body):
+        indexed.append(body)
+        return mentioned(body)
+
+    def record(generator, body, name):
+        if name == "unreadScratch":
+            searches.append(body)
+        return original(generator, body, name)
+
+    monkeypatch.setattr(MetalCodeGen, "node_uses_identifier", record)
+    monkeypatch.setattr(forwarding, "mentioned_words", words)
+    code = _translate(tmp_path, extra + PROGRAM_SCOPE, "hlsl")
+    assert "threadgroup int tile[4]" in code
+    assert "unreadScratch" not in code
+    assert not searches
+    assert indexed and len({id(body) for body in indexed}) == len(indexed)
 
 
 def test_stage_block_shared_storage_is_a_threadgroup_reference_parameter(tmp_path):
