@@ -16,6 +16,7 @@ the existing fail-closed paths, as is every use that still sits inside an unmate
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
 from crosstl.translator.refusals import TranslationRefusal
@@ -339,33 +340,26 @@ def fold_boolean_variable_templates(preprocessor, code: str) -> str:
     return preprocessor._apply_text_replacements(code, replacements)
 
 
-class VariableTemplateValues:
-    """The value variable templates of a program, for the text of each template instance as it is written.
+def expand_value_variable_templates(preprocessor, text: str) -> str:
+    """The text of a template instance with the values of the program's variable templates.
 
     ``rank<T>`` with ``Rank<T>::value`` as its value needs an instance of ``Rank``, and ``if constexpr (rank<T> > 1)``
     needs the number, so neither can wait until every template has its instances.
     """
-
-    def __init__(self, preprocessor, code: str = ""):
-        self.preprocessor = preprocessor
-        self.templates = (
-            find_value_variable_templates(preprocessor, code) if code else {}
-        )
-        self._use = _uses_of(self.templates) if self.templates else None
-
-    def expand(self, text: str) -> str:
-        if self._use is None:
-            return text
-        for _ in range(_NESTED_VALUES):
-            if self._use.search(text) is None:
-                break
-            expanded = _materialize_values_once(
-                self.preprocessor, text, self.templates, before_instantiation=True
-            )
-            if expanded == text:
-                break
-            text = expanded
+    templates = preprocessor._variable_templates
+    if not templates or "<" not in text:
         return text
+    use = _uses_of(tuple(sorted(templates)))
+    for _ in range(_NESTED_VALUES):
+        if use.search(text) is None:
+            break
+        expanded = _materialize_values_once(
+            preprocessor, text, templates, before_instantiation=True
+        )
+        if expanded == text:
+            break
+        text = expanded
+    return text
 
 
 def materialize_value_variable_templates(preprocessor, code: str) -> str:
@@ -382,10 +376,11 @@ def materialize_value_variable_templates(preprocessor, code: str) -> str:
     return code
 
 
-def _uses_of(templates: Dict[str, List[ValueVariableTemplate]]) -> "re.Pattern[str]":
+@lru_cache(maxsize=64)
+def _uses_of(names: Tuple[str, ...]) -> "re.Pattern[str]":
     return re.compile(
         r"(?<![\w.])(?:(?:[A-Za-z_]\w*)?\s*::\s*)*\b(?P<name>"
-        + any_name(sorted(templates))
+        + any_name(names)
         + r")\s*<"
     )
 
@@ -399,7 +394,7 @@ def _materialize_values_once(
     ignored = preprocessor._find_comment_and_literal_spans(code)
     template_spans = preprocessor._find_template_declaration_spans(code)
     replacements = []
-    for match in _uses_of(templates).finditer(code):
+    for match in _uses_of(tuple(sorted(templates))).finditer(code):
         start = match.start()
         if preprocessor._containing_span(start, ignored) is not None:
             continue

@@ -287,7 +287,8 @@ from .unused_specialization_members import prune_unreferenced_specialization_mem
 from .value_argument_callers import value_argument_caller_names
 from .value_receiver_calls import ValueMemberNames, functions_called_on_values
 from .variable_templates import (
-    VariableTemplateValues,
+    expand_value_variable_templates,
+    find_value_variable_templates,
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
 )
@@ -429,7 +430,7 @@ class MetalPreprocessor(
         )
         self._known_member_function_return_types: Dict[str, str] = {}
         self._instantiated_aliases: Optional[InstantiatedAliasTypes] = None
-        self._variable_values = VariableTemplateValues(self)
+        self._variable_templates = {}
         self._named_constant_types: Optional[NamedConstantTypes] = None
         self._expanded_pack_names: frozenset[str] = frozenset()
         self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
@@ -568,8 +569,8 @@ class MetalPreprocessor(
         # each instantiation as it is materialized.
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
         code = self._instantiated_aliases.expand(code)
-        self._variable_values = VariableTemplateValues(self, code)
-        code = self._variable_values.expand(code)
+        self._variable_templates = find_value_variable_templates(self, code)
+        code = expand_value_variable_templates(self, code)
         self._named_constant_types = NamedConstantTypes(self, code)
         self._enumerator_values = enumerator_values(self, code)
         self._enumerator_types = enumerator_types(code)
@@ -588,7 +589,7 @@ class MetalPreprocessor(
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
         self._instantiated_aliases = None
-        self._variable_values = VariableTemplateValues(self)
+        self._variable_templates = {}
         self._named_constant_types = None
         self._expanded_pack_names = frozenset()
         self._namespaced_specializations = {}
@@ -2993,8 +2994,8 @@ class MetalPreprocessor(
             )
         else:
             materialized_source = template.source
-        materialized = self._variable_values.expand(
-            self._replace_identifiers(materialized_source, substitutions)
+        materialized = expand_value_variable_templates(
+            self, self._replace_identifiers(materialized_source, substitutions)
         )
         materialized = (
             self._reconstruct_materialized_function_array_parameter_declarators(
