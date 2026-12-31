@@ -253,6 +253,7 @@ _ALIASES = {
     "int16BitsToHalf": "int16BitsToFloat16",
     "uint16BitsToHalf": "uint16BitsToFloat16",
 }
+_HALF = frozenset(_ALIASES.values()) | {"packFloat2x16", "unpackFloat2x16"}
 # Generic function -> the bits of its result's scalars.
 _GENERIC = {
     "pack16": 16,
@@ -279,13 +280,17 @@ def _generic_function(name, operand):
     return None
 
 
-def _source(name, lanes):
+def _source(name, lanes, cast_half=False):
     parameter, result, _, value = _FUNCTIONS[name]
     if lanes > 1:
         parameter, result = parameter.with_lanes(lanes), result.with_lanes(lanes)
         values = ", ".join(f"@{name}(v.{lane})" for lane in "xyzw"[:lanes])
         value = f"{_spelling(result)}({values})"
         name = f"{name}{lanes}"
+    elif cast_half:
+        # The lane-bit-cast and half passes preserve all 16 bits. A numeric
+        # pack or unpack can change the payload of a NaN.
+        value = f"as_type<{_spelling(result)}>(v)"
     # A reserved parameter name hides no resource of the program.
     value = re.sub(r"\bv\b", "cgl_v", value)
     text = f"{_spelling(result)} @{name}({_spelling(parameter)} cgl_v) {{ return {value}; }}"
@@ -293,9 +298,9 @@ def _source(name, lanes):
 
 
 @functools.lru_cache(maxsize=None)
-def _definition(name, lanes):
+def _definition(name, lanes, cast_half=False):
     (function,) = _parse(
-        "shader __cgl_rule_helpers {\n" + _source(name, lanes) + "\n}\n"
+        "shader __cgl_rule_helpers {\n" + _source(name, lanes, cast_half) + "\n}\n"
     )
     return function
 
@@ -357,14 +362,16 @@ def lower_bit_reinterpretations(program, target) -> int:
     target = str(target or "").lower()
     if target in _KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return 0
-    walker = _Reinterpretations(program, target in _WRITES_LONG_BITS)
+    walker = _Reinterpretations(program, target)
     walker.run_program()
     if not walker.needed:
         return 0
     defined = {f.name for f in iter_functions(program) if is_helper(f)}
     added = []
     for key in _with_dependencies(walker.needed):
-        function = clone(_definition(*key))
+        function = clone(
+            _definition(*key, cast_half=walker.widens_half and key[0] in _HALF)
+        )
         if function.name not in defined:
             function.annotations[HELPER_MARK] = _MARK
             added.append(function)
@@ -373,10 +380,11 @@ def lower_bit_reinterpretations(program, target) -> int:
 
 
 class _Reinterpretations(ScopedWalker):
-    def __init__(self, program, writes_long_bits):
+    def __init__(self, program, target):
         super().__init__(program)
         names = set(_FUNCTIONS) | set(_ALIASES) | set(_GENERIC)
-        if not writes_long_bits:
+        self.widens_half = target in ("vulkan", "spirv", "wgsl")
+        if target not in _WRITES_LONG_BITS:
             names |= set(_LONG_BITS)
         self.names = names - set(self.scope.functions)
         self.needed: set[tuple[str, int]] = set()
@@ -384,9 +392,15 @@ class _Reinterpretations(ScopedWalker):
 
     def run_program(self):
         for constant in getattr(self.program, "constants", None) or []:
-            before = set(self.needed)
+            before = self.needed
+            self.needed = set()
             self._walk(constant.value)
-            _expand_helpers(constant)
+            # A widened half bit cast needs a function even for a constant.
+            # Leave its call for set_computed_constants to move into the entry.
+            if self.widens_half and any(name in _HALF for name, _ in self.needed):
+                before.update(self.needed)
+            else:
+                _expand_helpers(constant)
             self.needed = before
         variables = list(getattr(self.program, "global_variables", None) or [])
         for stage in program_stages(self.program):
