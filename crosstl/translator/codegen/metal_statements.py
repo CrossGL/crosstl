@@ -51,6 +51,13 @@ from .metal_identifier_uses import identifier_uses, unused_locals
 from .metal_narrow_storage_views import narrow_vector_storage_type
 from .metal_safe_math import precise_namespace_eligible
 
+_MATRIX_VALUE_TYPES = frozenset(
+    f"{component}{columns}x{rows}"
+    for component in ("float", "half", "double")
+    for columns in (2, 3, 4)
+    for rows in (2, 3, 4)
+)
+
 
 class MetalStatementMixin:
     """Statement members of ``MetalCodeGen``."""
@@ -115,8 +122,8 @@ class MetalStatementMixin:
         return "".join(lines)
 
     def type_name_string(self, vtype):
-        if vtype is None:
-            return None
+        if vtype is None or type(vtype) is str:
+            return vtype
         if (
             hasattr(vtype, "name")
             or hasattr(vtype, "element_type")
@@ -418,19 +425,7 @@ class MetalStatementMixin:
         vtype = self.type_name_string(vtype)
         if not vtype:
             return False
-        mapped_type, array_suffix = split_array_type_suffix(self.map_type(vtype))
-        if array_suffix:
-            return False
-        for prefix in ("float", "half", "double"):
-            if not mapped_type.startswith(prefix):
-                continue
-            dimensions = mapped_type[len(prefix) :].split("x", 1)
-            return (
-                len(dimensions) == 2
-                and dimensions[0] in {"2", "3", "4"}
-                and dimensions[1] in {"2", "3", "4"}
-            )
-        return False
+        return self.map_type(vtype) in _MATRIX_VALUE_TYPES
 
     def is_builtin_value_constructor_type(self, vtype):
         return (
