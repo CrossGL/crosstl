@@ -1,4 +1,4 @@
-"""Compare the raw ES viewport extension with Vulkan's two indexed viewports."""
+"""Compare raw OpenGL ES graphics probes with the corresponding Vulkan draws."""
 
 from __future__ import annotations
 
@@ -6,17 +6,27 @@ import ctypes
 import re
 from contextlib import ExitStack
 from dataclasses import replace
+from functools import cache
 
-from . import gles_compute, gles_draw, gles_fragments, gles_views, rustgpu, vulkan_draws
+from . import (
+    gles_compute,
+    gles_draw,
+    gles_fragments,
+    gles_vertex_pairs,
+    gles_views,
+    rustgpu,
+    vulkan_draws,
+    vulkan_vertices,
+)
 from .model import PAIR, Feature
 
-NAME = "viewport-index"
+_VIEWPORT = "viewport-index"
 _ES = gles_compute.RUNTIME
 _VK = "vulkan-lavapipe"
 DEVICES = (_ES, _VK)
 _PARTNERS = {"glsl", "spirv", "hlsl", "slang", "rust"}
 TO_VULKAN = "-to-".join(DEVICES)
-NOT_SELECTED = "viewport comparisons require both Vulkan and OpenGL ES"
+NOT_SELECTED = "mixed graphics comparisons require both Vulkan and OpenGL ES"
 _RUNTIMES = {"-to-".join(ids): ",".join(ids) for ids in (DEVICES, DEVICES[::-1])}
 
 
@@ -24,37 +34,57 @@ def expand(selection):
     return ",".join(_RUNTIMES.get(key, key) for key in selection.split(","))
 
 
-def runtime(source, target):
-    if source == "gles" and target in _PARTNERS:
+def label(row):
+    return "indexed viewports" if row.feature.name == _VIEWPORT else "vertex outputs"
+
+
+def runtime(source, target, name, category):
+    if name == _VIEWPORT:
+        if category != "graphics":
+            return ""
+        partners = _PARTNERS
+    elif name in gles_vertex_pairs.GROUPS and category == vulkan_vertices.PROBES[name]:
+        partners = _PARTNERS | {"wgsl"}
+        if name == "point-size":
+            partners -= {"hlsl", "wgsl"}
+        elif name == "cull-distance":
+            partners -= {"wgsl"}
+    else:
+        return ""
+    if source == "gles" and target in partners:
         return TO_VULKAN
-    if target == "gles" and source in _PARTNERS:
+    if target == "gles" and source in partners:
         return "-to-".join(DEVICES[::-1])
     return ""
 
 
-def _feature(language):
+def _feature(language, name):
+    viewport = name == _VIEWPORT
     return Feature(
         language,
-        "graphics",
-        NAME,
+        "graphics" if viewport else vulkan_vertices.PROBES[name],
+        name,
         None,
-        group="BuiltIn.ViewportIndex",
-        stage="fragment",
-        target=rustgpu.DRAW_PROFILES[NAME] if language == "rust" else "",
+        group="BuiltIn.ViewportIndex" if viewport else gles_vertex_pairs.GROUPS[name],
+        stage="fragment" if viewport else "vertex",
+        target=rustgpu.DRAW_PROFILES[name] if language == "rust" else "",
     )
 
 
 def accepts(row, partner=None):
-    source, target = row.feature.language, row.into
+    feature = row.feature
+    if (
+        row.direction != PAIR
+        or row.reference
+        or row.companion_sources
+        or not runtime(feature.language, row.into, feature.name, feature.category)
+    ):
+        return False
+    expected = _feature(row.into, feature.name)
     return (
-        row.direction == PAIR
-        and row.feature.name == NAME
-        and not row.reference
-        and not row.companion_sources
-        and bool(runtime(source, target))
-        and row.feature == _feature(source)
-        and row.partner_target == _feature(target).target
-        and (partner is None or partner == _feature(target))
+        feature == _feature(feature.language, feature.name)
+        and row.partner_target == expected.target
+        and (partner is None or partner == expected)
     )
 
 
@@ -100,7 +130,7 @@ def _read(driver, source, location, output):
     gl = driver._gl
     frame = np.full((gles_draw.SIDE, gles_draw.SIDE, 4), np.nan, dtype="<f4")
     with ExitStack() as stack:
-        gles_views.prepare(driver, stack, NAME)
+        gles_views.prepare(driver, stack, _VIEWPORT)
         gles_draw.prepare(driver, stack)
         for i in range(2):
             viewport = (1 + 2 * i, 1, 2, 4)
@@ -149,7 +179,36 @@ def capture(driver, api, job):
     ):
         return {"unrun": "requires OpenGL ES 3.2 on llvmpipe"}
     source = job["source"]
-    location = job["location"]
+    name = job.get("name", _VIEWPORT)
+    vertex = name != _VIEWPORT
+    if vertex:
+        if not gles_vertex_pairs.shape(source, name):
+            return {"unrun": "unverified ES vertex interface"}
+    else:
+        location = job["location"]
+        output = _viewport(source, location)
+        if not output:
+            return {"unrun": "unverified ES viewport interface"}
+    linked = driver.link(
+        linking.SHADER_TYPES["vertex" if vertex else "fragment"], source
+    )
+    if linked["status"] != "linked":
+        return {"unrun": linking._said(linked)}
+    try:
+        if vertex:
+            data = gles_vertex_pairs.read(driver, source, name)
+        else:
+            data = _read(driver, source, location, output)
+    except (RuntimeError, ValueError) as error:
+        return {"unrun": str(error)}
+    return {
+        "device": _ES,
+        "context": version.decode(errors="replace"),
+        "pixels": data.hex(),
+    }
+
+
+def _viewport(source, location):
     expected = f"layout(location = {location}) in vec2 uv;"
     # Normalize the location only for the direct host's layout check.
     # Link the original bytes and bind the expected TEXCOORD0 location.
@@ -163,22 +222,11 @@ def capture(driver, api, job):
         or expected not in code
         or code.count("#extension GL_OES_viewport_array : require") != 1
         or not gles_fragments._shape(
-            code.replace(expected, "layout(location = 0) in vec2 uv;"), NAME
+            code.replace(expected, "layout(location = 0) in vec2 uv;"), _VIEWPORT
         )
     ):
-        return {"unrun": "unverified ES viewport interface"}
-    linked = driver.link(linking.SHADER_TYPES["fragment"], source)
-    if linked["status"] != "linked":
-        return {"unrun": linking._said(linked)}
-    try:
-        data = _read(driver, source, location, outputs[0][1])
-    except (RuntimeError, ValueError) as error:
-        return {"unrun": str(error)}
-    return {
-        "device": _ES,
-        "context": version.decode(errors="replace"),
-        "pixels": data.hex(),
-    }
+        return None
+    return outputs[0][1]
 
 
 def _vulkan(items, root):
@@ -189,17 +237,38 @@ def _vulkan(items, root):
     if not device.available:
         return {i: {"unrun": device.reason} for i, _ in items}
     root.mkdir()
-    vertex, reason = vulkan_draws._vertex(root, 0, NAME)
-    if not vertex:
-        return {i: {"unrun": reason} for i, _ in items}
+
+    @cache
+    def viewport():
+        return vulkan_draws._vertex(root, 0, _VIEWPORT)
+
+    @cache
+    def geometry(count, extra):
+        return vulkan_draws._fixture(
+            root / f"capture-{count}-{extra}.geom",
+            vulkan_draw.capture_geometry(block_members=count, extra=extra),
+        )
+
+    @cache
+    def fragment(extra):
+        return vulkan_draws._fixture(
+            root / f"output-{extra}.frag",
+            (
+                vulkan_draw.CAPTURE_EXTRA_FRAGMENT
+                if extra
+                else vulkan_draw.CAPTURE_FRAGMENT
+            ),
+        )
+
     jobs, records = {}, {}
     for i, row in items:
+        name = row.feature.name
         origin = row.feature.language
         index = int(origin == "gles")
         language = row.into if index else origin
         profile = row.rust_profile if language == "rust" else ""
         module, problem = vulkan_draws._module(
-            root / f"module-{i}", language, row.sources[index], NAME, 0, profile
+            root / f"module-{i}", language, row.sources[index], name, 0, profile, origin
         )
         if not module:
             records[i] = {
@@ -208,26 +277,43 @@ def _vulkan(items, root):
                 )
             }
             continue
+        capture = None
+        if name == _VIEWPORT:
+            vertex, reason = viewport()
+            pixel = module.binary
+        else:
+            vertex = module.binary
+            extra = name if name in vulkan_vertices.EXTRA else ""
+            capture, reason = geometry(module.block_members, extra)
+            if not capture:
+                records[i] = {"unrun": reason}
+                continue
+            pixel, reason = fragment(bool(extra))
+        if not vertex or not pixel:
+            records[i] = {"unrun": reason}
+            continue
         path = vulkan_draw.stage(
             root / f"draw-{i}",
             runtime,
             vertex,
-            module.binary,
+            pixel,
             module.symbol,
             1,
             vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
             geometry_shader=module.geometry,
-            route=NAME,
+            route=name,
+            draw_parameters=module.parameters,
+            capture=capture,
         )
-        jobs[path] = i
+        jobs[path] = (i, name)
     if jobs:
         for path, event in zip(
             jobs, runtimes.execute(device, list(jobs), root), strict=True
         ):
-            i = jobs[path]
+            i, name = jobs[path]
             words = {}
-            label = f"{i:05d}-viewport"
-            observed = vulkan_draws._readback(path, event, label, words, NAME, runtime)
+            label = f"{i:05d}-{name}"
+            observed = vulkan_draws._readback(path, event, label, words, name, runtime)
             if observed["outcome"] == "preserved":
                 records[i] = {
                     "device": _VK,
@@ -258,17 +344,22 @@ def _compare(row, es, vk):
     if row.into == "gles":
         records = records[::-1]
     runtime = "-to-".join(key for key, _ in records)
-    expected = vulkan_draws.expected(NAME)
+    name = row.feature.name
     for role, (device, record) in zip(("its native probe", "the translation"), records):
+        if device == _ES and name != _VIEWPORT:
+            expected = gles_vertex_pairs.expected(name)
+        else:
+            expected = vulkan_draws.expected(name)
         pixels = record.get("pixels", "")
         if (
             record.get("unrun")
             or record.get("device") != device
             or not record.get("context")
             or not isinstance(pixels, str)
-            or not re.fullmatch(r"[0-9a-f]{512}", pixels)
+            or len(pixels) != 2 * expected.nbytes
+            or not re.fullmatch(r"[0-9a-f]+", pixels)
         ):
-            reason = record.get("unrun") or "missing viewport readback"
+            reason = record.get("unrun") or f"missing {name} readback"
             return replace(
                 row, unrun=f"on {runtime}, {role} did not run on {device}\n{reason}"
             )
@@ -288,7 +379,12 @@ def _compare(row, es, vk):
                 runtime=runtime,
                 detail=f"on {runtime}, the translation {execution.DIVERGED}\n{fault}",
             )
-    note = f"{records[0][1]['context']} to {records[1][1]['context']}, indexed viewports 0 and 1"
+    detail = (
+        "indexed viewports 0 and 1"
+        if name == _VIEWPORT
+        else "four pre-rasterization vertices"
+    )
+    note = f"{records[0][1]['context']} to {records[1][1]['context']}, {detail}"
     return replace(
         row,
         runtime=runtime,
@@ -302,7 +398,8 @@ def run(items, root):
     jobs = [
         dict(
             id=i,
-            es_viewport=True,
+            es_vulkan=True,
+            name=row.feature.name,
             source=row.sources[int(row.into == "gles")],
             location=vulkan_draws._uv_location(row.feature.language, "gles"),
         )
@@ -311,7 +408,7 @@ def run(items, root):
     es, context = linking._link_chunk("opengles", jobs, root / "es")
     if context != _ES:
         for i, row in items:
-            yield i, replace(row, unrun=f"missing {_ES} context for indexed viewports")
+            yield i, replace(row, unrun=f"missing {_ES} context for {label(row)}")
         return
     vk = _vulkan(items, root / "vk")
     for i, row in items:

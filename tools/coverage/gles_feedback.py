@@ -139,11 +139,10 @@ def _expected(name, driver=None):
     yield from (_GUARD,) * 4
 
 
-def _read(driver, shader, name, count):
+def _read(driver, shader, name, count, *, positions=_POSITIONS, instances=_INSTANCES):
     gl = driver._gl
     geometry = shader if name in gles_geometry.PROBES else None
     tessellation = None
-    positions = _POSITIONS
     varyings = [b"gl_Position"]
     if name in gles_control.PROBES:
         tessellation = (shader, gles_control.evaluation(name))
@@ -216,7 +215,7 @@ void main() {{ color = vec4(1.0); }}
         end = gl("glEndTransformFeedback", None)
         begin(capture)
         try:
-            draw(mode, 0, len(positions), _INSTANCES if name in PROBES else 1)
+            draw(mode, 0, len(positions), instances if name in PROBES else 1)
         finally:
             end()
         if error := gl("glGetError", _U)():

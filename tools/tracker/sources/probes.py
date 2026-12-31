@@ -226,14 +226,12 @@ class _Probe:
             and _reference_check(self.reason, output_only=True)
         ):
             return self.source
-        # A viewport comparison requires two different APIs. A failed
+        # A mixed graphics comparison requires two different APIs. A failed
         # source draw is evidence against that source alone.
         if (
-            self.category == "graphics"
-            and self.name == execution.gles_viewport_pairs.NAME
-            and self.runtime
-            and self.runtime == execution.gles_viewport_pairs.runtime(
-                self.source, self.language
+            self.runtime
+            and self.runtime == execution.gles_vulkan_pairs.runtime(
+                self.source, self.language, self.name, self.category
             )
             and _reference_check(self.reason, output_only=True)
         ):
