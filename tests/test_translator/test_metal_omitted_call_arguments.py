@@ -20,6 +20,10 @@ template <typename T, int N = 2>
 T by_both(T a, T b = T(N)) { return a * 10 + b; }
 template <typename A, bool second = true>
 float by_tag(const thread A& a, metal::bool_constant<second> = {}) { return second ? a.y : a.x; }
+template <typename T, bool inverse = false, bool table = false>
+T by_flags(T a, int offset = 3) { return inverse ? -a : a + T(offset); }
+template <typename T, typename U = float>
+T by_default(T a, U amount = U(0.5)) { return a + T(amount); }
 template <typename T, typename P = Pair>
 T by_structure(T a, P p = {}) { return a + p.a + 10 * p.b; }
 template <typename T, typename Op = Twice>
@@ -77,6 +81,8 @@ kernel void calls(device float* out [[buffer(0)]], const device float* in [[buff
     out[16] = between(v.y) + declared<float, 3>(v.y);
     Sized<float> sized{v.y};
     out[17] = sized.get();
+    out[18] = by_default<float>(v.y);
+    out[19] = by_flags<float>(v.y) + by_flags<float, true>(v.x);
 }
 """
 EXPECTED = [
@@ -92,6 +98,8 @@ EXPECTED = [
     11 + 5,
     12 + 4 + 24,
     6,
+    2.5,
+    4,
 ]
 
 
@@ -121,3 +129,20 @@ kernel void k(device float* out [[buffer(0)]]) {{ out[0] = f(out[1], 4) + f<floa
     shorter = preprocessor.lower_template_spellings(source.replace(", 4)", ")"))
     assert "T f(T a, int n) {" in shorter
     assert "T f(T a) { return f<T, N>(a, N + 1); }" in shorter
+
+
+def test_explicit_type_and_defaulted_flags_keep_one_function():
+    declared = """template <typename T, bool inverse = false, bool table = false>
+T adjust(T value, const device T* weights = nullptr) { return inverse ? -value : value; }"""
+    source = declared + "\nfloat run(float x) { return adjust<float>(x); }\n"
+    lowered = MetalPreprocessor().lower_template_spellings(source)
+    assert declared in lowered
+    assert lowered.count("T adjust(") == 1
+
+
+def test_a_defaulted_type_still_deduced_from_a_supplied_argument_gets_an_overload():
+    declared = """template <typename T, typename U = int>
+T mix_two(T a, U b, T bias = T(3)) { return a + T(b) + bias; }"""
+    source = declared + "\nfloat run(float x) { return mix_two<float>(x, 1.5f); }\n"
+    lowered = MetalPreprocessor().lower_template_spellings(source)
+    assert "T mix_two(T a, U b) { return mix_two<T, U>(a, b, T(3)); }" in lowered
