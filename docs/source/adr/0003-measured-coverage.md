@@ -697,6 +697,15 @@ An alternative legal centroid leaves the comparison unmeasured. The pinned DXC V
 profile passes a temporary where an interpolation instruction requires an input variable,
 so HLSL retains its compiler checks without this draw.
 
+The invariant-position probes for GLSL, WGSL, Rust and SPIR-V use the Vulkan vertex
+reader. Multiplying all four components by a common factor can leave every projected
+pixel unchanged. A geometry stage therefore reads the four positions before division
+by W. Both modules must match all sixteen clip coordinates and leave the guard pixels
+untouched. The worker disassembles the validated binaries and requires `Invariant`
+on the written `BuiltIn Position` output or the corresponding member of the output
+block. A matching image alone cannot establish the qualifier. Naga preserves the
+source coordinate space during this capture.
+
 The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
 scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
 For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC

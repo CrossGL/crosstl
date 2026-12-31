@@ -81,6 +81,9 @@ def slang_patch(language: str, name: str) -> bool:
 def _supported(language: str, target: str, name: str) -> bool:
     if slang_patch(language, name):
         return target == "hlsl"
+    if name == "invariant-position" and language in ("hlsl", "slang"):
+        # Neither language has a native invariant-position probe.
+        return False
     # The regular DirectX and WGSL templates have no rasterized point input.
     # A Vulkan-only DXC output profile does not supply the native HLSL half.
     if name in vulkan_vertices.PARAMETERS and (
@@ -160,6 +163,10 @@ def supports(feature: Feature) -> bool:
                     "stage" if feature.name == "geometry" else "graphics"
                 )
             )
+        )
+        and (
+            feature.name != "invariant-position"
+            or feature.group == "Decoration.Invariant"
         )
         and feature.signature is None
         and not feature.extension
