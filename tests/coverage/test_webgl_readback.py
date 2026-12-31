@@ -396,6 +396,27 @@ def _product_faults(rows):
         yield replace(row, sources=(native, shader.replace(place, flip + place))), slot
 
 
+def _negation_faults(rows):
+    # Check the three omitted components separately, plus a shared error
+    # that cancels in the sum. Neither side may vouch for the other.
+    for row in rows:
+        if row.feature.name != "matrix-negation":
+            continue
+        native, shader = row.sources
+        place = "outp[i] = "
+        assert place in native and place in shader
+        if row.direction == "input":
+            for slot, field in ((1, "n[1][0]"), (2, "p[0][1]")):
+                changed = shader.replace(place, field + " += 1.0; " + place)
+                yield replace(row, sources=(native, changed)), slot
+        else:
+            changed = shader.replace(place, "p[1][0] += 1.0; " + place)
+            yield replace(row, sources=(native, changed)), 3
+            cancel = "p[0][0] += 1.0; p[1][1] -= 16.0; " + place
+            bad = tuple(source.replace(place, cancel) for source in row.sources)
+            yield replace(row, sources=bad), None
+
+
 def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
@@ -407,6 +428,9 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     ]
     faults = list(_product_faults(cases))
     assert len(faults) == 3 * 2 * 3
+    negation = list(_negation_faults(cases))
+    assert len(negation) == 4
+    faults.extend(negation)
     row = _scalar("negation", "input")
     native, translated = row.sources
     # Only the last pixel changes. Both shader programs still read their uniforms.
