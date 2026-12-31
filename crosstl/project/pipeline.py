@@ -22199,7 +22199,7 @@ def _metal_prune_unused_placeholder_concrete_structs(
     except Exception:  # noqa: BLE001
         return source
 
-    replacements: list[tuple[int, int, str]] = []
+    candidates: list[tuple[str, int, int]] = []
     for struct in structs:
         name = str(getattr(struct, "name", ""))
         if "_" not in name:
@@ -22218,14 +22218,25 @@ def _metal_prune_unused_placeholder_concrete_structs(
         if source[span_end - 1] != ";":
             # The definition also declares a name: ``typedef struct _Ray {...} Ray;``.
             continue
-        outside_definition = (
-            source[:span_start]
-            + (" " * max(span_end - span_start, 0))
-            + source[span_end:]
-        )
-        if re.search(rf"\b{re.escape(name)}\b", outside_definition):
-            continue
-        replacements.append((span_start, span_end, ""))
+        candidates.append((name, span_start, span_end))
+
+    if not candidates:
+        return source
+    # A self-reference does not keep a placeholder alive. The first and last
+    # occurrences suffice to check whether any use lies outside each definition,
+    # even when two namespaces declare the same name.
+    names = any_name(name for name, _, _ in candidates)
+    first: dict[str, int] = {}
+    last: dict[str, int] = {}
+    for match in re.finditer(rf"\b(?:{names})\b", source):
+        name = match.group()
+        first.setdefault(name, match.start())
+        last[name] = match.end()
+    replacements = [
+        (start, end, "")
+        for name, start, end in candidates
+        if first.get(name, start) >= start and last.get(name, end) <= end
+    ]
 
     if not replacements:
         return source
