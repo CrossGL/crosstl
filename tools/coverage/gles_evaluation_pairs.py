@@ -44,7 +44,7 @@ def select(source):
     return selected, ""
 
 
-def _wrapper(corners):
+def _wrapper(corners, *, patch=False):
     """Require the HLSL/Slang domain wrapper to initialize every constant."""
     fields = [f"float edges[{corners}];"]
     copies = [f"ds_patch.edges[{i}] = gl_TessLevelOuter[{i}];" for i in range(corners)]
@@ -56,6 +56,9 @@ def _wrapper(corners):
         copies.extend(
             f"ds_patch.inside[{i}] = gl_TessLevelInner[{i}];" for i in range(2)
         )
+    if patch:
+        fields.append("vec4 extra;")
+        copies.append("ds_patch.extra = te_patch_extra;")
     size = 3 if corners == 3 else 2
     coord = "gl_TessCoord" if corners == 3 else "gl_TessCoord.xy"
     signature = f"vec4 main_domain_point(PatchConstants constants, vec{size} coord)"
@@ -91,18 +94,15 @@ def shape(source, name):
         return False
     body = body.replace(layout, "")
     patch = name == vulkan_tessellation.PATCH_INPUT
+    wrapper = "main_domain_point" in body
     if patch:
-        declaration = "layout(location=1)patchinvec4extra;"
-        if (
-            body.count(declaration) != 1
-            or "\\" in source
-            or "main_domain_point" in body
-        ):
+        field = "te_patch_extra" if wrapper else "extra"
+        declaration = f"layout(location=1)patchinvec4{field};"
+        if body.count(declaration) != 1 or "\\" in source:
             return False
         body = body.replace(declaration, "")
-    wrapper = "main_domain_point" in body
     if wrapper:
-        pattern = re.escape("".join(_wrapper(corners).split())).replace(
+        pattern = re.escape("".join(_wrapper(corners, patch=patch).split())).replace(
             "VALUE", "([^;]+)"
         )
     else:
@@ -110,7 +110,7 @@ def shape(source, name):
     variable = "te_in_position" if wrapper else "position"
     reads = rf"{variable}\[[0-{corners-1}]\]"
     if patch:
-        reads += r"|extra"
+        reads += r"|constants\.extra" if wrapper else r"|extra"
     if domain == "triangles":
         reads += (
             r"|constants\.(?:edges\[[012]\]|inside)|coord\.[xyz]"

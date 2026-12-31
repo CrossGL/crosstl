@@ -472,6 +472,27 @@ def test_one_patch_input_at_location_one_and_separate_corner_array():
     with pytest.raises(InterfaceChanged):
         evaluation.entry(module, evaluation.PATCH_INPUT, "hlsl")
 
+    # DXC places the shared vector first and leaves the spacing and
+    # winding modes to the hull. Require three actual domain points.
+    dxc = (
+        module.replace("OpExecutionMode %entry VertexOrderCcw\n", "")
+        .replace("OpExecutionMode %entry SpacingEqual\n", "")
+        .replace("%size = OpConstant %int 32", "%size = OpConstant %int 3")
+        .replace("%corners Location 0", "%corners Location 1")
+        .replace("%extra Location 1", "%extra Location 0")
+    )
+    assert evaluation.entry(dxc, evaluation.PATCH_INPUT, "hlsl") == ("evaluate", 0)
+    for old, new in (
+        ("%size = OpConstant %int 3", "%size = OpConstant %int 1"),
+        ("%size = OpConstant %int 3", "%size = OpConstant %int 32"),
+        ("%extra Location 0", "%extra Location 1"),
+        ("%corners Location 1", "%corners Location 0"),
+        ("OpDecorate %extra Patch", ""),
+    ):
+        assert old in dxc
+        with pytest.raises(InterfaceChanged):
+            evaluation.entry(dxc.replace(old, new), evaluation.PATCH_INPUT, "hlsl")
+
 
 @pytest.mark.parametrize(
     ("language", "partner"), [("glsl", "spirv"), ("spirv", "glsl")]

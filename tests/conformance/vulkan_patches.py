@@ -31,8 +31,8 @@ spirv_execution_mode(5);
     )
     if single_first and domain != "isolines":
         raise ValueError("Only isolines can vary line count")
-    if patch_input and (domain != "triangles" or hull_modes):
-        raise ValueError("Patch input requires a three-point location-zero interface")
+    if patch_input and domain != "triangles":
+        raise ValueError("Patch input requires three triangle control points")
     if domain != "triangles":
         # Two lines on every patch cannot expose a shader that exchanges
         # their Y coordinates because the reader slots them by their values.
@@ -59,7 +59,14 @@ void main() {{
 """
     # Keep both terms positive at the zero corner. Each patch has a
     # different shared vector that cannot be any of its control points.
-    declaration = "layout(location = 1) patch out vec4 extra;\n" if patch_input else ""
+    # DXC assigns the shared input the first location. Match its actual
+    # domain interface without changing either submitted evaluation shader.
+    position = 1 if patch_input and hull_modes else 0
+    declaration = (
+        f"layout(location = {1 - position}) patch out vec4 extra;\n"
+        if patch_input
+        else ""
+    )
     bias = " + vec4(0, 0, 32, 0)" if patch_input else ""
     extra = (
         "extra = supplied[1] + vec4(19, 37, 71, 107);\n        " if patch_input else ""
@@ -67,7 +74,7 @@ void main() {{
     return f"""#version 450
 {layouts}layout(vertices = 3) out;
 layout(location = 0) in vec4 supplied[];
-layout(location = 0) out vec4 position[];
+layout(location = {position}) out vec4 position[];
 {declaration}void main() {{
     position[gl_InvocationID] = supplied[gl_InvocationID]{bias};
     if (gl_InvocationID == 0) {{

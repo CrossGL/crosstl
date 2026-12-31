@@ -141,8 +141,10 @@ def entry(text, name, language):
     inputs = {}
     levels = name == "tessellation-level-input"
     patch_input = name == PATCH_INPUT
-    if patch_input and language not in ("glsl", "spirv"):
+    if patch_input and language not in ("glsl", "spirv", "hlsl"):
         raise InterfaceChanged("Unsupported evaluation patch profile")
+    dxc_patch = patch_input and language == "hlsl"
+    position, extra = ("1", "0") if dxc_patch else ("0", "1")
     supplied = {QUADS: 4, ISOLINES: 2}.get(name, 3)
     seen = set()
     for key, storage, target in geometry.interface_pointers(
@@ -160,9 +162,9 @@ def entry(text, name, language):
             output = (key, target)
             continue
         tag = decorations.pop(key, [])
-        if tag == ["Location", "0"]:
+        if tag == ["Location", position]:
             kind = "corners"
-        elif patch_input and tag == ["Location", "1"]:
+        elif patch_input and tag == ["Location", extra]:
             kind = "extra"
         elif (
             len(tag) == 2 and tag[0] == "BuiltIn" and tag[1] in ("TessCoord", *_LEVELS)
@@ -170,7 +172,7 @@ def entry(text, name, language):
             kind = tag[1]
         else:
             raise InterfaceChanged(
-                "Expected a location-zero patch and evaluation built-ins"
+                f"Expected a patch at location {position} and evaluation built-ins"
             )
         if kind in inputs:
             raise InterfaceChanged(f"Duplicate evaluation input {kind}")
@@ -186,7 +188,9 @@ def entry(text, name, language):
             raise InterfaceChanged(f"Missing evaluation input {kind}")
         if kind == "extra":
             if not vertices._vec4(target, definitions):
-                raise InterfaceChanged("Expected a single patch vec4 at location one")
+                raise InterfaceChanged(
+                    f"Expected a single patch vec4 at location {extra}"
+                )
             continue
         op, args = definitions[target]
         if kind == "TessCoord":
@@ -201,10 +205,8 @@ def entry(text, name, language):
             raise InterfaceChanged("Expected a fixed-size evaluation input")
         count = definitions[args[1]][1][1]
         if kind == "corners":
-            if not vertices._vec4(args[0], definitions) or count not in (
-                str(supplied),
-                "32",
-            ):
+            sizes = (str(supplied),) if dxc_patch else (str(supplied), "32")
+            if not vertices._vec4(args[0], definitions) or count not in sizes:
                 raise InterfaceChanged(
                     f"Expected {supplied} control points with vec4 positions"
                 )
@@ -305,6 +307,33 @@ def alternate(name, words, expected):
         ):
             return False
     return True
+
+
+def patch_domain(source, *, intermediate=False):
+    """The domain entry uses the control declarations from the original file."""
+    if ("#" in source and not intermediate) or "\\" in source:
+        return False
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
+    compact = "".join(code.lower().split())
+    # slangc retains just the selected domain and spells its width int(3).
+    # Check that intermediate as well as the complete input before DXC.
+    if compact.count("outputpatch") != 1:
+        return False
+    if intermediate:
+        return (
+            compact.count('[domain("tri")]') == 1
+            and "inputpatch" not in compact
+            and re.search(r"outputpatch<\w+,(?:3|int\(3\))>", compact) is not None
+        )
+    return (
+        compact.count('[domain("tri")]') == 2
+        and compact.count("inputpatch") == 2
+        and len(re.findall(r"inputpatch<\w+,3>", compact)) == 2
+        and compact.count("[outputcontrolpoints(3)]") == 1
+        and compact.count('[partitioning("integer")]') == 1
+        and control_modes(code, PATCH_INPUT)
+        and re.findall(r"\bOutputPatch\s*<\s*\w+\s*,\s*(\w+)\s*>", code) == ["3"]
+    )
 
 
 def control_modes(code, name):

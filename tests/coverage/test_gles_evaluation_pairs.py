@@ -17,6 +17,7 @@ from tools.coverage import (
     runner,
     validators,
     vulkan_draws,
+    vulkan_tessellation,
 )
 from tools.coverage.model import PAIR, Result
 from tools.tracker.sources import probes as tracker
@@ -56,7 +57,7 @@ def test_require_matching_evaluation_profiles(name):
             assert not gles_vulkan_pairs.runtime(source, target, name, "graphics")
     else:
         partners.append("rust")
-    if name in _NAMES[:2] + _DOMAINS:
+    if name in _NAMES[:2] + _DOMAINS + (_PATCH,):
         partners.extend(("hlsl", "slang"))
     else:
         for lang in ("hlsl", "slang"):
@@ -64,6 +65,9 @@ def test_require_matching_evaluation_profiles(name):
                 assert not gles_vulkan_pairs.runtime(first, second, name, "graphics")
     for other in partners:
         for source, target in (("gles", other), (other, "gles")):
+            if name == _PATCH and target in ("hlsl", "slang"):
+                assert not gles_vulkan_pairs.runtime(source, target, name, "graphics")
+                continue
             row = _pair(name, source, target)
             partner = construct_feature(target, name)
             assert execution.executable(row) and not vulkan_draws.accepts(row)
@@ -146,7 +150,10 @@ def test_every_corner_and_untouched_word_is_observed(source, target):
     _check_words("tessellation-evaluation", source, target)
 
 
-@pytest.mark.parametrize("source,target", [("gles", "glsl"), ("glsl", "gles")])
+@pytest.mark.parametrize(
+    "source,target",
+    [("gles", "glsl"), ("glsl", "gles"), ("hlsl", "gles"), ("slang", "gles")],
+)
 def test_every_patch_input_and_guard_word(source, target):
     _check_words(_PATCH, source, target)
 
@@ -404,3 +411,129 @@ def test_es_patch_requires_one_shared_vector_and_bounded_reads():
         assert not gles_evaluation_pairs.shape(
             source.replace(original, changed), _PATCH
         )
+
+
+@pytest.mark.parametrize("language", ("hlsl", "slang"))
+def test_domain_input_width_and_patch_layout_are_proven_on_both_sides(
+    language, monkeypatch, tmp_path
+):
+    row = _pair(_PATCH, language, "gles")
+    assert execution._compiler_languages(row) == (
+        ("slang", "hlsl", "gles") if language == "slang" else ("hlsl", "gles")
+    )
+    probe = probes.build(row.feature, language)
+    assert vulkan_tessellation.patch_domain(probe.source)
+    for old, new in (
+        ("InputPatch<ControlPoint, 3>", "InputPatch<ControlPoint, 32>"),
+        ("OutputPatch<ControlPoint, 3>", "OutputPatch<ControlPoint, 1>"),
+        ("outputcontrolpoints(3)", "outputcontrolpoints(32)"),
+        ("triangle_ccw", "triangle_cw"),
+        ('domain("tri")', 'domain("quad")'),
+        ('partitioning("integer")', 'partitioning("fractional_odd")'),
+        (": POSITION;", ": TEXCOORD0;"),
+        (": EXTRA;", ": EXTRA1;"),
+    ):
+        assert old in probe.source
+        module, reason = vulkan_draws._module(
+            tmp_path,
+            language,
+            probe.source.replace(old, new, 1),
+            _PATCH,
+            0,
+            row.feature.target,
+        )
+        assert not module and reason["outcome"] == "interface-changed"
+
+    raw = runner.translate(
+        probe.source,
+        probe.suffix,
+        runner.OUTPUT_BACKENDS["gles"],
+        runner.INPUT_BACKENDS[language],
+        **runner.probe_options(row.feature),
+    )
+    monkeypatch.setattr(validators, "command", lambda _: ("glslangValidator",))
+    monkeypatch.setattr(validators, "run", lambda *_: validators.Verdict(True))
+    active, error = gles_evaluation_pairs.select(raw)
+    assert not error and gles_evaluation_pairs.shape(active, _PATCH)
+    for old, new in (
+        ("location = 1", "location = 2"),
+        ("patch in", "in"),
+        ("ds_patch.extra = te_patch_extra;", ""),
+        ("te_in_position[0]", "te_in_position[3]"),
+        ("constants.extra", "constants.extra[3]"),
+    ):
+        assert old in active
+        assert not gles_evaluation_pairs.shape(active.replace(old, new), _PATCH)
+
+
+def test_slang_domain_requires_the_checked_hlsl_interface(monkeypatch, tmp_path):
+    row = _pair(_PATCH, "slang", "gles")
+    source = probes.build(row.feature, "slang").source
+
+    def lower(_, *, stage):
+        assert stage == "tessellation-evaluation"
+        return intermediate, "missing checked domain"
+
+    monkeypatch.setattr(validators, "checked_slang_hlsl", lower)
+    header = source.split("PatchConstants patch_constants", 1)[0]
+    domain = header + source[source.rindex('[domain("tri")]') :]
+    for intermediate, expected in (
+        ("", "unavailable"),
+        (
+            domain.replace("ControlPoint, 3", "ControlPoint, int(1)"),
+            "interface-changed",
+        ),
+        (domain.replace(": EXTRA;", ": TEXCOORD;"), "interface-changed"),
+    ):
+        module, reason = vulkan_draws._module(
+            tmp_path, "slang", source, _PATCH, 0, row.feature.target
+        )
+        assert not module and reason["outcome"] == expected
+        if not intermediate:
+            assert "missing checked domain" in reason["message"]
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires ES and Vulkan"
+)
+def test_domain_patch_vector_cannot_be_replaced_by_a_corner():
+    from tests.coverage.test_linking import _context
+
+    if not runtimes.provision(runtimes.RUNTIMES[_VK]).available or not _context(
+        "opengles"
+    ):
+        pytest.skip("the two Mesa drivers are required")
+    if not all(lowering.can_lower(lang) for lang in ("glsl", "hlsl", "slang")):
+        pytest.skip("requires GLSL, HLSL and Slang compilers")
+    jobs = [
+        (
+            construct_feature(lang, _PATCH),
+            PAIR,
+            "gles",
+            construct_feature("gles", _PATCH),
+        )
+        for lang in ("hlsl", "slang")
+    ]
+    cases = []
+    for row in runner.run(jobs, workers=1):
+        assert row.outcome == "supported" and execution.executable(row)
+        native, translated = row.sources
+        assert native == probes.build(row.feature, row.feature.language).source
+        wrong_es = translated.replace("constants.extra", "te_in_position[0]")
+        wrong_native = native.replace("constants.extra", "patch[0].position")
+        assert wrong_es != translated and wrong_native != native
+        cases.extend(
+            (
+                row,
+                replace(row, sources=(native, wrong_es)),
+                replace(row, sources=(wrong_native, wrong_es)),
+            )
+        )
+    results, used = execution.run(cases, f"{_VK},{_ES}", workers=1)
+    assert len(results) == 6 and set(used) == {_VK, _ES}
+    for clean, damaged, invalid in (results[:3], results[3:]):
+        assert clean.runtime == f"{_VK}-to-{_ES}" and clean.outcome == "supported"
+        assert damaged.runtime == clean.runtime and damaged.outcome == "wrong"
+        assert not invalid.runtime and "native probe diverged" in invalid.unrun
+        for text in (damaged.detail, invalid.unrun):
+            assert "16 output words differ. The first, word 0," in text

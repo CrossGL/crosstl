@@ -218,11 +218,18 @@ def _wgsl_mask(language: str, name: str) -> bool:
     return language == "wgsl" and name in ("sample-mask-input", "sample-mask")
 
 
+def slang_reference(language: str, name: str) -> bool:
+    """A mixed ES pair can consume a domain entry outside the direct draw set."""
+    return slang_patch(language, name) or (
+        language == "slang" and name == vulkan_tessellation.PATCH_INPUT
+    )
+
+
 def compilers(language: str, name: str) -> tuple[str, ...]:
     """The compilers that produce one side of a Vulkan draw."""
     if _wgsl_mask(language, name):
         return ("naga", "dxc")
-    if slang_patch(language, name):
+    if slang_reference(language, name):
         return validators.toolchain("slang", "hlsl")
     return (validators.TOOLS[language],)
 
@@ -944,7 +951,17 @@ def _module(
                 "outcome": "unavailable",
                 "message": "Expected the optimized rust-gpu evaluation profile",
             }
-    if slang_patch(language, name):
+    dxc_patch = name == vulkan_tessellation.PATCH_INPUT and language in (
+        "hlsl",
+        "slang",
+    )
+    if dxc_patch and not vulkan_tessellation.patch_domain(source):
+        return None, {
+            "outcome": "interface-changed",
+            "message": "Expected three control points and a matching triangle hull",
+        }
+    signature = vulkan_control.EXTRA if dxc_patch else name
+    if slang_reference(language, name):
         if profile != "hlsl":
             return None, {
                 "outcome": "unavailable",
@@ -952,22 +969,32 @@ def _module(
             }
         # Check both declarations. A renamed semantic can compile to the
         # same location, and the Vulkan draw only sees DXC's numbering.
-        if not vulkan_control.semantics(source, name):
+        if not vulkan_control.semantics(source, signature):
             return None, {
                 "outcome": "interface-changed",
                 "message": "Unexpected Slang control point or patch semantic",
             }
         source, reason = validators.checked_slang_hlsl(source, stage=stage)
         if not source:
+            role = "domain" if dxc_patch else "hull"
             return None, {
                 "outcome": "unavailable",
-                "message": f"Slang hull via HLSL and DXC: {reason}",
+                "message": f"Slang {role} via HLSL and DXC: {reason}",
+            }
+        if dxc_patch and not vulkan_tessellation.patch_domain(
+            source, intermediate=True
+        ):
+            return None, {
+                "outcome": "interface-changed",
+                "message": (
+                    "Expected three control points in the Slang domain intermediate"
+                ),
             }
         language, profile = "hlsl", ""
     if language in ("hlsl", "slang"):
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
-    if vulkan_control.direct_hull(language, name):
-        if not vulkan_control.semantics(code, name):
+    if dxc_patch or vulkan_control.direct_hull(language, name):
+        if not vulkan_control.semantics(code, signature):
             return None, {
                 "outcome": "interface-changed",
                 "message": "Unexpected control point or patch semantic",

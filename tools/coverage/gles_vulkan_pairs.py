@@ -81,6 +81,10 @@ def runtime(source, target, name, category):
         partners = _PARTNERS
         if name == vulkan_tessellation.PATCH_INPUT:
             partners = {"glsl", "spirv"}
+            # The original domain programs take three points. The reverse
+            # translation from ES declares a one-element OutputPatch.
+            if target == "gles":
+                partners |= {"hlsl", "slang"}
         elif name in {"tessellation-winding-cw", "tessellation-point-mode"}:
             partners = partners - {"hlsl", "slang"}
     elif name in gles_vertex_pairs.GROUPS and category == vulkan_vertices.PROBES[name]:
@@ -101,7 +105,7 @@ def runtime(source, target, name, category):
 def _feature(language, name):
     feedback = _FEEDBACK.get(name)
     profile = rustgpu.DRAW_PROFILES[name] if language == "rust" else ""
-    if vulkan_draws.slang_patch(language, name):
+    if vulkan_draws.slang_reference(language, name):
         profile = "hlsl"
     return Feature(
         language,
@@ -347,7 +351,7 @@ def _vulkan(items, root, input_points):
         index = int(origin == "gles")
         language = row.into if index else origin
         profile = row.rust_profile if language == "rust" else ""
-        if vulkan_draws.slang_patch(language, name):
+        if vulkan_draws.slang_reference(language, name):
             profile = row.feature.target
         module, problem = vulkan_draws._module(
             root / f"module-{i}",
