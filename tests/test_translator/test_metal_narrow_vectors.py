@@ -1,8 +1,8 @@
-"""Metal 8- and 16-bit integer vectors: native storage reads, carriers and wrapping.
+"""Metal 8- and 16-bit integer vectors: Metal's own types, conversions and wrapping.
 
-The Metal emitter keeps narrow vector values in 32-bit carriers (``uint2`` for ``u16vec2``) while struct fields and
-buffer elements keep native ``ushort2`` storage. Metal rejects implicit conversions between vector types, and
-CrossGL vector arithmetic keeps its narrow type (vectors do not promote), so it must wrap at the native width.
+Metal output declares narrow vectors with Metal's types (``ushort2`` for ``u16vec2``), in memory and in registers.
+Metal rejects implicit conversions between vector types, so mixed operands need a conversion. CrossGL vector
+arithmetic keeps its narrow type, as Metal's does (vectors do not promote), and wraps at that width by itself.
 """
 
 import shutil
@@ -79,14 +79,14 @@ def _generate(body):
     return MetalCodeGen().generate(crosstl.translator.parse(_compute(body)))
 
 
-def test_conditional_arms_widen_native_storage_reads_to_carriers():
+def test_conditional_arms_widen_narrow_vectors_to_the_common_type():
     metal = _generate(CONDITIONAL_BODY)
 
     assert "ushort2 narrow;" in metal
     assert "const device ushort2* vecs" in metal
     assert "uint2 r = pick ? uint2(pairs[0].narrow) : wide;" in metal
     assert "uint2 q = pick ? wide : uint2(vecs[1]);" in metal
-    assert "uint2 t = pick ? n : wide;" in metal
+    assert "uint2 t = pick ? uint2(n) : wide;" in metal
 
 
 def test_conditional_arms_of_mixed_components_take_the_common_type():
@@ -99,37 +99,31 @@ def test_conditional_arms_of_mixed_components_take_the_common_type():
 def test_narrow_vector_arithmetic_wraps_at_the_native_width():
     metal = _generate(ARITHMETIC_BODY)
 
-    assert "bool sum = (uint2(ushort2(n + m))).x > 70000u;" in metal
-    assert "bool literal = (uint2(ushort2(n + 1))).x > 70000u;" in metal
-    assert "bool scaled = (uint2(ushort2(n * s))).x > 70000u;" in metal
-    assert (
-        "bool storage = (uint2(ushort2(uint2(pairs[0].narrow) + uint2(vecs[1]))))"
-        ".x > 70000u;"
-    ) in metal
-    assert "bool negated = (int2(short2(-int2(pairs[0].signedNarrow)))).x > 0;" in metal
-    assert "bool inverted = (uint2(ushort2(~n))).x > 70000u;" in metal
-    assert "bool shifted = (uint2(ushort2(n << 4))).y > 70000u;" in metal
-    assert (
-        "bool bytes = (uint4(uchar4(uint4(pairs[0].bytes) * uint4(pairs[0].bytes))))"
-        ".w > 255u;"
-    ) in metal
+    assert "bool sum = (n + m).x > 70000u;" in metal
+    assert "bool literal = (n + 1).x > 70000u;" in metal
+    assert "bool scaled = (n * s).x > 70000u;" in metal
+    assert "bool storage = (pairs[0].narrow + vecs[1]).x > 70000u;" in metal
+    assert "bool negated = (-pairs[0].signedNarrow).x > 0;" in metal
+    assert "bool inverted = (~n).x > 70000u;" in metal
+    assert "bool shifted = (n << 4).y > 70000u;" in metal
+    assert "bool bytes = (pairs[0].bytes * pairs[0].bytes).w > 255u;" in metal
 
 
 def test_promoting_operations_do_not_wrap():
     metal = _generate(ARITHMETIC_BODY)
 
     # A 32-bit operand converts the narrow vector; scalars promote to int.
-    assert "bool promoted = (n + w).x > 70000u;" in metal
+    assert "bool promoted = (uint2(n) + w).x > 70000u;" in metal
     assert "bool scalar = s + s > 70000;" in metal
     assert "uint2 d = uint2(pairs[0].narrow) + w;" in metal
     assert "bool2 equal = uint2(pairs[0].narrow) == w;" in metal
 
 
-def test_narrow_stores_keep_a_single_normalization():
+def test_narrow_values_are_stored_without_a_conversion():
     metal = _generate(ARITHMETIC_BODY)
 
-    assert "uint2 stored = uint2(ushort2(n + m));" in metal
-    assert "uint2(ushort2(uint2(ushort2(" not in metal
+    assert "ushort2 stored = n + m;" in metal
+    assert "ushort2(" not in metal
 
 
 @pytest.mark.parametrize(

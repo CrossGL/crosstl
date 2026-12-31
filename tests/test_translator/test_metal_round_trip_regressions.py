@@ -114,17 +114,17 @@ def test_alias_spelled_template_call_selects_the_explicit_specialization(tmp_pat
     code = flat(translate(tmp_path, TEMPLATE_SPECIALIZATIONS))
     # The declared spelling names the specialization; an alias spelled call reaches it.
     assert "inline uint max_value_u3cuint32_t_u3e()" in code
-    assert "inline uint max_value_u3cuint8_t_u3e()" in code
+    assert "inline uchar max_value_u3cuint8_t_u3e()" in code
     assert "o[id] == max_value_u3cuint32_t_u3e()" in code
     assert "p[id] = max_value_u3cuint8_t_u3e();" in code
     assert "max_value_u3cuint_u3e" not in code and "max_value_u3cuchar_u3e" not in code
 
 
-def test_narrow_builtin_arguments_take_their_register_type(tmp_path):
+def test_narrow_builtin_arguments_have_one_type(tmp_path):
     code = flat(translate(tmp_path, NARROW_BUILTIN_ARGUMENTS))
-    assert "min(uint(ids[id]), uint(" in code
-    assert "max(int(s[id]), int(" in code
-    assert "clamp(int(s[id]), int(a), int(" in code
+    assert "min(ids[id], uchar(n - 1))" in code
+    assert "max(s[id], short(n))" in code
+    assert "clamp(s[id], a, short(7))" in code
 
 
 def test_vector_dot_reaches_the_library_beside_a_scalar_overload(tmp_path):

@@ -7,6 +7,7 @@ HLSL received ``sampler(address::clamp_to_edge)`` verbatim. See :mod:`crosstl.tr
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -201,3 +202,24 @@ def test_default_constructed_constant_samplers_are_fixed_state():
         legalize_sampler_states(program, "opengl")
     # A sampler resource the host binds is not fixed state.
     assert legalize_sampler_states(bound_only, "opengl") == 0
+
+
+def test_an_array_of_fixed_samplers_keeps_their_states_in_metal(tmp_path):
+    """The host gives no samplers for ``constexpr sampler filters[2] = {...}``."""
+    path = tmp_path / "filters.metal"
+    path.write_text(
+        """#include <metal_stdlib>
+using namespace metal;
+constexpr sampler filters[2] = { sampler(filter::nearest), sampler(filter::linear) };
+kernel void run(texture2d<float> t [[texture(0)]], device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  o[i] = t.sample(filters[i & 1], float2(0.5)).x;
+}
+""",
+        encoding="utf-8",
+    )
+    metal = crosstl.translate(str(path), "metal", format_output=False)
+    assert re.search(
+        r"constant sampler filters\[2\] = \{sampler\([^)]*nearest\), sampler\([^)]*linear\)\};",
+        metal,
+    )
+    assert "[[sampler(" not in metal

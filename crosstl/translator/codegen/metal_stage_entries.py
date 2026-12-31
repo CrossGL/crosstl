@@ -17,6 +17,7 @@ from .metal_conservative_depth import metal_conservative_depth_semantic
 from .metal_exact_lookups import metal_semantic_index
 from .metal_fragment_outputs import metal_fragment_output_color_semantic
 from .metal_intersection_tags import metal_intersection_tags
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_post_tessellation import post_tessellation_plan
 from .metal_stage_refusals import refuse_metal_stages
 from .resource_array_bounds import DynamicIndexSizes
@@ -1090,7 +1091,7 @@ class MetalStageEntryMixin:
             )
             if base_type is None:
                 continue
-            if array_suffix or base_type not in {"int", "uint"}:
+            if array_suffix or base_type not in {"int", "uint"} | NARROW_COMPONENTS:
                 raise MetalRefusal(
                     f"Metal {shader_type} stage {semantic} parameter "
                     f"'{parameter.name}' must be scalar int or uint"
@@ -1131,6 +1132,7 @@ class MetalStageEntryMixin:
             "double",
             "int",
             "uint",
+            *sorted(NARROW_COMPONENTS),
             "bool",
         )
         for scalar_base in scalar_bases:
