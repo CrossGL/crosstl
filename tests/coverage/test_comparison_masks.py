@@ -19,6 +19,13 @@ from tools.coverage.model import Result, Signature, Type
 from .construct_grammar import construct_feature
 
 
+@pytest.fixture(scope="module")
+def healthy_controls():
+    # A feature can have several mutations of the same original program.
+    # Keep only a successful original-vs-original result, local to this worker.
+    return {}
+
+
 def _flags(name, samples):
     s = samples - 8
     if name == "signed-comparison":
@@ -120,7 +127,16 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
 
 @pytest.mark.parametrize(
     "name",
-    ["chained-assignment", "integer-literal-limits", "unsigned-vector-arithmetic"],
+    [
+        "chained-assignment",
+        "integer-literal-limits",
+        "unsigned-vector-arithmetic",
+        "non-square-matrix",
+        "array-copy",
+        "diagonal-matrix",
+        "matrix-from-vectors",
+        "vector-compound-assignment",
+    ],
 )
 def test_exact_summary_keeps_the_original_result_on_every_input(name):
     feature = construct_feature("hlsl", name)
@@ -149,6 +165,34 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
 @pytest.mark.parametrize(
     "name,old,new",
     [
+        # The first row in HLSL corresponds to the formerly unread elements.
+        ("diagonal-matrix", " + d;", " + d; e[0][1] = 1.0;"),
+        ("diagonal-matrix", " + d;", " + d; e[0][0] = asfloat(asuint(e[0][0]) ^ 1u);"),
+        # Adding w and then subtracting twice w after doubling can cancel.
+        *[
+            (
+                "vector-compound-assignment",
+                "v += w;",
+                f"v += w; v.{lane} = asfloat(asuint(v.{lane}) ^ 1u);",
+            )
+            for lane in "xyzw"
+        ],
+        # The last component of the second column used to go unread.
+        ("matrix-from-vectors", "float2(1.0, 3.0)", "float2(1.0, 0.0)"),
+        (
+            "matrix-from-vectors",
+            "float2(1.0, 3.0)",
+            "float2(1.0, 3.0000002384185791015625)",
+        ),
+        # Check the copy before b[0] is overwritten, and both untouched middle elements.
+        ("array-copy", "first = b[0]", "first = b[1]"),
+        ("array-copy", "b[0] = 9.0;", "b[1] = b[0]; b[0] = 9.0;"),
+        ("array-copy", "b[0] = 9.0;", "b[2] = b[3]; b[0] = 9.0;"),
+        # The second row only contributes to v.y in the matrix-vector product.
+        ("non-square-matrix", "float2 w", "v.y = 0.0; float2 w"),
+        ("non-square-matrix", "float2 w", "v = v.xzz; float2 w"),
+        ("non-square-matrix", "float2 w", "v.y = asfloat(0x41100001u); float2 w"),
+        ("non-square-matrix", "float2 w", "v.z = 0.0; float2 w"),
         # None of these low-order changes can alter the shifted summaries.
         ("integer-literal-limits", "hi = 2147483647", "hi = 2147483646"),
         ("integer-literal-limits", "-2147483647 - 1", "-2147483646 - 1"),
@@ -221,7 +265,9 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
         ),
     ],
 )
-def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, new):
+def test_hlsl_wrong_operator_requires_a_good_reference(
+    monkeypatch, healthy_controls, name, old, new
+):
     if not validators.available("spirv") or not lowering.can_lower("hlsl"):
         pytest.skip("requires DXC and SPIR-V tools")
     device = "vulkan-lavapipe"
@@ -237,15 +283,28 @@ def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, n
         for native in (original, altered)
         for translated in (original, altered)
     ]
-    results, used = execution.run(cases, device, workers=1)
+    key = (device, feature, original)
+    good = healthy_controls.get(key)
+    # Always compile and dispatch every pair containing an altered shader.
+    results, used = execution.run(
+        cases if good is None else cases[1:], device, workers=1
+    )
     assert used == [device]
+    if good is not None:
+        results = [good, *results]
     good, wrong, bad_reference, both_wrong = results
     assert good.runtime == wrong.runtime == device
     assert good.outcome == "supported" and wrong.outcome == "wrong"
+    healthy_controls[key] = good
     for broken in (bad_reference, both_wrong):
         assert broken.outcome == "supported" and not broken.runtime
         assert "its native probe diverged from the expected output" in broken.unrun
         rule = {
+            "array-copy": "array copies",
+            "diagonal-matrix": "diagonal matrix sums",
+            "vector-compound-assignment": "vector compound assignments",
+            "matrix-from-vectors": "matrix columns",
+            "non-square-matrix": "rectangular matrix products",
             "unsigned-vector-arithmetic": "unsigned vector arithmetic",
             "integer-literal-limits": "integer literal boundaries",
             "chained-assignment": "chained assignments",

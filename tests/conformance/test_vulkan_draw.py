@@ -68,12 +68,13 @@ def test_vulkan_graphics_pipeline_rejection_is_a_driver_failure(tmp_path, monkey
         )
 
 
-def _module(root, name, source, *, environment="vulkan1.1"):
+def _module(root, name, source, *, environment="vulkan1.1", entry="main"):
     path = root / name
     path.write_text(source)
     binary = root / (name + ".spv")
+    flags = ["--source-entrypoint", "main", "-e", entry] if entry != "main" else []
     for tool, args in (
-        ("glslangValidator", ["-V", path, "-o", binary]),
+        ("glslangValidator", ["-V", *flags, path, "-o", binary]),
         ("spirv-val", [binary]),
     ):
         compiler = toolchains.tool(tool)

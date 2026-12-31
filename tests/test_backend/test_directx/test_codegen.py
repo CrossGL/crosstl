@@ -2285,7 +2285,7 @@ def test_codegen_sizeof_type_operand_from_dxc_implicit_cast():
     # Path: tools/clang/test/HLSLFileCheck/hlsl/types/cast/implicit-cast-almost-identical.hlsl
     output = generate_crossgl("uint main() : OUT { return abs(sizeof(float)); }")
 
-    assert "return abs(4);" in output
+    assert "return abs(4u);" in output
     assert "sizeof(" not in output
     parse_crossgl(output)
 
@@ -2307,9 +2307,9 @@ def test_codegen_sizeof_vector_array_operands_from_dxc_unary_sizeof():
         enable_16bit_types=True,
     )  # The test's RUN line passes -enable-16bit-types: half is 2 bytes.
 
-    assert "buffer_append(buf, 24);" in output
-    assert "buffer_append(buf, 12);" in output
-    assert "buffer_append(buf, 48);" in output
+    assert "buffer_append(buf, 24u);" in output
+    assert "buffer_append(buf, 12u);" in output
+    assert "buffer_append(buf, 48u);" in output
     assert "sizeof(" not in output
     parse_crossgl(output)
 

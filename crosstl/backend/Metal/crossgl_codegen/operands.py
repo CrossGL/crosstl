@@ -218,6 +218,7 @@ class MetalOperandMixin:
                 if (
                     self.metal_constructor_contract(declared) is not None
                     or self.metal_array_type_parts(array) is not None
+                    or self.metal_matrix_type_parts(declared) is not None
                 ):
                     rendered[index] = self.generate_initializer_value(
                         expression.args[index], is_main, declared

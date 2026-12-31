@@ -43,6 +43,7 @@ from ..codegen.generic_pointer_spaces import (
 from .declaration_scopes import FreshNames, ScopedRenamer, _repeats, read_names
 from .hub_types import call_name, iter_structs
 from .memory_places import (
+    _WORKGROUP,
     TypeTable,
     array_elements,
     is_null_pointer,
@@ -109,9 +110,13 @@ def _is_step(node):
 
 
 class _Function:
-    """The local variables and pointers of ``function``, and what each pointer is given."""
+    """The local variables and pointers of ``function``, and what each pointer is given.
 
-    def __init__(self, function):
+    Without ``workgroup``, variables in workgroup memory are left out: :mod:`.memory_pointers` writes the pointers into
+    them.
+    """
+
+    def __init__(self, function, workgroup=True):
         self.function = function
         self.pointers, self.variables, self.given = {}, {}, {}
         self.arrays = set()  # The pointers that are arrays of pointers.
@@ -139,7 +144,9 @@ class _Function:
                 if pointer_array(node) is not None:
                     self._add_array(node)
                 elif pointee is None:
-                    self.variables[node.name] = node
+                    qualifiers = {str(name).lower() for name in node.qualifiers or []}
+                    if workgroup or not _WORKGROUP & qualifiers:
+                        self.variables[node.name] = node
                 else:
                     self.pointers[node.name] = pointee
                     self.given.setdefault(node.name, [])
@@ -368,7 +375,7 @@ class _Program:
         nodes = [node for functions in self.by_name.values() for node in functions]
         for node in nodes:
             if isinstance(getattr(node, "body", None), A.BlockNode):
-                self.functions[id(node)] = _Function(node)
+                self.functions[id(node)] = _Function(node, workgroup=False)
         functions = self.functions.values()
         if not any(f.pointers or any(f.parameters.values()) for f in functions):
             return
@@ -381,7 +388,7 @@ class _Program:
             self.names = FreshNames(self.program)
             for key, function in list(self.functions.items()):
                 if self.classes[key] and self._separate_names(function):
-                    self.functions[key] = _Function(function.function)
+                    self.functions[key] = _Function(function.function, workgroup=False)
             self.classes = {}
             self._needed()
             self._write()

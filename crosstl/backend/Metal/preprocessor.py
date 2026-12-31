@@ -24,6 +24,7 @@ from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
 from crosstl.backend.toolkit_headers import METAL_HEADERS
 from crosstl.translator.refusals import MetalSourceRefusal
 
+from ..assertions import include_assertions
 from .address_space_overloads import (
     address_space_overload_names,
     without_void_pointer_conversions,
@@ -33,6 +34,7 @@ from .alias_template_types import (
     expand_concrete_alias_template_references,
     fold_expression_decltypes,
 )
+from .application_libraries import declare_application_types, read_c_linkage
 from .argument_conversion_ranks import without_worse_conversions
 from .array_element_receivers import array_element_receiver_end, array_rank_at
 from .array_reference_parameters import (
@@ -85,6 +87,7 @@ from .elided_static_members import (
     record_elided_static_member,
     static_member_owners,
 )
+from .enum_aliases import name_aliased_enumerations
 from .enum_declarations import enumerator_types
 from .enumerator_values import enumerator_values
 from .explicit_operator_calls import shorten_explicit_operator_calls
@@ -256,6 +259,7 @@ from .simd_group_template_overloads import (
 from .source_analysis_cache import SourceAnalysisCache, memoized
 from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
+from .statement_expressions import write_statement_expressions
 from .static_assertion_sources import asserting_template_names
 from .static_member_constants import (
     materialized_struct_for_template_id,
@@ -523,20 +527,23 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = write_statement_expressions(code)
         code = leading_result_types(code)
         code = literal_template_arguments(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
+        code = declare_application_types(read_c_linkage(code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
-        code = name_elaborated_types(normalize_typedef_declarators(code))
+        code = normalize_typedef_declarators(name_aliased_enumerations(code))
+        code = name_elaborated_types(code)
         code = expand_number_typedefs(self, code)
         code = name_array_parameters(code)
         code = flatten_template_template_parameters(self, code)
         code = distinct_function_homonyms(distinct_struct_homonyms(code))
         code = lift_member_types(code)
         code = declare_inherited_values(separate_chained_calls(self, code))
-        return unqualified_enumerations(code)
+        return unqualified_enumerations(name_aliased_enumerations(code))
 
     def name_function_specializations(self, code: str) -> str:
         """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
@@ -4079,6 +4086,7 @@ class MetalPreprocessor(
     def _handle_include(
         self, rest: str, file_path: Optional[str], after_current: bool = False
     ) -> Optional[str]:
+        include_assertions(self.macros, rest)
         included = super()._handle_include(rest, file_path, after_current)
         if included is not None or self.strict:
             return included

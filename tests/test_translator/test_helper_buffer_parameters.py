@@ -7,6 +7,7 @@ import pytest
 
 from crosstl.translator import parse
 from crosstl.translator.ast import NamedType, PointerType
+from crosstl.translator.codegen import helper_buffer_parameters
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.helper_buffer_parameters import (
@@ -185,6 +186,41 @@ def test_helpers_without_buffer_attributes_are_unchanged():
     helpers = READER.replace(" @buffer(0)", "").replace(" @buffer(1)", "")
     ast = lower_helper_buffer_parameters(parse(_source(helpers)), STAGES)
     assert all(isinstance(value, NamedType) for value in _types(_helper(ast)).values())
+
+
+def test_no_body_walk_for_entry_bindings_alone(monkeypatch):
+    program = parse(_source("", "buffer_store(output, 0, buffer_load(input, 1))"))
+
+    def unexpected_walk(body):
+        pytest.fail("Entry bindings cannot be rewritten as helper parameters")
+
+    monkeypatch.setattr(helper_buffer_parameters, "_walk_with_parents", unexpected_walk)
+    assert lower_helper_buffer_parameters(program, STAGES) is program
+
+
+def test_all_callers_are_checked_without_indexing_their_bodies(monkeypatch):
+    # The entry passes two buffers. A second caller uses a local value for
+    # the first argument, so only the output can be rewritten as a pointer.
+    other = """
+        void also_calls(device uint* target) {
+            uint local = 2u;
+            if (local > 1u) { run(local, target); }
+        }
+    """
+    program = parse(_source(READER + other))
+    helper = _helper(program)
+    indexed = []
+    original = helper_buffer_parameters._BodyIndex
+
+    def record_index(body):
+        indexed.append(body)
+        return original(body)
+
+    monkeypatch.setattr(helper_buffer_parameters, "_BodyIndex", record_index)
+    lower_helper_buffer_parameters(program, STAGES)
+    assert indexed == [helper.body]
+    assert isinstance(_types(helper)["input"], NamedType)
+    assert isinstance(_types(helper)["output"], PointerType)
 
 
 def test_glsl_emits_only_bound_specializations_of_buffer_helpers(tmp_path):

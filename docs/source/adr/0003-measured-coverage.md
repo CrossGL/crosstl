@@ -169,6 +169,29 @@ of the quotient and remainder sum. A mismatch in any bit of the wrapped
 product plus two or that component adds 2²². Their expected values are
 4294967295 and 613566756. The host independently checks the original sum.
 
+The rectangular matrix products are (s + 6, 9, 12) and (s + 5, 17).
+The second component of the first product used to be ignored. Checking
+it against 9 adds 2¹⁹ only when it differs, preserving the weighted sum of
+257s + 398790 on all sixteen inputs.
+
+The array copy records its first element before overwriting it. The other
+three elements must still equal the input plus their index after the write.
+A copy error adds 256, outside the original range of 12 to 177. The host
+expects 11 times the input plus 12, including the unchanged source element.
+
+Constructing a matrix from the columns (s, 1) and (2, 3) still yields
+120 + s on the sixteen inputs. Checking the last element against 3 before
+adding an error of 256 detects even a one-bit change in the stored value.
+
+In the vector compound assignment, the subtraction after doubling cancels
+the first addition. The probe checks all four sums immediately and adds 2¹⁹
+on a mismatch. The original result remains 204872 + s/2 for every input.
+
+The diagonal matrix sum checks both rows of the result. The first row must
+contain s + 2 and zero. A mismatch adds 2²¹, above every correct result
+of 69633s + 131072. The original weighted terms still check both rows of
+the first matrix and the second row of the sum.
+
 Unsigned wraparound reads the full sum, product and difference through four
 exact 24-bit integers. The first component preserves the old answer on all
 sixteen inputs. The remaining components expose the low 24 bits of each of

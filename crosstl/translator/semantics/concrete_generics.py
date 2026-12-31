@@ -379,7 +379,11 @@ def _instance(node, name, bound):
             if separator and rest.endswith(">"):
                 # The explicit arguments of a call, as in ``scale<T, N + 1>(x)``.
                 given = parameter.sub(lambda name: spelling(bound[name[0]]), rest)
-                return A.IdentifierNode(f"{base}<{given}")
+                written = f"{base}<{given}"
+                if base in ("vec2", "vec3", "vec4"):
+                    # ``vec2<T>(a, b)`` constructs a ``uvec2``.
+                    written = _callee_name(_parsed_type(written))
+                return A.IdentifierNode(written)
         return item
 
     return _replace_types(clone, rewrite, set())

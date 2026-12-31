@@ -934,16 +934,25 @@ class _Lowering(ScopedWalker):
         return name
 
     def atomic(self, name, place, operands, node):
-        if self.target in ("directx", "hlsl"):
-            self.refuse(f"{name} through a buffer reference", node)
         type_ = place.layout.text
         if type_ not in _ATOMIC_TYPES or place.lanes is not None:
             self.refuse(
                 f"{name} on a {type_ or place.layout.form} behind a buffer reference",
                 node,
             )
+        hlsl = self.target in ("directx", "hlsl")
+        if hlsl:
+            if self.is_volatile(place):
+                self.refuse("a coherent or volatile buffer reference", node)
+            if len(operands) != (2 if name == "atomicCompSwap" else 1):
+                self.refuse(
+                    f"{name} with explicit memory operands through a buffer reference",
+                    node,
+                )
         values = [call(type_, [self.value(operand)]) for operand in operands]
         result = call(f"device_{name}_{type_}", [place.expression(), *values])
+        if hlsl:
+            result.annotations["hlsl_device_access"] = (name, type_)
         result.annotations["cgl_rule_type"] = type_from_node(A.NamedType(type_))
         return result
 

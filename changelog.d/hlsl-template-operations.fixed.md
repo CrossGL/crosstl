@@ -1,0 +1,1 @@
+HLSL templates can call methods and operators of their type parameters, as in `f.eval(x)` or `a + b`, and give value parameters defaults. Metal output passes groupshared variables to generic functions, and generic functions with `inout` parameters are valid Metal and WGSL.

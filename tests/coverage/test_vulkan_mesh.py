@@ -1,4 +1,4 @@
-"""Keep real mesh draws separate from task dispatches and unsafe outputs."""
+"""Require a compatible mesh pipeline and bounded outputs before drawing."""
 
 import os
 from dataclasses import replace
@@ -10,6 +10,7 @@ from tests.conformance.interface import InterfaceChanged
 from tools.coverage import (
     execution,
     lowering,
+    probes,
     runner,
     rustgpu,
     validators,
@@ -24,20 +25,26 @@ from .construct_grammar import construct_feature
 
 @pytest.mark.parametrize("language", ["glsl", "hlsl", "slang", "rust", "spirv"])
 @pytest.mark.parametrize("name", vulkan_mesh.PROBES)
-def test_only_the_single_triangle_templates_are_drawn(name, language):
+def test_only_the_single_primitive_templates_are_drawn(name, language):
+    if name == "mesh-output-points" and language == "hlsl":
+        # There is no point topology in the DirectX mesh profile.
+        feature = replace(construct_feature("glsl", name), language=language)
+        absent = Result(feature, "output", "supported", sources=("a", "b"))
+        assert not vulkan_draws.accepts(absent)
+        return
     feature = construct_feature(language, name)
     row = Result(feature, "output", "supported", sources=("original", "generated"))
     assert execution.executable(row) and execution.executable(
         replace(row, direction="input")
     )
-    assert feature.target == (rustgpu.MESH_CORE if language == "rust" else "")
+    profile = rustgpu.MESH_PROFILES[name]
+    assert feature.target == (profile if language == "rust" else "")
     for change in (
         dict(stage="task"),
         dict(category="compute"),
         dict(name="mesh-cull-primitive"),
-        dict(name="mesh-task-payload"),
+        dict(name="task-payload-array"),
         dict(name="mesh-local-invocation-index"),
-        dict(name="mesh-output-lines"),
         dict(language="wgsl"),
         dict(target="vulkan1.2"),
     ):
@@ -45,9 +52,22 @@ def test_only_the_single_triangle_templates_are_drawn(name, language):
             replace(row, feature=replace(feature, **change))
         )
     partner = "rust" if language != "rust" else "glsl"
-    profile = rustgpu.MESH_CORE if partner == "rust" else ""
-    pair = replace(row, direction=PAIR, into=partner, partner_target=profile)
+    pair = replace(
+        row,
+        direction=PAIR,
+        into=partner,
+        partner_target=profile if partner == "rust" else "",
+    )
     assert vulkan_draws.accepts(pair)
+    if name == "mesh-output-points":
+        assert not vulkan_draws.accepts(replace(pair, into="hlsl", partner_target=""))
+    if partner == "rust":
+        swapped = (
+            rustgpu.MESH_CORE
+            if profile == rustgpu.MESH_POINTS_LINES
+            else rustgpu.MESH_POINTS_LINES
+        )
+        assert not vulkan_draws.accepts(replace(pair, partner_target=swapped))
     assert not vulkan_draws.accepts(replace(pair, partner_target=rustgpu.GEOMETRY_CORE))
     assert not vulkan_draws.accepts(replace(pair, into="wgsl", partner_target=""))
 
@@ -167,16 +187,20 @@ def test_only_constants_selecting_host_destinations_are_drawable(name, builtin):
         )
 
 
-def _workgroup():
-    # Keep only the two mandatory mesh outputs and one WorkgroupId input.
-    base = "\n".join(
-        line
+def _geometry():
+    # Keep only the two mandatory mesh outputs.
+    return "\n".join(
+        line.replace("%indices %color", "%indices")
         for line in _MODULE.splitlines()
         if line.startswith("OpEntryPoint")
         or ("%col" not in line and "%c = " not in line)
     )
+
+
+def _workgroup():
     return (
-        base.replace("%indices %color", "%indices %group")
+        _geometry()
+        .replace("%indices\n", "%indices %group\n", 1)
         .replace(
             "OpDecorate %size",
             "OpDecorate %group BuiltIn WorkgroupId\nOpDecorate %size",
@@ -193,6 +217,86 @@ def _workgroup():
 %position = OpCompositeConstruct %vec %x %f %f %f
 OpStore %v1 %position""",
         )
+    )
+
+
+def _payload():
+    return (
+        _workgroup()
+        .replace("OpDecorate %group BuiltIn WorkgroupId", "")
+        .replace(
+            "%ip = OpTypePointer Input %tri",
+            "%payload = OpTypeStruct %uint\n%ip = OpTypePointer TaskPayloadWorkgroupEXT %payload",
+        )
+        .replace("OpVariable %ip Input", "OpVariable %ip TaskPayloadWorkgroupEXT")
+        .replace("OpLoad %tri %group", "OpLoad %payload %group")
+    )
+
+
+def test_payload_requires_the_same_struct_on_both_stages():
+    text = _payload()
+    name = "mesh-task-payload"
+    assert vulkan_mesh.entry(text, name, 0) == "probe"
+    with pytest.raises(InterfaceChanged):
+        vulkan_mesh.entry(text, "mesh", 0)
+    for invalid in (
+        _geometry(),
+        _workgroup(),
+        text.replace("OpTypeStruct %uint", "OpTypeStruct %float"),
+        text.replace("OpTypeStruct %uint", "OpTypeStruct %uint %uint"),
+        text.replace(
+            "TaskPayloadWorkgroupEXT %payload", "TaskPayloadWorkgroupEXT %uint"
+        ),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_mesh.entry(invalid, name, 0)
+
+
+@pytest.mark.parametrize(
+    "original,mutation",
+    [
+        ("%vector 0", "%vector 1"),
+        ("%group\n%lane", "%group\nOpStore %group %vector\n%lane"),
+        ("%group\n%lane", "%group\n%extra = OpAccessChain %ip %group %one\n%lane"),
+        ("%vertices %one", "%vertices %lane"),
+        ("OpSetMeshOutputsEXT %three", "OpSetMeshOutputsEXT %lane"),
+    ],
+)
+def test_payload_is_read_only_and_cannot_control_dispatch_or_indices(
+    original, mutation
+):
+    text = _payload()
+    assert original in text
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_mesh.entry(text.replace(original, mutation), "mesh-task-payload", 0)
+
+
+def test_rust_mesh_payload_preserves_the_task_input_in_the_source():
+    name = "mesh-task-payload"
+    feature = construct_feature("rust", name)
+    source = probes.build(feature, "rust").source
+    assert "#[repr(C)]\npub struct Payload" in source
+    assert "#[spirv(task_payload_workgroup_ext)] payload: &Payload" in source
+    assert "positions[1] = Vec4::new(payload.value as f32," in source
+
+
+def test_rust_mesh_payload_is_a_loaded_uint_record_without_a_host():
+    if not lowering.can_lower("rust"):
+        pytest.skip("requires rust-gpu and spirv-dis")
+    name = "mesh-task-payload"
+    feature = construct_feature("rust", name)
+    source = probes.build(feature, "rust").source
+    text, reason = vulkan_draws._lower("rust", source, feature.target, "mesh")
+    assert text, reason
+    # entry verifies that a conversion can only read this task record.
+    assert vulkan_mesh.entry(text, name, 0, language="rust") == "main"
+    _, _, definitions = vulkan_vertices._annotations(text)
+    (coordinate,) = (
+        key for key, (op, _) in definitions.items() if op == "OpConvertUToF"
+    )
+    assert any(
+        op == "OpCompositeConstruct" and len(args) == 5 and args[1] == coordinate
+        for op, args in definitions.values()
     )
 
 
@@ -224,6 +328,59 @@ def test_only_the_workgroup_draw_accepts_a_group_input():
 def test_mesh_workgroup_draw_keeps_indices_and_other_coordinates_fixed(before, after):
     with pytest.raises(vulkan_vertices.IndirectOutput):
         vulkan_mesh.entry(_workgroup().replace(before, after), "mesh-workgroup-id", 0)
+
+
+@pytest.mark.parametrize("name", ["mesh-output-points", "mesh-output-lines"])
+def test_triangle_modules_cannot_supply_point_or_line_results(name):
+    with pytest.raises(vulkan_vertices.IndirectOutput, match="requested primitive"):
+        vulkan_mesh.entry(_MODULE, name, 0)
+
+
+def _split_line_indices():
+    base = "\n".join(line for line in _geometry().splitlines() if "%v2" not in line)
+    return (
+        base.replace("OutputTrianglesEXT", "OutputLinesEXT")
+        .replace("OutputVertices 3", "OutputVertices 2")
+        .replace("PrimitiveTriangleIndicesEXT", "PrimitiveLineIndicesEXT")
+        .replace("OpTypeArray %vec %three", "OpTypeArray %vec %two")
+        .replace("OpSetMeshOutputsEXT %three", "OpSetMeshOutputsEXT %two")
+        .replace(
+            "%triangles = OpTypeArray %tri",
+            "%pair = OpTypeVector %uint 2\n%triangles = OpTypeArray %pair",
+        )
+        .replace(
+            "%ord = OpTypePointer Output %tri", "%ord = OpTypePointer Output %uint"
+        )
+        .replace(
+            """%idx = OpAccessChain %ord %indices %zero
+OpStore %idx %order""",
+            """%startIndex = OpAccessChain %ord %indices %zero %zero
+OpStore %startIndex %zero
+%endIndex = OpAccessChain %ord %indices %zero %one
+OpStore %endIndex %one""",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("OpStore %endIndex %one", ""),
+        ("OpStore %endIndex %one", "OpStore %endIndex %two"),
+        ("%indices %zero %one", "%indices %zero %two"),
+        ("%indices %zero %one", "%indices %zero %zero"),
+        ("%indices %zero %one", "%indices %zero"),
+        ("%indices %zero %one", "%indices %one %zero"),
+    ],
+)
+def test_both_line_indices_must_be_complete_and_in_range(before, after):
+    text = _split_line_indices()
+    assert vulkan_mesh.entry(text, "mesh-output-lines", 0, language="rust") == "probe"
+    assert before in text
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_mesh.entry(
+            text.replace(before, after), "mesh-output-lines", 0, language="rust"
+        )
 
 
 def test_one_supported_mesh_module():
@@ -290,6 +447,9 @@ def test_uncertain_or_unsafe_mesh_shaders_are_never_submitted(before, after):
         ("mesh-layer", "gl_Layer = 1", "gl_Layer = 0"),
         ("mesh-viewport-index", "gl_ViewportIndex = 1", "gl_ViewportIndex = 0"),
         ("mesh-workgroup-id", "gl_WorkGroupID.x", "gl_WorkGroupID.y"),
+        ("mesh-task-payload", "uvec3(0, 1, 2)", "uvec3(0, 2, 1)"),
+        ("mesh-output-points", ", 0.0, 0.0, 1.0)", ", 0.5, 0.0, 1.0)"),
+        ("mesh-output-lines", ", 0.0, 0.0, 1.0)", ", 0.5, 0.0, 1.0)"),
     ],
 )
 def test_mesh_triangle_requires_verified_pixels(name, before, after):
@@ -307,13 +467,26 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
         after = "color[0] " + after
     assert before in source and before in translated
     bad = translated.replace(before, after)
-    unsafe = translated.replace("uvec3(0, 1, 2)", "uvec3(0, 1, 3)")
+    if name == "mesh-output-points":
+        unsafe = translated.replace("IndicesEXT[0] = 0u;", "IndicesEXT[0] = 1u;")
+    elif name == "mesh-output-lines":
+        unsafe = translated.replace("uvec2(0, 1)", "uvec2(0, 2)")
+    else:
+        unsafe = translated.replace("uvec3(0, 1, 2)", "uvec3(0, 1, 3)")
     assert unsafe != translated
     jobs = [
         (source, bad),
         (source.replace(before, after), bad),
         (source, unsafe),
     ]
+    if name == "mesh-task-payload":
+
+        def collapsed(text):
+            return text.replace("Payload payload;", "uint payload;").replace(
+                "payload.value", "payload"
+            )
+
+        jobs.extend([(source, collapsed(translated)), (collapsed(source), translated)])
     if name == _COLOR:
         jobs.extend(
             [
@@ -322,6 +495,9 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
             ]
         )
     routing = name in ("mesh-layer", "mesh-viewport-index")
+    if name in ("mesh-output-points", "mesh-output-lines"):
+        clipped = translated.replace(before, ", 2.0, 0.0, 1.0)")
+        jobs.append((source, clipped))
     if name == "mesh-workgroup-id":
         for replacement in ("0u", "1u"):
             jobs.append((source, translated.replace(before, replacement)))
@@ -341,6 +517,9 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
     )
     assert not both.runtime and "native probe diverged" in both.unrun
     assert not unsafe.runtime and "supplied vertices" in unsafe.unrun
+    if name in ("mesh-output-points", "mesh-output-lines"):
+        (clipped,) = extra
+        assert not clipped.runtime and "inside the clip volume" in clipped.unrun
     if name == "mesh-workgroup-id":
         for constant in extra:
             assert constant.outcome == "wrong"
@@ -351,7 +530,7 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
                 not unbounded.runtime
                 and "available layer or viewport" in unbounded.unrun
             )
-    if name == _COLOR:
+    if name in (_COLOR, "mesh-task-payload"):
         rebound, untrusted = extra
         assert (
             rebound.outcome == "wrong"

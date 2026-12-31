@@ -6,6 +6,7 @@ Such a method returns the object it is called on, so the chain is the same as it
     c.add(1).mul(2);                 c.add(1); c.mul(2);
     thread Ch& r = c.add(1);         c.add(1); thread Ch& r = c;
     o[i] = c.add(1).get() + c.v;     c.add(1); o[i] = c.get() + c.v;
+    o[i] = Ch(2).add(1).get();       { Ch chained_1 = Ch(2); chained_1.add(1); o[i] = chained_1.get(); }
 
 CrossGL functions return values, so :func:`separate_chained_calls` writes the calls that way. It does so for chains on a
 variable, a member or an element that the statement always evaluates once, and before which it neither names the object
@@ -36,6 +37,9 @@ _CONTROL = re.compile(
 )
 _NAME = re.compile(r"\b[A-Za-z_]\w*")
 _ASSIGNED = re.compile(r"[^;={}]*(?<![=!<>])(?:<<|>>)?=(?!=)([^;]*)")
+_DECLARATION = re.compile(
+    rf"\s*(?!return\b){_SPACES}[A-Za-z_][\w:]*(?:\s*<[^;{{}}()=]*>)?[\s&*]+[A-Za-z_]\w*\s*(?:\[[^=;]*\]\s*)?="
+)
 _BEFORE_A_BLOCK = re.compile(
     r"(?:[;{}):]|\b(?:else|do|const|volatile|thread|device|threadgroup|constant|noexcept)|^)\s*$"
 )
@@ -63,6 +67,7 @@ def separate_chained_calls(preprocessor: Any, code: str) -> str:
     names = _self_methods(preprocessor, code)
     if not names:
         return code
+    code = _name_temporaries(code, names)
     call = re.compile(
         rf"(?<![\w.>:])(?P<owner>{_OBJECT})\s*(?P<access>\.|->)\s*(?P<name>{'|'.join(sorted(names))})\s*\("
     )
@@ -78,6 +83,46 @@ def separate_chained_calls(preprocessor: Any, code: str) -> str:
             position = found.end()
             continue
         code, position = separated
+
+
+def _name_temporaries(code, names):
+    """``code`` with a variable for each object without a name on which a chain starts."""
+    structures = "|".join(
+        sorted({struct["name"] for struct in _STRUCT.finditer(code)}, key=len)[::-1]
+    )
+    built = re.compile(
+        rf"(?<![\w.>:])(?P<type>(?:{structures})(?:\s*<[^;{{}}()]*>)?)\s*(?P<open>[({{])"
+    )
+    called = re.compile(rf"\s*(?=\.\s*(?:{'|'.join(sorted(names))})\s*\()")
+    position = number = 0
+    while True:
+        masked = mask_comments_and_literals(code)
+        found = built.search(masked, position)
+        if found is None:
+            return code
+        position = found.end()
+        closing = _closing(
+            masked, found.start("open"), "()" if found["open"] == "(" else "{}"
+        )
+        if closing < 0 or called.match(masked, closing + 1) is None:
+            continue
+        start, controlled = _own_statement(masked, found.start()) or (None, False)
+        value = code[found.start() : closing + 1]
+        chain = _Chain(found.start(), closing + 1, "", ".", [value])
+        if start is None or not _comes_first(masked[start : found.start()], chain):
+            continue
+        number += 1
+        while re.search(rf"\bchained_{number}\b", masked):
+            number += 1
+        space = re.match(r"\s*", code[start:])[0]
+        before = code[start + len(space) : found.start()]
+        text = f"{found['type']} chained_{number} = {value}; {before}chained_{number}"
+        end = closing + 1
+        if controlled or not _DECLARATION.match(before):
+            end = masked.find(";", end) + 1
+            text = f"{{ {text}{code[closing + 1 : end]} }}"
+        code = code[:start] + space + text + code[end:]
+        position = start + len(space)
 
 
 def _self_methods(preprocessor, code):
@@ -137,19 +182,10 @@ def _chain(code, masked, found, names) -> _Chain | None:
 
 def _separated(code, masked, chain):
     """``code`` with ``chain`` before its statement, and where to go on, or ``None`` when it has to stay."""
-    start = _statement_start(masked, chain.start)
-    if start is None:
+    found = _own_statement(masked, chain.start)
+    if found is None:
         return None
-    controlled = False
-    while (control := _CONTROL.match(masked, start, chain.start)) is not None:
-        if control["head"]:
-            closing = _closing(masked, control.end() - 1, "()")
-            if closing > chain.start:
-                break
-            start = closing + 1
-        else:
-            start = control.end()
-        controlled = True
+    start, controlled = found
     prefix = masked[start : chain.start]
     if _HEAD.match(prefix) and controlled or not _comes_first(prefix, chain):
         return None
@@ -177,12 +213,30 @@ def _separated(code, masked, chain):
     return code[:start] + space + text + code[end:], start + len(space) + len(calls)
 
 
+def _own_statement(masked, position):
+    """Where the statement of the expression at ``position`` starts, and whether an ``if`` or a loop controls it."""
+    start = _statement_start(masked, position)
+    if start is None:
+        return None
+    controlled = False
+    while (control := _CONTROL.match(masked, start, position)) is not None:
+        if control["head"]:
+            closing = _closing(masked, control.end() - 1, "()")
+            if closing > position:
+                break
+            start = closing + 1
+        else:
+            start = control.end()
+        controlled = True
+    return start, controlled
+
+
 def _comes_first(prefix, chain):
     """Whether the calls of ``chain`` may come before ``prefix``, the start of its statement."""
     if _CONDITIONAL.search(prefix) or _separates_expressions(prefix):
         return False
     names = set(_NAME.findall(prefix))
-    if _NAME.match(chain.owner)[0] in names:
+    if chain.owner and _NAME.match(chain.owner)[0] in names:
         return False
     given = {
         name for call in chain.calls for name in _NAME.findall(call.partition("(")[2])

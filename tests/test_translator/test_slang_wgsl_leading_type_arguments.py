@@ -100,10 +100,8 @@ def test_slang_passes_only_the_value_arguments(tmp_path):
 
 def test_wgsl_reads_leading_type_arguments_as_the_type_parameters(tmp_path):
     output = translate(tmp_path, BUMP, "wgsl")
-    assert (
-        "fn bump_vec2_f32(value: ptr<function, vec2<f32>>, step: vec2<f32>)" in output
-    )
-    assert "bump_vec2_f32(&w, w);" in output
+    assert "fn bump_vec2(value: ptr<function, vec2<f32>>, step: vec2<f32>)" in output
+    assert "bump_vec2(&w, w);" in output
     check_wgsl(tmp_path, output)
 
 

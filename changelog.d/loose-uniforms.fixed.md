@@ -1,0 +1,1 @@
+HLSL's loose uniforms lie at the byte offsets that DXC gives them: unused ones count, `register(cN)` places one, and `row_major` stays. Constants and static variables computed from a constant buffer, such as `static const float4 B = a * 2;`, and Unreal Engine's `cbuffer View` beside a constant `View` translate to every target.
