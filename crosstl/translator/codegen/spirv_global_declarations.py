@@ -326,7 +326,7 @@ class SpirvGlobalDeclarationMixin:
             scope = spirv_entry_scope(node)
             claims = self.binding_occupants.get(key)
             if claims and not any(
-                spirv_entry_scopes_meet(self, claimed, scope)
+                spirv_entry_scopes_meet(self, claimed, scope, node)
                 for _half, _id, claimed in claims
             ):
                 # Every other declaration at this slot belongs to entries that never see this one.

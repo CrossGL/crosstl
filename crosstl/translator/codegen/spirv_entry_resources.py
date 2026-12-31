@@ -66,10 +66,12 @@ def spirv_entry_scope(node):
     return get(SPIRV_ENTRY_SCOPE_ANNOTATION) if callable(get) else None
 
 
-def spirv_entry_scopes_meet(codegen, first, second):
+def spirv_entry_scopes_meet(codegen, first, second, node=None):
     """Whether one pipeline can hold a declaration of each of two scopes (None: every entry).
 
-    An entry is in one pipeline with itself, and with the graphics entries of the other stages.
+    An entry is in one pipeline with itself, and with the graphics entries of the other stages. Not so where ``node``,
+    the declaration of the second scope, states its binding as WGSL and GLSL do: such a number holds for the whole
+    pipeline, so stages that use it for two resources belong to two pipelines.
     """
     if first is None or second is None or first & second:
         return True
@@ -77,7 +79,12 @@ def spirv_entry_scopes_meet(codegen, first, second):
     first, second = (
         {stages[name] for name in scope if name in stages} for scope in (first, second)
     )
-    return bool(first and second) and len(first | second) > 1
+    if not (first and second) or len(first | second) == 1:
+        return False
+    return (
+        node is None
+        or codegen.explicit_interface_integer_attribute(node, "binding") is None
+    )
 
 
 def release_bindings_of_other_entries(codegen, entry_name):
