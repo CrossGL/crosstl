@@ -1152,6 +1152,9 @@ jobs:
             exit 0
           fi
           python -m tools.coverage issues published/coverage.json --repository "$GITHUB_REPOSITORY" | tee changes.txt
+          # The daily tracker may find that main has advanced by the time it sees this measurement.
+          python -m tools.tracker --repository "$GITHUB_REPOSITORY" coverage-fixes published/coverage.json \
+            --publication "$REVISION" --apply | tee -a changes.txt
           {
             echo "### Issue changes"
             echo
