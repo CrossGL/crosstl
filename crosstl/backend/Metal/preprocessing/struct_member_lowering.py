@@ -24,7 +24,7 @@ from ..pending_receiver_structs import pending_receiver_struct_names
 from ..qualified_member_types import resolve_qualified_struct_member_types
 from ..receiver_names import rename_receiver_homonyms
 from ..static_member_constants import resolve_retained_static_member_owners
-from ..subscript_operators import drop_lowered_operators, name_subscript_operators
+from ..subscript_operators import drop_lowered_operators, name_element_operators
 from .conversion_operator_templates import expand_conversion_operator_templates
 from .support import (
     MetalStatelessGlobalElisionError,
@@ -163,7 +163,7 @@ class MetalStructMemberLoweringMixin:
             named_code = return_nothing_when_discarded(self, code, structs)
         if named_code != code:
             return self._lower_struct_member_functions_impl(named_code)
-        named_code = name_subscript_operators(self, code, structs, alias_bindings)
+        named_code = name_element_operators(self, code, structs, alias_bindings)
         if named_code != code:
             return self._lower_struct_member_functions_impl(named_code)
         converted = expand_conversion_operator_templates(self, code, structs)

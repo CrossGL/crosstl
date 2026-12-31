@@ -1,0 +1,1 @@
+- Metal: read casts to a reference, `reinterpret_cast<thread uint&>(x)` and `(thread uint&)x`, and write back a local variable that a function changes through a pointer or reference of another type.
