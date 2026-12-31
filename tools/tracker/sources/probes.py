@@ -31,6 +31,7 @@ from tools.coverage import (
     linking,
     pairs,
     rust_matrices,
+    scalar_operators,
     storage_writes,
     validators,
     webgl_math,
@@ -797,6 +798,17 @@ def _readback_failure(
         )
     if probe.source:
         return False
+    if host in execution.memory_fences.PROFILES:
+        fences = execution.memory_fences
+        return (
+            not detail
+            and probe.category == "function"
+            and fences.checked(probe.language, probe.group, probe.name)
+            and message in (
+                fences.unverified(role, probe.name, fences.PROFILES[host])
+                for role in ("its native probe", "the translation")
+            )
+        )
     if host == ("gles", "opengles-llvmpipe"):
         if replace(probe, runtime=device, check="linked").item not in observed:
             return False
@@ -1058,10 +1070,19 @@ def rows(
 
 
 _OPERATOR_REFERENCES = {
+    "unsigned-vector-arithmetic": "unsigned vector arithmetic",
+    "integer-literal-limits": "integer literal boundaries",
+    "chained-assignment": "chained assignments",
     "float-comparison": "comparison mask",
+    "bitwise-logic": "bitwise intermediates",
+    "unsigned-negation": "unsigned negations",
+    "unsigned-float-conversion": "float and unsigned conversions",
+    "integer-to-float": "signed and unsigned integer conversions",
     "signed-comparison": "comparison mask",
+    "signed-to-unsigned": "signed and unsigned integer casts",
     "unsigned-comparison": "comparison mask",
     "unsigned-division": "unsigned quotient and remainder",
+    "unsigned-shift": "unsigned shifts",
     "unsigned-wraparound": "wrapped sum, product and difference",
 }
 
@@ -1071,7 +1092,7 @@ def _operator_reference(probe: _Probe) -> bool:
     rule = _OPERATOR_REFERENCES.get(probe.name)
     if (
         probe.runtime != "vulkan-lavapipe"
-        or probe.category != "operator"
+        or probe.category != scalar_operators.category(probe.name)
         or not rule
         or not execution.runs_pair(probe.source, probe.language)
         or not _reference_check(probe.reason, output_only=True)
@@ -1082,7 +1103,7 @@ def _operator_reference(probe: _Probe) -> bool:
         rf"expected (0x[0-9a-f]{{8}}) \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
-    words = 4 if probe.name == "unsigned-wraparound" else 1
+    words = 4 if probe.name in scalar_operators.FOUR_BLOCKS else 1
     return bool(
         match and match[1] != match[3] and int(match[2]) < words * execution.THREADS
     )

@@ -154,7 +154,7 @@ def _compact(code):
             "uint16_t((static_cast<unsigned int>(a) * static_cast<unsigned int>(b)))",
             "int16_t(-m)",
         ),
-        ("metal", "ushort(uint(uint(a) * uint(b)))", "short(int(-m))"),
+        ("metal", "ushort(uint(a) * uint(b))", "short(-m)"),
     ],
 )
 def test_glsl_narrow_scalar_results_are_converted_back(

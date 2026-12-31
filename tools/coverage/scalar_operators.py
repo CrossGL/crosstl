@@ -1,24 +1,41 @@
-"""Independent integer results for the scalar operator probes."""
+"""Independent exact results for the scalar operator probes."""
 
 import hashlib
 import re
 
-NAMES = frozenset(
+FOUR_BLOCKS = frozenset(
+    {
+        "bitwise-logic",
+        "unsigned-float-conversion",
+        "unsigned-negation",
+        "unsigned-wraparound",
+    }
+)
+NAMES = FOUR_BLOCKS | frozenset(
     {
         "signed-comparison",
         "unsigned-comparison",
         "float-comparison",
+        "integer-to-float",
+        "signed-to-unsigned",
+        "chained-assignment",
+        "integer-literal-limits",
+        "unsigned-vector-arithmetic",
         "unsigned-division",
-        "unsigned-wraparound",
+        "unsigned-shift",
     }
 )
 TIE_LANE = 3
 TIE_INPUT = 8 - (1 << 31)
 
 
+def category(name):
+    return "type" if name == "integer-literal-limits" else "operator"
+
+
 def accepts(feature):
     return (
-        feature.category == "operator"
+        feature.category == category(feature.name)
         and feature.name in NAMES
         and feature.stage == "compute"
         and not feature.signature
@@ -41,9 +58,64 @@ def seed(name, values, threads):
         k = int(values[TIE_LANE])
         if 0 <= k < 16 and (values[:threads] == k).sum() > 1:
             values[TIE_LANE] = k - 256
+    elif name in (
+        "unsigned-shift",
+        "integer-to-float",
+        "bitwise-logic",
+        "signed-to-unsigned",
+    ):
+        active = values[:threads]
+        if name == "bitwise-logic":
+            # Separately exercise sign extension and truncation. Every
+            # intermediate and the original sum remain exact in binary32.
+            witnesses = (1 << 23, -(1 << 23), (1 << 23) - 1, 6 - (1 << 23))
+        elif name == "integer-to-float":
+            # Negative samples set bit 31 in the unsigned cast. The shader
+            # drops the usual bias of 8 here, keeping both operands and
+            # their sums exact multiples of the binary32 spacing below 2**32.
+            witnesses = (-512, -(1 << 30))
+        elif name == "signed-to-unsigned":
+            # The shader subtracts 8 before casting. Cross both signed
+            # boundaries at 8, 16 and 24 bits, still exact in binary32.
+            witnesses = tuple(
+                8 + value
+                for width in (7, 15, 23)
+                for value in (1 << width, -(1 << width) - 1)
+            )
+            # The seeded random upload does not include every low value.
+            witnesses += tuple(k for k in range(16) if k not in active)
+        else:
+            # Bits 29 and 30 disappear on the left shift but reach the low
+            # result bits on the right. The last input carries up to 2**24,
+            # still exactly representable as a float.
+            witnesses = (1 << 29, 1 << 30, (3 << 29) + 15, (1 << 21) - 1)
+        for lane, sample in enumerate(witnesses, TIE_LANE):
+            if lane >= len(active):
+                break
+            k = int(active[lane])
+            if 0 <= k < 16 and (active == k).sum() > 1:
+                active[lane] = sample
 
 
 def _rule(name):
+    if name == "unsigned-vector-arithmetic":
+        return "unsigned vector arithmetic"
+    if name == "integer-literal-limits":
+        return "integer literal boundaries"
+    if name == "chained-assignment":
+        return "chained assignments"
+    if name == "bitwise-logic":
+        return "bitwise intermediates"
+    if name == "integer-to-float":
+        return "signed and unsigned integer conversions"
+    if name == "signed-to-unsigned":
+        return "signed and unsigned integer casts"
+    if name == "unsigned-shift":
+        return "unsigned shifts"
+    if name == "unsigned-float-conversion":
+        return "float and unsigned conversions"
+    if name == "unsigned-negation":
+        return "unsigned negations"
     if name == "unsigned-wraparound":
         return "wrapped sum, product and difference"
     return (
@@ -54,7 +126,28 @@ def _rule(name):
 
 
 def value(name, sample):
-    """The original quotient sum or the four predicate bits, starting with the low bit."""
+    """Compute a scalar result independently of the shader's operations."""
+    if name == "unsigned-vector-arithmetic":
+        # b.y wraps to UINT_MAX. Its quotient by 7 is 613566756,
+        # with upper byte 36, and its remainder modulo 3 is zero.
+        n = int(sample)
+        b = 3 * n + 1
+        low = b // 2 | (n & 8)
+        return low + 15 * 64 + (b // 5 + b % 4) * 1024 + 36 * 65536
+    if name == "integer-literal-limits":
+        # The four high fields are 127, -8, 15 and 1. The cast of
+        # 0xfffffff0 to signed contributes -16 before adding the input.
+        return 131_072 * int(sample) - 1_972_097
+    if name == "chained-assignment":
+        # Expand the weights of 2s, 2s + 1, 4s + 2 and s + 1.
+        # Correct integer and vector stores add another 2**21.
+        return 69_698 * int(sample) + 2_164_768
+    if name == "integer-to-float":
+        n = int(sample)
+        return 1.5 * n + (2**32 if n < 0 else -4)
+    if name == "unsigned-shift":
+        n = int(sample)
+        return 8 + (n // 2**28) % 8 + 8 * (n % 2**29)
     if name == "unsigned-division":
         # Recover the original small argument independently of the shader's
         # offset calculation. 2**32 - 256 is a multiple of both 3 and 5.
@@ -62,6 +155,10 @@ def value(name, sample):
         # Only the unsigned upper-range sample sets the witness bit.
         return dividend // 3 + dividend % 5 + (16 if sample < 0 else 0)
     s = int(sample) - 8
+    if name == "signed-to-unsigned":
+        # The cast back must restore the original signed operand. The
+        # unsigned cast contributes its high nibble independently.
+        return int(sample) + (s // 2**28) % 16
     if name == "signed-comparison":
         flags = s < 3, s >= -2, s == 4, s != 0
     elif name == "unsigned-comparison":
@@ -76,11 +173,22 @@ def value(name, sample):
     return sum(int(bit) << index for index, bit in enumerate(flags))
 
 
-def block_stores(body, name, output="outp"):
+def block_stores(body, name, output="outp", *, unsuffixed=False):
     """Recognize only the extra direct stores before checking the remaining indices."""
-    if name != "unsigned-wraparound":
+    if name not in FOUR_BLOCKS:
         return body
-    index = r"i \+ (?:64|128|192)u"
+    from .execution import THREADS
+
+    if THREADS != 64:
+        # The three literal offsets are only valid for the 64-lane grid.
+        return body
+    offset = r"(?:64|128|192)"
+    # Rust uses unsuffixed usize offsets. Its OpenCL C translation and the
+    # one from SPIR-V cast each literal to uint. Other probes require a suffix.
+    if unsuffixed:
+        index = rf"i \+ (?:{offset}|\(\(uint\)\({offset}\)\))"
+    else:
+        index = rf"i \+ {offset}u"
     return re.sub(
         rf"(?m)^    {output}\[(?:{index}|\({index}\))\] = ",
         f"    {output}[i] = ",
@@ -101,11 +209,49 @@ def wrap_values(sample):
     return summary + (lower // 16) * 4096, low_product, low_difference, high
 
 
+def bitwise_values(sample):
+    """Recover each operation from the integer's binary digits."""
+    n = int(sample)
+    bit0, bit2 = n % 2, n // 4 % 2
+    masked = n // 2 % 4 * 2
+    flipped = n + 5 - 2 * bit0 - 8 * bit2
+    # OR restores bit two if the XOR cleared it.
+    combined = flipped + 4 * bit2
+    return combined - n - 1, masked, flipped, combined
+
+
+def unsigned_float_values(sample):
+    """Recover both high digits, the truncated fraction and the full converted value."""
+    k = int(sample) % 16
+    # The two uints are exact multiples of 2**28. Adding 2**31
+    # modulo 2**32 rotates the sixteen values by eight positions.
+    rotated = (k + 8) % 16
+    summary = k * 16 + rotated * 512 + (11 * k // 4) * 8192
+    return summary + (524288 if k < 8 else 0), 0, 0, rotated * 2**28
+
+
+def negation_values(sample):
+    """Compute the two negations in Python integers before splitting into bytes."""
+    b = -int(sample) % 2**32
+    c = (4 - int(sample)) % 2**32
+    # The third expression, complement plus one, must always equal b.
+    summary = b // 2**28 + (c // 2**28) * 16 + 256 + c % 16 * 512
+    upper_b, low_b = divmod(b, 2**24)
+    upper_c, low_c = divmod(c, 2**24)
+    return summary, low_b, low_c, upper_b + upper_c * 256
+
+
 def expected(name, inputs, threads):
     import numpy as np
 
-    if name == "unsigned-wraparound":
-        values = [wrap_values(k) for k in inputs[:threads]]
+    if name in FOUR_BLOCKS:
+        operation = {
+            "bitwise-logic": bitwise_values,
+            "unsigned-float-conversion": unsigned_float_values,
+            "unsigned-negation": negation_values,
+            "unsigned-wraparound": wrap_values,
+        }[name]
+        values = [operation(k) for k in inputs[:threads]]
         return np.array(values, np.float32).T.flatten().view(np.uint32)
     values = np.fromiter(
         (value(name, k) for k in inputs[:threads]), np.float32, count=threads
@@ -141,7 +287,7 @@ def mismatch(name, inputs, output, threads):
     """Only a complete native readback can establish a translated defect."""
     import numpy as np
 
-    count = 4 * threads if name == "unsigned-wraparound" else threads
+    count = 4 * threads if name in FOUR_BLOCKS else threads
     if output.shape != (count,) or output.dtype != np.uint32:
         return "unexpected native scalar output storage"
     words = expected(name, inputs, threads)

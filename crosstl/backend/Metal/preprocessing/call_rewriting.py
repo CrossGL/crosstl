@@ -27,6 +27,38 @@ from .support import (
 class MetalCallRewriteMixin:
     """Members of ``MetalPreprocessor``: rewriting of implicit conversions and of member calls on struct receivers."""
 
+    def _indexed_conversion_receiver(
+        self, code, expression, position, source_type, type_aliases
+    ):
+        """An indexed pointer supplies an lvalue with the pointee's qualifiers."""
+        base = IDENTIFIER_RE.match(expression)
+        if base is None or self._subscript_end(expression, base.end()) != len(
+            expression
+        ):
+            return None
+        declaration = self._visible_receiver_declaration_at(
+            code, base.group(), position
+        )
+        if declaration is None:
+            return None
+        end = self._skip_cpp_trivia(code, declaration.declaration_end)
+        if code.startswith("[", end) and not code.startswith("[[", end):
+            return None
+        pointer = self._canonicalize_type_aliases_at(
+            declaration.raw_type_text, type_aliases or {}, declaration.type_position
+        )
+        if (
+            not pointer
+            or self._receiver_contract_from_type_text(pointer, source_type).indirection
+            != "*"
+        ):
+            return None
+        # A trailing const qualifies the pointer, not the element.
+        element = pointer.rpartition("*")[0].strip()
+        if self._pointer_pointee_value_type(f"{element}*") != source_type:
+            return None
+        return self._receiver_contract_from_type_text(element, source_type)
+
     def _try_rewrite_implicit_conversion_call(
         self,
         code: str,
@@ -132,6 +164,14 @@ class MetalCallRewriteMixin:
                     receiver = self._receiver_contract_from_type_text(
                         canonical_receiver, source_type
                     )
+        elif receiver_expression.endswith("]") and any(
+            method.receiver_address_spaces for method in candidates
+        ):
+            # A plain const conversion reads a copy. Only address-qualified
+            # overloads need the space of the indexed element for selection.
+            receiver = self._indexed_conversion_receiver(
+                code, receiver_expression, ident_start, source_type, type_aliases
+            )
         if receiver is None:
             construction = re.match(r"[A-Za-z_]\w*\s*([({])", receiver_expression)
             if construction is not None:

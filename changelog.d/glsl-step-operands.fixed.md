@@ -1,0 +1,1 @@
+GLSL output keeps the width of narrow integer operands after a prefix or postfix increment or decrement. For example, adding two HLSL `int16_t` values with `x++ + y` now wraps at 16 bits before a wider store.

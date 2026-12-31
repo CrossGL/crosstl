@@ -24,6 +24,7 @@ from .hub_types import iter_functions
 
 __all__ = [
     "CXX_SCOPED_TARGETS",
+    "FreeReads",
     "FreshNames",
     "ScopedRenamer",
     "declared_names",
@@ -259,6 +260,23 @@ class ScopedRenamer:
                     self.visit(child, renames)
             elif isinstance(child, A.ASTNode):
                 self.visit(child, renames)
+
+
+class FreeReads(ScopedRenamer):
+    """Find free variable reads, respecting local declarations and keeping called functions intact."""
+
+    def __init__(self, function, aliases):
+        super().__init__(set(), lambda _: False)
+        self.reads = {}
+        names = set(aliases) - {p.name for p in function.parameters or []}
+        if names:
+            self.visit(function.body, dict.fromkeys(names))
+
+    def visit(self, node, renames):
+        if isinstance(node, A.IdentifierNode) and node.name in renames:
+            self.reads.setdefault(node.name, []).append(node)
+        else:
+            super().visit(node, renames)
 
 
 def separate_local_names(program, source, target) -> None:

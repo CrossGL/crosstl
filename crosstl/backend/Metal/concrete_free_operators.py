@@ -17,7 +17,7 @@ import re
 from typing import Any, List, Optional, Set, Tuple
 
 from .free_operator_names import (
-    COMPOUND_OPERATORS,
+    ASSIGNMENT_OPERATORS,
     OPERATOR_HELPER_PREFIX,
     OPERATOR_TOKEN,
     UNARY_OPERATORS,
@@ -132,7 +132,7 @@ def _helper_definition(
     )
     if _DIRECT_OPERATOR_CALL_RE.search(preprocessor._mask_comments_and_literals(body)):
         return None
-    if operator in COMPOUND_OPERATORS:
+    if operator in ASSIGNMENT_OPERATORS:
         value_form = preprocessor._compound_free_operator_value_form(
             return_type, parameters, parameter_types, body
         )

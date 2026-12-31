@@ -42,7 +42,8 @@ def test_integer_spelling_can_be_rebound_between_queries():
     assert converter.expression_metal_type(expression) == "uint2"
     converter.template_type_bindings.clear()
     converter.template_value_bindings.append({"int32_t": "short4"})
-    assert converter.expression_metal_type(expression) == "int4"
+    # The components of two vectors are not promoted to ``int``.
+    assert converter.expression_metal_type(expression) == "short4"
     converter.template_value_bindings.clear()
     converter.metal_enum_arithmetic_types["int32_t"] = "ulong"
     assert converter.expression_metal_type(expression) == "uint64_t"

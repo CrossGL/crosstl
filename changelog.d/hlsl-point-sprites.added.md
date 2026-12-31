@@ -1,0 +1,1 @@
+- HLSL output of fragment shaders that read ``gl_PointCoord`` (Metal's ``[[point_coord]]``): a geometry shader turns each point into two triangles of ``gl_PointSize`` pixels, and the ``crosstl-point-sprites`` record names it and the constant buffer for the size of the viewport.

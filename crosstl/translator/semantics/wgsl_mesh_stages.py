@@ -59,7 +59,12 @@ TASK_PAYLOAD = "wgsl_task_payload"
 _PAYLOAD_ROLES = frozenset({"mesh_payload", "payload"})
 _PER_PRIMITIVE = frozenset({"perprimitive", "perprimitiveext", "perprimitivenv"})
 _INDICES = {1: "point_index", 2: "line_indices", 3: "triangle_indices"}
-_VERTEX_BUILTINS = {"gl_position": "position", "sv_position": "position"}
+_VERTEX_BUILTINS = {
+    "gl_position": "position",
+    "sv_position": "position",
+    "gl_clipdistance": "clip_distances",
+    "sv_clipdistance": "clip_distances",
+}
 _PRIMITIVE_BUILTINS = {
     "gl_primitiveid": "primitive_index",
     "sv_primitiveid": "primitive_index",
@@ -94,19 +99,25 @@ def lower_wgsl_mesh_stages(program, target) -> int:
         if _stage_name(stage) == "fragment"
         for parameter in getattr(stage.entry_point, "parameters", None) or []
     }
-    locations = {}
+    locations, plain_structs = {}, []
     for stage in _stages(program):
         name = _stage_name(stage)
         entry = getattr(stage, "entry_point", None)
         if not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
         if name == "mesh":
-            locations.update(_MeshStage(program, stage, fragment_types).run())
+            mesh = _MeshStage(program, stage, fragment_types)
+            locations.update(mesh.run())
+            plain_structs += mesh.plain_structs
         elif name in _TASK_STAGES:
             _lower_task(program, stage)
         else:
             continue
         changed += 1
+    # Once every mesh stage has read them.
+    for struct in plain_structs:
+        for member in struct.members:
+            member.attributes = []
     _mark_primitive_inputs(program, locations)
     return changed
 
@@ -202,6 +213,7 @@ class _MeshStage:
     def __init__(self, program, stage, fragment_types):
         self.fragment_types = fragment_types
         self.locations = {}
+        self.plain_structs = []
         self.program, self.stage, self.entry = program, stage, stage.entry_point
         self.fresh = FreshNames(program)
         self.structs = {struct.name: struct for struct in iter_structs(program)}
@@ -248,6 +260,21 @@ class _MeshStage:
             for parameter in self.entry.parameters
             if id(parameter) not in outputs
         ]
+        # Naga uses the lane index both to initialize the workgroup output and
+        # to export the mesh. Give both paths the same input. Otherwise each
+        # can introduce its own LocalInvocationIndex in the SPIR-V interface.
+        if not any(
+            _names(parameter)
+            & {"sv_groupindex", "gl_localinvocationindex", "local_invocation_index"}
+            for parameter in self.entry.parameters
+        ):
+            self.entry.parameters.append(
+                A.ParameterNode(
+                    self.fresh("mesh_index"),
+                    A.PrimitiveType("uint"),
+                    attributes=[_attribute("SV_GroupIndex")],
+                )
+            )
         return self.locations
 
     def elements(self, role):
@@ -275,6 +302,9 @@ class _MeshStage:
         users = []
         for member in struct.members:
             context = f"the mesh output member '{struct.name}.{member.name}'"
+            if "builtin" in _names(member):
+                # Another mesh stage of the program has the same structure.
+                continue
             key = (builtin(member) or semantic(member) or "").lower()
             if key in builtins:
                 member.attributes = [_builtin(builtins[key])]
@@ -307,7 +337,7 @@ class _MeshStage:
                 and str(attribute.name) != semantic(member)
             ]
             member.attributes.insert(0, _attribute("location", int_literal(location)))
-            if primitive:
+            if primitive and "per_primitive" not in _names(member):
                 member.attributes.insert(0, _attribute("per_primitive"))
         return set(occupied) | set(locations)
 
@@ -325,8 +355,7 @@ class _MeshStage:
             members += [clone(member) for member in self.per_primitive.members]
             if self.per_primitive.name not in self.fragment_types:
                 # The structure of the source stays the type of whole values.
-                for member in self.per_primitive.members:
-                    member.attributes = []
+                self.plain_structs.append(self.per_primitive)
         primitive = A.StructNode(self.fresh("MeshPrimitiveOutput"), members)
         uint = A.PrimitiveType("uint")
 

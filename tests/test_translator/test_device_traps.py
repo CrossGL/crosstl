@@ -36,6 +36,8 @@ def test_report_the_trapping_entry(tmp_path, suffix, target):
     with pytest.raises(DeviceTrapUnsupportedError) as caught:
         translate(tmp_path, source, suffix, target)
     assert caught.value.kernel == "bad"
+    assert caught.value.other_entry is None
+    assert "specialization" in str(caught.value)
     assert caught.value.code == f"project.translate.{target}-device-trap-unsupported"
     assert caught.value.missing_capabilities == (f"{target}.device-trap",)
 
@@ -141,9 +143,36 @@ def test_only_the_unsupported_specialization_traps(tmp_path, suffix):
     with pytest.raises(DeviceTrapUnsupportedError) as error:
         translate(tmp_path, TEMPLATES, suffix, "vulkan")
     assert error.value.kernel == "scale_24"
+    assert error.value.other_entry == "scale_16"
+    assert "entry_point='scale_16'" in str(error.value)
     code = translate(tmp_path, TEMPLATES, suffix, "vulkan", entry_point="scale_16")
     assert "OpStore" in code and "__trap" not in code
     with pytest.raises(DeviceTrapUnsupportedError) as selected:
         translate(tmp_path, TEMPLATES, suffix, "vulkan", entry_point="scale_24")
     assert selected.value.code == error.value.code
     assert selected.value.kernel == error.value.kernel
+    assert selected.value.other_entry is None
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_trap_diagnostic_skips_other_trapping_kernels(tmp_path, suffix):
+    library = """
+__global__ void bad(int *out) { __trap(); }
+__global__ void also_bad(int *out) { __trap(); }
+__global__ void store(int *out) { out[0] = 17; }
+"""
+    with pytest.raises(DeviceTrapUnsupportedError) as error:
+        translate(tmp_path, library, suffix, "metal")
+    assert error.value.kernel == "bad"
+    assert error.value.other_entry == "store"
+    assert "entry_point='store'" in str(error.value)
+    code = translate(
+        tmp_path, library, suffix, "metal", entry_point=error.value.other_entry
+    )
+    assert "17" in code and "__trap" not in code and "also_bad" not in code
+
+    with pytest.raises(DeviceTrapUnsupportedError) as only_traps:
+        translate(tmp_path, library.split("__global__ void store")[0], suffix, "metal")
+    assert only_traps.value.kernel == "bad"
+    assert only_traps.value.other_entry is None
+    assert "entry_point=" not in str(only_traps.value)

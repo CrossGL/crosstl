@@ -214,5 +214,6 @@ kernel void k(instance_acceleration_structure scene [[buffer(0)]], device float*
     # naga does not evaluate an operand of rayQueryGenerateIntersection that reads memory.
     code = _wgsl(tmp_path, source, ".metal")
     assert re.search(
-        r"let (\w+): f32 = t\[i\];\s*rayQueryGenerateIntersection\(&q, \1\);", code
+        r"let (\w+): f32 = t\[i\];\s*{ let (\w+) = \1; rayQueryGenerateIntersection\(&q, \2\); }",
+        code,
     )

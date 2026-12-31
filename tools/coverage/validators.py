@@ -846,12 +846,40 @@ def naga_source(source: str) -> str:
     return _NAGA_UNIMPLEMENTED.sub("", source)
 
 
-# The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
-# report nothing but the unknown name. naga's view index and early depth test need no directive.
+# Some wgpu extensions need no enable directive. Match an actual storage
+# texture format or access, since r64uint and atomic can also be identifiers.
 _NAGA_EXTENSION = re.compile(
-    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\(",
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)|@early_depth_test\("
+    r"|\btexture_storage_(?:1d|2d|2d_array|3d)\s*<\s*(?:r64uint\s*,|\w+\s*,\s*atomic\s*>)",
     re.M,
 )
+
+
+def _uses_naga_extension(source: str) -> bool:
+    """Ignore extension examples in line comments and nested WGSL block comments."""
+    if "//" not in source and "/*" not in source:
+        return bool(_NAGA_EXTENSION.search(source))
+    pieces = []
+    start = depth = 0
+    line = False
+    for mark in re.finditer(r"//|/\*|\*/|\n", source):
+        token = mark[0]
+        if line:
+            if token == "\n":
+                line, start = False, mark.start()
+        elif depth:
+            if token == "/*":
+                depth += 1
+            elif token == "*/":
+                depth -= 1
+                start = mark.end()
+        elif token in ("//", "/*"):
+            pieces.append(source[start : mark.start()])
+            line = token == "//"
+            depth = int(not line)
+    if not line and not depth:
+        pieces.append(source[start:])
+    return bool(_NAGA_EXTENSION.search(" ".join(pieces)))
 
 
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
@@ -863,7 +891,7 @@ def _wgsl(name: str, source: str, scratch: str) -> Verdict:
     folder.mkdir()
     folder.joinpath(name).write_text(naga_source(source))
     checked = run([*command("naga"), name], str(folder))
-    if not checked.accepted or not command("tint") or _NAGA_EXTENSION.search(source):
+    if not checked.accepted or not command("tint") or _uses_naga_extension(source):
         return checked
     return run([*command("tint"), name], scratch)
 
@@ -894,6 +922,7 @@ def compile_rust(
         (stage == "fragment" and profile in rustgpu.FRAGMENT_FLAGS)
         or (stage == "vertex" and profile in rustgpu.VERTEX_FLAGS)
         or (stage == "geometry" and profile == rustgpu.GEOMETRY_CORE)
+        or (stage == "mesh" and profile == rustgpu.MESH_CORE)
         or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
     ):
         # Avoid declaring unused extensions, including ray tracing. Validate
@@ -915,7 +944,8 @@ def compile_rust(
     compiled = run([*compiler, *flags, *arguments], scratch)
     if not compiled.accepted:
         return compiled
-    return run([*validator, "--target-env", "vulkan1.1", "probe.spv"], scratch)
+    environment = SPIRV_1_4_ENVIRONMENT if stage == "mesh" else SPIRV_ENVIRONMENT
+    return run([*validator, "--target-env", environment, "probe.spv"], scratch)
 
 
 def validate(

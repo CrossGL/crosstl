@@ -13,7 +13,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
 PRELUDE = "#include <metal_stdlib>\nusing namespace metal;\n"
 
@@ -83,16 +82,13 @@ def test_reference_argument_output_compiles(tmp_path, source):
     _compile(tmp_path, _translate(tmp_path, source))
 
 
-def test_widened_program_scope_constant_cannot_bind_a_buffer_reference(tmp_path):
+def test_program_scope_constant_binds_a_buffer_reference(tmp_path):
     source = NARROW.replace("void bump", "constant uchar K = 7;\nvoid bump", 1).replace(
         "bump(out[i], s);", "bump(out[i], K);"
     )
-
-    with pytest.raises(MetalLoweringRefused) as refusal:
-        _translate(tmp_path, source)
-
-    assert refusal.value.code == "project.translate.metal-lowering-unsupported"
-    assert "argument 2 of 'bump' is a program-scope uchar object" in str(refusal.value)
+    output = _translate(tmp_path, source)
+    assert "constant uchar K = " in output and "bump(out_[i], K);" in output
+    _compile(tmp_path, output)
 
 
 def test_a_subscript_that_converts_its_index_is_copied_in_and_out(tmp_path):

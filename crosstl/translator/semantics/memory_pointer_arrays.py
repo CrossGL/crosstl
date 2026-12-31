@@ -28,6 +28,7 @@ from ..codegen.generic_pointer_spaces import function_body_nodes, program_functi
 from .compute_entry_values import _global_names, _unique
 from .hub_types import call_name, type_from_node
 from .memory_places import is_zero_literal, literal_int
+from .pointer_array_sources import name_pointer_array_sources
 from .rewrite import call, child_slots, get_child, is_pure, set_child
 
 __all__ = ["index_pointer_arrays", "is_pointer_array"]
@@ -71,6 +72,7 @@ def index_pointer_arrays(program):
     functions = program_function_nodes(program)
     if not any(_declares_pointer_array(function) for function in functions):
         return
+    name_pointer_array_sources(functions)
     stored = _stored_parameters(functions)
     for function in functions:
         if isinstance(getattr(function, "body", None), A.BlockNode):
@@ -127,12 +129,21 @@ def _stored_parameters(functions):
                 continue
             stores = _stores(list(function_body_nodes(function)), stored)
             for position, parameter in enumerate(function.parameters or []):
-                key = function.name, position
+                key = *_key(function), position
                 if key not in stored and parameter.name in stores:
                     if is_pointer_array(parameter.param_type):
                         stored.add(key)
                         changed = True
     return stored
+
+
+def _key(function):
+    """What tells ``function`` from its overloads: they may share its name."""
+    return function.name, len(function.parameters or [])
+
+
+def _call_key(node):
+    return call_name(node), len(node.arguments or [])
 
 
 def _stores(nodes, stored):
@@ -145,7 +156,7 @@ def _stores(nodes, stored):
             stores[_place(node.operand)[0]] = position
         elif isinstance(node, A.FunctionCallNode):
             for index, argument in enumerate(node.arguments or []):
-                if (call_name(node), index) in stored:
+                if (*_call_key(node), index) in stored:
                     stores[_place(argument)[0]] = position
     return stores
 
@@ -398,6 +409,7 @@ class _Array:
         self.sizes = _sizes(declared)
         self.depth = len(self.sizes)
         self.stores, self.pointers, self.targets = [], [], set()
+        self.relative = []
         self.updates = []
         self.cast = self.base = self.memory = self.offsets = None
         self.known = self.pairs = False
@@ -445,16 +457,33 @@ class _Array:
         if self.declaration.initial_value is not None or not self.stores:
             return False
         fixed = {**self.owner.fixed, **self._variables()}
-        self.pointers = [_split(store.value, fixed) for store in self.stores]
-        if any(
-            store.operator != "=" or pointer is None
-            for store, pointer in zip(self.stores, self.pointers)
+        # ``p[k] = p[k - 1] + n`` points where another element does, and ``n`` elements further.
+        place = (self.name, self.depth)
+        self.relative = [
+            store for store in self.stores if _place(_terms(store.value)[0]) == place
+        ]
+        own = [store for store in self.stores if store not in self.relative]
+        self.pointers = [_split(store.value, fixed) for store in own]
+        if (
+            not own
+            or None in self.pointers
+            or any(store.operator != "=" for store in self.stores)
         ):
             return False
         first = repr(self.pointers[0][:2])
         if any(repr(pointer[:2]) != first for pointer in self.pointers[1:]):
             return False
         self.cast, self.base = self.pointers[0][:2]
+        if self.relative and (
+            self.cast is not None or any(step for *_pointer, step in self.pointers)
+        ):
+            return False
+        self.stores = [*own, *self.relative]
+        for store in self.relative:
+            element, offset = _terms(store.value)
+            if offset is not None:
+                offset = A.BinaryOpNode(element, "+", offset)
+            self.pointers.append((None, self.base, offset or element, None))
         if (
             self.cast is not None
             and not self.passes
@@ -502,12 +531,15 @@ class _Array:
     def take_form(self, source):
         self.cast, self.memory, self.known = source.cast, source.memory, True
         self.pairs |= bool(self.updates) and self.cast is not None
-        if self.sizes[0] is None:
-            self.sizes = source.sizes
+        if literal_int(self.sizes[0]) is None:
+            self.sizes = (
+                source.sizes
+            )  # A parameter is a pointer to the array, whatever size it names.
 
     def write_values(self):
         """Write the declaration of a local array and the stores."""
         self.targets = {id(store.target) for store in (*self.stores, *self.updates)}
+        self.targets |= {id(_terms(store.value)[0]) for store in self.relative}
         for update in self.updates:
             set_child(update, "value", None, call("int", [update.value]))
         for store, (_cast, _base, offset, step) in zip(self.stores, self.pointers):
@@ -539,7 +571,7 @@ class _Array:
             if str(qualifier).lower() not in ("inout", "out", "in")
         ]
         position = self.owner.parameters.index(self.declaration)
-        moved = (self.owner.name, position) in self.owner.stored
+        moved = (*_key(self.owner), position) in self.owner.stored
         return [
             A.ParameterNode(self.base.name, pointer, qualifiers=qualifiers),
             A.ParameterNode(
@@ -577,26 +609,26 @@ class _Array:
 
 def _settle(functions):
     """Keep the arrays that every function they reach can take as offsets, and give the parameters their form."""
-    by_name = {}
+    by_key = {}
     for function in functions:
-        by_name.setdefault(function.name, []).append(function)
+        by_key.setdefault(_key(function), []).append(function)
     callers = {}
     for function in functions:
         for node in function.calls:
-            callers.setdefault(call_name(node), []).append((function, node))
+            callers.setdefault(_call_key(node), []).append((function, node))
 
     def given(array):
         """The arrays that the calls pass for the parameter ``array``; ``None`` for anything else."""
         position = array.owner.parameters.index(array.declaration)
         return [
             dict(function.passed(node)).get(position)
-            for function, node in callers.get(array.owner.name, [])
+            for function, node in callers.get(_key(array.owner), [])
         ]
 
     def taken(array):
         """The parameters that ``array`` is passed for; ``None`` for one that stays an array of pointers."""
         for node, position in array.passes:
-            named = by_name.get(call_name(node), [])
+            named = by_key.get(_call_key(node), [])
             parameters = named[0].parameters if len(named) == 1 else []
             if position >= len(parameters):
                 yield None
@@ -619,7 +651,7 @@ def _settle(functions):
         return (
             not sources
             or None in sources
-            or len(by_name[array.owner.name]) != 1
+            or len(by_key[_key(array.owner)]) != 1
             or (array.known and any(form != array.form() for form in forms))
         )
 

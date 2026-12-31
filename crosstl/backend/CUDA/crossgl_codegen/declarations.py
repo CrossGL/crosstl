@@ -3,7 +3,7 @@
 import re
 
 from ...device_globals import device_memory_declaration, is_device_memory
-from ...namespace_constants import is_c_family_namespace_constant
+from ...namespace_constants import evaluated_functions, is_c_family_namespace_constant
 from ..array_extents import (
     declare_enumerators,
     integral_constant_declaration_value,
@@ -370,7 +370,9 @@ class CudaImportDeclarationMixin:
         from device code; a mutable global would become a host variable.
         """
         return self.namespace_scope_variable and is_c_family_namespace_constant(
-            node, self.namespace_constant_names
+            node,
+            self.namespace_constant_names,
+            evaluated_functions(self.integer_constants.functions),
         )
 
     def push_packed_argument_scope(self):

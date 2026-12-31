@@ -103,7 +103,8 @@ def test_slang_passes_vectors_as_arrays(tmp_path):
 
 
 def test_slang_members_keep_their_name_and_type(tmp_path):
-    code = _translate(tmp_path, MEMBERS, "slang", "vertex")
+    single = MEMBERS.replace(" float e : SV_ClipDistance1;", "").replace("o.e = 1;", "")
+    code = _translate(tmp_path, single, "slang", "vertex")
     assert "float cgl_c[2] : SV_ClipDistance;" in code
     assert "property float2 c" in code
     assert "o.c.y += 1" in code

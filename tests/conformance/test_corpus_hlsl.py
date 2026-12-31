@@ -77,3 +77,31 @@ def test_dxc_rejects_a_missing_semantic_only_on_the_second_entry(
     assert run.classify({"status": "translated"}, bad, artifact, "hlsl") == "invalid"
     assert f" -E {entry} " in bad["commands"][-1]
     assert "semantic" in bad["log"].lower()
+
+
+@pytest.mark.parametrize(
+    "source,names",
+    [
+        ("[numthreads(32, 8, 1)] void CSMain() {}", ["CSMain"]),
+        ('[shader("compute")] [numthreads(1, 1, 1)] void build() {}', ["build"]),
+        ("[numthreads(4, 1, 1)] void main() {}", ["main"]),
+        (
+            "[numthreads(4, 1, 1)] void CSMain() {}\n"
+            "[numthreads(4, 1, 1)] void CSMain_2() {}",
+            ["CSMain", "CSMain_2"],
+        ),
+        ("void main() {}", ["main"]),
+        ("// [numthreads(32, 8, 1)] void CSMain() {}\nvoid helper() {}", []),
+    ],
+)
+def test_compute_attributes_and_names_count_each_entry_once(source, names):
+    stages = ("compute",)
+    assert checks.hlsl_entries(source, stages) == [(name, "compute") for name in names]
+    assert checks.count_entries(source, "hlsl", stages=stages) == len(names)
+    assert checks.count_entries(source, "hlsl") == len(names)
+
+
+def test_a_library_without_a_selected_stage_cannot_claim_a_bare_main():
+    source = "void main() {}"
+    assert checks.hlsl_entries(source, STAGES) == []
+    assert checks.count_entries(source, "hlsl", stages=STAGES) == 0

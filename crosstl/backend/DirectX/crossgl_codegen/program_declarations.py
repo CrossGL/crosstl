@@ -537,6 +537,8 @@ class ProgramDeclarationMixin:
                 "image",
                 "iimage",
                 "uimage",
+                "i64image",
+                "u64image",
                 "feedbackTexture",
             )
         )

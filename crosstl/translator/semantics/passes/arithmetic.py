@@ -14,6 +14,7 @@ from ..atomics_ahead import run_atomics_ahead
 from ..barriers_in_branches import share_barriers_in_branches
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
+from ..block_matrix_orders import drop_orders_without_memory
 from ..bool_storage import legalize_bool_storage
 from ..builtin_definitions import define_builtin_functions
 from ..compound_conversions import write_compound_conversions
@@ -25,6 +26,7 @@ from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..literal_arguments import type_literal_arguments
+from ..logical_wave_operations import write_logical_wave_operations
 from ..lower import Lowerer
 from ..metal_double_calls import drop_unused_double_overloads
 from ..metal_double_copies import copy_double_words
@@ -46,6 +48,7 @@ from ..small_float_conversions import write_small_float_conversions
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
+from ..transposed_products import multiply_before_transposing
 from ..unroll_sizes import limit_unrolling
 from ..unsigned_promotion import promote_unsigned_operands
 from ..unwritten_references import pass_unwritten_references_by_value
@@ -75,6 +78,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part(*WAVE_WORDS):
         lower_partitioned_wave_operations(program, report.target)
         lower_wave_rotations(program, report.target)
+        write_logical_wave_operations(program, report.target)
         move_wide_lanes_as_words(program, report.target)
     widen_mixed_operands(program)
     write_compound_conversions(program, report.source, report.target)
@@ -136,6 +140,9 @@ def run(program, report, entry_point=None) -> None:
         drop_value_volatile(program, report.target, report.source)
     if report.may_use_part("atomic"):
         run_atomics_ahead(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        multiply_before_transposing(program, report.target)
+        drop_orders_without_memory(program, report.target)
     if report.may_use(("unroll",)):
         limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.

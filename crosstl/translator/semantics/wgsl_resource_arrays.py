@@ -4,8 +4,9 @@ A WGSL array holds plain values only, so ``Texture2D t[4]`` is four variables wi
 declares those variables for sampled textures and reads an element with a constant index.
 :func:`lower_resource_arrays` does the rest:
 
-* an array of storage images becomes one variable per element, ``image2D slots[2]`` becoming ``slots_0`` and
-  ``slots_1``. The first keeps the binding of the array, and the generator gives the others the next free ones;
+* an array of storage images or multisampled textures becomes one variable per element, ``image2D slots[2]`` becoming
+  ``slots_0`` and ``slots_1``. The first keeps the binding of the array, and the generator gives the others the next
+  free ones;
 * an array of buffers becomes one variable per element as well, after :mod:`glsl_es_block_arrays` has written the
   elements chosen at run time;
 * a call that takes an element chosen at run time, ``textureLod(t[k], s, uv, 0)``, calls a function that chooses the
@@ -81,9 +82,13 @@ def _children(node):
 
 
 def _needs_variables(node):
-    """Whether the generator cannot declare an array of the type ``node`` itself: a storage image or a sampler."""
+    """Whether the generator can't declare an array of ``node`` itself: a storage image, multisampled texture, sampler."""
     name = str(getattr(node, "name", "") or "").lower()
-    return name.startswith(("image", "iimage", "uimage")) or name in _SAMPLERS
+    return (
+        name.startswith(("image", "iimage", "uimage"))
+        or name.endswith("2dms")
+        or name in _SAMPLERS
+    )
 
 
 def _is_buffer(variable):

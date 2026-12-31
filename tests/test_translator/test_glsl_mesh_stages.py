@@ -16,7 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 from crosstl.translator.codegen.opengl_values import OpenGLWorkgroupSizeError
 from crosstl.translator.diagnostics import CODE_PREFIX
 from crosstl.translator.refusals import DirectXRefusal
@@ -398,15 +397,20 @@ def test_constructs_without_an_entry_parameter_form_are_refused(
         _translate(tmp_path, source, name, "directx")
     assert raised.value.reason_code == reason
     assert raised.value.code == f"{CODE_PREFIX}glsl-mesh-stage-unsupported"
-    if reason != "num-work-groups":
+    # Metal has the point size of a mesh vertex.
+    if reason not in ("num-work-groups", "output-read") and (
+        "gl_PointSize" not in source
+    ):
         with pytest.raises(GlslMeshStageUnsupportedError):
             _translate(tmp_path, source, name, "metal")
 
 
-def test_metal_refuses_component_writes_of_mesh_outputs(tmp_path):
-    with pytest.raises(GlslMeshStageUnsupportedError) as raised:
-        _translate(tmp_path, _mesh("color[1].y = 1.0;"), "a.mesh", "metal")
-    assert raised.value.reason_code == "output-component-write"
+def test_metal_reads_and_writes_parts_of_mesh_outputs(tmp_path):
+    source = _mesh("color[1] = vec3(0.5); color[1].y = 1.0; color[1] *= 2.0;")
+    code = _flat(_translate(tmp_path, source, "a.mesh", "metal"))
+    assert "mesh_vertex.color.y = 1.0; mesh_vertex.color *= 2.0;" in code
+    assert "_crossglMeshOut.set_vertex(1, mesh_vertex);" in code
+    _metal(tmp_path, code, "parts")
 
 
 HLSL_MESH = """struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; float3 c : COLOR0; };
@@ -429,11 +433,11 @@ def test_metal_mesh_vertex_members_link_by_user_keys(tmp_path):
     _metal(tmp_path, code, "hlsl_mesh")
 
 
-def test_metal_refuses_component_writes_of_hlsl_mesh_outputs(tmp_path):
+def test_metal_writes_components_of_hlsl_mesh_outputs(tmp_path):
     source = HLSL_MESH.replace("v[0].uv = float2(0, 0);", "v[0].uv.x = 1.0;")
-    with pytest.raises(MetalLoweringRefused) as raised:
-        _translate(tmp_path, source, "mesh.hlsl", "metal")
-    assert "component writes of an output member" in str(raised.value)
+    code = _flat(_translate(tmp_path, source, "mesh.hlsl", "metal"))
+    assert "mesh_vertex.uv.x = 1.0;" in code
+    _metal(tmp_path, code, "hlsl_parts")
 
 
 def test_a_payload_store_before_the_dispatch_is_kept(tmp_path):

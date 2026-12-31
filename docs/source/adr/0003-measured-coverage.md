@@ -127,12 +127,76 @@ independently computes the small quotient and remainder, adding 16 only for a
 negative signed input. A raster row without a repeated sample keeps its original
 inputs.
 
+For unsigned shifts, the compute hosts replace repeated operands with values
+that exercise bits 29 and 30 separately and together. Those bits shift out
+to the left and change the low bits of the right shift. A fourth operand
+makes the combined answer reach 2²⁴. Every result remains exact in binary32.
+The host computes both contributions with division and modular arithmetic
+before accepting a native reference. The WebGL ramp has no duplicates and
+keeps all sixteen original values.
+
+The integer-to-float probe adds two terms. For an input k from 0 through 15,
+they are half the signed value of k − 8 and the unsigned value of k.
+On compute hosts two repeated inputs become −512 and −2³⁰ so that the
+unsigned conversion sees bit 31. For those inputs the shader omits the
+subtraction, keeping both conversions and their sum exact in binary32.
+The host checks each word against 1.5k + 2³² for negative inputs and
+1.5k − 4 for the original ramp.
+
+The signed-to-unsigned probe subtracts 8 before converting to unsigned,
+then casts that value back to signed. On compute hosts the 64 lanes include
+all inputs from 0 through 15 and the first operands outside each end of the
+signed 8-, 16- and 24-bit ranges. Only duplicate inputs change. The host
+expects the original input plus the high nibble of the unsigned value.
+Both terms and their sum are exact in binary32. The 16 distinct WebGL
+inputs stay unchanged.
+
+Chained assignment keeps the original weighted sum. Its high bit now
+requires both integer destinations to agree and both vector destinations
+to contain the expected two components. Equal but incorrect vectors fail
+this check. For input s, the scalar terms contribute 2s, 2s + 1, 4s + 2
+and s + 1 with weights 1, 32, 1024 and 65536. Including the 2²¹ check,
+the host independently expects 69698s + 2164768, exact in binary32 for
+all sixteen inputs.
+
+Integer literal limits retain the four shifted fields and the signed cast
+of 0xfffffff0. The shifts alone lose low bits. Comparing the four original
+integers with values built from smaller parts adds 2²² on any mismatch.
+The host expects 131072s − 1972097, exact for every input from 0 to 15.
+
+Unsigned vector arithmetic retains the high byte of the second component
+of the quotient and remainder sum. A mismatch in any bit of the wrapped
+product plus two or that component adds 2²². Their expected values are
+4294967295 and 613566756. The host independently checks the original sum.
+
 Unsigned wraparound reads the full sum, product and difference through four
 exact 24-bit integers. The first component preserves the old answer on all
 sixteen inputs. The remaining components expose the low 24 bits of each of
 the product and difference, and the remaining high bits. The compute rows
 use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
 input. The host computes each result modulo 2³² before checking every word.
+
+Unsigned negation keeps the original summary, including the equality of
+the first negation and the complement plus one. The summary misses the
+middle 24 bits of the second negation and matching errors in the equality
+operands. Three more words expose the low 24 bits of each negation and both
+upper bytes. The host checks the full results of −k and 4 − k modulo 2³²
+in four compute blocks or four WebGL channels, using the original inputs.
+
+Unsigned float conversion keeps its original summary of the high bits,
+fractional truncation and the comparison against 2³¹. The first conversion
+uses multiples of 2²⁸ and the unsigned addition wraps at 2³². Two more
+words check that every bit omitted from the two integers is zero. A fourth
+word checks the entire conversion back to binary32. All sixteen values
+are exactly representable. The host checks the same four results in
+compute buffers and WebGL pixels.
+
+The bitwise logic probe also returns four values. The first is the original
+sum of the OR and the complement. That sum alone hides changes to the upper
+bits and one bit of the AND. The three remaining values expose the AND,
+XOR and OR independently. The host derives all four from the input digits.
+Compute hosts use repeated lanes for signed values near ±2²³, keeping all
+previous distinct inputs and exact results. WebGL retains its sixteen pixels.
 
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
@@ -348,6 +412,18 @@ If the translation omits the required synchronization, the checker withholds dis
 A verified native exchange can establish the defect, but the pair earns no execution count.
 An unrecognized memory layout or control flow leaves the comparison unmeasured.
 
+Direct HLSL and Slang probes of `GroupMemoryBarrier`, `DeviceMemoryBarrier` and
+`AllMemoryBarrier` run one invocation per workgroup. Each invocation writes zero
+to its own output word. That value alone cannot reveal a missing fence.
+Before dispatch the checker follows the entry to the store in the SPIR-V sent
+to lavapipe or the signed HLSL DXIL sent to WARP. The native operation must
+order the requested memory. The translation may provide stronger ordering
+or use separate fences for shared and device memory. A missing or weaker
+translated fence is reported only after the native marker, input and guards
+pass. The withheld translation earns no execution count. An unverified
+reference leaves the comparison unmeasured. These checks establish instruction
+ordering and the marker values without relying on a race between invocations.
+
 When a feature runs on several devices and at least one comparison fails,
 `runtime_verdicts` records the diagnostic or explicit success for each measured
 device. One feature still contributes one verdict to the score. An independent
@@ -503,9 +579,11 @@ constant for both observable shaders.
 For structure selection the CrossGL input to the output row keeps both ternary
 expressions. Its WebGL reference selects the same whole structures with branches.
 The host checks the selected fields, the updated copy and the unchanged original.
-An input row still draws the original WebGL source. If the browser rejects its
-structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
-probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+For the direct input row, WebGL 2 disallows a structure as the result of a
+conditional expression. Each arm assigns the whole structure and yields a
+scalar member. Both conditions, the copy and its writeback remain observable.
+The pair matrix and IR comparisons keep the original probe shapes.
+Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
 overloads translated to desktop GLSL or GLSL ES,
@@ -731,7 +809,7 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 `vulkan-lavapipe-to-opencl-pocl` compares scalar operators, control flow and
-types in desktop GLSL 4.60, HLSL, Slang, WGSL and Rust with their generated
+types in desktop GLSL 4.60, HLSL, Slang, WGSL, Rust and SPIR-V with their generated
 OpenCL C kernels. glslang, DXC, slangc, naga and rust-gpu each receive the original compute shader
 with its declared workgroup size and storage bindings intact. The Vulkan
 conformance worker validates and dispatches each SPIR-V module on lavapipe in
@@ -740,8 +818,18 @@ the OpenCL buffer arguments must retain their source names, positional order
 and scalar types. Rust inputs must be immutable storage slices translated to
 pointers to constant elements. Only the output slice is mutable. The scheduled
 matrix uses the installed rust-gpu compiler and its normal compute profile.
+For SPIR-V inputs, the original GLSL establishes that each invocation owns its
+storage addresses. The host validates and runs the exact module handed to
+the importer. The set-zero bindings determine the inputs and output, while
+the module’s storage variable declarations determine the order of kernel
+arguments. For example, a shader that declares binding 1 before binding 0
+can have the output as its first OpenCL argument. Neither value comparisons
+nor readback guards depend on guessing the order from the generated writes.
 An absent compiler or an unverified layout leaves the pair unmeasured.
-All storage accesses must use the invocation's own index. The host checks every result word against an
+All storage accesses must belong to the current invocation. The unsigned
+wraparound probe stores four exact words per lane at offsets 0, 64, 128 and
+192 on its 64-lane grid. Both the Vulkan and desktop GLSL routes verify all
+256 words before checking the output guard. The host checks every result word against an
 independent calculation before dispatching the translation on PoCL with
 the same inputs. Both devices must preserve the inputs and trailing guards.
 A missing reference or a disagreement with the independent calculation

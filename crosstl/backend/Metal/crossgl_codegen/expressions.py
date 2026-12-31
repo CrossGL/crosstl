@@ -318,6 +318,12 @@ class MetalExpressionMixin:
         if getattr(expr, "is_braced_constructor", False) and expr.args:
             initializer = expr.args[0]
             if isinstance(initializer, InitializerListNode):
+                if not initializer.elements and (
+                    self.metal_constructor_result_type(expr.name)
+                    in self.struct_member_types
+                ):
+                    # `T{}` as an argument has the type that chooses among the overloads.
+                    return f"{self.map_type(expr.name)}()"
                 return self.generate_initializer_list(initializer, is_main, expr.name)
         sizeof_value = self.render_metal_sizeof_expression(expr)
         if sizeof_value is not None:
@@ -588,14 +594,14 @@ class MetalExpressionMixin:
         if resource_size_expr is not None:
             return resource_size_expr
         if method == "get_num_mip_levels":
-            return f"textureQueryLevels({obj})"
+            return f"uint(textureQueryLevels({obj}))"
         if method == "get_num_samples":
             samples_function = (
                 "imageSamples"
                 if self.is_storage_image_expression(expr.object)
                 else "textureSamples"
             )
-            return f"{samples_function}({obj})"
+            return f"uint({samples_function}({obj}))"
         level_query = self.texture_level_query_call(
             obj, expr.object, method, expr.args, is_main
         )

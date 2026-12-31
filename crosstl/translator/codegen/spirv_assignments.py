@@ -25,6 +25,7 @@ from .pointer_reinterpret import PointerReinterpretationError
 from .spirv_bfloat16_constants import bfloat16_constant_bits
 from .spirv_constant_folding import spirv_folded_constant
 from .spirv_constant_matrices import constant_matrix_constructor
+from .spirv_module_constants import module_constant_value
 from .spirv_pointer_rebinding import rebind_storage_pointer_alias
 from .spirv_single_evaluation import evaluate_subscript_index, evaluates_in_order
 from .spirv_specialization_conversions import specialization_constituent
@@ -257,6 +258,9 @@ class SpirvAssignmentMixin:
     ) -> Optional[SpirvId]:
         if isinstance(expr, ArrayLiteralNode):
             return self.process_array_literal(expr, target_type, constant=True)
+        named = module_constant_value(self, expr)
+        if named is not None:
+            return named
 
         vector_list = self.process_vector_list_constructor(expr, constant=True)
         if vector_list is not None:
@@ -301,10 +305,10 @@ class SpirvAssignmentMixin:
             if matrix_constant is not None:
                 return matrix_constant
 
-            vector_type = target_type
-            if vector_type is None and isinstance(callee_name, str):
+            vector_type = None
+            if isinstance(callee_name, str):
                 if self.vector_component_type_and_count(callee_name) is not None:
-                    vector_type = self.map_crossgl_type(callee_name)
+                    vector_type = target_type or self.map_crossgl_type(callee_name)
 
             if vector_type is not None:
                 vector_info = self.vector_type_info_from_type(vector_type)

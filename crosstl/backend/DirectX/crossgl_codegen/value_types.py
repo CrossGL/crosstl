@@ -256,12 +256,23 @@ class ValueTypeMixin:
         member_array_dims = self.expression_struct_member_array_dims(expr)
         if member_array_dims is not None:
             return member_array_dims
+        if self._names_components(expr):
+            return 0
         name = self.expression_base_name(expr)
         if not name:
             return 0
         if name in self.current_resource_array_dims:
             return self.current_resource_array_dims[name]
         return self.global_resource_array_dims.get(name, 0)
+
+    def _names_components(self, expr):
+        """Whether ``expr`` is ``values[i].xy``, or an element of it: the extents of ``values`` are not its own."""
+        while isinstance(expr, ArrayAccessNode):
+            expr = expr.array
+        if not isinstance(expr, MemberAccessNode):
+            return False
+        owner = self.member_owner_type(self.expression_value_raw_type(expr.object))
+        return self.vector_swizzle_raw_type(owner, expr.member) is not None
 
     def expression_struct_member_array_dims(self, expr):
         while isinstance(expr, ArrayAccessNode):

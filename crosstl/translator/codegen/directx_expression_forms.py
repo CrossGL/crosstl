@@ -40,6 +40,7 @@ from .hlsl_wave_extended import (
 )
 from .hlsl_word_views import refuse_hlsl_view_write
 from .selected_operands import computes_with_selection
+from .signed_input_reads import plain_signed_input
 from .storage_image_texels import (
     image_load_swizzle_extent,
 )
@@ -601,7 +602,7 @@ class DirectXExpressionFormMixin:
             array = self.generate_expression_with_expected(array_expr, None)
         else:
             array = self.generate_expression(array_expr)
-        index = self.generate_expression(index_expr)
+        index = plain_signed_input(index_expr, self.generate_expression(index_expr))
         index = self.hlsl_resource_pointer_offset_index(array, index, array_expr)
         index = self.hlsl_resource_index_expression(
             array_expr,

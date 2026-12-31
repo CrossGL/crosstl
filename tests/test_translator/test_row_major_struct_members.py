@@ -211,10 +211,11 @@ def _translate_cgl(tmp_path, source, backend):
 
 def test_buffer_block_copies_reach_the_byte_address_loads(tmp_path):
     # The copy stores its matrices transposed (row_major_members.py): CrossGL mat2x3 is HLSL float3x2, and its
-    # row-major copy is declared float2x3 and read back through transpose.
+    # row-major copy is declared float2x3, so the rows that are read make the matrix.
     code = _flat(_translate_cgl(tmp_path, BUFFER, "directx"))
     assert "struct Inner_row_major { float2x3 n; };" in code, code
-    assert "transpose(transpose(" in code, code
+    rows = ", ".join(f"asfloat(src.Load2({offset}))" for offset in (80, 88, 96))
+    assert f"float3x2({rows})" in code, code
 
 
 @pytest.mark.parametrize("backend", ["vulkan", "metal", "slang"])

@@ -1,0 +1,1 @@
+Functions of HLSL and Slang that change a row or an element of a matrix, such as `normalizeRow(m[i])`, `swap(m[0], m[2])` or `modf(v, m[1])`, translate to every target. They were refused, or the output was invalid. `sincos` with rows as its results and `modf` with a column in Slang output had the same fault.

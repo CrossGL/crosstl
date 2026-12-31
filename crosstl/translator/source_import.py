@@ -68,7 +68,7 @@ def imported_crossgl(
             importer.target = target
         if kernel_target is not None:
             importer.whole_program_target = kernel_target
-        lower_default_arguments(program)
+        lower_default_arguments(program, source_spec.name)
         return importer.generate(program)
 
     if not _STORES:

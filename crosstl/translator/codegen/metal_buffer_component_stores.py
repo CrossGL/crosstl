@@ -183,10 +183,8 @@ def metal_buffer_component_store(codegen, target, rhs, op):
         sources = [f"({rhs})"]
     else:
         temp = codegen.next_metal_temp_variable("component_store")
-        # The temporary holds the value in the vector the generator computes the member's type in (narrow
-        # integers widen to int or uint), and each component narrows as it is stored.
-        carrier = re.sub(r"[234]$", "", access["metal_type"])
-        lines.append(f"{carrier}{len(offsets)} {temp} = {rhs}")
+        scalar = re.sub(r"[234]$", "", access["metal_type"])
+        lines.append(f"{scalar}{len(offsets)} {temp} = {rhs}")
         sources = [f"{temp}.{'xyzw'[position]}" for position in range(len(offsets))]
     for offset, source in zip(offsets, sources):
         if binary_op is not None:

@@ -89,6 +89,53 @@ def test_read_only_buffers(tmp_path):
     assert "items[i].elements[3].p + items[i + 1].elements[4].w" in metal
 
 
+@pytest.mark.parametrize(
+    ("resource", "read", "element"),
+    [
+        ("StructuredBuffer", "buffer_load(items[add(i)], 3)", 3),
+        ("ConstantBuffer", "items[add(i)]", 0),
+    ],
+)
+def test_helper_names_do_not_hide_the_array_at_its_call(
+    tmp_path, resource, read, element
+):
+    metal = _translate(
+        tmp_path,
+        _shader(
+            f"{resource}<V> items[] @binding(2);",
+            f"return {read}.p;",
+            """int add(int items) {
+                int items_1 = 2;
+                { int items = 3; items_1 += items; }
+                return items + items_1;
+            }""",
+        ),
+    )
+    assert "const device items_slot* items [[buffer(2)]]" in metal
+    assert "int add(int items_2)" in metal
+    assert "int items_3 = 3; items_1 += items_3;" in metal
+    assert "return items_2 + items_1;" in metal
+    assert f"return items[add(i)].elements[{element}].p;" in metal
+
+
+def test_after_a_nested_local_the_write_goes_to_the_buffer_array(tmp_path):
+    metal = _translate(
+        tmp_path,
+        """RWStructuredBuffer<uint> items[] : register(u2);
+        float4 main(nointerpolation int i : TEXCOORD0) : SV_Target {
+            uint old = items[i][0];
+            { uint items = old; old += items; }
+            items[i][1] = old;
+            return float4(float(items[i][1]), 0.0f, 0.0f, 0.0f);
+        }""",
+        "hlsl",
+    )
+    assert "device items_slot* items [[buffer(2)]]" in metal
+    assert "uint old = items[i].elements[0];" in metal
+    assert "uint items_1 = old; old += items_1;" in metal
+    assert "items[i].elements[1] = old;" in metal
+
+
 def test_written_buffers(tmp_path):
     metal = _translate(
         tmp_path,
@@ -146,8 +193,16 @@ def test_a_bounded_index_keeps_the_sized_array(tmp_path):
             "return vec4(float(items[i][0]));",
             "",
         ),
+        (
+            "RWStructuredBuffer<uint> items[] @binding(0);",
+            "return vec4(float(first(items, i)));",
+            """uint first(RWStructuredBuffer<uint> b[], int k) {
+                { int items = k; k = items; }
+                return b[k][0];
+            }""",
+        ),
     ],
-    ids=["passed-whole", "coherent"],
+    ids=["passed-whole", "coherent", "passed-whole-with-shadow"],
 )
 def test_other_uses_are_refused(tmp_path, resources, body, function):
     with pytest.raises(ResourceArrayIndexUnboundedError, match="declare the array"):

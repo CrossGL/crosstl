@@ -1,0 +1,2 @@
+- HLSL fragment shaders using `GetAttributeAtVertex` keep the original vector and varying semantic when the vertex shader writes the same structure inside its output. A nested `SV_ShadingRate` written by the vertex shader is no longer silently replaced by a fixed rate.
+- GLSL output enables the fragment barycentric extension for `pervertexEXT` inputs even when the shader only reads attributes at vertices and never requests barycentric weights.

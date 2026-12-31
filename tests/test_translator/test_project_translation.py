@@ -9475,20 +9475,20 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
             using namespace metal;
 
             void select_row(
-                device atomic_uint* input,
-                device atomic_uint* other,
+                device atomic_ulong* input,
+                device atomic_ulong* other,
                 int selected) {
-              device atomic_uint* rows[2];
+              device atomic_ulong* rows[2];
               for (int i = 0; i < 2; ++i) {
                 rows[i] = i == 0 ? input : other;
               }
-              atomic_fetch_add_explicit(rows[selected], 1, memory_order_relaxed);
+              atomic_max_explicit(rows[selected], 1ul, memory_order_relaxed);
             }
 
             kernel void pointer_array(
-                device atomic_uint* input [[buffer(0)]],
+                device atomic_ulong* input [[buffer(0)]],
                 constant int& selected [[buffer(2)]],
-                device atomic_uint* other [[buffer(3)]]) {
+                device atomic_ulong* other [[buffer(3)]]) {
               select_row(input, other, selected);
             }
             """).strip(),
@@ -9667,14 +9667,19 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
     (repo / "dynamic_workgroup_pointer.cgl").write_text(
         textwrap.dedent("""
             shader DynamicWorkgroupPointerBacking {
+                void reset(threadgroup atomic_ulong values[8]) {
+                    atomicExchange(values[0], 0ul);
+                }
+
                 compute {
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
-                        threadgroup atomic_uint left;
-                        threadgroup atomic_uint right[8];
-                        threadgroup atomic_uint* selected = (lid == 0u) ? &left : right;
-                        atomicAdd(selected[0], 1u);
+                        threadgroup atomic_ulong left;
+                        threadgroup atomic_ulong right[8];
+                        reset(right);
+                        threadgroup atomic_ulong* selected = (lid == 0u) ? &left : right;
+                        atomicMax(selected[0], 1ul);
                     }
                 }
             }
@@ -10539,7 +10544,7 @@ def test_translate_project_lowers_glsl_vertex_index_for_graphics_targets(tmp_pat
 
     assert "SV_VertexID" in directx
     assert "gl_VertexIndex" in directx
-    assert "__crossgl_uint_to_float1(gl_VertexIndex)" in directx
+    assert "float(int(gl_VertexIndex))" in directx
     assert "gl_VertexID" not in directx
 
 
@@ -50858,8 +50863,8 @@ def test_metal_materialization_reuses_defaulted_zero_argument_helper(tmp_path):
         }
 
         [[kernel]] void launch(device uint* out [[buffer(0)]]) {
-            constexpr int explicit_bytes = get_bytes_per_pack<8>();
-            constexpr int default_bytes = get_bytes_per_pack();
+            int explicit_bytes = get_bytes_per_pack<8>();
+            int default_bytes = get_bytes_per_pack();
             out[0] = explicit_bytes + default_bytes;
         }
         """).strip()
@@ -52347,7 +52352,7 @@ def test_translate_project_metal_implicit_type_environment_budget_diagnostic(
 
             [project.source_options.metal]
             max_template_specializations = 4
-            max_template_materialization_work = 3
+            max_template_materialization_work = 2
             """).strip(),
         encoding="utf-8",
     )
@@ -52378,7 +52383,7 @@ def test_translate_project_metal_implicit_type_environment_budget_diagnostic(
     assert "template materialization work budget exceeded" in artifact["error"].lower()
     assert "implicit-template-materialization/type-environment" in artifact["error"]
     assert (
-        "limit 3 from "
+        "limit 2 from "
         "project.source_options.metal.max_template_materialization_work" in artifact[
             "error"
         ]
@@ -52402,10 +52407,10 @@ def test_translate_project_metal_implicit_type_environment_budget_diagnostic(
     detail = diagnostic["details"]["templateMaterialization"]
     assert detail["accounting"] == {
         "reachableSpecializationCount": 0,
-        "dependencyDiscoveryWorkCount": 4,
+        "dependencyDiscoveryWorkCount": 3,
         "prunedCandidateCount": 0,
     }
-    assert detail["limit"] == 3
+    assert detail["limit"] == 2
     assert (
         detail["limitSource"]
         == "project.source_options.metal.max_template_materialization_work"

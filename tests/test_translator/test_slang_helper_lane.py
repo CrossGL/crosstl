@@ -5,6 +5,7 @@ import pytest
 import crosstl.translator
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
+from tools.coverage import validators
 
 HELPER_READ = """
 shader HelperRead {
@@ -139,21 +140,22 @@ def test_slang_refuses_helper_invocation_member_of_a_returned_structure():
         """)
 
 
-def test_slang_refuses_unmapped_builtin_entry_parameter():
-    with pytest.raises(
-        SlangLoweringRefused,
-        match="Slang has no system value for the built-in @gl_VertexIndex",
-    ):
-        generate("""
-            shader Probe {
-                vertex {
-                    vec4 main(vec3 position @ POSITION, int index @ gl_VertexIndex)
-                        @ gl_Position {
-                        return vec4(position, float(index));
-                    }
+def test_slang_takes_the_vertex_index_as_an_entry_parameter():
+    slang = generate("""
+        shader Probe {
+            vertex {
+                vec4 main(vec3 position @ POSITION, int index @ gl_VertexIndex)
+                    @ gl_Position {
+                    return vec4(position, float(index));
                 }
             }
-        """)
+        }
+    """)
+    # Direct3D's SV_VertexID counts from 0, and Vulkan's index starts at the base vertex.
+    assert "int index : SV_VulkanVertexID" in slang
+    if validators.available("slang"):
+        verdict = validators.validate("slang", slang, "vertex")
+        assert verdict.accepted, verdict.log
 
 
 def test_slang_keeps_workgroup_count_entry_parameter():

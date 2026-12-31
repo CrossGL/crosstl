@@ -73,9 +73,6 @@ ENTRY_PATTERNS = {
     ),
     "glsl": re.compile(r"\bvoid\s+main\s*\("),
     "essl": re.compile(r"\bvoid\s+main\s*\("),
-    "hlsl": re.compile(
-        r"\[\s*numthreads\s*\(|\[\s*shader\s*\(|\b(?:main|[VPGHDCMA]SMain)\s*\("
-    ),
     "spirv": re.compile(r"^\s*OpEntryPoint\b", re.M),
 }
 SPIRV_ENVIRONMENT = {"1.4": "vulkan1.2", "1.5": "vulkan1.2", "1.6": "vulkan1.3"}
@@ -86,10 +83,11 @@ def count_entries(text, target, *, stages=(), entry=None):
     if target == "metal" and len(stages) == 1 and stages[0] in HIT_STAGES:
         return int(has_hit_entry(text, stages[0], entry))
     if target == "hlsl":
-        text, graphics = hlsl_graphics_source(text)
-        if graphics:
-            return len(_hlsl_entries(text, (), graphics))
-    elif target != "spirv":
+        # A compute function can have a shader attribute, a numthreads
+        # attribute and a conventional name. DXC sees just one entry.
+        # Keep counting a bare main when the caller supplied no stage.
+        return len(hlsl_entries(text, stages or (None,)))
+    if target != "spirv":
         text = COMMENTS.sub(" ", text)
     return len(ENTRY_PATTERNS[target].findall(text))
 

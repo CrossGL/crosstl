@@ -17,6 +17,7 @@ import re
 __all__ = [
     "STREAM_FUNCTIONS",
     "geometry_output_streams",
+    "is_stream_attribute",
     "stream_decorations",
 ]
 
@@ -28,9 +29,14 @@ _OUTPUT = re.compile(r"^\s*(%\w+) = OpVariable %\w+ Output\b")
 _NAME = re.compile(r'^\s*OpName (%\w+) "([^"]*)"')
 
 
+def is_stream_attribute(attribute):
+    """Whether this attribute declares an output vertex stream."""
+    return str(getattr(attribute, "name", "")).lower() == "stream"
+
+
 def _stream_of(node):
     for attribute in getattr(node, "attributes", None) or []:
-        if str(getattr(attribute, "name", "")).lower() != "stream":
+        if not is_stream_attribute(attribute):
             continue
         arguments = getattr(attribute, "arguments", None) or []
         if arguments:
