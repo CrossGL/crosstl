@@ -156,3 +156,22 @@ def test_a_cuda_helper_reads_the_block_size(tmp_path):
     ), code
     size = r"vec3<u32>\(crossgl_workgroup_size_x, crossgl_workgroup_size_y, crossgl_workgroup_size_z\)"
     assert re.search(size, code), code
+
+
+def test_an_entry_point_and_its_helper_both_read_the_lane(tmp_path):
+    path = tmp_path / "kernel.metal"
+    path.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "int chosen(int v) { return simd_is_first() ? v : 0; }\n"
+        "kernel void k(device int* o [[buffer(0)]]) {\n"
+        "    o[0] = simd_is_first() ? 1 : 0;\n"
+        "    o[1] = chosen(2);\n"
+        "    o[2] = quad_max(o[0]);\n"
+        "}\n"
+    )
+    wgsl = crosstl.translate(str(path), backend="wgsl")
+    (parameter,) = re.findall(r"@builtin\(subgroup_invocation_id\) (\w+): u32", wgsl)
+    assert re.search(rf"subgroupBroadcastFirst\({parameter}\) == {parameter}\b", wgsl)
+    if validators.available("wgsl"):
+        result = validators.validate("wgsl", wgsl, "compute")
+        assert result.accepted, result.log

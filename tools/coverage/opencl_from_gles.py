@@ -160,7 +160,7 @@ def _bounded(source, names, name="", *, wide=False, template=None):
     if re.search(r"(?<!&)&[\s(]*\bb[0-9]+\[", body):
         return False
     residue = body
-    if name == "unsigned-wraparound" and names == ["iin"]:
+    if names == ["iin"]:
         from . import scalar_operators
 
         residue = scalar_operators.block_stores(body, name, "b1")
@@ -182,13 +182,26 @@ def _bounded(source, names, name="", *, wide=False, template=None):
 def dispatch(queue, job, name, started):
     """Inside the PoCL worker. The reference passed the independent value checks."""
     source, names = job["translation"], job["inputs"]
+    if "spirv_order" in job:
+        from . import opencl_spirv
+
+        order = job["spirv_order"]
+        if (
+            job.get("wide")
+            or "named" in job
+            or not opencl_spirv.bounded(source, names, order, name)
+        ):
+            return {
+                "unrun": "unverified OpenCL arguments or storage indexing for SPIR-V"
+            }
+        return _submit(queue, source, names, name, started, wide=False, order=order)
     if "named" in job:
         from . import opencl_named
 
         if (
             job.get("wide")
             or job["named"] not in opencl_named.LANGUAGES
-            or not opencl_named.bounded(source, names, language=job["named"])
+            or not opencl_named.bounded(source, names, language=job["named"], name=name)
         ):
             return {"unrun": "unverified OpenCL named arguments or storage indexing"}
         return _submit(queue, source, names, name, started, wide=False)
@@ -198,7 +211,7 @@ def dispatch(queue, job, name, started):
     return _submit(queue, source, names, name, started, wide=wide)
 
 
-def _submit(queue, source, names, name, started, *, wide):
+def _submit(queue, source, names, name, started, *, wide, order=None):
     import pyopencl as cl
 
     from .execution import REJECTED
@@ -248,6 +261,7 @@ def _submit(queue, source, names, name, started, *, wide):
                 *inputs,
                 local_size=opencl_es_barrier.LANES if check is opencl_es_barrier else 1,
                 grid=ids.grid(name, wide),
+                order=order,
             )
     except cl.Error as error:
         if error.code in (

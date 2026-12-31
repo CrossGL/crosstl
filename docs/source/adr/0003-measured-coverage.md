@@ -127,12 +127,35 @@ independently computes the small quotient and remainder, adding 16 only for a
 negative signed input. A raster row without a repeated sample keeps its original
 inputs.
 
+For unsigned shifts, the compute hosts replace repeated operands with values
+that exercise bits 29 and 30 separately and together. Those bits shift out
+to the left and change the low bits of the right shift. A fourth operand
+makes the combined answer reach 2²⁴. Every result remains exact in binary32.
+The host computes both contributions with division and modular arithmetic
+before accepting a native reference. The WebGL ramp has no duplicates and
+keeps all sixteen original values.
+
+The integer-to-float probe adds two terms. For an input k from 0 through 15,
+they are half the signed value of k − 8 and the unsigned value of k.
+On compute hosts two repeated inputs become −512 and −2³⁰ so that the
+unsigned conversion sees bit 31. For those inputs the shader omits the
+subtraction, keeping both conversions and their sum exact in binary32.
+The host checks each word against 1.5k + 2³² for negative inputs and
+1.5k − 4 for the original ramp.
+
 Unsigned wraparound reads the full sum, product and difference through four
 exact 24-bit integers. The first component preserves the old answer on all
 sixteen inputs. The remaining components expose the low 24 bits of each of
 the product and difference, and the remaining high bits. The compute rows
 use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
 input. The host computes each result modulo 2³² before checking every word.
+
+The bitwise logic probe also returns four values. The first is the original
+sum of the OR and the complement. That sum alone hides changes to the upper
+bits and one bit of the AND. The three remaining values expose the AND,
+XOR and OR independently. The host derives all four from the input digits.
+Compute hosts use repeated lanes for signed values near ±2²³, keeping all
+previous distinct inputs and exact results. WebGL retains its sixteen pixels.
 
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
@@ -743,7 +766,7 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 `vulkan-lavapipe-to-opencl-pocl` compares scalar operators, control flow and
-types in desktop GLSL 4.60, HLSL, Slang, WGSL and Rust with their generated
+types in desktop GLSL 4.60, HLSL, Slang, WGSL, Rust and SPIR-V with their generated
 OpenCL C kernels. glslang, DXC, slangc, naga and rust-gpu each receive the original compute shader
 with its declared workgroup size and storage bindings intact. The Vulkan
 conformance worker validates and dispatches each SPIR-V module on lavapipe in
@@ -752,8 +775,18 @@ the OpenCL buffer arguments must retain their source names, positional order
 and scalar types. Rust inputs must be immutable storage slices translated to
 pointers to constant elements. Only the output slice is mutable. The scheduled
 matrix uses the installed rust-gpu compiler and its normal compute profile.
+For SPIR-V inputs, the original GLSL establishes that each invocation owns its
+storage addresses. The host validates and runs the exact module handed to
+the importer. The set-zero bindings determine the inputs and output, while
+the module’s storage variable declarations determine the order of kernel
+arguments. For example, a shader that declares binding 1 before binding 0
+can have the output as its first OpenCL argument. Neither value comparisons
+nor readback guards depend on guessing the order from the generated writes.
 An absent compiler or an unverified layout leaves the pair unmeasured.
-All storage accesses must use the invocation's own index. The host checks every result word against an
+All storage accesses must belong to the current invocation. The unsigned
+wraparound probe stores four exact words per lane at offsets 0, 64, 128 and
+192 on its 64-lane grid. Both the Vulkan and desktop GLSL routes verify all
+256 words before checking the output guard. The host checks every result word against an
 independent calculation before dispatching the translation on PoCL with
 the same inputs. Both devices must preserve the inputs and trailing guards.
 A missing reference or a disagreement with the independent calculation

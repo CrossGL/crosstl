@@ -33,11 +33,13 @@ from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
 from ..empty_constructors import fill_empty_constructors
 from ..endless_generic_structs import refuse_endless_generic_structs
+from ..entry_named_structs import rename_entry_named_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..host_pointer_structures import bind_host_pointers
+from ..image_atomic_formats import state_atomic_image_formats
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
 from ..lane_matrices import lower_lane_matrices
@@ -103,6 +105,7 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..table_arguments import pass_tables_by_value
 from ..template_assertions import resolve_template_assertions
+from ..texel_storage_buffers import write_texel_buffers_as_storage
 from ..text_literals import write_character_literals, write_text_arguments
 from ..texture_buffers import read_texture_buffers
 from ..tuple_fields import refuse_tuple_fields
@@ -173,6 +176,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("SwitchNode",)):
         declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
+    rename_entry_named_structs(program, report.target)
     rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
     refuse_endless_generic_structs(program)
@@ -182,6 +186,8 @@ def run(program, report, entry_point=None) -> None:
     bind_stage_functions(program)
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
+    state_atomic_image_formats(program, report.target)
+    write_texel_buffers_as_storage(program, report.target)
     lower_struct_methods(program, report.target)
     pass_resources_beside_values(program, report.target)
     if report.may_use({"buffer_store"}):

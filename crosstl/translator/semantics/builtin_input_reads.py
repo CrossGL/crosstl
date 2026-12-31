@@ -20,7 +20,7 @@ undeclared identifier.
   call passes it on.
 
 The built-in attributes are then spelled for the target by :mod:`.builtin_values`, which also refuses the ones the
-target lacks (HLSL has no point-sprite coordinate). The HLSL generator already threads ``gl_FragCoord`` through
+target lacks (WGSL has no point-sprite coordinate; for HLSL :mod:`.point_sprites` makes one). The HLSL generator already threads ``gl_FragCoord`` through
 helpers itself, so for HLSL that one is left to it. The Metal generator binds ``gl_FragCoord`` in the entry point
 only, so for Metal it is passed here as soon as a helper reads it. WGSL and MSL take the position once, so in a stage
 whose input has a member with ``gl_Position`` the one passed is a copy of that member.
@@ -608,10 +608,13 @@ def _passes(target, kind, builtin, helper_reads):
     return True
 
 
+_LANE_INPUTS = frozenset({"gl_SubgroupInvocationID", "gl_SubgroupSize"})
+
+
 def _declares_lane_input(entry):
     """Whether a parameter of ``entry`` is the lane number or count, which WGSL allows once and under one name."""
     return any(
-        attribute.name in {"gl_SubgroupInvocationID", "gl_SubgroupSize"}
+        attribute.name in _LANE_INPUTS
         for parameter in entry.parameters or []
         for attribute in getattr(parameter, "attributes", None) or []
     )
@@ -686,12 +689,21 @@ def pass_builtin_inputs(
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
         if target == "wgsl" and kind in {"compute", "fragment", "pixel"}:
-            named = [entry] if _declares_lane_input(entry) else []
-            for function in [*named, *helpers]:
+            for function in helpers:
                 if id(function) not in lanes_named:
                     lanes_named.add(id(function))
                     if name_wave_lane_inputs(function):
                         index.forget([function])
+            # An entry point that hands an input to a helper reads it by the same name.
+            if (
+                _declares_lane_input(entry)
+                or any(
+                    index.reads(helper, _LANE_INPUTS)
+                    or _LANE_INPUTS & set(threaded.get(id(helper), ()))
+                    for helper in helpers
+                )
+            ) and name_wave_lane_inputs(entry):
+                index.forget([entry])
         candidates = set(inputs) - program_names
         if "gl_SampleMaskIn" in candidates:
             _read_sample_mask_word([entry, *helpers], index, target, program_names)

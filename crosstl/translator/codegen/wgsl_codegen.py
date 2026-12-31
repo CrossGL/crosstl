@@ -667,6 +667,12 @@ class WGSLCodeGen(
         "uimage3d": "3d",
         "uimagecube": "2d_array",
         "uimagecubearray": "2d_array",
+        "u64image1d": "1d",
+        "u64image2d": "2d",
+        "u64image2darray": "2d_array",
+        "u64image3d": "3d",
+        "u64imagecube": "2d_array",
+        "u64imagecubearray": "2d_array",
     }
     SAMPLER_TYPE_NAMES = {
         "sampler",
@@ -1000,6 +1006,7 @@ class WGSLCodeGen(
         self._nan_aware_min_max_helpers = {}
         self._samples_1d_with_bias = False
         self._quad_comparisons = {}
+        self._wide_texel_helpers = set()
         self._uniform_registers = None
         self._half_conversion_helpers = {}
         self._constant_values = {}

@@ -12,12 +12,12 @@ two-argument overload to ``reorderThreadEXT(hint, bits)`` under ``GL_EXT_shader_
 (:mod:`crosstl.translator.codegen.spirv_invocation_reorder`) and the Slang generator to ``ReorderThread(hint, bits)``,
 so that overload passes this rule for those three targets, as the overloads that take a hit object do
 (:mod:`.glsl_hit_objects`, :mod:`crosstl.translator.codegen.slang_hit_objects`). All of them take it in ray generation shaders only, as HLSL
-does; the GLSL generator checks the stage itself and this rule checks it for the other two. Metal Shading Language, GLSL ES, WGSL, CUDA C++, HIP, rust-gpu and
-Mojo have no such intrinsic. The generators copied the HLSL spelling into their output anyway, which the target
-compilers reject: the Metal compiler reports ``error: use of undeclared identifier 'dx'``, and ``glslangValidator``
-reports ``'::' : not supported`` on the GLSL. :func:`refuse_shader_execution_reordering` refuses every other call on
-every target but Direct3D with :class:`ShaderExecutionReorderingUnsupportedError` before generation, so a program that
-reorders its threads never reaches a target as a call its compiler cannot resolve.
+does; the GLSL generator checks the stage itself and this rule checks it for the others. Metal runs ray generation
+shaders as kernels that trace rays, and has no such intrinsic. The operation asks for a faster order of the threads and
+changes no result, so Metal output leaves it out. GLSL ES, WGSL, CUDA C++, HIP, rust-gpu and Mojo have neither.
+:func:`refuse_shader_execution_reordering` refuses every other call on every target but Direct3D with
+:class:`ShaderExecutionReorderingUnsupportedError` before generation, so a program that reorders its threads never
+reaches a target as a call its compiler cannot resolve.
 
 The ``dx::HitObject`` type and its static methods are outside this rule (:mod:`.hit_objects`).
 """
@@ -26,7 +26,9 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .hlsl_ray_interfaces import _transform
 from .hub_types import call_name, iter_functions
+from .rewrite import is_pure, pure_user_function_names
 
 __all__ = [
     "HINT_REORDERING_TARGETS",
@@ -45,13 +47,15 @@ REORDERING_TARGETS = frozenset(
 # Targets with the operation under another name: GLSL's reorderThreadEXT, SPIR-V's OpReorderThreadWithHintEXT and
 # OpReorderThreadWithHitObjectEXT and Slang's ReorderThread.
 HINT_REORDERING_TARGETS = frozenset({"opengl", "vulkan", "slang"})
-_STAGE_CHECKED_TARGETS = frozenset({"vulkan", "slang"})
+# Targets that run a ray generation shader without the operation, which only asks for a faster order.
+UNORDERED_TARGETS = frozenset({"metal"})
+_STAGE_CHECKED_TARGETS = frozenset({"vulkan", "slang", "metal"})
 _RAY_GENERATION_STAGES = frozenset({"ray_generation", "raygeneration", "raygen"})
 _REASONS = {
     "vulkan": (
         "SPV_EXT_shader_invocation_reorder has the operation in ray generation shaders only"
     ),
-    "metal": "Metal Shading Language has no shader execution reordering intrinsic",
+    "metal": "HLSL has the operation in ray generation shaders only",
     "opengl": (
         "GL_EXT_shader_invocation_reorder has the operation in ray generation shaders only"
     ),
@@ -108,8 +112,49 @@ def _called_outside_ray_generation(program) -> bool:
     return False
 
 
+def _leave_out_reorder_calls(program):
+    """Remove the reorder calls of ``program``, and keep what their operands do besides having a value."""
+    pure = pure_user_function_names(list(iter_functions(program)))
+
+    def effects(call):
+        if (
+            isinstance(call, A.FunctionCallNode)
+            and call_name(call) in REORDER_THREAD_CALLS
+        ):
+            return [
+                argument for argument in call.arguments if not is_pure(argument, pure)
+            ]
+        return None
+
+    for block in list(program.walk()):
+        if not isinstance(block, A.BlockNode):
+            continue
+        statements = []
+        for statement in block.statements:
+            arguments = effects(getattr(statement, "expression", None))
+            if arguments is not None:
+                statements.extend(A.ExpressionStatementNode(arg) for arg in arguments)
+            else:
+                statements.append(statement)
+        block.statements[:] = statements
+
+    # Calls in a loop update or comma expression must stay at their evaluation site.
+    def keep_effects(node):
+        arguments = effects(node)
+        if arguments is None:
+            return None
+        if not arguments:
+            return A.LiteralNode(0, A.PrimitiveType("int"))
+        return arguments[0] if len(arguments) == 1 else A.CommaExpressionNode(arguments)
+
+    _transform(program, keep_effects)
+
+
 def refuse_shader_execution_reordering(program, target) -> None:
-    """Raise :class:`ShaderExecutionReorderingUnsupportedError` for the first reorder call ``target`` cannot carry."""
+    """Raise :class:`ShaderExecutionReorderingUnsupportedError` for the first reorder call ``target`` cannot carry.
+
+    A target of :data:`UNORDERED_TARGETS` leaves the calls out: a reorder changes no result.
+    """
     target = str(target or "").lower()
     if target in REORDERING_TARGETS or not isinstance(program, A.ShaderNode):
         return
@@ -121,9 +166,12 @@ def refuse_shader_execution_reordering(program, target) -> None:
         name = call_name(node)
         if name not in REORDER_THREAD_CALLS or name in declared:
             continue
-        if target in HINT_REORDERING_TARGETS and not (
+        if target in HINT_REORDERING_TARGETS | UNORDERED_TARGETS and not (
             target in _STAGE_CHECKED_TARGETS and _called_outside_ray_generation(program)
         ):
+            if target in UNORDERED_TARGETS:
+                _leave_out_reorder_calls(program)
+                return
             continue
         raise ShaderExecutionReorderingUnsupportedError(
             target, name, source_location=getattr(node, "source_location", None)

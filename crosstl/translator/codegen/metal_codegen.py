@@ -124,6 +124,7 @@ from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
 from .metal_program_state import MetalProgramStateMixin
+from .metal_ray_flags import HIT_KIND_CONSTANTS
 from .metal_ray_pipeline import MetalRayPipelineMixin, ray_shader_plan
 from .metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES, MetalRayQueryMixin
 from .metal_ray_tracing import MetalRayTracingMixin
@@ -149,6 +150,7 @@ from .metal_texel_buffers import (
     TEXEL_BUFFER_TYPES,
     MetalTexelBuffers,
 )
+from .metal_texture_operands import unsigned_query_text
 from .metal_texture_operations import MetalTextureOperationMixin
 from .metal_texture_validation import MetalTextureValidationMixin
 from .metal_threadgroup_forwarding import (
@@ -635,11 +637,14 @@ class MetalCodeGen(
             "uint",
         ),
     }
-    # Ray flags and intersection kinds, in their DXR and GLSL spellings.
+    # Ray flags, intersection kinds and hit kinds, in their DXR and GLSL spellings.
     METAL_RAY_FLAG_VALUES = {
-        name: constant.value
-        for constant in RAY_QUERY_CONSTANTS
-        for name in (constant.hlsl, constant.glsl)
+        **HIT_KIND_CONSTANTS,
+        **{
+            name: constant.value
+            for constant in RAY_QUERY_CONSTANTS
+            for name in (constant.hlsl, constant.glsl)
+        },
     }
     METAL_RAY_QUERY_RETURN_TYPES = METAL_RAY_QUERY_RETURN_TYPES
 
@@ -804,7 +809,6 @@ class MetalCodeGen(
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_reasons = {}
@@ -1846,13 +1850,6 @@ class MetalCodeGen(
             }
             or ray_shader_plan(func) is not None,
         )
-        if shader_type == "mesh" and self.current_metal_mesh_output_config is not None:
-            self.current_metal_mesh_output_accumulators = (
-                self.collect_metal_mesh_output_accumulators(
-                    func, reserved_parameter_names
-                )
-            )
-            code += self.generate_metal_mesh_output_accumulator_declarations()
         for diagnostic in unsupported_metal_ray_function_table_parameter_diagnostics:
             code += f"    {diagnostic}\n"
         for declaration in self.metal_entry_buffer_array_declarations:
@@ -3058,7 +3055,9 @@ class MetalCodeGen(
         elif isinstance(expr, ConstructorNode):
             return self.generate_metal_constructor_expression(expr)
         elif isinstance(expr, FunctionCallNode):
-            return self.generate_metal_function_call_expression(expr)
+            return unsigned_query_text(
+                expr, self.generate_metal_function_call_expression(expr)
+            )
         elif isinstance(expr, MemberAccessNode):
             return self.generate_metal_member_access_expression(expr)
         elif isinstance(expr, PointerAccessNode):

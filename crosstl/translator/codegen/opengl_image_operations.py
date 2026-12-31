@@ -11,6 +11,7 @@ from ..validation import (
     expression_debug_name,
     texture_offset_argument_indices,
 )
+from ..wide_image_types import WIDE_FORMAT_SCALARS, WIDE_IMAGE_SCALARS, wide_image_kind
 from .array_utils import split_array_type_suffix
 from .glsl_shadow_lod import (
     GLSL_SHADOW_LOD_EXTENSION,
@@ -1275,7 +1276,7 @@ class OpenGLImageOperationMixin:
         component_kind = image_format_component_kind(image_format)
         if component_kind is None:
             texture_type = self.resource_base_type(texture_type)
-            if texture_type and texture_type.startswith("uimage"):
+            if texture_type and texture_type.startswith(("uimage", "u64image")):
                 component_kind = "uint"
             elif texture_type and texture_type.startswith("image"):
                 component_kind = "float"
@@ -1314,6 +1315,13 @@ class OpenGLImageOperationMixin:
             self.glsl_generic_helper_refusals.setdefault(key, []).append(reason)
             return placeholder
         return self.refuse_lowering(reason, placeholder)
+
+    def glsl_generic_helper_name(self, source_name):
+        """The name in the output of the generic copy of a helper, which differs where a built-in has the name."""
+        function = self.function_definitions.get(source_name)
+        if function is None:
+            return source_name
+        return self.glsl_function_declaration_name(function)
 
     def finish_generic_resource_helper_refusals(self, code):
         """Drop the dead generic copies of specialized helpers and refuse the live ones.
@@ -1413,6 +1421,8 @@ class OpenGLImageOperationMixin:
         return leading_components_suffix(self.expected_component_count())
 
     def image_format_store_constructor(self, image_format):
+        if image_format in WIDE_FORMAT_SCALARS:
+            return "u64vec4" if image_format == "r64ui" else "i64vec4"
         return storage_image_format_store_constructor(
             image_format, self.image_store_constructors_by_kind()
         )
@@ -1442,7 +1452,8 @@ class OpenGLImageOperationMixin:
             "uimage2DMSArray",
         }:
             return "uvec4"
-        return None
+        kind = wide_image_kind(texture_type)
+        return f"{kind}vec4" if kind else None
 
     def two_component_image_store_expression(
         self, image_format, value, value_type=None
@@ -1468,15 +1479,19 @@ class OpenGLImageOperationMixin:
         )
         if constructor is None:
             return value
-        return texel_store_value(
-            constructor, component_kind, value, self.value_component_count(value_type)
-        )
+        count = self.value_component_count(value_type)
+        wide = wide_image_kind(self.resource_base_type(texture_type))
+        if wide is not None:
+            constructor = f"{wide}vec4"
+            scalar = WIDE_IMAGE_SCALARS[wide]
+            count = 1 if self.map_type(value_type) == scalar else count
+        return texel_store_value(constructor, component_kind, value, count)
 
     def glsl_storage_image_component_kind(self, texture_type):
         texture_type = self.resource_base_type(texture_type)
-        if texture_type.startswith("uimage"):
+        if texture_type.startswith(("uimage", "u64image")):
             return "uint"
-        if texture_type.startswith("iimage"):
+        if texture_type.startswith(("iimage", "i64image")):
             return "int"
         if texture_type.startswith("image"):
             return "float"

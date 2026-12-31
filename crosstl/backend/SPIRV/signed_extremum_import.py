@@ -20,6 +20,16 @@ _EXTREMA = {
     "OpAtomicUMin": ("min", "uint"),
     "OpAtomicUMax": ("max", "uint"),
 }
+# 64-bit memory compares with the signedness of its type, as 32-bit memory does.
+# The signedness that each type of memory has, as the 32-bit type of that signedness.
+_SIGNEDNESS = {
+    "int": "int",
+    "i64": "int",
+    "int64_t": "int",
+    "uint": "uint",
+    "u64": "uint",
+    "uint64_t": "uint",
+}
 _CASTS = {"int": "asint", "uint": "asuint"}
 
 
@@ -29,7 +39,7 @@ def reinterpreted_extremum(parser, result_id, opcode, type_name, memory, value, 
     ``type_name`` is the type of the memory and of ``value``. The loop goes to the statements of ``state``.
     """
     operation, compared = _EXTREMA.get(opcode, (None, None))
-    if operation is None or type_name == compared:
+    if operation is None or _SIGNEDNESS.get(type_name) == compared:
         return None
     if type_name not in _CASTS or getattr(memory, "name", None) == IMAGE_TEXEL_POINTER:
         raise SpirvInstructionUnsupportedError(

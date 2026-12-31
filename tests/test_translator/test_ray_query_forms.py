@@ -108,7 +108,7 @@ def test_glsl_query_in_slang(tmp_path):
         "RayDesc(float3(0), 0.0, float3(0, 0, 1), 10.0));" in code
     )
     assert "float3x4 m = q.CommittedObjectToWorld3x4();" in code
-    assert "int i = q.CommittedPrimitiveIndex();" in code
+    assert "int i = int(q.CommittedPrimitiveIndex());" in code
 
 
 def test_glsl_transform_read_in_hlsl(tmp_path):
