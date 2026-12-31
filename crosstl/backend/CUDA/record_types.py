@@ -21,6 +21,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .overload_ranks import null_pointer_constant
 from .parameter_defaults import parameter_default
 from .std_array_types import array_parts
 
@@ -335,7 +336,12 @@ class RecordTypes:
         if isinstance(node, ArrayAccessNode):
             return self.element(self.type_of(node.array, scope))
         if isinstance(node, TernaryOpNode):
-            return self.type_of(node.true_expr, scope)
+            left = self.type_of(node.true_expr, scope)
+            if null_pointer_constant(node.true_expr, left):
+                right = self.type_of(node.false_expr, scope)
+                if right and (right.endswith("*") or _ARRAY_SUFFIX.search(right)):
+                    return right
+            return left
         if isinstance(node, AssignmentNode):
             return self.type_of(node.left, scope)
         if isinstance(node, PostfixOpNode):
@@ -360,6 +366,8 @@ class RecordTypes:
         return None
 
     def _name_type(self, text, scope):
+        if text == "nullptr":
+            return "std::nullptr_t"
         number = _FLOAT.fullmatch(text)
         if number is not None:
             return "float" if number["suffix"] else "double"

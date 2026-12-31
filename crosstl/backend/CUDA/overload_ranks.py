@@ -11,9 +11,9 @@ import re
 
 from ..common_ast import BinaryOpNode, CastNode, PostfixOpNode, UnaryOpNode
 from .arithmetic_types import component_type, literal_type, promoted_type
-from .type_spellings import type_spelling
+from .type_spellings import TypeSpelling, type_spelling
 
-__all__ = ["OverloadRanks", "argument_kind"]
+__all__ = ["OverloadRanks", "argument_kind", "null_pointer_constant", "pointer_or_null"]
 
 # From the best conversion to the worst; one that a structure may define is worse than each of the language.
 (
@@ -34,6 +34,39 @@ _NULL_TYPES = ("std::nullptr_t", "nullptr_t", "::nullptr_t")
 _ZERO = re.compile(r"0[xXbB]?0*[uUlL]*")
 # The operators whose result has no name, on operands that are no structures.
 _VALUES = frozenset("+ - * / % & | ^ << >> < > <= >= == != && ||".split())
+
+
+def null_pointer_constant(node, vtype=None):
+    """Whether a conditional operand is a zero integer literal or has type nullptr_t ([conv.ptr])."""
+    if isinstance(vtype, TypeSpelling):
+        if vtype.pointers or vtype.extents:
+            return False
+        vtype = vtype.name
+    if vtype in _NULL_TYPES:
+        return True
+    if not isinstance(node, str):
+        return False
+    text = node.strip()
+    if text == "nullptr" or (text == "NULL" and vtype is None):
+        return True
+    return (
+        text.startswith("0")
+        and _ZERO.fullmatch(text.replace("'", "")) is not None
+        and literal_type(text) is not None
+    )
+
+
+def pointer_or_null(node, left, right):
+    """The pointer type of a choice between a pointer or array and a null pointer constant."""
+    for expr, side, other in (
+        (node.true_expr, left, right),
+        (node.false_expr, right, left),
+    ):
+        if other is not None and null_pointer_constant(expr, side):
+            pointer = other.decayed()
+            if pointer.is_pointer:
+                return pointer
+    return None
 
 
 def argument_kind(node, is_variable, is_enumerator):

@@ -30,6 +30,7 @@ from ..common_ast import (
 from .arithmetic_types import promoted_type
 from .array_extents import IntegerConstants
 from .function_templates import template_parameters
+from .overload_ranks import pointer_or_null
 from .record_types import parameter_name, parameter_type, walk
 from .type_spellings import composite_pointer, type_spelling
 from .type_traits import fold_traits
@@ -62,10 +63,6 @@ def _closing(text, opened):
     return None
 
 
-def _is_null(node):
-    return isinstance(node, str) and node.strip() in ("nullptr", "NULL", "0")
-
-
 def _as_pointer(vtype):
     """The pointer that a value of the pointer or array type ``vtype`` is, or ``None``."""
     vtype = vtype.decayed()
@@ -78,6 +75,7 @@ class DeducedTypes:
     def __init__(self, types, parsed):
         self.types, self.parsed = types, parsed
         self.expressions, self.initializing = {}, set()
+        self.mutable_members = set()
 
     def expression(self, text):
         """The tree of the expression ``text``, or ``None``."""
@@ -105,6 +103,7 @@ class DeducedTypes:
         for node in walk(function.body):
             if isinstance(node, VariableNode):
                 self.name_pointer(node, function)
+        self.types.place = None
 
     def name_types(self, tree, function):
         """Name the types in every text of ``tree``, which is a part of ``function``."""
@@ -336,25 +335,20 @@ class DeducedTypes:
             return self.result(vtype, "lvalue")
         if node.is_pointer:
             owner, category = owner and owner.pointee(), "lvalue"
-        if owner is not None:
-            vtype = vtype.with_outer(vtype.outer | owner.outer)
+        if owner is not None and owner.outer:
+            inherited = owner.outer
+            if (owner.name, node.member) in self.mutable_members:
+                inherited -= {"const"}
+            vtype = vtype.with_outer(vtype.outer | inherited)
         # A member of a temporary object is one that expires as well ([expr.ref]p6).
         return vtype, "lvalue" if category == "lvalue" else "xvalue"
 
     def chosen_value(self, node, function):
         """The value of a conditional expression ([expr.cond]): an object only where both sides are objects of one type."""
-        sides = [
-            self.value(side, function) for side in (node.true_expr, node.false_expr)
-        ]
-        (left, first), (right, second) = sides
-        # ``nullptr`` and ``0`` have the type of the pointer on the other side.
-        for side, (other, _category) in (
-            (node.true_expr, sides[1]),
-            (node.false_expr, sides[0]),
-        ):
-            if _is_null(side) and other is not None:
-                if (pointer := _as_pointer(other)) is not None:
-                    return pointer, "prvalue"
+        left, first = self.value(node.true_expr, function)
+        right, second = self.value(node.false_expr, function)
+        if (pointer := pointer_or_null(node, left, right)) is not None:
+            return pointer, "prvalue"
         if left is None or right is None:
             return None, "prvalue"
         alike = (
@@ -438,6 +432,7 @@ class DeducedTypes:
         words = str(node.vtype).replace("*", " * ").split()
         if "auto" not in words:
             return
+        self.types.place = node
         value = node.value
         if isinstance(value, CastNode) and str(value.target_type).rstrip().endswith(
             "*"
@@ -500,13 +495,12 @@ class DeducedTypes:
         if not array:
             return None
         element = array[1]
-        while isinstance(value, MemberAccessNode) and "const" not in element.split():
-            owner = self.types.type_of(value.object, function) or ""
-            if "const" in owner.partition("*")[0].split():
+        if "const" not in element.split():
+            # The written type need not say const. A constexpr array or an
+            # array member of a constant object decays to a pointer to const.
+            held, _ = self.value(value, function)
+            if held is not None and "const" in held.outer:
                 return "const " + element
-            if value.is_pointer:
-                break
-            value = value.object
         return element
 
     def run(self, program):
@@ -547,6 +541,12 @@ class DeducedTypes:
             for part in ("members", "methods", "static_methods"):
                 for member in getattr(record, part, None) or []:
                     if not isinstance(member, FunctionNode):
+                        if isinstance(member, VariableNode) and "mutable" in (
+                            member.qualifiers or ()
+                        ):
+                            self.mutable_members.add(
+                                (str(record.name), str(member.name))
+                            )
                         self.name_types(member, inside)
                     elif member.body and not template_parameters(member):
                         self.types.owners[id(member)] = (member, str(record.name))
