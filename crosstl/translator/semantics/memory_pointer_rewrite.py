@@ -21,7 +21,12 @@ from .memory_places import (
     is_null_pointer,
     literal_int,
 )
-from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
+from .memory_pointer_views import (
+    ViewWriter,
+    _PointerFormError,
+    _UnnamedBuffers,
+    slots_in,
+)
 from .memory_views import spelling
 from .pointer_addresses import AddressWriter
 from .rewrite import SKIPPED_FIELDS, is_pure
@@ -595,6 +600,8 @@ class InstanceWriter(AddressWriter, ViewWriter):
         apart = left.root != right.root and "local" not in (left.space, right.space)
         if apart and not left.members and not right.members:
             target = self.lowering.target
+            if self.lowering.pass_buffers and "entry" in (left.space, right.space):
+                raise _UnnamedBuffers  # The calls may pass one buffer for both.
             raise PointerReinterpretationError(
                 f"{target} output cannot tell whether '{left.root}' and '{right.root}' are the same buffer: they "
                 "have bindings of their own, and a shader does not see which memory is bound to them",
