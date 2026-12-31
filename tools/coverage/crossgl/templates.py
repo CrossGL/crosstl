@@ -7,7 +7,7 @@ ray-tracing constructs.
 
 from __future__ import annotations
 
-from ..templates import C_FAMILY, Template
+from ..templates import C_FAMILY, Template, integer_outputs
 from ..templates.abstractions import ENUM
 from ..templates.abstractions import FAMILY as ABSTRACTIONS
 from ..templates.abstractions import GENERIC, SPAN, TWICE, WEIGH, scoped_enum
@@ -37,6 +37,7 @@ from ..templates.family import (
 from ..templates.formats import CROSSGL as FORMATS
 from ..templates.forms import FAMILY as FORMS
 from ..templates.fragments import CROSSGL as FRAGMENTS
+from ..templates.glsl import GLSL
 from ..templates.helpers import CROSSGL as HELPERS_CROSSGL
 from ..templates.identifiers import CROSSGL as IDENTIFIERS_CROSSGL
 from ..templates.idioms import (
@@ -408,7 +409,12 @@ CONSTRUCTS |= builtin_probes(CONSTRUCTS, "crossgl")
 # template}}``. Direct3D rounds a float converted to a 16-bit float toward zero, where CrossGL rounds it to nearest, so
 # HLSL's half probe converts a value binary16 holds exactly (:data:`..templates.hlsl.HALF`).
 FOR_LANGUAGE: dict[str, dict[str, Template]] = {
+    "webgl": {
+        "bitwise-logic": integer_outputs.bitwise("webgl"),
+        "unsigned-wraparound": integer_outputs.wraparound("webgl"),
+    },
     "hlsl": {
+        "array": GLSL["array"],
         "half": Template(
             "half v = half(float(int(fin[i] * 256.0)) * 0.00390625);\noutp[i] = float(v * v);"
         ),
@@ -425,5 +431,11 @@ FOR_LANGUAGE: dict[str, dict[str, Template]] = {
             "            result.distance = min_distance;\n            return result;\n"
             "        }\n    }\n}\n"
         ),
+    },
+    # Like HLSL above, these native arrays preserve the sign of zero products.
+    # Check the same rule in the corresponding CrossGL output programs.
+    **{
+        language: {"array": GLSL["array"]}
+        for language in ("glsl", "gles", "spirv", "slang", "wgsl")
     },
 }

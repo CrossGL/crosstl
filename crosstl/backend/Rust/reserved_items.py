@@ -12,6 +12,12 @@ from .import_tables import CROSSGL_RESERVED_IDENTIFIERS
 _ITEMS = frozenset({"CONST", "STATIC", "FN"})
 
 
+class ItemName(str):
+    """The new name of an item, which keeps the one it has in the ``source``."""
+
+    source: str
+
+
 def rename_reserved_items(tokens):
     """``tokens`` with every reserved item name replaced by one the program does not use."""
     methods = _method_positions(tokens)
@@ -27,7 +33,9 @@ def rename_reserved_items(tokens):
     if not reserved:
         return tokens
     used = {text for kind, text in tokens if kind == "IDENTIFIER"}
-    names = {name: unused_identifier_name(name, used) for name in reserved}
+    names = {name: ItemName(unused_identifier_name(name, used)) for name in reserved}
+    for name, changed in names.items():
+        changed.source = name
     renamed, depth = [], 0
     for index, (kind, text) in enumerate(tokens):
         if kind == "LBRACKET" and (depth or _opens_attribute(tokens, index)):

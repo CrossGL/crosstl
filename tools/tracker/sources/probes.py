@@ -19,6 +19,7 @@ from tools.coverage import (
     gles_atomics,
     gles_counters,
     gles_feedback,
+    gles_fences,
     gles_fragments,
     gles_image_functions,
     gles_images,
@@ -30,8 +31,11 @@ from tools.coverage import (
     linking,
     pairs,
     rust_matrices,
+    scalar_operators,
     storage_writes,
     validators,
+    webgl_math,
+    webgl_vectors,
 )
 from tools.coverage.model import Feature
 from tools.coverage.report import (
@@ -147,6 +151,43 @@ class _Probe:
             )
         )
 
+    def webgl_host_mismatch(self, reason: str) -> bool:
+        """Verify the reported component of the original shader's Mesa draw."""
+        pairs = execution.webgl_pairs
+        if (
+            self.category != "function"
+            or self.name not in webgl_math.NAMES
+            or not pairs.supports(self.source, self.language)
+        ):
+            return False
+        prefix = (
+            f"on {pairs.device(self.language)}, {self.name} native comparison "
+            "exceeded its bound against host arithmetic at component "
+        )
+        if not reason.startswith(prefix):
+            return False
+        match = re.fullmatch(
+            r"(0|[1-9][0-9]{0,2}) \((\S{1,32}) versus (\S{1,32})\)",
+            reason[len(prefix) :],
+        )
+        if not match:
+            return False
+        expected = webgl_vectors.cases()[self.name][1]
+        slot = int(match[1])
+        if slot >= len(expected) or match[3] != str(expected[slot]):
+            return False
+        try:
+            value = float(match[2])
+        except ValueError:
+            return False
+        if not math.isfinite(value) or str(value) != match[2]:
+            return False
+        # Reuse the production bound, including its exact fourth channel,
+        # for just the reported component. No optional driver is required.
+        original = expected.copy()
+        original[slot] = value
+        return webgl_math.native_difference(self.name, original, expected) == slot
+
     def invalid_reference(self, reason: str | None = None) -> bool:
         """Only a direct comparison can attribute a validator error to the original source."""
         reason = self.reason if reason is None else reason
@@ -185,10 +226,12 @@ class _Probe:
             and _reference_check(self.reason, output_only=True)
         ):
             return self.source
+        if self.invalid_reference() or self.webgl_host_mismatch(self.reason):
+            return self.source
         # Four targets share one Slang reference and one independent host
         # calculation. Keep the per-target markers for recovery, even when
         # the same failed reference prevents all four comparisons.
-        if self.invalid_reference() or (
+        if (
             self.source == "slang"
             and self.category == "function"
             and self.name == "dst"
@@ -438,12 +481,24 @@ def _report(
             "Validate the generated input or CrossGL probe before judging the translation."
         )
     invalid = [probe for probe in probes if probe.invalid_reference()]
+    host_checks = sorted({p.name for p in probes if p.webgl_host_mismatch(p.reason)})
     extra = []
-    if invalid:
+    if host_checks:
         intro.append(
-            "The SPIR-V validator rejected a native reference before the runtime could compare "
-            "the translation. Check the original probe and its compiler output on the same Vulkan host."
+            "The unchanged WebGL shader passed its Chromium check. On the target's Mesa context "
+            "it differed from host arithmetic by more than the native reference bound. "
+            "The comparison with the translation remains unmeasured."
         )
+    if invalid:
+        if invalid[0].webgl_reference(invalid[0].reason):
+            intro.append(
+                "Chromium rejected a WebGL reference shader before the device comparison."
+            )
+        else:
+            intro.append(
+                "The SPIR-V validator rejected a native reference before the runtime could compare "
+                "the translation. Check the original probe and its compiler output on the same Vulkan host."
+            )
         if len(invalid) < len(probes):
             # Keep separate artifacts when the same checker also rejected a translation.
             first = next(p for p in probes if not p.invalid_reference())
@@ -461,7 +516,7 @@ def _report(
             "WebGPU runs a WGSL reference in place of the source shader. Check that it writes each "
             "expected output and leaves the final guard word intact before comparing the translation."
         )
-    elif matrix and first.runtime:
+    elif matrix and first.runtime and not host_checks:
         intro.append(
             "The reference compiled, but the checker could not compare the translated shader. "
             "Validate the emitted program with the same compiler and target environment."
@@ -471,6 +526,7 @@ def _report(
             "This outage covers too many probes to list individually. Recovery requires a complete rerun "
             "of the same probe inventory for each affected route."
         )
+    others = tuple(name for name in host_checks if name != first.name)
     languages = {p.language for p in probes} | {p.source for p in probes if p.source}
     if any(
         p.direction == "output" and f"{p.language}/{p.name}" in missing_ir
@@ -511,7 +567,7 @@ def _report(
                         if matrix
                         else []
                     ),
-                    *(replay or [first.command(), *extra]),
+                    *(replay or [first.command(others=others), *extra]),
                     "```",
                     "",
                     text.fence(first.reason),
@@ -635,6 +691,16 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
             and message
             == "native shared atomic results differ from the expected values"
         )
+    if name in gles_fences.PROBES:
+        if probe.category != "function" or probe.group != glsl_fences.GROUP:
+            return False
+        check = gles_fences.NATIVE_CHECK
+        return (
+            message == check + execution._BROKEN["memory-corruption"] and not detail
+        ) or (
+            message == check + execution.DIVERGED
+            and detail in {gles_fences.MISMATCH, gles_fences.RAW_MISMATCH}
+        )
     if name in gles_shared.PROBES or name == "barrier":
         if name == "barrier":
             if probe.category != "function" or probe.group != gles_shared.BARRIER.group:
@@ -732,6 +798,17 @@ def _readback_failure(
         )
     if probe.source:
         return False
+    if host in execution.memory_fences.PROFILES:
+        fences = execution.memory_fences
+        return (
+            not detail
+            and probe.category == "function"
+            and fences.checked(probe.language, probe.group, probe.name)
+            and message in (
+                fences.unverified(role, probe.name, fences.PROFILES[host])
+                for role in ("its native probe", "the translation")
+            )
+        )
     if host == ("gles", "opengles-llvmpipe"):
         if replace(probe, runtime=device, check="linked").item not in observed:
             return False
@@ -827,6 +904,14 @@ def _missing_checks(
             compiler = validators.TOOLS.get(probe.language)
             actionable = (
                 probe.invalid_reference(reason)
+                or (
+                    probe.webgl_host_mismatch(reason)
+                    and not feature.get("validation_timeout")
+                    and all(
+                        r == reason or not r.startswith(f"on {device},")
+                        for r in reasons
+                    )
+                )
                 or (
                     _TRANSLATED.fullmatch(message)
                     and detail
@@ -986,9 +1071,13 @@ def rows(
 
 _OPERATOR_REFERENCES = {
     "float-comparison": "comparison mask",
+    "bitwise-logic": "bitwise intermediates",
+    "integer-to-float": "signed and unsigned integer conversions",
     "signed-comparison": "comparison mask",
     "unsigned-comparison": "comparison mask",
     "unsigned-division": "unsigned quotient and remainder",
+    "unsigned-shift": "unsigned shifts",
+    "unsigned-wraparound": "wrapped sum, product and difference",
 }
 
 
@@ -1008,7 +1097,10 @@ def _operator_reference(probe: _Probe) -> bool:
         rf"expected (0x[0-9a-f]{{8}}) \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
-    return bool(match and match[1] != match[3] and int(match[2]) < execution.THREADS)
+    words = 4 if probe.name in scalar_operators.FOUR_BLOCKS else 1
+    return bool(
+        match and match[1] != match[3] and int(match[2]) < words * execution.THREADS
+    )
 
 
 def _matrix_references(failures: list[_Probe]):
@@ -1050,6 +1142,9 @@ def matrix(
             )
             observed.add(measured.item)
         executing = _executing(cell)
+        # Dawn can produce a mismatch while spirv-val rejects Naga's
+        # module on the independent Vulkan path.
+        other_device = independently_unrun(cell)
         for feature in cell["features"]:
             reason = _stable(feature.get("detail") or "")
             probe = _Probe(
@@ -1070,8 +1165,11 @@ def matrix(
                 probe.observe(cell, feature, observed)
                 if (
                     executing
-                    and feature["outcome"] == "supported"
                     and feature.get("unrun")
+                    and (
+                        feature["outcome"] == "supported"
+                        or (feature["category"], feature["name"]) in other_device
+                    )
                 ):
                     for failure in _missing_checks(feature, probe, observed=observed):
                         if diagnosed and failure.diagnostic in diagnosed:

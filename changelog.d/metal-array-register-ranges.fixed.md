@@ -1,0 +1,1 @@
+- HLSL for Vulkan with a resource array whose registers reach over the next resources is translated to Metal, since DXC gives such an array one binding.

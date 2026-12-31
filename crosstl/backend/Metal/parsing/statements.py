@@ -27,6 +27,7 @@ from ..MetalAst import (
     VariableNode,
     WhileNode,
 )
+from ..structured_bindings import BindingPartNode
 from .parser_tables import (
     IDENTIFIER_TYPE_QUALIFIERS,
     RAYTRACING_TYPE_QUALIFIERS,
@@ -317,6 +318,10 @@ class MetalStatementParsingMixin:
             return self.parse_statement_expression_block()
         if self.current_token[0] == "ENUM":
             return self.parse_enum()
+        if self.is_structured_binding():
+            declarations = self.parse_structured_binding()
+            self.eat("SEMICOLON")
+            return declarations
         if self.is_declaration_start():
             return self.parse_variable_declaration_or_assignment()
         elif self.current_token[0] == "IF":
@@ -614,6 +619,8 @@ class MetalStatementParsingMixin:
         return False
 
     def parse_range_for_statement(self):
+        if self.is_structured_binding():
+            return self.parse_structured_binding_loop()
         vtype, qualifiers = self.parse_type_specifier()
         name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
         self.eat("COLON")
@@ -639,7 +646,9 @@ class MetalStatementParsingMixin:
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
             return items
-        if self.is_declaration_start():
+        if self.is_structured_binding():
+            items += self.parse_structured_binding()
+        elif self.is_declaration_start():
             vtype, qualifiers = self.parse_type_specifier()
             items.append(self.parse_init_declarator(vtype, qualifiers))
             vtype = self.base_type_for_remaining_declarators(vtype)
@@ -653,7 +662,11 @@ class MetalStatementParsingMixin:
 
     @staticmethod
     def declares_several_types(items):
-        """Whether the declarations ``items`` of one init-statement have different types."""
+        """Whether the declarations ``items`` of one init-statement have, or may have, different types."""
+        if any(
+            isinstance(getattr(item, "right", None), BindingPartNode) for item in items
+        ):
+            return True
         declared = [
             item.left if isinstance(item, AssignmentNode) else item for item in items
         ]

@@ -239,12 +239,14 @@ def test_glsl_reorder_thread_reaches_hlsl_as_maybe_reorder_thread(tmp_path):
     assert "reorderThreadEXT" not in hlsl
 
 
-@pytest.mark.parametrize("backend", ["wgsl", "metal"])
-def test_glsl_reorder_thread_stays_refused_where_no_generator_lowers_it(
-    tmp_path, backend
-):
+def test_glsl_reorder_thread_stays_refused_where_no_generator_lowers_it(tmp_path):
     with pytest.raises(ShaderExecutionReorderingUnsupportedError):
-        _translate(tmp_path, GLSL_RAYGEN, ".rgen", backend=backend)
+        _translate(tmp_path, GLSL_RAYGEN, ".rgen", backend="wgsl")
+
+
+def test_metal_leaves_glsl_reorder_thread_out(tmp_path):
+    metal = _translate(tmp_path, GLSL_RAYGEN, ".rgen", backend="metal")
+    assert "kernel void" in metal and "eorder" not in metal
 
 
 def test_glsl_reorder_thread_reaches_spirv_and_slang(tmp_path):

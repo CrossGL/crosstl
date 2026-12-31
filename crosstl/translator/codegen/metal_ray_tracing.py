@@ -1246,8 +1246,7 @@ class MetalRayTracingMixin:
             return f"{self.current_metal_mesh_output_parameter}.set_index({index}, {value})"
         target_info = self.metal_mesh_output_assignment_target(target)
         if target_info is None:
-            # A write through a member's component or element (``v[i].uv.x = ...``): the mesh object sets a
-            # vertex or primitive as a whole, and the accumulators carry whole members only.
+            # A mesh object takes a vertex or a primitive as a whole; ``store_whole_mesh_values`` writes parts so.
             inner = target
             while isinstance(inner, (MemberAccessNode, ArrayAccessNode)):
                 inner = (
@@ -1259,7 +1258,7 @@ class MetalRayTracingMixin:
                 if enclosing is not None:
                     return self.unsupported_metal_mesh_output_assignment_diagnostic(
                         enclosing,
-                        "component writes of an output member are not supported",
+                        "a mesh object takes a vertex or a primitive as a whole",
                     )
             return None
 
@@ -1314,31 +1313,15 @@ class MetalRayTracingMixin:
     def generate_metal_mesh_single_member_output_assignment(
         self, target_info, rendered_value, setter, operator="="
     ):
-        output_info = target_info["output"]
-        member_name = target_info["member"]
-        element_type = output_info["element_type"]
-        member_types = self.struct_member_types.get(element_type, {})
-        if operator != "=" or list(member_types) != [member_name]:
-            accumulator = self.metal_mesh_output_accumulator(target_info)
-            if accumulator is None:
-                reason = (
-                    "compound member writes require an output accumulator"
-                    if operator != "="
-                    else "partial member writes require an output accumulator"
-                )
-                return self.unsupported_metal_mesh_output_assignment_diagnostic(
-                    target_info, reason
-                )
-            index = self.generate_expression(target_info["index"])
-            temp_name = accumulator["name"]
-            return (
-                f"{temp_name}.{member_name} {operator} {rendered_value}\n"
-                f"{self.current_metal_mesh_output_parameter}"
-                f".{setter}({index}, {temp_name})"
+        """Store the only member of an output; ``store_whole_mesh_values`` writes the stores of a larger one whole."""
+        element_type = target_info["output"]["element_type"]
+        members = list(self.struct_member_types.get(element_type, {}))
+        if operator != "=" or members != [target_info["member"]]:
+            return self.unsupported_metal_mesh_output_assignment_diagnostic(
+                target_info, "a mesh object takes a vertex or a primitive as a whole"
             )
-
         index = self.generate_expression(target_info["index"])
-        value = f"{element_type}{{{rendered_value}}}"
         return (
-            f"{self.current_metal_mesh_output_parameter}" f".{setter}({index}, {value})"
+            f"{self.current_metal_mesh_output_parameter}"
+            f".{setter}({index}, {element_type}{{{rendered_value}}})"
         )

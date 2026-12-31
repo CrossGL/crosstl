@@ -828,6 +828,10 @@ class NarrowLegalizer:
         lvalue = self.narrow_lvalue(expr)
         if lvalue is not None:
             return lvalue
+        if isinstance(expr, A.UnaryOpNode) and expr.op in _STEPS:
+            return self.narrow_lvalue(expr.operand)
+        if isinstance(expr, A.AssignmentNode):
+            return self.narrow_lvalue(expr.target)
         if isinstance(expr, A.TernaryOpNode):
             arms = {
                 self.narrow_value(expr.true_expr),

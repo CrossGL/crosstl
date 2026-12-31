@@ -4194,7 +4194,7 @@ def test_at_attribute_codegen():
         assert "int data @ Position;" in generated_code
         assert "// Compute Shader" in generated_code
         assert "compute {" in generated_code
-        assert "void kernel_() @ stage_entry {" in generated_code
+        assert 'void kernel_() @ stage_entry("kernel") {' in generated_code
         assert "kernel()@ compute_shader" not in generated_code
     except SyntaxError:
         pytest.fail("Attribute parsing or code generation not implemented.")

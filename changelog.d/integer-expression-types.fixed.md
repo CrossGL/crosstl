@@ -1,0 +1,5 @@
+- Metal output accepts `pointer += count * width` with a function constant `width` again, as llama.cpp's attention kernels have it.
+- Metal input gives `char2 * char2` the type `char2`, so that overloaded functions and `min` see the right type.
+- 8- and 16-bit sums whose operand has a side effect, such as `a++ + b`, wrap at their width in Metal, HLSL, CUDA and HIP output.
+- HLSL input reads `pairs[2].y * n` as the product of two numbers when `pairs` is an array of 16-bit vectors.
+- `mix` with a boolean vector accepts 8- and 16-bit integer vectors in Metal and HLSL output.

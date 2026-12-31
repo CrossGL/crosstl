@@ -308,7 +308,10 @@ class CudaExpressionMixin:
         return name
 
     def is_braced_constructor(self, callee):
-        return isinstance(callee, str)
+        # ``decltype(x){1}`` makes a value of the type too.
+        return isinstance(callee, str) or (
+            isinstance(callee, FunctionCallNode) and callee.name == "decltype"
+        )
 
     def append_qualified_name(self, base, separator, member):
         if isinstance(base, str):

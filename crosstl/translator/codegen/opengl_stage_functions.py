@@ -25,7 +25,7 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
-from ..ray_query_vocabulary import ray_query_result_type
+from ..ray_query_vocabulary import GLSL_SIGNED_INDICES, ray_query_result_type
 from ..refusals import OpenGLRefusal
 from .array_utils import format_c_style_array_declaration
 from .glsl_exact_lookups import glsl_ray_tracing_intrinsic_call
@@ -128,10 +128,32 @@ class OpenGLStageFunctionMixin:
         call = f"{function_name}({', '.join(call_args)})"
         if operation == "CandidateProceduralPrimitiveNonOpaque":
             return f"(!{call})"
-        return call
+        return f"uint({call})" if function_name in GLSL_SIGNED_INDICES else call
+
+    def signed_ray_query_index(self, function, arguments):
+        """``int(query.CommittedPrimitiveIndex())`` as the GLSL function, which returns an ``int``, else ``None``."""
+        if getattr(function, "name", function) != "int" or len(arguments) != 1:
+            return None
+        call = self._ray_query_call(arguments[0])
+        name, _committed = self.RAY_QUERY_METHOD_MAP.get(call and call[0], (None, None))
+        if name not in GLSL_SIGNED_INDICES or not self.is_ray_query_type(
+            self.expression_result_type(call[1])
+        ):
+            return None
+        return self.map_ray_query_intrinsic(*call)[len("uint(") : -1]
+
+    @staticmethod
+    def _ray_query_call(expr):
+        """The method, the query and the arguments of a call that may read a ray query, or ``None``."""
+        if isinstance(expr, RayQueryOpNode):
+            return expr.operation, expr.query_expr, expr.arguments
+        callee = getattr(expr, "function", None)
+        if isinstance(callee, MemberAccessNode):
+            return callee.member, callee.object, expr.arguments
+        return None
 
     def glsl_ray_query_result_type(self, expr):
-        """A ray query method's type; ``None`` for an index, which is an ``int`` in GLSL and a ``uint`` in DXR."""
+        """The type of a ray query method's value, or ``None`` for another expression."""
         if isinstance(expr, RayQueryOpNode):
             operation = expr.operation
         else:
@@ -141,8 +163,7 @@ class OpenGLStageFunctionMixin:
             ):
                 return None
             operation = callee.member
-        result = ray_query_result_type(operation)
-        return None if result == "uint" else result
+        return ray_query_result_type(operation)
 
     def is_bool_ray_query_call(self, expr):
         if isinstance(expr, RayQueryOpNode):
@@ -845,24 +866,6 @@ class OpenGLStageFunctionMixin:
             for arg in getattr(type_node, "generic_args", []) or []
         )
 
-    def statement_declares_type(self, statement, struct_name):
-        if isinstance(statement, VariableNode) and self.type_node_references_name(
-            getattr(statement, "var_type", None), struct_name
-        ):
-            return True
-        for child_name in ("body", "else_body", "cases", "default", "statements"):
-            child = getattr(statement, child_name, None)
-            if child is None:
-                continue
-            if isinstance(child, list):
-                if any(
-                    self.statement_declares_type(item, struct_name) for item in child
-                ):
-                    return True
-            elif self.statement_declares_type(child, struct_name):
-                return True
-        return False
-
     def function_signature_references_type(self, func, struct_name):
         if self.type_node_references_name(
             getattr(func, "return_type", None), struct_name
@@ -876,10 +879,12 @@ class OpenGLStageFunctionMixin:
         )
 
     def function_body_declares_type(self, func, struct_name):
-        body = getattr(func, "body", [])
-        statements = getattr(body, "statements", body if isinstance(body, list) else [])
         return any(
-            self.statement_declares_type(stmt, struct_name) for stmt in statements
+            isinstance(node, VariableNode)
+            and self.type_node_references_name(
+                getattr(node, "var_type", None), struct_name
+            )
+            for node in self.walk_ast(getattr(func, "body", None))
         )
 
     def struct_member_references_type(self, struct, struct_name):

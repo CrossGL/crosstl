@@ -2,6 +2,13 @@
 
 import math
 
+from . import scalar_operators
+
+WITNESSES = {
+    name: "witness1, witness2, witness3"
+    for name in sorted(scalar_operators.FOUR_BLOCKS)
+}
+
 
 def _mask(*bits):
     return sum(int(bit) << i for i, bit in enumerate(bits))
@@ -110,7 +117,7 @@ def values(k, f):
         "unsigned-division": (k + 7) // 3 + (k + 7) % 5,
         "signed-shift": 4 * k + s // 2,
         "unsigned-shift": 8 + 8 * k,
-        "bitwise-logic": ((k & 6) | (k ^ 5)) - k - 1,
+        "bitwise-logic": scalar_operators.bitwise_values(k),
         "negation": -f - k,
         "signed-comparison": _mask(s < 3, s >= -2, s == 4, s != 0),
         "unsigned-comparison": _mask(u < 4, u >= 2**31, u > 5, u <= 2),
@@ -123,7 +130,7 @@ def values(k, f):
         "matrix-vector-product": 1 + 3 * f,
         "matrix-product": (7 * k + 0.5 * k * k) + 2 * (1 + 9.5 * k),
         "vector-matrix-product": 8 * k + 4,
-        "unsigned-wraparound": k + 16 * ((k * 2654435761 >> 28) & 15) + 3840,
+        "unsigned-wraparound": scalar_operators.wrap_values(k),
         "operator-precedence": (
             ((((k + 3) * 4 & 60) ^ (2 * k)) | 1)
             + 64 * (17 - k + k // 2 * 3)

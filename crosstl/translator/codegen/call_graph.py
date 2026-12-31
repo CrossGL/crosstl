@@ -161,12 +161,13 @@ class CallGraph:
         self.program = program
         self.functions: list = []
         self._scopes: list = []
+        seen: set[int] = set()
         for function in getattr(program, "functions", None) or []:
             if isinstance(function, A.FunctionNode):
-                self._add(function, None)
+                self._add(function, None, seen)
         for stage, functions in _stage_functions(program):
             for function in functions:
-                self._add(function, stage)
+                self._add(function, stage, seen)
         self.by_name: dict[str, list[int]] = {}
         for index, function in enumerate(self.functions):
             self.by_name.setdefault(function.name, []).append(index)
@@ -179,11 +180,15 @@ class CallGraph:
         for index, function in enumerate(self.functions):
             self._collect(index, function)
 
-    def _add(self, function, stage):
+    def _add(self, function, stage, seen):
         if function is None or not getattr(function, "name", None):
             return
-        if any(function is known for known in self.functions):
+        # A module helper can appear again in several stage lists. Keep its
+        # first scope and every distinct declaration of an overload.
+        identity = id(function)
+        if identity in seen:
             return
+        seen.add(identity)
         self.functions.append(function)
         self._scopes.append(stage)
 

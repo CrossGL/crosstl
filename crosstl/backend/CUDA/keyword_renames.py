@@ -11,6 +11,7 @@ import re
 from ...translator.semantics.hub_types import type_from_name
 from ..common_ast import ASTNode
 from .complex_functions import COMPLEX_TYPES
+from .member_definitions import Tokens
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PLAIN = frozenset({int, float, bool, type(None)})
@@ -145,11 +146,30 @@ _INTEGER_WORDS = frozenset({"signed", "unsigned", "char", "short", "int", "long"
 _SIGNS = ("signed", "unsigned")
 
 
-def spell_typeof(tokens, value, renamed_token):
-    """``tokens`` with GCC's ``__typeof__(x)``, which Clang has in CUDA, HIP and OpenCL C, spelled ``decltype(x)``."""
+def spell_typeof(tokens, value, renamed_token, lexed):
+    """``tokens`` with GCC's ``__typeof__(x)``, which Clang has in CUDA, HIP and OpenCL C, as ``decltype(__typeof__(x))``.
+
+    Unlike ``decltype(x)`` it is never a reference, which :mod:`.deduced_types` tells by the name.
+    """
+    if not any(value(token) in _TYPEOF for token in tokens):
+        return tokens
+    source = Tokens(tokens, value)
+    before, behind = {}, {}
+    for index, word in enumerate(source.text):
+        if word not in _TYPEOF:
+            continue
+        closed = source.closing(index + 1)
+        if closed is not None:
+            before[source.at[index]] = lexed("decltype (")
+            behind.setdefault(source.at[closed - 1], []).extend(lexed(")"))
     return [
-        renamed_token(token, "decltype") if value(token) in _TYPEOF else token
-        for token in tokens
+        item
+        for index, token in enumerate(tokens)
+        for item in (
+            *before.get(index, ()),
+            renamed_token(token, "__typeof__") if value(token) in _TYPEOF else token,
+            *behind.get(index, ()),
+        )
     ]
 
 

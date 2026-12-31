@@ -21,6 +21,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "metal_ray_pipelin
 
 _COMMON = """#version 460
 #extension GL_EXT_ray_tracing : require
+#extension GL_EXT_ray_tracing_position_fetch : require
 struct Payload { vec3 color; float distance; uint depth; uint any_hits; };
 struct SphereHit { vec3 normal; uint which; };
 struct CallData { vec3 value; uint kind; };
@@ -73,7 +74,7 @@ hitAttributeEXT vec2 barycentrics;
 vec3 shade(uint i, vec2 b) { return colors[i].xyz * (1.0 - b.x - b.y); }
 void main() {
     p.color = shade(gl_PrimitiveID + 10 * gl_InstanceCustomIndexEXT + 100 * gl_GeometryIndexEXT, barycentrics)
-        + vec3(gl_HitKindEXT, gl_InstanceID, gl_RayTminEXT);
+        + vec3(gl_HitKindEXT, gl_InstanceID, gl_RayTminEXT) + gl_HitTriangleVertexPositionsEXT[1] * 0.25;
     p.distance = gl_HitTEXT;
     if (p.depth < 1u) {
         q = Payload(vec3(0.0), 0.0, p.depth + 1u, 0u);
@@ -255,9 +256,107 @@ def test_library_traces_what_the_reference_traces(tmp_path):
     _assert_same(_run(tmp_path, {"raygen": metal}, entry_points))
 
 
-def test_shaders_translated_one_by_one_fit_together(tmp_path):
+# The trace of the ray generation shader in two steps. A value of the hit object that is wrong spoils the pixel.
+HIT_OBJECT_TRACE = """
+    dx::HitObject h = find(description, p);
+    dx::HitObject empty;
+    bool right = empty.IsNop() && !h.IsNop() && h.IsHit() != h.IsMiss()
+        && h.GetRayFlags() == flags && h.GetRayTMin() == 0.001f && h.GetRayTCurrent() <= 1000.0f
+        && all(h.GetWorldRayOrigin() == origin.xyz) && all(h.GetWorldRayDirection() == description.Direction);
+    if (h.IsMiss()) {
+        right = right && h.GetHitKind() == 0 && h.GetRayTCurrent() == 1000.0f && all(h.GetObjectRayOrigin() == origin.xyz)
+            && h.GetShaderTableIndex() == miss_index;
+        dx::HitObject miss = dx::HitObject::MakeMiss(flags, 1 - miss_index, description);
+        miss.SetShaderTableIndex(h.GetShaderTableIndex());
+        h = miss;
+    } else {
+        Payload q = { float3(0, 0, 0), 0, 2, 0 };
+        dx::HitObject::Invoke(h, q);
+        float3 there = h.GetObjectRayOrigin() + h.GetRayTCurrent() * h.GetObjectRayDirection();
+        float3 same = h.GetWorldRayOrigin() + h.GetRayTCurrent() * h.GetWorldRayDirection();
+        right = right && all(abs(mul(h.GetObjectToWorld3x4(), float4(there, 1)) - same) < 0.01);
+        float3 color;
+        float distance = h.GetRayTCurrent();
+        if (h.GetHitKind() >= HIT_KIND_TRIANGLE_FRONT_FACE) {
+            BuiltInTriangleIntersectionAttributes a;
+            h.GetAttributes(a);
+            color = shade(h.GetPrimitiveIndex() + 10 * h.GetInstanceID() + 100 * h.GetGeometryIndex(), a.barycentrics)
+                + float3(h.GetHitKind(), h.GetInstanceIndex(), h.GetRayTMin());
+        } else {
+            SphereHit a;
+            h.GetAttributes(a);
+            color = a.normal * colors[a.which].xyz + mul(float4(h.GetWorldRayOrigin(), 1), h.GetWorldToObject4x3());
+            distance += h.GetHitKind();
+        }
+        if (q.distance != 0)
+            right = right && all(abs(q.color - color) < 0.001) && abs(q.distance - distance) < 0.001;
+        uint index = h.GetShaderTableIndex();
+        h.SetShaderTableIndex(index + 1);
+        h.SetShaderTableIndex(index);
+    }
+    dx::MaybeReorderThread(h, h.GetInstanceIndex(), 4);
+    if (h.IsMiss() || !(flags & RAY_FLAG_SKIP_CLOSEST_HIT_SHADER))
+        dx::HitObject::Invoke(h, p);
+    dx::HitObject::Invoke(empty, p);
+    if (!right)
+        p.distance = -1e6;
+"""
+FIND = """
+dx::HitObject find(RayDesc description, inout Payload p)
+{
+    return dx::HitObject::TraceRay(scene, flags, mask, record_offset, 2, miss_index, description, p);
+}
+
+[shader("raygeneration")]
+"""
+
+
+def test_hit_objects_trace_what_the_reference_traces(tmp_path):
+    source = (FIXTURES / "pipeline.hlsl").read_text(encoding="utf-8")
+    for old, new in (
+        (
+            "    TraceRay(scene, flags, mask, record_offset, 2, miss_index, description, p);\n",
+            HIT_OBJECT_TRACE,
+        ),
+        ('[shader("raygeneration")]\n', FIND),
+        (
+            "TriangleObjectPositions().p1 * 0.25",
+            "TriangleObjectPositions().p1 * (p.depth == 2 ? 0.0 : 0.25)",
+        ),
+    ):
+        assert source.count(old) == 1
+        source = source.replace(old, new)
+    path = tmp_path / "pipeline.hlsl"
+    path.write_text(source, encoding="utf-8")
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    entry_points = {
+        **ENTRY_POINTS,
+        "nothing": "miss_main_2",
+        "sphere_hit": "closesthit_main_2",
+    }
+    _assert_same(_run(tmp_path, {"raygen": metal}, entry_points))
+
+
+GLSL_TRACE = """hitObjectEXT h;
+    hitObjectRecordEmptyEXT(h);
+    hitObjectTraceRayEXT(h, scene, camera.flags, camera.mask, camera.record_offset, 2, camera.miss_index,
+                         camera.origin.xyz, 0.001, normalize(camera.forward.xyz + vec3(uv, 0.0)), 1000.0, 0);
+    reorderThreadEXT(h, hitObjectIsHitEXT(h) ? 1u : 0u, 1);
+    if (hitObjectIsMissEXT(h) || (hitObjectGetRayFlagsEXT(h) & gl_RayFlagsSkipClosestHitShaderEXT) == 0u)
+        hitObjectExecuteShaderEXT(h, 0);
+"""
+
+
+@pytest.mark.parametrize("hit_object", [False, True])
+def test_shaders_translated_one_by_one_fit_together(tmp_path, hit_object):
     shaders = {}
     for file_name, source in GLSL_STAGES.items():
+        if hit_object and file_name == "raygen.rgen":
+            source, count = re.subn(
+                r"traceRayEXT\(.*?\);\n", lambda _: GLSL_TRACE, source, flags=re.S
+            )
+            assert count == 1
+            source = "#extension GL_EXT_shader_invocation_reorder : require\n" + source
         path = tmp_path / file_name
         path.write_text(_COMMON + source, encoding="utf-8")
         shaders[path.stem] = crosstl.translate(

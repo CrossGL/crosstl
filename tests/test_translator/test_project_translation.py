@@ -10539,7 +10539,7 @@ def test_translate_project_lowers_glsl_vertex_index_for_graphics_targets(tmp_pat
 
     assert "SV_VertexID" in directx
     assert "gl_VertexIndex" in directx
-    assert "__crossgl_uint_to_float1(gl_VertexIndex)" in directx
+    assert "float(int(gl_VertexIndex))" in directx
     assert "gl_VertexID" not in directx
 
 
@@ -35437,32 +35437,9 @@ def test_translate_project_models_glsl_fragment_invocation_density_by_target(
 
     assert "project.validate.invalid-report" not in validation["diagnosticsByCode"]
     assert payload["summary"]["artifactCount"] == 4
-    assert payload["summary"]["translatedCount"] == 3
-    assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.unsupported-feature": 1
-    }
-    assert payload["summary"]["missingCapabilityCounts"] == {
-        "glsl.builtin.gl_FragSizeEXT": 1,
-        "glsl.extension.GL_EXT_fragment_invocation_density": 1,
-    }
-    assert payload["summary"]["diagnosticsByTarget"] == {
-        "metal": 1,
-    }
-
-    diagnostics = payload["diagnostics"]
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic["code"] == "project.translate.unsupported-feature"
-    assert diagnostic["target"] == "metal"
-    assert diagnostic["sourceBackend"] == "opengl"
-    assert diagnostic["location"]["file"] == "CubeFDM_fs.glsl"
-    assert "GL_EXT_fragment_invocation_density" in diagnostic["message"]
-    assert "gl_FragSizeEXT" in diagnostic["message"]
-    assert diagnostic["missingCapabilities"] == [
-        "glsl.extension.GL_EXT_fragment_invocation_density",
-        "glsl.builtin.gl_FragSizeEXT",
-    ]
+    assert payload["summary"]["translatedCount"] == 4
+    assert payload["summary"]["failedCount"] == 0
+    assert payload["diagnostics"] == []
 
     required_capabilities = [
         "glsl.extension.GL_EXT_fragment_invocation_density",
@@ -35476,13 +35453,13 @@ def test_translate_project_models_glsl_fragment_invocation_density_by_target(
         assert artifact["sourceBackend"] == "opengl"
         assert artifact["requiredCapabilities"] == required_capabilities
 
-    metal_artifact = artifacts_by_target["metal"]
-    assert metal_artifact["status"] == "failed"
-    assert "GL_EXT_fragment_invocation_density" in metal_artifact["error"]
-    assert "gl_FragSizeEXT" in metal_artifact["error"]
-    assert "generatedHash" not in metal_artifact
-    assert "generatedSizeBytes" not in metal_artifact
-    assert not (repo / metal_artifact["path"]).exists()
+    # Metal reports no density, so each invocation stands for one pixel there.
+    metal_code = (repo / artifacts_by_target["metal"]["path"]).read_text(
+        encoding="utf-8"
+    )
+    assert artifacts_by_target["metal"]["status"] == "translated"
+    assert "int2(1, 1)" in metal_code
+    assert "gl_FragSizeEXT" not in metal_code
 
     directx_code = (repo / artifacts_by_target["directx"]["path"]).read_text(
         encoding="utf-8"
@@ -35528,15 +35505,9 @@ def test_translate_project_lowers_fragment_invocation_density_helpers_by_target(
     payload = report.to_json()
 
     assert payload["summary"]["artifactCount"] == 2
-    assert payload["summary"]["translatedCount"] == 1
-    assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.unsupported-feature": 1
-    }
-    assert payload["summary"]["missingCapabilityCounts"] == {
-        "glsl.builtin.gl_FragSizeEXT": 1,
-        "glsl.extension.GL_EXT_fragment_invocation_density": 1,
-    }
+    assert payload["summary"]["translatedCount"] == 2
+    assert payload["summary"]["failedCount"] == 0
+    assert payload["diagnostics"] == []
 
     artifacts_by_target = {
         artifact["target"]: artifact for artifact in payload["artifacts"]
@@ -35553,12 +35524,10 @@ def test_translate_project_lowers_fragment_invocation_density_helpers_by_target(
     assert "gl_FragSizeEXT" not in directx_code
     assert_directx_fragment_validates_if_available(directx_code, tmp_path)
 
-    assert metal_artifact["status"] == "failed"
-    assert "GL_EXT_fragment_invocation_density" in metal_artifact["error"]
-    assert "gl_FragSizeEXT" in metal_artifact["error"]
-    assert "generatedHash" not in metal_artifact
-    assert "generatedSizeBytes" not in metal_artifact
-    assert not (repo / metal_artifact["path"]).exists()
+    assert metal_artifact["status"] == "translated"
+    metal_code = (repo / metal_artifact["path"]).read_text(encoding="utf-8")
+    assert "int2(1, 1)" in metal_code
+    assert "gl_FragSizeEXT" not in metal_code
 
 
 def test_translate_project_lowers_mlx_bfloat16_asuint_for_opengl(tmp_path):
@@ -50889,8 +50858,8 @@ def test_metal_materialization_reuses_defaulted_zero_argument_helper(tmp_path):
         }
 
         [[kernel]] void launch(device uint* out [[buffer(0)]]) {
-            constexpr int explicit_bytes = get_bytes_per_pack<8>();
-            constexpr int default_bytes = get_bytes_per_pack();
+            int explicit_bytes = get_bytes_per_pack<8>();
+            int default_bytes = get_bytes_per_pack();
             out[0] = explicit_bytes + default_bytes;
         }
         """).strip()

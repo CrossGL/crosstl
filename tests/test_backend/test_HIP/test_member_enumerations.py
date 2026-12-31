@@ -237,6 +237,8 @@ CASES |= {
         ),
         ("above UINT_MAX", declared("{ C = 0x100000000ULL }", "(int)(C >> 28);"), 16),
         ("below INT_MIN", declared("{ C = -4000000000 }", "(int)(C >> 28);"), -15),
+        ("long", declared("{ C = 1L << 33 }", "(int)(C >> 30);"), 8),
+        ("unsigned long", declared("{ C = ~0UL >> 24 }", "(int)(C >> 37);"), 7),
         ("INT_MIN", declared("{ C = 1 << 31, D }", "(C - D) * 10 + (C < 0);"), -9),
         ("implicit above INT_MAX", declared("{ A = -1, B = 0x7FFFFFFF, C }", BOTH), 8),
         (

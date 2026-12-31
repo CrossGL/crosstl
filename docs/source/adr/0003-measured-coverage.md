@@ -127,6 +127,36 @@ independently computes the small quotient and remainder, adding 16 only for a
 negative signed input. A raster row without a repeated sample keeps its original
 inputs.
 
+For unsigned shifts, the compute hosts replace repeated operands with values
+that exercise bits 29 and 30 separately and together. Those bits shift out
+to the left and change the low bits of the right shift. A fourth operand
+makes the combined answer reach 2²⁴. Every result remains exact in binary32.
+The host computes both contributions with division and modular arithmetic
+before accepting a native reference. The WebGL ramp has no duplicates and
+keeps all sixteen original values.
+
+The integer-to-float probe adds two terms. For an input k from 0 through 15,
+they are half the signed value of k − 8 and the unsigned value of k.
+On compute hosts two repeated inputs become −512 and −2³⁰ so that the
+unsigned conversion sees bit 31. For those inputs the shader omits the
+subtraction, keeping both conversions and their sum exact in binary32.
+The host checks each word against 1.5k + 2³² for negative inputs and
+1.5k − 4 for the original ramp.
+
+Unsigned wraparound reads the full sum, product and difference through four
+exact 24-bit integers. The first component preserves the old answer on all
+sixteen inputs. The remaining components expose the low 24 bits of each of
+the product and difference, and the remaining high bits. The compute rows
+use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
+input. The host computes each result modulo 2³² before checking every word.
+
+The bitwise logic probe also returns four values. The first is the original
+sum of the OR and the complement. That sum alone hides changes to the upper
+bits and one bit of the AND. The three remaining values expose the AND,
+XOR and OR independently. The host derives all four from the input digits.
+Compute hosts use repeated lanes for signed values near ±2²³, keeping all
+previous distinct inputs and exact results. WebGL retains its sixteen pixels.
+
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
 Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
@@ -292,6 +322,17 @@ at least its memory classes and scope before the translated store. For example, 
 memory fence covers atomic counters too. A missing native operation or an unrecognized tree
 leaves the check unmeasured. This compile check confers no additional device coverage.
 
+For these six direct GLSL ES functions, llvmpipe must also run the original one-invocation
+program and its translation, then a separate two-invocation exchange and its translation.
+Each lane publishes through shared memory, a coherent buffer, a coherent unsigned image
+or an atomic counter. The memory fence must precede an unconditional workgroup barrier.
+The host checks both operations in glslang's full tree before dispatching a known schedule.
+It checks the zero stores, exchanged words, image or counter contents, input buffers and
+unused words. The input round trip currently widens `memoryBarrierAtomicCounter()` to
+`memoryBarrier()`. The direct output must retain the original counter fence.
+The exchange tests the resulting behavior in one workgroup. It cannot establish
+ordering between workgroups or prove that removing the fence alone would change a value.
+
 The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
 `OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
 SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
@@ -310,6 +351,12 @@ wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+The direct desktop GLSL `barrier()` rows check the same published word on OpenGL llvmpipe.
+The host checks the shader text handed to the driver for a single publisher and an unconditional
+workgroup barrier before the read. A Vulkan replay checks the compiled SPIR-V instead.
+An incorrect native word leaves the comparison unmeasured even if both shaders agree.
+A translation missing the rendezvous is withheld. Only a verified native readback on the
+same device can establish that failure, which earns no execution credit.
 For the direct GLSL ES `barrier()` rows, llvmpipe runs this exchange twice with different inputs.
 Both programs must link in the same ES context. The host requires a single in-bounds publisher
 and an unconditional barrier before any shared read. It checks every word, the input and the
@@ -323,6 +370,18 @@ memory ordering required by the exchange. WARP and Vulkan retain separate eviden
 If the translation omits the required synchronization, the checker withholds dispatch to avoid a race.
 A verified native exchange can establish the defect, but the pair earns no execution count.
 An unrecognized memory layout or control flow leaves the comparison unmeasured.
+
+Direct HLSL and Slang probes of `GroupMemoryBarrier`, `DeviceMemoryBarrier` and
+`AllMemoryBarrier` run one invocation per workgroup. Each invocation writes zero
+to its own output word. That value alone cannot reveal a missing fence.
+Before dispatch the checker follows the entry to the store in the SPIR-V sent
+to lavapipe or the signed HLSL DXIL sent to WARP. The native operation must
+order the requested memory. The translation may provide stronger ordering
+or use separate fences for shared and device memory. A missing or weaker
+translated fence is reported only after the native marker, input and guards
+pass. The withheld translation earns no execution count. An unverified
+reference leaves the comparison unmeasured. These checks establish instruction
+ordering and the marker values without relying on a race between invocations.
 
 When a feature runs on several devices and at least one comparison fails,
 `runtime_verdicts` records the diagnostic or explicit success for each measured
@@ -707,7 +766,7 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 `vulkan-lavapipe-to-opencl-pocl` compares scalar operators, control flow and
-types in desktop GLSL 4.60, HLSL, Slang, WGSL and Rust with their generated
+types in desktop GLSL 4.60, HLSL, Slang, WGSL, Rust and SPIR-V with their generated
 OpenCL C kernels. glslang, DXC, slangc, naga and rust-gpu each receive the original compute shader
 with its declared workgroup size and storage bindings intact. The Vulkan
 conformance worker validates and dispatches each SPIR-V module on lavapipe in
@@ -716,8 +775,18 @@ the OpenCL buffer arguments must retain their source names, positional order
 and scalar types. Rust inputs must be immutable storage slices translated to
 pointers to constant elements. Only the output slice is mutable. The scheduled
 matrix uses the installed rust-gpu compiler and its normal compute profile.
+For SPIR-V inputs, the original GLSL establishes that each invocation owns its
+storage addresses. The host validates and runs the exact module handed to
+the importer. The set-zero bindings determine the inputs and output, while
+the module’s storage variable declarations determine the order of kernel
+arguments. For example, a shader that declares binding 1 before binding 0
+can have the output as its first OpenCL argument. Neither value comparisons
+nor readback guards depend on guessing the order from the generated writes.
 An absent compiler or an unverified layout leaves the pair unmeasured.
-All storage accesses must use the invocation's own index. The host checks every result word against an
+All storage accesses must belong to the current invocation. The unsigned
+wraparound probe stores four exact words per lane at offsets 0, 64, 128 and
+192 on its 64-lane grid. Both the Vulkan and desktop GLSL routes verify all
+256 words before checking the output guard. The host checks every result word against an
 independent calculation before dispatching the translation on PoCL with
 the same inputs. Both devices must preserve the inputs and trailing guards.
 A missing reference or a disagreement with the independent calculation
@@ -910,6 +979,21 @@ dimensions for all 64 work-items. The direct array query stores both words of
 the layer count in a `uint2`. Compare the translation on both images,
 counting each row once. Mip levels and multisample counts stay outside this
 profile.
+
+The direct `read_imagef`, `read_imagei`, `read_imageui` and corresponding
+`write_image*` probes compare two 15×14 images with different data and
+coordinates. Each launch gets a fresh image whose dimensions, format and
+contents the host verifies before dispatch. Pixel coordinates for reads
+exercise nearest sampling and clamp-to-edge. Each of the 64 writes owns a
+distinct pixel. The host reads the entire image after each launch, including
+untouched pixels, alongside the original output buffer and its guards. A
+write probe can still return zero when the translated store is missing.
+
+OpenCL C leaves the channel count to the host. Use RGBA for the unqualified
+native programs. For output, keep the CrossGL storage layout in the execution
+cache key and bind the declared single-channel or four-channel view. The
+four-channel integer test is a separate control. It contributes no additional
+coverage. Half-precision image overloads stay outside this profile.
 
 The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
 conversion from `float` in a `uint2`. The host computes both words from the same

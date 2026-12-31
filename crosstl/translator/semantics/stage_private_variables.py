@@ -34,6 +34,11 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from .computed_constants import (
+    functions_without_constants,
+    names_read,
+    passes_a_built_array,
+)
 from .hub_types import call_name, iter_functions
 from .rewrite import child_slots, get_child
 from .static_locals import (
@@ -81,7 +86,9 @@ _CONSTANT_INITIALIZER_TARGETS = frozenset({"wgsl", "vulkan", "spirv"})
 # Targets that write a private variable before the functions its initializer may call.
 _DECLARED_FIRST_TARGETS = TARGETS - _HELPER_ONLY_TARGETS - {"slang", "cuda", "hip"}
 
-_SCALAR_NAMES = frozenset({"bool", "int", "uint", "float", "half", "double"})
+_SCALAR_NAMES = frozenset(
+    "bool int uint float half double f16 f32 f64 i8 i16 i32 i64 u8 u16 u32 u64".split()
+)
 _SIZED_SCALAR = re.compile(r"u?int(?:8|16|32|64)_t|float(?:16|32|64)_t")
 _PRIVATE_QUALIFIERS = frozenset({"static"})
 _CONSTANT_QUALIFIERS = frozenset({"const", "constant"})
@@ -242,11 +249,15 @@ def assign_global_values_in_entry_points(program, target) -> int:
     take no call or variable in such an initializer at all. Each entry point first calls a function that assigns the
     values instead, in the order of the declarations, and so does a hull shader's patch constant function, which runs on its own. A
     variable whose initializer reads a moved one moves with it.
+
+    Metal output writes the initializers itself. Only one that passes an array it builds, ``f(float[2](1.0, 2.0))``,
+    needs a statement ahead of it, so such values move there.
     """
     target = str(target or "").lower()
     constant_only = target in _CONSTANT_INITIALIZER_TARGETS
+    passed_only = target in _HELPER_ONLY_TARGETS
     if not isinstance(program, A.ShaderNode) or not (
-        constant_only or target in _DECLARED_FIRST_TARGETS
+        constant_only or passed_only or target in _DECLARED_FIRST_TARGETS
     ):
         return 0
     first = _first_functions(program)
@@ -259,12 +270,12 @@ def assign_global_values_in_entry_points(program, target) -> int:
     }
     variables = getattr(program, "global_variables", None) or []
     aliases = _aliases(variables, {})
-    functions = {function.name for function in iter_functions(program)}
+    functions = functions_without_constants(program, target)
     # The names an initializer may read where it stands.
     readable = _constant_names(program)
     if not constant_only:
         readable |= _module_names(program)
-    assignments = []
+    assignments, moved = [], set()
     for variable in variables:
         value = getattr(variable, "initial_value", None)
         constant = _is_constant_value(variable, structs, aliases)
@@ -274,8 +285,13 @@ def assign_global_values_in_entry_points(program, target) -> int:
             and _is_private(variable, structs, aliases)
         ):
             continue
+        if passed_only and not (
+            moved & names_read(value) or passes_a_built_array(value)
+        ):
+            continue
         if not _reads_values(value, readable, functions):
             continue
+        moved.add(variable.name)
         variable.initial_value = None
         variable.is_mutable = True
         variable.qualifiers = ["static"]

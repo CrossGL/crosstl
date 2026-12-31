@@ -363,11 +363,6 @@ def test_union_storage_rejects_unrepresented_layouts(tmp_path, declaration, reas
             "results[0] = uint(value.value = 1.0f);",
             "interpreted-assignment-value-unsupported",
         ),
-        ("scale(&value.value);", "interpreted-member-address-unsupported"),
-        (
-            "bump_word(&value.word); scale(&value.value);",
-            "interpreted-member-address-unsupported",
-        ),
     ],
 )
 def test_union_storage_unsupported_mutations_report_diagnostics(tmp_path, body, reason):
@@ -406,6 +401,8 @@ def test_union_storage_unsupported_mutations_report_diagnostics(tmp_path, body, 
         ("value.value++;", 0x3F800000),
         ("value.bytes.xy = uchar2(1u, 2u);", 0x201),
         ("mutate(value.value);", 0x40000000),
+        ("value.value = 1.5f; scale(&value.value);", 0x40400000),
+        ("value.word = 0x3F800000u; scale(&value.value);", 0x40000000),
         (
             "Lanes lanes; lanes.word = 0u; lanes.bytes[0] += 1u; value.word = lanes.word;",
             1,
@@ -420,6 +417,7 @@ def test_union_storage_unsupported_mutations_report_diagnostics(tmp_path, body, 
 def test_union_members_change_the_shared_word(tmp_path, target, body, word):
     source = (
         f"{HEADER}void mutate(thread float& arg) {{ arg = 2.0f; }}\n"
+        "void scale(thread float* arg) { arg[0] *= 2.0f; }\n"
         "kernel void run(device uint* results [[buffer(0)]]) { Word value; value.word = 0u; "
         f"{body} results[0] = value.word; }}"
     )

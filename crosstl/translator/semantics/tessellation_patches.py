@@ -523,9 +523,39 @@ class _TessellationLowering:
             )
         return level_writes, patch_writes
 
+    def declare_input_width(self, count):
+        # Rust takes the input arrays by value. A load of gl_MaxPatchVertices
+        # elements could read past the last control point the draw provides.
+        if self.target in _RUST_GPU_TARGETS:
+            if getattr(self.stage, "rust_input_points", count) != count:
+                self.refuse(
+                    "the hull entry point and its patch-constant function have different input patch sizes",
+                    "input-patch-size",
+                )
+            self.stage.rust_input_points = count
+
+    def point_input_builtin(self, name):
+        if self.target not in _RUST_GPU_TARGETS:
+            return per_vertex_builtin("gl_in", name)
+        # The linked stages can read the same built-in at different lengths.
+        # A shared gl_in_position would give both helpers the hull input type.
+        symbol = self.fresh(f"patch_{name}")
+        self.stage.rust_patch_inputs = {
+            **getattr(self.stage, "rust_patch_inputs", {}),
+            symbol: name,
+        }
+        return indexed(symbol)
+
+    def point_array(self, member):
+        count = getattr(self.stage, "rust_input_points", None)
+        return A.ArrayType(
+            copy.deepcopy(member_type(member)), int_literal(count) if count else None
+        )
+
     def input_patch(self, parameter, structs, cache, declarations):
         """The sources of an ``InputPatch``: per-vertex inputs located for the vertex stage, and ``gl_in[]``."""
         element, count = self.patch_shape(parameter, structs)
+        self.declare_input_width(count)
         if element.name not in cache:
             if cache:
                 self.refuse(
@@ -540,7 +570,7 @@ class _TessellationLowering:
                 if member.name in sources:
                     continue
                 if name in _POINT_BUILTINS:
-                    sources[member.name] = per_vertex_builtin("gl_in", name)
+                    sources[member.name] = self.point_input_builtin(name)
                 else:
                     self.refuse_value_member(element, member)
                     variable = neighbour_varying(
@@ -549,7 +579,7 @@ class _TessellationLowering:
                         member,
                         allocated,
                         "tc_in",
-                        A.ArrayType(copy.deepcopy(member_type(member)), None),
+                        self.point_array(member),
                         ["in"],
                     )
                     declarations.append(variable)
@@ -606,6 +636,7 @@ class _TessellationLowering:
         point_struct = None
         if patches:
             point_struct, count = self.patch_shape(patches[0], structs)
+            self.declare_input_width(count)
             if hull is not None and count != hull.points:
                 self.refuse(
                     f"output patch '{patches[0].name}' has {count} control points, the hull writes "
@@ -740,7 +771,7 @@ class _TessellationLowering:
             if member.name in reads:
                 continue
             if name in _POINT_BUILTINS:
-                reads[member.name] = per_vertex_builtin("gl_in", name)
+                reads[member.name] = self.point_input_builtin(name)
                 continue
             self.refuse_value_member(struct, member)
             location = self.linked_location(
@@ -749,7 +780,7 @@ class _TessellationLowering:
             variable = varying_declaration(
                 self.fresh(f"te_in_{member.name}"),
                 member,
-                A.ArrayType(copy.deepcopy(member_type(member)), None),
+                self.point_array(member),
                 location,
                 ["in"],
             )

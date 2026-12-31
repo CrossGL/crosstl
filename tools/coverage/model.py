@@ -374,6 +374,8 @@ class DirectCompute:
     # Canonical target access schedules for the original and companion.
     # These templates are never substituted for the translated programs.
     target_templates: tuple[str, str] = ()
+    # Original GLSL, never substituted for the exact SPIR-V that ran.
+    glsl_source: str = field(default="", kw_only=True, repr=False)
 
 
 @dataclass
@@ -388,7 +390,7 @@ class Result:
     # ``"spirv"`` when an output result is not supported but CrossTL translates the CrossGL probe to valid SPIR-V with
     # the same semantic id, so the CrossGL IR row (:mod:`.ir`) counts the feature as expressible; empty otherwise.
     expressed: str = ""
-    # WebGL texture offsets and derivatives also need a draw with varying arguments.
+    # WebGL offsets and derivatives need varying arguments. ES memory fences also need an exchange.
     # Like sources this is transient execution input, never part of the report.
     companion_sources: tuple[str, str] = field(
         default=(), kw_only=True, compare=False, repr=False

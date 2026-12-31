@@ -5,11 +5,12 @@ in the initializer of a program-scope variable, a stage-block constant, a named 
 (``W{m: float[2](1.0, 2.0), s: 3.0}``), an unsized constructor (``float[](1.0, 2.0)``) or an indexed constructor
 (``float[2](1.0, 2.0)[1]``) used to reach Metal output verbatim, which the Metal compiler rejects with "expected '('
 for function-style cast or type construction". Each now becomes an initializer list, or the element it selects,
-and computes the CrossGL values on the GPU; an array constructor that is not a member of an aggregate in such an
-initializer is refused with a typed diagnostic.
+and computes the CrossGL values on the GPU. An array constructor that is not a member of an aggregate in such an
+initializer is built in the entry point, and refused with a typed diagnostic in a library, which has none.
 """
 
 import os
+import re
 import struct
 
 import pytest
@@ -151,10 +152,19 @@ def test_unsized_constructor_members_are_lists(tmp_path):
     assert _run_on_gpu(metal) == UNSIZED_VALUE
 
 
+def test_arrays_that_a_shader_scope_initializer_passes_are_built_in_the_entry(tmp_path):
+    metal = _metal(tmp_path, NON_MEMBER)
+    assert "float[" not in metal, metal
+    assert re.search(r"(\w+)\[2\] = \{1\.0, 2\.0\};\s*X = f\(\1\);", metal), metal
+    assert _run_on_gpu(metal) == 1.0
+
+
 @pytest.mark.parametrize("backend", ["metal", "directx"])
-def test_constructor_outside_an_aggregate_at_shader_scope_is_refused(tmp_path, backend):
+def test_constructor_outside_an_aggregate_in_a_library_is_refused(tmp_path, backend):
+    """Without an entry point nothing sets the value."""
     path = tmp_path / "probe.cgl"
-    path.write_text(NON_MEMBER, encoding="utf-8")
+    library = NON_MEMBER[: NON_MEMBER.index("    compute {")] + "}\n"
+    path.write_text(library, encoding="utf-8")
     with pytest.raises(ArrayConstructorUnsupportedError) as raised:
         crosstl.translate(os.fspath(path), backend=backend, format_output=False)
     assert raised.value.reason_code == "array-constructor-at-shader-scope"

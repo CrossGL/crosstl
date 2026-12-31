@@ -1,13 +1,17 @@
-"""Independent integer results for the scalar operator probes."""
+"""Independent exact results for the scalar operator probes."""
 
 import hashlib
+import re
 
-NAMES = frozenset(
+FOUR_BLOCKS = frozenset({"bitwise-logic", "unsigned-wraparound"})
+NAMES = FOUR_BLOCKS | frozenset(
     {
         "signed-comparison",
         "unsigned-comparison",
         "float-comparison",
+        "integer-to-float",
         "unsigned-division",
+        "unsigned-shift",
     }
 )
 TIE_LANE = 3
@@ -39,9 +43,39 @@ def seed(name, values, threads):
         k = int(values[TIE_LANE])
         if 0 <= k < 16 and (values[:threads] == k).sum() > 1:
             values[TIE_LANE] = k - 256
+    elif name in ("unsigned-shift", "integer-to-float", "bitwise-logic"):
+        active = values[:threads]
+        if name == "bitwise-logic":
+            # Separately exercise sign extension and truncation. Every
+            # intermediate and the original sum remain exact in binary32.
+            witnesses = (1 << 23, -(1 << 23), (1 << 23) - 1, 6 - (1 << 23))
+        elif name == "integer-to-float":
+            # Negative samples set bit 31 in the unsigned cast. The shader
+            # drops the usual bias of 8 here, keeping both operands and
+            # their sums exact multiples of the binary32 spacing below 2**32.
+            witnesses = (-512, -(1 << 30))
+        else:
+            # Bits 29 and 30 disappear on the left shift but reach the low
+            # result bits on the right. The last input carries up to 2**24,
+            # still exactly representable as a float.
+            witnesses = (1 << 29, 1 << 30, (3 << 29) + 15, (1 << 21) - 1)
+        for lane, sample in enumerate(witnesses, TIE_LANE):
+            if lane >= len(active):
+                break
+            k = int(active[lane])
+            if 0 <= k < 16 and (active == k).sum() > 1:
+                active[lane] = sample
 
 
 def _rule(name):
+    if name == "bitwise-logic":
+        return "bitwise intermediates"
+    if name == "integer-to-float":
+        return "signed and unsigned integer conversions"
+    if name == "unsigned-shift":
+        return "unsigned shifts"
+    if name == "unsigned-wraparound":
+        return "wrapped sum, product and difference"
     return (
         "unsigned quotient and remainder"
         if name == "unsigned-division"
@@ -50,7 +84,13 @@ def _rule(name):
 
 
 def value(name, sample):
-    """The original quotient sum or the four predicate bits, starting with the low bit."""
+    """Compute a scalar result independently of the shader's operations."""
+    if name == "integer-to-float":
+        n = int(sample)
+        return 1.5 * n + (2**32 if n < 0 else -4)
+    if name == "unsigned-shift":
+        n = int(sample)
+        return 8 + (n // 2**28) % 8 + 8 * (n % 2**29)
     if name == "unsigned-division":
         # Recover the original small argument independently of the shader's
         # offset calculation. 2**32 - 256 is a multiple of both 3 and 5.
@@ -72,9 +112,60 @@ def value(name, sample):
     return sum(int(bit) << index for index, bit in enumerate(flags))
 
 
+def block_stores(body, name, output="outp", *, unsuffixed=False):
+    """Recognize only the extra direct stores before checking the remaining indices."""
+    if name not in FOUR_BLOCKS:
+        return body
+    from .execution import THREADS
+
+    if THREADS != 64:
+        # The three literal offsets are only valid for the 64-lane grid.
+        return body
+    offset = r"(?:64|128|192)"
+    # Rust uses unsuffixed usize offsets. Its OpenCL C translation and the
+    # one from SPIR-V cast each literal to uint. Other probes require a suffix.
+    if unsuffixed:
+        index = rf"i \+ (?:{offset}|\(\(uint\)\({offset}\)\))"
+    else:
+        index = rf"i \+ {offset}u"
+    return re.sub(
+        rf"(?m)^    {output}\[(?:{index}|\({index}\))\] = ",
+        f"    {output}[i] = ",
+        body,
+    )
+
+
+def wrap_values(sample):
+    """Four exactly representable integers, independent of the shader's shifts."""
+    # 0xffffffff + n + 1 is n modulo 2**32. Compute the remaining
+    # operations in Python integers and split at the 24-bit float limit.
+    n = int(sample) % 2**32
+    product, low_product = divmod(n * 2654435761 % 2**32, 2**24)
+    difference, low_difference = divmod((n - 16) % 2**32, 2**24)
+    upper, lower = divmod(n, 2**16)
+    summary = lower % 16 + (product // 16) * 16 + (difference // 16) * 256
+    high = upper + (product % 16) * 2**16 + (difference % 16) * 2**20
+    return summary + (lower // 16) * 4096, low_product, low_difference, high
+
+
+def bitwise_values(sample):
+    """Recover each operation from the integer's binary digits."""
+    n = int(sample)
+    bit0, bit2 = n % 2, n // 4 % 2
+    masked = n // 2 % 4 * 2
+    flipped = n + 5 - 2 * bit0 - 8 * bit2
+    # OR restores bit two if the XOR cleared it.
+    combined = flipped + 4 * bit2
+    return combined - n - 1, masked, flipped, combined
+
+
 def expected(name, inputs, threads):
     import numpy as np
 
+    if name in FOUR_BLOCKS:
+        operation = bitwise_values if name == "bitwise-logic" else wrap_values
+        values = [operation(k) for k in inputs[:threads]]
+        return np.array(values, np.float32).T.flatten().view(np.uint32)
     values = np.fromiter(
         (value(name, k) for k in inputs[:threads]), np.float32, count=threads
     )
@@ -85,7 +176,8 @@ def reference(name, inputs, threads, words, unwritten, *, native=None):
     import numpy as np
 
     result = np.full(threads * words, unwritten, np.uint32)
-    result[:threads] = expected(name, inputs, threads)
+    active = expected(name, inputs, threads)
+    result[: active.size] = active
     rule = _rule(name)
     if native:
         # Matrix targets can share a Vulkan reference. Distinguish changed
@@ -101,14 +193,15 @@ def reference(name, inputs, threads, words, unwritten, *, native=None):
             digest.update(len(data).to_bytes(8, "big"))
             digest.update(data)
         rule += f", reference {digest.hexdigest()}"
-    return result, name, threads, rule
+    return result, name, active.size, rule
 
 
 def mismatch(name, inputs, output, threads):
     """Only a complete native readback can establish a translated defect."""
     import numpy as np
 
-    if output.shape != (threads,) or output.dtype != np.uint32:
+    count = 4 * threads if name in FOUR_BLOCKS else threads
+    if output.shape != (count,) or output.dtype != np.uint32:
         return "unexpected native scalar output storage"
     words = expected(name, inputs, threads)
     different = np.flatnonzero(output != words)

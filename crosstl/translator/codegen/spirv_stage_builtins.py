@@ -63,20 +63,20 @@ class SpirvStageBuiltinMixin:
             return extension_builtin
         builtins = {
             "gl_VertexID": (
-                "uint",
+                "int",
                 "VertexIndex",
                 "Input",
                 {"Vertex"},
             ),
             "gl_InstanceID": (
-                "uint",
+                "int",
                 "InstanceIndex",
                 "Input",
                 {"Vertex"},
             ),
             # Base-inclusive; lower_spirv_instance_ids spells gl_InstanceID as this minus BaseInstance.
             "gl_InstanceIndex": (
-                "uint",
+                "int",
                 "InstanceIndex",
                 "Input",
                 {"Vertex"},

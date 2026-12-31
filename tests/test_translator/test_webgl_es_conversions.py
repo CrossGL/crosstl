@@ -83,27 +83,28 @@ def test_unqualified_glsl_globals_stay_private(tmp_path, backend):
 
 
 @pytest.mark.parametrize(
-    "declaration, use",
+    "declaration, use, value",
     [
         (
             "#extension GL_EXT_fragment_invocation_density : require",
             "float(gl_FragSizeEXT.x)",
+            "ivec2(1, 1).x",
         ),
         (
             "#extension GL_EXT_fragment_shading_rate : require",
             "float(gl_ShadingRateEXT)",
+            "float(0)",
         ),
     ],
 )
-def test_vulkan_only_fragment_builtins_are_refused_for_webgl(
-    tmp_path, declaration, use
-):
+def test_webgl_runs_a_fragment_shader_for_each_pixel(tmp_path, declaration, use, value):
     source = (
         f"#version 450\n{declaration}\nlayout(location = 0) out vec4 color;\n"
         f"void main() {{ color = vec4({use}); }}\n"
     )
-    with pytest.raises(TranslationDiagnostic, match="GLSL ES 3.00 has no"):
-        _translate(tmp_path, source, "density.frag", "webgl")
+    code = _translate(tmp_path, source, "density.frag", "webgl")
+    assert value in code
+    _glslang(tmp_path, code, "frag")
 
 
 def test_ray_queries_are_refused_for_webgl(tmp_path):

@@ -53,6 +53,21 @@ class MetalMatrixBuiltins:
         rendered = ", ".join(generator.generate_expression(arg) for arg in args)
         return f"{name}({rendered})"
 
+    def result_type(self, func_name, args):
+        """The matrix type of a call of ``matrixCompMult`` or ``outerProduct``, or ``None`` for unknown operands."""
+        generator = self.generator
+        types = [
+            generator.map_type(generator.expression_result_type(arg) or "")
+            for arg in args
+        ]
+        if func_name == "matrixCompMult":
+            shape = generator.metal_matrix_dimensions(types[0])
+            return None if shape is None else "{}{}x{}".format(*shape)
+        column, row = (_vector_shape(name) for name in types)
+        if column is None or row is None or column[0] != row[0]:
+            return None
+        return f"{column[0]}{row[1]}x{column[1]}"
+
     def component_product(self, scalar, columns, rows):
         matrix = f"{scalar}{columns}x{rows}"
         name = f"__crossgl_matrixCompMult_{matrix}"

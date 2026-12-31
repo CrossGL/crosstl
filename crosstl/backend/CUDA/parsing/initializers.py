@@ -123,6 +123,8 @@ class CudaInitializerMixin:
                 pass
             elif self.current_token[0] in self.ELABORATED_TYPE_TOKENS:
                 self.parse_elaborated_type_name()
+            elif self.is_decltype_type_start():
+                self.parse_decltype_type_name()
             else:
                 if self.current_token[0] not in self.TYPE_TOKENS or (
                     self.current_token[0] == "IDENTIFIER"
