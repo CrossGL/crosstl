@@ -122,7 +122,7 @@ class _Lifted:
     snapshots: str
     functions: dict[tuple[str, ...] | None, str] = field(default_factory=dict)
     # The names of the template copies that call these functions, by the template's place and its parameter.
-    copies: dict[tuple[int, int], str | None] = field(default_factory=dict)
+    copies: dict[tuple[int, int], str] = field(default_factory=dict)
     definitions: list[str] = field(default_factory=list)
 
 
@@ -535,6 +535,9 @@ class _FunctionRewrite:
         expression = self.with_declared_types(expression)
         declared = _DECLARATION.search(self.masked, 0, expression.start)
         invoked = re.compile(r"\s*\(").match(self.masked, expression.end)
+        if invoked:
+            # `auto n = [](int x) { ... }(3);` declares the result.
+            declared = None
         if declared:
             name = declared["name"]
             finish = re.compile(r"\s*;").match(self.masked, expression.end)
@@ -994,7 +997,6 @@ class _FunctionRewrite:
         if re.search(rf"\b{closure['type']}\b", body):
             raise _NotLifted
         lifted.definitions.append(f"{lead}{body}\n")
-        lifted.copies[key] = name
         self.copied.add(template.name)
         return name, place
 

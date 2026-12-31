@@ -14969,6 +14969,7 @@ class _MetalTemplateTypeDeclaration:
     span: tuple[int, int]
     location: SourceLocation
     is_functor: bool = False
+    is_partial_specialization: bool = False
 
 
 @dataclass(frozen=True)
@@ -21836,10 +21837,26 @@ def _metal_template_type_declarations(
                 span=(start, end),
                 location=location,
                 is_functor=re.search(r"\boperator\s*\(\s*\)", body) is not None,
+                is_partial_specialization=re.match(
+                    r"\s*<", header[declaration_match.end() :]
+                )
+                is not None,
             )
         )
         pos = max(end, declaration_start + 1)
     return declarations
+
+
+def _metal_template_types_by_name(
+    declarations: Iterable[_MetalTemplateTypeDeclaration],
+) -> dict[str, _MetalTemplateTypeDeclaration]:
+    """The declaration that says which arguments each name takes: a partial specialization has other parameters."""
+    by_name: dict[str, _MetalTemplateTypeDeclaration] = {}
+    for declaration in declarations:
+        if declaration.is_partial_specialization and declaration.name in by_name:
+            continue
+        by_name[declaration.name] = declaration
+    return by_name
 
 
 def _source_offset_in_spans(offset: int, spans: Sequence[tuple[int, int]]) -> bool:
@@ -21941,9 +21958,7 @@ def _unresolved_metal_template_type_records(
     if not declarations:
         return []
 
-    declarations_by_name = {
-        declaration.name: declaration for declaration in declarations
-    }
+    declarations_by_name = _metal_template_types_by_name(declarations)
     template_parameter_names = {
         parameter
         for declaration in declarations
@@ -22334,9 +22349,7 @@ def _unresolved_metal_standalone_template_type_records(
     declared_template_type_names = {
         declaration.name for declaration in template_type_declarations
     }
-    declarations_by_name = {
-        declaration.name: declaration for declaration in template_type_declarations
-    }
+    declarations_by_name = _metal_template_types_by_name(template_type_declarations)
     concrete_type_names = _metal_concrete_type_names(preprocessor, source)
     declared_type_names = DeclaredTypeNames(
         preprocessor, source, _masked_metal_non_code_text(source), template_spans
@@ -22585,9 +22598,7 @@ def _unmaterialized_metal_template_functor_records(
     if not declarations:
         return []
 
-    declarations_by_name = {
-        declaration.name: declaration for declaration in declarations
-    }
+    declarations_by_name = _metal_template_types_by_name(declarations)
     names_pattern = any_name(sorted(declarations_by_name, key=len, reverse=True))
     if not names_pattern:
         return []

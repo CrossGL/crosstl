@@ -14,8 +14,9 @@ A buffer whose contents are an array holds one index.
 
 Two resources of one table and scope that claim the same index are refused with
 :class:`ArgumentTableOverlapError`, as the Metal compiler refuses them ("cannot reserve 'texture' resource location
-at index 0"). Resources bound exactly (``@ binding``, ``@ vk_binding``) or by an HLSL ``register`` keep their own
-allocation.
+at index 0"). Two that are each there only with a function constant may share one, since a pipeline has one of them;
+the second takes the next free binding. Resources bound exactly (``@ binding``, ``@ vk_binding``) or by an HLSL
+``register`` keep their own allocation.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import re
 
 from ..ast import ArrayType, MatrixType, NamedType, PrimitiveType, VectorType
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..semantics.argument_conditions import never_together
 
 __all__ = [
     "ARGUMENT_TABLE_ORDER",
@@ -117,21 +119,26 @@ def argument_table_index(codegen, node, tables=ARGUMENT_TABLE_ORDER):
     return selected
 
 
-def _claim(claimed, key, count, name):
+def _claim(claimed, key, count, node):
     table, index, descriptor_set, scope = key
     for number in range(index, index + count):
-        slot = (table, number, descriptor_set, scope)
-        if slot in claimed:
-            raise ArgumentTableOverlapError(
-                f"Resources '{claimed[slot]}' and '{name}' both claim {table} index {number}"
-            )
-        claimed[slot] = name
+        holders = claimed.setdefault((table, number, descriptor_set, scope), [])
+        for holder in holders:
+            if not never_together(holder, node):
+                raise ArgumentTableOverlapError(
+                    f"Resources '{_name(holder)}' and '{_name(node)}' both claim {table} index {number}"
+                )
+        holders.append(node)
+
+
+def _name(node):
+    return getattr(node, "name", "resource")
 
 
 def place_argument_table_slots(codegen, claims, taken):
     """Place ``claims`` of ``(table, index, order, scope, node)``; return ``{id(node): (set, binding)}``.
 
-    ``taken(slot)`` tells whether a ``(set, binding)`` slot is already held. Each placed slot is added to
+    ``taken(slot, node)`` tells whether a ``(set, binding)`` slot is already held. Each placed slot is added to
     ``codegen.reserved_resource_bindings``.
     """
     claimed = {}
@@ -139,16 +146,15 @@ def place_argument_table_slots(codegen, claims, taken):
     for table, index, _order, scope, node in sorted(
         claims, key=lambda claim: (ARGUMENT_TABLE_ORDER[claim[0]], claim[1], claim[2])
     ):
-        name = getattr(node, "name", "resource")
         descriptor_set = codegen.resource_descriptor_set(node)
         _claim(
             claimed,
             (table, index, descriptor_set, scope),
             _index_count(codegen, node),
-            name,
+            node,
         )
         binding = index
-        while taken((descriptor_set, binding)):
+        while taken((descriptor_set, binding), node):
             binding += 1
         codegen.reserved_resource_bindings.add((descriptor_set, binding))
         slots[id(node)] = (descriptor_set, binding)
@@ -160,7 +166,8 @@ def plan_entry_descriptor_slots(codegen, params, takes_descriptor):
 
     ``params`` are the entry point's parameters in declaration order and ``takes_descriptor(param)`` tells which of
     them the entry point declares as descriptors. The slots are reserved before any parameter is declared, so
-    parameters without an index take the bindings that remain.
+    parameters without an index take the bindings that remain. A graphics entry point goes around the slots of the
+    other stages (:mod:`.spirv_pipeline_slots`).
     """
     claims = []
     for order, param in enumerate(params):
@@ -170,10 +177,11 @@ def plan_entry_descriptor_slots(codegen, params, takes_descriptor):
         if index is not None:
             claims.append((index[0], index[1], order, None, param))
 
-    def taken(slot):
+    def taken(slot, param):
         return (
             slot in codegen.reserved_resource_bindings
             or slot in codegen.used_resource_bindings
+            or codegen.pipeline_slots.closed(slot, param)
         )
 
     slots = place_argument_table_slots(codegen, claims, taken)

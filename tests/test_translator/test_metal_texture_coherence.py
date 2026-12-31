@@ -70,6 +70,30 @@ def test_coherent_storage_image_is_device_coherent(tmp_path):
     assert "air.write_texture_2d.device_coherent" in ir
 
 
+def test_only_the_image_read_back_needs_a_fence(tmp_path):
+    code = translate(
+        tmp_path,
+        """shader C {
+    uimage2D source @binding(0) @r32ui;
+    uimage2D sink @binding(1) @r32ui;
+    compute {
+        void main() {
+            imageStore(source, ivec2(0), uvec4(3u));
+            imageStore(sink, ivec2(0), imageLoad(source, ivec2(0)));
+        }
+    }
+}""",
+        "metal",
+    )
+    assert code.count(".fence()") == 1
+    assert (
+        code.index("source.write(")
+        < code.index("source.fence()")
+        < code.index("source.read(")
+    )
+    assert "sink.write(" in code
+
+
 def test_hlsl_globallycoherent_texture_reaches_helper_parameter(tmp_path):
     crossgl = translate(
         tmp_path,

@@ -6,6 +6,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -18,6 +19,7 @@ from .support import (
     CALL_CONTINUATION_RE,
     IDENTIFIER_RE,
     SIMPLE_DECLARATION_EVENT_RE,
+    MetalStructMethodError,
     _keyword_before,
     _MetalIntegralConstantSource,
     _MetalStructDefinition,
@@ -210,6 +212,44 @@ class MetalLocalVariableMixin:
         return normalized or None
 
     def _rewrite_struct_member_call_sites(
+        self, code: str, *arguments: Any, **options: Any
+    ) -> List[Tuple[int, int, str]]:
+        """Replacements for the member calls of ``code``.
+
+        Functions that no entry point reaches are left alone, except for calls of methods that return a reference: no
+        free function stands for those later. What cannot be rewritten there does not refuse the program.
+        """
+        structs = options["field_structs_by_name"]
+        skipped = sorted(
+            options["all_struct_spans"] + self._find_template_declaration_spans(code)
+        )
+        unreached = self._unreachable_function_spans(code, skipped)
+        accessors = sorted(
+            {
+                re.escape(method.name)
+                for struct in structs.values()
+                for method in struct.methods
+                if self._method_returns_lvalue_reference(method)
+            }
+        )
+        calls = re.compile(rf"(?:\.|->)\s*(?:{'|'.join(accessors)})\s*\(")
+        left = [
+            span
+            for span in unreached
+            if not accessors or calls.search(code, *span) is None
+        ]
+        if len(left) < len(unreached):
+            try:
+                return self._struct_member_call_replacements(
+                    code, *arguments, **options, skipped_functions=left
+                )
+            except MetalStructMethodError:
+                pass
+        return self._struct_member_call_replacements(
+            code, *arguments, **options, skipped_functions=unreached
+        )
+
+    def _struct_member_call_replacements(
         self,
         code: str,
         struct_names: Set[str],
@@ -222,6 +262,7 @@ class MetalLocalVariableMixin:
         field_structs_by_name: Optional[Dict[str, _MetalStructDefinition]] = None,
         all_struct_spans: Optional[List[Tuple[int, int]]] = None,
         all_struct_names: Optional[Set[str]] = None,
+        skipped_functions: Sequence[Tuple[int, int]] = (),
     ) -> List[Tuple[int, int, str]]:
         # Rewrite call sites across the source (outside the struct definitions we
         # are replacing):
@@ -251,9 +292,7 @@ class MetalLocalVariableMixin:
         template_declaration_spans = self._find_template_declaration_spans(code)
         if template_declaration_spans:
             scan_skip_spans = sorted(all_struct_spans + template_declaration_spans)
-        scan_skip_spans = sorted(
-            scan_skip_spans + self._unreachable_function_spans(code, scan_skip_spans)
-        )
+        scan_skip_spans = sorted([*scan_skip_spans, *skipped_functions])
         # Member specialization uses the same proven lexical constants as nested
         # struct materialization; unresolved or runtime bindings remain absent.
         local_constant_owner_spans = [
@@ -416,7 +455,7 @@ class MetalLocalVariableMixin:
                 [(begin - start, end - start, text) for begin, end, text in nested],
             )
 
-        self._call_argument_rewriters.append((code, rewrite_range))
+        self._call_argument_rewriters.append((code, rewrite_range, None))
         try:
             return scan(0, len(code))
         finally:
@@ -436,7 +475,7 @@ class MetalLocalVariableMixin:
         """
         if not self._call_argument_rewriters:
             return None
-        source, rewrite = self._call_argument_rewriters[-1]
+        source, rewrite, _returned = self._call_argument_rewriters[-1]
         if source is not code:
             return None
         rewritten = rewrite(arg_open + 1, arg_close)

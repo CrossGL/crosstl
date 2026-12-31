@@ -22,7 +22,11 @@ from .enum_utils import (
     generate_generic_enum_constructor_functions,
     generate_generic_enum_structs,
 )
-from .slang_declaration_modifiers import slang_matrix_orientation, slang_precise_prefix
+from .slang_declaration_modifiers import (
+    one_interpolation_modifier,
+    slang_matrix_orientation,
+    slang_precise_prefix,
+)
 from .slang_rasterizer_order import slang_rasterizer_ordered_type
 from .slang_scalar_buffers import slang_scalar_buffer_type
 from .slang_specialization_constants import plan_slang_specialization_constants
@@ -225,7 +229,7 @@ class SlangDeclarationsMixin:
 
         if not qualifiers:
             return ""
-        return " ".join(qualifiers) + " "
+        return " ".join(one_interpolation_modifier(self, qualifiers, node)) + " "
 
     def slang_parameter_qualifier_prefix(self, node):
         qualifiers = []
@@ -257,7 +261,7 @@ class SlangDeclarationsMixin:
 
         if not qualifiers:
             return ""
-        return " ".join(qualifiers) + " "
+        return " ".join(one_interpolation_modifier(self, qualifiers, node)) + " "
 
     def slang_interpolation_qualifier(self, qualifier):
         return self.SLANG_INTERPOLATION_QUALIFIER_MAP.get(str(qualifier).lower())
@@ -280,7 +284,7 @@ class SlangDeclarationsMixin:
                 qualifiers.append(mapped)
         if not qualifiers:
             return ""
-        return " ".join(qualifiers) + " "
+        return " ".join(one_interpolation_modifier(self, qualifiers, node)) + " "
 
     def slang_stage_parameter_qualifier_prefix(self, node, shader_type):
         prefix = self.slang_parameter_qualifier_prefix(node)

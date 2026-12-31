@@ -9,7 +9,7 @@ import pytest
 from tests.conformance import runtimes
 from tools.coverage import (
     execution,
-    gles_viewport_pairs,
+    gles_vulkan_pairs,
     lowering,
     probes,
     runner,
@@ -21,7 +21,7 @@ from tools.tracker.sources import probes as tracker
 
 from .construct_grammar import construct_feature
 
-_ES, _VK = gles_viewport_pairs.DEVICES
+_ES, _VK = gles_vulkan_pairs.DEVICES
 
 
 def _feature(language):
@@ -45,7 +45,7 @@ def test_only_two_exact_fragment_profiles_can_select_the_mixed_host(other):
     for source, target in (("gles", other), (other, "gles")):
         row = _pair(source, target)
         assert execution.executable(row) and not vulkan_draws.accepts(row)
-        assert gles_viewport_pairs.accepts(row, _feature(target))
+        assert gles_vulkan_pairs.accepts(row, _feature(target))
         for field, value in (
             ("category", "function"),
             ("stage", "vertex"),
@@ -53,10 +53,10 @@ def test_only_two_exact_fragment_profiles_can_select_the_mixed_host(other):
             ("target", "vulkan"),
             ("group", "BuiltIn.Layer"),
         ):
-            assert not gles_viewport_pairs.accepts(
+            assert not gles_vulkan_pairs.accepts(
                 replace(row, feature=replace(row.feature, **{field: value}))
             )
-            assert not gles_viewport_pairs.accepts(
+            assert not gles_vulkan_pairs.accepts(
                 row, replace(_feature(target), **{field: value})
             )
         for changes in (
@@ -65,7 +65,7 @@ def test_only_two_exact_fragment_profiles_can_select_the_mixed_host(other):
             dict(into="wgsl"),
             dict(partner_target="vulkan"),
         ):
-            assert not gles_viewport_pairs.accepts(replace(row, **changes))
+            assert not gles_vulkan_pairs.accepts(replace(row, **changes))
 
 
 def _pixels():
@@ -87,7 +87,7 @@ def test_demand_both_devices_every_word_and_the_correct_reference(source, target
         left, right = (
             (native, translation) if source == "gles" else (translation, native)
         )
-        return gles_viewport_pairs._compare(row, left, right)
+        return gles_vulkan_pairs._compare(row, left, right)
 
     native, translation = (es, vk) if source == "gles" else (vk, es)
     good = check(native, translation)
@@ -144,12 +144,12 @@ def test_selection_preserves_a_real_link_without_reusing_an_earlier_draw(monkeyp
         assert items == [(0, original)]
         yield 0, replace(original, unrun="missing ES context")
 
-    monkeypatch.setattr(gles_viewport_pairs, "run", run)
+    monkeypatch.setattr(gles_vulkan_pairs, "run", run)
     monkeypatch.setattr(execution, "_can_lower", lambda languages: True)
     for selection in (_ES, _VK, "none"):
         held, used = execution.run([prior], selection)
         assert not used and not execution.idle(held)
-        assert held == [replace(original, unrun=gles_viewport_pairs.NOT_SELECTED)]
+        assert held == [replace(original, unrun=gles_vulkan_pairs.NOT_SELECTED)]
     for selection in (device, "available", f"{_ES},{_VK}"):
         held, used = execution.run([prior], selection)
         assert held == [replace(original, unrun="missing ES context")]
@@ -174,7 +174,7 @@ def test_failed_es_preflight_never_reaches_the_draw():
     ):
         assert before in text
         job = dict(source=text.replace(before, after), location=0)
-        assert "unrun" in gles_viewport_pairs.capture(Driver(), "opengles", job)
+        assert "unrun" in gles_vulkan_pairs.capture(Driver(), "opengles", job)
 
 
 @pytest.mark.skipif(

@@ -796,7 +796,8 @@ class DirectXRayTracingMixin:
         mask_value = self.literal_int_value(
             argument, self.hlsl_current_visible_int_constants()
         )
-        if mask_value is None or 0 <= mask_value <= 0xFF:
+        # DXR reads the lowest 8 bits, so ``~0`` selects every instance as 0xFF does.
+        if mask_value in (None, -1, 0xFFFFFFFF) or 0 <= mask_value <= 0xFF:
             return
         raise DirectXRefusal(
             f"DirectX {shader_type} {operation} instance inclusion mask argument "

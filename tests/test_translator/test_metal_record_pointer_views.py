@@ -14,10 +14,13 @@ import struct
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
 from crosstl.translator import parse
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
+    metal_storage_pointer_reinterpret_contract,
+    validate_pointer_reinterpretation_target,
 )
 from tests.metal_compiler import compile_where_available
 from tests.metal_compute_dispatch import dispatch_word_buffer
@@ -214,3 +217,49 @@ kernel void convert(device const float* y [[buffer(0)]]) {
         crosstl.translate(str(path), backend="metal", format_output=False)
 
     assert error.value.reason == "const-removal"
+
+
+@pytest.mark.parametrize(("offsets", "read_only"), [(0, True), (13, True), (14, False)])
+def test_nested_pointer_arithmetic_preserves_the_conversion_consumer(
+    offsets, read_only
+):
+    view = A.PointerReinterpretNode(
+        A.IdentifierNode("data"),
+        A.PointerType(A.PrimitiveType("uint"), address_space="device"),
+    )
+    pointer = view
+    for _ in range(offsets):
+        pointer = A.BinaryOpNode(pointer, "+", A.IdentifierNode("offset"))
+    element = A.ArrayAccessNode(pointer, A.IdentifierNode("i"))
+    conversion = A.ConstructorNode(A.PrimitiveType("float"), [element])
+    validate_pointer_reinterpretation_target(conversion, "metal")
+    assert metal_storage_pointer_reinterpret_contract(view)["readOnlyUse"] is read_only
+
+    # A later traversal must check the current use even for the same expression.
+    validate_pointer_reinterpretation_target(
+        A.AssignmentNode(element, A.IdentifierNode("value")), "metal"
+    )
+    assert not metal_storage_pointer_reinterpret_contract(view)["readOnlyUse"]
+
+
+def test_the_first_unsupported_view_is_found_in_an_extension_field():
+    class Views(list):
+        def __bool__(self):
+            return False
+
+    def cast(name):
+        return A.PointerReinterpretNode(
+            A.IdentifierNode("data"),
+            A.PointerType(A.PrimitiveType(name), address_space="device"),
+        )
+
+    program = parse("shader S {}")
+    program.parent = cast("int")
+    program.annotations["other"] = cast("float")
+    first = cast("uint")
+    program.views = {"nested": (Views([first, first]),), "next": cast("ushort")}
+    program.views["cycle"] = program
+    with pytest.raises(PointerReinterpretationError) as raised:
+        validate_pointer_reinterpretation_target(program, "wgsl")
+    assert raised.value.target_type == "uint"
+    assert raised.value.reason == "target-lowering-unavailable"

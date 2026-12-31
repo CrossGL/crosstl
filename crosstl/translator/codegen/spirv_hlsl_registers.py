@@ -28,13 +28,20 @@ from __future__ import annotations
 
 from ..refusals import VulkanRefusal
 from ..semantics.aliased_buffers import aliased_memory, is_aliased_buffer
+from ..semantics.argument_conditions import never_together
 from ..semantics.descriptor_heaps import HEAP_ATTRIBUTE
 from .glsl_hlsl_resources import HlslRegisterOverlapError
+from .hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    GRAPHICS_ARGUMENT_ANNOTATION,
+)
 from .spirv_argument_tables import argument_table_index, place_argument_table_slots
 from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
 
 __all__ = [
     "HLSL_REGISTER_CLASS_ORDER",
+    "is_displaced_argument",
+    "place_displaced_arguments",
     "reserve_exact_binding",
     "reserve_hlsl_descriptor_slots",
 ]
@@ -177,7 +184,7 @@ def reserve_exact_binding(codegen, key, node, name):
             else [
                 occupant_half
                 for occupant_half, _, occupant_scope in claim
-                if spirv_entry_scopes_meet(occupant_scope, scope)
+                if spirv_entry_scopes_meet(codegen, occupant_scope, scope, node)
             ]
         )
         if rivals is None or (
@@ -191,6 +198,48 @@ def reserve_exact_binding(codegen, key, node, name):
         return
     codegen.reserved_resource_bindings.add(key)
     occupants[key] = [(half, id(node), scope)]
+
+
+def is_displaced_argument(codegen, holders, node):
+    """Whether ``node``, a parameter of an entry point by its Metal index, needs another slot than ``holders``.
+
+    The vertex and the fragment function of one pipeline have argument tables of their own, so both may name one index
+    (:mod:`.spirv_pipeline_slots`). Two parameters of one entry point may when a pipeline has one of them.
+    """
+    get = getattr(node, "get_annotation", None)
+    if (
+        not callable(get)
+        or not (get(GRAPHICS_ARGUMENT_ANNOTATION) or get(ENTRY_ARGUMENT_ANNOTATION))
+        or is_aliased_buffer(node)
+        or codegen.explicit_interface_integer_attribute(node, "binding") is not None
+    ):
+        return False
+    scope = spirv_entry_scope(node)
+    rivals = [
+        holder
+        for holder in holders
+        if spirv_entry_scopes_meet(codegen, spirv_entry_scope(holder), scope)
+    ]
+    return bool(rivals) and all(
+        never_together(rival, node)
+        or (scope and scope.isdisjoint(spirv_entry_scope(rival) or scope))
+        for rival in rivals
+    )
+
+
+def place_displaced_arguments(codegen, displaced, awaited):
+    """Give each ``(slot, node)`` the next free binding of its set; return ``{id(node): (set, binding)}``.
+
+    ``awaited`` are the slots that other parameters of the entry points name.
+    """
+    slots = {}
+    for (descriptor_set, binding), node in displaced:
+        while (descriptor_set, binding) in awaited | codegen.reserved_resource_bindings:
+            binding += 1
+        slot = descriptor_set, binding
+        reserve_exact_binding(codegen, slot, node, node.name)
+        slots[id(node)] = slot
+    return slots
 
 
 def _next_free_binding(codegen, descriptor_set, start):
@@ -234,13 +283,13 @@ def _place_descriptor_heaps(codegen, nodes):
     return slots
 
 
-def _claim_registers(claimed, register, count, name, scope):
+def _claim_registers(codegen, claimed, register, count, name, scope):
     """Note that the entry points ``scope`` see ``name`` at ``count`` registers, which none of them may use twice."""
     register_class, index, space = register
     for number in range(index, index + count):
         claims = claimed.setdefault((register_class, number, space), [])
         for other, other_scope in claims:
-            if spirv_entry_scopes_meet(scope, other_scope):
+            if spirv_entry_scopes_meet(codegen, scope, other_scope):
                 raise HlslRegisterOverlapError(
                     f"HLSL resources '{other}' and '{name}' both claim register "
                     f"{register_class}{number} in space{space}"
@@ -299,7 +348,9 @@ def reserve_hlsl_descriptor_slots(
                 slots[id(node)] = aliased[register]
                 continue
         count = _register_count(codegen, node)
-        _claim_registers(claimed, register, count, name, spirv_entry_scope(node))
+        _claim_registers(
+            codegen, claimed, register, count, name, spirv_entry_scope(node)
+        )
         if (register, count) in placed:
             # Another entry point's resource, which took the binding that this one has alone in its entry point too.
             slots[id(node)] = placed[register, count]
@@ -315,7 +366,7 @@ def reserve_hlsl_descriptor_slots(
         place_argument_table_slots(
             codegen,
             indexed,
-            lambda slot: slot in codegen.reserved_resource_bindings,
+            lambda slot, _node: slot in codegen.reserved_resource_bindings,
         )
     )
     slots.update(_place_descriptor_heaps(codegen, nodes))

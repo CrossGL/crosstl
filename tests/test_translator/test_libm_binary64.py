@@ -592,6 +592,17 @@ def _words(value):
     return (raw >> 32, raw & 0xFFFFFFFF)
 
 
+def test_every_block_of_two_over_pi_round_trips():
+    from crosstl.translator.semantics.libm_binary64 import trig
+
+    words = np.asarray((0, 0, *trig.TWO_OVER_PI), dtype=np.uint32)
+    blocks = np.arange(len(words) // 4, dtype=np.int32)
+    lanes = libm64_accuracy.evaluator().call(
+        trig._TWO_OVER_PI_CHUNK, [blocks], np.ones(blocks.shape, bool)
+    )
+    np.testing.assert_array_equal(np.column_stack(lanes).reshape(-1), words)
+
+
 def test_trigonometric_reduction_uses_integer_chunk_indices(tmp_path):
     code = crossgl(tmp_path, "data[i] = sin(x) + cos(x);", "vulkan")
     assert "OpUDiv" in code and "OpFDiv" not in code
@@ -604,6 +615,21 @@ def test_trigonometric_reduction_uses_integer_chunk_indices(tmp_path):
     for function in ("sin", "cos", "tan"):
         worst, where = libm64_accuracy.max_error(function, operands)
         assert worst < 1.0, (function, worst, where)
+
+
+def test_bessel_waves_share_the_phase_but_reduce_the_double_angle_separately(tmp_path):
+    source = """__global__ void k(double* x, double* r) {
+        r[0] = j0(x[0]);
+        r[1] = y1(x[1]);
+    }"""
+    code = translate(tmp_path, source, "opengl", ".cu")
+    # The two orders share a single reduction per phase. cos(2*x) is still
+    # needed to recover the small difference near a zero of either wave.
+    assert code.count("cgl_rule_builtin_bessel_phase(x)") == 2
+    assert code.count("cgl_rule_libm64_rem_pio2(x)") == 2
+    assert "cgl_rule_libm64_sin(" not in code
+    assert code.count("cgl_rule_libm64_cos(") >= 2
+    assert code.count("x + x") >= 2
 
 
 def test_trigonometric_reduction_keeps_the_hardest_cancellations():

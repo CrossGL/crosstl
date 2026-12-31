@@ -37,6 +37,21 @@ The backend focuses on Vulkan shader module structure:
 * storage buffers whose 8- and 16-bit values take 32 bits, or keep the source's bytes
   with ``narrow_buffer_layout="source"`` (see :doc:`glsl`)
 
+Binding the Functions of a Metal File
+-------------------------------------
+
+Metal gives each function its own numbers for buffers, textures and samplers,
+and a Vulkan pipeline has one number for each resource, whatever stage reads it.
+An argument keeps its Metal number where that is free. Otherwise it takes the
+next free binding, in the order buffers, textures, samplers:
+
+* A vertex and a fragment function that both use ``[[buffer(0)]]`` get two
+  bindings, since one pipeline has both. When the two declare the same name and
+  type at the same number, they share one binding.
+* Two vertex functions keep their numbers, and so do two kernels.
+
+Read the numbers from the names in the module, or from the project report.
+
 Binding Nested Metal Argument Buffers
 -------------------------------------
 

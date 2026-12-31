@@ -34,6 +34,7 @@ from . import (
     opencl_rounding,
     opencl_subgroups,
     opencl_wide,
+    rounded_sums,
     scalar_operators,
 )
 from .model import Feature, Result
@@ -208,6 +209,14 @@ def accepts(result: Result) -> bool:
     if not re.search(r"\b[ifu]in\[", native):
         return False
     layout, translated = _layout_and_entry(native, translated, f)
+    if f.name == rounded_sums.NESTED and (
+        f.language != "opencl"
+        or result.into
+        or result.reference
+        or not rounded_sums.accepts(f)
+        or layout != (rounded_sums.INPUTS[f.name], "float")
+    ):
+        return False
     if f.name in scalar_operators.NAMES and (
         f.language != "opencl"
         or result.into
@@ -522,6 +531,12 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
                     f"\nThe {role} word for work-item {i % execution.THREADS} is "
                     f"{int(reference[i]):#010x}, expected {int(expected[i]):#010x}."
                 )
+            return {"unrun": reason}
+    elif name == rounded_sums.NESTED:
+        reason = rounded_sums.mismatch(
+            name, inputs, reference, execution.THREADS, count, execution._UNWRITTEN
+        )
+        if reason:
             return {"unrun": reason}
     elif name in scalar_operators.NAMES:
         reason = scalar_operators.mismatch(

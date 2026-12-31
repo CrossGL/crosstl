@@ -221,6 +221,7 @@ def test_one_slot_is_shared_only_by_resources_no_entry_takes_together():
         binding_occupants={},
         shared_binding_nodes=set(),
         reserved_resource_bindings=set(),
+        graphics_entry_stages={},
     )
 
     def resource(name, entries):

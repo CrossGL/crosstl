@@ -31,6 +31,7 @@ from ..static_member_constants import (
 from ..template_argument_kinds import explicit_arguments_fit
 from ..template_reference_accessors import _TemplateReferenceAccessor
 from ..text_scanners import call_name_start
+from ..variable_templates import expand_value_variable_templates
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -1266,6 +1267,7 @@ class MetalTemporaryFunctorMixin:
             instantiated_return = expand(instantiated_return)
             instantiated_parameters = expand(instantiated_parameters)
             instantiated_body = expand(instantiated_body)
+        instantiated_body = expand_value_variable_templates(self, instantiated_body)
         if rewrite_structs_by_name:
             instantiated_return, instantiated_parameters, instantiated_body = (
                 canonicalize_materialized_template_ids(

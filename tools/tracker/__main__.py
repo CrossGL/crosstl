@@ -220,6 +220,7 @@ def _coverage_fixes(args: argparse.Namespace) -> int:
         commit,
         args.publication,
         passed=coverage_revisions.verified_results(data, commit),
+        checks=coverage_revisions.verified_checks(data, commit),
         apply=args.apply,
     )
     print(f"{count} verified fixes{'' if args.apply else ' planned'}")

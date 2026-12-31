@@ -22,6 +22,7 @@ from ..namespaced_functions import (
     declared_in_several_namespaces,
 )
 from ..portable_builtins import renamed_metal_function
+from ..scalar_type_identity import canonical_scalar_type_spelling
 from ..using_declared_library_names import (
     source_library_names,
     using_declared_library_names,
@@ -283,6 +284,37 @@ class MetalSourceOverloadMixin:
             return None
         return self.metal_bit_intrinsics.get(text)
 
+    def typed_wave_constant(self, argument, rendered):
+        # Folding a static member yields decimal text suitable for extents
+        # and arithmetic. Wave values, including fill operands, must retain
+        # their exact element type even after folding.
+        value_type = self.metal_source_overload_value_type(
+            self.expression_metal_type(argument)
+        )
+        scalar = canonical_scalar_type_spelling(value_type)
+        # Unary minus is separate from the literal. Spell each signed minimum
+        # without first constructing a wider or unsigned positive magnitude.
+        if scalar == "int" and rendered == "-2147483648":
+            return "(-2147483647 - 1)"
+        if scalar == "long":
+            if rendered == "-9223372036854775808":
+                return "(-9223372036854775807l - 1l)"
+            return f"{rendered}l"
+        if scalar in ("uint", "ulong") and not rendered.startswith("-"):
+            suffix = "u" if scalar == "uint" else "ul"
+            return f"{rendered}{suffix}"
+        if scalar in (
+            "char",
+            "signed char",
+            "uchar",
+            "short",
+            "ushort",
+            "uint",
+            "ulong",
+        ):
+            return f"{self.map_type(value_type)}({rendered})"
+        return rendered
+
     def generate_metal_wave_argument(
         self, source_name, mapped_name, expression, index, is_main=False
     ):
@@ -296,9 +328,11 @@ class MetalSourceOverloadMixin:
         source_name = str(source_name).lstrip(":")
         if source_name.startswith("metal::"):
             source_name = source_name[len("metal::") :]
-        if mapped_name != self.metal_wave_intrinsics.get(
-            source_name
-        ) or index not in self.metal_wave_ushort_arguments.get(source_name, ()):
+        if mapped_name != self.metal_wave_intrinsics.get(source_name):
+            return rendered
+        if index not in self.metal_wave_ushort_arguments.get(source_name, ()):
+            if rendered.lstrip("-").isdecimal():
+                return self.typed_wave_constant(argument, rendered)
             return rendered
         argument_type = self.metal_source_overload_value_type(
             self.expression_metal_type(argument)

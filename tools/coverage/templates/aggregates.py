@@ -51,10 +51,18 @@ _SCALAR_SUM = (
     "a{x} + c{x} * 2.0 + (a{y} + b{x} * 8.0 + c{y} * 256.0) * 4.0 + {f}(e{x} + g{x} * 32 + e{y} - g{y}) * 16384.0"
     " + b{y} * 0.5"
 )
+# The sum reads one off-diagonal element of each symmetric matrix.
+# Check the other two after scaling and assigning the opposite diagonal.
+_MATRIX_CHECK = (
+    "(first && ms[0]{c1}{r0} == 2.0 && ms[1]{c0}{r1} == 5.0)"
+    " || (!first && ms[0]{c1}{r0} == 1.0 && ms[1]{c0}{r1} == 10.0)"
+)
 _MATRIX_SUM = (
     "ms[0]{c0}{r0} + ms[0]{c0}{r1} * 32.0 + ms[0]{c1}{r1} * 128.0 + ms[1]{c0}{r0} * 1024.0"
     " + ms[1]{c1}{r0} * 8192.0 + ms[1]{c1}{r1} * 131072.0"
 )
+_SUBSCRIPTS = {"c0": "[0]", "c1": "[1]", "r0": "[0]", "r1": "[1]"}
+_AXES = {"c0": ".x_axis", "c1": ".y_axis", "r0": ".x", "r1": ".y"}
 _CONVERSION_SUM = (
     "f{x} + f{y} * 16.0 + {f}(t{x}) * 256.0 + {f}(t{y}) * 4096.0 + {f}(h{y}) * 65536.0"
     " + (w{x} + w{y} * 2.0) * 1048576.0"
@@ -86,9 +94,9 @@ FAMILY = {
     # The input picks which element of the array is scaled and which has its diagonal changed.
     "matrix-array": Template(
         "float f = float(iin[i]);\n$mat2 ms[2];\nms[0] = $mat2(f, 1.0, 1.0, 3.0);\nms[1] = $mat2(2.0, 5.0, 5.0, f);\n"
-        "int j = iin[i] & 1;\nms[j] = ms[j] * 2.0;\nms[1 - j][1][1] = 4.0;\noutp[i] = "
-        + _MATRIX_SUM.format(c0="[0]", c1="[1]", r0="[0]", r1="[1]")
-        + ";"
+        "int j = iin[i] & 1;\nms[j] = ms[j] * 2.0;\nms[1 - j][1][1] = 4.0;\n"
+        f"bool first = iin[i] % 2 == 0;\nbool intact = {_MATRIX_CHECK.format(**_SUBSCRIPTS)};\n"
+        f"outp[i] = intact ? {_MATRIX_SUM.format(**_SUBSCRIPTS)} : 4194304.0;"
     ),
     # Signed to float, float to signed (toward zero), signed to unsigned (modulo 2^32), and through bool vectors.
     "vector-conversion": Template(
@@ -202,7 +210,8 @@ WGSL = {
     "matrix-array": Template(
         "let f = f32(iin[i]);\nvar ms: array<mat2x2<f32>, 2>;\nms[0] = mat2x2<f32>(f, 1.0, 1.0, 3.0);\n"
         "ms[1] = mat2x2<f32>(2.0, 5.0, 5.0, f);\nlet j = iin[i] & 1;\nms[j] = ms[j] * 2.0;\nms[1 - j][1][1] = 4.0;\n"
-        "outp[i] = " + _MATRIX_SUM.format(c0="[0]", c1="[1]", r0="[0]", r1="[1]") + ";"
+        f"let first = iin[i] % 2 == 0;\nlet intact = {_MATRIX_CHECK.format(**_SUBSCRIPTS)};\n"
+        f"outp[i] = select(4194304.0, {_MATRIX_SUM.format(**_SUBSCRIPTS)}, intact);"
     ),
     "vector-conversion": Template(
         "let a = vec2<i32>(iin[i], -5);\nlet f = vec2<f32>(a);\nlet g = vec2<f32>(fin[i] * 4.0, -2.75);\n"
@@ -240,9 +249,9 @@ RUST = {
         "let f = iin[i] as f32;\nlet mut ms = [$mat2::ZERO; 2];\n"
         "ms[0] = $mat2::from_cols($vec2::new(f, 1.0), $vec2::new(1.0, 3.0));\n"
         "ms[1] = $mat2::from_cols($vec2::new(2.0, 5.0), $vec2::new(5.0, f));\nlet j = (iin[i] & 1) as usize;\n"
-        "ms[j] = ms[j] * 2.0;\nms[1 - j].y_axis.y = 4.0;\noutp[i] = "
-        + _MATRIX_SUM.format(c0=".x_axis", c1=".y_axis", r0=".x", r1=".y")
-        + ";"
+        "ms[j] = ms[j] * 2.0;\nms[1 - j].y_axis.y = 4.0;\n"
+        f"let first = iin[i] % 2 == 0;\nlet intact = {_MATRIX_CHECK.format(**_AXES)};\n"
+        f"outp[i] = if intact {{ {_MATRIX_SUM.format(**_AXES)} }} else {{ 4194304.0 }};"
     ),
     "vector-conversion": Template(
         "let a = $ivec2::new(iin[i], -5);\nlet f = a.as_vec2();\nlet g = $vec2::new(fin[i] * 4.0, -2.75);\n"

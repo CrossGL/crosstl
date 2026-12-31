@@ -95,7 +95,7 @@ HLSL = {
     # by rows to make the matrix CrossGL's mat2(fin[i], 1.0, 2.0, 3.0).
     "matrix-vector-product": Template(
         "float2x2 m = float2x2(fin[i], 2.0, 1.0, 3.0);\nfloat2 v = mul(m, float2(1.0, fin[i]));\n"
-        "outp[i] = v.y;"
+        "outp[i] = v.x == 3.0 * fin[i] ? v.y : 32.0;"
     ),
     **operators.HLSL,
     **composites.HLSL,

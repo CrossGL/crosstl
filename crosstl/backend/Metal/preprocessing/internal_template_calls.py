@@ -337,7 +337,9 @@ class MetalInternalTemplateCallMixin:
             return "".join(result)
 
         # A template member call rewrites its own arguments through this (_rewritten_call_arguments).
-        self._call_argument_rewriters.append((instantiated_body, rewrite_range))
+        self._call_argument_rewriters.append(
+            (instantiated_body, rewrite_range, method.return_type)
+        )
         try:
             return rewrite_range(0, len(instantiated_body))
         finally:
@@ -1428,6 +1430,24 @@ class MetalInternalTemplateCallMixin:
             arg_close,
         )
         raise AssertionError("reference-return rejection must raise")
+
+    def _receiver_constness(
+        self,
+        code: str,
+        struct_name: str,
+        receiver: str,
+        call_start: int,
+        contract: Any,
+        type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]],
+    ) -> Optional[bool]:
+        """Whether the receiver is constant, by its known ``contract`` or else its declaration."""
+        if contract is None:
+            return self._simple_receiver_constness(
+                code, struct_name, receiver, call_start, type_aliases=type_aliases
+            )
+        if "constant" in contract.address_spaces:
+            return None
+        return contract.is_readonly
 
     def _simple_receiver_constness(
         self,

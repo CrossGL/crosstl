@@ -17,10 +17,11 @@ import re
 from typing import Any, List, Optional, Set, Tuple
 
 from .free_operator_names import (
-    ASSIGNMENT_OPERATORS,
     OPERATOR_HELPER_PREFIX,
     OPERATOR_TOKEN,
+    STEP_OPERATORS,
     UNARY_OPERATORS,
+    updates_its_operand,
 )
 
 _OPERATOR_RE = re.compile(rf"\boperator\s*(?P<operator>{OPERATOR_TOKEN})\s*\(")
@@ -36,6 +37,7 @@ _EXCLUDED_PREFIX_RE = re.compile(
     r"\b(?:template|friend|typedef|using|return|operator)\b|#|::\s*$|[=()]"
 )
 
+_UNNAMED_STEP_RE = re.compile(r"(,\s*)int\s*\Z")
 _MEMBER_CALL_RE = re.compile(r"(?:\.|->)\s*[A-Za-z_]\w*\s*\(")
 
 
@@ -119,6 +121,8 @@ def _helper_definition(
     if body_end is None:
         return None
     parameters = code[open_paren + 1 : close_paren].strip()
+    if operator in STEP_OPERATORS:
+        parameters = _UNNAMED_STEP_RE.sub(r"\1int crosstl_step", parameters)
     parameter_types = tuple(preprocessor._parameter_declared_types(parameters))
     if len(parameter_types) not in {1, 2} or any(not item for item in parameter_types):
         return None
@@ -132,7 +136,7 @@ def _helper_definition(
     )
     if _DIRECT_OPERATOR_CALL_RE.search(preprocessor._mask_comments_and_literals(body)):
         return None
-    if operator in ASSIGNMENT_OPERATORS:
+    if updates_its_operand(operator, len(parameter_types)):
         value_form = preprocessor._compound_free_operator_value_form(
             return_type, parameters, parameter_types, body
         )
