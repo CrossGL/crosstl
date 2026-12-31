@@ -968,7 +968,7 @@ def run_pair(
             and partner.name == feature.name
             and stage == feature.stage
         ):
-            return replace(checked, sources=(probe.source, translated))
+            return runner._mesh_sources(checked, probe.source, translated)
         return checked
     if (
         feature.language == source

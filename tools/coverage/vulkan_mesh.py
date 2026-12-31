@@ -7,7 +7,12 @@ from typing import NamedTuple
 from . import vulkan_vertices as vertices
 from .vulkan_vertices import IndirectOutput
 
+CULL = "mesh-cull-primitive"
+LOCAL = "mesh-local-invocation-index"
+WITH_CONTROL = (CULL, LOCAL)
 PROBES = {
+    LOCAL: "graphics",
+    CULL: "graphics",
     "mesh": "stage",
     "mesh-per-primitive-output": "graphics",
     "mesh-primitive-id": "graphics",
@@ -19,6 +24,7 @@ PROBES = {
     "mesh-output-points": "graphics",
 }
 _PRIMITIVE_ROLE = {
+    CULL: "CullPrimitiveEXT",
     "mesh-per-primitive-output": "Color",
     "mesh-primitive-id": "PrimitiveId",
     "mesh-layer": "Layer",
@@ -149,6 +155,17 @@ def _outputs(
             group = key
             continue
         if storage == "Input":
+            if name == LOCAL:
+                if (
+                    group
+                    or decorations.pop(key, []) != ["BuiltIn", "LocalInvocationIndex"]
+                    or definitions[array] != ("OpTypeInt", ["32", "0"])
+                ):
+                    raise InterfaceChanged(
+                        "Expected one uint mesh LocalInvocationIndex"
+                    )
+                group = key
+                continue
             if (
                 name != "mesh-workgroup-id"
                 or group is not None
@@ -194,7 +211,10 @@ def _outputs(
                 element, definitions
             ):
                 raise InterfaceChanged("Expected four float mesh components")
-            if role in _PRIMITIVE and definitions[element] not in vertices._INT:
+            if role == "CullPrimitiveEXT":
+                if definitions[element][0] != "OpTypeBool":
+                    raise InterfaceChanged("Expected a boolean cull flag")
+            elif role in _PRIMITIVE and definitions[element] not in vertices._INT:
                 raise InterfaceChanged("Expected a 32-bit mesh primitive output")
         if role not in needed or count != (
             topology.vertices if role == "Position" else 1
@@ -206,6 +226,8 @@ def _outputs(
             writes[key, path] = role
     if interface or needed or decorations or members or per_primitive:
         raise InterfaceChanged("Incomplete or additional mesh interface")
+    if name == LOCAL and group is None:
+        raise InterfaceChanged("Missing mesh LocalInvocationIndex")
     if name == "mesh-task-payload" and group is None:
         raise InterfaceChanged("Missing the required mesh task payload")
     return writes, group
@@ -219,6 +241,9 @@ def _value(role, value, definitions, group_x, topology):
             0 <= _int(i, definitions) < count for i in indices
         ):
             raise IndirectOutput("Mesh indices must select the supplied vertices")
+    elif role == "CullPrimitiveEXT":
+        if definitions[value][0] not in ("OpConstantTrue", "OpConstantFalse"):
+            raise IndirectOutput("Expected a literal cull flag")
     elif role == "LineIndex":
         if _int(value, definitions) not in (0, 1):
             raise IndirectOutput("Line index must select one of the supplied vertices")
@@ -252,6 +277,19 @@ def _value(role, value, definitions, group_x, topology):
                 raise IndirectOutput(
                     "Expected mesh point or line inside the clip volume"
                 )
+
+
+def _cull_triangle(role, index, value, definitions):
+    """Require identical geometry even when the cull flag hides all vertices."""
+    if role == "Position":
+        coordinates = tuple(
+            float(definitions[i][1][1]) for i in _values(value, definitions)
+        )
+        if coordinates != ((0, 0, 0, 1), (1, 0, 0, 1), (0, 1, 0, 1))[index]:
+            raise IndirectOutput("Unexpected mesh culling triangle position")
+    elif role == _TRIANGLES.indices:
+        if [_int(i, definitions) for i in _values(value, definitions)] != [0, 1, 2]:
+            raise IndirectOutput("Unexpected mesh culling triangle indices")
 
 
 class _MeshInput:
@@ -320,13 +358,17 @@ class _MeshInput:
         return True
 
 
-def _writes(text, entry_id, definitions, writes, group, language, topology):
-    """Accept straight-line bodies, including DXC's single unconditional forwarding call."""
-    bodies = dict(
+def _functions(text):
+    return dict(
         re.findall(
             r"^\s*(%\w+) = OpFunction [^\n]*\n(.*?)OpFunctionEnd", text, re.M | re.S
         )
     )
+
+
+def _writes(text, entry_id, definitions, writes, group, language, topology):
+    """Accept straight-line bodies, including DXC's single unconditional forwarding call."""
+    bodies = _functions(text)
     body = bodies[entry_id]
     arguments = {}
     converter = None
@@ -349,6 +391,7 @@ def _writes(text, entry_id, definitions, writes, group, language, topology):
     ids = _MeshInput(group, arguments, converter, definitions) if group else None
     # Only complete direct stores are valid. Private shadow arrays written
     # alongside an output are checked for bounds but do not count as outputs.
+    culling = "CullPrimitiveEXT" in writes.values()
     started = False
     for line in body.splitlines():
         words = line.split()
@@ -365,6 +408,9 @@ def _writes(text, entry_id, definitions, writes, group, language, topology):
             "OpCompositeConstruct",
             "OpBitcast",
         ):
+            continue
+        # rust-gpu emits line records for the boolean primitive output.
+        if culling and language == "rust" and op in ("OpLine", "OpNoLine"):
             continue
         if op == "OpLoad":
             # DXC loads unused temporary parameters in the entry wrapper.
@@ -416,6 +462,8 @@ def _writes(text, entry_id, definitions, writes, group, language, topology):
             _value(
                 role, value, definitions, ids.coordinates if varying else (), topology
             )
+            if culling:
+                _cull_triangle(role, indices[0], value, definitions)
         else:
             raise IndirectOutput("Expected unconditional mesh output stores")
     if ids and ids.converter:
@@ -424,7 +472,7 @@ def _writes(text, entry_id, definitions, writes, group, language, topology):
         raise IndirectOutput("Missing a complete mesh output write")
 
 
-def entry(text, name, location, *, language=""):
+def entry(text, name, location, *, language="", visible=False):
     """Check only the validated canonical module about to be submitted."""
     from tests.conformance.interface import InterfaceChanged
 
@@ -434,15 +482,18 @@ def entry(text, name, location, *, language=""):
     _, entry_id, symbol, slots = entries[0]
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\w+ (.+)$", text, re.M)
     topology = _TOPOLOGIES.get(name, _TRIANGLES)
+    size = 3 if name == LOCAL else 1
     expected = [
-        "LocalSize 1 1 1",
+        f"LocalSize {size} 1 1",
         "OutputPrimitivesEXT 1",
         topology.mode,
         f"OutputVertices {topology.vertices}",
     ]
     if sorted(modes) != sorted(expected):
         raise IndirectOutput(
-            "Expected one mesh invocation emitting the requested primitive"
+            "Expected three mesh invocations"
+            if name == LOCAL
+            else "Expected one mesh invocation emitting the requested primitive"
         )
     per_primitive = set()
     decorations, members, definitions = vertices._annotations(
@@ -451,8 +502,16 @@ def entry(text, name, location, *, language=""):
     # WorkgroupSize takes precedence over LocalSize when both are present.
     for key, tag in list(decorations.items()):
         if tag == ["BuiltIn", "WorkgroupSize"]:
-            if [_int(i, definitions) for i in _values(key, definitions)] != [1, 1, 1]:
-                raise IndirectOutput("Expected a single mesh invocation")
+            if [_int(i, definitions) for i in _values(key, definitions)] != [
+                size,
+                1,
+                1,
+            ]:
+                raise IndirectOutput(
+                    "Expected three mesh invocations"
+                    if name == LOCAL
+                    else "Expected a single mesh invocation"
+                )
             del decorations[key]
     required, group = _outputs(
         name,
@@ -463,5 +522,12 @@ def entry(text, name, location, *, language=""):
         members,
         per_primitive,
     )
-    _writes(text, entry_id, definitions, required, group, language, topology)
+    if name == LOCAL:
+        from . import vulkan_mesh_local
+
+        vulkan_mesh_local.check(
+            text, entry_id, definitions, required, group, language, visible
+        )
+    else:
+        _writes(text, entry_id, definitions, required, group, language, topology)
     return symbol
