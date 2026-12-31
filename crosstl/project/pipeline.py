@@ -96,7 +96,10 @@ from crosstl.backend.Metal.identifier_scan import LITERAL_TEXT, SKIPPED_TEXT
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
-from crosstl.backend.Metal.library_call_visibility import LibraryCallVisibility
+from crosstl.backend.Metal.library_call_visibility import (
+    LibraryCallVisibility,
+    found_from_global,
+)
 from crosstl.backend.Metal.library_overload_choice import chooses_library_overload
 from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.matrix_template_types import spell_matrix_templates
@@ -114,6 +117,10 @@ from crosstl.backend.Metal.parenthesized_receivers import (
 )
 from crosstl.backend.Metal.passed_function_templates import (
     materialize_passed_functions,
+)
+from crosstl.backend.Metal.pending_receiver_structs import (
+    final_member_lowering,
+    keeps_whole_structs,
 )
 from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
@@ -266,6 +273,7 @@ from crosstl.translator.codegen.entry_selection import (
     wgsl_entry_points,
 )
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
+from crosstl.translator.codegen.glsl_lane_queries import import_software_lane_queries
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
@@ -18403,12 +18411,16 @@ def _plain_template_helper_call_sites(
             after = i + len(ident)
             if preprocessor._is_member_identifier_context(source, i):
                 qualified_start = preprocessor._scoped_identifier_start(source, i)
-                qualified_name = re.sub(
-                    r"\s+", "", source[qualified_start:after]
-                ).removeprefix("::")
-                if qualified_name == ident or qualified_name not in templates_by_name:
+                qualified = re.sub(r"\s+", "", source[qualified_start:after])
+                name = qualified.removeprefix("::")
+                if name == ident:
+                    # ``::erfc(x)`` finds what ``using namespace`` brings in too; ``value.erfc(x)`` is a method.
+                    if not qualified.startswith("::") or not found_from_global(
+                        preprocessor, source, templates_by_name[ident]
+                    ):
+                        continue
+                elif name not in templates_by_name:
                     continue
-                name = qualified_name
             elif library_calls and library_calls.means_library(ident, i):
                 continue
             else:
@@ -24058,6 +24070,7 @@ def _project_template_materialization_for_artifact(
         **post_member_materialized_names,
     }
     late_materialized_template_names: set[str] = set()
+    every_struct_lowered = False
     while True:
         (
             materialized,
@@ -24075,7 +24088,18 @@ def _project_template_materialization_for_artifact(
         specializations.extend(late_helper_specializations)
         late_materialized_template_names |= set(late_template_names)
         if not late_helper_specializations:
-            break
+            if every_struct_lowered or not keeps_whole_structs(
+                preprocessor, materialized
+            ):
+                break
+            # A call that no type could be found for kept structures whole. It can have one once the members that its
+            # arguments call are functions, as `scale.more().get(1)` has in `repeat(scale.more().get(1), negate)`.
+            every_struct_lowered = True
+            with final_member_lowering(preprocessor):
+                materialized = _lower_metal_struct_members_with_generated_aliases(
+                    preprocessor, materialized, work_budget=explicit_work_budget
+                )
+            continue
         # A late helper body can still spell struct template-ids
         # (``device S<uchar>*``, ``Op op;``). Bind them to concrete structs and
         # lower the members those structs bring, such as a functor call. A
@@ -24088,9 +24112,11 @@ def _project_template_materialization_for_artifact(
             work_budget=explicit_work_budget,
             prematerialize=True,
         )
-        if materialized == with_late_helpers:
-            break
         late_known_materializations.update(late_materialized_names)
+        if materialized == with_late_helpers and (
+            every_struct_lowered or not keeps_whole_structs(preprocessor, materialized)
+        ):
+            break
     removable_template_names = {
         *deferred_constexpr_template_names,
         *late_materialized_template_names,
@@ -28236,6 +28262,11 @@ def _crossgl_ast_for_project_target(
     ).hexdigest()
     if imported_only:
         return ast
+    if (
+        source_backend == target == "opengl"
+        and source_options.get(SOFTWARE_SUBGROUP_WIDTH_SOURCE_OPTION) is not None
+    ):
+        import_software_lane_queries(ast, intermediate)
     link_sources(
         ast, input_path, split_linked_sources(source_options)[0], target, load=None
     )

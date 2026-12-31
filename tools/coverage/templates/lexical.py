@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from .base import ABSENT, Template
 from .family import BINS, MAKE_PAIR, PAIR
+from .integer_outputs import negation
 from .statements import c_text
 
 _OCTAL = (
@@ -68,7 +69,7 @@ def reserved(names: tuple[str, ...]) -> Template:
 FAMILY = {
     "octal-literal": Template(_OCTAL),
     "literal-suffixes": Template(_SUFFIXES),
-    "unsigned-negation": Template(_NEGATION),
+    "unsigned-negation": negation(_NEGATION),
     "call-result-access": Template(
         _ACCESS, f"{PAIR}\n{BINS}\n{MAKE_PAIR}\n\n{FILL}\n\n{SPREAD4}"
     ),
@@ -85,6 +86,7 @@ METAL = {
 }
 
 WEBGL = {
+    "unsigned-negation": negation(_NEGATION, "webgl"),
     "literal-suffixes": Template(
         _SUFFIXES.replace("0.5f", "0.5")
         .replace("1.5F", "1.5")
@@ -133,7 +135,9 @@ def _c_family(unsigned: str, device: str, vector: str) -> dict[str, Template]:
             .replace("3. +", "3.f +")
             .replace("2e+1 +", "2e+1f +")
         ),
-        "unsigned-negation": Template(c_text(_NEGATION, unsigned)),
+        "unsigned-negation": negation(
+            c_text(_NEGATION, unsigned), "cuda" if device else "opencl"
+        ),
         "call-result-access": Template(access, f"{pair}\n{bins}\n\n{helpers}"),
         "reserved-identifier": Template(
             c_text(names.body, unsigned), device + c_text(names.declarations, unsigned)
@@ -155,10 +159,11 @@ WGSL = {
         "let a = 0.5f + 3. + 2e+1 + 1.5f;\nlet b = 7u + u32(iin[i]);\nlet c = f32(iin[i]) * 25e-2f;\n"
         "outp[i] = a + f32(b) * 32.0 + c * 1024.0;"
     ),
-    "unsigned-negation": Template(
+    "unsigned-negation": negation(
         "let a = u32(iin[i]);\nlet b = 0u - a;\nlet c = (0u - (a + 1u)) + 5u;\nlet d = ~a + 1u;\n"
         "outp[i] = f32(b >> 28u) + f32(c >> 28u) * 16.0 + f32(select(0, 1, d == b)) * 256.0"
-        " + f32(c & 15u) * 512.0;"
+        " + f32(c & 15u) * 512.0;",
+        "wgsl",
     ),
     "call-result-access": Template(
         "let x = f32(iin[i] & 7);\nlet a = make(x).b;\nlet s = spread4(x).wy;\nlet c = fill(x).v[iin[i] % 3];\n"
@@ -193,10 +198,11 @@ RUST = {
         "let a = 0.5f32 + 3. + 2e+1 + 1.5_f32;\nlet b = 7u32 + iin[i] as u32;\nlet c = iin[i] as f32 * 25e-2f32;\n"
         "outp[i] = a + b as f32 * 32.0 + c * 1024.0;"
     ),
-    "unsigned-negation": Template(
+    "unsigned-negation": negation(
         "let a = iin[i] as u32;\nlet b = a.wrapping_neg();\nlet c = (a + 1).wrapping_neg().wrapping_add(5);\n"
         "let d = (!a).wrapping_add(1);\nlet e = if d == b { 1 } else { 0 };\n"
-        "outp[i] = (b >> 28) as f32 + (c >> 28) as f32 * 16.0 + e as f32 * 256.0 + (c & 15) as f32 * 512.0;"
+        "outp[i] = (b >> 28) as f32 + (c >> 28) as f32 * 16.0 + e as f32 * 256.0 + (c & 15) as f32 * 512.0;",
+        "rust",
     ),
     "call-result-access": Template(
         "let x = (iin[i] & 7) as f32;\nlet a = make(x).b;\nlet s = spread4(x).wy();\n"
@@ -228,10 +234,11 @@ MOJO = {
         "outp[i] = Float32(a) + Float32(b) * 32.0 + Float32(c) * 1024.0"
     ),
     "literal-suffixes": ABSENT,
-    "unsigned-negation": Template(
+    "unsigned-negation": negation(
         "var a = UInt32(iin[i])\nvar b = -a\nvar c = -(a + 1) + 5\nvar d = ~a + 1\n"
         "var e: Float32 = 1.0 if d == b else 0.0\n"
-        "outp[i] = Float32(b >> 28) + Float32(c >> 28) * 16.0 + e * 256.0 + Float32(c & 15) * 512.0"
+        "outp[i] = Float32(b >> 28) + Float32(c >> 28) * 16.0 + e * 256.0 + Float32(c & 15) * 512.0",
+        "mojo",
     ),
     "call-result-access": Template(
         "var x = Float32(iin[i] & 7)\nvar a = make(x).b\nvar s = spread4(x).shuffle[3, 1]()\n"

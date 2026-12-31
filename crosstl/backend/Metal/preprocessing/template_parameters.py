@@ -26,6 +26,10 @@ from .support import (
     _TemplateParameter,
 )
 
+# `enable_if_t<C>`, the default of a type parameter that only selects overloads.
+_ENABLER_DEFAULT_RE = re.compile(
+    r"\s*(?:typename\s+)?(?:::\s*)?(?:metal\s*::\s*)?enable_if(?:_t)?\s*<"
+)
 _PARAMETER_ANGLE_STOP = re.compile(r"[\"'(<>]|//|/\*")
 
 
@@ -656,12 +660,20 @@ class MetalTemplateParameterMixin:
         ]
 
     def _template_parameter_constraints(self, template_parameters: str) -> List[str]:
-        # SFINAE constraint texts from the anonymous non-type parameters, in
-        # source order, for overload selection.
+        # SFINAE constraint texts, in source order, for overload selection: of the
+        # anonymous non-type parameters, `enable_if_t<C, bool> = true`, and of the
+        # defaults of type parameters, `typename = enable_if_t<C>`.
         return [
-            parameter.constraint_text
+            (
+                parameter.default.strip()
+                if parameter.is_type_parameter
+                else parameter.constraint_text
+            )
             for parameter in self._parse_template_parameter_list(template_parameters)
-            if parameter.is_constraint and parameter.constraint_text
+            if (parameter.is_constraint and parameter.constraint_text)
+            or parameter.is_type_parameter
+            and parameter.default is not None
+            and _ENABLER_DEFAULT_RE.match(parameter.default)
         ]
 
     def _template_parameter_defaults(self, template_parameters: str) -> Dict[str, str]:

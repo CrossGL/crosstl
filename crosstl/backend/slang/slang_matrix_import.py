@@ -117,7 +117,6 @@ _ELEMENTWISE_INTRINSICS = SAME_TYPE_FUNCTIONS | frozenset(
         "round",
         "rsqrt",
         "saturate",
-        "sign",
         "sin",
         "sinh",
         "smoothstep",
@@ -536,8 +535,11 @@ class SlangMatrixImportMixin:
             )
         if name in OTHER_SCALAR_FUNCTIONS and len(args) == 1:
             typed = self.matrix_value_type(args[0])
-            if typed is None or typed[1] or self.slang_matrix_shape(typed[0]):
+            if typed is None or typed[1]:
                 return None
+            if self.slang_matrix_shape(typed[0]):
+                # CrossGL's sign of a matrix has the elements of the matrix.
+                return typed if name == "sign" else None
             return self._with_scalar(typed[0], OTHER_SCALAR_FUNCTIONS[name]), 0
         if name in _ELEMENTWISE_INTRINSICS:
             typed = [self.matrix_value_type(arg) for arg in args]

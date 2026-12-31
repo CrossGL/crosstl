@@ -2,12 +2,14 @@
 
 from ..ast import NamedType
 from ..refusals import WGSLRefusal
+from ..semantics.image_atomic_formats import ATOMIC_TEXELS
 from .image_access_contracts import explicit_image_access
 from .wgsl_storage_texel_formats import (
     WGSL_TEXEL_COMPONENTS,
     image_component_kind,
     storage_texel_format,
 )
+from .wgsl_wide_texels import is_wide_image, wide_texel_value
 
 
 class WGSLStorageTextureMixin:
@@ -37,6 +39,8 @@ class WGSLStorageTextureMixin:
             return None
         if self.is_user_function_name(function_name):
             return None
+        if is_wide_image(self, expr.arguments[0]):
+            return "vec2<u32>"
         element = self.storage_image_element(expr.arguments[0])
         return None if element is None else f"vec4<{element}>"
 
@@ -47,6 +51,8 @@ class WGSLStorageTextureMixin:
         takes a four-component texel only (WGSL section 17.7.13).
         """
         rendered = self.generate_expression(value)
+        if is_wide_image(self, image):
+            return f"vec4<u64>({wide_texel_value(self, rendered)}, 0, 0, 1)"
         element = self.storage_image_element(image)
         value_type = self.expression_type(value)
         if element is None or value_type is None:
@@ -65,6 +71,12 @@ class WGSLStorageTextureMixin:
         return rendered
 
     def storage_texture_access(self, node):
+        if any(
+            attribute.name == ATOMIC_TEXELS
+            for attribute in getattr(node, "attributes", None) or []
+        ):
+            # An access of naga, which also permits loads and stores.
+            return "atomic"
         explicit_access = explicit_image_access(node, self.generate_attribute_argument)
         if explicit_access is not None:
             return explicit_access

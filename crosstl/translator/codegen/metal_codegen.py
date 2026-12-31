@@ -90,6 +90,7 @@ from .metal_constant_initializers import (
     metal_constant_initializer,
     restore_static_initializer_helpers,
 )
+from .metal_debug_printf import metal_debug_printf_expression
 from .metal_entry_return import (
     metal_entry_return_semantic_key,
 )
@@ -150,6 +151,7 @@ from .metal_texel_buffers import (
     TEXEL_BUFFER_TYPES,
     MetalTexelBuffers,
 )
+from .metal_texture_operands import unsigned_query_text
 from .metal_texture_operations import MetalTextureOperationMixin
 from .metal_texture_validation import MetalTextureValidationMixin
 from .metal_threadgroup_forwarding import (
@@ -2778,6 +2780,9 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        printed = metal_debug_printf_expression(self, expr)
+        if printed is not None:
+            return printed
         expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr, as_expression=True)
@@ -2953,45 +2958,6 @@ class MetalCodeGen(
                 previous_unsupported_locals
             )
 
-    def node_uses_identifier(self, node, name):
-        if node is None:
-            return False
-        if isinstance(node, str):
-            return re.search(rf"\b{re.escape(name)}\b", node) is not None
-        if isinstance(node, IdentifierNode):
-            return getattr(node, "name", None) == name
-        if isinstance(node, VariableNode):
-            if (
-                getattr(node, "initial_value", None) is not None
-                or getattr(node, "var_type", None) is not None
-                or getattr(node, "vtype", None) is not None
-            ):
-                return self.node_uses_identifier(
-                    getattr(node, "initial_value", None),
-                    name,
-                )
-            return getattr(node, "name", None) == name
-        if isinstance(node, ArrayNode):
-            return False
-        if isinstance(node, dict):
-            return any(
-                self.node_uses_identifier(value, name) for value in node.values()
-            )
-        if isinstance(node, (list, tuple, set)):
-            return any(self.node_uses_identifier(value, name) for value in node)
-        if hasattr(node, "__dict__"):
-            for key, value in vars(node).items():
-                if key in {"name", "type_name", "var_type", "vtype", "parent"}:
-                    continue
-                if key in {"body", "if_body", "else_body", "statements"}:
-                    if self.statement_body_uses_identifier(value, name):
-                        return True
-                    continue
-                if self.node_uses_identifier(value, name):
-                    return True
-            return False
-        return False
-
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into Metal expression syntax."""
         if expr is None:
@@ -3054,7 +3020,9 @@ class MetalCodeGen(
         elif isinstance(expr, ConstructorNode):
             return self.generate_metal_constructor_expression(expr)
         elif isinstance(expr, FunctionCallNode):
-            return self.generate_metal_function_call_expression(expr)
+            return unsigned_query_text(
+                expr, self.generate_metal_function_call_expression(expr)
+            )
         elif isinstance(expr, MemberAccessNode):
             return self.generate_metal_member_access_expression(expr)
         elif isinstance(expr, PointerAccessNode):

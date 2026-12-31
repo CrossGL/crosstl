@@ -25,6 +25,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 __all__ = [
     "METAL_DEBUG_PRINTF_FUNCTIONS",
     "MetalDebugPrintfError",
+    "metal_debug_printf_expression",
     "metal_debug_printf_statement",
     "uses_debug_printf",
 ]
@@ -171,3 +172,14 @@ def metal_debug_printf_statement(codegen, expression):
     if not hoisted:
         return call
     return "\n".join(["{", *(f"    {line}" for line in hoisted), f"    {call}", "}"])
+
+
+def metal_debug_printf_expression(codegen, expression):
+    """The Metal call for a print whose value is not read, as in ``(printf("%d", x), 0)``, or ``None`` for another call."""
+    text = metal_debug_printf_statement(codegen, expression)
+    if text is not None and text.startswith("{"):
+        raise MetalDebugPrintfError(
+            "a print of a vector inside a larger expression has no Metal form; print it in a statement of its own",
+            source_location=getattr(expression, "source_location", None),
+        )
+    return text and text.removesuffix(";")

@@ -1,0 +1,1 @@
+- Avoid walking SPIR-V shader bodies again for per-vertex blocks and geometry streams when the declarations and reads are absent.

@@ -31,7 +31,7 @@ CALLABLE_STORAGE_CLASSES = frozenset(
 HIT_OBJECT_ATTRIBUTE_CLASSES = frozenset(
     {"HitObjectAttributeEXT", "HitObjectAttributeNV"}
 )
-_LOCATION_FAMILIES = {
+RAY_STORAGE = {
     **dict.fromkeys(PAYLOAD_STORAGE_CLASSES, "payload"),
     **dict.fromkeys(CALLABLE_STORAGE_CLASSES, "callable"),
     **dict.fromkeys(HIT_OBJECT_ATTRIBUTE_CLASSES, "attributes"),
@@ -134,10 +134,10 @@ def _decorated_location(decorations, variable_id):
 def ray_variable_locations(variables, decorations):
     """``{variable id: location}`` for every ray payload and callable data variable, decorated or assigned."""
     locations, undecorated = {}, []
-    used = {family: set() for family in _LOCATION_FAMILIES.values()}
+    used = {family: set() for family in RAY_STORAGE.values()}
     for variable in variables:
         storage_class = variable.get("storage_class")
-        family = _LOCATION_FAMILIES.get(storage_class)
+        family = RAY_STORAGE.get(storage_class)
         if family is None:
             continue
         location = _decorated_location(decorations, variable["id"])
@@ -153,27 +153,6 @@ def ray_variable_locations(variables, decorations):
         used[family].add(location)
         locations[variable_id] = location
     return locations
-
-
-def separate_ray_variable_names(variables, names):
-    """Give every ray variable of the module a name of its own in ``names``.
-
-    slangc makes a payload variable for each place that traces, all named after the source's one payload. CrossGL
-    declares them at module scope, where a second one of that name would be the first.
-    """
-    used = set(names.values())
-    seen = set()
-    for variable in variables:
-        name = names.get(variable["id"])
-        if name is None or variable.get("storage_class") not in _LOCATION_FAMILIES:
-            continue
-        if name in seen:
-            suffix = 1
-            while f"{name}_{suffix}" in used:
-                suffix += 1
-            name = names[variable["id"]] = f"{name}_{suffix}"
-            used.add(name)
-        seen.add(name)
 
 
 def ray_statement(opcode, operands, operand_expression, locations):

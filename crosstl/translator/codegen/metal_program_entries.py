@@ -107,6 +107,24 @@ from .written_function_names import (
 )
 from .written_type_names import refuse_written_foreign_types
 
+_TYPE_WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def _structs_in_types(type_texts, struct_names):
+    """Find ordinary names together and preserve full spellings such as A::B."""
+    if not type_texts:
+        return set()
+    # Digits belong to the word even at its start. Keep the same ASCII
+    # boundaries for compound declarations and names outside that alphabet.
+    referenced = {word for text in type_texts for word in _TYPE_WORD.findall(text)}
+    referenced.intersection_update(struct_names)
+    for name in struct_names:
+        if not _TYPE_WORD.fullmatch(name):
+            pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+            if any(pattern.search(text) for text in type_texts):
+                referenced.add(name)
+    return referenced
+
 
 def _variant_paths(declaration):
     """Qualified names that reference an enum without a separate type node."""
@@ -292,6 +310,7 @@ class MetalProgramEntryMixin:
 
     def entry_struct_references(self, root, struct_names, enum_owners):
         references = set()
+        type_texts = set()
         type_attributes = (
             "return_type",
             "param_type",
@@ -319,20 +338,10 @@ class MetalProgramEntryMixin:
                     type_text = self.type_name_string(type_value)
                 except (AttributeError, TypeError, ValueError):
                     type_text = str(type_value)
-                for name in struct_names:
-                    if re.search(
-                        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
-                        str(type_text),
-                    ):
-                        references.add(name)
+                type_texts.add(str(type_text))
             for inherited in getattr(node, "inheritance", []) or []:
-                inherited_text = str(inherited)
-                for name in struct_names:
-                    if re.search(
-                        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
-                        inherited_text,
-                    ):
-                        references.add(name)
+                type_texts.add(str(inherited))
+        references.update(_structs_in_types(type_texts, struct_names))
         return references
 
     def entry_ast_nodes(self, root):
@@ -473,8 +482,12 @@ class MetalProgramEntryMixin:
         ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
+        # Assigning argument tables either returns its input or a private deep copy.
+        original = ast
         ast = assign_metal_argument_tables(ast, self)
-        ast = rename_metal_shadowing_declarations(ast, self)
+        ast = rename_metal_shadowing_declarations(
+            ast, self, in_place=ast is not original
+        )
         refuse_unbound_metal_vertex_inputs(ast, self)
         ast = split_metal_stage_input_builtins(ast, self)
         ast = lower_metal_helper_invocation_reads(ast, self.refuse_lowering)
