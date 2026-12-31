@@ -66,6 +66,36 @@ def test_metadata_and_translation_only_load_the_selected_generator(tmp_path):
     )
 
 
+def test_cuda_record_views_use_metal_layout_without_loading_the_source_parser(tmp_path):
+    source = tmp_path / "unpack.cu"
+    source.write_text("""struct Block { float d; unsigned int scale[3]; };
+extern "C" __global__ void unpack(const float *input, float *out) {
+    const Block *blocks = (const Block *)input;
+    out[0] = blocks[1].d;
+}
+""")
+    _fresh(
+        """
+        import sys
+        from crosstl import translate
+
+        code = translate(sys.argv[1], backend="metal", format_output=False)
+        assert "reinterpret_cast<const device Block*>(input)" in code
+        assert "out[0] = blocks[1].d;" in code
+        assert "crosstl.backend.Metal.MetalParser" not in sys.modules
+        assert "crosstl.backend.Metal.MetalCrossGLCodeGen" not in sys.modules
+
+        from crosstl.backend import metal_type_layout
+        from crosstl.backend.Metal import type_layout
+        for name in ("metal_operand_layout", "metal_type_layout", "metal_type_size"):
+            assert getattr(type_layout, name) is getattr(metal_type_layout, name)
+        assert type_layout.metal_type_layout("float3") == (16, 16)
+        assert type_layout.metal_type_size("packed_float3") == 12
+        """,
+        source,
+    )
+
+
 def test_first_translation_preserves_depth_bias_and_gather_channel(tmp_path):
     source = tmp_path / "compare.cgl"
     source.write_text("""shader Compare {
