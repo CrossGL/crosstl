@@ -790,9 +790,24 @@ class FunctionStatementMixin:
             return None
 
         size = self.sizeof_operand(args[0])
-        if size is None:
-            return None
-        return str(size)
+        return None if size is None else f"{size}u"
+
+    def unfolded_sizeof(self, args, is_main):
+        """The size of a value or a type whose layout the other passes know: ``hlsl_sizeof(Box<vec2>)``."""
+        operands = []
+        for operand in args:
+            suffix = ""
+            while isinstance(operand, ArrayAccessNode) and (
+                self.expression_raw_type(operand.array) is None
+            ):
+                suffix = f"[{operand.index}]{suffix}"
+                operand = operand.array
+            if isinstance(operand, str) and self.expression_raw_type(operand) is None:
+                text = self.map_type(operand)
+            else:
+                text = self.generate_expression(operand, is_main)
+            operands.append(f"{text}{suffix}")
+        return f"hlsl_sizeof({', '.join(operands)})"
 
     def sizeof_operand(self, operand):
         if isinstance(operand, ArrayAccessNode):

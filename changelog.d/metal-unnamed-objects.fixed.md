@@ -1,0 +1,2 @@
+- Metal methods that change their object can be called on an object without a name (`Sum(1).add(2)`), and chains of methods can start with one (`Sum(1).more(2).get()`).
+- Metal matrices from nested braces (`float2x2 m = {{1, 2}, {3, 4}};`) have their columns in every target.

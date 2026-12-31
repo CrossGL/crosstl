@@ -19,6 +19,13 @@ from tools.coverage.model import Result, Signature, Type
 from .construct_grammar import construct_feature
 
 
+@pytest.fixture(scope="module")
+def healthy_controls():
+    # A feature can have several mutations of the same original program.
+    # Keep only a successful original-vs-original result, local to this worker.
+    return {}
+
+
 def _flags(name, samples):
     s = samples - 8
     if name == "signed-comparison":
@@ -221,7 +228,9 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
         ),
     ],
 )
-def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, new):
+def test_hlsl_wrong_operator_requires_a_good_reference(
+    monkeypatch, healthy_controls, name, old, new
+):
     if not validators.available("spirv") or not lowering.can_lower("hlsl"):
         pytest.skip("requires DXC and SPIR-V tools")
     device = "vulkan-lavapipe"
@@ -237,11 +246,19 @@ def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, n
         for native in (original, altered)
         for translated in (original, altered)
     ]
-    results, used = execution.run(cases, device, workers=1)
+    key = (device, feature, original)
+    good = healthy_controls.get(key)
+    # Always compile and dispatch every pair containing an altered shader.
+    results, used = execution.run(
+        cases if good is None else cases[1:], device, workers=1
+    )
     assert used == [device]
+    if good is not None:
+        results = [good, *results]
     good, wrong, bad_reference, both_wrong = results
     assert good.runtime == wrong.runtime == device
     assert good.outcome == "supported" and wrong.outcome == "wrong"
+    healthy_controls[key] = good
     for broken in (bad_reference, both_wrong):
         assert broken.outcome == "supported" and not broken.runtime
         assert "its native probe diverged from the expected output" in broken.unrun

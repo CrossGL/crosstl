@@ -72,6 +72,7 @@ from .image_access_contracts import (
 from .metal_buffer_coherence import memory_helper_token
 from .metal_compare_exchange import compare_exchange_loop
 from .metal_texel_buffers import texel_buffer_component_type
+from .metal_wide_images import is_wide_texture, wide_image_call
 from .storage_image_texels import (
     leading_components_suffix,
     load_context_allowed,
@@ -471,6 +472,8 @@ class MetalTextureOperationMixin:
 
     def image_load_result_type(self, image_arg):
         # imageLoad yields four components whatever the format, as ``read`` does.
+        if is_wide_texture(self.texture_argument_resource_type(image_arg)):
+            return "ulong4"
         image_format = self.image_resource_format(image_arg)
         if image_format:
             component_kind = image_format_component_kind(image_format)
@@ -952,6 +955,10 @@ class MetalTextureOperationMixin:
             return texel_buffer_call
 
         self.validate_texture_call_arity(func_name, args)
+        wide_call = wide_image_call(self, func_name, args)
+        if wide_call is not None:
+            return wide_call
+
         self.validate_image_resource_argument(func_name, args)
         self.validate_image_access_argument(func_name, args)
         self.validate_texture_resource_argument(func_name, args)

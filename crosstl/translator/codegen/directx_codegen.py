@@ -263,6 +263,7 @@ from .hlsl_host_workgroup_size import hlsl_entry_local_size
 from .hlsl_image_formats import HLSL_WIDE_IMAGE_TYPES
 from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
+    hlsl_program_constant,
     hlsl_static_global_initializer,
 )
 from .hlsl_library_linkage import internal_resource_functions
@@ -513,7 +514,7 @@ class HLSLCodeGen(
         self.required_byteaddress_atomic_helpers = set()
         self.hlsl_float_atomic_helpers = {}
         self.hlsl_expected_compare_helpers = {}
-        self.hlsl_float_atomic_reserved_names = set()
+        self.hlsl_atomic_reserved_names = set()
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.comparison_sampler_parameters = {}
         self.regular_sampler_parameters = {}
@@ -1209,7 +1210,7 @@ class HLSLCodeGen(
         self.required_byteaddress_atomic_helpers = set()
         self.hlsl_float_atomic_helpers = {}
         self.hlsl_expected_compare_helpers = {}
-        self.hlsl_float_atomic_reserved_names = set()
+        self.hlsl_atomic_reserved_names = set()
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.comparison_sampler_parameters = {}
         self.regular_sampler_parameters = {}
@@ -1559,9 +1560,7 @@ class HLSLCodeGen(
         self.prepare_hlsl_unsigned_float_helper_names(functions)
         self.prepare_hlsl_half_selection_helper_names(functions)
         self.prepare_hlsl_physical_subgroup_id_helper_names(functions)
-        self.hlsl_float_atomic_reserved_names = self.hlsl_helper_reserved_names(
-            functions
-        )
+        self.hlsl_atomic_reserved_names = self.hlsl_helper_reserved_names(functions)
         self.vertex_entry_output_struct_names = (
             self.collect_hlsl_vertex_entry_output_struct_names(ast, target_stage)
         )
@@ -2404,6 +2403,7 @@ class HLSLCodeGen(
                     qualifier = "static " + qualifier
                 elif hlsl_initialized_private_global(node, qualifier):
                     qualifier = "static " + qualifier
+                qualifier, register = hlsl_program_constant(self, node, qualifier)
             code += resource_identity_marker(node, var_name)
             if id(node) in self.hlsl_inferred_global_node_ids:
                 if not qualifier.startswith("static"):
@@ -6069,7 +6069,7 @@ class HLSLCodeGen(
             device_access = expr.annotations.get("hlsl_device_access")
             if device_access:
                 verb, type_name = device_access
-                return self.map_type(type_name) if verb == "load" else "void"
+                return "void" if verb == "store" else self.map_type(type_name)
             ray_query_call = self.hlsl_ray_query_call_parts(expr)
             if ray_query_call is not None:
                 operation, _query_expr, _args = ray_query_call

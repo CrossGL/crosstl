@@ -187,3 +187,37 @@ def expected(*, levels=False, clockwise=False, domain="triangles", points=False)
             pixels.extend((b, c, a) if clockwise else (b, a, c))
         pixels.append((-11, -12, -13, -14))
     return [word for pixel in pixels for word in pixel]
+
+
+def evaluation(*, patch_output):
+    """Expose all three positions, poisoning the frame on bad patch constants.
+
+    An outer or inner level of 1/2 also yields a single triangle. Check the
+    original levels independently of the number of generated primitives.
+    The optional shared vector must match the unscaled first control point.
+    """
+    declaration = "layout(location = 1) patch in vec4 extra;" if patch_output else ""
+    check = (
+        "if (floatBitsToUint(extra) != floatBitsToUint(position[0] * 0.5)) gl_Position = vec4(-22.0);"
+        if patch_output
+        else ""
+    )
+    return f"""#version 450
+layout(triangles, equal_spacing, ccw) in;
+layout(location = 0) in vec4 position[];
+{declaration}
+void main() {{
+    gl_Position = position[0] * gl_TessCoord.x + position[1] * gl_TessCoord.y
+                + position[2] * gl_TessCoord.z;
+    vec4 levels = vec4(gl_TessLevelOuter[0], gl_TessLevelOuter[1],
+                       gl_TessLevelOuter[2], gl_TessLevelInner[0]);
+    if (floatBitsToUint(levels) != floatBitsToUint(vec4(1.0))) gl_Position = vec4(-21.0);
+    {check}
+}}
+"""
+
+
+def control_expected(*, patch_vertices):
+    """Scale the three active pixels on each row, retaining every guard."""
+    scale = 3 if patch_vertices else 2
+    return [x * scale if i % 16 < 12 else x for i, x in enumerate(expected())]

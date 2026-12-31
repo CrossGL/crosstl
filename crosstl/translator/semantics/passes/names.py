@@ -49,6 +49,7 @@ from ..leading_type_arguments import name_leading_type_arguments
 from ..library_type_names import rename_library_type_names
 from ..local_constants import keep_local_constants
 from ..local_structs import hoist_local_structs
+from ..local_template_constants import write_local_constants_in_generic_arguments
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
 from ..matrix_row_arguments import pass_matrices_of_rows
@@ -122,6 +123,7 @@ from ..void_casts import lower_void_casts
 from ..void_returns import split_void_returns
 from ..void_values import refuse_void_values
 from ..warp import WARP_INTRINSICS, refuse_returning_cuda_warp_helpers
+from ..wide_image_atomics import refuse_wide_image_operations
 from ..work_graph_nodes import (
     WORK_GRAPH_NAMES,
     check_work_graph_nodes,
@@ -165,6 +167,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("string",)):
         write_text_arguments(program, report.target)
     respell_sized_types(program, report.target)
+    # The passes below may rename a local constant, but not where a generic argument names it.
+    write_local_constants_in_generic_arguments(program, report.target)
     if report.may_use({"TextureBuffer"}):
         read_texture_buffers(program, report.target)
     if report.may_use({"ConstantBuffer", "TextureBuffer"}):
@@ -193,6 +197,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     state_atomic_image_formats(program, report.target)
+    refuse_wide_image_operations(program, report.target)
     write_texel_buffers_as_storage(program, report.target)
     write_tessellation_factor_functions(program, report.target)
     lower_struct_methods(program, report.target)

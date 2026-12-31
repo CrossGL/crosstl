@@ -690,6 +690,9 @@ class MetalFunctionMixin:
                                     getattr(stmt, "source_location", None),
                                 )
                                 is not None
+                                or self.is_braced_matrix(
+                                    stmt.value, self.current_function_return_type
+                                )
                                 or isinstance(stmt.value, ArrayAccessNode)
                                 or self.binary16_widening_profile is not None
                                 or "return" in self.binary32_boolean_conversion_profile

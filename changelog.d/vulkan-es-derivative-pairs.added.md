@@ -1,0 +1,1 @@
+Measure GLSL ES derivative pairs on Vulkan with a separate fragment draw. The draw checks the changing slopes and every pixel while the original storage-buffer probes remain available for compiler validation.

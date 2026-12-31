@@ -9,6 +9,9 @@ the scalar::
 
     uint4 old = t.atomic_fetch_add(p, uint4(3));  ->  uvec4 old = uvec4(imageAtomicAdd(t, p, 3u), 0, 0, 1);
 
+``atomic_min`` and ``atomic_max`` change a texel of a texture of ``ulong``, whose pixel format is RG32Uint, and return
+nothing. They are ``imageAtomicMin`` and ``imageAtomicMax`` of a ``u64image2D``.
+
 GLSL, HLSL and SPIR-V need the format in the declaration. :func:`mark_atomic_textures` finds the textures of a program
 that take part in atomic operations, also through the functions they are passed to, and the import writes ``@r32ui`` or
 ``@r32i`` behind them.
@@ -44,8 +47,8 @@ _FETCHES = {
     "atomic_exchange": "imageAtomicExchange",
 }
 _COMPARE = "atomic_compare_exchange_weak"
-# ``atomic_min`` and ``atomic_max`` treat a texel of two 32-bit channels as one 64-bit number.
-_WIDE = frozenset({"atomic_min", "atomic_max"})
+# The operations on a texel of two 32-bit channels, which is one 64-bit number.
+_WIDE = {"atomic_min": "imageAtomicMin", "atomic_max": "imageAtomicMax"}
 # The images that CrossGL changes atomically, with the size of their coordinates.
 _IMAGES = {
     f"{kind}image{shape}": size
@@ -100,9 +103,9 @@ def is_texture_fence(converter: Any, statement: Any) -> bool:
 def _first_component(converter, argument, vector, is_main):
     value = converter.generate_expression(argument, is_main)
     mapped = str(converter.expression_mapped_type(argument) or "")
-    if mapped in {"int", "uint"}:
+    if mapped in {"int", "uint", "uint64"}:
         return value
-    if mapped in {"ivec4", "uvec4"}:
+    if mapped in {"ivec4", "uvec4", "u64vec4"}:
         return f"{converter.generate_postfix_operand(argument, is_main)}.x"
     # Also a scalar converts to the vector that the operation takes.
     return f"{vector}({value}).x"
@@ -128,6 +131,11 @@ def render_texture_atomic(
             converter.expression_mapped_type(call.object)
         )
     )
+    if method in _WIDE and image_type.startswith("u64image"):
+        *place, texel = arguments
+        coordinate = converter.storage_image_coordinate_expression(call.object, place)
+        value = _first_component(converter, texel, "u64vec4", is_main)
+        return f"{_WIDE[method]}({image}, {coordinate}, {value})"
     element = {"i": "int", "u": "uint"}.get(image_type[0])
     vector = f"{image_type[0]}vec4"
     store = method == "atomic_store"
