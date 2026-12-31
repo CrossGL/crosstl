@@ -23,6 +23,43 @@ from .statements import c_text
 
 NAMES = ("vector-shift", "vector-bitwise", "vector-truncation", "matrix-resize")
 
+# The original swizzle selects constants. Also observe x through both
+# selections, and check the order of the other three components.
+_ORDER = "rev.x == 3.0 && rev.y == 2.0 && rev.z == 1.0 && duo.y == 1.0"
+_SWIZZLE = (
+    "$vec4 rev = v.wzyx;\n$vec2 duo = v.xy;\n"
+    "outp[i + 64u] = rev.w;\noutp[i + 128u] = 2.0 * duo.x;\n"
+    f"bool intact = {_ORDER};\noutp[i + 192u] = intact ? -v.x : 256.0;"
+)
+SWIZZLE_STORES = {
+    "hlsl": _SWIZZLE,
+    "slang": _SWIZZLE,
+    "crossgl": _SWIZZLE,
+    "wgsl": (
+        "let rev = v.wzyx;\nlet duo = v.xy;\n"
+        "outp[i + 64u] = rev.w;\noutp[i + 128u] = 2.0 * duo.x;\n"
+        f"let intact = {_ORDER};\noutp[i + 192u] = select(256.0, -v.x, intact);"
+    ),
+    "rust": (
+        "let rev = v.wzyx();\nlet duo = v.xy();\n"
+        "outp[i + 64] = rev.w;\noutp[i + 128] = 2.0 * duo.x;\n"
+        f"let intact = {_ORDER};\noutp[i + 192] = if intact {{ -v.x }} else {{ 256.0 }};"
+    ),
+}
+
+
+def selected_components(language):
+    # Retain the first store. A low bit or two compensating changes can
+    # disappear in its sum. The uploaded values keep that sum in [-63, 65].
+    mismatch = (
+        "(iin[i] < 8 && (r.x != 2.0 || r.y != fin[i] * 4.0))"
+        " || (iin[i] >= 8 && (r.x != fin[i] || r.y != 1.0))"
+    )
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    return [f"if {mismatch} {{", "    outp[i] = 128.0;", "}"]
+
+
 # Each sum stays below 2^24, so every term reaches the output exactly.
 # Shifting v.y loses 29 bits and masking w.x loses 24. The second
 # components of l and r can also cancel a change in the first.
@@ -42,6 +79,17 @@ _BITWISE_SUM = (
     " + {f}(e{y} >> 12{u}) * 131072.0 + {f}(e{y} & 255{u}) * 2097152.0"
 )
 _TRUNCATION_SUM = "a.x + a.y * 4.0 + b.z * 16.0 + {f}(j.x + j.y * 16) * 64.0 + (c.x + c.y * 32.0) * 8192.0"
+# Keep the original weighted result. It omits b.xy, low bits can
+# disappear on addition, and simultaneous changes can cancel.
+_TRUNCATION_CHECK = (
+    "a.x != fin[i] || a.y != 2.0 || b.x != fin[i] || b.y != 2.0 || b.z != 3.0"
+    " || j.x != iin[i] || j.y != 5 || c.x != {x} || c.y != 7.0"
+)
+_TRUNCATION_RESULT = (
+    f"float r = {_TRUNCATION_SUM.format(f='float')};\n"
+    f"if ({_TRUNCATION_CHECK.format(x='float(iin[i] * 2)')}) {{\n"
+    "    r = 4194304.0;\n}\noutp[i] = r;"
+)
 # Indexed m[column][row], as GLSL, Metal and WGSL index a matrix.
 _RESIZE_SUM = (
     "a[0][0] + a[0][1] * 2.0 + a[1][0] * 4.0 + a[1][1] * 8.0 + b[1][1] * 16.0 + b[2][2] * 512.0 + b[0][2] * 1024.0"
@@ -81,7 +129,7 @@ GLSL = {
     "vector-truncation": Template(
         "$vec4 v = $vec4(fin[i], 2.0, 3.0, 4.0);\n$vec2 a = $vec2(v);\n$vec3 b = $vec3(v);\n"
         "$ivec3 k = $ivec3(iin[i], 5, 6);\n$ivec2 j = $ivec2(k);\n$vec2 c = $vec2($ivec3(iin[i] * 2, 7, 8));\n"
-        f"outp[i] = {_TRUNCATION_SUM.format(f='float')};"
+        + _TRUNCATION_RESULT
     ),
     "matrix-resize": Template(
         f"$mat3 m = $mat3({_M3});\n$mat2 a = $mat2(m);\n$mat3 b = $mat3(a * 2.0);\n$mat4 c = $mat4(m);\n"
@@ -96,7 +144,7 @@ HLSL = {
     "vector-truncation": Template(
         "float4 v = float4(fin[i], 2.0, 3.0, 4.0);\nfloat2 a = (float2)v;\nfloat3 b = (float3)v;\n"
         "int3 k = int3(iin[i], 5, 6);\nint2 j = (int2)k;\nfloat2 c = (float2)int3(iin[i] * 2, 7, 8);\n"
-        f"outp[i] = {_TRUNCATION_SUM.format(f='float')};"
+        + _TRUNCATION_RESULT
     ),
     "matrix-resize": Template(
         "float3x3 m = float3x3(fin[i], 3.0, 6.0, 1.0, 4.0, 7.0, 2.0, 5.0, 8.0);\nfloat2x2 a = (float2x2)m;\n"
@@ -118,7 +166,7 @@ METAL = {
     "vector-truncation": Template(
         "float4 v = float4(fin[i], 2.0, 3.0, 4.0);\nfloat2 a = v.xy;\nfloat3 b = v.xyz;\nint3 k = int3(iin[i], 5, 6);\n"
         "int2 j = k.xy;\nfloat2 c = float2(int3(iin[i] * 2, 7, 8).xy);\n"
-        f"outp[i] = {_TRUNCATION_SUM.format(f='float')};"
+        + _TRUNCATION_RESULT
     ),
     "matrix-resize": Template(_METAL_RESIZE),
 }
@@ -146,7 +194,9 @@ WGSL = {
     "vector-truncation": Template(
         "let v = vec4<f32>(fin[i], 2.0, 3.0, 4.0);\nlet a = v.xy;\nlet b = v.xyz;\nlet k = vec3<i32>(iin[i], 5, 6);\n"
         "let j = k.xy;\nlet c = vec2<f32>(vec3<i32>(iin[i] * 2, 7, 8).xy);\n"
-        f"outp[i] = {_TRUNCATION_SUM.format(f='f32')};"
+        f"var r = {_TRUNCATION_SUM.format(f='f32')};\n"
+        f"if ({_TRUNCATION_CHECK.format(x='f32(iin[i] * 2)')}) {{\n"
+        "    r = 4194304.0;\n}\noutp[i] = r;"
     ),
     "matrix-resize": Template(
         _METAL_RESIZE.replace("float2x2 ", "let ")
@@ -187,7 +237,7 @@ OPENCL = {
             "float4 v = (float4)(fin[i], 2.0, 3.0, 4.0);\nfloat2 a = v.xy;\nfloat3 b = v.xyz;\n"
             "int3 k = (int3)(iin[i], 5, 6);\nint2 j = k.xy;\n"
             "float2 c = convert_float2(((int3)(iin[i] * 2, 7, 8)).xy);\n"
-            f"outp[i] = {_TRUNCATION_SUM.format(f='float')};",
+            + _TRUNCATION_RESULT,
             "uint",
         )
     ),
@@ -209,6 +259,32 @@ def _axes(text: str) -> str:
         )
 
     return _ELEMENT.sub(name, text)
+
+
+def resized_components(language):
+    """Check each resized matrix by column, including padding omitted from the sum."""
+    columns = {
+        "a": (("fin[i]", 1), (3, 4)),
+        "b": (("fin[i] * 2.0", 2, 0), (6, 8, 0), (0, 0, 1)),
+        "c": (("fin[i]", 1, 2, 0), (3, 4, 5, 0), (6, 7, 8, 0), (0, 0, 0, 1)),
+        "n": (("fin[i]", 1, 2), (3, 4, 5)),
+    }
+    checks = []
+    for name, matrix in columns.items():
+        condition = " || ".join(
+            f"{name}[{c}][{r}] != {float(value) if isinstance(value, int) else value}"
+            for c, column in enumerate(matrix)
+            for r, value in enumerate(column)
+        )
+        if language in ("hlsl", "slang"):
+            condition = _transposed(condition)
+        if language == "rust":
+            condition = _axes(condition)
+        else:
+            condition = f"({condition})"
+        # The original sum is within four of 139950 on these inputs.
+        checks.extend((f"if {condition} {{", "    outp[i] = 262144.0;", "}"))
+    return checks
 
 
 RUST = {
@@ -235,7 +311,9 @@ RUST = {
         "let v = Vec4::new(fin[i], 2.0, 3.0, 4.0);\nlet a = v.truncate().truncate();\nlet b = v.truncate();\n"
         "let k = IVec3::new(iin[i], 5, 6);\nlet j = k.truncate();\n"
         "let c = IVec3::new(iin[i] * 2, 7, 8).truncate().as_vec2();\n"
-        "outp[i] = a.x + a.y * 4.0 + b.z * 16.0 + (j.x + j.y * 16) as f32 * 64.0 + (c.x + c.y * 32.0) * 8192.0;"
+        "let mut r = a.x + a.y * 4.0 + b.z * 16.0 + (j.x + j.y * 16) as f32 * 64.0 + (c.x + c.y * 32.0) * 8192.0;\n"
+        f"if {_TRUNCATION_CHECK.format(x='(iin[i] * 2) as f32')} {{\n"
+        "    r = 4194304.0;\n}\noutp[i] = r;"
     ),
     # glam has no non-square matrices, so n is the pair of columns mat2x3(m) would hold.
     "matrix-resize": Template(

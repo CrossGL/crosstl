@@ -514,7 +514,7 @@ def compare(
                     return {"unrun": reason}
             elif feature in scalar_operators.INPUTS:
                 values = np.frombuffer(inputs[-1], dtype=np.int32)
-                if feature in scalar_operators.BOOL_VECTORS:
+                if feature in scalar_operators.MIXED_VECTORS:
                     values = (np.frombuffer(inputs[0], dtype=np.float32), values)
                 reason = scalar_operators.mismatch(
                     feature, values, words, execution.THREADS
@@ -601,7 +601,7 @@ def compare(
         observed = np.frombuffer(actual, dtype=np.uint32)
         if _FLOAT.fullmatch(kind) and (
             feature not in scalar_operators.INPUTS
-            or feature == scalar_operators.VECTOR_COMPARISON
+            or feature in scalar_operators.FLOAT_SUMMARIES
         ):
             # Only a floating-point output can contain equivalent NaNs with different payloads.
             detail = execution.difference(expected, observed)

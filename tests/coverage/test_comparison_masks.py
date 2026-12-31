@@ -106,6 +106,166 @@ def test_boolean_vector_conversions_keep_the_original_masks_and_both_signs():
     np.testing.assert_array_equal(ramp, np.arange(16))
 
 
+def test_resize_sum_keeps_the_original_terms_and_one_order_per_runtime():
+    name = "matrix-resize"
+    n = execution.THREADS
+    values = execution.inputs("fin")
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature)
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert not scalar_operators.accepts(replace(feature, spelling="alternative"))
+        assert scalar_operators.input_names(feature) == ("fin",)
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "fin"), values)
+    assert not scalar_operators.accepts(construct_feature("glsl", name))
+    # Evaluate the original weighted terms in source order. The matrix
+    # guards also read the other 22 entries.
+    ordered = values[:n]
+    for factor, weight in zip(
+        (1, 3, 4, 8, 1, 0, 0, 8, 5, 1, 0, 0),
+        (2, 4, 8, 16, 512, 1024, 2048, 4096, 8192, 65536, 131072, 262144),
+    ):
+        ordered = np.float32(ordered + np.float32(factor * weight))
+    combined = np.float32(values[:n].astype(np.float64) + 139950)
+    assert list(np.flatnonzero(ordered != combined)) == [
+        6,
+        11,
+        18,
+        26,
+        33,
+        37,
+        40,
+        44,
+        51,
+        56,
+    ]
+    for strict, want in ((False, combined), (True, ordered)):
+        words, _, count, _ = scalar_operators.reference(
+            name, values, n, execution.WORDS, execution._UNWRITTEN, ordered_adds=strict
+        )
+        assert count == n
+        assert np.all(np.abs(want - 262144) > 122000)
+        np.testing.assert_array_equal(words[:n], want.view(np.uint32))
+        assert np.all(words[n:] == execution._UNWRITTEN)
+
+
+def test_vector_conditional_retains_the_weighted_store_on_both_branches():
+    name = "vector-conditional"
+    value, index = (execution.inputs(key) for key in ("fin", "iin"))
+    n = execution.THREADS
+    choices = index[:n] > 7
+    assert {7, 8} <= set(index[:n])
+    assert choices[0] and not choices[3] and choices[26]
+    a = np.column_stack((value[:n], np.ones(n, np.float32)))
+    b = np.column_stack((np.full(n, 2, np.float32), value[:n] * 4))
+    r = np.where(choices[:, None], a, b)
+
+    def packed(v):
+        return (16 * v[:, 0] + v[:, 1]).view(np.uint32)
+
+    want = packed(r)
+    assert np.max(np.abs(want.view(np.float32))) <= 65
+    # The required device controls below would pass with only the old sum.
+    for lane, which in ((26, 0), (0, 1), (3, 1)):
+        altered = r.copy()
+        altered.view(np.uint32)[lane, which] ^= 1
+        assert altered[lane, which] != r[lane, which]
+        np.testing.assert_array_equal(packed(altered), want)
+    paired = r + np.array([0.0625, -1.0], np.float32)
+    assert np.all(paired != r)
+    np.testing.assert_array_equal(packed(paired), want)
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature)
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert not scalar_operators.accepts(replace(feature, spelling="alternative"))
+        assert scalar_operators.input_names(feature) == ("fin", "iin")
+        for key, data in (("fin", value), ("iin", index)):
+            np.testing.assert_array_equal(execution.probe_inputs(feature, key), data)
+    words, _, count, _ = scalar_operators.reference(
+        name, (value, index), n, execution.WORDS, execution._UNWRITTEN
+    )
+    assert count == n
+    np.testing.assert_array_equal(words[:n], want)
+    assert np.all(words[n:] == execution._UNWRITTEN)
+
+
+def test_extended_swizzles_keep_the_original_sum_and_every_float_input():
+    size = execution.THREADS
+    data = execution.inputs("fin")
+    active = data[:size]
+    # Rebuild the two selections directly, including the sum of two constants.
+    v = np.column_stack((active, np.ones(size), np.full(size, 2), np.full(size, 3)))
+    reverse, pair = v[:, ::-1], v[:, :2]
+    want = np.stack(
+        (reverse[:, 0] + pair[:, 1], reverse[:, 3], 2 * pair[:, 0], -active)
+    )
+    assert np.all(want[0] == 4)
+    assert np.unique(want).size == 1 + 3 * size
+    assert np.all(np.abs(want) < 256)
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        f = construct_feature(language, "swizzle")
+        assert scalar_operators.accepts(f)
+        assert scalar_operators.input_names(f) == ("fin",)
+        assert not scalar_operators.accepts(replace(f, group=""))
+        assert not scalar_operators.accepts(replace(f, spelling="alternate"))
+        np.testing.assert_array_equal(execution.probe_inputs(f, "fin"), data)
+    for language in ("glsl", "gles", "spirv", "metal", "opencl", "webgl"):
+        assert not scalar_operators.accepts(construct_feature(language, "swizzle"))
+    words, _, count, _ = scalar_operators.reference(
+        "swizzle", data, size, execution.WORDS, execution._UNWRITTEN
+    )
+    assert count == want.size
+    np.testing.assert_array_equal(
+        words[:count], want.astype(np.float32).ravel().view(np.uint32)
+    )
+    assert np.all(words[count:] == execution._UNWRITTEN)
+
+
+def test_vector_truncation_keeps_the_original_sum_and_both_inputs():
+    name = "vector-truncation"
+    feature = construct_feature("hlsl", name)
+    f, k = (execution.inputs(key) for key in ("fin", "iin"))
+    for key, data in (("fin", f), ("iin", k)):
+        np.testing.assert_array_equal(execution.probe_inputs(feature, key), data)
+        np.testing.assert_array_equal(execution.direct_inputs(name, key), data)
+
+    size = execution.THREADS
+    values = f[:size]
+    indices = k[:size]
+    j = np.column_stack((indices, np.full(size, 5)))
+    c = np.column_stack((indices * 2, np.full(size, 7)))
+    sums = values + 2 * 4 + 3 * 16
+    sums += (j @ [1, 16]) * 64
+    sums += (c @ [1, 32]) * 8192
+    assert np.all((0 < sums) & (sums < 4194304))
+    expected = scalar_operators.expected(name, (f, k), size)
+    np.testing.assert_array_equal(expected.view(np.float32), sums)
+
+
+def test_vector_conversion_keeps_the_original_sum_and_both_inputs():
+    name = "vector-conversion"
+    feature = construct_feature("hlsl", name)
+    f, k = (execution.inputs(key) for key in ("fin", "iin"))
+    for key, data in (("fin", f), ("iin", k)):
+        np.testing.assert_array_equal(execution.probe_inputs(feature, key), data)
+        np.testing.assert_array_equal(execution.direct_inputs(name, key), data)
+
+    size = execution.THREADS
+    a = np.column_stack((k[:size], np.full(size, -5, np.int32)))
+    u = a.astype(np.uint32)
+    assert np.all(u[:, 0] == k[:size]) and np.all(u[:, 1] == 4294967291)
+    assert np.all(u[:, 0] >> 28 == 0)
+    t = np.trunc(np.column_stack((f[:size] * 4, np.full(size, -2.75))))
+    w = (a != 0).astype(int)
+    sums = (
+        a @ [1, 16] + t @ [256, 4096] + (u[:, 1] >> 28) * 65536 + w @ [1048576, 2097152]
+    )
+    assert np.all((0 < sums) & (sums < 1 << 23))
+    expected = scalar_operators.expected(name, (f, k), size)
+    np.testing.assert_array_equal(expected.view(np.float32), sums)
+
+
 def test_vector_comparison_keeps_every_mask_and_both_input_arrays():
     name = "vector-comparison"
     feature = construct_feature("hlsl", name)
@@ -284,9 +444,14 @@ def test_reference_fingerprint_requires_the_same_shader_inputs_and_expected_word
     changed = data.copy()
     changed[-1] += 1
     assert rule(inputs=changed) != original
-    expected = scalar_operators.expected("signed-comparison", data, execution.THREADS)
-    expected[-1] ^= 1
-    monkeypatch.setattr(scalar_operators, "expected", lambda *_: expected)
+    expected = scalar_operators.expected
+
+    def changed_expected(name, inputs, threads, *, ordered_adds=False):
+        words = expected(name, inputs, threads, ordered_adds=ordered_adds)
+        words[-1] ^= 1
+        return words
+
+    monkeypatch.setattr(scalar_operators, "expected", changed_expected)
     assert rule() != original
 
 
@@ -385,6 +550,43 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
         ("integer-literal-limits", "0xFFFFFFF0u", "0xFFFFFFF1u"),
         ("vector-comparison", "float r = 0.0;", "eq = eq.yx; float r = 0.0;"),
         ("vector-comparison", "all(eq)", "false"),
+        # Each change leaves the weighted sum intact.
+        (
+            "vector-conditional",
+            "7 ? a : b;",
+            "7 ? a : b; if (i == 26u) { r.x = asfloat(asuint(r.x) ^ 1u); }",
+        ),
+        (
+            "vector-conditional",
+            "7 ? a : b;",
+            "7 ? a : b; if (i == 0u || i == 3u) { r.y = asfloat(asuint(r.y) ^ 1u); }",
+        ),
+        ("vector-conditional", "7 ? a : b;", "7 ? a : b; r.x += 0.0625; r.y -= 1.0;"),
+        # The sum stays 4 if x is lost, y and w are swapped or the reverse
+        # selection loses the middle components. Observe each output block.
+        ("swizzle", "fin[i], 1.0, 2.0, 3.0", "0.0, 1.0, 2.0, 3.0"),
+        ("swizzle", "fin[i], 1.0, 2.0, 3.0", "fin[i], 3.0, 2.0, 1.0"),
+        ("swizzle", "rev = v.wzyx;", "rev = v.wyzx;"),
+        ("swizzle", "outp[i + 64u] = rev.w;", ""),
+        ("swizzle", "outp[i + 128u] = 2.0 * duo.x;", ""),
+        ("swizzle", "outp[i + 192u] = intact ? -v.x : 256.0;", ""),
+        # Low-bit changes vanish in the sum, b.xy is unused, and a
+        # simultaneous change to either pair can preserve the sum exactly.
+        (
+            "vector-truncation",
+            "float r =",
+            "if (i < 8u) { a.x = asfloat(asuint(a.x) ^ 1u); } "
+            "else if (i < 16u) { a.y = asfloat(asuint(a.y) ^ 1u); } "
+            "else if (i < 24u) { b.x += 1.0; } "
+            "else if (i < 32u) { b.y = 0.0; } "
+            "else if (i < 40u) { b.z = asfloat(asuint(b.z) ^ 1u); } "
+            "else if (i < 52u) { j.x += 16; j.y -= 1; } "
+            "else { c.x += 32.0; c.y -= 1.0; } float r =",
+        ),
+        ("vector-conversion", "uint2 h =", "u.x ^= 1u; uint2 h ="),
+        ("vector-conversion", "uint2 h =", "u.y ^= 1u; uint2 h ="),
+        ("vector-conversion", "float r =", "h.x ^= 1u; float r ="),
+        ("vector-conversion", "float r =", "h.y ^= 1u; float r ="),
         # A positive-only test gives the same answers on every old upload.
         ("bool-vector-conversion", "(bool2)k", "k > 0"),
         # e.y alone is hidden by all(e) on 26 lanes. Another 10 hide
@@ -497,6 +699,15 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
             "float(uint(iin[i]))",
             "float(uint(iin[i]) - (iin[i] == -512 ? 256u : 0u))",
         ),
+        # Each alteration leaves the original weighted matrix sum unchanged.
+        (
+            "matrix-resize",
+            "float3x2 n =",
+            "if (i == 26u) { a[0][0] = asfloat(asuint(a[0][0]) ^ 1u); } float3x2 n =",
+        ),
+        ("matrix-resize", "float3x2 n =", "b = transpose(b); float3x2 n ="),
+        ("matrix-resize", "float3x2 n =", "c[1][3] = 1.0; float3x2 n ="),
+        ("matrix-resize", "(float3x2)m;", "(float3x2)m; n[1][0] = 0.0;"),
     ],
 )
 def test_hlsl_wrong_operator_requires_a_good_reference(
@@ -543,6 +754,11 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
             "bool-vector-conversion": "boolean vector conversions",
             "bool-vector-logic": "boolean vector logic",
             "vector-comparison": "floating vector comparisons",
+            "vector-conversion": "numeric vector conversions",
+            "swizzle": "swizzled vector components",
+            "matrix-resize": "resized matrix components",
+            "vector-conditional": "selected vector components",
+            "vector-truncation": "truncated vector components",
             "integer-vector-comparison": "integer vector comparisons",
             "vector-shift": "shifted vector components",
             "vector-bitwise": "bitwise vector components",
@@ -560,6 +776,29 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
         assert name in broken.unrun and rule in broken.unrun
         if name in ("unsigned-division", "bool-vector-conversion"):
             assert "word 3," in broken.unrun
+    if name == "matrix-resize":
+        first = 26 if "asuint" in new else 0
+        assert f"0x48800000 at word {first}," in bad_reference.unrun
+        assert f"0x48800000 at word {first}," in both_wrong.unrun
+        assert (
+            f"\n{1 if first else execution.THREADS} output words differ."
+            in wrong.detail
+        )
+    if name == "vector-conditional":
+        first = 26 if "asuint(r.x)" in new else 0
+        changed = 1 if first else 2 if "asuint" in new else execution.THREADS
+        assert f"word {first}," in bad_reference.unrun
+        assert f"word {first}," in both_wrong.unrun
+        assert f"\n{changed} output words differ." in wrong.detail
+    if name == "swizzle":
+        lost_x = new.startswith("0.0,")
+        first = 64 if lost_x or "64u" in old else 128 if "128u" in old else 192
+        assert f"word {first}," in bad_reference.unrun
+        assert f"word {first}," in both_wrong.unrun
+        assert (
+            f"\n{(3 if lost_x else 1) * execution.THREADS} output words differ."
+            in wrong.detail
+        )
     if name == "vector-comparison":
         differences = 5 if old == "all(eq)" else 59
         assert f"\n{differences} output words differ." in wrong.detail
@@ -567,6 +806,8 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
         assert "\n2 output words differ." in wrong.detail
     if name in (
         "bool-vector-logic",
+        "vector-conversion",
+        "vector-truncation",
         "integer-vector-comparison",
         "vector-bitwise",
         "vector-shift",
