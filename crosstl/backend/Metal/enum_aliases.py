@@ -1,0 +1,127 @@
+"""Other names of an enumeration: ``using Fail = Modes::AlphaFail;`` and ``typedef AlphaFail Fail;``.
+
+An alias names the same type ([dcl.typedef]/1), so ``Fail::KEEP`` is ``Modes::AlphaFail::KEEP``. An alias of CrossGL
+names no enumeration: :func:`name_aliased_enumerations` writes the enumeration's own name instead of the alias, in the
+namespace or the function that declares it. The alias of a structure is a part of its interface (``typename
+Traits::mode``) and stays.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .enum_declarations import namespace_enums
+from .name_patterns import any_name
+from .struct_homonyms import _qualifier, _Scopes
+from .text_scanners import mask_comments_and_literals
+
+__all__ = ["name_aliased_enumerations"]
+
+_IDENT = r"[A-Za-z_]\w*"
+_STRUCTURE_HEAD = re.compile(r"\b(?:struct|class|union)\b[^;{}()]*\Z")
+# What can stand in front of the name of a type.
+_BEFORE_TYPE = (
+    "case class const constant constexpr device else enum friend inline ray_data return static struct thread threadgroup "
+    "threadgroup_imageblock volatile"
+).split()
+
+
+def name_aliased_enumerations(code: str) -> str:
+    """``code`` with the enumerations that other names stand for named by their own."""
+    if "enum" not in code or not re.search(r"\b(?:using|typedef)\b", code):
+        return code
+    while True:
+        masked = mask_comments_and_literals(code)
+        scopes = _Scopes(masked)
+        enums = {}
+        for enum in namespace_enums(masked, scopes):
+            if enum.name:
+                enums.setdefault(enum.name, set()).add(enum.namespace)
+        if not enums:
+            return code
+        target = rf"(?P<target>(?:(?:::\s*)?(?:{_IDENT}\s*::\s*)*){any_name(enums)})"
+        alias = re.compile(
+            rf"\b(?:using\s+(?P<name>{_IDENT})\s*=\s*(?:enum\s+)?{target}"
+            rf"|typedef\s+(?:enum\s+)?{target.replace('target', 'aliased')}\s+(?P<other>{_IDENT}))\s*;"
+        )
+        for match in alias.finditer(masked):
+            renamed = _without_alias(code, masked, scopes, enums, match)
+            if renamed is not None:
+                code = renamed
+                break
+        else:
+            return code
+
+
+def _without_alias(code, masked, scopes, enums, match):
+    """``code`` without the alias that ``match`` declares, or ``None`` when it has to stay."""
+    name = match["name"] or match["other"]
+    target = match["target"] or match["aliased"]
+    own = target.rpartition("::")[2].strip()
+    path, _qualified = _qualifier(
+        masked, match.end("target" if match["target"] else "aliased") - len(own)
+    )
+    origin = scopes.namespace_at(match.start())
+    owner = scopes.resolve(path, origin) if path else _visible(enums[own], origin)
+    frame = scopes.innermost(match.start())
+    if (
+        name == own
+        or owner not in enums[own]
+        or frame is not None
+        and frame.namespace is None
+        and _STRUCTURE_HEAD.search(masked, 0, frame.start)
+    ):
+        return None
+    local = frame is not None and frame.namespace is None
+    if _is_declared(masked[frame.start : frame.end] if local else masked, name):
+        return None  # First comes the alias of a block in this one.
+    target = f"{owner}::{own}" if owner else own
+    edits = [(match.start(), match.end(), "")]
+    end = frame.end if local else len(masked)
+    for use in re.compile(rf"(?<![\w.]){name}\b").finditer(masked, match.end(), end):
+        if masked[: use.start()].endswith("->"):
+            continue
+        qualifier, qualified = _qualifier(masked, use.start())
+        place = scopes.namespace_at(use.start())
+        if not qualified:
+            if local or not origin or f"{place}::".startswith(f"{origin}::"):
+                edits.append((use.start(), use.end(), target))
+        elif not local and qualifier is not None:
+            if (
+                scopes.resolve(qualifier, place) if qualifier != "::" else ""
+            ) == origin:
+                start = _path_start(masked, use.start())
+                edits.append((start, use.end(), target))
+    for start, stop, text in reversed(edits):
+        code = code[:start] + text + code[stop:]
+    return code
+
+
+def _visible(namespaces, origin):
+    """The namespace among ``namespaces`` whose enumeration a plain name in ``origin`` finds."""
+    parts = origin.split("::") if origin else []
+    for depth in range(len(parts), -1, -1):
+        if "::".join(parts[:depth]) in namespaces:
+            return "::".join(parts[:depth])
+    return None
+
+
+def _path_start(masked, end):
+    path = re.search(
+        rf"(?:::\s*)?(?:{_IDENT}\s*::\s*)+\Z|::\s*\Z", masked[max(0, end - 500) : end]
+    )
+    return end - len(path.group())
+
+
+def _is_declared(masked, name):
+    """Whether something else than the alias is called ``name``."""
+    declared = re.compile(
+        rf"\b(?P<type>{_IDENT})[\s*&]+{name}\s*(?:[=;,)\[({{]|:(?!:))"
+        rf"|\b(?:struct|class|union|enum|typename|using|namespace)\s+{name}\b"
+    )
+    found = [
+        match
+        for match in declared.finditer(masked)
+        if match["type"] is None or match["type"] not in _BEFORE_TYPE
+    ]
+    return len(found) > 1

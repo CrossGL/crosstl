@@ -27,7 +27,7 @@ from .block_increments import TARGETS as _BYTE_TARGETS
 from .block_increments import block_types
 from .expression_effects import LazyExpressionEffects
 from .hub_types import call_name, element_type_node
-from .rewrite import child_slot_list, get_child
+from .rewrite import get_child
 from .value_steps import (
     ValueStepSplitter,
     ValueStepTypes,
@@ -90,9 +90,13 @@ class _Repeated(ValueStepTypes):
     def is_buffer(self, name, declared):
         return False
 
-    def visit(self, node):
-        self.keep(node)
-        super().visit(node)
+    visit_empty_slots = True
+
+    def visit_slots(self, node, slots):
+        self.keep(node, slots)
+        if isinstance(node, A.VariableNode):
+            return
+        super().visit(node, slots)
         if call_name(node) == "buffer_load" and len(node.arguments) == 2:
             index = node.arguments[1]
             if has_effects(index, self.effects):
@@ -108,12 +112,9 @@ class _Repeated(ValueStepTypes):
         for node in (index, load):
             self.holders[id(node)] = node
 
-    def visit_declaration(self, node):
-        self.keep(node)
-
-    def keep(self, node):
+    def keep(self, node, slots):
         """Note the subscripts of the places that ``node`` uses."""
-        for place, repeats in self.used_places(node):
+        for place, repeats in self.used_places(node, slots):
             root = place_path(place)[0]
             in_block = self.in_parts and self.is_block(root)
             if root is None or not (repeats or in_block and not self.is_word(place)):
@@ -137,7 +138,7 @@ class _Repeated(ValueStepTypes):
             self.accesses.add(id(place))
             self.record_place(place, subscripts)
 
-    def used_places(self, node):
+    def used_places(self, node, slots):
         """The places that ``node`` reads or stores, each with whether every target names it more than once."""
         changed = changed_place(node)
         if changed is not None:
@@ -148,7 +149,7 @@ class _Repeated(ValueStepTypes):
         written = ()
         if isinstance(node, A.FunctionCallNode) and not self.keeps_places:
             written = self.written.get((call_name(node), len(node.arguments)), ())
-        for field, key in child_slot_list(node):
+        for field, key in slots:
             child = get_child(node, field, key)
             if isinstance(child, _PLACES):
                 if child is not changed and child is not holder:

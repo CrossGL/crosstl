@@ -160,7 +160,9 @@ def _live_names(program):
     names, roots, entries = {}, set(), False
     for function, functions in _functions(program):
         names.setdefault(function.name, set()).update(
-            node.name if isinstance(node, A.IdentifierNode) else call_name(node)
+            (
+                node.name if isinstance(node, A.IdentifierNode) else call_name(node)
+            ).partition("<")[0]
             for node in _bodies(function)
             if isinstance(node, (A.IdentifierNode, A.FunctionCallNode))
         )

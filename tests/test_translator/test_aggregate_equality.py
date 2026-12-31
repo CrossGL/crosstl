@@ -389,6 +389,14 @@ def test_only_build_copy_state_for_functions_with_a_candidate(monkeypatch):
     plain = program(PAIR, "outp[i] = next_value(outp[i]);", helpers)
     assert aggregate_calls.store_aggregate_calls(parse(plain), "directx") == 0
     assert not visits
+    nested = program(
+        PAIR,
+        "outp[i] = next_value(outp[i]) + 1.0 == outp[i] ? 1.0 : 2.0;",
+        helpers,
+    )
+    for target in ("vulkan", "directx", "slang"):
+        assert aggregate_calls.store_aggregate_calls(parse(nested), target) == 0
+        assert not visits
     comparison = program(
         PAIR,
         "Pair p; p.a = 1.0; p.b = 2.0; outp[i] = p != Pair(1.0, outp[i]++) ? 1.0 : 0.0;",

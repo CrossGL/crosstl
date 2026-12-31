@@ -1299,8 +1299,12 @@ class RustOperatorMixin:
     def normalize_scalar_assignment_value(
         self, expr, generated_expr, source_type, target_type
     ):
+        is_enumeration = str(source_type) in self.enum_nodes_by_name
         source_type = self.normalize_scalar_type(source_type)
         target_type = self.normalize_scalar_type(target_type)
+        if is_enumeration and target_type is not None:
+            # ``int k = Mode::Fast;`` converts, while a Rust enumeration does so only in a cast to an integer.
+            generated_expr, source_type = f"({generated_expr} as i32)", "i32"
         if source_type is None or target_type is None or source_type == target_type:
             return generated_expr
 

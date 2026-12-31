@@ -46,6 +46,7 @@ from .spirv_geometry_streams import (
     geometry_output_streams,
     stream_decorations,
 )
+from .spirv_library_linkage import library_function_exports
 from .spirv_per_vertex_builtins import VertexInputs, lower_per_vertex_builtin_arrays
 from .spirv_ray_builtins import volatile_ray_input_decorations
 from .spirv_specialized_workgroup_size import declare_specialized_workgroup_size
@@ -277,6 +278,13 @@ class SpirvModuleAssemblyMixin:
             for name in sorted(self.aliased_buffer_names)
             if name in self.global_variables
         )
+        if not entry_points:
+            capabilities.append("OpCapability Linkage")
+            annotations.extend(
+                library_function_exports(
+                    self.external_function_names, self.function_overloads
+                )
+            )
         if "VulkanMemoryModel" not in self.required_capabilities:
             # The Vulkan memory model replaces the decoration with a memory operand on each load.
             annotations.extend(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..matrix_shape import crossgl_matrix_function_type, crossgl_matrix_shape
 from ..refusals import WGSLRefusal
 from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
@@ -60,9 +61,18 @@ _MATCHED_VECTOR_ARITIES = {
     "mad": 3,
 }
 
+_MATRIX_COUNTS = {
+    "determinant": (1,),
+    "inverse": (1,),
+    "transpose": (1,),
+    "matrixCompMult": (2,),
+    "outerProduct": (2,),
+}
+
 # Only plain calls with known library signatures. The two-argument atan
 # also checks vector widths. Its single-argument form has no second width.
 _MATH_COUNTS = {
+    **_MATRIX_COUNTS,
     **{name: (count,) for name, count in _MATCHED_VECTOR_ARITIES.items()},
     **{
         name: (1,)
@@ -236,7 +246,9 @@ class InvalidArgumentError(TranslationDiagnostic):
 
     code = CODE_PREFIX + "crossgl-invalid-argument"
 
-    def __init__(self, call, name, value, position, target, *, expected_lanes=None):
+    def __init__(
+        self, call, name, value, position, target, *, expected_lanes=None, expected=None
+    ):
         self.source_location = getattr(call, "source_location", None)
         self.function_name = name
         self.argument_position = position
@@ -246,6 +258,7 @@ class InvalidArgumentError(TranslationDiagnostic):
             expected = (
                 "a scalar" if expected_lanes == 1 else f"{expected_lanes} components"
             )
+        if expected is not None:
             message += f", expected {expected}"
         super().__init__(message, target=target)
 
@@ -475,6 +488,46 @@ class _CheckedValues(ShapeWalker):
         component = self._operand(value)
         return _component_shape(component) if component else self._matrix_shape(value)
 
+    def _check_matrix_arguments(self, call, name):
+        # The walker visits children first. A product of rectangular
+        # matrices can be square, including inside another built-in call.
+        shapes = [
+            self.matrix_results.get(arg) or self.value_shape(arg)
+            for arg in call.arguments
+        ]
+        first = shapes[0]
+        for position, shape in enumerate(shapes, 1):
+            if shape is None:
+                continue
+            if name == "outerProduct":
+                # The two vectors determine independent dimensions.
+                if shape[0] == "vector":
+                    continue
+                expected = "a vector"
+            elif name in {"inverse", "determinant"}:
+                if shape[0] == "matrix" and shape[1] == shape[2]:
+                    continue
+                expected = "a square matrix"
+            elif shape[0] != "matrix":
+                expected = "a matrix"
+            elif name == "matrixCompMult" and first and first[:-1] != shape[:-1]:
+                expected = first[-1]
+            else:
+                continue
+            raise InvalidArgumentError(
+                call, name, shape[-1], position, self.target, expected=expected
+            )
+
+        if None in shapes:
+            return
+        if name == "determinant":
+            self.matrix_results[call] = ("scalar", 1, "scalar")
+            return
+        spelling = crossgl_matrix_function_type(name, shapes, lambda shape: shape[-1])
+        if spelling is not None:
+            _, columns, rows = crossgl_matrix_shape(spelling)
+            self.matrix_results[call] = ("matrix", columns, rows, spelling)
+
     def _check_arguments(self, call):
         name = call_name(call)
         accepted = _MATH_COUNTS.get(name)
@@ -490,6 +543,8 @@ class _CheckedValues(ShapeWalker):
                     raise _argument_count_error(call, name, accepted, self.target)
                 if count == _MATCHED_VECTOR_ARITIES.get(name):
                     self._check_vector_widths(call, name)
+                elif name in _MATRIX_COUNTS:
+                    self._check_matrix_arguments(call, name)
             return
         overloads = self.signatures.get(name)
         if (

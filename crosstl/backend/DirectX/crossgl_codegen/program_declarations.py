@@ -50,16 +50,14 @@ class ProgramDeclarationMixin:
                 return True
         return False
 
-    def should_emit_stage_entry_attribute(self, func, stage_name, entry_name=None):
+    def should_emit_stage_entry_attribute(self, func, stage_name):
         """Whether the stage block's function keeps its HLSL name through ``@ stage_entry``.
 
         Every function the importer writes into a stage block is that stage's entry. CrossGL treats a stage
         function named ``main`` as the entry and needs ``@ stage_entry`` on any other, or it synthesizes an empty
         entry and the shader computes nothing.
         """
-        if entry_name is not None or getattr(func, "name", None) == "main":
-            return False
-        return bool(stage_name)
+        return bool(stage_name) and getattr(func, "name", None) != "main"
 
     def collect_flattened_stage_struct_names(self, ast):
         flattened = set()
@@ -544,32 +542,44 @@ class ProgramDeclarationMixin:
         )
 
     def collect_hlsl_program_constant_global_ids(self, ast):
+        """The ``id`` of each member of ``$Globals``: all loose variables, once the program reads one of them.
+
+        DXC gives an unused variable its place in the buffer too, so the ones behind it keep the offsets that a host
+        writes to.
+        """
+        variables = getattr(ast, "global_variables", []) or []
         candidates = {
-            getattr(node, "name", None): node
-            for node in getattr(ast, "global_variables", []) or []
+            node.name: id(node)
+            for node in variables
             if self.is_hlsl_program_constant_global(node)
             and getattr(node, "name", None)
         }
         if not candidates:
             return set()
 
-        referenced_names = set()
-
-        def visit(node):
+        def reads(node):
             if node is None or isinstance(node, (int, float, bool)):
-                return
+                return False
             if isinstance(node, str):
-                if node in candidates:
-                    referenced_names.add(node)
-                return
-            if isinstance(node, VariableNode):
-                name = getattr(node, "name", None)
-                if name in candidates:
-                    referenced_names.add(name)
-            for child in self.iter_ast_children(node):
-                visit(child)
+                return node in candidates
+            if isinstance(node, VariableNode) and node.name in candidates:
+                return True
+            return any(reads(child) for child in self.iter_ast_children(node))
 
-        for func in getattr(ast, "functions", []) or []:
-            visit(getattr(func, "body", []))
-
-        return {id(candidates[name]) for name in referenced_names}
+        readers = [
+            *(getattr(f, "body", None) for f in getattr(ast, "functions", []) or []),
+            # The initializer of a member of ``$Globals`` is ignored.
+            *(
+                getattr(node, "value", None)
+                for node in variables
+                if id(node) not in candidates.values()
+            ),
+            *(
+                getattr(method, "body", None)
+                for struct in getattr(ast, "structs", []) or []
+                for method in getattr(struct, "methods", []) or []
+            ),
+        ]
+        if not any(reads(reader) for reader in readers):
+            return set()
+        return set(candidates.values())

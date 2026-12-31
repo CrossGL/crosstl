@@ -37,7 +37,7 @@ HLSL = {
     ),
     "matrix-from-vectors": Template(
         "float f = float(iin[i]);\nfloat2x2 m = float2x2(float2(f, 2.0), float2(1.0, 3.0));\n"
-        "outp[i] = m[1][0] * 100.0 + m[0][1] * 10.0 + m[0][0];"
+        "outp[i] = m[1][0] * 100.0 + m[0][1] * 10.0 + m[0][0] + (m[1][1] == 3.0 ? 0.0 : 256.0);"
     ),
     "struct-constructor": Template(
         "Pair p = {fin[i], 2.0};\nPair q = {p.b, p.a * 3.0};\noutp[i] = p.a + q.a * 10.0 + q.b * 100.0;",
@@ -89,7 +89,7 @@ WGSL = {
     ),
     "matrix-from-vectors": Template(
         "let f = f32(iin[i]);\nlet m = mat2x2<f32>(vec2<f32>(f, 1.0), vec2<f32>(2.0, 3.0));\n"
-        "outp[i] = m[0][1] * 100.0 + m[1][0] * 10.0 + m[0][0];"
+        "outp[i] = m[0][1] * 100.0 + m[1][0] * 10.0 + m[0][0] + select(256.0, 0.0, m[1][1] == 3.0);"
     ),
     "vector-comparison": Template(
         "let a = vec2<f32>(fin[i], f32(iin[i]));\nlet lt = a < vec2<f32>(0.0, 8.0);\n"
@@ -119,7 +119,8 @@ RUST = {
     ),
     "matrix-from-vectors": Template(
         "let f = iin[i] as f32;\nlet m = $mat2::from_cols($vec2::new(f, 1.0), $vec2::new(2.0, 3.0));\n"
-        "outp[i] = m.col(0).y * 100.0 + m.col(1).x * 10.0 + m.col(0).x;"
+        "let error = if m.col(1).y == 3.0 { 0.0 } else { 256.0 };\n"
+        "outp[i] = m.col(0).y * 100.0 + m.col(1).x * 10.0 + m.col(0).x + error;"
     ),
     "vector-comparison": Template(
         "let a = $vec2::new(fin[i], iin[i] as f32);\nlet lt = a.cmplt($vec2::new(0.0, 8.0));\n"

@@ -306,6 +306,16 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
             ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],
         ),
         (
+            "tessellation-control",
+            rustgpu.CONTROL_CORE,
+            [
+                "-Ctarget-feature=+Tessellation",
+                "-Copt-level=1",
+                "-Clto=off",
+                "-Ccodegen-units=1",
+            ],
+        ),
+        (
             "tessellation-evaluation",
             rustgpu.EVALUATION_CORE,
             [

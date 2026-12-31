@@ -249,7 +249,7 @@ from .opengl_group_votes import OpenGLGroupVoteMixin
 from .opengl_image_operations import OpenGLImageOperationMixin
 from .opengl_interface_blocks import OpenGLInterfaceBlockMixin
 from .opengl_local_identifiers import OpenGLLocalIdentifierMixin
-from .opengl_loop_writes import loop_write_query
+from .opengl_loop_writes import loop_write_query, parameter_write_query
 from .opengl_mesh_layouts import OpenGLMeshLayoutMixin
 from .opengl_metal_builtins import OpenGLMetalBuiltinMixin
 from .opengl_metal_math import OpenGLMetalMathMixin
@@ -5130,6 +5130,8 @@ class GLSLCodeGen(
             calls[id(node)] = candidates
             return candidates
 
+        parameter_writes = parameter_write_query(self)
+
         def call_argument_mutation_keys(candidates, argument_index, argument):
             result = set()
             for candidate in candidates:
@@ -5159,12 +5161,7 @@ class GLSLCodeGen(
                 parameter_name = getattr(parameter, "name", None)
                 if not parameter_name or getattr(candidate, "body", None) is None:
                     return target_interval_keys(argument)
-                mutations = self.glsl_function_mutated_interval_keys(candidate)
-                relevant = {
-                    key
-                    for key in mutations
-                    if key == parameter_name or key.startswith(f"{parameter_name}.")
-                }
+                relevant = parameter_writes(candidate, parameter_name)
                 if not relevant:
                     continue
                 argument_name = expression_debug_name(argument)
@@ -10449,7 +10446,7 @@ class GLSLCodeGen(
                 signbit_result_type = self.glsl_signbit_result_type(func_name, args)
                 if signbit_result_type is not None:
                     return signbit_result_type
-            if func_name in {"normalize", "reflect"} and args:
+            if func_name in {"normalize", "reflect", "refract"} and args:
                 return self.expression_result_type(args[0])
             if (
                 func_name in {"max", "min", "fabs", "fmin", "fmax", "select"}

@@ -923,6 +923,7 @@ def compile_rust(
         or (stage == "vertex" and profile in rustgpu.VERTEX_FLAGS)
         or (stage == "geometry" and profile == rustgpu.GEOMETRY_CORE)
         or (stage == "mesh" and profile == rustgpu.MESH_CORE)
+        or (stage == "tessellation-control" and profile == rustgpu.CONTROL_CORE)
         or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
     ):
         # Avoid declaring unused extensions, including ray tracing. Validate

@@ -305,10 +305,10 @@ class SpirvAssignmentMixin:
             if matrix_constant is not None:
                 return matrix_constant
 
-            vector_type = target_type
-            if vector_type is None and isinstance(callee_name, str):
+            vector_type = None
+            if isinstance(callee_name, str):
                 if self.vector_component_type_and_count(callee_name) is not None:
-                    vector_type = self.map_crossgl_type(callee_name)
+                    vector_type = target_type or self.map_crossgl_type(callee_name)
 
             if vector_type is not None:
                 vector_info = self.vector_type_info_from_type(vector_type)

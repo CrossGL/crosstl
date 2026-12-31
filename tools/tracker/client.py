@@ -59,6 +59,13 @@ class GitHub(CoverageGitHub):
                 time.sleep(wait)
         return super()._api(method, path, payload)
 
+    def current_coverage(self, commit: str, publication: str) -> bool:
+        """Both branches must still identify the measurement we are about to use."""
+        return all(
+            self._api("GET", f"git/ref/heads/{name}")["object"]["sha"] == expected
+            for name, expected in (("coverage", publication), ("main", commit))
+        )
+
     def changed_paths(self, base: str, head: str) -> frozenset[str] | None:
         """Files changed since a measured ancestor, or None when the comparison may be truncated."""
         comparison = self._api("GET", f"compare/{base}...{head}?per_page=1")

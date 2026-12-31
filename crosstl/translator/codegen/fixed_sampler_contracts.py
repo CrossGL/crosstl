@@ -74,6 +74,15 @@ def _used(records, ast, functions=None):
     return [record for record in records if record["name"] in names]
 
 
+def _readers(ast, name):
+    """The functions of ``ast`` that read ``name`` themselves."""
+    return sorted(
+        function.name
+        for function in getattr(ast, "functions", None) or []
+        if name in _referenced_names(function)
+    )
+
+
 def with_hlsl_fixed_samplers(code, records, ast):
     """``code`` with a ``// crosstl-fixed-samplers:`` header for each fixed sampler it uses."""
     resolved = []
@@ -131,13 +140,16 @@ def with_wgsl_fixed_samplers(code, records, ast, name_of):
     return with_artifact_contract_header(code, fixed_sampler_header(resolved))
 
 
-def with_glsl_fixed_samplers(code, records, pairs, ast, functions=None):
+def with_glsl_fixed_samplers(code, records, pairs, ast, functions=None, name_of=str):
     """GLSL ``code`` with a ``// crosstl-fixed-samplers:`` header naming the combined uniforms of each sampler.
 
     OpenGL GLSL has no separate samplers: each texture read through a sampler state is a combined uniform
     (:mod:`.sampler_pairs`), and the host binds a sampler object with that state to the uniform's texture unit
     (OpenGL 4.6 section 8.2). Each record lists those uniforms, with the unit the declaration names. A sampler that no
     function in ``functions``, those the entry points reach, reads belongs to no uniform and needs no state.
+
+    A program without an entry point (``functions`` is ``None``) has functions that take the combined sampler from their
+    caller. Its record names those functions instead, as ``name_of`` spells them: the caller's uniform needs the state.
     """
     resolved = []
     for record in _used(records, ast, functions):
@@ -161,7 +173,9 @@ def with_glsl_fixed_samplers(code, records, pairs, ast, functions=None):
                     "unit": opengl_binding_value(match) if match else None,
                 }
             )
-        if not uniforms:
+        if not uniforms and functions is None:
+            record.update(functions=[*map(name_of, _readers(ast, record["name"]))])
+        elif not uniforms:
             raise FixedSamplerBindingError("opengl", record["name"])
         record.update(uniforms=uniforms)
         resolved.append(record)

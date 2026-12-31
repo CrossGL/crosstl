@@ -15,6 +15,12 @@ from .image_access_contracts import (
 )
 from .stage_utils import stage_layout_entry_value
 
+# The stages of a ray tracing library, by CrossGL's names and by HLSL's.
+_LIBRARY_STAGES = frozenset(
+    "ray_generation ray_intersection ray_closest_hit ray_any_hit ray_miss ray_callable"
+    " intersection closesthit anyhit miss callable".split()
+)
+
 
 class DirectXStageParameterMixin:
     """Stage parameter members of ``HLSLCodeGen``."""
@@ -702,7 +708,10 @@ class DirectXStageParameterMixin:
             "miss": "MissMain",
             "callable": "CallableMain",
         }
-        return shader_map.get(stage_name, getattr(func, "name", None) or "main")
+        name = getattr(func, "name", None) or "main"
+        if name != "main" and stage_name in _LIBRARY_STAGES:
+            return name  # an export of the library, by which the host's state object names the shader
+        return shader_map.get(stage_name, name)
 
     def hlsl_stage_attribute_name(self, attr):
         attr_name = getattr(attr, "name", None)

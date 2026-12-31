@@ -1,10 +1,8 @@
 """8- and 16-bit struct fields passed to ``out``/``inout`` parameters in Metal output.
 
-A struct keeps the declared width of a narrow integer field (``uchar value;``), while Metal output computes with
-narrow integers in the widened type and declares a reference parameter as ``thread uint&``. The field cannot bind
-that reference, so the call copies it through a widened thread temporary and stores it back, as CrossGL's
-copy-in/copy-out parameters specify. The generated Metal, read directly and through the saved CrossGL, compiles
-with warnings as errors and computes on the GPU what the source computes, including 8-bit wrap-around.
+A narrow integer field (``uchar value;``) has the type of the reference parameter (``thread uchar&``) and binds it
+directly, as in the source. The generated Metal, read directly and through the saved CrossGL, compiles with warnings
+as errors and computes on the GPU what the source computes, including 8-bit wrap-around.
 """
 
 import re
@@ -69,33 +67,30 @@ def _translate(tmp_path, text, name, backend):
     return crosstl.translate(str(path), backend=backend)
 
 
-def _assert_copies_narrow_fields(metal):
-    # Every reference parameter has the widened type, and no struct field binds it directly.
-    assert re.search(r"thread uint\s*&\s*value", metal), metal
-    assert not re.search(r"\b(increment|lower)\(\s*cell\.", metal), metal
-    assert re.search(r"\buint (__crossgl_ref\d+) = cell\.value;", metal), metal
+def _assert_binds_narrow_fields(metal):
+    assert re.search(r"thread uchar\s*&\s*value", metal), metal
+    assert "increment(cell.value)" in metal, metal
+    assert "increment(cell.bytes[0])" in metal, metal
+    assert "lower(cell.wide, cell.bytes[1])" in metal, metal
+    assert "__crossgl_ref" not in metal, metal
 
 
-def test_metal_output_copies_narrow_fields_through_temporaries(tmp_path):
-    _assert_copies_narrow_fields(_translate(tmp_path, SOURCE, "bytes.metal", "metal"))
+def test_metal_output_binds_narrow_fields(tmp_path):
+    _assert_binds_narrow_fields(_translate(tmp_path, SOURCE, "bytes.metal", "metal"))
 
 
-def test_saved_crossgl_copies_narrow_fields_through_temporaries(tmp_path):
+def test_saved_crossgl_binds_narrow_fields(tmp_path):
     crossgl = _translate(tmp_path, SOURCE, "bytes.metal", "cgl")
     metal = _translate(tmp_path, crossgl, "bytes.cgl", "metal")
-    _assert_copies_narrow_fields(metal)
+    _assert_binds_narrow_fields(metal)
     assert metal == _translate(tmp_path, SOURCE, "bytes.metal", "metal")
 
 
-def test_crossgl_narrow_field_argument_is_copied_and_a_local_binds(tmp_path):
+def test_crossgl_narrow_field_and_local_bind(tmp_path):
     metal = _translate(tmp_path, CROSSGL, "bytes.cgl", "metal")
-    # A widened local binds the reference in place; the field goes through a temporary, also inside an expression.
     assert "increment(local);" in metal, metal
-    assert not re.search(r"\bincrement\(\s*cell\.", metal), metal
-    temporaries = re.findall(r"\buint (__crossgl_ref\d+) = cell\.value;", metal)
-    assert len(temporaries) == 2, metal
-    for name in temporaries:
-        assert f"cell.value = {name};" in metal, metal
+    assert metal.count("increment(cell.value)") == 2, metal
+    assert "__crossgl_ref" not in metal, metal
     _compile(tmp_path, metal, "crossgl_out")
 
 
@@ -196,9 +191,8 @@ def test_narrow_field_references_compute_the_source_results_on_the_gpu(tmp_path,
     assert _run(metal, _entry(metal)) == native
 
 
-# Vector fields: the widened temporary (uint4) and the stored field (uchar4) convert only explicitly in Metal, for a
-# reference argument, for the lane write with a side-effecting index the importer lowers to one, and for a call in a
-# for update, whose copies are sequenced inside the update expression.
+# Vector fields: a reference argument, the lane write with a side-effecting index that the importer lowers to one, and
+# a call in a for update.
 VECTOR_SOURCE = """#include <metal_stdlib>
 using namespace metal;
 uint next_index(thread uint& count) { uint old = count; count += 1u; return old; }
@@ -227,33 +221,22 @@ kernel void vector_fields(const device int* inputs [[buffer(0)]],
 """
 
 
-def _assert_converts_vector_fields(metal):
-    for widened, stored, field in (
-        ("uint4", "uchar4", r"lanes\.bytes\[0\]"),
-        ("uint4", "uchar4", r"lanes\.bytes\[1\]"),
-        ("uint2", "ushort2", r"lanes\.halves"),
-    ):
-        copies = re.findall(
-            rf"\b{widened} (__crossgl_ref\d+) = {widened}\({field}\);", metal
-        )
-        assert copies, metal
-        for name in copies:
-            assert re.search(rf"{field} = {stored}\({name}\);", metal), metal
-    assert re.search(
-        r"(__crossgl_ref\d+) = uint4\(lanes\.bytes\[1\]\), bump\(\1\),\s*lanes\.bytes\[1\] = uchar4\(\1\)",
-        metal,
-    ), metal
-    assert not re.search(r"__crossgl_ref\d+ = lanes\.", metal), metal
+def _assert_binds_vector_fields(metal):
+    assert re.search(r"\bbump\(thread uchar4\s*&", metal), metal
+    assert metal.count("bump(lanes.bytes[1])") == 2, metal
+    assert metal.count("bump(lanes.bytes[0])") == 1, metal
+    assert "widen(lanes.halves)" in metal, metal
+    assert "__crossgl_ref" not in metal, metal
 
 
 @pytest.mark.parametrize("route", ["direct", "crossgl"])
-def test_narrow_vector_field_copies_convert_explicitly(tmp_path, route):
+def test_narrow_vector_fields_bind(tmp_path, route):
     if route == "direct":
         metal = _translate(tmp_path, VECTOR_SOURCE, "lanes.metal", "metal")
     else:
         crossgl = _translate(tmp_path, VECTOR_SOURCE, "lanes.metal", "cgl")
         metal = _translate(tmp_path, crossgl, "lanes.cgl", "metal")
-    _assert_converts_vector_fields(metal)
+    _assert_binds_vector_fields(metal)
     _compile(tmp_path, VECTOR_SOURCE, "lanes_native")
     _compile(tmp_path, metal, "lanes_out")
     assert _run(metal, _entry(metal)) == _run(VECTOR_SOURCE, "vector_fields")

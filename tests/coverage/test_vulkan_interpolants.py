@@ -8,11 +8,11 @@ from dataclasses import replace
 import pytest
 
 from tests.conformance import runtimes
-from tools.coverage import execution, lowering, runner, validators
+from tools.coverage import execution, lowering, probes, runner, validators
 from tools.coverage import vulkan_draws as draws
 from tools.coverage import vulkan_interpolants as interpolants
 from tools.coverage import vulkan_projections as projections
-from tools.coverage.model import Feature, Param, Signature, Type
+from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 
 
 def _glsl(mode):
@@ -172,3 +172,100 @@ def test_bitcasts_qualify_only_for_signed_and_unsigned_sample_literals():
     for source in (("OpTypeFloat", ["32"]), ("OpTypeInt", ["16", "0"])):
         with pytest.raises(interpolants.UnsafePosition):
             interpolants.check_positions({**defs, "%u": source}, op)
+
+
+@pytest.mark.parametrize("mode", ["Centroid", "Sample", "Offset"])
+def test_es_explicit_interpolation_is_limited_to_matching_pairs(mode):
+    gl = _glsl(mode)
+    es = replace(gl, language="gles")
+    assert projections.partners(es, gl)
+    assert projections.partners(gl, es)
+    assert interpolants.source(es).startswith("#version 320 es\nprecision highp float;")
+    assert not projections.supports(es)
+    for direction in ("input", "output"):
+        assert not draws.accepts(Result(es, direction, "supported"))
+    assert not interpolants.counterpart("gles", es.name, "hlsl")
+    assert bool(interpolants.counterpart("gles", es.name, "slang")) == (
+        mode != "Offset"
+    )
+    for other in (
+        replace(
+            es, signature=_glsl("Sample" if mode != "Sample" else "Offset").signature
+        ),
+        replace(es, extension="GL_OES_shader_multisample_interpolation"),
+        replace(es, stage="vertex"),
+        replace(es, target="vulkan"),
+    ):
+        assert not projections.partners(other, gl)
+        assert not projections.partners(gl, other)
+    for version in ("ESSL 310", "ESSL 320", "ESSL 300", "GLSL 460", ""):
+        module = f"OpCapability Shader\nOpCapability InterpolationFunction\nOpSource {version}\n"
+        assert draws._supported_module(module, "", es.name, language="gles") == (
+            version in {"ESSL 310", "ESSL 320"}
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_es_interpolation_pairs_keep_compiler_inputs_and_check_covered_samples(
+    tmp_path,
+):
+    device = runtimes.provision(runtimes.RUNTIMES["vulkan-lavapipe"])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("needs GLSL and SPIR-V tools")
+    gl, edge = _glsl("Sample"), _glsl("Centroid")
+    es = replace(gl, language="gles")
+    rows = runner.run(
+        [
+            (es, PAIR, "glsl", gl),
+            (gl, PAIR, "gles", es),
+            (edge, PAIR, "gles", replace(edge, language="gles")),
+        ],
+        workers=1,
+        keep=tmp_path,
+    )
+    for row in rows:
+        assert row.outcome == "supported" and draws.accepts(row)
+        feature = row.feature
+        folder = tmp_path / f"{feature.language}-to-{row.into}" / feature.name
+        original = probes.build(feature, feature.language).source
+        assert (folder / "probe.frag").read_text() == original
+        assert "outp[" in original
+        assert all("outp[" not in side for side in row.sources)
+        assert (folder / "draw-native.frag").read_text() == row.sources[0]
+        assert (folder / "draw-translated.frag").read_text() == row.sources[1]
+
+    def change_es(row, token, new):
+        sides = list(row.sources)
+        index = int(row.into == "gles")
+        assert sides[index].startswith("#version 320 es")
+        assert sides[index].count(token) == 1
+        sides[index] = sides[index].replace(token, new)
+        return replace(row, sources=tuple(sides))
+
+    forward, sample, centroid = rows
+    op = "interpolateAtCentroid(uv)"
+    mutations = [
+        change_es(sample, "uv, 1)", "uv, 3)"),
+        change_es(centroid, op, op + " + 2.0"),
+        change_es(sample, "uv, 1)", "uv, 4)"),
+        change_es(centroid, op, op + " + 0.125"),
+        change_es(forward, "uv, 1)", "uv, 3)"),
+    ]
+    checked, used = execution.run([*rows, *mutations], "vulkan-lavapipe", workers=1)
+    assert used == ["vulkan-lavapipe"]
+    for row in checked[:3]:
+        assert row.runtime == used[0] and row.outcome == "supported"
+    for row, count in zip(checked[3:5], (64, 8)):
+        assert (
+            row.outcome == "wrong"
+            and execution.failure(row.detail) == execution.DIVERGED
+        )
+        assert f"{count} output words differ" in row.detail
+    index, alternate, ref = checked[5:]
+    assert not index.runtime and "sample index" in index.unrun
+    assert not alternate.runtime and "centroid position" in alternate.unrun
+    assert not ref.runtime and "native probe" in ref.unrun

@@ -101,6 +101,12 @@ GEOMETRY_PROFILES = dict.fromkeys(
     ),
     GEOMETRY_CORE,
 )
+# Keep control and evaluation distinct even where their flags coincide.
+# The control reader additionally proves every dynamic control-point index.
+CONTROL_CORE = "vulkan1.1-tessellation-control-opt1"
+CONTROL_PROFILES = dict.fromkeys(
+    ("tessellation-control", "tessellation-patch-vertices"), CONTROL_CORE
+)
 # Optimize both sides before validation so rust-gpu can narrow a whole
 # [Vec4; 32] load to the two, three or four supplied patch inputs.
 EVALUATION_CORE = "vulkan1.1-tessellation-evaluation-opt1"
@@ -119,12 +125,21 @@ EVALUATION_PROFILES = dict.fromkeys(
 # already target Vulkan 1.2. Declare only the features that host enables.
 MESH_CORE = "vulkan1.2-mesh-triangles"
 MESH_PROFILES = dict.fromkeys(
-    ("mesh", "mesh-per-primitive-output", "mesh-primitive-id"), MESH_CORE
+    (
+        "mesh",
+        "mesh-per-primitive-output",
+        "mesh-primitive-id",
+        "mesh-layer",
+        "mesh-viewport-index",
+        "mesh-workgroup-id",
+    ),
+    MESH_CORE,
 )
 DRAW_PROFILES = {
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,
     **GEOMETRY_PROFILES,
+    **CONTROL_PROFILES,
     **EVALUATION_PROFILES,
     **MESH_PROFILES,
 }
@@ -133,6 +148,7 @@ DRAW_FLAGS = {
     MESH_CORE: ("-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader",),
     **FRAGMENT_FLAGS,
     GEOMETRY_CORE: ("-Ctarget-feature=+Geometry",),
+    CONTROL_CORE: ("-Ctarget-feature=+Tessellation", *OPTIMIZED_FLAGS),
     EVALUATION_CORE: ("-Ctarget-feature=+Tessellation", *OPTIMIZED_FLAGS),
 }
 # Vec3::write_to_slice copies through core::slice. Inline the copy chain and fold its known

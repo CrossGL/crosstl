@@ -391,7 +391,11 @@ def _scalar_call(name, shapes, values):
         return None
     if scalar in _SIGNED | _UNSIGNED and name in {"min", "max"} and len(values) == 2:
         prefix = "signed" if scalar in _SIGNED else "unsigned"
-        return f"spirv_std::arch::{prefix}_{name}({values[0]}, {values[1]})"
+        first, second = values
+        if typed_receiver(second, scalar) != second:
+            # Of two literals one must say that they are ``u32``.
+            first = receiver
+        return f"spirv_std::arch::{prefix}_{name}({first}, {second})"
     if scalar in _SIGNED and name == "abs" and len(values) == 1:
         return _method(receiver, "wrapping_abs")
     return None

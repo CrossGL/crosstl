@@ -49,6 +49,7 @@ from .metal_hlsl_matrix import (
 from .metal_integer_sign import (
     emit_metal_integer_sign_helpers,
 )
+from .metal_library_structs import takes_swift_ui_layers
 from .metal_optional_members import member_condition_constants
 from .metal_post_tessellation import post_tessellation_plan
 from .metal_safe_math import (
@@ -112,6 +113,11 @@ class MetalProgramSectionMixin:
             "metal_logging" in line for line in pre_lines
         ):
             code += "#include <metal_logging>\n"
+        self.takes_swift_ui_layers = takes_swift_ui_layers(
+            ast, self.metal_render_walks.structural_nodes
+        )
+        if self.takes_swift_ui_layers:
+            code += "#include <SwiftUI/SwiftUI_Metal.h>\n"
         if self.uses_cooperative_matrix(ast) and not any(
             "metal_simdgroup_matrix" in line for line in pre_lines
         ):

@@ -1,0 +1,1 @@
+In HLSL and CrossGL, a call such as `h<2>` or `h<N - 1>` reaches the specialization for its value, also when the value is a named constant or has another spelling. Before, it ran the general function, and recursive templates never finished translating.

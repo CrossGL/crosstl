@@ -13,6 +13,7 @@ from .generic_function_utils import (
     reject_unresolved_generic_function_call,
     reject_unresolved_generic_member_call,
 )
+from .hlsl_device_atomics import hlsl_device_atomic
 from .hlsl_matrix_orientation import is_integer_matrix_name
 
 
@@ -30,6 +31,8 @@ class DirectXCallExpressionMixin(DirectXBuiltinCallFormMixin):
         device_access = expr.annotations.get("hlsl_device_access")
         if device_access:
             verb, type_name = device_access
+            if verb.startswith("atomic"):
+                return hlsl_device_atomic(self, verb, type_name, args)
             address = self.generate_expression(args[0])
             alignment = args[1].value
             element = self.map_type(type_name)

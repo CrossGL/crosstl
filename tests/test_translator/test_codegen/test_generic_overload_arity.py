@@ -7,6 +7,8 @@ their compilers reject. The call now goes to an overload that takes it, or is re
 parameter with a default value still keeps working: ``scale(x)`` for ``scale<T>(T v, float k = 2.0)`` compiles.
 """
 
+import re
+
 import pytest
 
 import crosstl
@@ -183,5 +185,7 @@ def test_two_argument_call_specializes_only_the_two_parameter_overload(
     tmp_path, backend
 ):
     code = translate(tmp_path, TWO_GENERIC_OVERLOADS, backend)
-    assert "inc_float2_overload1" in code
-    assert "inc_float2_overload0" not in code
+    assert "inc_vec2(w, w)" in code
+    # Only the overload with two parameters is written.
+    assert "step" in code
+    assert re.search(r"1\.0", code) is None

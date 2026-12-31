@@ -388,17 +388,24 @@ def execute_vulkan_draw(job):
         routes = TOPOLOGIES
     evaluation = job.get("evaluation")
     mesh = job.get("mesh")
+    mesh_routes = {
+        "mesh": ("--draw-mesh-triangle", 1),
+        "mesh-layer": ("--draw-mesh-layers", 2),
+        "mesh-viewport-index": ("--draw-mesh-viewports", 1),
+        "mesh-workgroup-id": ("--draw-mesh-groups", 1),
+    }
     if mesh is not None:
         if (
             not isinstance(mesh, str)
             or not mesh
+            or not isinstance(route, str)
             or job.get("vertex") is not None
             or evaluation is not None
             or geometry is not None
             or capture is not None
         ):
             raise ValueError("A mesh draw replaces the other pre-raster stages")
-        routes = ("mesh",)
+        routes = mesh_routes
     if evaluation is not None:
         if (
             not isinstance(evaluation, list)
@@ -409,9 +416,9 @@ def execute_vulkan_draw(job):
             or job.get("geometry_shader")
         ):
             raise ValueError(
-                "A patch draw needs a control fixture, an evaluation shader and a geometry reader"
+                "A patch draw needs a control shader, an evaluation shader and a geometry reader"
             )
-        routes = ("triangles", "quads", "isolines")
+        routes = ("triangles", "quads", "isolines", "control")
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
@@ -425,9 +432,9 @@ def execute_vulkan_draw(job):
     elif geometry is not None:
         mode = "--geometry-" + route
     elif mesh is not None:
-        mode = "--draw-mesh-triangle"
+        mode, layers = mesh_routes[route]
     elif evaluation is not None:
-        mode = "--evaluate-" + route
+        mode = "--control-triangles" if route == "control" else "--evaluate-" + route
     elif route:
         mode, layers = fragment_routes[route]
     elif reader is not None:

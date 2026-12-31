@@ -129,21 +129,21 @@ class MetalResourceArgumentMixin:
             metadata = self.global_resource_binding_metadata(node)
             if metadata is None:
                 continue
-            metadata_items.append((node, metadata))
+            namespace, _binding, resource_count, var_name = metadata
+            if not self.defer_hlsl_register_binding(
+                node,
+                namespace,
+                resource_count,
+                var_name,
+                self.metal_namespace_register_classes(namespace),
+            ):
+                metadata_items.append((node, metadata))
 
         for descriptor_set in (None, 0):
             for node, metadata in metadata_items:
                 if self.explicit_resource_set_index(node) != descriptor_set:
                     continue
                 namespace, binding, resource_count, var_name = metadata
-                if descriptor_set is None and self.defer_hlsl_register_binding(
-                    node,
-                    namespace,
-                    resource_count,
-                    var_name,
-                    self.metal_namespace_register_classes(namespace),
-                ):
-                    continue
                 self.pre_reserve_explicit_resource_binding(
                     used_bindings,
                     source_bindings,
@@ -251,8 +251,6 @@ class MetalResourceArgumentMixin:
 
     def pre_reserve_cbuffer_bindings(self, used_bindings, source_bindings):
         for cbuffer in self.cbuffer_variables:
-            if self.explicit_resource_set_index(cbuffer) is not None:
-                continue
             binding = self.explicit_resource_binding_index(
                 cbuffer, {"binding", "buffer"}, ("b",)
             )
@@ -265,6 +263,8 @@ class MetalResourceArgumentMixin:
                 getattr(cbuffer, "name", "<anonymous>"),
                 ("b",),
             ):
+                continue
+            if self.explicit_resource_set_index(cbuffer) is not None:
                 continue
             self.pre_reserve_explicit_resource_binding(
                 used_bindings,
@@ -925,9 +925,6 @@ class MetalResourceArgumentMixin:
             type_name,
         ):
             return type_name
-        native = self.metal_native_narrow_bitcast_storage_type(type_name)
-        if native is not None:
-            return native
         return self.map_type(type_name)
 
     def split_metal_array_resource_type(self, type_name):

@@ -32,7 +32,11 @@ from ..validation import (
     texture_query_lod_coordinate_argument_index,
     texture_sample_index_argument_index,
 )
-from ..wide_image_types import WIDE_IMAGE_SCALARS, wide_image_kind
+from ..wide_image_types import (
+    WIDE_FORMAT_SCALARS,
+    WIDE_IMAGE_SCALARS,
+    wide_image_kind,
+)
 from .directx_values import (
     DirectXContextualConversionError,
     DirectXMappedOverloadError,
@@ -1274,9 +1278,10 @@ class DirectXImageArgumentMixin:
                 self.type_name_string(self.expression_result_type(image_arg))
             )
         )
+        image_format = self.image_resource_format(image_arg)
+        wide = wide or WIDE_FORMAT_SCALARS.get(image_format)
         if wide is not None:
             return f"{wide}4"
-        image_format = self.image_resource_format(image_arg)
         if image_format:
             component_kind = image_format_component_kind(image_format)
         else:

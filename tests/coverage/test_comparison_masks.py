@@ -6,10 +6,24 @@ import numpy as np
 import pytest
 
 from tests.conformance import runner
-from tools.coverage import execution, lowering, probes, scalar_operators, validators
+from tools.coverage import (
+    execution,
+    lowering,
+    probes,
+    scalar_operators,
+    validators,
+    webgl,
+)
 from tools.coverage.model import Result, Signature, Type
 
 from .construct_grammar import construct_feature
+
+
+@pytest.fixture(scope="module")
+def healthy_controls():
+    # A feature can have several mutations of the same original program.
+    # Keep only a successful original-vs-original result, local to this worker.
+    return {}
 
 
 def _flags(name, samples):
@@ -112,8 +126,97 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
 
 
 @pytest.mark.parametrize(
+    "name",
+    [
+        "chained-assignment",
+        "integer-literal-limits",
+        "unsigned-vector-arithmetic",
+        "non-square-matrix",
+        "array-copy",
+        "diagonal-matrix",
+        "matrix-from-vectors",
+        "vector-compound-assignment",
+    ],
+)
+def test_exact_summary_keeps_the_original_result_on_every_input(name):
+    feature = construct_feature("hlsl", name)
+    assert scalar_operators.accepts(feature)
+    other = "operator" if feature.category == "type" else "type"
+    assert not scalar_operators.accepts(replace(feature, category=other))
+    samples = execution.inputs("iin")
+    np.testing.assert_array_equal(execution.probe_inputs(feature, "iin"), samples)
+    np.testing.assert_array_equal(execution.direct_inputs(name, "iin"), samples)
+    ramp = np.arange(16, dtype=np.int32)
+    values = scalar_operators.expected(name, ramp, 16).view(np.float32)
+    np.testing.assert_array_equal(
+        values, webgl.scalar_results(feature.category)[name][::4]
+    )
+    # The first 64 words are the original weighted sum. No new output blocks.
+    words, _, count, _ = scalar_operators.reference(
+        name, samples, execution.THREADS, execution.WORDS, execution._UNWRITTEN
+    )
+    assert count == execution.THREADS
+    np.testing.assert_array_equal(
+        words[:count].view(np.float32), values[samples[:count]]
+    )
+    assert np.all(words[count:] == execution._UNWRITTEN)
+
+
+@pytest.mark.parametrize(
     "name,old,new",
     [
+        # The first row in HLSL corresponds to the formerly unread elements.
+        ("diagonal-matrix", " + d;", " + d; e[0][1] = 1.0;"),
+        ("diagonal-matrix", " + d;", " + d; e[0][0] = asfloat(asuint(e[0][0]) ^ 1u);"),
+        # Adding w and then subtracting twice w after doubling can cancel.
+        *[
+            (
+                "vector-compound-assignment",
+                "v += w;",
+                f"v += w; v.{lane} = asfloat(asuint(v.{lane}) ^ 1u);",
+            )
+            for lane in "xyzw"
+        ],
+        # The last component of the second column used to go unread.
+        ("matrix-from-vectors", "float2(1.0, 3.0)", "float2(1.0, 0.0)"),
+        (
+            "matrix-from-vectors",
+            "float2(1.0, 3.0)",
+            "float2(1.0, 3.0000002384185791015625)",
+        ),
+        # Check the copy before b[0] is overwritten, and both untouched middle elements.
+        ("array-copy", "first = b[0]", "first = b[1]"),
+        ("array-copy", "b[0] = 9.0;", "b[1] = b[0]; b[0] = 9.0;"),
+        ("array-copy", "b[0] = 9.0;", "b[2] = b[3]; b[0] = 9.0;"),
+        # The second row only contributes to v.y in the matrix-vector product.
+        ("non-square-matrix", "float2 w", "v.y = 0.0; float2 w"),
+        ("non-square-matrix", "float2 w", "v = v.xzz; float2 w"),
+        ("non-square-matrix", "float2 w", "v.y = asfloat(0x41100001u); float2 w"),
+        ("non-square-matrix", "float2 w", "v.z = 0.0; float2 w"),
+        # None of these low-order changes can alter the shifted summaries.
+        ("integer-literal-limits", "hi = 2147483647", "hi = 2147483646"),
+        ("integer-literal-limits", "-2147483647 - 1", "-2147483646 - 1"),
+        ("integer-literal-limits", "4294967295u", "4294967294u"),
+        ("integer-literal-limits", "0x80000000u", "0x80000001u"),
+        # Preserve the fifth literal's conversion to a negative integer.
+        ("integer-literal-limits", "0xFFFFFFF0u", "0xFFFFFFF1u"),
+        # Changing the multiplier input can leave both divisions intact.
+        ("unsigned-vector-arithmetic", "4294967295u", "4294967294u"),
+        ("unsigned-vector-arithmetic", "uint2(4u, 3u)", "uint2(4u, 2u)"),
+        ("unsigned-vector-arithmetic", "bool intact", "d.y ^= 1u; bool intact"),
+        ("unsigned-vector-arithmetic", "bool intact", "d.y ^= 16777216u; bool intact"),
+        # Reading only v.y == w.y missed both x components, matching y
+        # corruption, and changes to j after the vector assignment.
+        ("chained-assignment", "float2(1.0, float(j))", "float2(0.0, float(j))"),
+        ("chained-assignment", "float(j)", "float(j + 1)"),
+        (
+            "chained-assignment",
+            "bool stored",
+            "v.x = asfloat(0x3f800001u); bool stored",
+        ),
+        ("chained-assignment", "bool stored", "w.x = 2.0; bool stored"),
+        ("chained-assignment", "bool stored", "j += 1; bool stored"),
+        ("chained-assignment", "bool stored", "w.y += 1.0; bool stored"),
         ("signed-comparison", "a < 3", "a <= 3"),
         # Bit one of masked was invisible after OR with the XOR result.
         ("bitwise-logic", "a & 6", "a & 4"),
@@ -125,6 +228,12 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
         ("unsigned-negation", "-(a + 1u) + 5u", "(-(a + 1u) + 5u) ^ 16u"),
         ("unsigned-negation", "uint d = ~a + 1u", "b ^= 16u; uint d = (~a + 1u) ^ 16u"),
         ("unsigned-negation", "~a + 1u", "(~a + 1u) ^ 16u"),
+        # None of these changed the conversion summary on any input.
+        ("unsigned-float-conversion", "uint(big)", "(uint(big) ^ 1u)"),
+        ("unsigned-float-conversion", "u + 2147483648u", "(u + 2147483648u) ^ 1u"),
+        ("unsigned-float-conversion", "float(v)", "(float(v) + 256.0)"),
+        # The summary still checks truncation of the fractional operand.
+        ("unsigned-float-conversion", "2.75", "2.5"),
         ("unsigned-comparison", "a >= 2147483648u", "a > 2147483648u"),
         ("float-comparison", "f < 0.5", "f <= 0.5"),
         ("unsigned-division", "a / 3u", "uint(int(a) / 3)"),
@@ -134,6 +243,13 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
         ("unsigned-shift", "a >> 28u", "8u"),
         ("unsigned-shift", "a >> 28u", "(a & 0xbfffffffu) >> 28u"),
         ("unsigned-shift", "uint(iin[i]) <<", "(uint(iin[i]) & 0xfffffu) <<"),
+        # Both casts used to see only values between -8 and 7.
+        (
+            "signed-to-unsigned",
+            "iin[i] - 8",
+            "(((iin[i] - 8) + 32768) & 65535) - 32768",
+        ),
+        ("signed-to-unsigned", "int(a)", "((int(a & 65535u) ^ 32768) - 32768)"),
         ("integer-to-float", "float(uint(iin[i]))", "float(iin[i])"),
         (
             "integer-to-float",
@@ -149,7 +265,9 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
         ),
     ],
 )
-def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, new):
+def test_hlsl_wrong_operator_requires_a_good_reference(
+    monkeypatch, healthy_controls, name, old, new
+):
     if not validators.available("spirv") or not lowering.can_lower("hlsl"):
         pytest.skip("requires DXC and SPIR-V tools")
     device = "vulkan-lavapipe"
@@ -165,20 +283,38 @@ def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, n
         for native in (original, altered)
         for translated in (original, altered)
     ]
-    results, used = execution.run(cases, device, workers=1)
+    key = (device, feature, original)
+    good = healthy_controls.get(key)
+    # Always compile and dispatch every pair containing an altered shader.
+    results, used = execution.run(
+        cases if good is None else cases[1:], device, workers=1
+    )
     assert used == [device]
+    if good is not None:
+        results = [good, *results]
     good, wrong, bad_reference, both_wrong = results
     assert good.runtime == wrong.runtime == device
     assert good.outcome == "supported" and wrong.outcome == "wrong"
+    healthy_controls[key] = good
     for broken in (bad_reference, both_wrong):
         assert broken.outcome == "supported" and not broken.runtime
         assert "its native probe diverged from the expected output" in broken.unrun
         rule = {
+            "array-copy": "array copies",
+            "diagonal-matrix": "diagonal matrix sums",
+            "vector-compound-assignment": "vector compound assignments",
+            "matrix-from-vectors": "matrix columns",
+            "non-square-matrix": "rectangular matrix products",
+            "unsigned-vector-arithmetic": "unsigned vector arithmetic",
+            "integer-literal-limits": "integer literal boundaries",
+            "chained-assignment": "chained assignments",
             "bitwise-logic": "bitwise intermediates",
             "unsigned-negation": "unsigned negations",
+            "unsigned-float-conversion": "float and unsigned conversions",
             "unsigned-division": "unsigned quotient and remainder",
             "unsigned-shift": "unsigned shifts",
             "integer-to-float": "signed and unsigned integer conversions",
+            "signed-to-unsigned": "signed and unsigned integer casts",
         }.get(name, "comparison mask")
         assert name in broken.unrun and rule in broken.unrun
         if name == "unsigned-division":
