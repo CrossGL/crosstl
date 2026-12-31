@@ -54,6 +54,83 @@ DECLARATIONS = {
     ),
 }
 PROGRAMS = {**CALLS, **DECLARATIONS}
+# What a program declares in front of the kernel, its statements, and what it stores in ``o[0]``. The first name of
+# ``name (*r);`` is also one of something else that is not visible there.
+HIDDEN = {
+    "a template parameter": (
+        "template <typename T> __device__ int get(T* q) "
+        "{ int val = 3; T* r = &val; { T (*r); r = q; } return (int)*r; }",
+        "o[0] = get(q);",
+        3,
+    ),
+    "a template parameter with class": (
+        "template <class T> __device__ int get(T* q) "
+        "{ int val = 3; T* r = &val; { T (*r); r = q; } return (int)*r; }",
+        "o[0] = get(q);",
+        3,
+    ),
+    "a template parameter with the name of a function": (
+        "template <typename mark> __device__ int get(int* q) "
+        "{ int val = 3; int* r = &val; { mark (*r); r = q; } return *r; }",
+        "o[0] = get<int>(q);",
+        3,
+    ),
+    "an alias with the name of a function": (
+        "",
+        "int* r = p; using mark = int; { mark (*r); r = q; } o[0] = *r;",
+        3,
+    ),
+    "an alias with the name of a function of a namespace": (
+        "namespace other { __device__ void store(int a) {} }",
+        "int* r = p; using store = int; { store (*r); r = q; } o[0] = *r;",
+        3,
+    ),
+    "a typedef with the name of a function of a namespace": (
+        "namespace other { __device__ void store(int a) {} } typedef int store;",
+        "int* r = p; { store (*r); r = q; } o[0] = *r;",
+        3,
+    ),
+    "a local structure with the name of a function": (
+        "",
+        "struct mark { int v; }; mark s = {7}; mark (*r); r = &s; o[0] = r->v;",
+        7,
+    ),
+    "a lambda with the name of a structure of a namespace": (
+        "namespace other { struct store { int v; }; }",
+        "auto store = [=](int x) { o[0] = x; }; store(*q);",
+        4,
+    ),
+    "a lambda with the name of a structure": (
+        "",
+        "auto S = [=](int x) { o[0] = x; }; S(*q);",
+        4,
+    ),
+    "a lambda with the name of an alias of a namespace": (
+        "namespace other { using store = int; }",
+        "auto store = [=](int x) { o[0] = x; }; store(*q);",
+        4,
+    ),
+    "a function behind the block of an alias": (
+        "",
+        "{ using mark = int; mark (*r); r = q; o[1] = *r; } mark(*p); o[0] = seen;",
+        3,
+    ),
+}
+
+
+@pytest.mark.parametrize("before, body, expected", HIDDEN.values(), ids=HIDDEN)
+def test_the_visible_name_decides(tmp_path, before, body, expected):
+    path = tmp_path / "program.cu"
+    path.write_text(
+        f'{DECLARED}{before}\nextern "C" __global__ void k(int* o) '
+        f"{{ int* p = o; int* q = o + 1; {body} }}",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="cuda", format_output=False)
+    code += (
+        "\nfloat* o;\nvoid compute_main() { int v[2] = {3, 4}; k(v); o[0] = v[0]; }\n"
+    )
+    assert run_on_host(tmp_path, code, {"o": [-1]})["o"] == [expected]
 
 
 @pytest.mark.parametrize("body, expected", PROGRAMS.values(), ids=PROGRAMS)
