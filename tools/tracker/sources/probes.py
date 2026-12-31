@@ -45,6 +45,8 @@ from tools.coverage.report import (
     successful_executions,
     timed_out,
 )
+from tools.coverage.rustgpu import MESH_POINTS_LINES, MESH_PROFILES
+from tools.coverage.vulkan_draws import supports as supports_vulkan_draw
 
 from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
@@ -121,7 +123,8 @@ class _Probe:
     source: str = ""
     check: str = ""
     group: str = ""
-    shared_operator: bool = False
+    shared_reference: bool = False
+    mesh_profile: bool = False
     reference_compiler: str = ""
     validation_target: str = ""
 
@@ -206,7 +209,7 @@ class _Probe:
 
     @property
     def checker(self) -> str:
-        if self.shared_operator:
+        if self.shared_reference:
             return self.source
         # These Vulkan checks verify the native output independently of the
         # target. Each target still needs its own comparison to recover.
@@ -324,6 +327,10 @@ class _Probe:
             and execution.runs_pair(self.source, self.language)
         ):
             language = self.source
+        if language == "rust" and "(mesh reference " in detail:
+            # The receipt and the profile must agree even across publications.
+            profile = MESH_POINTS_LINES if self.mesh_profile else self.direction
+            return language, self.category, self.name, header, detail, profile
         return (
             language,
             self.category,
@@ -954,7 +961,14 @@ def _missing_checks(
         ):
             missing.setdefault((field, device), reason)
     for (field, device), reason in missing.items():
-        yield replace(probe, reason=reason, runtime=device, check=field)
+        # Only an unambiguous native diagnostic can identify a shared mesh draw.
+        failure = replace(probe, reason=reason, runtime=device, check=field)
+        if probe.mesh_profile and any(
+            _stable(other) != reason and other.startswith(f"on {device},")
+            for other in reasons
+        ):
+            failure = replace(failure, mesh_profile=False)
+        yield failure
 
 
 def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
@@ -1018,6 +1032,7 @@ def rows(
                 feature["category"],
                 detail,
                 group=feature.get("group", ""),
+                mesh_profile=feature.get("rust_profile") == MESH_POINTS_LINES,
                 validation_target=(
                     target
                     if language == "slang"
@@ -1126,12 +1141,36 @@ def _operator_reference(probe: _Probe) -> bool:
     )
 
 
+def _mesh_reference(probe: _Probe) -> bool:
+    """Require the native Rust draw and its complete point or line receipt."""
+    if not (
+        probe.mesh_profile
+        and probe.source == "rust"
+        and probe.category == "graphics"
+        and probe.runtime == "vulkan-lavapipe"
+        and MESH_PROFILES.get(probe.name) == MESH_POINTS_LINES
+        and execution.runs_pair(probe.source, probe.language)
+        and supports_vulkan_draw(
+            Feature(probe.language, probe.category, probe.name, None, stage="mesh")
+        )
+        and _reference_check(probe.reason, output_only=True)
+    ):
+        return False
+    match = re.fullmatch(
+        r"color 0 pixel \([0-3], [0-3]\) component [0-3]: "
+        r"expected (0x[0-9a-f]{8}), observed (0x[0-9a-f]{8}) "
+        r"\(mesh reference [0-9a-f]{64}\)",
+        probe.reason.partition("\n")[2],
+    )
+    return bool(match and match[1] != match[2])
+
+
 def _matrix_references(failures: list[_Probe]):
     """Keep a target marker for each blocked pair, even as other targets recover."""
     candidates = defaultdict(list)
     for probe in failures:
-        if _operator_reference(probe):
-            candidates[probe.source, probe.name].append(probe)
+        if _operator_reference(probe) or _mesh_reference(probe):
+            candidates[probe.source, probe.category, probe.name].append(probe)
         else:
             yield probe
 
@@ -1140,7 +1179,7 @@ def _matrix_references(failures: list[_Probe]):
         # leaves the conflicting diagnoses with their individual targets.
         same = all(probe.reason == matched[0].reason for probe in matched)
         for probe in matched:
-            yield replace(probe, shared_operator=True) if same else probe
+            yield replace(probe, shared_reference=True) if same else probe
 
 
 def matrix(
@@ -1178,6 +1217,7 @@ def matrix(
                 reason,
                 source=cell["source"],
                 reference_compiler=feature.get("reference_compiler", ""),
+                mesh_profile=feature.get("rust_profile") == MESH_POINTS_LINES,
             )
             if tool := timed_out(cell, feature):
                 groups[make_key("pair-check", tool)].append(
