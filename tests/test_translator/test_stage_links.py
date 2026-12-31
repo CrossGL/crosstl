@@ -6,6 +6,7 @@ through whole values, columns and elements, and the fragment shader returns four
 
 import pytest
 
+from tests import stage_link_helpers
 from tests.stage_link_helpers import LINK_TARGETS, linked_pixels
 
 CORNER = "float4(i % 3 == 1 ? 3 : -1, i % 3 == 2 ? 3 : -1, 0, 1)"
@@ -144,3 +145,23 @@ def test_the_fragment_shader_reads_what_the_vertex_shader_wrote(tmp_path, name, 
 def test_a_geometry_shader_links_the_stages_around_it(tmp_path, suffix, target):
     pixels = linked_pixels(tmp_path, {suffix: GEOMETRY}, target)
     assert pixels == [pytest.approx((10, 11, 4, 12))] * 4
+
+
+def test_draw_preserves_driver_paths_and_selected_icd(monkeypatch):
+    selected = {
+        "CROSSTL_CONFORMANCE_VKRUN": "/chosen/vkrun",
+        "VK_DRIVER_FILES": "/chosen/lvp_icd.json",
+        "VK_ICD_FILENAMES": "/chosen/lvp_icd.json",
+        "VK_LAYER_PATH": "/chosen/layers",
+    }
+    monkeypatch.setattr(stage_link_helpers, "_vulkan_runtime", lambda: selected)
+    for key in selected:
+        monkeypatch.setenv(key, "unselected")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/local/libraries")
+    monkeypatch.setenv("UNRELATED_WORKER_SETTING", "private")
+
+    env = stage_link_helpers._draw_environment()
+    assert env["LD_LIBRARY_PATH"] == "/local/libraries"
+    assert all(env[key] == value for key, value in selected.items())
+    assert "LD_LIBRARY_PATH" not in selected
+    assert "UNRELATED_WORKER_SETTING" not in env
