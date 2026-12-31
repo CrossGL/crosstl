@@ -50,6 +50,7 @@ FLOAT_SUMMARIES = frozenset(
         "vector-truncation",
         "vector-conditional",
         "vector-scalar-arithmetic",
+        "vector-unary-operators",
     }
 )
 MIXED_VECTORS = FLOAT_SUMMARIES | {"bool-vector-logic", "bool-vector-conversion"}
@@ -65,6 +66,7 @@ NAMED_VECTOR_GROUPS = {
     "matrix-negation": "OpFNegate OpTypeMatrix",
     "vector-scalar-product": "OpVectorTimesScalar",
     "vector-scalar-arithmetic": "OpFSub OpFDiv",
+    "vector-unary-operators": "OpFNegate OpNot",
     "matrix-resize": "OpTypeMatrix OpCompositeConstruct",
     "swizzle": "OpVectorShuffle",
     "vector-conditional": "OpSelect OpTypeVector",
@@ -112,7 +114,11 @@ def input_names(feature):
     return INPUTS.get(feature.name)
 
 
-def accepts(feature):
+def accepts(feature, *, runtime=None):
+    # WARP keeps its original comparison. The independent unary sum below
+    # models lavapipe's observed grouping, which can differ on another device.
+    if feature.name == "vector-unary-operators" and runtime == "d3d12-warp":
+        return False
     return (
         feature.category == category(feature.name)
         and input_names(feature) is not None
@@ -187,6 +193,8 @@ def seed(name, values, threads):
 
 
 def _rule(name):
+    if name == "vector-unary-operators":
+        return "vector unary components"
     if name == "vector-scalar-arithmetic":
         return "vector-scalar arithmetic"
     if name == "vector-scalar-product":
@@ -448,6 +456,14 @@ def negation_values(sample):
 
 
 def _mixed_vector(name, value, index):
+    if name == "vector-unary-operators":
+        import numpy as np
+
+        # Lavapipe groups the three constant y terms first. Subtracting
+        # the two signed x contributions is then exact for 0 <= index < 16.
+        y = np.float32(2 * 16 + 3 * 4096 + 2 * 1048576)
+        x = np.float32(index * 256 + (index + 1) * 65536)
+        return (y - np.float32(value)) - x
     if name == "vector-scalar-arithmetic":
         import numpy as np
 

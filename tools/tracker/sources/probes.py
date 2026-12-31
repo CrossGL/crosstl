@@ -1162,6 +1162,7 @@ _OPERATOR_REFERENCES = {
     "matrix-resize": "resized matrix components",
     "matrix-negation": "negated matrix components",
     "vector-scalar-arithmetic": "vector-scalar arithmetic",
+    "vector-unary-operators": "vector unary components",
     "vector-scalar-product": "vector-scalar products",
     "matrix-compound-assignment": "compound matrix assignments",
     "matrix-product": "matrix products",
