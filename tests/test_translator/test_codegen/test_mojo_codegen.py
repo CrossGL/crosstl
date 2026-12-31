@@ -1,5 +1,6 @@
 import re
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 from typing import List
@@ -15511,26 +15512,21 @@ def test_byte_address_vector_methods_and_reinterpret_compile_with_mojo(tmp_path)
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
     assert "None(" not in generated_code
-    assert (
-        "def buffer_load2(buffer: RWByteAddressBuffer, "
-        "index: UInt32) -> SIMD[DType.uint32, 2]:" in generated_code
-    )
-    assert (
-        "def buffer_load3(buffer: RWByteAddressBuffer, "
-        "index: UInt32) -> SIMD[DType.uint32, 4]:" in generated_code
-    )
-    assert (
-        "def buffer_load4(buffer: RWByteAddressBuffer, "
-        "index: UInt32) -> SIMD[DType.uint32, 4]:" in generated_code
-    )
-    assert (
-        "def buffer_store2(buffer: RWByteAddressBuffer, "
-        "index: UInt32, value: SIMD[DType.uint32, 2]):" in generated_code
-    )
-    assert (
-        "def buffer_store3(buffer: RWByteAddressBuffer, "
-        "index: UInt32, value: SIMD[DType.uint32, 4]):" in generated_code
-    )
+    pointer = "UnsafePointer[UInt32, MutAnyOrigin]"
+    for width, lanes in ((2, 2), (3, 4), (4, 4)):
+        vector = f"SIMD[DType.uint32, {lanes}]"
+        assert (
+            f"def crosstl_buffer_load{width}(buffer: {pointer}, word: Int) -> {vector}:"
+            in generated_code
+        )
+        assert (
+            f"def crosstl_buffer_store{width}(buffer: {pointer}, word: Int, value: {vector}):"
+            in generated_code
+        )
+        assert (
+            f"return asfloat(crosstl_buffer_load{width}(rawVectors, Int(offset) >> 2))"
+            in generated_code
+        )
     assert (
         "def asfloat(value: SIMD[DType.uint32, 2]) -> SIMD[DType.float32, 2]:"
         in generated_code
@@ -15548,14 +15544,40 @@ def test_byte_address_vector_methods_and_reinterpret_compile_with_mojo(tmp_path)
         in generated_code
     )
     assert "def asint(value: UInt32) -> Int32:" in generated_code
-    assert "return asfloat(buffer_load2(rawVectors, offset))" in generated_code
-    assert "return asfloat(buffer_load3(rawVectors, offset))" in generated_code
-    assert (
-        "buffer_store4(rawVectors, (offset + UInt32(32)), asuint(color))"
-        in generated_code
-    )
+    assert "return asint(rawVectors[Int(offset) >> 2])" in generated_code
+    for width, displacement, value in (
+        (2, 0, "pair"),
+        (3, 16, "normal"),
+        (4, 32, "color"),
+    ):
+        offset = f"(offset + UInt32({displacement}))" if displacement else "offset"
+        assert (
+            f"crosstl_buffer_store{width}(rawVectors, Int({offset}) >> 2, asuint({value}))"
+            in generated_code
+        )
 
-    generated_code += "\ndef main():\n    pass\n"
+    # Start eight bytes into the buffer. Store3 must leave word 9 intact and
+    # Load3 must supply a zero in the fourth storage lane, even with a guard there.
+    generated_code += """
+def main():
+    var words = List[UInt32]()
+    for i in range(16):
+        words.append(UInt32(100 + i))
+    var raw = words.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+    writeVectors(
+        8,
+        SIMD[DType.float32, 2](1.0, -2.0),
+        SIMD[DType.float32, 4](-3.5, 0.5, -0.0, 99.0),
+        SIMD[DType.float32, 4](4.0, -0.25, 6.5, -7.0),
+        raw,
+    )
+    for i in range(16):
+        print(words[i])
+    print(readSigned(12, raw))
+    print(readPair(8, raw))
+    print(readTriple(24, raw))
+    print(readQuad(40, raw))
+"""
     source_path = tmp_path / "byte_address_vector_methods.mojo"
     source_path.write_text(generated_code)
     result = subprocess.run(
@@ -15566,6 +15588,22 @@ def test_byte_address_vector_methods_and_reinterpret_compile_with_mojo(tmp_path)
     )
 
     assert result.returncode == 0, result.stderr
+    words = list(range(100, 116))
+    for start, values in (
+        (2, (1.0, -2.0)),
+        (6, (-3.5, 0.5, -0.0)),
+        (10, (4.0, -0.25, 6.5, -7.0)),
+    ):
+        for i, value in enumerate(values, start):
+            words[i] = struct.unpack("<I", struct.pack("<f", value))[0]
+    outputs = result.stdout.splitlines()
+    assert list(map(int, outputs[:16])) == words
+    assert outputs[16:] == [
+        "-1073741824",
+        "[1.0, -2.0]",
+        "[-3.5, 0.5, -0.0, 0.0]",
+        "[4.0, -0.25, 6.5, -7.0]",
+    ]
 
 
 def test_reinterpret_helpers_use_mojo_bitcast_for_scalar_and_simd_values():
