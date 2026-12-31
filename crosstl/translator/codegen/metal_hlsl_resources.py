@@ -914,7 +914,7 @@ class MetalHlslResourceMixin:
         return ()
 
     def hlsl_register_binding(self, node, register_classes):
-        """Return ``(class, index)`` when ``node`` is bound only by an HLSL register.
+        """Return ``(class, index, space)`` when ``node`` is bound only by an HLSL register.
 
         HLSL register classes (``b``, ``t``, ``u`` and ``s``) are separate binding
         namespaces, while Metal shares one argument table between constant,
@@ -929,7 +929,7 @@ class MetalHlslResourceMixin:
             arguments = getattr(attr, "arguments", []) or []
             if attr_name in {"binding", "buffer", "texture", "sampler"} and arguments:
                 return None
-            if attr_name != "register" or not arguments or len(arguments) > 1:
+            if attr_name != "register" or not arguments:
                 continue
             raw_value = self.attribute_value_to_string(arguments[0])
             if raw_value is None:
@@ -939,7 +939,8 @@ class MetalHlslResourceMixin:
             digits = raw_value[1:]
             if register_class not in register_classes or not digits.isdigit():
                 continue
-            selected = (register_class, int(digits))
+            space = self.explicit_resource_set_index(node) if arguments[1:] else 0
+            selected = (register_class, int(digits), space)
         return selected
 
     def defer_hlsl_register_binding(
@@ -966,15 +967,16 @@ class MetalHlslResourceMixin:
         """Assign Metal slots to register-bound resources after exact bindings.
 
         Each resource keeps its register number when that slot is free in the Metal
-        namespace and otherwise takes the next free slot. Resources are visited in
-        register-class order (b, t, u, s), then register number, so the mapping does
-        not depend on declaration order. Two resources with one register remain an
-        error. An array may reach over the registers after its own: that is HLSL for
+        namespace and otherwise takes the next free slot. Resources are visited by
+        register space, then in register-class order (b, t, u, s), then by register
+        number, so the mapping does not depend on declaration order. Two resources
+        with one register of one space remain an error. An array may reach over the registers after its own: that is HLSL for
         Vulkan, where DXC gives an array a single binding.
         """
         deferred = sorted(
             self.metal_deferred_register_bindings,
             key=lambda entry: (
+                entry[2][2],
                 self.HLSL_REGISTER_CLASS_ORDER.get(entry[2][0], 99),
                 entry[2][1],
                 entry[5],
@@ -983,11 +985,11 @@ class MetalHlslResourceMixin:
         for node, namespace, register, count, name, _order in deferred:
             if id(node) in self.metal_resource_binding_indices_by_id:
                 continue
-            register_class, register_index = register
+            register_class, register_index, space = register
             self.reserve_source_resource_binding_range(
                 source_bindings,
                 f"register {register_class}",
-                0,
+                space,
                 register_index,
                 1,
                 name,
@@ -1003,6 +1005,7 @@ class MetalHlslResourceMixin:
             self.metal_resource_binding_indices_by_id[id(node)] = target_binding
             self.metal_hlsl_register_bindings_by_id[id(node)] = (
                 f"{register_class}{register_index}"
+                + (f", space{space}" if space else "")
             )
         self.metal_deferred_register_bindings = []
 
