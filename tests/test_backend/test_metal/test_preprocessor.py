@@ -4861,6 +4861,56 @@ def test_preprocessor_resolves_scalar_alias_from_selected_partial_specialization
     assert "struct ConditionalType_0_uint_uchar" not in output
 
 
+@pytest.mark.parametrize(
+    "prefix, body, visible",
+    [
+        ("using namespace metal;", "", True),
+        ("using namespace ::metal;", "using value = metal::remove_cv_t<int>;", True),
+        ("namespace M { using namespace metal; }", "", False),
+        ("// using namespace metal;\n", "using value = remove_cv_t<int>;", False),
+    ],
+)
+def test_remove_cv_visibility_skips_unrelated_templates(
+    monkeypatch, prefix, body, visible
+):
+    preprocessor = MetalPreprocessor()
+    calls = []
+    original = preprocessor._find_matching_template_param_angle
+
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(preprocessor, "_find_matching_template_param_angle", counted)
+    source = (
+        prefix
+        + "\n"
+        + body
+        + "\n".join(
+            f"template<class T> struct Box{index} {{ T value; }};"
+            for index in range(40)
+        )
+    )
+    assert preprocessor._metal_unqualified_remove_cv_t_available(source) is visible
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "spelling, visible",
+    [
+        ("template<typename T> using /* alias */ remove_cv_t = T;", False),
+        ("typedef unsigned int remove_cv_t;", False),
+        ("struct remove_cv_t {};", False),
+        ("/* template<class T> using remove_cv_t = T; */", True),
+        ('const char* s = "using remove_cv_t = int;";', True),
+    ],
+)
+def test_remove_cv_visibility_keeps_real_shadows(spelling, visible):
+    preprocessor = MetalPreprocessor()
+    source = "using namespace metal;\n" + spelling
+    assert preprocessor._metal_unqualified_remove_cv_t_available(source) is visible
+
+
 def test_preprocessor_resolves_remove_cv_before_pointer_trait_specialization():
     code = """
     #include <metal_stdlib>

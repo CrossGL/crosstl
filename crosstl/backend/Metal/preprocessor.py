@@ -95,6 +95,7 @@ from .explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
+from .forwarding_reference_accessors import reads_through_value_method
 from .free_template_overloads import binding_references
 from .function_arguments import (
     names_function_argument,
@@ -247,6 +248,7 @@ from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
 from .raytracing_library import lower_raytracing_library
 from .redeclared_template_defaults import merge_redeclared_defaults
 from .reference_binding import member_call_result
+from .reference_casts import reference_casts_as_pointer_casts
 from .reference_locals import replace_reference_locals
 from .return_type_enablers import fold_concrete_enablers, spell_enablers_as_aliases
 from .selecting_alias_templates import expand_selecting_alias_templates
@@ -290,6 +292,8 @@ from .unused_specialization_members import prune_unreferenced_specialization_mem
 from .value_argument_callers import value_argument_caller_names
 from .value_receiver_calls import ValueMemberNames, functions_called_on_values
 from .variable_templates import (
+    expand_value_variable_templates,
+    find_value_variable_templates,
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
 )
@@ -431,6 +435,7 @@ class MetalPreprocessor(
         )
         self._known_member_function_return_types: Dict[str, str] = {}
         self._instantiated_aliases: Optional[InstantiatedAliasTypes] = None
+        self._variable_templates = {}
         self._named_constant_types: Optional[NamedConstantTypes] = None
         self._expanded_pack_names: frozenset[str] = frozenset()
         self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
@@ -442,7 +447,10 @@ class MetalPreprocessor(
         # (source, rewrite) for each active call-site scan, innermost last;
         # rewrite(start, end) returns source[start:end] with its member calls
         # rewritten in place.
-        self._call_argument_rewriters: List[Tuple[str, Callable[[int, int], str]]] = []
+        # The text that is rewritten, how to rewrite a part of it, and what the method returns whose body it is.
+        self._call_argument_rewriters: List[
+            Tuple[str, Callable[[int, int], str], Optional[str]]
+        ] = []
         self._inferred_bitcast_shadowed = False
         self._instantiated_template_member_calls: Dict[
             str,
@@ -557,6 +565,7 @@ class MetalPreprocessor(
         code = merge_redeclared_defaults(self, code)
         code = expand_function_names(self, code)
         code = function_references_as_pointers(self, code)
+        code = reference_casts_as_pointer_casts(self, code)
         code = replace_reference_locals(self, code)
         code = self.name_function_specializations(code)
         code, self._expanded_pack_names = expand_parameter_packs(self, code)
@@ -569,6 +578,8 @@ class MetalPreprocessor(
         # each instantiation as it is materialized.
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
         code = self._instantiated_aliases.expand(code)
+        self._variable_templates = find_value_variable_templates(self, code)
+        code = expand_value_variable_templates(self, code)
         self._named_constant_types = NamedConstantTypes(self, code)
         self._enumerator_values = enumerator_values(self, code)
         self._enumerator_types = enumerator_types(code)
@@ -587,6 +598,7 @@ class MetalPreprocessor(
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
         self._instantiated_aliases = None
+        self._variable_templates = {}
         self._named_constant_types = None
         self._expanded_pack_names = frozenset()
         self._namespaced_specializations = {}
@@ -2368,23 +2380,21 @@ class MetalPreprocessor(
                 if owner_struct is not None
                 else []
             )
-            if reference_methods and explicit_template_arguments is None:
-                receiver_is_const = (
-                    None
-                    if receiver_contract is not None
-                    and "constant" in receiver_contract.address_spaces
-                    else (
-                        receiver_contract.is_readonly
-                        if receiver_contract is not None
-                        else self._simple_receiver_constness(
-                            code,
-                            struct_type,
-                            ident,
-                            ident_start,
-                            type_aliases=struct_type_aliases,
-                        )
-                    )
+            receiver_is_const = self._receiver_constness(
+                code,
+                struct_type,
+                ident,
+                ident_start,
+                receiver_contract,
+                struct_type_aliases,
+            )
+            if (
+                reference_methods
+                and explicit_template_arguments is None
+                and not reads_through_value_method(
+                    self, owner_struct, member, code, arg_open, receiver_is_const
                 )
+            ):
                 method = self._select_direct_reference_method(
                     code,
                     owner_struct,
@@ -2469,22 +2479,7 @@ class MetalPreprocessor(
                     structs_by_name[struct_type],
                     template_overloads,
                     receiver=receiver,
-                    receiver_is_const=(
-                        None
-                        if receiver_contract is not None
-                        and "constant" in receiver_contract.address_spaces
-                        else (
-                            receiver_contract.is_readonly
-                            if receiver_contract is not None
-                            else self._simple_receiver_constness(
-                                code,
-                                struct_type,
-                                ident,
-                                ident_start,
-                                type_aliases=struct_type_aliases,
-                            )
-                        )
-                    ),
+                    receiver_is_const=receiver_is_const,
                     arg_open=arg_open,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
@@ -3008,7 +3003,9 @@ class MetalPreprocessor(
             )
         else:
             materialized_source = template.source
-        materialized = self._replace_identifiers(materialized_source, substitutions)
+        materialized = expand_value_variable_templates(
+            self, self._replace_identifiers(materialized_source, substitutions)
+        )
         materialized = (
             self._reconstruct_materialized_function_array_parameter_declarators(
                 materialized_source,

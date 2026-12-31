@@ -561,6 +561,28 @@ def test_webgl_checks_value_copies_and_indexed_lanes():
         ("array-copy", "b[0] = 9.0;", "b[0] = 8.0;", 0),
         ("swizzle", "v.x, v.x, v.x);", "v.x, v.x, v.w);", 3),
         ("matrix-indexing", "c.x, c.y, m[0][0]", "c.x, c.y, m[1][0]", 3),
+        # At input 1 the selected column is (2, 3). Each change leaves the
+        # old sum unchanged. Catch it in the scalar before the extra channels.
+        *[
+            (
+                "matrix-indexing",
+                "bool first =",
+                f"if (iin[i] == 1) {{ {change} }} bool first =",
+                4,
+            )
+            for change in (
+                "c.x = uintBitsToFloat(floatBitsToUint(c.x) ^ 1u);",
+                "c.y = uintBitsToFloat(floatBitsToUint(c.y) ^ 1u);",
+                "c += vec2(1.0, -2.0);",
+            )
+        ],
+        # Leave one element unscaled. The two stores matter on
+        # different inputs and neither is part of an extra color channel.
+        ("matrix-array", "bool first =", "ms[0][1][0] = 1.0; bool first =", 0),
+        ("matrix-array", "bool first =", "ms[1][0][1] = 5.0; bool first =", 4),
+        # A constant selector passes on even inputs. Reversing it fails at once.
+        ("matrix-array", "iin[i] & 1", "iin[i] & 0", 4),
+        ("matrix-array", "iin[i] & 1", "(iin[i] ^ 1) & 1", 0),
         ("struct-array-copy", "a[j].b, b[j].b,", "a[j].b, a[j].b,", 2),
     ]
     _check_uniform_mutations("type", mutations)

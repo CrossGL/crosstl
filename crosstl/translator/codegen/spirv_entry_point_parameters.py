@@ -1032,6 +1032,7 @@ class SpirvEntryPointParameterMixin:
         execution_model: Optional[str],
     ):
         self.entry_input_interface_variables = {}
+        self.pipeline_slots.enter(execution_model)
         self.entry_descriptor_slots = plan_entry_descriptor_slots(
             self,
             [param for param, _param_type, _value_type in runtime_parameters],
@@ -1096,6 +1097,7 @@ class SpirvEntryPointParameterMixin:
             self.register_declared_resource_metadata(
                 param, local_variable, param_value_type
             )
+        self.pipeline_slots.leave()
         self.entry_descriptor_slots = {}
         self.entry_input_locations = {}
 

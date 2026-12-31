@@ -23,6 +23,7 @@ from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.semantics import (
     SpirvArrayLengthUnsupportedError,
     normalize_spirv_storage_blocks,
+    storage_blocks,
 )
 from tests.conformance.validators import validate
 
@@ -168,6 +169,90 @@ def test_unused_fixed_size_blocks_are_left_alone():
     program = spirv_like("return;", members="uint head; int a[2];")
     assert not normalize_spirv_storage_blocks(program, "vulkan", "directx")
     assert program.global_variables[0].var_type.name == "RWStructuredBuffer"
+
+
+def test_ordinary_buffer_declarations_need_no_body_or_parent_scan(monkeypatch):
+    program = spirv_like("v[0].head = 1u;", members="uint head;")
+
+    def unexpected(_root):
+        pytest.fail("A fixed-size buffer without a block layout needs no body scan")
+
+    monkeypatch.setattr(storage_blocks, "_walk", unexpected)
+    monkeypatch.setattr(storage_blocks, "_parents", unexpected)
+    monkeypatch.setattr(storage_blocks, "_declared_names", unexpected)
+    assert not storage_blocks.storage_block_struct_names(program, "cgl")
+    assert not normalize_spirv_storage_blocks(
+        program, "cgl", "vulkan", may_query_length=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("layout", "members", "expected"),
+    [
+        ("", "uint head; int a[];", "std430"),
+        ("@buffer_layout(std140)", "uint head;", "std140"),
+    ],
+)
+def test_block_declarations_still_apply_without_length_queries(
+    layout, members, expected
+):
+    program = spirv_like(
+        "v[0].head = 7u;", f"RWStructuredBuffer<Block> v @binding(0) {layout};", members
+    )
+    assert storage_blocks.storage_block_struct_names(program, "cgl") == {"Block"}
+    assert normalize_spirv_storage_blocks(
+        program, "cgl", "vulkan", may_query_length=False
+    )
+    attribute = program.global_variables[0].attributes[0]
+    assert attribute.name == "glsl_buffer_block"
+    assert attribute.arguments[0].name == expected
+
+
+def test_a_shadowed_runtime_buffer_needs_no_parent_links(monkeypatch):
+    program = spirv_like("uint v = 1u;")
+
+    def unexpected(_root):
+        pytest.fail("A local declaration shadowed the only block")
+
+    monkeypatch.setattr(storage_blocks, "_parents", unexpected)
+    assert not storage_blocks.storage_block_struct_names(program, "cgl")
+    assert not normalize_spirv_storage_blocks(program, "cgl", "vulkan")
+
+
+def test_a_length_query_without_a_block_still_requires_a_diagnostic():
+    program = spirv_like(
+        "uint count = spirvArrayLength(w, 0);",
+        "RWStructuredBuffer<int> w @binding(0);",
+        "int fixed[4];",
+    )
+    assert not storage_blocks.storage_block_struct_names(program, "cgl")
+    with pytest.raises(SpirvArrayLengthUnsupportedError) as raised:
+        normalize_spirv_storage_blocks(program, "cgl", "vulkan")
+    assert (
+        raised.value.code == "project.translate.vulkan-spirv-array-length-unsupported"
+    )
+
+
+@pytest.mark.parametrize("binding", [0, 1], ids=["aliased", "separate"])
+def test_length_query_is_checked_with_and_without_aliased_buffers(tmp_path, binding):
+    source = tmp_path / "length.cgl"
+    source.write_text(
+        f"""
+        shader S {{
+            RWStructuredBuffer<int> data @binding(0);
+            RWStructuredBuffer<uint> counts @binding({binding});
+            compute {{
+                layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+                void main() {{ counts[0] = spirvArrayLength(data, 0); }}
+            }}
+        }}
+        """,
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        SpirvArrayLengthUnsupportedError, match="OpArrayLength in 'main'"
+    ):
+        translate(source, "spirv")
 
 
 @pytest.mark.parametrize("target", ["metal", "glsl", "hlsl"])

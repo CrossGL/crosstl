@@ -73,7 +73,7 @@ OPENCL = {
     "vector-comparison": Template(
         "float2 a = (float2)(fin[i], (float)iin[i]);\nint2 lt = a < (float2)(0.0f, 8.0f);\n"
         "int2 eq = a == (float2)(fin[i], 4.0f);\nfloat r = 0.0f;\nif (lt.x) {\n    r += 1.0f;\n}\n"
-        "if (any(lt)) {\n    r += 2.0f;\n}\nif (all(lt)) {\n    r += 4.0f;\n}\nif (all(eq)) {\n    r += 8.0f;\n}\n"
+        "if (any(lt)) {\n    r += 2.0f;\n}\nif (all(lt)) {\n    r += 4.0f;\n}\nif (all(eq)) {\n    r += 8.0f;\n}\nif (!eq.x) {\n    r += 16.0f;\n}\n"
         "outp[i] = r;"
     ),
     "struct-constructor": Template(_C_STRUCT_CONSTRUCTOR, _OPENCL_PAIR),
@@ -94,7 +94,7 @@ WGSL = {
     "vector-comparison": Template(
         "let a = vec2<f32>(fin[i], f32(iin[i]));\nlet lt = a < vec2<f32>(0.0, 8.0);\n"
         "let eq = a == vec2<f32>(fin[i], 4.0);\nvar r = 0.0;\nif (lt.x) {\n    r += 1.0;\n}\n"
-        "if (any(lt)) {\n    r += 2.0;\n}\nif (all(lt)) {\n    r += 4.0;\n}\nif (all(eq)) {\n    r += 8.0;\n}\n"
+        "if (any(lt)) {\n    r += 2.0;\n}\nif (all(lt)) {\n    r += 4.0;\n}\nif (all(eq)) {\n    r += 8.0;\n}\nif (!eq.x) {\n    r += 16.0;\n}\n"
         "outp[i] = r;"
     ),
     "struct-constructor": Template(
@@ -125,7 +125,7 @@ RUST = {
     "vector-comparison": Template(
         "let a = $vec2::new(fin[i], iin[i] as f32);\nlet lt = a.cmplt($vec2::new(0.0, 8.0));\n"
         "let eq = a.cmpeq($vec2::new(fin[i], 4.0));\nlet mut r = 0.0;\nif lt.x {\n    r += 1.0;\n}\n"
-        "if lt.any() {\n    r += 2.0;\n}\nif lt.all() {\n    r += 4.0;\n}\nif eq.all() {\n    r += 8.0;\n}\n"
+        "if lt.any() {\n    r += 2.0;\n}\nif lt.all() {\n    r += 4.0;\n}\nif eq.all() {\n    r += 8.0;\n}\nif !eq.x {\n    r += 16.0;\n}\n"
         "outp[i] = r;"
     ),
     "struct-constructor": Template(
@@ -152,7 +152,7 @@ MOJO = {
     "vector-comparison": Template(
         "var a = $vec2(fin[i], Float32(iin[i]))\nvar lt = a.lt($vec2(0.0, 8.0))\n"
         "var eq = a.eq($vec2(fin[i], 4.0))\nvar r: Float32 = 0.0\nif lt[0]:\n    r += 1.0\n"
-        "if lt.reduce_or():\n    r += 2.0\nif lt.reduce_and():\n    r += 4.0\nif eq.reduce_and():\n    r += 8.0\n"
+        "if lt.reduce_or():\n    r += 2.0\nif lt.reduce_and():\n    r += 4.0\nif eq.reduce_and():\n    r += 8.0\nif not eq[0]:\n    r += 16.0\n"
         "outp[i] = r"
     ),
     "struct-constructor": Template(

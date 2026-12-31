@@ -17,21 +17,27 @@ TOPOLOGIES = {
 _PIXELS = ((0, 2), (1, 0), (2, 3), (3, 1))
 
 
-def vertex(topology):
-    """Supply a vec4 per vertex at location zero, distinct from the vertex stage's built-in position."""
+def positions(topology):
+    """Four independent primitives, each with distinct corner weights and shifts."""
     weights, shifts = TOPOLOGIES[topology]
-    vertices = []
     for i, (x, y) in enumerate(_PIXELS):
         for weight, shift in zip(weights, shifts):
             scale = weight * (1 << i) / 32
             offset = shift / 128
-            position = (
+            yield (
                 (x * 0.5 - 0.75) * scale + offset,
                 (y * 0.5 - 0.75) * scale - 2 * offset,
                 (i + 1) * scale / 8 + 3 * offset,
                 scale,
             )
-            vertices.append("vec4(" + ", ".join(map(str, position)) + ")")
+
+
+def vertex(topology):
+    """Supply a vec4 per vertex at location zero, distinct from the vertex stage's built-in position."""
+    vertices = [
+        "vec4(" + ", ".join(map(str, position)) + ")"
+        for position in positions(topology)
+    ]
     data = ",\n    ".join(vertices)
     return f"""#version 450
 layout(location = 0) out vec4 position;

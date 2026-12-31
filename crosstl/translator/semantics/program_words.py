@@ -77,6 +77,12 @@ def program_words(program) -> ProgramWords:
         seen.add(id(value))
         if isinstance(value, A.ASTNode):
             words.add(type(value).__name__)
+            # The parser and importers keep a typedef as a variable with a
+            # flag. Its name and underlying type alone do not identify it.
+            if isinstance(value, A.VariableNode) and getattr(
+                value, "is_type_alias", False
+            ):
+                words.add("typedef")
             stack.extend(
                 held
                 for field, held in vars(value).items()

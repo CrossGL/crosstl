@@ -300,7 +300,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
     DEFAULT_SHADER_TYPE = "vertex"
 
-    def __init__(self, shader_type=None):
+    def __init__(self, shader_type=None, *, tensor_buffers=False):
+        self.tensor_buffers = tensor_buffers
         self.shader_type = shader_type
         self.indent_level = 0
         self.indent_str = "    "
@@ -2351,7 +2352,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             self.shader_type = previous_shader_type
 
     def generate_shader(self, node):
-        refuse_unsupported_glsl_types(node)
+        refuse_unsupported_glsl_types(node, tensor_buffers=self.tensor_buffers)
         import_cooperative_matrices(self, node)
         import_cooperative_vectors(self, node)
         retype_shadow_textures(node)

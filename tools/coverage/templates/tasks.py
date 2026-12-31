@@ -109,7 +109,8 @@ METAL = {
 def _rust(body: str, member: str, threads: int = 1, params: str = "") -> Template:
     return Template(
         program="#![no_std]\nuse spirv_std::glam::*;\nuse spirv_std::spirv;\n\n"
-        f"pub struct Payload {{\n    pub {member},\n}}\n\n"
+        # Keep the single-member payload as a record at the mesh boundary.
+        f"#[repr(C)]\npub struct Payload {{\n    pub {member},\n}}\n\n"
         f"#[spirv(task_ext(threads({threads})))]\n"
         f"pub fn main({params}#[spirv(task_payload_workgroup_ext)] payload: &mut Payload) {{\n"
         f"{body}    unsafe {{\n        spirv_std::arch::emit_mesh_tasks_ext_payload(1, 1, 1, payload);\n    }}\n}}\n",

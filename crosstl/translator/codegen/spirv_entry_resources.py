@@ -33,7 +33,11 @@ from .. import ast as A
 from ..refusals import VulkanRefusal
 from ..semantics.hub_types import call_name
 from ..semantics.scoped_walk import program_stages
-from .hlsl_entry_arguments import GRAPHICS_ARGUMENT_ANNOTATION, entry_argument_owners
+from .hlsl_entry_arguments import (
+    GRAPHICS_ARGUMENT_ANNOTATION,
+    GRAPHICS_ENTRIES_ANNOTATION,
+    entry_argument_owners,
+)
 from .metal_argument_tables import (
     ENTRY_ARGUMENT_ANNOTATION,
     _copy_readers,
@@ -62,9 +66,25 @@ def spirv_entry_scope(node):
     return get(SPIRV_ENTRY_SCOPE_ANNOTATION) if callable(get) else None
 
 
-def spirv_entry_scopes_meet(first, second):
-    """Whether one entry can see a declaration of each of two scopes (None: every entry)."""
-    return first is None or second is None or bool(first & second)
+def spirv_entry_scopes_meet(codegen, first, second, node=None):
+    """Whether one pipeline can hold a declaration of each of two scopes (None: every entry).
+
+    An entry is in one pipeline with itself, and with the graphics entries of the other stages. Not so where ``node``,
+    the declaration of the second scope, states its binding as WGSL and GLSL do: such a number holds for the whole
+    pipeline, so stages that use it for two resources belong to two pipelines.
+    """
+    if first is None or second is None or first & second:
+        return True
+    stages = codegen.graphics_entry_stages
+    first, second = (
+        {stages[name] for name in scope if name in stages} for scope in (first, second)
+    )
+    if not (first and second) or len(first | second) == 1:
+        return False
+    return (
+        node is None
+        or codegen.explicit_interface_integer_attribute(node, "binding") is None
+    )
 
 
 def release_bindings_of_other_entries(codegen, entry_name):
@@ -73,7 +93,8 @@ def release_bindings_of_other_entries(codegen, entry_name):
         key
         for key, claims in codegen.binding_occupants.items()
         if not any(
-            spirv_entry_scopes_meet(scope, {entry_name}) for _half, _id, scope in claims
+            spirv_entry_scopes_meet(codegen, scope, {entry_name})
+            for _half, _id, scope in claims
         )
     }
     codegen.reserved_resource_bindings -= free
@@ -171,16 +192,32 @@ def _shared_declarations(ast, entries):
         if getattr(stage, "stage", A.ShaderStage.COMPUTE) == A.ShaderStage.COMPUTE
     }
     graphics = frozenset(names) - compute
+    stages = graphics_entry_stages(entries)
     for field in ("global_variables", "cbuffers"):
         for node in getattr(ast, field, None) or []:
             get = getattr(node, "get_annotation", None)
-            if compute and callable(get) and get(GRAPHICS_ARGUMENT_ANNOTATION):
-                # A parameter of a vertex or fragment function, which every stage of the graphics pipeline may take.
-                yield node, graphics
+            if callable(get) and get(GRAPHICS_ARGUMENT_ANNOTATION):
+                takers = get(GRAPHICS_ENTRIES_ANNOTATION)
+                if takers and all(name in stages for name in takers):
+                    yield node, frozenset(takers)
+                elif compute:
+                    # Every stage of the graphics pipeline may take it.
+                    yield node, graphics
                 continue
             owners = set(entry_argument_owners(node))
             if len(owners) > 1 and all(names.count(owner) == 1 for owner in owners):
                 yield node, frozenset(owners)
+
+
+def graphics_entry_stages(entries):
+    """The stage of each graphics entry of the ``(stage, entry)`` pairs, by the name that only this entry has."""
+    names = [entry.name for _stage, entry in entries]
+    return {
+        entry.name: stage.stage
+        for stage, entry in entries
+        if getattr(stage, "stage", A.ShaderStage.COMPUTE) != A.ShaderStage.COMPUTE
+        and names.count(entry.name) == 1
+    }
 
 
 def _stage_declarations(entries):
@@ -219,9 +256,10 @@ def _program_names(ast):
     return names
 
 
-def scope_spirv_entry_resources(ast):
+def scope_spirv_entry_resources(codegen, ast):
     """Return ``ast``, or a copy whose entry-owned declarations carry the entries that take them."""
     entries = _entries(ast)
+    codegen.graphics_entry_stages = graphics_entry_stages(entries)
     if len(entries) < 2 or not (
         _owned_declarations(ast, entries)
         or any(_shared_declarations(ast, entries))

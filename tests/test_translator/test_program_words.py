@@ -97,12 +97,19 @@ def test_absent_constructs_skip_their_walks_only_with_an_inventory(monkeypatch):
         descriptor_heaps: ("_heap_elements",),
         constants: (
             "lower_predefined_constants",
+            "resolve_type_aliases",
             "write_squared_lengths",
             "hoist_static_locals",
         ),
         metal_argument_buffers: ("refuse_metal_runtime_types",),
         types: ("lower_match_values",),
-        expressions: ("lower_metal_math_spellings",),
+        expressions: (
+            "lower_metal_math_spellings",
+            "lower_packed_functions",
+            "lower_powi_calls",
+            "lower_float_relations",
+            "lower_boolean_reductions",
+        ),
     }
     visited = set()
     for group, names_in_group in walks.items():
@@ -118,6 +125,43 @@ def test_absent_constructs_skip_their_walks_only_with_an_inventory(monkeypatch):
     monkeypatch.setattr(semantics, "program_words", lambda program: None)
     translate()
     assert visited == {name for group in walks.values() for name in group}
+
+
+def test_a_reserved_powi_name_is_checked_even_without_a_call():
+    from crosstl.translator.semantics.powi_helpers import PowiUnsupportedError
+
+    program = Parser(
+        Lexer("shader S { int cgl_rule_powi_custom() { return 1; } }").tokens
+    ).parse()
+    with pytest.raises(PowiUnsupportedError, match="reserved"):
+        semantics.apply_rule_carrying(program, "cgl", "metal")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """shader S {
+            struct Pair { vec2 v; }
+            bool equal(Pair a, Pair b) { return a == b; }
+        }""",
+        """shader S {
+            bool equal(mat2 a, mat2 b) { return a == b; }
+        }""",
+    ],
+)
+def test_comparisons_can_introduce_boolean_reductions(monkeypatch, source):
+    program = Parser(Lexer(source).tokens).parse()
+    assert not program_words(program).any_of({"any", "all"})
+    original = expressions.lower_boolean_reductions
+    introduced = []
+
+    def record(program, target):
+        introduced.append(program_words(program).any_of({"any", "all"}))
+        return original(program, target)
+
+    monkeypatch.setattr(expressions, "lower_boolean_reductions", record)
+    semantics.apply_rule_carrying(program, "cgl", "metal")
+    assert introduced == [True]
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])
@@ -167,3 +211,35 @@ def test_no_heap_still_indexes_resource_locals(monkeypatch):
     )
     descriptor_heaps.lower_descriptor_heaps(program, "opengl", may_use_heaps=False)
     assert seen == [(program, "opengl", frozenset())]
+
+
+@pytest.mark.parametrize("scope", ["global", "stage", "block"])
+def test_first_word_scan_finds_type_alias_declarations(scope, monkeypatch):
+    alias = "typedef uint index_type;"
+    source = f"""
+    shader aliases {{
+        {alias if scope == 'global' else ''}
+        compute {{
+            layout(local_size_x = 1) in;
+            buffer uint* values;
+            {alias if scope == 'stage' else ''}
+            void main() {{
+                {alias if scope == 'block' else ''}
+                index_type x = values[0];
+                values[1] = x;
+            }}
+        }}
+    }}
+    """
+    shader = Parser(Lexer(source).tokens).parse()
+    resolved = []
+    original = constants.resolve_type_aliases
+
+    def count(program, target):
+        dropped = original(program, target)
+        resolved.append(dropped)
+        return dropped
+
+    monkeypatch.setattr(constants, "resolve_type_aliases", count)
+    semantics.apply_rule_carrying(shader, "cgl", "directx")
+    assert resolved == [1]

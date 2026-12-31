@@ -49684,6 +49684,31 @@ def test_metal_byte_views_of_private_structures(
     assert _results(tmp_path, target, shader, ".metal", [[0]]) == [[expected]]
 
 
+def test_hlsl_metal_private_struct_scalar_view_writes_bytes(tmp_path):
+    shader = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct WordBlock {
+        uint words[2];
+    };
+
+    inline void mark(thread uint8_t* values, int i) { values[i] = 1; values[2] += 3; }
+
+    kernel void private_view(
+        device uint* output [[buffer(0)]]) {
+        thread WordBlock block;
+        block.words[0] = 0x04030201;
+        block.words[1] = 0xffffffff;
+        mark((thread uint8_t*)&block, 5);
+        output[0] = block.words[0];
+        output[1] = block.words[1];
+    }
+    """
+    (words,) = _results(tmp_path, "directx", shader, ".metal", [[0, 0]])
+    assert words == [0x04060201, 0xFFFF01FF]
+
+
 def test_hlsl_private_pointer_view_overloads_exact_and_offset_backings(tmp_path):
     shader = """
     shader PrivatePointerViewOverloads {

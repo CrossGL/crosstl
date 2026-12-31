@@ -31,6 +31,7 @@ from .support import (
 _ENABLER_DEFAULT_RE = re.compile(
     r"\s*(?:typename\s+)?(?:::\s*)?(?:metal\s*::\s*)?enable_if(?:_t)?\s*<"
 )
+_REMOVE_CV_ALIAS = re.compile(r"using\s+remove_cv_t\s*=")
 _PARAMETER_ANGLE_STOP = re.compile(r"[\"'(<>]|//|/\*")
 
 
@@ -43,7 +44,7 @@ class MetalTemplateParameterMixin:
         Only a global ``using namespace metal`` admits the unqualified spelling.
         Any source type declaration with the same name disables this shortcut for
         the whole materialization snapshot: resolving through a possibly
-        possibly shadowed declaration would be a silent specialization guess.
+        shadowed declaration would be a silent specialization guess.
         """
         return memoized(
             self._source_analysis(code).values,
@@ -52,7 +53,27 @@ class MetalTemplateParameterMixin:
         )
 
     def _scan_unqualified_remove_cv_t_available(self, code: str) -> bool:
+        if "namespace" not in code or "using" not in code or "metal" not in code:
+            return False
         ignored_spans = self._find_comment_and_literal_spans(code)
+        lexical_scopes = self._find_lexical_brace_scopes(code)
+        for match in re.finditer(
+            r"\busing\s+namespace\s+(?:::)?metal\s*;",
+            code,
+        ):
+            if self._containing_span(match.start(), ignored_spans) is not None:
+                continue
+            if self._innermost_lexical_scope(
+                lexical_scopes,
+                match.start(),
+                len(code),
+            ) == (0, len(code)):
+                return "remove_cv_t" not in code or not self._declares_remove_cv_t(
+                    code, ignored_spans
+                )
+        return False
+
+    def _declares_remove_cv_t(self, code, ignored_spans):
         masked = self._mask_comments_and_literals(code)
         if re.search(
             r"\b(?:struct|class|union)\s+remove_cv_t\b"
@@ -60,6 +81,10 @@ class MetalTemplateParameterMixin:
             r"|\btypedef\b[^;{}]*\bremove_cv_t\s*;",
             masked,
         ):
+            return True
+        # The template scan can only find a shadow when the same alias
+        # spelling occurs in the raw source after a template parameter list.
+        if _REMOVE_CV_ALIAS.search(code) is None:
             return False
         position = 0
         while True:
@@ -74,25 +99,7 @@ class MetalTemplateParameterMixin:
             if angle_end is None:
                 continue
             cursor = self._skip_cpp_trivia(code, angle_end + 1)
-            alias_match = re.match(
-                r"using\s+remove_cv_t\s*=",
-                code[cursor:],
-            )
-            if alias_match is not None:
-                return False
-
-        lexical_scopes = self._find_lexical_brace_scopes(code)
-        for match in re.finditer(
-            r"\busing\s+namespace\s+(?:::)?metal\s*;",
-            code,
-        ):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
-            if self._innermost_lexical_scope(
-                lexical_scopes,
-                match.start(),
-                len(code),
-            ) == (0, len(code)):
+            if _REMOVE_CV_ALIAS.match(code, cursor) is not None:
                 return True
         return False
 

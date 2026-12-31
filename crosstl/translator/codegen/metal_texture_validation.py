@@ -82,6 +82,10 @@ from .image_access_contracts import (
 )
 from .metal_texture_operands import biased_sample_compare_text
 
+_TEXTURE_OPERATIONS = texture_image_resource_operation_names(
+    IMAGE_RESOURCE_INTRINSIC_NAMES
+)
+
 
 class MetalTextureValidationMixin:
     """Texture validation members of ``MetalCodeGen``."""
@@ -167,7 +171,7 @@ class MetalTextureValidationMixin:
         )
 
     def texture_resource_operation_names(self):
-        return texture_image_resource_operation_names(IMAGE_RESOURCE_INTRINSIC_NAMES)
+        return _TEXTURE_OPERATIONS
 
     def image_resource_format(self, texture_arg):
         image_format = image_resource_metadata(

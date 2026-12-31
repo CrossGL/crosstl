@@ -926,6 +926,7 @@ def compile_rust(
         or (stage == "mesh" and profile == rustgpu.MESH_CORE)
         or (stage == "tessellation-control" and profile == rustgpu.CONTROL_CORE)
         or (stage == "tessellation-evaluation" and profile == rustgpu.EVALUATION_CORE)
+        or (stage == "task" and profile == rustgpu.TASK_CORE)
     ):
         # Avoid declaring unused extensions, including ray tracing. Validate
         # the unmodified compiler output just like the optimized profiles.
@@ -946,7 +947,9 @@ def compile_rust(
     compiled = run([*compiler, *flags, *arguments], scratch)
     if not compiled.accepted:
         return compiled
-    environment = SPIRV_1_4_ENVIRONMENT if stage == "mesh" else SPIRV_ENVIRONMENT
+    environment = (
+        SPIRV_1_4_ENVIRONMENT if stage in rustgpu.MESH_STAGES else SPIRV_ENVIRONMENT
+    )
     return run([*validator, "--target-env", environment, "probe.spv"], scratch)
 
 

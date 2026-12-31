@@ -1060,6 +1060,90 @@ def test_secondary_failures_are_bounded_and_do_not_repeat_arbitrary_tracebacks()
     assert "test_4" not in message and "3 more" in message
 
 
+@pytest.mark.parametrize("failed", ["cpu", "native", "both"])
+def test_failed_workers_show_both_results_for_the_same_input(tmp_path, capsys, failed):
+    name = "test_blas.TestBlas.test_matvec_unaligned"
+    seed = 17279484932854086186
+    test_seed = upstream_test_seeds.test_seed(seed, name)
+    workers = {}
+    for mode in ("cpu", "native"):
+        bad = failed in (mode, "both")
+        workers[mode] = {"returncode": int(bad)}
+        (tmp_path / f"{mode}.stderr").write_text("original error")
+        (tmp_path / mode).mkdir()
+        row = dict(
+            test=name,
+            testsRun=1,
+            failures=int(bad and mode == "cpu"),
+            errors=int(bad and mode == "native"),
+            skips=0,
+            seed=test_seed,
+            dispatchCount=0 if mode == "cpu" else 21,
+            diagnostic="do not copy raw results",
+        )
+        (tmp_path / mode / "upstream.json").write_text(json.dumps({"tests": [row]}))
+    ops.report_failed_workers(tmp_path, workers, tests=[name], seed=seed)
+    text = capsys.readouterr().err
+    assert f"{name} (test seed {test_seed})" in text
+    assert f"cpu failures={workers['cpu']['returncode']} errors=0 dispatches=0" in text
+    assert (
+        f"native failures=0 errors={workers['native']['returncode']} dispatches=21"
+        in text
+    )
+    assert text.count("original error") == (2 if failed == "both" else 1)
+    assert "do not copy" not in text
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        None,
+        "truncated",
+        "duplicate",
+        {"test": "unrelated"},
+        {"testsRun": True},
+        {"seed": 9},
+        {"skips": 1},
+        {"testsRun": 0},
+        {"errors": False},
+        {"dispatchCount": -1},
+        {"failures": "0"},
+    ],
+)
+def test_unmatched_worker_results_leave_the_original_error(tmp_path, capsys, change):
+    name = "test_blas.TestBlas.test_matvec_unaligned"
+    seed = 42
+    test_seed = upstream_test_seeds.test_seed(seed, name)
+    workers = {"cpu": {"returncode": 1}, "native": {"returncode": 0}}
+    (tmp_path / "cpu.stderr").write_text("original error")
+    row = dict(
+        test=name,
+        testsRun=1,
+        failures=0,
+        errors=0,
+        skips=0,
+        seed=test_seed,
+        dispatchCount=1,
+    )
+    (tmp_path / "cpu").mkdir()
+    (tmp_path / "cpu/upstream.json").write_text(
+        json.dumps({"tests": [dict(row, failures=1, dispatchCount=0)]})
+    )
+    if change is not None:
+        (tmp_path / "native").mkdir()
+        if isinstance(change, dict):
+            row.update(change)
+        encoded = json.dumps({"tests": [row, row] if change == "duplicate" else [row]})
+        (tmp_path / "native/upstream.json").write_text(
+            encoded[:5] if change == "truncated" else encoded
+        )
+    ops.report_failed_workers(tmp_path, workers, tests=[name], seed=seed)
+    assert capsys.readouterr().err.splitlines() == [
+        "MLX upstream ops cpu worker exited 1; last 1 stderr lines:",
+        "  original error",
+    ]
+
+
 def test_failed_workers_print_their_stderr_tail(tmp_path, capsys):
     (tmp_path / "cpu.stderr").write_text("cpu ok\n")
     (tmp_path / "native.stderr").write_text(

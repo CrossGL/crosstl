@@ -180,6 +180,16 @@ def test_domain_location_of_the_wrong_width_is_refused(
         translate(tmp_path, domain_program(domain, coord_type))
 
 
+def test_domain_location_with_the_right_width_still_checks_selectors(tmp_path):
+    from crosstl.translator.semantics.value_checks import InvalidSwizzleError
+
+    source = domain_program("tri", "vec3").replace("coord.z", "coord.w")
+    with pytest.raises(InvalidSwizzleError) as error:
+        translate(tmp_path, source)
+    assert error.value.selector == "w"
+    assert error.value.vector_width == 3
+
+
 @pytest.mark.parametrize(
     "extra, message",
     [

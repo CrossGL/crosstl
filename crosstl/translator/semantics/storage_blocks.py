@@ -45,6 +45,8 @@ of that name itself.
 
 from __future__ import annotations
 
+from functools import cached_property
+
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
@@ -188,8 +190,12 @@ class StorageBlockNormalizer:
         self.program = program
         self.target = target
         self.runtime_blocks_only = runtime_blocks_only
-        self.parents = _parents(program)
         self.structs = {s.name: s for s in iter_structs(program)}
+
+    @cached_property
+    def parents(self):
+        """Index uses on demand. Dropping an unused block needs no parent links."""
+        return _parents(self.program)
 
     def run(self) -> bool:
         blocks = self.find_blocks()
@@ -416,7 +422,9 @@ class StorageBlockNormalizer:
                     )
 
 
-def normalize_spirv_storage_blocks(program, source, target) -> bool:
+def normalize_spirv_storage_blocks(
+    program, source, target, *, may_query_length=True
+) -> bool:
     """Rewrite ``program``'s SPIR-V storage block variables for ``target``; returns whether any changed.
 
     A structured buffer whose element struct ends in a runtime array has one meaning whatever the source: the
@@ -426,7 +434,7 @@ def normalize_spirv_storage_blocks(program, source, target) -> bool:
     buffers, so only translations from SPIR-V rewrite them.
     """
     from_spirv = str(source or "").lower() in SPIRV_SOURCES
-    if not from_spirv and not _has_runtime_block_forms(program):
+    if not from_spirv and not _has_runtime_block_forms(program, may_query_length):
         return False
     return StorageBlockNormalizer(
         program, str(target or ""), runtime_blocks_only=not from_spirv
@@ -439,7 +447,7 @@ def _block_variables(program, structs, runtime_blocks_only):
     ``array`` is the ArrayType of an array of blocks, else None. With ``runtime_blocks_only``, only blocks whose
     struct ends in a runtime array count. A variable whose name a local declaration shadows is skipped.
     """
-    shadowed = _declared_names(program)
+    shadowed = None
     for variable in getattr(program, "global_variables", None) or []:
         var_type = getattr(variable, "var_type", None)
         array = None
@@ -453,7 +461,6 @@ def _block_variables(program, structs, runtime_blocks_only):
             and var_type.name in _STRUCTURED
             and len(var_type.generic_args) == 1
             and isinstance(var_type.generic_args[0], A.NamedType)
-            and variable.name not in shadowed
         ):
             continue
         struct = structs.get(var_type.generic_args[0].name)
@@ -463,7 +470,11 @@ def _block_variables(program, structs, runtime_blocks_only):
             and _block_layout(variable) is None
         ):
             continue
-        if isinstance(struct, A.StructNode) and struct.members:
+        if not isinstance(struct, A.StructNode) or not struct.members:
+            continue
+        if shadowed is None:
+            shadowed = _declared_names(program)
+        if variable.name not in shadowed:
             yield variable, struct, _STRUCTURED[var_type.name], array
 
 
@@ -475,8 +486,8 @@ def storage_block_struct_names(program, source) -> set[str]:
     buffer of its runtime array's element; it holds every block that becomes a buffer block.
     """
     from_spirv = str(source or "").lower() in SPIRV_SOURCES
-    if not from_spirv and not _has_runtime_block_forms(program):
-        return set()
+    # Only declarations can add a name here. A length query alone can
+    # require a diagnostic during normalization but cannot add a block.
     structs = {s.name: s for s in iter_structs(program)}
     return {
         struct.name
@@ -502,13 +513,15 @@ def _ends_in_runtime_array(struct) -> bool:
     )
 
 
-def _has_runtime_block_forms(program) -> bool:
+def _has_runtime_block_forms(program, may_query_length) -> bool:
     """Whether ``program`` has a struct ending in a runtime array, a block with a layout, or ``spirvArrayLength``."""
     if any(_ends_in_runtime_array(s) for s in iter_structs(program)):
         return True
     if any(map(_block_layout, getattr(program, "global_variables", None) or [])):
         return True
-    return any(
+    # The SPIR-V importer writes the call before the program's words are
+    # collected. Direct callers without that inventory still check all bodies.
+    return may_query_length and any(
         isinstance(node, A.FunctionCallNode) and call_name(node) == ARRAY_LENGTH
         for function in iter_functions(program)
         for node in _walk(function.body)

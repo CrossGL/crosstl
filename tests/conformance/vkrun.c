@@ -14,9 +14,13 @@
 //   --draw-mesh-layers reads both framebuffer layers. --draw-mesh-viewports uses two disjoint scissors.
 //   --draw-mesh-groups draws one workgroup on the left and two on the right, with no task stage.
 //   --draw-mesh-payload adds a task module after <output>, with one or two task workgroups.
+// usage: vkrun --draw-task <mesh.spv> <fragment.spv> <task-entry> <output> <task.spv> [--vulkan-memory-model]
+//   --draw-task-groups launches a second group on the right.
 // usage: vkrun --evaluate-triangles <vertex.spv> <fragment.spv> <evaluation-entry> <output> <control.spv> <evaluation.spv> <geometry.spv> [--vulkan-memory-model]
 //   --evaluate-quads and --evaluate-isolines take the same arguments. Each draw supplies four
 //   three-point input patches. The control fixture determines the output count for each domain.
+//   --control-triangles and --control-32 select a control entry instead. Both expect three output
+//   points and capture the resulting triangle. The latter supplies 32 input points per patch.
 // usage: vkrun --geometry-<input> <vertex.spv> <fragment.spv> <geometry-entry> <output> <geometry.spv> [--vulkan-memory-model]
 //   Draw four primitives. Each emits one point. A fixed fragment stage reads its position and reciprocal W.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
@@ -427,19 +431,24 @@ typedef enum {
   DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VIEWS, DRAW_VERTICES, DRAW_INSTANCES,
   DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX,
   DRAW_SIZE, DRAW_CLIP, DRAW_CULL, DRAW_STENCIL, DRAW_MESH, DRAW_MESH_TRIANGLE, DRAW_MESH_LAYERS, DRAW_MESH_VIEWPORTS, DRAW_MESH_GROUPS, DRAW_MESH_POINTS_LINES,
-  DRAW_MESH_PAYLOAD
+  DRAW_MESH_PAYLOAD, DRAW_TASK, DRAW_TASK_GROUPS
 } DrawRoute;
 
+static int task_probe(DrawRoute route) {
+  return route == DRAW_TASK || route == DRAW_TASK_GROUPS;
+}
+
 static int group_draw(DrawRoute route) {
-  return route == DRAW_MESH_GROUPS || route == DRAW_MESH_PAYLOAD;
+  return route == DRAW_MESH_GROUPS || route == DRAW_MESH_PAYLOAD || route == DRAW_TASK_GROUPS;
 }
 
 static int mesh_probe(DrawRoute route) {
+  if (task_probe(route)) return 0;
   return route == DRAW_MESH_TRIANGLE || route == DRAW_MESH_LAYERS ||
          route == DRAW_MESH_VIEWPORTS || group_draw(route) || route == DRAW_MESH_POINTS_LINES;
 }
 
-static int mesh_draw(DrawRoute route) { return route == DRAW_MESH || mesh_probe(route); }
+static int mesh_draw(DrawRoute route) { return route == DRAW_MESH || mesh_probe(route) || task_probe(route); }
 
 typedef struct {
   const char *option;
@@ -464,6 +473,7 @@ typedef struct {
   const char *control;
   const char *evaluation;
   int control_probe;
+  uint32_t input_points;
 } PatchStages;
 
 typedef struct {
@@ -490,6 +500,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
   if (pass.task) companion = VK_SHADER_STAGE_TASK_BIT_EXT;
 #endif
   const VkShaderStageFlagBits probe = pass.patch.control_probe ? VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT
+                                       : task_probe(pass.route) ? companion
                                        : evaluate ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
                                        : pass.primitive ? VK_SHADER_STAGE_GEOMETRY_BIT
                                        : (capture || mesh_probe(pass.route)) ? first : VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -534,7 +545,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
   if (pass.route == DRAW_MESH_POINTS_LINES) viewport[0] = (VkViewport){-1.75f, -0.5f, 6, 4, 0, 1};
   // At WorkgroupId.x = 1 the vertices land at (1,1), (5,1), (1,3).
   // Two sample centers in each half would be covered. No sample lies on an edge.
-  if (group_draw(pass.route)) viewport[0] = (VkViewport){-3, -1, 8, 4, 0, 1};
+  if (group_draw(pass.route) && !task_probe(pass.route)) viewport[0] = (VkViewport){-3, -1, 8, 4, 0, 1};
   if (pass.route == DRAW_VIEWS) scissors[0].extent.height -= 1;
   if (pass.route == DRAW_STENCIL) {
     scissors[0].offset.y = 1;
@@ -586,7 +597,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     CHECK(vkCreatePipelineLayout(dev, &layout, NULL, &pipeline.layout));
   }
   VkPipelineTessellationStateCreateInfo tess = {VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO};
-  tess.patchControlPoints = 3;
+  tess.patchControlPoints = pass.patch.input_points;
   if (evaluate) pipeline.pTessellationState = &tess;
   pipeline.renderPass = render;
   pipeline.stageCount = count;
@@ -844,8 +855,8 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
       exit(VKRUN_UNAVAILABLE);
     }
     if (group_draw(route)) {
-      // Group zero produces a degenerate triangle. A constant one would
-      // also cover the left half, while a constant zero would miss the right.
+      // Only the right half sees group one. The task reader draws
+      // a row per payload. Group zero in the mesh probes covers no pixels.
       for (uint32_t i = 0; i < 2; ++i) {
         VkRect2D half = {{(int32_t)(2 * i), 0}, {2, 4}};
         vkCmdSetScissor(cb, 0, 1, &half);
@@ -856,7 +867,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     }
 #endif
   } else if (patch.evaluation) {
-    vkCmdDraw(cb, 12, 1, 0, 0);
+    vkCmdDraw(cb, 4 * patch.input_points, 1, 0, 0);
   } else if (primitive) {
     vkCmdDraw(cb, 4 * primitive->vertices, 1, 0, 0);
   } else if (geometry) {
@@ -918,6 +929,8 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-layers")) route = DRAW_MESH_LAYERS;
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-viewports")) route = DRAW_MESH_VIEWPORTS;
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-groups")) route = DRAW_MESH_GROUPS;
+  if (argc > 1 && !strcmp(argv[1], "--draw-task")) route = DRAW_TASK;
+  if (argc > 1 && !strcmp(argv[1], "--draw-task-groups")) route = DRAW_TASK_GROUPS;
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-payload")) route = DRAW_MESH_PAYLOAD;
   if (argc > 1 && !strcmp(argv[1], "--draw-mesh-points-lines")) route = DRAW_MESH_POINTS_LINES;
   if (argc > 1 && !strcmp(argv[1], "--draw-point")) route = DRAW_POINT;
@@ -940,11 +953,12 @@ int main(int argc, char **argv) {
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
   const GeometryInput *primitive = argc > 1 ? geometry_input(argv[1]) : NULL;
-  const int control_probe = argc > 1 && !strcmp(argv[1], "--control-triangles");
+  const int full_patch = argc > 1 && !strcmp(argv[1], "--control-32");
+  const int control_probe = full_patch || (argc > 1 && !strcmp(argv[1], "--control-triangles"));
   const int evaluate = argc > 1 && (control_probe || !strcmp(argv[1], "--evaluate-triangles") ||
       !strcmp(argv[1], "--evaluate-quads") || !strcmp(argv[1], "--evaluate-isolines"));
   if (primitive || evaluate) colors = 1;
-  const int task = route == DRAW_MESH_PAYLOAD;
+  const int task = route == DRAW_MESH_PAYLOAD || task_probe(route);
   const int extra = evaluate ? 3 : capture || multisample || primitive || task;
   const int draw_parameters = capture && argc >= 8 && !strcmp(argv[argc - 1], "--draw-parameters");
   if (capture_extra(route) && draw_parameters) {
@@ -967,7 +981,7 @@ int main(int argc, char **argv) {
   }
   const char *extra_stage = extra ? argv[argc - 1] : NULL;
   PatchStages patch = {0};
-  if (evaluate) patch = (PatchStages){argv[6], argv[7], control_probe};
+  if (evaluate) patch = (PatchStages){argv[6], argv[7], control_probe, full_patch ? 32u : 3u};
   argc -= extra;
   const char *spv_path = argv[1], *entry = argv[2];
   uint32_t gx = 0, gy = 0, gz = 0;
@@ -1213,15 +1227,17 @@ int main(int argc, char **argv) {
       printf("unavailable the device has no mesh shader support\n");
       return VKRUN_UNAVAILABLE;
     }
-    if (group_draw(route)) {
+    if (group_draw(route) || task) {
       VkPhysicalDeviceMeshShaderPropertiesEXT limits = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT};
       VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits};
       vkGetPhysicalDeviceProperties2(pd, &properties);
-      if (task && (!mesh.taskShader || limits.maxTaskWorkGroupCount[0] < 2 || limits.maxTaskWorkGroupTotalCount < 2 ||
+      uint32_t task_groups = group_draw(route) ? 2 : 1;
+      if (task && (!mesh.taskShader || limits.maxTaskWorkGroupCount[0] < task_groups ||
+                   limits.maxTaskWorkGroupTotalCount < task_groups ||
                    limits.maxTaskPayloadSize < sizeof(uint32_t) ||
                    limits.maxTaskPayloadAndSharedMemorySize < sizeof(uint32_t) ||
                    limits.maxMeshPayloadAndSharedMemorySize < sizeof(uint32_t))) {
-        printf("unavailable the device cannot dispatch two task groups with a uint payload\n");
+        printf("unavailable the device cannot dispatch the requested task groups with a uint payload\n");
         return VKRUN_UNAVAILABLE;
       }
       uint32_t groups = task ? 1 : 2;
@@ -1230,7 +1246,6 @@ int main(int argc, char **argv) {
         return VKRUN_UNAVAILABLE;
       }
     }
-    // A task stage is required only for the payload draw.
     mesh = (VkPhysicalDeviceMeshShaderFeaturesEXT){
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
         .pNext = mesh.pNext,
@@ -1294,6 +1309,10 @@ int main(int argc, char **argv) {
   if (primitive || evaluate) features.features.shaderTessellationAndGeometryPointSize = VK_FALSE;
   if (evaluate && !features.features.tessellationShader) {
     printf("unavailable the device has no tessellation shader support\n");
+    return VKRUN_UNAVAILABLE;
+  }
+  if (evaluate && patch.input_points > props.limits.maxTessellationPatchSize) {
+    printf("unavailable the requested input patch exceeds maxTessellationPatchSize\n");
     return VKRUN_UNAVAILABLE;
   }
   if ((geometry_shader || capture || primitive || evaluate) && !features.features.geometryShader) {

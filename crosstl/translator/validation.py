@@ -2894,19 +2894,33 @@ def _shader_functions(shader):
 def _walk_ast(root):
     visited = set()
 
-    def push_children(stack, children):
-        stack.extend(reversed(list(children)))
+    scalars = (str, int, float, bool)
+    containers = (list, tuple, set)
+
+    def push_fields(fields):
+        children = fields.values()
+        # Preserve the iteration order of custom containers even if their
+        # values are an iterator or their reverse order differs.
+        if type(fields) is not dict:
+            children = list(children)
+        for child in reversed(children):
+            # Avoid stacking the common empty fields, names and flags.
+            if child is not None and type(child) is not str and type(child) is not bool:
+                stack.append(child)
 
     stack = [root]
     while stack:
         value = stack.pop()
-        if value is None or isinstance(value, (str, int, float, bool)):
+        if value is None or isinstance(value, scalars):
             continue
         if isinstance(value, dict):
-            push_children(stack, value.values())
+            push_fields(value)
             continue
-        if isinstance(value, (list, tuple, set)):
-            push_children(stack, value)
+        if isinstance(value, containers):
+            children = (
+                value if type(value) is list or type(value) is tuple else list(value)
+            )
+            stack.extend(reversed(children))
             continue
 
         value_id = id(value)
@@ -2916,7 +2930,7 @@ def _walk_ast(root):
         yield value
 
         if hasattr(value, "__dict__"):
-            push_children(stack, vars(value).values())
+            push_fields(vars(value))
 
 
 def _is_variable_node(node):

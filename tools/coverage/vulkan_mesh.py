@@ -320,13 +320,17 @@ class _MeshInput:
         return True
 
 
-def _writes(text, entry_id, definitions, writes, group, language, topology):
-    """Accept straight-line bodies, including DXC's single unconditional forwarding call."""
-    bodies = dict(
+def _functions(text):
+    return dict(
         re.findall(
             r"^\s*(%\w+) = OpFunction [^\n]*\n(.*?)OpFunctionEnd", text, re.M | re.S
         )
     )
+
+
+def _writes(text, entry_id, definitions, writes, group, language, topology):
+    """Accept straight-line bodies, including DXC's single unconditional forwarding call."""
+    bodies = _functions(text)
     body = bodies[entry_id]
     arguments = {}
     converter = None

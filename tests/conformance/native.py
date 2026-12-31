@@ -389,7 +389,7 @@ def execute_vulkan_draw(job):
     evaluation = job.get("evaluation")
     mesh = job.get("mesh")
     task = job.get("task")
-    if route == "mesh-task-payload":
+    if route in ("mesh-task-payload", "task", "task-workgroup-id"):
         if (
             not isinstance(task, str)
             or not task
@@ -402,6 +402,8 @@ def execute_vulkan_draw(job):
     mesh_routes = {
         "mesh": ("--draw-mesh-triangle", 1),
         "mesh-task-payload": ("--draw-mesh-payload", 1),
+        "task": ("--draw-task", 1),
+        "task-workgroup-id": ("--draw-task-groups", 1),
         "mesh-layer": ("--draw-mesh-layers", 2),
         "mesh-viewport-index": ("--draw-mesh-viewports", 1),
         "mesh-workgroup-id": ("--draw-mesh-groups", 1),
@@ -431,7 +433,7 @@ def execute_vulkan_draw(job):
             raise ValueError(
                 "A patch draw needs a control shader, an evaluation shader and a geometry reader"
             )
-        routes = ("triangles", "quads", "isolines", "control")
+        routes = ("triangles", "quads", "isolines", "control", "control-32")
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
@@ -447,7 +449,9 @@ def execute_vulkan_draw(job):
     elif mesh is not None:
         mode, layers = mesh_routes[route]
     elif evaluation is not None:
-        mode = "--control-triangles" if route == "control" else "--evaluate-" + route
+        mode = {"control": "--control-triangles", "control-32": "--control-32"}.get(
+            route, "--evaluate-" + route
+        )
     elif route:
         mode, layers = fragment_routes[route]
     elif reader is not None:

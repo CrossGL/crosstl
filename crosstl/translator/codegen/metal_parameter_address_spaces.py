@@ -1338,7 +1338,10 @@ class MetalParameterAddressSpaceMixin:
         )
 
     def stores_through_member_pointer(self, target):
-        """Whether ``target`` lies behind a pointer a structure holds.
+        return self._metal_member_pointer_writable(target) is True
+
+    def _metal_member_pointer_writable(self, target):
+        """Return the pointee's mutability, or None for storage in the owner.
 
         ``args.positions[i]`` writes the storage ``positions`` points at. The
         structure, an argument buffer in ``constant`` memory for one, is read.
@@ -1373,18 +1376,21 @@ class MetalParameterAddressSpaceMixin:
                 steps += 1 if target.operator == "*" else -1
                 target = target.operand
             else:
-                return False
-        return False
+                return None
+        return None
+
+    def _metal_readonly_raw_buffer_store(self, target, root_name):
+        return (
+            root_name in self.current_readonly_raw_buffer_parameters
+            and not self.stores_through_member_pointer(target)
+            and not self.mutable_const_pointee_pointer_assignment(
+                target, root_name, "constant address space"
+            )
+        )
 
     def readonly_raw_buffer_assignment_diagnostic(self, target):
         root_name = self.assignment_target_root_name(target)
-        if root_name not in self.current_readonly_raw_buffer_parameters:
-            return None
-        if self.stores_through_member_pointer(target):
-            return None
-        if self.mutable_const_pointee_pointer_assignment(
-            target, root_name, "constant address space"
-        ):
+        if not self._metal_readonly_raw_buffer_store(target, root_name):
             return None
         return self.refuse_lowering(
             f"raw buffer store: readonly buffer '{root_name}' cannot be written",
@@ -1425,8 +1431,7 @@ class MetalParameterAddressSpaceMixin:
                     return "const" not in member_type.split()
         return False
 
-    def readonly_metal_parameter_assignment_diagnostic(self, target):
-        root_name = self.assignment_target_root_name(target)
+    def _metal_readonly_parameter_store_reason(self, target, root_name):
         if root_name not in self.current_readonly_metal_parameters:
             return None
         if self.stores_through_member_pointer(target):
@@ -1437,6 +1442,13 @@ class MetalParameterAddressSpaceMixin:
         if self.mutable_const_pointee_pointer_assignment(target, root_name, reason):
             return None
         if self.stores_through_pointer_member(target):
+            return None
+        return reason
+
+    def readonly_metal_parameter_assignment_diagnostic(self, target):
+        root_name = self.assignment_target_root_name(target)
+        reason = self._metal_readonly_parameter_store_reason(target, root_name)
+        if reason is None:
             return None
         return self.refuse_lowering(
             f"parameter store: parameter '{root_name}' is {reason}", "(void)0"

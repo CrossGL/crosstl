@@ -18,9 +18,10 @@ def iter_metal_nodes(root):
         if isinstance(node, dict):
             stack.extend(node.values())
             continue
-        if not hasattr(node, "__dict__") or id(node) in seen:
+        node_id = id(node)
+        if node_id in seen or not hasattr(node, "__dict__"):
             continue
-        seen.add(id(node))
+        seen.add(node_id)
         yield node
         # Read fields after yielding so the caller can still edit this node.
         # Avoid pushing each name, flag and unset field just to pop it again.

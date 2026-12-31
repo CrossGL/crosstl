@@ -11,8 +11,8 @@ CUDA, OpenCL C and Rust programs arrive with ``doubleBitsToLong`` and ``longBits
 names, and few have the operations, so :func:`lower_bit_reinterpretations` turns a call into a call of a helper that
 is written with conversions, shifts, and the packing functions of GLSL 4.60 section 8.4, which every generator
 knows. The first lane is the least significant part, as in GLSL. A function the program defines itself under one of
-these names is left alone, and so is a call whose operand has another type or an unknown one, which is then refused as
-an undeclared function.
+these names keeps its calls. GLSL can define an overload beside the built-in, so its half casts and generic packing
+functions also check the argument against the user declarations before the target widens the operands.
 """
 
 from __future__ import annotations
@@ -22,11 +22,16 @@ import re
 
 from .. import ast as A
 from .helpers import HELPER_MARK, _parse, is_helper
-from .hub_types import HubType, call_name, iter_functions
+from .hub_types import HubType, call_name, iter_functions, type_from_node
 from .rewrite import call, child_slots, clone, get_child, set_child
-from .scoped_walk import ScopedWalker, program_stages
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
-__all__ = ["PREFIX", "helper_definitions", "lower_bit_reinterpretations"]
+__all__ = [
+    "PREFIX",
+    "glsl_bit_reinterpretation",
+    "helper_definitions",
+    "lower_bit_reinterpretations",
+]
 
 PREFIX = "cgl_rule_bits_"
 _MARK = "bit_reinterpretations"
@@ -263,6 +268,8 @@ _GENERIC = {
     "unpack16": 16,
     "unpack32": 32,
 }
+_GLSL_HALF_NAMES = {**{name: name for name in _HALF}, **_ALIASES}
+_GLSL_OVERLOADS = frozenset(_GLSL_HALF_NAMES).union(_GENERIC)
 
 
 def _generic_function(name, operand):
@@ -278,6 +285,22 @@ def _generic_function(name, operand):
         ):
             return function
     return None
+
+
+def glsl_bit_reinterpretation(name, operand):
+    """The half cast or packing function with this exact GLSL signature, before argument conversions."""
+    if name not in _GLSL_OVERLOADS:
+        return None
+    operand = type_from_node(operand)
+    if operand is None:
+        return None
+    if name in _GENERIC:
+        return _generic_function(name, operand)
+    name = _GLSL_HALF_NAMES[name]
+    parameter = _FUNCTIONS[name][0]
+    if name in _LANEWISE:
+        parameter = parameter.with_lanes(operand.lanes)
+    return name if operand == parameter else None
 
 
 def _source(name, lanes, cast_half=False):
@@ -357,12 +380,14 @@ def helper_definitions(needed) -> str:
     return "\n".join(_source(*key) for key in _with_dependencies(needed))
 
 
-def lower_bit_reinterpretations(program, target) -> int:
+def lower_bit_reinterpretations(program, target, source=None) -> int:
     """Rewrite the functions above in place for ``target``; returns how many calls were rewritten."""
     target = str(target or "").lower()
     if target in _KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     walker = _Reinterpretations(program, target)
+    if source in ("opengl", "glsl"):
+        walker.include_glsl_overloads()
     walker.run_program()
     if not walker.needed:
         return 0
@@ -370,7 +395,7 @@ def lower_bit_reinterpretations(program, target) -> int:
     added = []
     for key in _with_dependencies(walker.needed):
         function = clone(
-            _definition(*key, cast_half=walker.widens_half and key[0] in _HALF)
+            _definition(*key, cast_half=walker.uses_half_bitcasts and key[0] in _HALF)
         )
         if function.name not in defined:
             function.annotations[HELPER_MARK] = _MARK
@@ -383,21 +408,52 @@ class _Reinterpretations(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         names = set(_FUNCTIONS) | set(_ALIASES) | set(_GENERIC)
-        self.widens_half = target in ("vulkan", "spirv", "wgsl")
+        self.uses_half_bitcasts = target in (
+            "vulkan",
+            "spirv",
+            "wgsl",
+            "directx",
+            "opengl",
+            "metal",
+            "slang",
+        )
         if target not in _WRITES_LONG_BITS:
             names |= set(_LONG_BITS)
         self.names = names - set(self.scope.functions)
         self.needed: set[tuple[str, int]] = set()
         self.rewritten = 0
+        self.overloads = {}
+
+    def include_glsl_overloads(self):
+        """GLSL may call a user function and an exact built-in overload in one expression."""
+        names = self.scope.functions.keys() & _GLSL_OVERLOADS
+        if not names:
+            return
+        self.names.update(names)
+        self.overloads = {name: set() for name in names}
+        for function in iter_functions(self.program):
+            if function.name in names and len(function.parameters or []) == 1:
+                parameter = parameter_type(function.parameters[0])
+                # Aggregates can never match the scalar or vector operand.
+                # Keep the conservative check for genuinely unknown types.
+                if (
+                    isinstance(parameter, (A.ArrayType, A.MatrixType))
+                    or getattr(parameter, "name", None) in self.scope.structs
+                ):
+                    continue
+                self.overloads[function.name].add(type_from_node(parameter))
 
     def run_program(self):
         for constant in getattr(self.program, "constants", None) or []:
             before = self.needed
             self.needed = set()
             self._walk(constant.value)
-            # A widened half bit cast needs a function even for a constant.
-            # Leave its call for set_computed_constants to move into the entry.
-            if self.widens_half and any(name in _HALF for name, _ in self.needed):
+            # A half bit cast may require a function even for a constant.
+            # Keep the cast helper for set_computed_constants instead of
+            # inlining the numeric packing fallback.
+            if self.uses_half_bitcasts and any(
+                name in _HALF for name, _ in self.needed
+            ):
                 before.update(self.needed)
             else:
                 _expand_helpers(constant)
@@ -416,7 +472,16 @@ class _Reinterpretations(ScopedWalker):
         if name not in self.names or len(node.arguments or []) != 1:
             return
         operand = self.scope.infer(node.arguments[0])
-        if name in _ALIASES:
+        # A user definition with the exact signature takes precedence. With
+        # another overload present, only claim an exact built-in match.
+        overloads = self.overloads.get(name)
+        if overloads is not None:
+            if None in overloads or operand in overloads:
+                return
+            name = glsl_bit_reinterpretation(name, operand)
+            if name is None:
+                return
+        elif name in _ALIASES:
             name = _ALIASES[name]
         elif name in _LONG_BITS:
             name = _LONG_BITS[name]

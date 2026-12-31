@@ -254,10 +254,11 @@ SAME_AS_ARGUMENTS = frozenset(
     }
 )
 # Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
-# the vector functions, the bit fields and the derivatives.
+# the vector functions, the bit fields, the derivatives and WGSL's read behind a barrier.
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {"workgroupUniformLoad"}
     | {f"atomic{name}" for name in ("Load", "Add", "Sub", "Min", "Max", "And", "Or")}
     | {"atomicXor", "atomicExchange", "atomicCompSwap", "atomicCompareExchange"}
     | {
@@ -285,6 +286,15 @@ _VECTOR_RELATIONS = frozenset(
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
 # Reads of a byte-address buffer; the plain ``buffer_load`` reads an element of whatever buffer it names.
 _WORD_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
+_WORD_LOAD_METHODS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
+# ``buffer_load(b, address)`` and ``b.Load(address)`` of one of these read a word.
+_BYTE_BUFFERS = frozenset(
+    {
+        "ByteAddressBuffer",
+        "RWByteAddressBuffer",
+        "RasterizerOrderedByteAddressBuffer",
+    }
+)
 _PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
@@ -778,8 +788,11 @@ class TypeScope:
         return None
 
     def _infer_method(self, access):
-        """The type of a call of ``access``, when it is a method of a ray query."""
+        """The type of a call of ``access``, when it is a method of a ray query or a load of a byte-address buffer."""
         declared = self.node_type(access.object_expr)
+        if _struct_name(declared) in _BYTE_BUFFERS:
+            words = _WORD_LOAD_METHODS.get(access.member)
+            return UINT32.with_lanes(words) if words else None
         if canonical_ray_query_type(str(getattr(declared, "name", ""))) is None:
             return None
         return type_from_name(ray_query_result_type(access.member) or "")
@@ -886,7 +899,10 @@ class TypeScope:
             return texel
         if self._loads_an_element(expr):
             element = self.node_type(expr)
-            return type_from_node(element) if element is not None else None
+            if element is None:
+                kind = _struct_name(self.node_type(expr.arguments[0]))
+                return UINT32 if kind in _BYTE_BUFFERS else None
+            return type_from_node(element)
         if name in _WORD_LOADS and name not in self.functions:
             return UINT32.with_lanes(_WORD_LOADS[name])
         generics = self.generics and self.generics.get(name.partition("<")[0].strip())

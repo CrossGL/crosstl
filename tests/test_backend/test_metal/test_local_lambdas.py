@@ -454,3 +454,33 @@ int last(int x) {
     assert "return go_lambda(x);" in result
     assert "return go_lambda_2(x);" in result
     assert result.count("inline int go_lambda") == 2
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "[=] { return x + 2; }()",
+        "[&](int n) { return n + x; }(2)",
+        "[](int n) { return n + 2; }(x)",
+    ],
+)
+def test_return_can_touch_the_lambda_capture(tmp_path, expression):
+    def translated(gap):
+        return _translate(
+            tmp_path,
+            "int chosen(int x) { return" + gap + expression + "; }"
+            "kernel void run(device int* dst [[buffer(0)]]) { dst[0] = chosen(4); }",
+            "metal",
+        )
+
+    expected = translated(" ")
+    assert "return invoked_lambda(" in expected
+    assert translated("") == expected
+
+
+def test_spaced_array_initializers_are_not_lambda_captures():
+    from crosstl.backend.Metal.local_lambdas import _lambda_expressions
+
+    source = "int a [2] {1, 2}; int myreturn [1] {3}; int b[2] [1] {{1}, {2}}; return  [=]{ return a[0]; }();"
+    expressions = list(_lambda_expressions(source, source))
+    assert [item.start for item in expressions] == [source.index("[=]")]

@@ -17,6 +17,8 @@ __all__ = [
     "argument_condition",
     "argument_condition_names",
     "drop_argument_conditions",
+    "keep_argument_condition",
+    "never_together",
 ]
 
 _ATTRIBUTE = "function_constant"
@@ -31,6 +33,21 @@ def argument_condition(parameter) -> str | None:
         if str(attribute.name).lower() == _ATTRIBUTE and len(arguments) == 1:
             return getattr(arguments[0], "name", None)
     return (getattr(parameter, "annotations", None) or {}).get(_PARAMETER_ANNOTATION)
+
+
+def keep_argument_condition(parameter, declaration) -> None:
+    """Record on ``declaration``, which takes the place of ``parameter``, the constant that it is only there with."""
+    condition = argument_condition(parameter)
+    if condition is not None:
+        declaration.add_annotation(_PARAMETER_ANNOTATION, condition)
+
+
+def never_together(first, second) -> bool:
+    """Whether two entry arguments may name one index: each is there only with a function constant.
+
+    A program gives such a pair constants that are never both true, as Metal asks of a pipeline.
+    """
+    return bool(argument_condition(first) and argument_condition(second))
 
 
 def argument_condition_names(function) -> set:

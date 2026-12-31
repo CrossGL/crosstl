@@ -583,9 +583,14 @@ def validate_pointer_reinterpretation_target(ast, target):
     }
     seen = set()
     unsupported = []
+    path = []
 
-    def walk(value, parent=None, grandparent=None, function=None, ancestors=()):
-        if value is None or isinstance(value, (str, int, float, bool)):
+    def walk(value, parent=None, grandparent=None, function=None):
+        if (
+            value is None
+            or isinstance(value, (str, int, float, bool))
+            or (type(value) is list and not value)
+        ):
             return
         value_id = id(value)
         if value_id in seen:
@@ -600,7 +605,7 @@ def validate_pointer_reinterpretation_target(ast, target):
                 value.target_type, "address_space", None
             ):
                 # The generator checks the cast again once it knows which memory the pointer designates.
-                return walk(value.expression, value, parent, function, ancestors)
+                return walk(value.expression, value, parent, function)
             if target == "metal":
                 local_contract = _metal_local_single_field_read_contract(
                     value,
@@ -610,6 +615,9 @@ def validate_pointer_reinterpretation_target(ast, target):
                     structs_by_name,
                 )
                 if local_contract is None:
+                    # Only a storage view needs its parent and the next
+                    # few ancestors, nearest first, to check for writes.
+                    ancestors = tuple(reversed(path[-(_VIEW_USE_ANCESTOR_DEPTH + 1) :]))
                     storage_contract = _metal_storage_pointer_reinterpret_contract(
                         value, structs_by_name, parent, grandparent, ancestors
                     )
@@ -627,17 +635,25 @@ def validate_pointer_reinterpretation_target(ast, target):
             children = value.values()
         elif isinstance(value, (list, tuple, set)):
             children = value
-        elif hasattr(value, "__dict__"):
-            children = (
-                child
-                for key, child in vars(value).items()
-                if key not in {"parent", "annotations"}
-            )
         else:
+            # Preserve field order, including extension fields. Most nodes
+            # also hold unset fields or text which cannot contain a view.
+            fields = getattr(value, "__dict__", None)
+            if fields is not None:
+                path.append(value)
+                for key, child in fields.items():
+                    if (
+                        child is not None
+                        and type(child) is not str
+                        and key not in {"parent", "annotations"}
+                    ):
+                        walk(child, value, parent, function)
+                path.pop()
             return
-        child_ancestors = (value, *ancestors[:_VIEW_USE_ANCESTOR_DEPTH])
+        path.append(value)
         for child in children:
-            walk(child, value, parent, function, child_ancestors)
+            walk(child, value, parent, function)
+        path.pop()
 
     walk(ast)
     if not unsupported:

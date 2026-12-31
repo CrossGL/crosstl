@@ -951,7 +951,7 @@ def run_pair(
             feature.language == source
             and partner.language == target
             and stage == feature.stage
-            and execution.gles_viewport_pairs.accepts(checked, partner)
+            and execution.gles_vulkan_pairs.accepts(checked, partner)
         ):
             return replace(checked, sources=(probe.source, translated))
         if (

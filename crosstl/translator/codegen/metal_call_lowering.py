@@ -17,6 +17,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.argument_conditions import argument_condition
 from .array_utils import split_array_type_suffix
 from .buffer_length import BufferLengthUnsupportedError
 from .generic_function_utils import (
@@ -1274,15 +1275,24 @@ class MetalCallLoweringMixin:
     def validate_stage_parameter_resource_bindings(self, parameters, func_name=None):
         used_bindings = {}
         self.reserve_global_parameter_resource_bindings(used_bindings, func_name)
-        for parameter in parameters or []:
+        # Two parameters that are each there only with a function constant may name one index: a program gives such a
+        # pair constants that are never both true. Each still needs an index no other parameter always holds.
+        ordered = sorted(
+            parameters or [],
+            key=lambda parameter: argument_condition(parameter) is not None,
+        )
+        for parameter in ordered:
             metadata = self.parameter_resource_binding_metadata(
                 self.parameter_raw_type(parameter), parameter
             )
             if metadata is None:
                 continue
+            taken = used_bindings
+            if argument_condition(parameter) is not None:
+                taken = {space: list(held) for space, held in used_bindings.items()}
             namespace, binding, resource_count, name = metadata
             self.reserve_resource_binding_range(
-                used_bindings,
+                taken,
                 "Metal",
                 namespace,
                 binding,

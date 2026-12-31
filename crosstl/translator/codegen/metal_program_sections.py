@@ -50,6 +50,7 @@ from .metal_integer_sign import (
     emit_metal_integer_sign_helpers,
 )
 from .metal_library_structs import takes_swift_ui_layers
+from .metal_optional_members import member_condition_constants
 from .metal_post_tessellation import post_tessellation_plan
 from .metal_safe_math import (
     METAL_SAFE_MATH_PRAGMA,
@@ -146,6 +147,7 @@ class MetalProgramSectionMixin:
         )
         code += self.generate_constants(ast, leading_constants)
         code += self.generate_metal_builtin_limit_fallbacks(ast, all_functions)
+        code += self.render_metal_member_conditions(structs, global_vars)
         code += self.generate_metal_struct_declarations(structs)
         code += self.generate_constants(
             ast, struct_dependent_constants, include_function_constants=False
@@ -158,6 +160,15 @@ class MetalProgramSectionMixin:
             self.generic_enum_specializations
         )
         return code
+
+    def render_metal_member_conditions(self, structs, global_vars):
+        """Declare the computed constants that decide whether a structure has a member, ahead of the structures."""
+        constants = member_condition_constants(structs, global_vars)
+        self.metal_member_condition_ids = frozenset(map(id, constants))
+        emission = MetalGlobalEmission("", {}, {})
+        for node in constants:
+            self.declare_metal_program_scope_variable(emission, node)
+        return emission.code
 
     def render_metal_program_scope_variables(
         self,
@@ -183,7 +194,8 @@ class MetalProgramSectionMixin:
             source_resource_bindings,
         )
         for node in global_vars:
-            self.declare_metal_program_scope_variable(emission, node)
+            if id(node) not in self.metal_member_condition_ids:
+                self.declare_metal_program_scope_variable(emission, node)
         code = emission.code
         return code
 

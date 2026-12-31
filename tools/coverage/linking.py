@@ -481,10 +481,10 @@ def _serve(request: Path, answers: Path) -> int:
                 out.flush()
                 continue
             extension = job.get("extension")
-            if "es_viewport" in job:
-                from . import gles_viewport_pairs
+            if "es_vulkan" in job:
+                from . import gles_vulkan_pairs
 
-                reply = gles_viewport_pairs.capture(context, api, job)
+                reply = gles_vulkan_pairs.capture(context, api, job)
                 out.write(json.dumps({"id": job["id"], **reply}) + "\n")
                 out.flush()
                 continue

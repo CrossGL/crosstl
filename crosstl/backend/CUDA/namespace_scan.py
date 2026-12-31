@@ -323,6 +323,9 @@ class NamespaceScan:
         if kind == "LBRACE":
             block_path = path
             for name in names:
+                # A C++17 nested definition also declares each enclosing namespace.
+                if block_path != path:
+                    self.namespaces.add(block_path)
                 outer, block_path = block_path, joined_path(block_path, name)
                 if name in inline:
                     entry = [block_path, offset, len(self.significant)]

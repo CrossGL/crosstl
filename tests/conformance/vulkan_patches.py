@@ -16,7 +16,7 @@ void main() {
 """
 
 
-def control(*, hull_modes=False, domain="triangles"):
+def control(*, hull_modes=False, domain="triangles", single_first=False):
     """HLSL and Slang specify partitioning and triangle winding on the hull stage."""
     # Supply SpacingEqual (1) and VertexOrderCcw (5) on the fixture only.
     layouts = (
@@ -27,7 +27,12 @@ spirv_execution_mode(5);
         if hull_modes
         else ""
     )
+    if single_first and domain != "isolines":
+        raise ValueError("Only isolines can vary line count")
     if domain != "triangles":
+        # Two lines on every patch cannot expose a shader that exchanges
+        # their Y coordinates because the reader slots them by their values.
+        lines = "(i == 1.0 ? 1.0 : 2.0)" if single_first else "2.0"
         corners = {"quads": 4, "isolines": 2}[domain]
         # Always read the first of the three supplied points. A fourth quad
         # corner is generated here, never loaded from the preceding stage.
@@ -39,7 +44,7 @@ void main() {{
     float i = supplied[0].x + float(gl_InvocationID);
     position[gl_InvocationID] = vec4(i, i*i, 37.0 - 2.0*i, 1.0 + i*i*i);
     if (gl_InvocationID == 0) {{
-        gl_TessLevelOuter[0] = {2.0 if domain == "isolines" else 1.0};
+        gl_TessLevelOuter[0] = {lines if domain == "isolines" else 1.0};
         gl_TessLevelOuter[1] = 1.0;
         gl_TessLevelOuter[2] = 1.0;
         gl_TessLevelOuter[3] = 1.0;
@@ -158,8 +163,21 @@ void main() {{
 """
 
 
-def expected(*, levels=False, clockwise=False, domain="triangles", points=False):
+def _point(i):
+    return i, i * i, 13 - 2 * i, 1 + i**3
+
+
+def expected(
+    *,
+    levels=False,
+    clockwise=False,
+    domain="triangles",
+    points=False,
+    single_first=False,
+):
     """Predict lavapipe's ordered corners, patch IDs and guards."""
+    if single_first and domain != "isolines":
+        raise ValueError("Only isolines can vary line count")
     if points and (domain != "triangles" or levels or clockwise):
         raise ValueError("The point fixture requires the standard triangle patch")
     if domain != "triangles":
@@ -169,15 +187,14 @@ def expected(*, levels=False, clockwise=False, domain="triangles", points=False)
             if domain == "quads":
                 rows.extend(((1, 2, 3, patch), guard, guard, (0, 2, 1, patch)))
             elif domain == "isolines":
-                rows.extend(((0, 1, -1, patch), (2, 3, -1, patch), guard, guard))
+                second = guard if single_first and patch == 0 else (2, 3, -1, patch)
+                rows.extend(((0, 1, -1, patch), second, guard, guard))
             else:
                 raise ValueError("Unknown patch domain")
         return [word for pixel in rows for word in pixel]
     pixels = []
     for start in range(1, 13, 3):
-        a, b, c = (
-            (i, i * i, 13 - 2 * i, 1 + i * i * i) for i in range(start, start + 3)
-        )
+        a, b, c = (_point(i) for i in range(start, start + 3))
         if levels:
             base = tuple(x * 0.25 + y * 0.75 for x, y in zip(a, b))
             a, b, c = base, base, tuple(x + y for x, y in zip(base, c))
@@ -217,7 +234,15 @@ void main() {{
 """
 
 
-def control_expected(*, patch_vertices):
+def control_expected(*, patch_vertices, input_points=3):
     """Scale the three active pixels on each row, retaining every guard."""
-    scale = 3 if patch_vertices else 2
-    return [x * scale if i % 16 < 12 else x for i, x in enumerate(expected())]
+    if input_points not in (3, 32):
+        raise ValueError("Unsupported input patch size")
+    scale = input_points if patch_vertices else 2
+    pixels = []
+    for patch in range(4):
+        start = 1 + input_points * patch
+        for i in (start + 1, start, start + 2):
+            pixels.extend(scale * x for x in _point(i))
+        pixels.extend((-11, -12, -13, -14))
+    return pixels

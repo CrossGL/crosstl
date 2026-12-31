@@ -40,9 +40,27 @@ _COMPARISON_TESTS = (
     "all(eq)",
     "ne.x",
     "all(ne)",
+    # These components are false on all probe inputs. Read them directly
+    # as well, so a reduction cannot hide a wrong result in one component.
+    "ge.y",
+    "gt.y",
+    "le.y",
+    "ne.y",
 )
 _LOGIC_SETUP = "$bvec2 b = $bvec2(fin[i] < 0.0, iin[i] > 2);\n$bvec2 c = $bvec2((iin[i] & 1) == 0, true);\n"
-_LOGIC_TESTS = ("n.x", "n.y", "e.x", "all(e)", "any(d)", "d.y", "any(!c)")
+# all(e) can hide e.y, and any(d) can hide d.x. Equality and inequality
+# must be complements, so the last two tests leave the original mask intact.
+_LOGIC_TESTS = (
+    "n.x",
+    "n.y",
+    "e.x",
+    "all(e)",
+    "any(d)",
+    "d.y",
+    "any(!c)",
+    "e.y == d.y",
+    "d.x == e.x",
+)
 _CONVERSION_SUM = (
     "float(j.x + j.y * 2) + g.x * 4.0 + g.y * 8.0 + float(u.x * 16u + u.y * 32u)"
 )
@@ -195,11 +213,17 @@ _MOJO_NAMES = {
     "lt.x": "lt[0]",
     "lt.y": "lt[1]",
     "gt.x": "gt[0]",
+    "ge.y": "ge[1]",
+    "gt.y": "gt[1]",
+    "le.y": "le[1]",
+    "ne.y": "ne[1]",
     "ne.x": "ne[0]",
     "any(ge)": "ge.reduce_or()",
     "any(le)": "le.reduce_or()",
     "all(eq)": "eq.reduce_and()",
     "all(ne)": "ne.reduce_and()",
+    "e.y == d.y": "e[1] == d[1]",
+    "d.x == e.x": "d[0] == e[0]",
     "n.x": "n[0]",
     "n.y": "n[1]",
     "e.x": "e[0]",

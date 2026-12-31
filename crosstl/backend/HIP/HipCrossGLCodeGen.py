@@ -1631,7 +1631,9 @@ class HipToCrossGLConverter(
                             value_params.append((param_type, len(params)))
                             params.append(f"{param_type} {output_name}")
 
-            kernel_name = self.format_function_declaration_name(kernel.name)
+            kernel_name = self.format_function_declaration_name(
+                kernel.name, kernel=True
+            )
             self.emit(f"fn {kernel_name}(")
             self.indent_level += 1
             layouts = getattr(self, "emitted_buffer_layouts", None)
@@ -1936,7 +1938,7 @@ class HipToCrossGLConverter(
                 f"{partner} : WaveGetLaneIndex()))"
             )
 
-        if function_name == "__ballot":
+        if function_name in {"__ballot", "__ballot64"}:
             if len(args) != 1 or not is_repeatable(args[0]):
                 return self.format_unsupported_hip_warp_intrinsic(function_name, args)
             return ballot_mask(self.format_wave_predicate(args[0]))

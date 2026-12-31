@@ -29,6 +29,7 @@ from dataclasses import replace
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .bfloat16 import bfloat16_type
+from .declaration_scopes import declared_names
 from .enum_values import enum_values, scalar_enums
 from .function_name_collisions import _declared_names
 from .hub_types import (
@@ -43,6 +44,7 @@ from .hub_types import (
     type_from_node,
 )
 from .match_statements import spelling
+from .resource_shadows import _is_image
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 from .sized_enums import enum_number_type
 
@@ -53,6 +55,7 @@ __all__ = [
     "fitting_overloads",
     "rename_array_overloads",
     "rename_enum_overloads",
+    "rename_image_overloads",
     "rename_overloaded_functions",
     "rename_pointer_overloads",
     "rename_reference_overloads",
@@ -71,6 +74,20 @@ _ENUM_TARGETS = frozenset({"", "cgl", "crossgl", "cuda"})
 # Their functions take pointers, and their compilers choose between them.
 _POINTER_TARGETS = _ENUM_TARGETS | {"hip"}
 _ARRAY_TARGETS = _ENUM_TARGETS - {"cuda"}
+_IMAGE_TARGETS = frozenset(
+    {
+        "opengl",
+        "glsl",
+        "gles",
+        "essl",
+        "webgl",
+        "directx",
+        "hlsl",
+        "metal",
+        "vulkan",
+        "spirv",
+    }
+)
 _INLINES_REFERENCES = frozenset({"spirv", "vulkan"})
 _WRITTEN = frozenset({"inout", "out"})
 _NUMBER_OPERATORS = frozenset("+ - * / % & | ^ << >>".split())
@@ -222,6 +239,36 @@ def rename_array_overloads(program, target, source=None) -> int:
     )
 
 
+def rename_image_overloads(program, target, source=None) -> int:
+    """Separate storage image overloads before the generator infers access by function name."""
+    if target not in _IMAGE_TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    groups = {}
+    # Resolve only names that identify one helper group throughout the shader.
+    # Entry point names belong to the host interface.
+    stages = program_stages(program)
+    seen = {getattr(stage.entry_point, "name", None) for stage in stages}
+    scopes = [program.functions, *(stage.local_functions for stage in stages)]
+    for functions in scopes:
+        names = {f.name for f in functions or () if isinstance(f, A.FunctionNode)}
+        for name in names & seen:
+            groups.pop(name, None)
+        for name, group in _overloads(functions or ()).items():
+            if name not in seen and any(
+                _is_image(parameter_type(p)) for f in group for p in f.parameters or ()
+            ):
+                groups[name] = group
+        seen.update(names)
+    if not groups:
+        return 0
+    taken = _declared_names(program) | declared_names(program)
+    resolver = _LenientResolver(program, target, groups, taken)
+    resolver.scope.enumerations = ({}, {})
+    resolver.scope.promotes_unsigned = source in _CPP_SOURCES
+    resolver.run_program()
+    return resolver.rename()
+
+
 def _differs_in_arrays(group):
     """Whether two of several functions with as many parameters take different arrays at one place."""
     arrays = {}
@@ -233,8 +280,8 @@ def _differs_in_arrays(group):
 
 
 def rename_wide_overloads(program, target) -> int:
-    """Give overloads their own names where a 64-bit integer's sign tells them apart, which WGSL's pairs do not have."""
-    if target != "wgsl" or not isinstance(program, A.ShaderNode):
+    """Give overloads their own names where a 64-bit integer's sign tells them apart, which a pair of words lacks."""
+    if target not in {"gles", "wgsl"} or not isinstance(program, A.ShaderNode):
         return 0
     return _rename_overloads(program, target, wanted=_differs_in_wide_sign)
 

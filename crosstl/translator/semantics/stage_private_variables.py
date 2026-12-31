@@ -39,7 +39,7 @@ from .computed_constants import (
     functions_without_constants,
     passes_a_built_array,
 )
-from .hub_types import call_name, iter_functions
+from .hub_types import call_name, iter_functions, type_from_name
 from .rewrite import child_slots, get_child
 from .static_locals import (
     _constant_names,
@@ -482,6 +482,10 @@ def _is_value_type(type_node, structs, aliases, visiting):
         visiting = visiting | {type_node.name}
         struct = structs.get(type_node.name)
         if struct is None:
+            if type_node.name not in aliases:
+                # Explicit-width vectors such as f16vec2 arrive as named types.
+                value = type_from_name(type_node.name)
+                return value is not None and value.lanes > 1
             aliased = _aliased_type(type_node, aliases)
             return aliased is not None and _is_value_type(
                 aliased, structs, aliases, visiting

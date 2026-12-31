@@ -7,11 +7,11 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.typed_template_calls import instantiate_typed_calls
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_copies import _translate
@@ -70,10 +70,13 @@ def test_an_explicit_template_argument(tmp_path, suffix):
         "return scale * activation(x + 1.0);",
     ],
 )
-def test_an_actual_double_is_not_discarded(tmp_path, suffix, replacement):
+def test_an_actual_double_is_computed(tmp_path, suffix, replacement):
     source = SOURCE.replace("return scale * activation(x);", replacement)
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, source)
+    code = _translate(tmp_path, suffix, source)
+    assert has_no_double(code) and "cgl_double_mul(" in code
+    src = [1.0, -0.1, -3.7, 0.0, -1e-30, 2.5]
+    buffers = [("f", src), ("f", [0.3, 0.7, 1.0, 2.0, -5.5, 1.0]), ("f", [9.0] * 7)]
+    assert_same_values(tmp_path, source, buffers, 6, "." + suffix)
 
 
 def _example(kind):
@@ -131,14 +134,14 @@ def test_execute_transitive_overload_on_vulkan(tmp_path, suffix, language):
 @pytest.mark.parametrize(
     "source,target,uses_types,expected",
     [
-        ("cuda", "metal", True, 2),
-        ("hip", "metal", True, 2),
+        ("cuda", "metal", True, 3),
+        ("hip", "metal", True, 3),
         ("cuda", "metal", False, 0),
-        ("cgl", "metal", True, 0),
+        ("cgl", "metal", True, 3),
         ("cuda", "opengl", True, 0),
     ],
 )
-def test_only_templates_reaching_a_metal_overload_need_instances(
+def test_templates_beside_doubles_need_instances_in_metal(
     source, target, uses_types, expected
 ):
     shader = """
@@ -161,4 +164,5 @@ def test_only_templates_reaching_a_metal_overload_need_instances(
     program = Parser(Lexer(shader).get_tokens()).parse()
     assert instantiate_typed_calls(program, source, target, uses_types) == expected
     remaining = {f.name for f in program.functions if f.generic_params}
-    assert remaining == ({"untouched"} if expected else {"inner", "outer", "untouched"})
+    # Metal computes doubles in integers, so the type of every value beside one must be known.
+    assert remaining == (set() if expected else {"inner", "outer", "untouched"})

@@ -111,13 +111,17 @@ def run(program, report, entry_point=None) -> None:
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target, source=report.source)
     lower_integer_dots(program, report.target)
-    lower_packed_functions(program, report.target)
+    if report.may_use(("f32tof16_",)):
+        lower_packed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
     # An exported OpenCL call such as native_exp10 can already have become exp10.
     if report.may_use_part(*METAL_MATH_SPELLINGS):
         lower_metal_math_spellings(program, report.target)
-    lower_powi_calls(program, report.target)
-    lower_float_relations(program, report.target)
+    # The pass also diagnoses declarations with the reserved cgl_rule_powi_ prefix.
+    if report.may_use_part("powi"):
+        lower_powi_calls(program, report.target)
+    if report.may_use(("isordered", "isunordered", "isnormal")):
+        lower_float_relations(program, report.target)
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
@@ -140,13 +144,16 @@ def run(program, report, entry_point=None) -> None:
     repeat_scalar_stores(program, report.target)
     ask_host_about_buffers(program, report.target)
     store_aggregate_calls(program, report.target)
-    lower_aggregate_equality(program, report.target)
+    compared = lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
     lower_vector_selections(program, report.target, report.source)
-    lower_boolean_reductions(program, report.target)
+    # Matrix and aggregate comparisons can introduce reductions of vector comparisons.
+    matrices = report.may_use_part(*MATRIX_TYPE_WORDS)
+    if compared or matrices or report.may_use(("any", "all")):
+        lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
     fold_wrapped_constants(program, report.target)
-    if report.may_use_part(*MATRIX_TYPE_WORDS):
+    if matrices:
         convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)

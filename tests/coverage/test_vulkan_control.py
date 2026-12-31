@@ -287,3 +287,52 @@ def test_control_copy_requires_exactly_three_supplied_points():
     ):
         with pytest.raises(IndirectOutput):
             vulkan_control.entry(broken, CONTROL, "rust")
+
+
+@pytest.mark.parametrize("source", ["glsl", "spirv"])
+@pytest.mark.parametrize("name", [CONTROL, vulkan_control.VERTICES])
+def test_full_patch_is_specific_to_rust_pairs(source, name):
+    row = Result(
+        construct_feature(source, name),
+        PAIR,
+        "supported",
+        sources=("native", "generated"),
+        into="rust",
+        partner_target=rustgpu.CONTROL_CORE,
+    )
+    assert vulkan_draws.accepts(row)
+    assert vulkan_control.input_points(row) == 32
+    for other in (
+        replace(row, into="glsl", partner_target=""),
+        replace(row, partner_target=""),
+        replace(
+            row, feature=construct_feature("rust", name), into="", direction="output"
+        ),
+    ):
+        assert vulkan_control.input_points(other) == 3
+
+
+def test_both_halves_must_declare_a_full_patch_before_wide_reads():
+    upper = _MODULE.replace("%max =", "%last = OpConstant %int 31\n%max =").replace(
+        "%input %lane", "%input %last"
+    )
+    copied = _rust_copy("%max")
+    for assembly, language in ((upper, "glsl"), (copied, "rust")):
+        assert (
+            vulkan_control.entry(assembly, CONTROL, language, supplied=32) == "control"
+        )
+        with pytest.raises(IndirectOutput):
+            vulkan_control.entry(assembly, CONTROL, language)
+    with pytest.raises(InterfaceChanged):
+        vulkan_control.entry(_rust_copy("%three"), CONTROL, "rust", supplied=32)
+    with pytest.raises(IndirectOutput):
+        vulkan_control.entry(
+            upper.replace("%input %last", "%input %max"), CONTROL, "spirv", supplied=32
+        )
+    with pytest.raises(IndirectOutput):
+        vulkan_control.entry(
+            copied.replace("%position %lane", "%position %three"),
+            CONTROL,
+            "rust",
+            supplied=32,
+        )

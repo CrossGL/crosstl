@@ -305,7 +305,7 @@ def test_parse_main_returning_stage_struct_infers_stage_from_member_semantics():
     assert helper_ast.functions[0].qualifier is None
 
 
-def test_parse_main_scalar_input_output_struct_keeps_helper_signature():
+def test_parse_main_that_writes_a_position_through_a_struct_is_a_vertex_entry():
     ast = parse_code(textwrap.dedent("""
             struct VertexOut {
                 float4 position : SV_POSITION;
@@ -322,8 +322,8 @@ def test_parse_main_scalar_input_output_struct_keeps_helper_signature():
 
     main = ast.functions[0]
 
-    assert main.qualifier is None
-    assert main.qualifiers == []
+    assert main.qualifier == "vertex"
+    assert [parameter.name for parameter in main.params] == ["position", "outputVertex"]
 
 
 def test_parse_brace_initializer_declarations():

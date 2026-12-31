@@ -189,8 +189,11 @@ def test_alias_carrying_a_qualifier_is_left_to_the_generators():
     assert "scratch" in [v.name for v in stage.local_variables]
 
 
-def test_alias_of_an_opaque_type_is_left_to_the_generators():
+@pytest.mark.parametrize("name", ["real", "f16vec2"])
+def test_alias_of_an_opaque_type_is_left_to_the_generators(name):
     program = _parse(
-        PROGRAM_ALIAS.replace("typedef float real;", "typedef sampler2D real;")
+        PROGRAM_ALIAS.replace("typedef float real;", "typedef sampler2D real;").replace(
+            "real", name
+        )
     )
     assert hoist_stage_private_variables(program, "opengl") == 0
