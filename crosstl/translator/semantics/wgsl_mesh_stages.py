@@ -248,6 +248,21 @@ class _MeshStage:
             for parameter in self.entry.parameters
             if id(parameter) not in outputs
         ]
+        # Naga uses the lane index both to initialize the workgroup output and
+        # to export the mesh. Give both paths the same input. Otherwise each
+        # can introduce its own LocalInvocationIndex in the SPIR-V interface.
+        if not any(
+            _names(parameter)
+            & {"sv_groupindex", "gl_localinvocationindex", "local_invocation_index"}
+            for parameter in self.entry.parameters
+        ):
+            self.entry.parameters.append(
+                A.ParameterNode(
+                    self.fresh("mesh_index"),
+                    A.PrimitiveType("uint"),
+                    attributes=[_attribute("SV_GroupIndex")],
+                )
+            )
         return self.locations
 
     def elements(self, role):
