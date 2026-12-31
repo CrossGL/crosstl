@@ -414,7 +414,8 @@ class MetalStructSpecializationMixin:
 
         Keys match ``_find_explicit_struct_specialization_keys``. Each value
         holds the ``template <> struct Name<...>`` header span, its class key
-        and whether the body declares member functions.
+        and whether the body declares members of an object: functions or data
+        that is not static.
         """
         definitions: Dict[
             Tuple[str, Tuple[str, ...]], Tuple[Tuple[int, int], str, bool]
@@ -460,18 +461,24 @@ class MetalStructSpecializationMixin:
             key = self._struct_specialization_comparison_key(name, canonical_arguments)
             probe = f"struct __crossgl_explicit_probe {code[body_start:body_end + 1]};"
             structs = self._find_concrete_struct_definitions(probe)
-            has_methods = bool(
+            has_members = bool(
                 structs
                 and (
                     structs[0].methods
                     or structs[0].template_methods
                     or structs[0].has_operator_call
+                    or structs[0].data_member_names
+                    - {
+                        member.name
+                        for member in structs[0].data_members
+                        if "static" in member.type_text.split()
+                    }
                 )
             )
             definitions[key] = (
                 (match.start(), angle_end + 1),
                 match.group("keyword"),
-                has_methods,
+                has_members,
             )
         return definitions
 
@@ -484,14 +491,16 @@ class MetalStructSpecializationMixin:
         ],
         materialized_names: Dict[Tuple[str, Tuple[str, ...]], str],
     ) -> Optional[str]:
-        """Give referenced method-bearing explicit specializations concrete names.
+        """Give referenced explicit specializations concrete names.
 
         Member calls lower through a concrete receiver struct, but a full
         explicit specialization such as ``template <> struct CumProd<bool>``
         keeps its template header, so ``CumProd<bool> op; op.simd_scan(x)`` has
-        no receiver to resolve. Renaming the definition in place keeps its
-        declaration order and body. Data-only specializations (``Limits<bool>``)
-        keep their existing static-member path unchanged.
+        no receiver to resolve, and an object of a specialization with data of
+        its own would get the primary template's members. Renaming the
+        definition in place keeps its declaration order and body.
+        Specializations that hold constants only (``Limits<bool>``) keep their
+        existing static-member path unchanged.
         """
         if not references:
             return None
@@ -516,7 +525,7 @@ class MetalStructSpecializationMixin:
                     concrete += "_"
                 reserved.add(concrete)
                 renamed[key] = (concrete, specialization_key)
-                header_span, keyword, _has_methods = definition
+                header_span, keyword, _has_members = definition
                 replacements.append(
                     (header_span[0], header_span[1], f"{keyword} {concrete}")
                 )

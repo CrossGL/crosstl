@@ -27,6 +27,7 @@ from ..ast import (
     StructNode,
     VariableNode,
 )
+from .metal_nodes import iter_metal_nodes as _iter_nodes
 
 # Every name in this set fails to compile as a Metal parameter or variable
 # name (checked with the macOS Metal compiler); the spellings that GLSL and
@@ -143,29 +144,6 @@ METAL_MACRO_NAMES = frozenset(
 )
 # What a program cannot declare in Metal under its own name.
 METAL_UNDECLARABLE_NAMES = METAL_KEYWORD_IDENTIFIERS | METAL_MACRO_NAMES
-
-
-def _iter_nodes(root):
-    """Yield every AST node reachable from ``root`` once, iteratively."""
-    seen = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node is None or isinstance(node, (str, int, float, bool)):
-            continue
-        if isinstance(node, (list, tuple, set)):
-            stack.extend(node)
-            continue
-        if isinstance(node, dict):
-            stack.extend(node.values())
-            continue
-        if not hasattr(node, "__dict__") or id(node) in seen:
-            continue
-        seen.add(id(node))
-        yield node
-        for key, value in vars(node).items():
-            if key not in {"parent", "annotations"}:
-                stack.append(value)
 
 
 def _keyword_parameter_names(function):

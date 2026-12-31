@@ -25,6 +25,7 @@ from . import (
     opencl_fp64,
     opencl_groups,
     opencl_image_queries,
+    opencl_image_texels,
     opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
@@ -65,6 +66,7 @@ _REINDEX = re.compile(
     r"(?:\bi\s*(?:[+*/%|&^-]?=(?!=)|<<=|>>=|\+\+|--)|(?:\+\+|--|&)\s*i\b)"
 )
 _GUARD_WORDS = 8
+_IMAGES = (opencl_image_queries, opencl_image_texels)
 _SCALAR_CHECKS = (
     opencl_bitcasts,
     opencl_conversions,
@@ -77,7 +79,7 @@ _SCALAR_CHECKS = (
 )
 
 
-def _interface(source: str, *, require_store: bool = True):
+def _interface(source: str, *, require_store: bool = True, name=""):
     kernel = _KERNEL.fullmatch(source)
     if not kernel:
         return None
@@ -86,9 +88,9 @@ def _interface(source: str, *, require_store: bool = True):
     names = tuple(_INPUTS.get(p) for p in parameters[:-1])
     if not output or not names or None in names or len(set(names)) != len(names):
         return None
-    body = kernel[3]
+    body = scalar_operators.block_stores(kernel[3], name)
     if (
-        (require_store and "outp[i] = " not in body)
+        (require_store and "outp[i] = " not in kernel[3])
         or _REINDEX.search(body)
         or _BUFFER.search(_INDEX.sub("", body))
     ):
@@ -106,7 +108,7 @@ def scalar_check(name, group):
 
 def _layout_and_entry(native: str, translated: str, feature: Feature | None):
     """Recognize two-word outputs only for the matching scalar operation."""
-    layout = _interface(native)
+    layout = _interface(native, name=feature.name if feature else "")
     if feature and opencl_results.checked(feature.name, feature.group):
         if not opencl_results.accepts(feature) or layout != (("fin",), "float2"):
             return None, translated
@@ -175,7 +177,7 @@ def output_difference(
 
 def exact_words(name, group):
     """A direct comparison that verifies more than one word per work item."""
-    for check in (opencl_float_vectors, opencl_fp64, opencl_image_queries):
+    for check in (opencl_float_vectors, opencl_fp64, *_IMAGES):
         if check.checked(name, group):
             return check
     return None
@@ -225,7 +227,9 @@ def accepts(result: Result) -> bool:
             return False
         translated = check.entry(translated)
     # A missing translated store leaves a measurable sentinel in each unwritten lane.
-    return layout is not None and layout == _interface(translated, require_store=False)
+    return layout is not None and layout == _interface(
+        translated, require_store=False, name=f.name
+    )
 
 
 def _input(name, group, buffer):
@@ -283,20 +287,53 @@ def _kernel(queue, source):
 
 
 def _dispatch(
-    queue, source, inputs, initial, local_size=1, *, grid=None, by_value=None
+    queue,
+    source,
+    inputs,
+    initial,
+    local_size=1,
+    *,
+    grid=None,
+    by_value=None,
+    order=None,
 ):
-    import numpy as np
-    import pyopencl as cl
-
     from . import execution
+
+    output, buffers = _prepare_buffers(queue, inputs, initial)
+    kernel = _kernel(queue, source)
+    global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
+    arguments = buffers if by_value is None else [*buffers, by_value]
+    if order is not None:
+        # Kernel arguments follow source declarations. Keep readbacks and
+        # guards in binding order, including when the output comes first.
+        if by_value is not None or sorted(order) != list(range(len(buffers))):
+            raise ValueError("Unexpected OpenCL buffer argument order")
+        arguments = [buffers[slot] for slot in order]
+    kernel(queue, global_shape, local_shape, *arguments)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _run_buffers(queue, kernel, inputs, initial, grid, *, prefix=(), suffix=()):
+    """Launch with the image arguments on the declared side of the buffers."""
+    output, buffers = _prepare_buffers(queue, inputs, initial)
+    kernel(queue, *grid, *prefix, *buffers, *suffix)
+    return _read_buffers(queue, inputs, initial, output, buffers)
+
+
+def _prepare_buffers(queue, inputs, initial):
+    import pyopencl as cl
 
     output = initial.copy()
     flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
     buffers = [cl.Buffer(queue.context, flags, hostbuf=v) for v in [*inputs, output]]
-    kernel = _kernel(queue, source)
-    global_shape, local_shape = grid or ((execution.THREADS,), (local_size,))
-    arguments = buffers if by_value is None else [*buffers, by_value]
-    kernel(queue, global_shape, local_shape, *arguments)
+    return output, buffers
+
+
+def _read_buffers(queue, inputs, initial, output, buffers):
+    """Read the full output and check every input and trailing guard."""
+    import numpy as np
+    import pyopencl as cl
+
     cl.enqueue_copy(queue, output, buffers[-1]).wait()
     for data, buf in zip(inputs, buffers[:-1]):
         after = np.empty_like(data)
@@ -308,7 +345,7 @@ def _dispatch(
     return output[:-_GUARD_WORDS]
 
 
-def _compare(queue, name, group, sources, started):
+def _compare(queue, name, group, sources, started, *, storage_format=""):
     import numpy as np
     import pyopencl as cl
 
@@ -321,6 +358,8 @@ def _compare(queue, name, group, sources, started):
     )
     scalar = scalar_check(name, group)
     count = execution.THREADS * (2 if paired or prior or scalar is opencl_wide else 1)
+    if name in scalar_operators.FOUR_BLOCKS:
+        count = execution.THREADS * 4
     initial = np.full(count + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
     expected = None
     repeat = None
@@ -328,16 +367,22 @@ def _compare(queue, name, group, sources, started):
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
     exact = exact_words(name, group)
-    if exact is opencl_image_queries:
+    if exact in _IMAGES:
         try:
-            pair = exact.prepare(queue, name, execution.THREADS)
+            if exact is opencl_image_texels:
+                pair = exact.prepare(queue, name, execution.THREADS, storage_format)
+            else:
+                pair = exact.prepare(queue, name, execution.THREADS)
         except cl.Error as error:
             return {"unrun": f"{exact.UNAVAILABLE}: {str(error)[:350]}"}
         if pair is None:
             return {"unrun": exact.UNAVAILABLE}
         images, expected = pair
         kind, count = "uint", len(expected) // 2
-        initial = np.resize(initial, count + _GUARD_WORDS)
+        buffer_words = count
+        if exact is opencl_image_texels:
+            buffer_words = execution.THREADS * (1 if name.startswith("write") else 4)
+        initial = np.resize(initial, buffer_words + _GUARD_WORDS)
     elif exact:
         if exact is opencl_fp64 and not opencl_fp64.available(queue.device):
             return {"unrun": opencl_fp64.UNAVAILABLE}
@@ -380,15 +425,20 @@ def _compare(queue, name, group, sources, started):
         kind = _interface(native)[1]
         inputs, expected = scalar.prepare(name, execution.THREADS + execution.SPAN)
     else:
-        names, kind = _interface(native)
+        names, kind = _interface(native, name=name)
         inputs = [_input(name, group, buffer) for buffer in names]
         if scalar is opencl_wide:
             expected = opencl_wide.prepare(name, inputs)
 
     incomplete = object()
 
-    def read(source):
-        if exact is opencl_image_queries:
+    def read(source, translation=False):
+        if exact is opencl_image_texels:
+            first, second = (
+                exact.read(queue, source, trial, initial, translation, _dispatch)
+                for trial in images
+            )
+        elif exact is opencl_image_queries:
             first, second = (
                 _dispatch(queue, source, [], initial, by_value=image)
                 for image in images
@@ -406,6 +456,11 @@ def _compare(queue, name, group, sources, started):
         ):
             return incomplete
         return np.concatenate((first, second))
+
+    def location(index):
+        if exact is opencl_image_texels:
+            return exact.location(index, count, buffer_words)
+        return ""
 
     try:
         if subgroup and not opencl_subgroups.compatible(
@@ -427,6 +482,7 @@ def _compare(queue, name, group, sources, started):
                 "unrun": (
                     f"{exact.MISMATCH}\n"
                     f"Native word {i} is 0x{reference[i]:08x}, expected 0x{expected[i]:08x}."
+                    f"{location(i)}"
                 )
             }
     elif grouped:
@@ -486,7 +542,7 @@ def _compare(queue, name, group, sources, started):
             queue, _kernel(queue, translated), local_size
         ):
             return {"unrun": opencl_subgroups.UNAVAILABLE}
-        actual = read(translated)
+        actual = read(translated, translation=True)
     except cl.Error as error:
         if error.code not in (
             cl.status_code.BUILD_PROGRAM_FAILURE,
@@ -512,8 +568,9 @@ def _compare(queue, name, group, sources, started):
             detail = (
                 f"{execution.DIVERGED}\n{len(words)} output words differ. The first, word {i}, is "
                 f"{int(actual[i]):#010x}; the native probe writes {int(reference[i]):#010x}."
+                f"{location(i)}"
             )
-            if (repeat is not None or exact is opencl_image_queries) and i >= count:
+            if (repeat is not None or exact in _IMAGES) and i >= count:
                 detail += f" The second dispatch starts at word {count}."
     return {"wrong": detail} if detail else {"matched": True}
 
@@ -557,6 +614,15 @@ def _serve(request: Path, answers: Path):
                 from . import opencl_from_gles
 
                 verdict = opencl_from_gles.dispatch(queue, sources, name, started)
+            elif isinstance(sources, dict) and "storage_format" in sources:
+                verdict = _compare(
+                    queue,
+                    name,
+                    group,
+                    sources["kernels"],
+                    started,
+                    storage_format=sources["storage_format"],
+                )
             else:
                 verdict = _compare(queue, name, group, sources, started)
             print(json.dumps([i, verdict]), file=output, flush=True)
@@ -640,7 +706,12 @@ def _judge(result, verdict):
 
 def run(items: list[tuple[int, Result]], root: Path, workers: int):
     # Keep the two directions together to reuse their native kernel.
-    jobs = [(i, r.feature.name, r.feature.group, r.sources) for i, r in items]
+    jobs = []
+    for i, row in items:
+        sources = row.sources
+        if row.storage_format:
+            sources = {"kernels": sources, "storage_format": row.storage_format}
+        jobs.append((i, row.feature.name, row.feature.group, sources))
     jobs.sort(key=lambda job: job[1])
     batches = [(root / str(n), jobs[n : n + 48]) for n in range(0, len(jobs), 48)]
     verdicts = {}

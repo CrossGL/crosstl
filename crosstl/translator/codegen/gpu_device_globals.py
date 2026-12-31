@@ -53,7 +53,7 @@ def is_storage_declaration(node) -> bool:
     )
 
 
-def _matching_parenthesis(text: str, opening: int) -> int:
+def matching_parenthesis(text: str, opening: int) -> int:
     depth = 0
     for position in range(opening, len(text)):
         if text[position] == "(":
@@ -74,7 +74,7 @@ def braced_vector_constructors(initializer: str) -> str:
     result = []
     position = 0
     for match in VECTOR_CONSTRUCTOR.finditer(initializer):
-        closing = _matching_parenthesis(initializer, match.end() - 1)
+        closing = matching_parenthesis(initializer, match.end() - 1)
         before = initializer[: match.start()].rstrip()
         after = initializer[closing + 1 :].lstrip() if closing >= 0 else ""
         if (

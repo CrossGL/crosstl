@@ -267,6 +267,13 @@ def _additional_mismatches(strict: dict, relaxed: dict, native: dict) -> int:
     )
 
 
+def _reference(record: dict, native: dict) -> str | None:
+    """A matching profile alone does not prove that the source check ran the same input."""
+    if native and (inputs := _inputs(record)) and inputs == _inputs(native):
+        return native.get("outcome")
+    return None
+
+
 def _case(
     case: str,
     failures: dict[str, str],
@@ -287,9 +294,7 @@ def _case(
         profiles[target, runtime, environment].add(config)
         record = records.get(identity, {})
         native = records.get(identity.replace("|translated|", "|reference|"), {})
-        reference = None
-        if native and (inputs := _inputs(record)) and inputs == _inputs(native):
-            reference = native.get("outcome")
+        reference = _reference(record, native)
         groups[(target, outcome, runtime, reference or "—")].add(config)
         same_failure |= reference == outcome
         urgent |= outcome in _SERIOUS and reference != outcome
@@ -497,7 +502,7 @@ def scan(
         )
     if findings:
         findings.append(
-            _tracking(len(findings), repository, set().union(*items.values()))
+            _tracking(found, records, repository, set().union(*items.values()))
         )
     return [
         Scan(
@@ -511,7 +516,39 @@ def scan(
     ]
 
 
-def _tracking(cases: int, repository: str, items: set[str]) -> Finding:
+def _summary(cases: dict[str, dict], records: dict[str, dict]) -> list[str]:
+    """Show failures even if the filing budget defers every individual issue."""
+    groups = defaultdict(set)
+    for case, failures in cases.items():
+        for identity, outcome in failures.items():
+            _, source, target, config, _, environment, runtime = identity.split("|")
+            native = records.get(identity.replace("|translated|", "|reference|"), {})
+            reference = _reference(records.get(identity, {}), native)
+            if reference not in _MEANING and reference not in _FINE:
+                reference = "—"
+            groups[case, source, target, runtime, environment, outcome, reference].add(
+                config
+            )
+
+    lines = [
+        "| Case | Source → target | Runtime | Environment | Settings | Result | Source check |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for key, configs in sorted(groups.items())[: text.LISTED]:
+        case, source, target, runtime, environment, outcome, reference = key
+        language = _LANGUAGES.get(source, source)
+        lines.append(
+            f"| {text.code(case)} | {text.name(language)} → {text.name(target)} | {text.code(runtime)}"
+            f" | {text.code(environment)} | {', '.join(sorted(configs))} | {outcome} | {reference} |"
+        )
+    if len(groups) > text.LISTED:
+        lines += ["", f"{len(groups) - text.LISTED} more rows omitted."]
+    return lines
+
+
+def _tracking(
+    cases: dict[str, dict], records: dict[str, dict], repository: str, items: set[str]
+) -> Finding:
     return Finding(
         "conformance",
         "Every conformance case keeps its meaning in every target",
@@ -522,8 +559,10 @@ def _tracking(cases: int, repository: str, items: set[str]) -> Finding:
                     "The conformance suite runs small programs with known results before and after translation, on"
                     " software and hardware runtimes. The tracker checks the committed scoreboards and the translated"
                     " results from the latest run on `main`, including cases outside the scoreboards."
-                    " Each failing case is a sub-issue.",
+                    " A case can appear here before its individual issue is filed."
+                    " A dash means there is no matching source result for those settings and inputs.",
                 ],
+                _summary(cases, records),
                 [
                     "```bash",
                     "python -m tests.conformance.runner --output conformance-out",
@@ -535,6 +574,6 @@ def _tracking(cases: int, repository: str, items: set[str]) -> Finding:
         ),
         (LABEL, "conformance", "bug", "area:codegen"),
         milestone=MILESTONE,
-        weight=cases,
+        weight=len(cases),
         structural=True,
     )

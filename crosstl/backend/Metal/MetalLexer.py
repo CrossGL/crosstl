@@ -89,7 +89,7 @@ TOKENS = tuple(
         ),
         (
             "PACKED_VECTOR",
-            r"\bpacked_(char|uchar|short|ushort|int|uint|half|float)[2-4]\b",
+            r"\bpacked_(char|uchar|short|ushort|int|uint|long|ulong|half|bfloat|float)[2-4]\b",
         ),
         ("SIMD_VECTOR", r"\bsimd_(float|int|uint)[2-4]\b"),
         # Scalar types
@@ -150,9 +150,6 @@ TOKENS = tuple(
         ("ALIGNOF", r"\balignof\b"),
         ("ALIGNAS", r"\balignas\b"),
         ("STATIC_ASSERT", r"\bstatic_assert\b"),
-        ("READ", r"\bread\b"),
-        ("WRITE", r"\bwrite\b"),
-        ("READ_WRITE", r"\bread_write\b"),
         # Namespace
         ("USING", r"\busing\b"),
         ("NAMESPACE", r"\bnamespace\b"),
@@ -320,9 +317,6 @@ KEYWORDS = {
     "alignof": "ALIGNOF",
     "alignas": "ALIGNAS",
     "static_assert": "STATIC_ASSERT",
-    "read": "READ",
-    "write": "WRITE",
-    "read_write": "READ_WRITE",
     "using": "USING",
     "namespace": "NAMESPACE",
     "metal": "METAL",

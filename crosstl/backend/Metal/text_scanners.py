@@ -222,6 +222,18 @@ def function_parameter_start(header: str, read_string: ReadString) -> Optional[i
     return None
 
 
+def trailing_name_start(text: str, name: str) -> Optional[int]:
+    """Where ``name`` starts when it is the last word of ``text``, or None.
+
+    A pattern for each name would push the others out of ``re``'s cache, and compiling takes longer than the search.
+    """
+    start = len(text.rstrip()) - len(name)
+    if not name or start < 0 or not text.startswith(name, start):
+        return None
+    before = text[start - 1] if start else " "
+    return None if before.isalnum() or before == "_" else start
+
+
 def strip_comments_outside_strings(value: str, read_string: ReadString) -> str:
     """Remove ``//`` and ``/* */`` comments from ``value``, keeping string literals verbatim.
 
@@ -256,6 +268,23 @@ def strip_comments_outside_strings(value: str, read_string: ReadString) -> str:
             pieces.append(literal)
             position = start + consumed
     return "".join(pieces)
+
+
+# A string or character literal, or a comment; a block comment the text does not close runs to its end.
+_LITERAL_OR_COMMENT = re.compile(
+    r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?(?:\*/|\Z)", re.S
+)
+
+
+def blank_comments(text: str) -> str:
+    """``text`` with every comment's characters but its line breaks replaced by spaces: a ``#`` in a
+    comment starts no directive ([lex.phases]/1.3)."""
+
+    def blank(match: re.Match) -> str:
+        found = match.group(0)
+        return re.sub(r"[^\n]", " ", found) if found.startswith("/") else found
+
+    return _LITERAL_OR_COMMENT.sub(blank, text)
 
 
 _MASK_STARTS = re.compile(r"//|/\*|[\"']")

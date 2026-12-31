@@ -40,11 +40,12 @@ from .metal_comparison_signs import (
 from .metal_feature_errors import (
     UnsupportedMetalFeatureError,
 )
-from .metal_texture_operands import selected_level_text
+from .metal_texture_operands import selected_query_text
 from .metal_texture_subscripts import metal_texture_subscript_refusal
 from .relational_builtins import (
     metal_logical_not_operand,
 )
+from .signed_input_reads import plain_signed_input
 from .storage_image_texels import (
     is_whole_texel_load,
 )
@@ -353,7 +354,7 @@ class MetalExpressionFormMixin:
             ),
         ):
             array = f"({array})"
-        index = self.generate_expression(expr.index)
+        index = plain_signed_input(expr.index, self.generate_expression(expr.index))
         return f"{array}[{index}]"
 
     def metal_struct_constructor(self, expr):
@@ -501,9 +502,9 @@ class MetalExpressionFormMixin:
             obj = self.generate_expression_with_expected(expr.object, None)
         finally:
             self.suppress_image_load_component_suffix = previous_suppression
-        level = selected_level_text(expr.object, obj, expr.member)
-        if level is not None:
-            return level
+        query = selected_query_text(expr.object, obj, expr.member)
+        if query is not None:
+            return query
         if isinstance(
             expr.object, (BinaryOpNode, TernaryOpNode, UnaryOpNode)
         ) and not self.metal_expression_is_parenthesized(obj):
@@ -516,7 +517,7 @@ class MetalExpressionFormMixin:
         if (
             layout_member is not None
             and layout_member.read_conversion
-            and layout_member.array_count is None
+            and not layout_member.dimensions
         ):
             return f"{layout_member.read_conversion}({obj}.{expr.member})"
         return f"{obj}.{expr.member}"

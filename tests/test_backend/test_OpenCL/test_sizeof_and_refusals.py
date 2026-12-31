@@ -5,7 +5,6 @@ import pytest
 from crosstl.backend.OpenCL.OpenCLCrossGLCodeGen import (
     OpenCLAtomicFunctionUnsupportedError,
     OpenCLBlockUnsupportedError,
-    OpenCLPrintfValueUnsupportedError,
     OpenCLSizeofUnsupportedError,
     OpenCLToCrossGLConverter,
 )
@@ -154,14 +153,12 @@ def test_printf_statements_are_imported():
         'if (printf("%f", x[0]) == 0) o[0] = 1;',
     ],
 )
-def test_printf_results_are_refused(statement):
+def test_a_printf_whose_result_is_read_keeps_its_own_name(statement):
     # OpenCL C printf returns an int; CrossGL printf, the Vulkan debug print, returns nothing.
     source = f"__kernel void k(__global float* x, __global int* o) {{ {statement} }}"
     ast = OpenCLParser(OpenCLLexer(source).tokenize()).parse()
-    with pytest.raises(
-        OpenCLPrintfValueUnsupportedError, match="its result cannot be read"
-    ):
-        OpenCLToCrossGLConverter().generate(ast)
+    crossgl = OpenCLToCrossGLConverter().generate(ast)
+    assert crossgl.count("opencl_printf(") == 1
 
 
 def test_a_printf_the_program_defines_returns_its_value():

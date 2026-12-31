@@ -144,6 +144,13 @@ def _controls():
     source, kernel = row.sources
     yield row, ""
     yield _pair(LOGIC), ""
+    wrapped = _pair(
+        Feature("glsl", "operator", "unsigned-wraparound", None, "OpIAdd OpIMul OpISub")
+    )
+    yield wrapped, ""
+    raw, translated = wrapped.sources
+    last = next(line for line in translated.splitlines() if "b1[(i + 192u)] =" in line)
+    yield replace(wrapped, sources=(raw, translated.replace(last, ""))), "Word 192:"
     store = next(line for line in kernel.splitlines() if "b1[i] = " in line)
     for before, after, expected in (
         ("8.0f", "9.0f", "Word 3:"),
@@ -250,6 +257,8 @@ def test_an_incomplete_opengl_context_cannot_supply_the_native_probe(monkeypatch
         versions.update({linking._GL_VERSION: gl, 0x8B8C: glsl})
         assert "needs OpenGL" in desktop.capture(driver, device, job)["unrun"]
     versions.update({linking._GL_VERSION: b"4.6 (Core Profile)", 0x8B8C: b"4.60"})
+    assert "unverified" in desktop.capture(driver, device, job)["unrun"]
+    job["feature"] = ARRAY.name
     assert "actual compiler diagnostic" in desktop.capture(driver, device, job)["unrun"]
 
 

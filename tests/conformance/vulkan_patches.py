@@ -1,0 +1,189 @@
+"""Inspect tessellation domain positions before clipping.
+
+One control invocation writes all patch levels. In the triangle fixture they round up to one segment
+under equal spacing, but their original fractions remain visible to the evaluation shader. A geometry
+reader records all three positions of a triangle or point set, or two ordered primitive signatures
+for a quad or isoline patch. Each input patch has a dedicated row with untouched guard pixels.
+"""
+
+VERTEX = """#version 450
+layout(location = 0) out vec4 supplied;
+void main() {
+    float i = float(gl_VertexIndex + 1);
+    supplied = vec4(i, i*i, 13.0 - 2.0*i, 1.0 + i*i*i);
+    gl_Position = vec4(0.0, 0.0, 0.5, 1.0);
+}
+"""
+
+
+def control(*, hull_modes=False, domain="triangles"):
+    """HLSL and Slang specify partitioning and triangle winding on the hull stage."""
+    # Supply SpacingEqual (1) and VertexOrderCcw (5) on the fixture only.
+    layouts = (
+        """#extension GL_EXT_spirv_intrinsics : require
+spirv_execution_mode(1);
+spirv_execution_mode(5);
+"""
+        if hull_modes
+        else ""
+    )
+    if domain != "triangles":
+        corners = {"quads": 4, "isolines": 2}[domain]
+        # Always read the first of the three supplied points. A fourth quad
+        # corner is generated here, never loaded from the preceding stage.
+        return f"""#version 450
+{layouts}layout(vertices = {corners}) out;
+layout(location = 0) in vec4 supplied[];
+layout(location = 0) out vec4 position[];
+void main() {{
+    float i = supplied[0].x + float(gl_InvocationID);
+    position[gl_InvocationID] = vec4(i, i*i, 37.0 - 2.0*i, 1.0 + i*i*i);
+    if (gl_InvocationID == 0) {{
+        gl_TessLevelOuter[0] = {2.0 if domain == "isolines" else 1.0};
+        gl_TessLevelOuter[1] = 1.0;
+        gl_TessLevelOuter[2] = 1.0;
+        gl_TessLevelOuter[3] = 1.0;
+        gl_TessLevelInner[0] = 1.0;
+        gl_TessLevelInner[1] = 1.0;
+    }}
+}}
+"""
+    return f"""#version 450
+{layouts}layout(vertices = 3) out;
+layout(location = 0) in vec4 supplied[];
+layout(location = 0) out vec4 position[];
+void main() {{
+    position[gl_InvocationID] = supplied[gl_InvocationID];
+    if (gl_InvocationID == 0) {{
+        gl_TessLevelOuter[0] = 0.25;
+        gl_TessLevelOuter[1] = 0.5;
+        gl_TessLevelOuter[2] = 1.0;
+        gl_TessLevelOuter[3] = 0.125;
+        gl_TessLevelInner[0] = 0.75;
+        gl_TessLevelInner[1] = 0.875;
+    }}
+}}
+"""
+
+
+def reader(block_members, *, domain="triangles", points=False):
+    """Match the complete output block of the validated shader (VUID 08746)."""
+    declaration = {
+        0: "in gl_PerVertex { vec4 gl_Position; } gl_in[];",
+        3: (
+            "in gl_PerVertex { vec4 gl_Position; float gl_PointSize; float gl_ClipDistance[1]; } gl_in[];"
+        ),
+        4: "",
+    }[block_members]
+    if points:
+        if domain != "triangles":
+            raise ValueError("The point fixture requires a triangular patch")
+        # Point order is not observable. The fixture's first component gives
+        # each corner a distinct slot. Invalid values hit the guard.
+        return f"""#version 450
+layout(points) in;
+layout(points, max_vertices = 1) out;
+{declaration}
+out gl_PerVertex {{ vec4 gl_Position; }};
+layout(location = 0) flat out vec4 captured;
+void main() {{
+    captured = gl_in[0].gl_Position;
+    float start = float(gl_PrimitiveIDIn * 3 + 1);
+    int slot = captured.x == start ? 0 : captured.x == start + 1.0 ? 1 :
+               captured.x == start + 2.0 ? 2 : 3;
+    gl_Position = vec4(0.5*float(slot)-0.75, 0.5*float(gl_PrimitiveIDIn)-0.75, 0.5, 1.0);
+    EmitVertex();
+    EndPrimitive();
+}}
+"""
+    if domain != "triangles":
+        return _domain_reader(domain, declaration)
+    return f"""#version 450
+layout(triangles) in;
+layout(points, max_vertices = 3) out;
+{declaration}
+out gl_PerVertex {{ vec4 gl_Position; }};
+layout(location = 0) flat out vec4 captured;
+void main() {{
+    for (int i = 0; i < 3; ++i) {{
+        captured = gl_in[i].gl_Position;
+        gl_Position = vec4(0.5*float(i)-0.75, 0.5*float(gl_PrimitiveIDIn)-0.75, 0.5, 1.0);
+        EmitVertex();
+        EndPrimitive();
+    }}
+}}
+"""
+
+
+def _domain_reader(domain, declaration):
+    """Encode each complete observed position by a corner number, preserving primitive order.
+
+    A quad has four possible corners. The three numbers sum to six minus
+    the missing corner, so its two triangles always use distinct pixels.
+    Two one-segment isolines have constant Y coordinates of 0 and 1/2.
+    """
+    if domain not in ("quads", "isolines"):
+        raise ValueError("Unknown patch domain")
+    quad = domain == "quads"
+    return f"""#version 450
+layout({"triangles" if quad else "lines"}) in;
+layout(points, max_vertices = 1) out;
+{declaration}
+out gl_PerVertex {{ vec4 gl_Position; }};
+layout(location = 0) flat out vec4 captured;
+vec4 basis(float n) {{
+    return vec4(n, n*n, 37.0 - 2.0*n, 1.0 + n*n*n);
+}}
+int corner(vec4 position) {{
+    float start = float(3 * gl_PrimitiveIDIn + 1);
+    vec4 a = basis(start);
+    vec4 b = {"basis(start + 3.0)" if quad else "0.5 * basis(start + 1.0)"};
+    uvec4 bits = floatBitsToUint(position);
+    if (bits == uvec4(0u)) return 0;
+    if (bits == floatBitsToUint(a)) return 1;
+    if (bits == floatBitsToUint(b)) return 2;
+    if (bits == floatBitsToUint(a+b)) return 3;
+    return -17;
+}}
+void main() {{
+    int x = corner(gl_in[0].gl_Position);
+    int y = corner(gl_in[1].gl_Position);
+    int z = {"corner(gl_in[2].gl_Position)" if quad else "-1"};
+    int slot = {"clamp(6 - x - y - z, 0, 3)" if quad else "x + y == 5 ? 1 : 0"};
+    captured = vec4(x, y, z, gl_PrimitiveIDIn);
+    gl_Position = vec4(0.5*float(slot)-0.75, 0.5*float(gl_PrimitiveIDIn)-0.75, 0.5, 1.0);
+    EmitVertex();
+    EndPrimitive();
+}}
+"""
+
+
+def expected(*, levels=False, clockwise=False, domain="triangles", points=False):
+    """Predict lavapipe's ordered corners, patch IDs and guards."""
+    if points and (domain != "triangles" or levels or clockwise):
+        raise ValueError("The point fixture requires the standard triangle patch")
+    if domain != "triangles":
+        guard = (-11, -12, -13, -14)
+        rows = []
+        for patch in range(4):
+            if domain == "quads":
+                rows.extend(((1, 2, 3, patch), guard, guard, (0, 2, 1, patch)))
+            elif domain == "isolines":
+                rows.extend(((0, 1, -1, patch), (2, 3, -1, patch), guard, guard))
+            else:
+                raise ValueError("Unknown patch domain")
+        return [word for pixel in rows for word in pixel]
+    pixels = []
+    for start in range(1, 13, 3):
+        a, b, c = (
+            (i, i * i, 13 - 2 * i, 1 + i * i * i) for i in range(start, start + 3)
+        )
+        if levels:
+            base = tuple(x * 0.25 + y * 0.75 for x, y in zip(a, b))
+            a, b, c = base, base, tuple(x + y for x, y in zip(base, c))
+        if points:
+            pixels.extend((a, b, c))
+        else:
+            pixels.extend((b, c, a) if clockwise else (b, a, c))
+        pixels.append((-11, -12, -13, -14))
+    return [word for pixel in pixels for word in pixel]

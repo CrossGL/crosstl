@@ -158,6 +158,8 @@ double {ERF}(double x) {{
     return sign * (1.0 - {_TAIL}(x));
 }}"""
 
+# A single tail call also keeps inlining targets from expanding both
+# exponentials twice. Handle saturation before evaluating the tail.
 _ERFC_TEXT = f"""@source_license(fdlibm)
 @precise
 double {ERFC}(double x) {{
@@ -184,10 +186,11 @@ double {ERFC}(double x) {{
         double near = {_NEAR_ONE}(x);
         return negative ? 1.0 + ($ERX + near) : (1.0 - $ERX) - near;
     }}
-    if (negative) {{
-        return ax >= 0x40180000u ? 2.0 : 2.0 - {_TAIL}(x);
+    if (negative ? ax < 0x40180000u : x < $ERFC_ZERO) {{
+        double tail = {_TAIL}(x);
+        return negative ? 2.0 - tail : tail;
     }}
-    return x < $ERFC_ZERO ? {_TAIL}(x) : 0.0;
+    return negative ? 2.0 : 0.0;
 }}"""
 
 

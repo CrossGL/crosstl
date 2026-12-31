@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from tools.coverage import report, runner, webgl
+from tools.coverage import report, runner, webgl, webgl_pairs, webgl_vectors
 from tools.coverage.model import Feature, Result
 from tools.tracker import engine
 from tools.tracker.model import Issue, items_of
@@ -66,8 +66,6 @@ def test_browser_rejection_requires_both_webgl_readbacks_to_recover():
 
 
 def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
-    from tools.coverage import webgl_pairs
-
     feature = Feature("webgl", "control-flow", "struct-conditional", None)
     runtime = webgl_pairs.device("gles")
     row = Result(feature, "pair", "supported", into="gles")
@@ -138,6 +136,7 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
         assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings
     assert finding.key == f"pair-check/webgl/runtime/{runtime}"
+    assert "Chromium" in finding.body and "SPIR-V validator" not in finding.body
     assert items_of(finding.body) == {
         f"runtime/{runtime}/webgl/gles/control-flow/struct-conditional"
     }
@@ -166,3 +165,136 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
     measured = report.build([direct], ["webgl"], ["input"], execute=True)
     assert probes.rows(measured, "o/r", diagnosed=diagnosed).findings
     assert not matrix(invalid, diagnosed).findings
+
+
+def _math(target, name="asin", *, valid=False):
+    """First Mesa discrepancies from the unmodified highp WebGL references."""
+    feature = Feature("webgl", "function", name, None, crossgl=name, stage="fragment")
+    row = Result(feature, "pair", "supported", into=target)
+    expected = webgl_vectors.cases()[name][1]
+    native = expected.copy()
+    if not valid:
+        slot, value = {
+            "asin": (0, -1.2157654762268066),
+            "atan": (1, -0.18998761475086212),
+        }[name]
+        native[slot] = value
+    return webgl._judge(
+        row,
+        "browser and GL",
+        [{"values": expected}, {"original": native, "values": native}],
+        device=webgl_pairs.device(target),
+    )
+
+
+def _matrix(*rows):
+    return probes.matrix({"pairs": report._pairs(list(rows), [], True)}, "o/r")
+
+
+def test_native_math_discrepancies_are_grouped_by_the_exact_comparison():
+    cases = [_math(t, n) for t in ("glsl", "gles") for n in ("asin", "atan")]
+    assert all(not r.runtime and r.outcome == "supported" for r in cases)
+    cells = report._pairs(cases, [], True)
+    assert all(c["executed"] == 0 and c["counts"]["supported"] == 2 for c in cells)
+    scan = _matrix(*cases)
+    assert len(scan.findings) == 2
+    for target in ("glsl", "gles"):
+        device = webgl_pairs.device(target)
+        (finding,) = (
+            f for f in scan.findings if f.key == f"pair-check/webgl/runtime/{device}"
+        )
+        assert items_of(finding.body) == {
+            f"runtime/{device}/webgl/{target}/function/{name}"
+            for name in ("asin", "atan")
+        }
+        assert "unchanged WebGL" in finding.body and "host arithmetic" in finding.body
+        assert f"--backend {target}" in finding.body
+        assert (
+            f"--feature asin --feature atan --execute --runtimes {device}"
+            in finding.body
+        )
+        assert "SPIR-V validator" not in finding.body
+        issue = Issue(
+            1, finding.key, "open", finding.title, finding.body, finding.labels
+        )
+        assert not engine.plan(
+            [_matrix(*(r for r in cases if r.into == target))], [issue]
+        )[0]
+        good = [_math(target, name, valid=True) for name in ("asin", "atan")]
+        assert not engine.plan([_matrix(good[0])], [issue])[0]
+        (update,) = engine.plan([_matrix(good[0], _math(target, "atan"))], [issue])[0]
+        assert update.kind == "edit" and update.key == issue.key
+        assert items_of(update.body) == {
+            f"runtime/{device}/webgl/{target}/function/atan"
+        }
+        (close,) = engine.plan([_matrix(*good)], [issue])[0]
+        assert close.kind == "close" and close.key == issue.key
+
+
+def test_native_math_requires_matching_reference_arithmetic_and_device():
+    row = _math("gles")
+    (finding,) = _matrix(row).findings
+    issue = Issue(1, finding.key, "open", finding.title, finding.body, finding.labels)
+    device = webgl_pairs.device("gles")
+    expected = str(webgl_vectors.cases()["asin"][1][0])
+    for case in (
+        replace(row, feature=replace(row.feature, name="atan")),
+        replace(row, feature=replace(row.feature, category="type")),
+        replace(row, feature=replace(row.feature, language="glsl")),
+        replace(row, into="glsl"),
+        replace(row, runtime=device),
+        replace(row, runtime_failures={device: "timeout"}),
+        replace(row, validation_timeout="glslangValidator"),
+        replace(row, unrun="incomplete same-device WebGL readback"),
+        replace(row, unrun=row.unrun.replace("component 0", "component 64")),
+        replace(row, unrun=row.unrun.replace("component 0", "component 00")),
+        replace(row, unrun=row.unrun.replace("host arithmetic", "the browser")),
+        replace(row, unrun=row.unrun.replace(expected, "-10.0")),
+        replace(row, unrun=row.unrun.replace("-1.2157654762268066", expected)),
+        replace(row, unrun=row.unrun.replace("-1.2157654762268066", "nan")),
+        replace(row, unrun=row.unrun[:-1]),
+        _math("glsl", valid=True),
+    ):
+        scan = _matrix(case)
+        assert not scan.findings and not engine.plan([scan], [issue])[0], case
+
+    data = {"pairs": report._pairs([row], [], True)}
+    reasons = data["pairs"][0]["features"][0]["unrun"]
+    reasons.append(row.unrun)
+    assert probes.matrix(data, "o/r").findings == [finding]
+    reasons.append(f"on {device}, incomplete native readback")
+    conflict = probes.matrix(data, "o/r")
+    assert not conflict.findings and not engine.plan([conflict], [issue])[0]
+
+
+def test_a_new_math_gap_keeps_the_same_driver_issue_and_the_prior_browser_failure():
+    device = webgl_pairs.device("gles")
+    row = Result(
+        Feature("webgl", "control-flow", "struct-conditional", None),
+        "pair",
+        "supported",
+        into="gles",
+    )
+    invalid = replace(
+        row, unrun=f"on {device}, its native probe did not run (invalid)\n{_DIAGNOSTIC}"
+    )
+    (original,) = _matrix(invalid).findings
+    issue = Issue(
+        1, original.key, "open", original.title, original.body, original.labels
+    )
+    bad = _math("gles")
+    (updated,) = _matrix(invalid, bad).findings
+    assert updated.key == issue.key
+    assert (
+        "--feature asin" in updated.body
+        and "--feature struct-conditional" in updated.body
+    )
+    assert "host arithmetic" in updated.body and "SPIR-V validator" not in updated.body
+    (edit,) = engine.plan([_matrix(bad)], [issue])[0]
+    assert edit.kind == "edit" and edit.key == issue.key
+    assert items_of(edit.body) == items_of(updated.body)
+    partial = engine.applied([issue], [(edit, issue.number, issue.id)])
+    good = _math("gles", valid=True)
+    assert not engine.plan([_matrix(good)], partial)[0]
+    (close,) = engine.plan([_matrix(good, replace(row, runtime=device))], partial)[0]
+    assert close.kind == "close" and close.key == issue.key

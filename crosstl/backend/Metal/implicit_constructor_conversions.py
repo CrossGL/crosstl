@@ -225,10 +225,27 @@ def converted_assignment_value(codegen, node, is_main):
         return None
     if isinstance(node.left, VariableNode) and getattr(node.left, "vtype", None):
         return None
+    target_type = codegen.expression_metal_type(node.left)
+    _refuse_unnamed_assignment_operator(codegen, target_type, node.right)
     return converting_constructor_value(
-        codegen,
-        codegen.expression_metal_type(node.left),
-        node.right,
-        is_main,
-        assignment=True,
+        codegen, target_type, node.right, is_main, assignment=True
     )
+
+
+def _refuse_unnamed_assignment_operator(codegen, target_type, value):
+    """Refuse ``s = 4`` where an ``operator=`` that could not be imported as a function, such as a template, takes it."""
+    if target_type is None or isinstance(value, InitializerListNode):
+        return
+    owner = codegen.struct_declarations.get(
+        codegen.normalized_metal_type(codegen.resolve_type_alias(target_type))
+    )
+    if not getattr(owner, "declares_assignment_operator", False):
+        return
+    value_type = codegen.expression_metal_type(value)
+    if value_type is not None and (
+        codegen.metal_scalar_arithmetic_type_info(value_type)
+        or codegen.metal_vector_type_parts(value_type)
+    ):
+        raise MetalAssignmentOperatorError(
+            owner.name, value_type, getattr(value, "source_location", None)
+        )

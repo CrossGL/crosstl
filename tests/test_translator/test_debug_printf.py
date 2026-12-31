@@ -9,6 +9,7 @@ WGSL cannot print from a shader and refuse it with a typed diagnostic.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -25,6 +26,7 @@ from crosstl.translator.semantics import (
     DebugPrintfUnsupportedError,
     DebugPrintfValueUnsupportedError,
 )
+from tests.kernel_value_helpers import kernel_values
 
 GLSL_PRINT = """#version 450
 #extension GL_EXT_debug_printf : require
@@ -76,10 +78,15 @@ shader DebugPrint {{
 """
 
 
-def _translate(tmp_path, name, source, backend):
+def _translate(tmp_path, name, source, backend, **source_options):
     path = tmp_path / name
     path.write_text(source, encoding="utf-8")
-    return crosstl.translate(str(path), backend=backend, format_output=False)
+    return crosstl.translate(
+        str(path),
+        backend=backend,
+        format_output=False,
+        source_options=source_options or None,
+    )
 
 
 def _run(command, cwd):
@@ -171,6 +178,15 @@ def test_metal_prints_through_os_log_with_vectors_by_component(tmp_path):
     _validate_metal(tmp_path, code)
 
 
+def test_the_last_value_may_be_longer_than_its_conversion(tmp_path):
+    """Vulkan's sample shader_debugprintf prints a position with ``%v3f`` and passes all four components."""
+    body = 'printf("%d %v3f", 1, vec4(v, 1.0));'
+    code = _translate(tmp_path, "print.cgl", _compute(body), "metal")
+    assert '"%d %f, %f, %f"' in code
+    assert re.search(r"(\w+)\.x, \1\.y, \1\.z\);", code), code
+    _validate_metal(tmp_path, code)
+
+
 @pytest.mark.parametrize(
     "name, source", [("print.frag", GLSL_PRINT), ("print.hlsl", HLSL_PRINT)]
 )
@@ -187,7 +203,8 @@ def test_metal_compiles_imported_debug_prints(tmp_path, name, source):
         ('printf("%d %d", 1);', "has no value to print"),
         ('printf("%d", 1, 2);', "have no conversion"),
         ('printf("%*d", 1, 2);', "width from an argument"),
-        ('printf("%v2f", v);', "prints a 3-component value"),
+        ('printf("%v2f %d", v, 1);', "prints a 3-component value"),
+        ('printf("%v4f", v);', "prints a 3-component value"),
     ],
 )
 def test_metal_refuses_formats_os_log_cannot_print(tmp_path, body, message):
@@ -294,12 +311,71 @@ def test_a_debug_print_whose_value_is_read_is_refused(tmp_path, body, backend):
     )
 
 
-def test_a_cuda_print_value_is_kept_only_for_cuda(tmp_path):
+def test_a_cuda_print_value_is_the_number_of_its_arguments(tmp_path):
     code = _translate(tmp_path, "print.cu", CUDA_PRINT_VALUE, "cuda")
     assert 'int r = printf("v=%d\\n", 1);' in code
-    for backend in ("hip", "directx", "opengl", "vulkan"):
-        with pytest.raises(DebugPrintfValueUnsupportedError, match="cannot be carried"):
-            _translate(tmp_path, "print.cu", CUDA_PRINT_VALUE, backend)
+    code = _translate(tmp_path, "print.cu", CUDA_PRINT_VALUE, "hip")
+    assert 'int r = (printf("v=%d\\n", 1), 1);' in code
+    code = _translate(tmp_path, "print.cu", CUDA_PRINT_VALUE, "directx")
+    assert "int r = 1;" in code
+
+
+@pytest.mark.parametrize("call", ['printf("%d", 1, 2)', 'printf("%*d", 3, 1)'])
+def test_a_cuda_print_whose_format_misses_arguments_has_no_known_value(tmp_path, call):
+    source = CUDA_PRINT_VALUE.replace(r'printf("v=%d\n", 1)', call)
+    assert call in source
+    with pytest.raises(DebugPrintfValueUnsupportedError, match="cannot be carried"):
+        _translate(tmp_path, "print.cu", source, "opengl")
+
+
+def test_a_hip_print_value_is_refused(tmp_path):
+    # HIP's printf counts the characters it printed.
+    with pytest.raises(DebugPrintfValueUnsupportedError, match="cannot be carried"):
+        _translate(tmp_path, "print.hip", CUDA_PRINT_VALUE, "opengl")
+
+
+PRINT_VALUES = {
+    ".cl": (
+        "__kernel void k(__global int* o) {",
+        [1, 2, 0, 3],
+    ),
+    ".cu": (
+        "__global__ void k(int* o) {",
+        [3, 0, 0, 3],
+    ),
+}
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "slang", "metal"])
+@pytest.mark.parametrize("suffix", PRINT_VALUES)
+def test_the_value_of_a_print_is_computed(tmp_path, suffix, target):
+    head, expected = PRINT_VALUES[suffix]
+    source = f"""{head}
+    int x = o[3];
+    int r = printf("%d of %d%%\\n", x, 5);
+    o[0] = r + 1;
+    if (printf("%d", x) == 0) {{ o[1] = 2; }}
+    int n = 0;
+    while (n < 2 && printf("n") != 0) {{ n++; }}
+    o[2] = n;
+}}
+"""
+    options = {"threadgroup_size": [1, 1, 1]} if suffix == ".cu" else {}
+    if target == "metal":
+        code = _translate(tmp_path, f"print{suffix}", source, target, **options)
+        assert code.count("os_log_default.log(") == 3
+        assert "(os_log_default.log(" in code
+        return
+    values = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("i", [0, 0, 0, 3])],
+        1,
+        suffix=suffix,
+        source_options=options or None,
+    )
+    assert values == [expected]
 
 
 def test_prints_evaluated_for_their_effects_are_statements(tmp_path):

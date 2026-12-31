@@ -39,6 +39,9 @@ INT, UNSIGNED, LONG, UNSIGNED_LONG = (
     "long long",
     "unsigned long long",
 )
+# ``long`` has the width of ``long long`` on the 64-bit Linux that the importers follow.
+_SIGNED = (INT, "long", LONG)
+_KINDS = (*_SIGNED, UNSIGNED, "unsigned long", UNSIGNED_LONG)
 _QUALIFIERS = frozenset({"const", "constexpr", "static", "inline", "volatile"})
 _CHARACTER = re.compile(r"'(?:[^'\\]|\\.[0-9a-fA-F]*)'", re.S)
 _CAST_NAME = re.compile(r"(?:static_cast\s*<(?P<cast>[^<>]+)>|(?P<name>[\w ]+))")
@@ -65,7 +68,7 @@ def _bits(vtype):
     if name == "bool":
         return 1, False
     kind = promoted_type(name)
-    if kind not in (INT, UNSIGNED, LONG, UNSIGNED_LONG):
+    if kind not in _KINDS:
         raise _Unknown
     narrow = next(
         (
@@ -124,9 +127,11 @@ def convert(number, vtype):
 def integer_literal(number, vtype):
     """An expression of the type that ``vtype`` promotes to, with the value ``number``."""
     kind = promoted_type(vtype)
-    if kind in (INT, LONG) and number == -(1 << (31 if kind == INT else 63)):
+    if kind in _SIGNED and number == -(1 << (31 if kind == INT else 63)):
         return BinaryOpNode(integer_literal(number + 1, vtype), "-", "1")
-    suffix = {UNSIGNED: "u", LONG: "LL", UNSIGNED_LONG: "ULL"}.get(kind, "")
+    suffix = "LL" if "long" in str(kind) else ""
+    if kind in (UNSIGNED, "unsigned long", UNSIGNED_LONG):
+        suffix = f"U{suffix}" if suffix else "u"
     if number < 0:
         return UnaryOpNode("-", f"{-number}{suffix}")
     return f"{number}{suffix}"
@@ -134,7 +139,7 @@ def integer_literal(number, vtype):
 
 def _computed(number, vtype):
     """The result ``number`` of an operation in ``vtype``. A signed one that overflows is not constant."""
-    if vtype in (INT, LONG) and not fits(number, vtype):
+    if vtype in _SIGNED and not fits(number, vtype):
         raise _Unknown
     return convert(number, vtype), vtype
 
@@ -234,7 +239,7 @@ class _Evaluator:
             if operator == ">>":
                 return a >> b, vtype
             # A bit may reach the sign of a signed type, but not leave it.
-            if vtype in (INT, LONG) and not 0 <= a << b < 1 << _bits(vtype)[0]:
+            if vtype in _SIGNED and not 0 <= a << b < 1 << _bits(vtype)[0]:
                 raise _Unknown
             return convert(a << b, vtype), vtype
         vtype = arithmetic_type(left_type, right_type)

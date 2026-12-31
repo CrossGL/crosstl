@@ -697,7 +697,9 @@ def _workgroup_programs(feature, target, probe):
     native = (
         gles_opencl_exchange.companion(feature.name, probes.DIALECTS[language])
         if feature.name in gles_opencl_shared.GROUPS
-        else gles_opencl_ids.larger_group(probe, language)
+        else gles_opencl_ids.larger_group(
+            probe, language, swizzle=feature.name == "swizzle"
+        )
     )
     if not native:
         return (), "missing native workgroup or address"
@@ -743,7 +745,14 @@ def _direct_compute(row, probe):
         templates = (target.source, "")
     return replace(
         row,
-        direct=model.DirectCompute(feature, probe.source, companion, error, templates),
+        direct=model.DirectCompute(
+            feature,
+            probe.source,
+            companion,
+            error,
+            templates,
+            glsl_source=probe.glsl_source,
+        ),
         storage_offset=_storage_offset(feature.language, probe.source),
     )
 

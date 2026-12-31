@@ -111,6 +111,7 @@ def _hoist(program, structs):
     for struct, function in hoisted:
         function.name = names[str(struct.name)][str(function.name)]
         function.struct_method_owner = None
+        function.member_of = str(struct.name)
         # Like an instance of a template, it is emitted only where the unit uses it.
         function.qualifiers = [
             *(item for item in function.qualifiers if item != "static"),

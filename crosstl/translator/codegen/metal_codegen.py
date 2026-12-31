@@ -1,7 +1,7 @@
 """CrossGL-to-Metal code generator."""
 
 import re
-from functools import cached_property
+from functools import cached_property, partial
 
 from ...backend.common_ast import AssignmentNode as BackendAssignmentNode
 from ...backend.common_ast import ReturnNode as BackendReturnNode
@@ -42,6 +42,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..entry_names import output_entry_name
 from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
@@ -89,6 +90,7 @@ from .metal_constant_initializers import (
     metal_constant_initializer,
     restore_static_initializer_helpers,
 )
+from .metal_debug_printf import metal_debug_printf_expression
 from .metal_entry_return import (
     metal_entry_return_semantic_key,
 )
@@ -123,6 +125,7 @@ from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
 from .metal_program_state import MetalProgramStateMixin
+from .metal_ray_flags import HIT_KIND_CONSTANTS
 from .metal_ray_pipeline import MetalRayPipelineMixin, ray_shader_plan
 from .metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES, MetalRayQueryMixin
 from .metal_ray_tracing import MetalRayTracingMixin
@@ -148,6 +151,7 @@ from .metal_texel_buffers import (
     TEXEL_BUFFER_TYPES,
     MetalTexelBuffers,
 )
+from .metal_texture_operands import unsigned_query_text
 from .metal_texture_operations import MetalTextureOperationMixin
 from .metal_texture_validation import MetalTextureValidationMixin
 from .metal_threadgroup_forwarding import (
@@ -166,12 +170,8 @@ from .stage_utils import (
     collect_stage_entry_records,
     normalize_stage_name,
 )
+from .standard_constant_types import standard_constant_type
 from .type_query_memo import scoped_type_query
-
-FRAGMENT_INVOCATION_DENSITY_CAPABILITIES = (
-    "glsl.extension.GL_EXT_fragment_invocation_density",
-    "glsl.builtin.gl_FragSizeEXT",
-)
 
 # The value types of an MSL colour attachment output: a scalar or a vector of up to four components.
 METAL_COLOR_ATTACHMENT_TYPE = re.compile(
@@ -638,11 +638,14 @@ class MetalCodeGen(
             "uint",
         ),
     }
-    # Ray flags and intersection kinds, in their DXR and GLSL spellings.
+    # Ray flags, intersection kinds and hit kinds, in their DXR and GLSL spellings.
     METAL_RAY_FLAG_VALUES = {
-        name: constant.value
-        for constant in RAY_QUERY_CONSTANTS
-        for name in (constant.hlsl, constant.glsl)
+        **HIT_KIND_CONSTANTS,
+        **{
+            name: constant.value
+            for constant in RAY_QUERY_CONSTANTS
+            for name in (constant.hlsl, constant.glsl)
+        },
     }
     METAL_RAY_QUERY_RETURN_TYPES = METAL_RAY_QUERY_RETURN_TYPES
 
@@ -807,7 +810,6 @@ class MetalCodeGen(
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_reasons = {}
@@ -1379,9 +1381,27 @@ class MetalCodeGen(
             copy_double_words(scoped_ast, double_source)
         return scoped_ast
 
+    def _render_pointer_copy(self, ast, target_stage):
+        # Only the built-in renderer and rewrite consume this copy once.
+        # An override can retain it or pass it to the renderer a second time.
+        if (
+            getattr(self.render_program, "__func__", None)
+            is not MetalCodeGen.render_program
+            or getattr(self.rewrite_rendered_program, "__func__", None)
+            is not MetalProgramEntryMixin.rewrite_rendered_program
+        ):
+            return self.render_program(ast, target_stage)
+        rewrite = partial(self.rewrite_rendered_program, private_copy=ast)
+        return self._render_with_rewrite(ast, target_stage, rewrite)
+
     def render_program(self, ast, target_stage=None):
+        return self._render_with_rewrite(
+            ast, target_stage, self.rewrite_rendered_program
+        )
+
+    def _render_with_rewrite(self, ast, target_stage, rewrite):
         with self.metal_render_walks.suspended():
-            ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
+            ast, target_stage = rewrite(ast, target_stage)
         with self.metal_render_walks.replaying():
             code = self.render_rewritten_program(ast, target_stage)
         return with_metal_buffer_sizes(code, self, ast)
@@ -1849,13 +1869,6 @@ class MetalCodeGen(
             }
             or ray_shader_plan(func) is not None,
         )
-        if shader_type == "mesh" and self.current_metal_mesh_output_config is not None:
-            self.current_metal_mesh_output_accumulators = (
-                self.collect_metal_mesh_output_accumulators(
-                    func, reserved_parameter_names
-                )
-            )
-            code += self.generate_metal_mesh_output_accumulator_declarations()
         for diagnostic in unsupported_metal_ray_function_table_parameter_diagnostics:
             code += f"    {diagnostic}\n"
         for declaration in self.metal_entry_buffer_array_declarations:
@@ -1915,23 +1928,6 @@ class MetalCodeGen(
         restore_metal_function_state(self, previous_function_state)
 
         return self.drop_unused_ray_bindings(func, code + "}\n\n")
-
-    def validate_metal_fragment_invocation_density(self, func, shader_type):
-        if shader_type != "fragment":
-            return
-        for reachable_func in self.metal_reachable_functions(func):
-            if self.function_uses_metal_fragment_invocation_density(reachable_func):
-                raise UnsupportedMetalFeatureError(
-                    "gl_FragSizeEXT",
-                    (
-                        "Metal target does not expose a fragment invocation density "
-                        "or fragment-size input equivalent for "
-                        "GL_EXT_fragment_invocation_density / gl_FragSizeEXT; keep "
-                        "this shader on a target with fragment density builtins or "
-                        "specialize the density path before Metal generation."
-                    ),
-                    missing_capabilities=FRAGMENT_INVOCATION_DENSITY_CAPABILITIES,
-                )
 
     def validate_metal_kernel_derivatives(self, func, shader_type):
         """Refuse derivatives reached from a Metal ``kernel``, ``mesh`` or ``object`` function.
@@ -2692,36 +2688,17 @@ class MetalCodeGen(
             return None
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
-        if isinstance(expr, IdentifierNode):
-            builtin_type = self.metal_graphics_builtin_result_type(expr.name)
-            if builtin_type is not None:
-                return builtin_type
-            builtin_type = self.metal_compute_builtin_result_type(expr.name)
-            if builtin_type is not None:
-                return builtin_type
-            return (
-                self.local_variable_types.get(expr.name)
-                or self.metal_program_scope_value_global_types.get(expr.name)
-                or self.metal_global_resource_value_type(expr.name)
-                or getattr(self, "metal_cbuffer_member_types", {}).get(expr.name)
-                or getattr(self, "metal_program_scope_constant_types", {}).get(
-                    expr.name
-                )
-            )
-        if isinstance(expr, (VariableNode, BackendVariableNode)):
+        if isinstance(expr, (IdentifierNode, VariableNode, BackendVariableNode)):
             name = getattr(expr, "name", None)
-            builtin_type = self.metal_graphics_builtin_result_type(name)
-            if builtin_type is not None:
-                return builtin_type
-            builtin_type = self.metal_compute_builtin_result_type(name)
-            if builtin_type is not None:
-                return builtin_type
             return (
-                self.local_variable_types.get(name)
+                self.metal_graphics_builtin_result_type(name)
+                or self.metal_compute_builtin_result_type(name)
+                or self.local_variable_types.get(name)
                 or self.metal_program_scope_value_global_types.get(name)
                 or self.metal_global_resource_value_type(name)
                 or getattr(self, "metal_cbuffer_member_types", {}).get(name)
                 or getattr(self, "metal_program_scope_constant_types", {}).get(name)
+                or standard_constant_type(name)
             )
         if isinstance(expr, (int, float)):
             return "float" if isinstance(expr, float) else "int"
@@ -2821,6 +2798,9 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        printed = metal_debug_printf_expression(self, expr)
+        if printed is not None:
+            return printed
         expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr, as_expression=True)
@@ -2996,45 +2976,6 @@ class MetalCodeGen(
                 previous_unsupported_locals
             )
 
-    def node_uses_identifier(self, node, name):
-        if node is None:
-            return False
-        if isinstance(node, str):
-            return re.search(rf"\b{re.escape(name)}\b", node) is not None
-        if isinstance(node, IdentifierNode):
-            return getattr(node, "name", None) == name
-        if isinstance(node, VariableNode):
-            if (
-                getattr(node, "initial_value", None) is not None
-                or getattr(node, "var_type", None) is not None
-                or getattr(node, "vtype", None) is not None
-            ):
-                return self.node_uses_identifier(
-                    getattr(node, "initial_value", None),
-                    name,
-                )
-            return getattr(node, "name", None) == name
-        if isinstance(node, ArrayNode):
-            return False
-        if isinstance(node, dict):
-            return any(
-                self.node_uses_identifier(value, name) for value in node.values()
-            )
-        if isinstance(node, (list, tuple, set)):
-            return any(self.node_uses_identifier(value, name) for value in node)
-        if hasattr(node, "__dict__"):
-            for key, value in vars(node).items():
-                if key in {"name", "type_name", "var_type", "vtype", "parent"}:
-                    continue
-                if key in {"body", "if_body", "else_body", "statements"}:
-                    if self.statement_body_uses_identifier(value, name):
-                        return True
-                    continue
-                if self.node_uses_identifier(value, name):
-                    return True
-            return False
-        return False
-
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into Metal expression syntax."""
         if expr is None:
@@ -3097,7 +3038,9 @@ class MetalCodeGen(
         elif isinstance(expr, ConstructorNode):
             return self.generate_metal_constructor_expression(expr)
         elif isinstance(expr, FunctionCallNode):
-            return self.generate_metal_function_call_expression(expr)
+            return unsigned_query_text(
+                expr, self.generate_metal_function_call_expression(expr)
+            )
         elif isinstance(expr, MemberAccessNode):
             return self.generate_metal_member_access_expression(expr)
         elif isinstance(expr, PointerAccessNode):
@@ -3522,7 +3465,7 @@ class MetalCodeGen(
         return None
 
     def stage_entry_base_name(self, stage_name, func):
-        func_name = getattr(func, "name", None) or "main"
+        func_name = output_entry_name(func) or "main"
         # Metal rejects an entry function called `main`, so it is renamed like
         # an entry without the attribute.
         if func_name != "main" and self.function_has_explicit_stage_entry_attribute(

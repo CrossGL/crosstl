@@ -14,7 +14,9 @@ import subprocess
 
 import pytest
 
+import crosstl
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
+from crosstl.translator.semantics import TessellationPatchUnsupportedError
 from tools.coverage import rustgpu, validators
 
 from .test_codegen.test_rust_codegen import generate_code, parse_code, tokenize_code
@@ -61,6 +63,30 @@ def _assert_compiles(code, tmp_path, levels=()):
                 for line in assembly.splitlines()
                 if "OpEntryPoint" in line
             )
+
+        return assembly
+
+
+def _input_length(assembly, stage, decoration):
+    """Follow the entry input through its pointer and array to the SPIR-V length."""
+    declarations = dict(re.findall(r"(%\d+) = (.*)", assembly))
+    slots = re.search(rf'^\s*OpEntryPoint {stage} %\d+ "[^"]+" (.*)$', assembly, re.M)[
+        1
+    ]
+    (slot,) = (
+        key
+        for key in slots.split()
+        if f"OpDecorate {key} {decoration}\n" in assembly
+        and declarations[key].endswith(" Input")
+    )
+    pointer = declarations[slot].split()[1]
+    op, direction, array = declarations[pointer].split()
+    assert (op, direction) == ("OpTypePointer", "Input")
+    op, _, size = declarations[array].split()
+    assert op == "OpTypeArray"
+    op, _, value = declarations[size].split()
+    assert op == "OpConstant"
+    return int(value)
 
 
 def _parameter(code, attribute, name, rust_type):
@@ -119,11 +145,10 @@ def test_hlsl_hull_and_domain_stages_become_rust_gpu_entry_points(tmp_path):
         "#[spirv(tessellation_evaluation(triangles, spacing_fraction_odd, vertex_order_cw))]"
         in code
     ), code
-    # Control points are per-vertex arrays: inputs by value with gl_MaxPatchVertices elements, the control stage's
-    # outputs a reference with the output patch's vertex count.
-    assert _parameter(code, "location = 0", "tc_in_position", "[Vec3; 32]"), code
+    # A typed patch has a declared element count, including when passed by value.
+    assert _parameter(code, "location = 0", "tc_in_position", "[Vec3; 3]"), code
     assert _parameter(code, "location = 0", "tc_out_position", "&mut [Vec3; 3]"), code
-    assert _parameter(code, "location = 0", "te_in_position", "[Vec3; 32]"), code
+    assert _parameter(code, "location = 0", "te_in_position", "[Vec3; 3]"), code
     assert _parameter(code, "invocation_id", "gl_InvocationID", "i32"), code
     # The control stage writes the levels; the evaluation stage reads its own copies of them.
     assert _parameter(code, "tess_level_outer", "gl_TessLevelOuter", "&mut [f32; 4]")
@@ -140,7 +165,78 @@ def test_hlsl_hull_and_domain_stages_become_rust_gpu_entry_points(tmp_path):
     assert "ds_patch.edges[1] = gl_TessLevelOuterIn[1];" in code, code
     assert "(*gl_Position) = ds_vertex.position;" in code, code
     assert "InputPatch" not in code and "OutputPatch" not in code
-    _assert_compiles(code, tmp_path, ("Outer", "Inner", "Outer", "Inner"))
+    assembly = _assert_compiles(code, tmp_path, ("Outer", "Inner", "Outer", "Inner"))
+    if assembly:
+        for stage in ("TessellationControl", "TessellationEvaluation"):
+            assert _input_length(assembly, stage, "Location 0") == 3
+
+
+@pytest.mark.parametrize("width", [4, 32])
+def test_hlsl_hull_keeps_distinct_input_width_through_crossgl(width, tmp_path):
+    source = tmp_path / "hull.hlsl"
+    source.write_text(
+        f"""
+        struct ControlPoint {{ float4 position : POSITION; }};
+        struct Factors {{ float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; }};
+        Factors constants(InputPatch<ControlPoint, {width}> patch) {{
+            Factors p;
+            p.edges[0] = 1; p.edges[1] = 1; p.edges[2] = 1; p.inside = 1;
+            return p;
+        }}
+        [domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+        [outputcontrolpoints(3)] [patchconstantfunc("constants")]
+        ControlPoint main(InputPatch<ControlPoint, {width}> patch, uint id : SV_OutputControlPointID) {{
+            ControlPoint p;
+            p.position = patch[{width-1} - id].position * 2.0;
+            return p;
+        }}
+        """,
+        encoding="utf-8",
+    )
+    saved = source.with_suffix(".cgl")
+    saved.write_text(
+        crosstl.translate(str(source), backend="cgl", format_output=False),
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(source), backend="rust", format_output=False)
+    assert code == crosstl.translate(str(saved), backend="rust", format_output=False)
+    assert _parameter(code, "location = 0", "tc_in_position", f"[Vec4; {width}]")
+    assert _parameter(code, "location = 0", "tc_out_position", "&mut [Vec4; 3]")
+    assert f"tc_in_position[({width - 1} - id) as usize]" in code
+    assembly = _assert_compiles(code, tmp_path, ("Outer", "Inner"))
+    if assembly:
+        assert _input_length(assembly, "TessellationControl", "Location 0") == width
+
+
+def test_linked_patch_builtins_use_each_stages_own_input_length(tmp_path):
+    source = _HLSL_PIPELINE.replace(
+        "InputPatch<ControlPoint, 3>", "InputPatch<ControlPoint, 4>"
+    )
+    source = source.replace("vec3 position @ POSITION", "vec4 position @ SV_Position")
+    source = source.replace("o.position = vec4(", "o.position = (").replace(
+        " + patch[2].position * bary.z, 1.0", " + patch[2].position * bary.z"
+    )
+    code = _rust(source)
+    assert re.findall(r"#\[spirv\(position\)\] \w+: \[Vec4; (\d+)\]", code) == [
+        "4",
+        "3",
+    ]
+    assembly = _assert_compiles(code, tmp_path, ("Outer", "Inner", "Outer", "Inner"))
+    if assembly:
+        assert _input_length(assembly, "TessellationControl", "BuiltIn Position") == 4
+        assert (
+            _input_length(assembly, "TessellationEvaluation", "BuiltIn Position") == 3
+        )
+
+
+def test_hull_and_patch_constants_must_agree_on_input_width():
+    mismatch = _HLSL_PIPELINE.replace(
+        "InputPatch<ControlPoint, 3>", "InputPatch<ControlPoint, 4>", 1
+    )
+    with pytest.raises(
+        TessellationPatchUnsupportedError, match="different input patch sizes"
+    ):
+        _rust(mismatch)
 
 
 def test_glsl_control_stage_writes_levels_and_synchronizes(tmp_path):

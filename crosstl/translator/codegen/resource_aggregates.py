@@ -1464,10 +1464,11 @@ class _Lowering:
     ):
         """The access helper for ``operation`` through ``pointer``.
 
-        A store with ``members`` writes that member path of the element in
-        place with ``operator`` and returns the member, whose type ``value``
-        names, so a swizzle or field store leaves the element's other members
-        untouched, as the source store does.
+        A store with ``members`` writes that path of the element in place with
+        ``operator`` and returns the member, whose type ``value`` names, so a
+        swizzle or field store leaves the element's other members untouched, as
+        the source store does. A step of the path is a member's name, a constant
+        index, or None for an index that the call gives.
         """
         pointer = _Pointer(
             pointer.element, pointer.space, pointer.writable, pointer.readable
@@ -1509,9 +1510,11 @@ class _Lowering:
         else:
             if operation == "load" and not pointer.readable:
                 raise ResourceAggregateError("read-through-writeonly-pointer")
+            places = [f"place{at}" for at, step in enumerate(members) if step is None]
             if operation == "store":
                 if not pointer.writable:
                     raise ResourceAggregateError("write-through-readonly-pointer")
+                params.extend(ParameterNode(p, PrimitiveType("int")) for p in places)
                 params.append(
                     ParameterNode(
                         "value", value if members else PrimitiveType(pointer.element)
@@ -1569,8 +1572,12 @@ class _Lowering:
                         position,
                     )
                 written = access
-                for member in members:
-                    written = _member(written, member)
+                for at, step in enumerate(members):
+                    if isinstance(step, str):
+                        written = _member(written, step)
+                    else:
+                        place = _id(f"place{at}") if step is None else _integer(step)
+                        written = ArrayAccessNode(written, place)
                 if operation == "load":
                     statements = [ReturnNode(access)]
                 elif isinstance(view, WorkgroupWordView):
@@ -1631,6 +1638,24 @@ class _Lowering:
             if isinstance(pointer, _Pointer):
                 return pointer, node.operand, _integer(0)
         return None
+
+    def element_path(self, target, env):
+        """The steps from a storage element to ``target``, the indices among them, and the access of the element."""
+        steps, places = [], []
+        while self.access(target, env) is None:
+            if isinstance(target, MemberAccessNode):
+                steps.append(target.member)
+                target = target.object_expr
+            elif isinstance(target, ArrayAccessNode):
+                at = evaluate_literal_int_expression(target.index_expr)
+                steps.append(at)
+                if at is None:
+                    places.append(target.index_expr)
+                target = target.array_expr
+            else:
+                return (), (), None
+        access = self.access(target, env) if steps else None
+        return tuple(reversed(steps)), tuple(reversed(places)), access
 
     def atomic_call(self, node, env):
         operation = _name(node.function)
@@ -2175,21 +2200,17 @@ class _Lowering:
                     ],
                 )
             target_type = self.infer(node.target, env)
-            members, element = [], node.target
-            while isinstance(element, MemberAccessNode):
-                members.append(element.member)
-                element = element.object_expr
-            access = self.access(element, env) if members else None
+            members, places, access = self.element_path(node.target, env)
             if access is not None:
-                # A member or swizzle of a storage element: helper loads are
-                # values, so the store helper writes the member in place.
+                # A member, swizzle or array element of a storage element:
+                # helper loads are values, so the store helper writes in place.
                 pointer, owner, index = access
                 origins = self.resource_origins.get(id(owner))
                 helper = self.helper(
                     pointer,
                     "store",
                     origins,
-                    tuple(reversed(members)),
+                    members,
                     node.operator,
                     self.target_type(target_type),
                 )
@@ -2198,6 +2219,7 @@ class _Lowering:
                     [
                         self.expression(owner, env),
                         _call("int64_t", [self.expression(index, env)]),
+                        *(_call("int", [self.expression(p, env)]) for p in places),
                         self.expression(
                             node.value,
                             env,
@@ -2279,6 +2301,12 @@ class _Lowering:
                     )
             if isinstance(self.infer(node.operand, env), _Pointer):
                 raise ResourceAggregateError("pointer-unary-operator", node)
+            if node.operator in {"++", "--"}:
+                stepped = self.element_step(node, env)
+                if stepped is not None and node.is_postfix:
+                    raise ResourceAggregateError("element-step-value", node)
+                if stepped is not None:
+                    return stepped
             return UnaryOpNode(
                 node.operator,
                 self.expression(node.operand, env),
@@ -2575,23 +2603,31 @@ class _Lowering:
         return self.expression(node, env)
 
     def pointer_step(self, node, env):
-        """A pointer increment or decrement whose value is discarded.
+        """An increment or decrement of a pointer or a storage element whose value is discarded.
 
-        It advances the handle's offset by one element. An increment whose
-        value is used still fails closed in ``expression``.
+        It advances the handle's offset by one element, or adds one in place.
+        A postfix one whose value is used still fails closed in ``expression``.
         """
-        if not (
-            isinstance(node, UnaryOpNode)
-            and node.operator in {"++", "--"}
-            and isinstance(self.infer(node.operand, env), _Pointer)
-        ):
+        if not isinstance(node, UnaryOpNode) or node.operator not in {"++", "--"}:
             return None
+        if not isinstance(self.infer(node.operand, env), _Pointer):
+            return self.element_step(node, env)
         return AssignmentNode(
             _member(self.expression(node.operand, env), "offset"),
             _call("int64_t", [_integer(1)]),
             "+=" if node.operator == "++" else "-=",
             source_location=getattr(node, "source_location", None),
         )
+
+    def element_step(self, node, env):
+        """``++place`` or ``--place`` of a storage element, which has the new value, else None."""
+        access = self.access(node.operand, env)
+        if (access or self.element_path(node.operand, env)[2]) is None:
+            return None
+        operator = "+=" if node.operator == "++" else "-="
+        step = AssignmentNode(node.operand, _integer(1), operator)
+        step.source_location = getattr(node, "source_location", None)
+        return self.expression(step, env)
 
     def default_state(self, type_, valid=False):
         if isinstance(type_, _Pointer):

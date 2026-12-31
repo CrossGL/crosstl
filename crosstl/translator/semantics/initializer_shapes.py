@@ -43,6 +43,7 @@ from .scoped_walk import ScopedWalker, program_stages
 __all__ = [
     "ShapeWalker",
     "arithmetic_result_shape",
+    "declared_shape",
     "InitializerShapeMismatchError",
     "refuse_initializer_shape_mismatches",
 ]
@@ -130,7 +131,7 @@ class ShapeWalker(ScopedWalker):
         return
 
     def check_declaration(self, node, declared_type, initial_value):
-        declared = _type_shape(declared_type)
+        declared = declared_shape(declared_type)
         if declared is None or declared[0] == "scalar":
             return
         initializer = self.value_shape(initial_value)
@@ -151,11 +152,11 @@ class ShapeWalker(ScopedWalker):
         if isinstance(expr, (A.IdentifierNode, A.MemberAccessNode, A.ArrayAccessNode)):
             declared = self.scope.node_type(expr)
             if declared is not None:
-                return _type_shape(declared)
+                return declared_shape(declared)
         if isinstance(expr, A.ConstructorNode):
-            return _type_shape(expr.constructor_type)
+            return declared_shape(expr.constructor_type)
         if isinstance(expr, A.CastNode):
-            return _type_shape(expr.target_type)
+            return declared_shape(expr.target_type)
         if isinstance(expr, A.FunctionCallNode):
             name = call_name(expr)
             transform = _DXR_TRANSFORMS.get(name)
@@ -167,7 +168,21 @@ class ShapeWalker(ScopedWalker):
                 return _matrix_shape("float", *transform)
             if name in self.scope.functions:
                 returned = self.scope.functions[name]
-                return _type_shape(returned) if returned is not None else None
+                return declared_shape(returned) if returned is not None else None
+            if (
+                name == "transpose"
+                and name not in self.defined
+                and len(expr.arguments or []) == 1
+            ):
+                operand = self.value_shape(expr.arguments[0])
+                if _is_matrix(operand):
+                    _, columns, rows, _ = operand
+                    return (
+                        "matrix",
+                        rows,
+                        columns,
+                        _matrix_spelling_like(operand, rows, columns),
+                    )
             matrix = crossgl_matrix_shape(name)
             if matrix is not None:
                 return _matrix_shape(*matrix)
@@ -266,7 +281,8 @@ def _contains_call(node):
     )
 
 
-def _type_shape(type_node):
+def declared_shape(type_node):
+    """A declared scalar, vector or matrix shape, using the same dimensions as value_shape."""
     if isinstance(type_node, A.MatrixType):
         scalar = getattr(type_node.element_type, "name", "float")
         return _matrix_shape(scalar, type_node.cols, type_node.rows)

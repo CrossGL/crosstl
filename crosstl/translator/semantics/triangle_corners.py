@@ -7,7 +7,7 @@ in object space too (SPV_KHR_ray_tracing_position_fetch).
 
 :func:`read_triangle_corners` writes each read of a corner as the element of the array for SPIR-V and Slang, and the hit
 shader's for GLSL. GLSL's ray query fills an array in a statement of its own, which no expression replaces, so a query
-is refused there. So is a use of the whole structure.
+is refused there. So is a use of the whole structure. For Metal, :mod:`.hlsl_triangle_corners` goes on from the arrays.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ _FUNCTION = "TriangleObjectPositions"
 _METHOD = re.compile(r"(Candidate|Committed)TriangleObjectPositions")
 _ARRAY = "gl_HitTriangleVertexPositionsEXT"
 _CORNERS = {"p0": 0, "p1": 1, "p2": 2}
-_QUERY_TARGETS = frozenset({"vulkan", "spirv", "slang"})
+_QUERY_TARGETS = frozenset({"vulkan", "spirv", "slang", "metal"})
 _TARGETS = _QUERY_TARGETS | {"opengl", "glsl", "gles", "essl"}
 
 

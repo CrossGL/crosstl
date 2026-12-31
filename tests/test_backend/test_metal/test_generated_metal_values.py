@@ -223,5 +223,5 @@ kernel void run(metal::texture2d<float> t [[texture(0)]], metal::texture2d_ms<fl
 
 def test_slang_stores_the_counts_of_a_texture_in_unsigned_numbers(tmp_path):
     code = _translated(tmp_path, TEXTURES, "slang")
-    assert re.search(r"uint levels = \w*textureQueryLevels\w*\(t\);", code)
-    assert re.search(r"out_\[1\] = \w*textureSamples\w*\(m\);", code)
+    assert re.search(r"uint levels = uint\(\w*textureQueryLevels\w*\(t\)\);", code)
+    assert re.search(r"out_\[1\] = uint\(\w*textureSamples\w*\(m\)\);", code)

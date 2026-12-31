@@ -245,7 +245,6 @@ def test_spirv_and_slang_write_biased_shadow_samples(tmp_path, call, operands, m
             "directx",
             "evaluated once for the coordinate",
         ),
-        ("texture(shadowMap, input.uvz, 0.5)", "wgsl", "level-of-detail bias"),
         (
             "textureProj(shadowArray, input.dirLayer)",
             "directx",

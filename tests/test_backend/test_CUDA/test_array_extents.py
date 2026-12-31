@@ -19,6 +19,7 @@ from crosstl.backend.CUDA.array_extents import (
     expression_extent,
     fold_integer_constant,
 )
+from crosstl.backend.CUDA.integer_types import INT
 from crosstl.backend.import_refusals import ImportRefused
 
 TARGETS = ("cuda", "hip", "metal", "directx", "opengl", "vulkan")
@@ -49,10 +50,16 @@ def _constants(**values):
         ("!0 + !N", 1),
         ("N + 2 * 3 - 1", 9),
         ("sizeof(float) * N", 16),
+        ("0u - 1u", 4294967295),
+        ("-1 < 0u", 0),  # the usual arithmetic conversions make -1 unsigned
+        ("5u % -2", 5),
+        ("0xFFFFFFFF + 2", 1),
+        ("4294967295 + 2", 4294967297),
+        ("(N > 2 ? -1 : 1u) > 0", 1),
     ],
 )
 def test_folds_with_cpp_integer_arithmetic(expression, value):
-    assert fold_integer_constant(expression, _constants(N=(4, False)))[0] == value
+    assert fold_integer_constant(expression, _constants(N=(4, INT)))[0] == value
 
 
 @pytest.mark.parametrize(
@@ -61,8 +68,7 @@ def test_folds_with_cpp_integer_arithmetic(expression, value):
         "M",  # not a constant
         "N / 0",
         "N % 0",
-        "0u - 1u",  # wraps around in C++: left to CrossGL
-        "-1 < 0u",  # the usual arithmetic conversions make -1 unsigned
+        "2147483647 + N",  # an overflow
         "1 << 64",
         "N * 2.0f",
         "sizeof(Config) * N",
@@ -70,11 +76,11 @@ def test_folds_with_cpp_integer_arithmetic(expression, value):
     ],
 )
 def test_leaves_what_it_cannot_evaluate_exactly(expression):
-    assert fold_integer_constant(expression, _constants(N=(4, False))) is None
+    assert fold_integer_constant(expression, _constants(N=(4, INT))) is None
 
 
 def test_extent_keeps_an_unknown_expression():
-    constants = _constants(N=(4, False))
+    constants = _constants(N=(4, INT))
     refused = []
 
     def extent(size):
@@ -128,12 +134,12 @@ def test_extent_keeps_an_unknown_expression():
 
 
 def test_an_inner_declaration_hides_a_constant():
-    constants = _constants(N=(4, False))
+    constants = _constants(N=(4, INT))
     constants.push()
     constants.declare("N")
     assert fold_integer_constant("N", constants) is None
     constants.pop()
-    assert fold_integer_constant("N", constants) == (4, False)
+    assert fold_integer_constant("N", constants) == (4, INT)
 
 
 CUDA_SOURCE = """

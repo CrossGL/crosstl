@@ -93,7 +93,7 @@ def test_first_translation_preserves_depth_bias_and_gather_channel(tmp_path):
             for feature in (COMPARE_BIAS, GATHER_COMPARE_COMPONENT):
                 targets = texture_operand_targets(feature)
                 assert {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "mojo"} <= targets
-                assert "wgsl" not in targets
+                assert ("wgsl" in targets) == (feature == COMPARE_BIAS)
 
             emitted = translate(sys.argv[1], backend=sys.argv[2], format_output=False)
             if sys.argv[2] == "directx":

@@ -659,6 +659,7 @@ class _StructMethodLowering:
         for key, value in vars(function).items():
             if key not in vars(free) and not key.startswith("struct_method_"):
                 setattr(free, key, value)
+        free.member_of = owner
         return free
 
     # Member calls everywhere.

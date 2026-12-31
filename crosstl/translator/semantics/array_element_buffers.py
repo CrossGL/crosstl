@@ -196,8 +196,9 @@ class _PassedArrays(ScopedWalker):
 
 
 class _ElementWalker(ScopedWalker):
-    def __init__(self, program, types):
+    def __init__(self, program, types, target):
         super().__init__(program)
+        self.target = target
         self.types = {id(type_node) for type_node in types}
 
     def _walk(self, node):
@@ -208,6 +209,22 @@ class _ElementWalker(ScopedWalker):
             child = get_child(node, field, key)
             if self._reads_element(child):
                 set_child(node, field, key, A.MemberAccessNode(child, _MEMBER))
+            elif (
+                self.target == "rust"
+                and isinstance(child, A.FunctionCallNode)
+                and call_name(child) == "buffer_store"
+                and len(child.arguments) == 3
+                and self._wrapped(child.arguments[0])
+                and (
+                    isinstance(node, A.ExpressionStatementNode)
+                    or isinstance(getattr(node, field), list)
+                )
+            ):
+                # Rust writes the store as an indexed assignment. Its value is
+                # an array, so the destination must name the wrapper's field too.
+                buffer, index, value = child.arguments
+                place = A.MemberAccessNode(A.ArrayAccessNode(buffer, index), _MEMBER)
+                set_child(node, field, key, A.AssignmentNode(place, value))
 
     def _reads_element(self, node) -> bool:
         if isinstance(node, A.ArrayAccessNode):
@@ -220,6 +237,9 @@ class _ElementWalker(ScopedWalker):
             buffer = node.arguments[0]
         else:
             return False
+        return self._wrapped(buffer)
+
+    def _wrapped(self, buffer):
         if isinstance(buffer, A.IdentifierNode):
             declared = self.scope.lookup(buffer.name)
         elif isinstance(buffer, (A.MemberAccessNode, A.PointerAccessNode)):
@@ -261,7 +281,7 @@ def wrap_array_elements(program, target) -> None:
             return
     if not types:
         return
-    _ElementWalker(program, types).run_program()
+    _ElementWalker(program, types, target).run_program()
     names = {getattr(struct, "name", None) for struct in program.structs}
     declared = {}
     for buffer in types:

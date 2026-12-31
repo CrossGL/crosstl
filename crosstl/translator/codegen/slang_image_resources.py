@@ -1,12 +1,19 @@
 """Resource types and storage images in the Slang generator: generic resource mapping, image formats, access and image load/store."""
 
+import re
+
+from ..wide_image_types import narrow_image_name
 from .array_utils import split_array_type_suffix
 from .hlsl_image_formats import (
+    SLANG_WIDE_IMAGE_TYPES,
     declared_texel_type,
     normalized_texel_type,
     texel_attribute,
     texel_shape,
 )
+
+# Slang writes these as ``vector<uint64_t, 4>``.
+_WIDE_VECTOR = re.compile(r"vector<u?int64_t, ([2-4])>")
 
 
 class SlangImageResourcesMixin:
@@ -296,6 +303,8 @@ class SlangImageResourcesMixin:
 
     def map_image_base_type_with_format(self, type_name, node=None):
         base_type = self.resource_base_type(type_name)
+        if base_type in SLANG_WIDE_IMAGE_TYPES:
+            return self.convert_type(type_name)
         explicit_format = self.explicit_image_format(node) if node is not None else None
         if explicit_format is None:
             parameter_type = self.storage_parameter_type(node)
@@ -405,7 +414,7 @@ class SlangImageResourcesMixin:
 
     def is_storage_image_type(self, type_name):
         base_type = self.resource_base_type(type_name)
-        return isinstance(base_type, str) and base_type in {
+        return isinstance(base_type, str) and narrow_image_name(base_type) in {
             "image1D",
             "iimage1D",
             "uimage1D",
@@ -521,7 +530,7 @@ class SlangImageResourcesMixin:
             "image3D": 3,
             "iimage3D": 3,
             "uimage3D": 3,
-        }.get(self.resource_base_type(image_type))
+        }.get(narrow_image_name(self.resource_base_type(image_type)))
 
     def image_coordinate_unsupported_reason(self, image_type, coord):
         return self.texture_rank_unsupported_reason(
@@ -640,9 +649,10 @@ class SlangImageResourcesMixin:
             # so fill the missing ones as an image read does: zero, then one in w.
             kind, count = shape
             zero = self.vector_zero_value(kind)
-            one = {"float": "1.0", "int": "1", "uint": "1u"}[kind]
+            one = {"float": "1.0", "int": "1", "int64_t": "1"}.get(kind, "1u")
             fill = ", ".join([zero] * (3 - count) + [one])
-            return f"{kind}4({load_expr}, {fill})"
+            texel = f"vector<{kind}, 4>" if "64" in kind else f"{kind}4"
+            return f"{texel}({load_expr}, {fill})"
         return load_expr
 
     def image_store_value_expression(self, image_arg, value_arg):
@@ -652,6 +662,9 @@ class SlangImageResourcesMixin:
         shape = texel_shape(element_type)
         value_type = self.type_name_string(self.expression_result_type(value_arg))
         value_size = self.vector_size(self.convert_type(value_type) or "")
+        wide_vector = _WIDE_VECTOR.fullmatch(self.convert_type(value_type) or "")
+        if wide_vector:
+            value_size = int(wide_vector[1])
         if shape is not None and value_size and value_size > shape[1]:
             # imageStore takes four components and writes the texel's own.
             return f"({value}).{'xyzw'[: shape[1]]}"

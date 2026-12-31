@@ -13,7 +13,8 @@ access asks for it:
     threadgroup float2* t = from; from = to; to = t;
 
 :func:`join_group_arrays` declares the arrays that one pointer may point into as one, ``a_b[128]``, and writes ``b[i]``
-as ``a_b[64 + i]``. Each pointer is then an index into the one array (:mod:`.memory_pointers`). Arrays that a pointer
+as ``a_b[64 + i]``. Each pointer is then an index into the one array (:mod:`.memory_pointers`). A variable that is no
+array, ``threadgroup float3 best;`` with ``c ? &best : a``, counts as an array of one element. Arrays that a pointer
 never confuses keep their declaration, and so does one that a function takes as an array. So do all arrays of a program
 that copies whole records through a cast pointer: the host states which elements of the source's array such a copy
 reaches (``workgroup_access_assertions``).
@@ -49,8 +50,8 @@ def join_group_arrays(program, target) -> None:
     for function in functions:
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        arrays = _group_arrays(function)
-        if len(arrays) < 2:
+        arrays, singles = _group_arrays(function)
+        if len(arrays) + len(singles) < 2:
             continue
         if types is None:
             # The first candidate needs a program-wide check. A cast even
@@ -58,6 +59,13 @@ def join_group_arrays(program, target) -> None:
             if any(_casts_to_records(other) for other in functions):
                 return
             types = TypeTable(program)
+        if singles:
+            both = {**arrays, **singles}
+            groups = list(_chosen(_Function(function), both, types))
+            chosen = {name for group in groups for name in group} & singles.keys()
+            if chosen:
+                _make_arrays(function, [singles[name] for name in chosen])
+                arrays, _singles = _group_arrays(function)
         for group in _chosen(_Function(function), arrays, types):
             names = names or FreshNames(program)
             _Join(functions, function, [arrays[name] for name in group], names).write()
@@ -75,24 +83,53 @@ def _casts_to_records(function):
 
 
 def _group_arrays(function):
-    """Name -> declaration of the group arrays of ``function`` that can be a part of another array."""
-    found, declared = {}, []
+    """Name -> declaration of the group arrays of ``function`` that can be a part of another array, and the same of
+    the group variables that are no arrays."""
+    arrays, singles, declared = {}, {}, []
     for node in function_body_nodes(function):
         if not isinstance(node, A.VariableNode):
             continue
         declared.append(node.name)
-        size = getattr(node.var_type, "size", None)
         if (
-            isinstance(node.var_type, A.ArrayType)
-            and not isinstance(node.var_type.element_type, A.ArrayType)
-            and _GROUP & {str(word).lower() for word in node.qualifiers or []}
-            and not node.attributes
-            and node.initial_value is None
-            and size is not None
+            not _GROUP & {str(word).lower() for word in node.qualifiers or []}
+            or node.attributes
+            or node.initial_value is not None
         ):
-            found[node.name] = node
+            continue
+        if not isinstance(node.var_type, A.ArrayType):
+            if not isinstance(node.var_type, (A.PointerType, A.ReferenceType)):
+                singles[node.name] = node
+        elif node.var_type.size is not None and not isinstance(
+            node.var_type.element_type, A.ArrayType
+        ):
+            arrays[node.name] = node
     declared += [parameter.name for parameter in function.parameters or []]
-    return {name: node for name, node in found.items() if declared.count(name) == 1}
+    return tuple(
+        {name: node for name, node in found.items() if declared.count(name) == 1}
+        for found in (arrays, singles)
+    )
+
+
+def _make_arrays(function, variables):
+    """Declare the ``variables`` of ``function`` as arrays of one element."""
+    names = {variable.name for variable in variables}
+    for variable in variables:
+        variable.var_type = A.ArrayType(variable.var_type, _integer(1))
+
+    def visit(holder):
+        for field, key in child_slot_list(holder):
+            node = get_child(holder, field, key)
+            if isinstance(node, A.UnaryOpNode) and node.operator == "&":
+                if getattr(node.operand, "name", None) in names:
+                    # The array is a pointer to its element.
+                    set_child(holder, field, key, node.operand)
+                    continue
+            if isinstance(node, A.IdentifierNode) and node.name in names:
+                set_child(holder, field, key, A.ArrayAccessNode(node, _integer(0)))
+            else:
+                visit(node)
+
+    visit(function.body)
 
 
 def _chosen(function, arrays, types):
@@ -116,7 +153,11 @@ def _chosen(function, arrays, types):
                 apart.append(other)
         classes = [*apart, group]
     for group in classes:
-        kinds = {types.key(arrays[name].var_type.element_type) for name in group}
+        declared = [arrays[name].var_type for name in group]
+        kinds = {
+            types.key(kind.element_type if isinstance(kind, A.ArrayType) else kind)
+            for kind in declared
+        }
         if len(kinds) == 1 and None not in kinds:
             yield [name for name in arrays if name in group]
 

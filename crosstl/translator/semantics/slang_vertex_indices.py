@@ -84,15 +84,12 @@ def _declared(program, function):
 
 
 def _instance_index():
+    parts = A.IdentifierNode("gl_InstanceID"), A.IdentifierNode("gl_BaseInstance")
+    for part in parts:
+        # Slang delivers both as ``uint``, which needs one conversion of the sum.
+        part.annotations["unsigned_input"] = True
     return A.FunctionCallNode(
-        A.IdentifierNode("int"),
-        [
-            A.BinaryOpNode(
-                A.IdentifierNode("gl_InstanceID"),
-                "+",
-                A.IdentifierNode("gl_BaseInstance"),
-            )
-        ],
+        A.IdentifierNode("int"), [A.BinaryOpNode(parts[0], "+", parts[1])]
     )
 
 

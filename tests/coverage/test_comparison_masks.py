@@ -115,12 +115,38 @@ def test_comparison_constant_is_reachable_in_both_directions(language):
     "name,old,new",
     [
         ("signed-comparison", "a < 3", "a <= 3"),
+        # Bit one of masked was invisible after OR with the XOR result.
+        ("bitwise-logic", "a & 6", "a & 4"),
+        ("bitwise-logic", "a ^ 5", "(a ^ 5) & 255"),
+        ("bitwise-logic", "~a", "~(a & 255)"),
+        ("bitwise-logic", "masked | flipped", "masked ^ flipped"),
+        # Neither a middle bit of c nor a common error in b and d affects
+        # the original unsigned-negation summary.
+        ("unsigned-negation", "-(a + 1u) + 5u", "(-(a + 1u) + 5u) ^ 16u"),
+        ("unsigned-negation", "uint d = ~a + 1u", "b ^= 16u; uint d = (~a + 1u) ^ 16u"),
+        ("unsigned-negation", "~a + 1u", "(~a + 1u) ^ 16u"),
         ("unsigned-comparison", "a >= 2147483648u", "a > 2147483648u"),
         ("float-comparison", "f < 0.5", "f <= 0.5"),
         ("unsigned-division", "a / 3u", "uint(int(a) / 3)"),
         ("unsigned-division", "a % 5u", "uint(int(a) % 5)"),
         ("unsigned-division", "a / 3u", "((a / 3u) & 0x3fffffffu)"),
         ("unsigned-division", "uint(iin[i])", "(uint(iin[i]) & 255u)"),
+        ("unsigned-shift", "a >> 28u", "8u"),
+        ("unsigned-shift", "a >> 28u", "(a & 0xbfffffffu) >> 28u"),
+        ("unsigned-shift", "uint(iin[i]) <<", "(uint(iin[i]) & 0xfffffu) <<"),
+        ("integer-to-float", "float(uint(iin[i]))", "float(iin[i])"),
+        (
+            "integer-to-float",
+            "float(uint(iin[i]))",
+            "float(uint(iin[i]) & 0x7fffffffu)",
+        ),
+        ("integer-to-float", "float(a)", "float(uint(a))"),
+        # Change only the low mantissa bit of the first upper-range result.
+        (
+            "integer-to-float",
+            "float(uint(iin[i]))",
+            "float(uint(iin[i]) - (iin[i] == -512 ? 256u : 0u))",
+        ),
     ],
 )
 def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, new):
@@ -147,11 +173,13 @@ def test_hlsl_wrong_operator_requires_a_good_reference(monkeypatch, name, old, n
     for broken in (bad_reference, both_wrong):
         assert broken.outcome == "supported" and not broken.runtime
         assert "its native probe diverged from the expected output" in broken.unrun
-        rule = (
-            "unsigned quotient and remainder"
-            if name == "unsigned-division"
-            else "comparison mask"
-        )
+        rule = {
+            "bitwise-logic": "bitwise intermediates",
+            "unsigned-negation": "unsigned negations",
+            "unsigned-division": "unsigned quotient and remainder",
+            "unsigned-shift": "unsigned shifts",
+            "integer-to-float": "signed and unsigned integer conversions",
+        }.get(name, "comparison mask")
         assert name in broken.unrun and rule in broken.unrun
         if name == "unsigned-division":
             assert "word 3," in broken.unrun

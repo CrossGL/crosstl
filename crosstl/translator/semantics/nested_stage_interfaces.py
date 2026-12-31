@@ -37,9 +37,10 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import normalize_stage_name
 from .argument_buffer_data import _type_names
+from .builtin_input_reads import pass_copied_inputs
 from .composite_varyings import composite_parts, structures_used_whole
 from .compute_entry_values import _unique
-from .hub_types import call_name, type_from_node
+from .hub_types import call_name, iter_structs, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
 from .stage_varyings import (
     attribute_text,
@@ -69,10 +70,13 @@ __all__ = [
     "NestedStageInterfaceError",
     "StageInterfaces",
     "assign",
+    "copies_of",
     "flatten_nested_stage_interfaces",
+    "interface_type_names",
     "member_place",
     "replace_returns",
     "split_member",
+    "stage_interfaces",
 ]
 
 # Targets that read semantics through nested structures themselves, and CrossGL, which carries them.
@@ -139,7 +143,32 @@ def flatten_nested_stage_interfaces(program, target, apart=frozenset()) -> None:
         for stage in stages(program):
             if normalize_stage_name(getattr(stage, "stage", None)) == "mesh":
                 interfaces.separate_mesh_outputs(stage)
-    interfaces.release_members()
+    interfaces.finish()
+
+
+def interface_type_names(program, without=frozenset()):
+    """The names of the types that the entry points of ``program`` take and return, but for the stages ``without``."""
+    entries = [
+        (getattr(stage, "entry_point", None), getattr(stage, "stage", None))
+        for stage in stages(program)
+    ]
+    entries += [
+        (function, _function_stage(function))
+        for function in getattr(program, "functions", None) or []
+        if isinstance(function, A.FunctionNode) and _function_stage(function)
+    ]
+    # A mesh, hull, domain or geometry entry point takes its structures in arrays, patches and streams.
+    return {
+        name
+        for function, stage in entries
+        if isinstance(function, A.FunctionNode)
+        and normalize_stage_name(stage) not in without
+        for kind in [
+            function.return_type,
+            *(parameter.param_type for parameter in function.parameters or []),
+        ]
+        for name in _type_names(kind)
+    }
 
 
 def _refuse(place, reason, target):
@@ -198,6 +227,11 @@ def _move(place, attribute, distance, target):
     attribute.name = f"{base}{int(index or 0) + distance}"
 
 
+def stage_interfaces(program, target):
+    """What gives the structures of ``program`` their flat forms."""
+    return StageInterfaces(program, target)
+
+
 def _stage_lookup(program):
     """Index the first explicit stage of each entry for the duration of this pass."""
     by_entry = {}
@@ -232,6 +266,8 @@ class StageInterfaces:
             {}
         )  # Structure name -> (flat structure name, [(flat member name, path, array elements)])
         self.visited = {}
+        # The inputs that became locals: (entry point, name, type).
+        self.copied = []
         self.stage_of = _stage_lookup(program)
         # Structures whose members Metal output declares for a buffer, so no stage can take them.
         self.stored = stored_structures(program) if target == "metal" else frozenset()
@@ -305,14 +341,12 @@ class StageInterfaces:
     def nested(self, type_node, structs):
         """The structure ``type_node`` names if it contains a structure that the target cannot take there."""
         struct = structs.get(getattr(type_node, "name", None))
-        if (
-            struct is None
-            or not isinstance(type_node, A.NamedType)
-            or self.target in _NESTING_TARGETS
-        ):
+        if struct is None or not isinstance(type_node, A.NamedType):
             return None
         if struct.name in self.split:
             return struct
+        if self.target in _NESTING_TARGETS:
+            return None
         return (
             struct
             if any(
@@ -467,29 +501,25 @@ class StageInterfaces:
                     holder.insert(index + 1, flat)
                     return
 
+    def finish(self):
+        """Hand the inputs that became locals to the helpers that read them, and release the flattened structures."""
+        pass_copied_inputs(self.program, self.target, self.copied)
+        self.release_members()
+
     def release_members(self):
         """Remove the semantics of the structures that were flattened, where no entry point takes them any more."""
         if not self.visited:
             return
-        entries = [
-            getattr(stage, "entry_point", None) for stage in stages(self.program)
-        ]
-        entries += [
-            function
-            for function in getattr(self.program, "functions", None) or []
-            if isinstance(function, A.FunctionNode) and _function_stage(function)
-        ]
-        # A mesh, hull, domain or geometry entry point takes its structures in arrays, patches and streams.
-        taken = {
-            name
-            for function in entries
-            if isinstance(function, A.FunctionNode)
-            for kind in [
-                function.return_type,
-                *(parameter.param_type for parameter in function.parameters or []),
-            ]
-            for name in _type_names(kind)
-        }
+        taken = interface_type_names(self.program)
+        # An entry point that keeps a nested structure reads the semantics in the inner ones.
+        structs = {struct.name: struct for struct in iter_structs(self.program)}
+        found = list(taken)
+        while found:
+            struct = structs.get(found.pop())
+            for member in getattr(struct, "members", None) or []:
+                inner = set(_type_names(member.member_type)) - taken
+                taken |= inner
+                found += inner
         for struct in self.visited.values():
             if struct.name not in taken:
                 for member in struct.members:
@@ -516,7 +546,7 @@ class StageInterfaces:
                 flat,
                 places,
                 lambda preferred, names=names: _unique(preferred, names),
-                _copies,
+                copies_of,
             )
             if use is not None:
                 self.refuse(
@@ -532,7 +562,9 @@ class StageInterfaces:
 
         def change(separate, function):
             used = self.used | _declared_names(function)
-            separate(function, structs, self, lambda name: _unique(name, used), _copies)
+            separate(
+                function, structs, self, lambda name: _unique(name, used), copies_of
+            )
 
         if stage == "geometry":
             for function in [entry, *functions]:
@@ -615,7 +647,8 @@ class StageInterfaces:
                     q for q in parameter.qualifiers if str(q).lower() != "inout"
                 ]
                 replacements.append(parameter)
-                before += _copies(name, parameter.name, places, inward=True)
+                self.copied.append((function, name, declared))
+                before += copies_of(name, parameter.name, places, inward=True)
             if qualifiers & _OUTPUT_QUALIFIERS:
                 # One output parameter per member, the form every generator takes.
                 for place, member, attributes in self.leaves(struct, structs):
@@ -649,7 +682,7 @@ class StageInterfaces:
                         A.VariableNode(value, clone(declared), node.value)
                     )
                 statements.append(A.VariableNode(output, A.NamedType(flat)))
-                statements += _copies(source, output, places, inward=False)
+                statements += copies_of(source, output, places, inward=False)
                 statements += [clone(statement) for statement in after]
                 statements.append(A.ReturnNode(A.IdentifierNode(output)))
                 return statements
@@ -737,7 +770,8 @@ def _element_count(member_type):
     return None
 
 
-def _copies(local, interface, places, inward):
+def copies_of(local, interface, places, inward=False):
+    """The statements that copy the value ``local`` to its flat form ``interface``, or back when ``inward``."""
     statements = []
     for flat_name, place, count in places:
         # An array varying becomes one member per element on targets that take no array there.

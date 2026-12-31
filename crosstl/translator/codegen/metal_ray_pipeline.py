@@ -29,7 +29,9 @@ What the host does (the text of the structures is the same in every stage):
 * ``intersection_functions`` is null if the pipeline has neither any-hit nor intersection functions. Else it points to
   one table for each record offset that the shaders trace with. Metal adds the instance's and the geometry's
   ``intersectionFunctionTableOffset``;
-* instances give their Vulkan custom index as Metal's user id. The scene is an instance acceleration structure.
+* instances give their Vulkan custom index as Metal's user id. The scene is an instance acceleration structure;
+* a geometry whose hit shaders read the triangle's corners (``gl_HitTriangleVertexPositionsEXT``) has them in its
+  primitive data: the data of each triangle starts with three ``packed_float3``.
 
 ``CROSSGL_MAX_RAY_PAYLOAD_SIZE`` (128 bytes unless the host defines it) is Vulkan's ``maxPipelineRayPayloadSize``. It
 bounds the payloads that reach intersection functions, and every shader of the pipeline is compiled with one value.
@@ -54,6 +56,7 @@ from ..semantics.shader_records import (
     is_shader_record_buffer,
     shader_record_memory_layout,
 )
+from .metal_hit_objects import MetalHitObjects
 from .metal_ray_flags import constant_ray_flags, invalid_ray_flags_reason
 from .metal_ray_pipeline_support import (
     INTERSECTION_TAGS,
@@ -124,6 +127,10 @@ _STATE_SEMANTICS = {
     "instance_id": "instance_index",
     "user_instance_id": "instance_id",
 }
+_STATE_VARIABLES = {
+    "gl_CullMaskEXT": "mask",
+    "gl_HitTriangleVertexPositionsEXT": "vertex_positions",
+}
 _TRANSPOSED_MEMBERS = {
     "ObjectToWorld4x3": "object_to_world",
     "WorldToObject4x3": "world_to_object",
@@ -141,6 +148,15 @@ _ALLOWED_STAGES = {
     "IgnoreHit": (_ANY_HIT,),
     "AcceptHitAndEndSearch": (_ANY_HIT,),
 }
+# The functions that need the pipeline's tables.
+_CALLERS = frozenset(
+    {
+        "crossgl_trace_ray",
+        "crossgl_trace_hit",
+        "crossgl_make_miss",
+        "crossgl_call_shader",
+    }
+)
 _DECLARED = """
 shader CrossGLRayPipelineTypes {
     struct CrossGLRayState {
@@ -159,11 +175,13 @@ shader CrossGLRayPipelineTypes {
         uint instance_id;
         uint primitive_index;
         uint geometry_index;
+        vec3 vertex_positions[3];
         bool reported;
         vec4 attributes[2];
         mat4x3 object_to_world;
         mat4x3 world_to_object;
     };
+    struct CrossGLHitObject { CrossGLRayState state; uint kind; uint record; };
     struct CrossGLRayPipeline { uint shaders; };
     struct CrossGLAnyHit { bool accept; bool continue_search; };
     struct CrossGLReportedHit { bool accept; float distance; };
@@ -197,6 +215,10 @@ _ANY_HIT_STATE = (
     f"{_INCOMING}.hit_kind = crossgl_front_facing ? 254u : 255u;",
     f"{_INCOMING}.attributes[0] = float4(crossgl_barycentrics, 0.0f, 0.0f);",
 )
+_POSITIONS = "vertex_positions"
+_POSITION_PARAMETER = (
+    f"const device packed_float3* crossgl_{_POSITIONS} [[primitive_data]]"
+)
 _INTERSECTION_PARAMETERS = ("float crossgl_max_distance [[max_distance]]",)
 _INTERSECTION_STATE = (
     f"{_INCOMING}.distance = crossgl_max_distance;",
@@ -216,6 +238,8 @@ class RayShaderPlan:
     values: list = field(default_factory=list)
     # The shaderRecordEXT blocks of the program.
     records: frozenset = field(default_factory=frozenset)
+    # Whether the stage reads the corners of the hit triangle.
+    reads_corners: bool = False
     # The locals that name the resources, the payload and the attributes: (name, declaration).
     bindings: list = field(default_factory=list)
 
@@ -298,6 +322,7 @@ class _Lowering:
         self.defined = defined_function_names(program)
         self.helpers = set()
         self.reported = set()
+        self.hit_objects = MetalHitObjects(self, _STATE)
         self.names = {
             getattr(node, "name", None)
             for node in _walk(program)
@@ -343,6 +368,7 @@ class _Lowering:
         for stage, entry in entries:
             if stage == _ANY_HIT:
                 self.return_verdicts(entry)
+        self.hit_objects.rename_types(self.program)
         for function in self.functions():
             _transform(function, self.rewrite)
         for stage, entry in entries:
@@ -455,8 +481,11 @@ class _Lowering:
     def rewrite(self, node):
         if isinstance(node, A.RayTracingOpNode):
             return self.operation(node)
-        if isinstance(node, A.IdentifierNode) and node.name == "gl_CullMaskEXT":
-            return _state("mask")
+        hit_object = self.hit_objects.rewrite(node)
+        if hit_object is not None:
+            return hit_object
+        if isinstance(node, A.IdentifierNode) and node.name in _STATE_VARIABLES:
+            return _state(_STATE_VARIABLES[node.name])
         if not isinstance(node, A.FunctionCallNode) or node.arguments:
             return None
         name = call_name(node)
@@ -498,7 +527,7 @@ class _Lowering:
             )
         return None
 
-    def trace(self, arguments):
+    def trace(self, arguments, function="crossgl_trace_ray"):
         if len(arguments) == 11:
             ray = _call("CrossGLRay", *arguments[6:10])
             arguments = [*arguments[:6], ray, arguments[10]]
@@ -516,8 +545,8 @@ class _Lowering:
         reason = invalid_ray_flags_reason(flags) if flags is not None else None
         if reason is not None:
             self.refuse(f"TraceRay flags: {reason}")
-        self.helpers.add("trace")
-        return _call("crossgl_trace_ray", _identifier(_STATE), *arguments)
+        self.helpers.update({"find_hit", function.replace("crossgl_", "")})
+        return _call(function, _identifier(_STATE), *arguments)
 
     # Entry points.
 
@@ -573,8 +602,7 @@ class _Lowering:
             _assign(_state("launch_size"), _identifier("gl_LaunchSizeEXT")),
         ]
         if any(
-            isinstance(node, A.FunctionCallNode)
-            and call_name(node) in {"crossgl_trace_ray", "crossgl_call_shader"}
+            isinstance(node, A.FunctionCallNode) and call_name(node) in _CALLERS
             for node in nodes
         ):
             start = _call(
@@ -625,6 +653,11 @@ class _Lowering:
                 f"the any-hit shader '{entry.name}' decides about hits that an intersection shader reports "
                 f"('{attributes}'), and Metal calls one function for a candidate, not both"
             )
+        plan.reads_corners = any(
+            isinstance(node, A.MemberAccessNode) and node.member == _POSITIONS
+            for function in self.reachable(entry)
+            for node in _walk(function)
+        )
         shader = self.split(entry, "decision", A.PrimitiveType("uint"))
         statements = [_assign(_identifier(_STATE), _identifier(_INCOMING))]
         verdict = self.fresh("crossgl_decision")
@@ -780,6 +813,7 @@ class MetalRayPipelineMixin:
         parameters = ", ".join(
             (
                 *(_ANY_HIT_PARAMETERS if triangle else _INTERSECTION_PARAMETERS),
+                *((_POSITION_PARAMETER,) if plan.reads_corners else ()),
                 *_CANDIDATE_PARAMETERS,
             )
         )
@@ -787,6 +821,8 @@ class MetalRayPipelineMixin:
             *_CANDIDATE_STATE,
             *(_ANY_HIT_STATE if triangle else _INTERSECTION_STATE),
         ]
+        if plan.reads_corners:
+            preamble.append(f"{_INCOMING}.{_POSITIONS} = crossgl_{_POSITIONS};")
         if plan.payload is not None:
             name = plan.payload[0]
             preamble.append(

@@ -6126,8 +6126,8 @@ def test_codegen_texture_query_methods_lower_to_crossgl_queries():
 
     assert "ivec2 size = textureSize(tex, uint(lod));" in crossgl
     assert "ivec3 layerSize = textureSize(layers, 1);" in crossgl
-    assert "int levels = textureQueryLevels(tex);" in crossgl
-    assert "int samples = textureSamples(msTex);" in crossgl
+    assert "int levels = uint(textureQueryLevels(tex));" in crossgl
+    assert "int samples = uint(textureSamples(msTex));" in crossgl
     assert ".get_width" not in crossgl
     assert ".get_height" not in crossgl
     assert ".get_array_size" not in crossgl
@@ -15591,11 +15591,13 @@ def test_codegen_folds_owner_dependent_constexpr_static_member_chains():
 
     assert "struct Loader_float_2 { static int16 factor = 4;" in compact
     assert "static int16 bytes = 1;" in compact
-    assert "static int16 reads = 8;" in compact
+    assert "static int16 reads = 32 / 4;" in compact
     assert "struct Loader_float_3 { static int16 factor = 2;" in compact
     assert "static int16 bytes = 3;" in compact
     assert "struct Loader_float_4 { static int16 factor = 2;" in compact
-    assert "static int16 reads = 16;" in compact
+    assert "static int16 reads = 32 / 2;" in compact
+    for index, value in enumerate((8, 3, 16)):
+        assert f"buffer_store(out_, {index}, {value});" in compact
     assert "pack_factor_float_2_8" not in crossgl
     assert "pack_factor_float_4_8" not in crossgl
     assert parse_crossgl(crossgl) is not None
