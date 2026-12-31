@@ -266,7 +266,7 @@ def run(program, report, entry_point=None) -> None:
         refuse_work_graph_nodes(program, report.target)
         check_work_graph_nodes(program, report.target)
     name_leading_type_arguments(program)
-    lower_bit_reinterpretations(program, report.target)
+    lower_bit_reinterpretations(program, report.target, report.source)
     lower_lane_bit_casts(program, report.target)
     if report.may_use({"printf", "opencl_printf"}) and write_debug_printf_values(
         program, report.source, report.target
