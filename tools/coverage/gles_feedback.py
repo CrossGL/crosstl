@@ -139,7 +139,7 @@ def _expected(name, driver=None):
     yield from (_GUARD,) * 4
 
 
-def _read(driver, shader, name, count, *, positions=_POSITIONS, instances=_INSTANCES):
+def _read(driver, shader, name, count, *, positions=None, instances=_INSTANCES):
     gl = driver._gl
     geometry = shader if name in gles_geometry.PROBES else None
     tessellation = None
@@ -153,8 +153,8 @@ def _read(driver, shader, name, count, *, positions=_POSITIONS, instances=_INSTA
     elif name in gles_tessellation.PROBES:
         tessellation = (gles_tessellation.control(name), shader)
         positions = gles_tessellation.positions(name)
-    elif geometry:
-        positions = gles_geometry.positions(name)
+    elif positions is None:
+        positions = gles_geometry.positions(name) if geometry else _POSITIONS
     vertex = shader if name in PROBES else _PASS_THROUGH_VERTEX
     attribute = b"position" if name in PROBES else b"data"
     if extra := _EXTRA.get(name):

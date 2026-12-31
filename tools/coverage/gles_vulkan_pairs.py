@@ -12,14 +12,21 @@ from . import (
     gles_compute,
     gles_draw,
     gles_fragments,
+    gles_geometry_pairs,
     gles_vertex_pairs,
     gles_views,
     rustgpu,
     vulkan_draws,
+    vulkan_geometry,
     vulkan_vertices,
 )
 from .model import PAIR, Feature
 
+_FEEDBACK = {
+    name: module
+    for module in (gles_vertex_pairs, gles_geometry_pairs)
+    for name in module.GROUPS
+}
 _VIEWPORT = "viewport-index"
 _ES = gles_compute.RUNTIME
 _VK = "vulkan-lavapipe"
@@ -35,13 +42,20 @@ def expand(selection):
 
 
 def label(row):
-    return "indexed viewports" if row.feature.name == _VIEWPORT else "vertex outputs"
+    if row.feature.name == _VIEWPORT:
+        return "indexed viewports"
+    return f"{_FEEDBACK[row.feature.name].STAGE} outputs"
 
 
 def runtime(source, target, name, category):
     if name == _VIEWPORT:
         if category != "graphics":
             return ""
+        partners = _PARTNERS
+    elif (
+        name in gles_geometry_pairs.GROUPS
+        and category == gles_geometry_pairs.PROBES[name]
+    ):
         partners = _PARTNERS
     elif name in gles_vertex_pairs.GROUPS and category == vulkan_vertices.PROBES[name]:
         partners = _PARTNERS | {"wgsl"}
@@ -59,14 +73,14 @@ def runtime(source, target, name, category):
 
 
 def _feature(language, name):
-    viewport = name == _VIEWPORT
+    feedback = _FEEDBACK.get(name)
     return Feature(
         language,
-        "graphics" if viewport else vulkan_vertices.PROBES[name],
+        feedback.PROBES[name] if feedback else "graphics",
         name,
         None,
-        group="BuiltIn.ViewportIndex" if viewport else gles_vertex_pairs.GROUPS[name],
-        stage="fragment" if viewport else "vertex",
+        group=feedback.GROUPS[name] if feedback else "BuiltIn.ViewportIndex",
+        stage=feedback.STAGE if feedback else "fragment",
         target=rustgpu.DRAW_PROFILES[name] if language == "rust" else "",
     )
 
@@ -180,23 +194,24 @@ def capture(driver, api, job):
         return {"unrun": "requires OpenGL ES 3.2 on llvmpipe"}
     source = job["source"]
     name = job.get("name", _VIEWPORT)
-    vertex = name != _VIEWPORT
-    if vertex:
-        if not gles_vertex_pairs.shape(source, name):
-            return {"unrun": "unverified ES vertex interface"}
+    feedback = _FEEDBACK.get(name)
+    if name != _VIEWPORT:
+        if not feedback or not feedback.shape(source, name):
+            stage = feedback.STAGE if feedback else "graphics"
+            return {"unrun": f"unverified ES {stage} interface"}
     else:
         location = job["location"]
         output = _viewport(source, location)
         if not output:
             return {"unrun": "unverified ES viewport interface"}
     linked = driver.link(
-        linking.SHADER_TYPES["vertex" if vertex else "fragment"], source
+        linking.SHADER_TYPES[feedback.STAGE if feedback else "fragment"], source
     )
     if linked["status"] != "linked":
         return {"unrun": linking._said(linked)}
     try:
-        if vertex:
-            data = gles_vertex_pairs.read(driver, source, name)
+        if feedback:
+            data = feedback.read(driver, source, name)
         else:
             data = _read(driver, source, location, output)
     except (RuntimeError, ValueError) as error:
@@ -231,6 +246,7 @@ def _viewport(source, location):
 
 def _vulkan(items, root):
     from tests.conformance import runtimes, vulkan_draw
+    from tests.conformance import vulkan_geometry as scene
 
     runtime = runtimes.RUNTIMES[_VK]
     device = runtimes.provision(runtime)
@@ -241,6 +257,14 @@ def _vulkan(items, root):
     @cache
     def viewport():
         return vulkan_draws._vertex(root, 0, _VIEWPORT)
+
+    @cache
+    def points(topology):
+        return vulkan_draws._fixture(root / f"{topology}.vert", scene.vertex(topology))
+
+    @cache
+    def point_reader():
+        return vulkan_draws._fixture(root / "point-reader.frag", scene.FRAGMENT)
 
     @cache
     def geometry(count, extra):
@@ -278,9 +302,16 @@ def _vulkan(items, root):
             }
             continue
         capture = None
+        topology = vulkan_geometry.TOPOLOGIES.get(name)
         if name == _VIEWPORT:
             vertex, reason = viewport()
             pixel = module.binary
+        elif topology:
+            vertex, reason = points(topology)
+            if not vertex:
+                records[i] = {"unrun": reason}
+                continue
+            pixel, reason = point_reader()
         else:
             vertex = module.binary
             extra = name if name in vulkan_vertices.EXTRA else ""
@@ -300,8 +331,9 @@ def _vulkan(items, root):
             module.symbol,
             1,
             vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
-            geometry_shader=module.geometry,
-            route=name,
+            geometry_shader=module.geometry and not topology,
+            geometry=module.binary if topology else None,
+            route=topology or name,
             draw_parameters=module.parameters,
             capture=capture,
         )
@@ -347,7 +379,7 @@ def _compare(row, es, vk):
     name = row.feature.name
     for role, (device, record) in zip(("its native probe", "the translation"), records):
         if device == _ES and name != _VIEWPORT:
-            expected = gles_vertex_pairs.expected(name)
+            expected = _FEEDBACK[name].expected(name)
         else:
             expected = vulkan_draws.expected(name)
         pixels = record.get("pixels", "")
@@ -382,7 +414,11 @@ def _compare(row, es, vk):
     detail = (
         "indexed viewports 0 and 1"
         if name == _VIEWPORT
-        else "four pre-rasterization vertices"
+        else (
+            "four emitted points"
+            if name in gles_geometry_pairs.GROUPS
+            else "four pre-rasterization vertices"
+        )
     )
     note = f"{records[0][1]['context']} to {records[1][1]['context']}, {detail}"
     return replace(

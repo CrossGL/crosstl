@@ -4,6 +4,8 @@ import re
 
 from . import gles_feedback, vulkan_vertices
 
+STAGE = "vertex"
+PROBES = vulkan_vertices.PROBES
 GROUPS = {
     "vertex": "ExecutionModel.Vertex",
     "point-size": "BuiltIn.PointSize",
