@@ -14,6 +14,7 @@ from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from crosstl.translator.refusals import TranslationRefusal
 from crosstl.translator.semantics.hub_types import call_name
 from crosstl.translator.semantics.overloaded_functions import rename_image_overloads
+from tests.conformance.native import metal_language_version
 from tools.coverage import validators
 
 FORWARD = """#version 460
@@ -71,6 +72,24 @@ def test_forwarding_images_can_exchange_the_read_and_write_positions(tmp_path, t
     if validators.available(language):
         result = validators.validate(language, code, "compute")
         assert result.accepted, result.log
+
+
+def test_forwarding_images_compiles_on_metal(tmp_path):
+    Metal = pytest.importorskip("Metal")
+    device = Metal.MTLCreateSystemDefaultDevice()
+    if device is None:
+        pytest.skip("no Metal device")
+    path = tmp_path / "exchange.comp"
+    path.write_text(FORWARD)
+    code = crosstl.translate(str(path), "metal", format_output=False)
+    options = Metal.MTLCompileOptions.new()
+    options.setLanguageVersion_(metal_language_version(Metal))
+    library, error = device.newLibraryWithSource_options_error_(code, options, None)
+    assert library is not None, (error, code)
+    entry = library.newFunctionWithName_("kernel_main")
+    assert entry is not None, code
+    pipeline, error = device.newComputePipelineStateWithFunction_error_(entry, None)
+    assert pipeline is not None, error
 
 
 def _calls(program, prefix):
