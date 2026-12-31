@@ -4,11 +4,13 @@ from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     FunctionCallNode,
+    IdentifierNode,
     MemberAccessNode,
     RayTracingOpNode,
     VariableNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.declaration_scopes import ScopedRenamer
 from ..validation import collect_non_resource_global_resource_shadows
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -67,6 +69,53 @@ def _declares_a_resource(ast, stage, name):
         for field in fields
         for node in getattr(owner, field, None) or ()
     )
+
+
+class _RayInputs(ScopedRenamer):
+    """Use the acceleration structure aliases visible at each ray operation."""
+
+    def __init__(self, generator, acceleration_structures, use):
+        super().__init__(set(), lambda _: False)
+        self.generator = generator
+        self.acceleration_structures = acceleration_structures
+        self.use = use
+
+    def run(self, function):
+        aliases = self.generator._acceleration_structure_parameters(function)
+        self.visit(function.body, aliases)
+
+    def visit(self, node, aliases):
+        if isinstance(node, (list, tuple)):
+            # A loop body can be a statement list without a BlockNode.
+            self.statements(node, aliases)
+            return
+        if isinstance(node, IdentifierNode):
+            # Aliases hold resource types. Never replace a name in the AST.
+            return
+        if isinstance(node, RayTracingOpNode):
+            self.use(node, aliases)
+        super().visit(node, aliases)
+
+    def declaration(self, node, aliases):
+        initial = getattr(node, "initial_value", None)
+        self.visit(initial, aliases)
+        name = getattr(node, "name", None)
+        if not name:
+            return
+        generator = self.generator
+        initial_type = generator.acceleration_structure_dependency_argument_type(
+            initial, aliases, self.acceleration_structures
+        )
+        # Even an unrelated declaration hides the outer alias after its initializer.
+        aliases.pop(name, None)
+        if initial_type is None:
+            return
+        declared = generator.type_name_string(generator.local_variable_type_node(node))
+        if not declared or (
+            generator.is_acceleration_structure_type(declared)
+            and generator.map_resource_type_with_format(declared, node) == initial_type
+        ):
+            aliases[name] = initial_type
 
 
 class MetalFunctionDependencyMixin:
@@ -509,11 +558,7 @@ class MetalFunctionDependencyMixin:
         )
         sampler_names = self.global_sampler_names()
         texture_alias_sources = self.local_texture_alias_sources(func, texture_names)
-        acceleration_structure_alias_types = (
-            self.local_acceleration_structure_dependency_types(
-                func, acceleration_structure_names
-            )
-        )
+        has_ray_operations = False
         dependencies = set()
 
         for node in self.metal_render_walks.body_nodes_with_class(
@@ -548,20 +593,25 @@ class MetalFunctionDependencyMixin:
                     node, local_names, buffer_names, dependencies
                 )
             if isinstance(node, RayTracingOpNode):
+                has_ray_operations = True
+
+        if has_ray_operations:
+            # Only ray operations need the types of local acceleration structures.
+            def use(call, aliases):
                 self.add_ray_tracing_resource_dependencies(
-                    node,
+                    call,
                     local_names,
                     visible_function_table_names,
                     intersection_function_table_names,
-                    acceleration_structure_alias_types,
+                    aliases,
                     dependencies,
                 )
 
+            _RayInputs(self, acceleration_structure_names, use).run(func)
+
         return dependencies
 
-    def local_acceleration_structure_dependency_types(
-        self, func, acceleration_structure_names
-    ):
+    def _acceleration_structure_parameters(self, func):
         aliases = {}
         for param in getattr(func, "parameters", getattr(func, "params", [])):
             param_name = getattr(param, "name", None)
@@ -580,31 +630,6 @@ class MetalFunctionDependencyMixin:
             ):
                 aliases[param_name] = self.map_resource_type_with_format(param_type)
 
-        for node in self.metal_render_walks.body_nodes_of_type(func, VariableNode):
-            name = getattr(node, "name", None)
-            if not name:
-                continue
-            initial_type = self.acceleration_structure_dependency_argument_type(
-                getattr(node, "initial_value", None),
-                aliases,
-                acceleration_structure_names,
-            )
-            if initial_type is None:
-                continue
-
-            declared_type = self.local_variable_type_node(node)
-            declared_type_name = self.type_name_string(declared_type)
-            if not declared_type_name:
-                aliases[name] = initial_type
-                continue
-            if not self.is_acceleration_structure_type(declared_type_name):
-                continue
-
-            declared_resource_type = self.map_resource_type_with_format(
-                declared_type_name, node
-            )
-            if declared_resource_type == initial_type:
-                aliases[name] = declared_resource_type
         return aliases
 
     def acceleration_structure_dependency_argument_type(
