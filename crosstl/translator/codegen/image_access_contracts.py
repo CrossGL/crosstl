@@ -276,7 +276,12 @@ def collect_function_image_access_requirements(
                     continue
                 callee_parameters = parameter_names.get(callee_name, [])
                 args = getattr(node, "arguments", getattr(node, "args", []))
-                for callee_param, required_access in callee_requirements.items():
+                accesses = callee_requirements.items()
+                if callee_name == func_name:
+                    # Direct callers can still present two overloads under
+                    # one name. Exchanging images can grow this very table.
+                    accesses = tuple(accesses)
+                for callee_param, required_access in accesses:
                     try:
                         index = callee_parameters.index(callee_param)
                     except ValueError:
