@@ -723,6 +723,103 @@ def test_scheduled_mlx_failure_points_to_the_worker_without_guessing_a_shader(
     assert module not in failed(3, check="Install tools").findings[0].body
 
 
+def test_skipped_mlx_evidence_links_the_job_log_and_preserves_recovery(workflow):
+    path = workflow.with_name("demo-project-testing.yml")
+    path.write_text(workflow.read_text())
+    name = "MLX upstream op tests (opengl, fft)"
+    step = "Execute unchanged upstream op tests"
+    upload = "Retain upstream op execution evidence"
+
+    def failed(n, status="skipped", *, attempt=2, extra=(), change=None, metadata=None):
+        latest = dict(
+            run(n, "failure"),
+            path=f".github/workflows/{path.name}",
+            event="schedule",
+            head_sha=f"{n:040x}",
+            head_branch="main",
+            run_attempt=attempt,
+            status="completed",
+        )
+        row = failure_example(name, n * 10, n, step)
+        row.update(
+            head_sha=latest["head_sha"],
+            head_branch="main",
+            run_attempt=attempt,
+            status="completed",
+        )
+        row.update(metadata or {})
+        row["steps"][0]["status"] = "completed"
+        if status:
+            row["steps"].append(
+                {
+                    **dict(
+                        name=upload, number=17, status="completed", conclusion=status
+                    ),
+                    **(change or {}),
+                }
+            )
+        row["steps"].extend(extra)
+        return scan_runs(
+            path,
+            [latest, run(n - 1, "failure")],
+            {n: [row], n - 1: [job(name, step=step)]},
+        )
+
+    ordinary = failed(3, "success")
+    (prior,), _ = engine.plan([ordinary], [])
+    (create,), _ = engine.plan([failed(3)], [])
+    assert (create.key, create.title, items_of(create.body)) == (
+        prior.key,
+        prior.title,
+        items_of(prior.body),
+    )
+    assert "/runs/3/job/30#step:16:1" in create.body
+    assert f"`{upload}` was skipped" in create.body and "job log" in create.body
+    for absent in (
+        "#artifacts",
+        "evidence/evidence.json",
+        "native.stderr",
+        "--seed",
+        "untrusted.invalid",
+        "shutdown",
+    ):
+        assert absent not in create.body
+    previous = engine.applied([], [(prior, 93, 1)])
+    (update,), _ = engine.plan([failed(3)], previous)
+    assert (update.kind, update.number, update.body) == ("edit", 93, create.body)
+    issues = engine.applied([], [(create, 93, 1)])
+    assert engine.plan([failed(4, attempt=1)], issues) == ([], 0)
+    (change,), _ = engine.plan([ordinary], issues)
+    assert (change.kind, change.number) == ("edit", 93) and "--seed" in change.body
+    skipped = job(name, "success", step)
+    skipped["steps"][0]["conclusion"] = "skipped"
+    assert engine.plan(
+        [scan_runs(path, [run(5, "success")], {5: [skipped]})], issues
+    ) == ([], 0)
+    complete = scan_runs(path, [run(6, "success")], {6: [job(name, "success", step)]})
+    (close,), _ = engine.plan([complete], issues)
+    assert (close.kind, close.number) == ("close", 93)
+    for other in (
+        failed(3, None),
+        failed(3, "failure"),
+        failed(3, "cancelled"),
+        failed(3, metadata={"head_branch": "copy"}),
+        failed(3, metadata={"run_attempt": 1}),
+        failed(3, attempt=1, metadata={"run_attempt": True}),
+        failed(3, extra=[dict(name=step, number=10, conclusion="success")]),
+        failed(3, change={"number": 15}),
+        failed(3, change={"status": "in_progress"}),
+        failed(3, change={"name": "Upload other logs"}),
+        failed(
+            3,
+            extra=[
+                dict(name=upload, number=18, conclusion="success", status="completed")
+            ],
+        ),
+    ):
+        assert other.findings[0].body == prior.body
+
+
 @pytest.mark.parametrize(
     "target,group",
     [("opengl", "compile"), ("directx", "autograd"), ("metal", "attention-2")],
