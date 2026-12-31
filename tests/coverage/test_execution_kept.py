@@ -239,6 +239,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/gles_vertex_pairs.py",
         "tools/coverage/gles_geometry_pairs.py",
         "tools/coverage/gles_evaluation_pairs.py",
+        "tools/coverage/gles_control_pairs.py",
         "tests/conformance/vulkan_patches.py",
         "tests/conformance/vulkan_geometry.py",
         "tools/coverage/gles_fences.py",
