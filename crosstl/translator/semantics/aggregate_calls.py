@@ -34,6 +34,7 @@ from .hub_types import (
 )
 from .rewrite import (
     child_slots,
+    child_values,
     clone,
     get_child,
     is_pure,
@@ -84,10 +85,14 @@ def _can_repeat_call(function, target):
         return True
     choices = target in _CHOICE_TARGETS or target in _LIST_TARGETS
     for node in iter_subtree_nodes(body):
-        if isinstance(node, A.BinaryOpNode) and node.op in ("==", "!="):
-            return True
-        if choices and isinstance(node, A.TernaryOpNode):
-            return True
+        equality = isinstance(node, A.BinaryOpNode) and node.op in ("==", "!=")
+        if equality or (choices and isinstance(node, A.TernaryOpNode)):
+            # _is_repeated_operand can only store a call that is itself an
+            # operand. Nested comparisons are visited in their own turn.
+            if any(
+                isinstance(child, A.FunctionCallNode) for child in child_values(node)
+            ):
+                return True
     return False
 
 

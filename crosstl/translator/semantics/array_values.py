@@ -98,6 +98,15 @@ def hoist_array_constructors(program, target) -> int:
         _DECLARATION_ONLY_TARGETS | _CPP_TARGETS
     ):
         return 0
+    # A constructor is a call whose name contains the dimensions, or
+    # whose callee is indexed (including nested arrays of structures).
+    # An ordinary subscript in a call's arguments is neither.
+    if not any(
+        isinstance(node, A.FunctionCallNode)
+        and (isinstance(node.function, A.ArrayAccessNode) or "[" in call_name(node))
+        for node in program.walk()
+    ):
+        return 0
     hoister = StatementHoister(program, target)
     for constant in getattr(program, "constants", None) or []:
         if isinstance(constant, A.ConstantNode):
