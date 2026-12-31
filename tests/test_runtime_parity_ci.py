@@ -266,6 +266,7 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
         "tests/test_translator/test_storage_image_overloads.py::test_forwarding_images_compiles_on_metal",
         "tests/test_translator/test_metal_vector_component_casts.py::test_vector_component_references_on_metal",
         "tests/test_translator/test_metal_reference_overload_types.py::test_reference_overloads_on_metal",
+        "tests/test_translator/test_metal_reference_overload_types.py::test_mixed_reference_overloads_on_metal",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
         "tests/test_backend/test_GLSL/test_tensor_buffers.py::test_read_and_write_dense_tensor_on_metal",
         "tests/test_translator/test_metal_scaled_indices.py::test_scaled_indices_on_metal",
