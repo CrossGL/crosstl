@@ -155,7 +155,7 @@ def test_every_shape_of_image(tmp_path, target):
     assert result.accepted, f"{result.log}\n{code}"
 
 
-@pytest.mark.parametrize("target", ["metal", "cuda", "rust", "mojo"])
+@pytest.mark.parametrize("target", ["cuda", "rust", "mojo"])
 def test_other_targets_refuse_them(tmp_path, target):
     with pytest.raises(TranslationDiagnostic):
         _translate(tmp_path, HLSL, ".hlsl", target)
@@ -253,3 +253,97 @@ def test_64_bit_literals_keep_their_width(tmp_path, target, source, suffix):
     code = _translate(tmp_path, source, suffix, target)
     results = _results(tmp_path, _assembly(target, code))
     assert results[:4] == [1 << 40, (1 << 63) - 1, (1 << 64) - 5, 15]
+
+
+HELPER_SOURCE = """RWTexture2D<uint64_t> image : register(u0);
+RWTexture2DArray<uint64_t> layers : register(u1);
+void put(RWTexture2D<uint64_t> texels, int2 at, uint64_t value) { InterlockedMax(texels[at], value); }
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    put(image, id.xy, 7ull << 40 | id.z);
+    InterlockedMin(layers[id], image[id.xy]);
+    layers[id] = 5;
+}
+"""
+
+
+def test_metal_has_the_minimum_and_the_maximum(tmp_path):
+    code = _translate(tmp_path, HELPER_SOURCE, ".hlsl", "metal")
+    assert "texture2d<ulong, access::read_write> image" in code
+    assert "texture2d_array<ulong, access::read_write> layers" in code
+    assert "texels.atomic_max(uint2(at), value);" in code
+    assert (
+        "layers.atomic_min(uint2(id.xy), uint(id.z), image.read(uint2(id.xy)).x);"
+        in code
+    )
+    assert "layers.write(ulong4(5, 0u, 0u, 1u), uint2(id.xy), uint(id.z));" in code
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "wgsl"])
+def test_metal_textures_keep_all_bits(tmp_path, target):
+    metal = _translate(tmp_path, WGSL_SOURCE, ".hlsl", "metal")
+    # Vulkan's bindings of the buffer and the texture that _results fills.
+    metal = metal.replace("[[buffer(0)]]", "[[buffer(1)]]")
+    code = _translate(tmp_path, metal, ".metal", target)
+    name = LANGUAGES.get(target, target)
+    if validators.missing(name):
+        pytest.skip(f"no {name} compiler")
+    result = validators.validate(name, code, "compute")
+    assert result.accepted, f"{result.log}\n{code}"
+    values = _results(tmp_path, _assembly(target, code))
+    assert values[:3] == [DEPTH | 3, 13 << 40, 4]
+
+
+METAL = """#include <metal_stdlib>
+using namespace metal;
+void put(texture2d<ulong, access::read_write> t, uint2 p, ulong v) { t.atomic_max(p, ulong4(v)); }
+kernel void pass(texture2d<ulong, access::read_write> image [[texture(0)]],
+                 texture2d_array<ulong, access::read_write> layers [[texture(1)]],
+                 texture2d<ulong, access::read> seen [[texture(2)]],
+                 texture2d<ulong, access::write> made [[texture(3)]],
+                 device ulong* o [[buffer(0)]], uint2 id [[thread_position_in_grid]]) {
+    ulong4 texel = seen.read(id);
+    image.atomic_max(id, texel);
+    put(image, id, texel.x | 3ul);
+    layers.atomic_min(id, 1, ulong4(7ul << 40, 0, 0, 0));
+    made.write(image.read(id), id);
+    o[0] = layers.read(id, 1).r + made.get_width();
+}
+"""
+
+
+@pytest.mark.parametrize("target", [*TARGETS, "wgsl", "metal"])
+def test_metal_textures_of_every_access(tmp_path, target):
+    code = _translate(tmp_path, METAL, ".metal", target)
+    if target == "metal":
+        assert "image.atomic_max(uint2(id), texel.x);" in code
+        assert "texture2d<ulong, access::read> seen" in code
+        return
+    name = LANGUAGES.get(target, target)
+    if validators.missing(name):
+        pytest.skip(f"no {name} compiler")
+    result = validators.validate(name, code, "compute")
+    assert result.accepted, f"{result.log}\n{code}"
+
+
+@pytest.mark.parametrize(
+    "source, suffix, reason",
+    [
+        (HLSL, ".hlsl", "return nothing, and the result of 'imageAtomicMax'"),
+        (
+            "RWTexture2D<uint64_t> image;\n[numthreads(1, 1, 1)] void main() "
+            "{ InterlockedAdd(image[int2(0, 0)], 1ull); }\n",
+            ".hlsl",
+            "no 'imageAtomicAdd' for 64-bit texels",
+        ),
+        (
+            "RWTexture2D<int64_t> image;\n[numthreads(1, 1, 1)] void main() "
+            "{ InterlockedMax(image[int2(0, 0)], 1ll); }\n",
+            ".hlsl",
+            "no counterpart of the i64image2D 'image'",
+        ),
+    ],
+    ids=["result", "add", "signed"],
+)
+def test_metal_refuses_what_it_lacks(tmp_path, source, suffix, reason):
+    with pytest.raises(TranslationDiagnostic, match=reason):
+        _translate(tmp_path, source, suffix, "metal")

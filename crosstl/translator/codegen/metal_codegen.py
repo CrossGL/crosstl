@@ -165,6 +165,7 @@ from .metal_wide_atomics import (
     is_metal_wide_atomic,
     metal_wide_atomic_call,
 )
+from .metal_wide_images import WIDE_TEXTURES
 from .stage_io_semantic_locations import SEMANTIC_LOCATIONS
 from .stage_utils import (
     collect_stage_entry_records,
@@ -1090,6 +1091,7 @@ class MetalCodeGen(
             "uimage2DArray": "texture2d_array<uint, access::read_write>",
             "uimage2DMS": "texture2d_ms<uint, access::read>",
             "uimage2DMSArray": "texture2d_ms_array<uint, access::read>",
+            **WIDE_TEXTURES,
             "image1D": "texture1d<float, access::read_write>",
             "image1DArray": "texture1d_array<float, access::read_write>",
             "image2D": "texture2d<float, access::read_write>",
@@ -1534,6 +1536,7 @@ class MetalCodeGen(
             "image2DArray",
             "image2DMS",
             "image2DMSArray",
+            *WIDE_TEXTURES,
             *TEXEL_BUFFER_TYPES,
         ]:
             self.declare_metal_texture_variable(

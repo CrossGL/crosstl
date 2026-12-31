@@ -119,6 +119,7 @@ from ..void_casts import lower_void_casts
 from ..void_returns import split_void_returns
 from ..void_values import refuse_void_values
 from ..warp import WARP_INTRINSICS, refuse_returning_cuda_warp_helpers
+from ..wide_image_atomics import refuse_wide_image_operations
 from ..work_graph_nodes import (
     WORK_GRAPH_NAMES,
     check_work_graph_nodes,
@@ -190,6 +191,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     state_atomic_image_formats(program, report.target)
+    refuse_wide_image_operations(program, report.target)
     write_texel_buffers_as_storage(program, report.target)
     lower_struct_methods(program, report.target)
     pass_resources_beside_values(program, report.target)

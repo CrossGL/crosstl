@@ -26,7 +26,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 
 __all__ = ["WGSLBufferParameterError", "specialize_buffer_parameters"]
 
-_IMAGE = re.compile(r"[iu]?image(1D|2D|3D|Cube)")
+_IMAGE = re.compile(r"(?:[iu](?:64)?)?image(1D|2D|3D|Cube)")
 _BUFFER_QUALIFIERS = frozenset({"buffer", "storage"})
 _DECLARATIONS = (
     A.VariableNode,

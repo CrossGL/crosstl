@@ -38,6 +38,7 @@ from .metal_narrow_storage_views import narrow_vector_storage_type
 from .metal_restrict import metal_restrict_suffix
 from .metal_texel_buffers import TEXEL_BUFFER_TYPES
 from .metal_threadgroup_parameters import metal_threadgroup_parameter_attribute
+from .metal_wide_images import WIDE_TEXTURES
 
 
 class MetalCallLoweringMixin:
@@ -982,6 +983,7 @@ class MetalCallLoweringMixin:
                 "image2DArray",
                 "image2DMS",
                 "image2DMSArray",
+                *WIDE_TEXTURES,
                 *TEXEL_BUFFER_TYPES,
             }
         )
