@@ -276,3 +276,48 @@ def test_sampler_roles_need_a_sampling_call(monkeypatch):
         assert not generator.regular_sampler_parameters
 
     assert generator.generate(crosstl.translator.parse(source)) == sampled
+
+
+def test_unused_stage_and_fragment_arguments_need_no_call_graph(monkeypatch):
+    generator = HLSLCodeGen()
+    root = crosstl.translator.parse(COMPUTE)
+    generator.function_return_types = {"twice": "float"}
+
+    def unexpected(func):
+        pytest.fail(f"looked for calls in {func.name} without any arguments to forward")
+
+    monkeypatch.setattr(generator, "hlsl_called_function_names", unexpected)
+    assert generator.collect_hlsl_function_stage_parameter_dependencies(root) == {}
+    assert generator.collect_hlsl_function_fragment_builtin_dependencies(root) == {}
+
+
+def test_helper_cycles_forward_stage_arguments_and_fragment_builtins():
+    root = crosstl.translator.parse("""
+        shader Nested {
+            fragment {
+                float viaA() { return viaB() + gl_FragCoord.x; }
+                float viaB() { return viaA() + uv.x; }
+                float separate() { return 0.0; }
+                vec4 main(vec2 uv) { return vec4(viaB() + separate()); }
+            }
+        }
+    """)
+    generator = HLSLCodeGen()
+    generator.function_return_types = {
+        "main": "vec4",
+        "viaA": "float",
+        "viaB": "float",
+        "separate": "float",
+    }
+    stage = generator.collect_hlsl_function_stage_parameter_dependencies(root)
+    fragment = generator.collect_hlsl_function_fragment_builtin_dependencies(root)
+    assert {name: [p.name for p in params] for name, params in stage.items()} == {
+        "viaA": ["uv"],
+        "viaB": ["uv"],
+        "main": ["uv"],
+    }
+    assert fragment == {
+        "viaA": ["gl_FragCoord"],
+        "viaB": ["gl_FragCoord"],
+        "main": ["gl_FragCoord"],
+    }
