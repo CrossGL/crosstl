@@ -17,8 +17,8 @@ PROBES = {
     "tessellation-level-input": "graphics",
     "tessellation-winding-cw": "graphics",
 }
-# Keep the direct and same-runtime profiles separate from the mixed ES pairs.
-EVALUATIONS = {*PROBES, PATCH_INPUT}
+# Only the GLSL and SPIR-V profiles supply the separate per-patch vector.
+EVALUATIONS = {**PROBES, PATCH_INPUT: "graphics"}
 _LEVELS = {"TessLevelOuter": "4", "TessLevelInner": "2"}
 _FLOAT = ("OpTypeFloat", ["32"])
 

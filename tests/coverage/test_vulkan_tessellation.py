@@ -471,3 +471,71 @@ def test_one_patch_input_at_location_one_and_separate_corner_array():
             evaluation.entry(module, _NAME, language)
     with pytest.raises(InterfaceChanged):
         evaluation.entry(module, evaluation.PATCH_INPUT, "hlsl")
+
+
+@pytest.mark.parametrize(
+    ("language", "partner"), [("glsl", "spirv"), ("spirv", "glsl")]
+)
+def test_patch_evaluation_requires_two_matching_vector_profiles(language, partner):
+    feature = construct_feature(language, evaluation.PATCH_INPUT)
+    row = Result(feature, "input", "supported", sources=("native", "translated"))
+    pair = replace(row, direction=PAIR, into=partner)
+    for item in row, replace(row, direction="output"), pair:
+        assert execution.executable(item)
+        assert vulkan_draws.accepts(item)
+        for change in (
+            dict(group="ExecutionModel.TessellationEvaluation"),
+            dict(category="stage"),
+            dict(stage="tessellation-control"),
+            dict(target="vulkan"),
+        ):
+            assert not vulkan_draws.accepts(
+                replace(item, feature=replace(feature, **change))
+            )
+    assert not vulkan_draws.accepts(replace(pair, partner_target="vulkan"))
+    for other in ("hlsl", "slang", "rust", "wgsl", "gles"):
+        assert not vulkan_draws.accepts(replace(pair, into=other))
+        assert not vulkan_draws.accepts(
+            replace(row, feature=replace(feature, language=other))
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_the_patch_vector_is_independent_of_the_first_corner():
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("requires GLSL and SPIR-V validators")
+    # Both are triangles but only one pipeline supplies a per-patch vector.
+    # Run them in one batch so reusing the first control shader is observable.
+    ordinary, row = (
+        runner.run_output(construct_feature("glsl", name), "glsl")
+        for name in ("tessellation-evaluation", evaluation.PATCH_INPUT)
+    )
+    source, translation = row.sources
+    assert "extra *" in source and "constants.extra *" in translation
+    swapped = translation.replace("constants.extra *", "te_in_position[0] *")
+    changed = source.replace("extra *", "position[0] *")
+    checked, used = execution.run(
+        [
+            ordinary,
+            row,
+            replace(row, sources=(source, swapped)),
+            replace(row, sources=(changed, swapped)),
+        ],
+        runtime.id,
+        workers=1,
+    )
+    assert used == [runtime.id]
+    standard, good, wrong, both = checked
+    assert all(
+        item.runtime == runtime.id and item.outcome == "supported"
+        for item in (standard, good)
+    )
+    assert wrong.runtime == runtime.id and wrong.outcome == "wrong"
+    assert "16 output words differ" in wrong.detail
+    assert not both.runtime and "native probe diverged" in both.unrun

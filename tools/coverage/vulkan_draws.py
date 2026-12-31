@@ -94,6 +94,8 @@ def _supported(language: str, target: str, name: str) -> bool:
         return False
     if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
         return vulkan_control.direct_hull(language, name) and not target
+    if name == vulkan_tessellation.PATCH_INPUT:
+        return language in ("glsl", "spirv") and not target
     if name in vulkan_tessellation.PROBES and (
         language == "wgsl"
         or (
@@ -146,7 +148,12 @@ def supports(feature: Feature) -> bool:
             )
             or (
                 feature.stage == "tessellation-evaluation"
-                and vulkan_tessellation.PROBES.get(feature.name) == feature.category
+                and vulkan_tessellation.EVALUATIONS.get(feature.name)
+                == feature.category
+                and (
+                    feature.name != vulkan_tessellation.PATCH_INPUT
+                    or feature.group == "Decoration.Patch"
+                )
             )
             or (
                 feature.stage == "task"
@@ -1275,7 +1282,7 @@ def _variant(name):
         return "capture-extra"
     if (
         name in vulkan_vertices.PROBES
-        or name in vulkan_tessellation.PROBES
+        or name in vulkan_tessellation.EVALUATIONS
         or name in vulkan_control.PROBES
     ):
         return "capture"
@@ -1409,7 +1416,7 @@ def run(items, selection, root: Path):
         name = row.feature.name
         capture = name in vulkan_vertices.PROBES
         topology = vulkan_geometry.TOPOLOGIES.get(name)
-        evaluation = name in vulkan_tessellation.PROBES
+        evaluation = name in vulkan_tessellation.EVALUATIONS
         control_probe = name in vulkan_control.PROBES
         input_points = vulkan_control.input_points(row) if control_probe else 3
         clockwise = (
@@ -1554,12 +1561,18 @@ def run(items, selection, root: Path):
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
                 if not reason:
                     control_kind = "hull" if hull else "control"
-                    if visible:
+                    patch_input = name == vulkan_tessellation.PATCH_INPUT
+                    if patch_input:
+                        control_kind = "patch-input"
+                    elif visible:
                         control_kind = "single-line"
                     control, reason = patch_fixture(
                         f"{domain}-{control_kind}.tesc",
                         vulkan_patches.control(
-                            hull_modes=hull, domain=domain, single_first=visible
+                            hull_modes=hull,
+                            domain=domain,
+                            single_first=visible,
+                            patch_input=patch_input,
                         ),
                     )
                 if not reason:
