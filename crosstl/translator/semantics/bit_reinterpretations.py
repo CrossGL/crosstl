@@ -395,7 +395,7 @@ def lower_bit_reinterpretations(program, target, source=None) -> int:
     added = []
     for key in _with_dependencies(walker.needed):
         function = clone(
-            _definition(*key, cast_half=walker.widens_half and key[0] in _HALF)
+            _definition(*key, cast_half=walker.uses_half_bitcasts and key[0] in _HALF)
         )
         if function.name not in defined:
             function.annotations[HELPER_MARK] = _MARK
@@ -408,7 +408,15 @@ class _Reinterpretations(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         names = set(_FUNCTIONS) | set(_ALIASES) | set(_GENERIC)
-        self.widens_half = target in ("vulkan", "spirv", "wgsl")
+        self.uses_half_bitcasts = target in (
+            "vulkan",
+            "spirv",
+            "wgsl",
+            "directx",
+            "opengl",
+            "metal",
+            "slang",
+        )
         if target not in _WRITES_LONG_BITS:
             names |= set(_LONG_BITS)
         self.names = names - set(self.scope.functions)
@@ -440,9 +448,12 @@ class _Reinterpretations(ScopedWalker):
             before = self.needed
             self.needed = set()
             self._walk(constant.value)
-            # A widened half bit cast needs a function even for a constant.
-            # Leave its call for set_computed_constants to move into the entry.
-            if self.widens_half and any(name in _HALF for name, _ in self.needed):
+            # A half bit cast may require a function even for a constant.
+            # Keep the cast helper for set_computed_constants instead of
+            # inlining the numeric packing fallback.
+            if self.uses_half_bitcasts and any(
+                name in _HALF for name, _ in self.needed
+            ):
                 before.update(self.needed)
             else:
                 _expand_helpers(constant)
