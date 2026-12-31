@@ -984,9 +984,7 @@ class MetalFunctionPartsMixin:
                 )
                 code += f"{structures}{signature} {{\n"
         else:
-            semantic = self.semantic_from_node(func)
             function_name = entry_name or func.name
-            semantic_attr = self.map_non_stage_function_semantic(semantic)
             # Lowered helpers can become unused after native operation selection.
             if (
                 getattr(func, "linkage", None) == "internal"
@@ -995,10 +993,10 @@ class MetalFunctionPartsMixin:
                 r"CrossGLMetalVectorIndex_[iu](?:8|16)vec[234]_set", function_name
             ):
                 code += "__attribute__((unused))\n"
-            code += (
-                f"{self.metal_function_linkage_prefix(func)}"
-                f"{return_type} {function_name}({params_str}){semantic_attr} {{\n"
+            head = self.metal_plain_function_head(
+                func, return_type, function_name, params_str
             )
+            code += f"{head} {{\n"
         return (
             function_name,
             code,

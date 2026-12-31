@@ -9,7 +9,7 @@ from ...CUDA.array_extents import (
     undeclared_extent_names,
 )
 from ...CUDA.enumerator_names import is_enumeration_hidden
-from ...CUDA.keyword_renames import unused_identifier_name
+from ...CUDA.keyword_renames import unused_identifier_name, user_function_name
 from ..HipAst import ArrayAccessNode, CastNode, MemberAccessNode, UnaryOpNode
 
 
@@ -271,13 +271,17 @@ class HipNameScopeMixin:
             output_name = f"_{output_name}"
         return self.sanitize_identifier_name(output_name)
 
-    def format_function_declaration_name(self, name):
+    def format_function_declaration_name(self, name, *, kernel=False):
         operator_name = self.format_cpp_operator_function_name(name)
         if operator_name is not None:
             return operator_name
         base_name, template_args = self.parse_cpp_template(name)
         if template_args:
-            return self.format_function_declaration_name(base_name)
+            return self.format_function_declaration_name(base_name, kernel=kernel)
+        if not kernel:
+            name = user_function_name(
+                name, self.user_function_names, self.source_identifier_names
+            )
         if self.is_simple_identifier(name):
             return self.sanitize_identifier_name(name)
         if not isinstance(name, str) or "::" not in name:

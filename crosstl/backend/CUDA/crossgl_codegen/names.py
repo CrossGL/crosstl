@@ -14,7 +14,7 @@ from ..array_extents import (
 )
 from ..enumerator_names import is_enumeration_hidden
 from ..generated_matrix_functions import is_generated_matrix_function
-from ..keyword_renames import unused_identifier_name
+from ..keyword_renames import unused_identifier_name, user_function_name
 
 
 class CudaImportNameMixin:
@@ -266,6 +266,9 @@ class CudaImportNameMixin:
         operator_name = self.convert_cuda_operator_function_name_to_crossgl(name)
         if operator_name is not None:
             return operator_name
+        name = user_function_name(
+            name, self.user_function_names, self.source_identifier_names
+        )
         if self.is_simple_identifier(name):
             return self.sanitize_identifier_name(name)
         return self.sanitize_crossgl_type_identifier(name)

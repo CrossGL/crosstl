@@ -537,6 +537,16 @@ class CudaAliasMixin:
             and self.tokens[self.current_index + 2][0] == "ASSIGN"
         )
 
+    def skip_namespace_header(self):
+        """Read ``namespace NS {``, whose members the caller goes on with.
+
+        On its own, ``NS {`` in capitals would be a macro with a block.
+        """
+        while self.current_token[0] not in {"LBRACE", "SEMICOLON", "EOF"}:
+            self.eat(self.current_token[0])
+        if self.current_token[0] == "LBRACE":
+            self.eat("LBRACE")
+
     def parse_namespace_alias(self):
         self.eat("NAMESPACE")
         alias = self.eat("IDENTIFIER")[1]

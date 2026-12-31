@@ -72,13 +72,14 @@ _CHOOSE_WORD = f"""int {TOP}(uvec4 x) {{
 _TOP_CODE = _CHOOSE_WORD + """    return offset + findMSB(word);
 }"""
 
-PORTABLE_TOP = (
-    _CHOOSE_WORD
-    + """    if (word >= 65536u) { word = word >> 16u; offset = offset + 16; }
+PORTABLE_TOP_STEPS = """    if (word >= 65536u) { word = word >> 16u; offset = offset + 16; }
     if (word >= 256u) { word = word >> 8u; offset = offset + 8; }
     if (word >= 16u) { word = word >> 4u; offset = offset + 4; }
     if (word >= 4u) { word = word >> 2u; offset = offset + 2; }
-    return offset + int(word >> 1u);
+"""
+
+PORTABLE_TOP = (
+    _CHOOSE_WORD + PORTABLE_TOP_STEPS + """    return offset + int(word >> 1u);
 }"""
 )
 

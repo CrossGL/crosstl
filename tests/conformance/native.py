@@ -388,11 +388,24 @@ def execute_vulkan_draw(job):
         routes = TOPOLOGIES
     evaluation = job.get("evaluation")
     mesh = job.get("mesh")
+    task = job.get("task")
+    if route == "mesh-task-payload":
+        if (
+            not isinstance(task, str)
+            or not task
+            or mesh is None
+            or job.get("geometry_shader")
+        ):
+            raise ValueError("A payload draw needs a task fixture and a mesh shader")
+    elif task is not None:
+        raise ValueError("Only a mesh payload draw accepts a task fixture")
     mesh_routes = {
         "mesh": ("--draw-mesh-triangle", 1),
+        "mesh-task-payload": ("--draw-mesh-payload", 1),
         "mesh-layer": ("--draw-mesh-layers", 2),
         "mesh-viewport-index": ("--draw-mesh-viewports", 1),
         "mesh-workgroup-id": ("--draw-mesh-groups", 1),
+        "mesh-points-lines": ("--draw-mesh-points-lines", 1),
     }
     if mesh is not None:
         if (
@@ -465,6 +478,8 @@ def execute_vulkan_draw(job):
         args.append(geometry)
     if evaluation is not None:
         args.extend(evaluation)
+    if task is not None:
+        args.append(task)
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("geometry_shader"):

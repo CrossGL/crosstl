@@ -885,20 +885,35 @@ class DirectXEntryFunctionMixin:
                 called_names.add(func_name)
         return called_names
 
+    def propagate_hlsl_dependencies(self, functions, dependencies):
+        """Forward stage inputs from each reader to its callers."""
+        pending = {name for name, names in dependencies.items() if names}
+        if not pending:
+            return
+
+        callers = {}
+        for name, func in functions.items():
+            for callee in self.hlsl_called_function_names(func):
+                callers.setdefault(callee, []).append(name)
+
+        while pending:
+            callee = pending.pop()
+            for caller in callers.get(callee, ()):
+                required = dependencies[caller]
+                if not dependencies[callee].issubset(required):
+                    required.update(dependencies[callee])
+                    pending.add(caller)
+
     def collect_hlsl_function_stage_parameter_dependencies(
         self, ast, target_stage=None
     ):
         direct_dependencies = {}
-        function_calls = {}
+        functions = {}
         parameter_nodes = {}
 
         for func in self.collect_functions(ast):
-            func_name = getattr(func, "name", None)
-            if func_name:
-                direct_dependencies.setdefault(func_name, set())
-                function_calls.setdefault(
-                    func_name, self.hlsl_called_function_names(func)
-                )
+            if func_name := getattr(func, "name", None):
+                functions.setdefault(func_name, func)
 
         for stage_type, stage in getattr(ast, "stages", {}).items():
             stage_name = normalize_stage_name(stage_type)
@@ -929,20 +944,12 @@ class DirectXEntryFunctionMixin:
                 if not func_name:
                     continue
                 direct_dependencies[func_name] = read_in_helper(func, stage_parameters)
-                function_calls[func_name] = self.hlsl_called_function_names(func)
+                functions[func_name] = func
 
-        dependencies = {name: set(deps) for name, deps in direct_dependencies.items()}
-        changed = True
-        while changed:
-            changed = False
-            for func_name, calls in function_calls.items():
-                before = set(dependencies.get(func_name, set()))
-                for called_name in calls:
-                    dependencies.setdefault(func_name, set()).update(
-                        dependencies.get(called_name, set())
-                    )
-                if dependencies.get(func_name, set()) != before:
-                    changed = True
+        dependencies = {
+            name: direct_dependencies.get(name, set()) for name in functions
+        }
+        self.propagate_hlsl_dependencies(functions, dependencies)
 
         return {
             func_name: [
@@ -1122,18 +1129,10 @@ class DirectXEntryFunctionMixin:
     def collect_hlsl_function_fragment_builtin_dependencies(
         self, ast, target_stage=None
     ):
-        direct_dependencies = {}
-        function_calls = {}
-
+        functions = {}
         for func in self.collect_functions(ast):
-            func_name = getattr(func, "name", None)
-            if not func_name:
-                continue
-            direct_dependencies.setdefault(
-                func_name,
-                self.direct_hlsl_fragment_builtin_dependencies(func),
-            )
-            function_calls.setdefault(func_name, self.hlsl_called_function_names(func))
+            if func_name := getattr(func, "name", None):
+                functions.setdefault(func_name, func)
 
         for stage_type, stage in getattr(ast, "stages", {}).items():
             stage_name = normalize_stage_name(stage_type)
@@ -1147,23 +1146,13 @@ class DirectXEntryFunctionMixin:
                 func_name = getattr(func, "name", None)
                 if not func_name:
                     continue
-                direct_dependencies[func_name] = (
-                    self.direct_hlsl_fragment_builtin_dependencies(func)
-                )
-                function_calls[func_name] = self.hlsl_called_function_names(func)
+                functions[func_name] = func
 
-        dependencies = {name: set(deps) for name, deps in direct_dependencies.items()}
-        changed = True
-        while changed:
-            changed = False
-            for func_name, calls in function_calls.items():
-                before = set(dependencies.get(func_name, set()))
-                for called_name in calls:
-                    dependencies.setdefault(func_name, set()).update(
-                        dependencies.get(called_name, set())
-                    )
-                if dependencies.get(func_name, set()) != before:
-                    changed = True
+        dependencies = {
+            name: self.direct_hlsl_fragment_builtin_dependencies(func)
+            for name, func in functions.items()
+        }
+        self.propagate_hlsl_dependencies(functions, dependencies)
 
         return {
             func_name: sorted(dependency_names)

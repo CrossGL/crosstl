@@ -152,7 +152,10 @@ class CudaImportIntrinsicMixin:
                 return integer_intrinsic
 
         generic_call = generic_call_name(
-            raw_name, self.function_templates, self.convert_cuda_type_to_crossgl
+            raw_name,
+            self.function_templates,
+            self.convert_cuda_type_to_crossgl,
+            self.convert_cuda_function_name_to_crossgl,
         )
         if generic_call is not None:
             return f"{generic_call}({args_str})"

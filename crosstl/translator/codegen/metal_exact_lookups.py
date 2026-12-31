@@ -123,6 +123,7 @@ METAL_ATTRIBUTE_NAMES = frozenset(
         "sample_no_perspective",
         "sample_perspective",
         "stage_in",
+        "stitchable",
         "threadgroup_imageblock",
         "visible",
     }

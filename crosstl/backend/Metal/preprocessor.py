@@ -34,6 +34,7 @@ from .alias_template_types import (
     expand_concrete_alias_template_references,
     fold_expression_decltypes,
 )
+from .application_libraries import declare_application_types, read_c_linkage
 from .argument_conversion_ranks import without_worse_conversions
 from .array_element_receivers import array_element_receiver_end, array_rank_at
 from .array_reference_parameters import (
@@ -531,6 +532,7 @@ class MetalPreprocessor(
         code = literal_template_arguments(code)
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
+        code = declare_application_types(read_c_linkage(code))
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(name_aliased_enumerations(code))

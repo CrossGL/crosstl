@@ -8,8 +8,8 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_conversions import _translate
@@ -23,6 +23,13 @@ extern "C" __global__ void addsub(const double *a, const double *b, double *dst)
     dst[i + 64] = x - y;
 }
 """
+
+
+def _check(tmp_path, suffix, source):
+    """Compare the kernel's sums on every target without doubles with those of native doubles."""
+    a = ("d", [0.0, 1.1, 3e300])
+    b = ("d", [0.0, -3.7e-9, 0.1])
+    assert_same_values(tmp_path, source, [a, b, ("d", [0.0] * 66)], 1, "." + suffix)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -50,29 +57,30 @@ def test_helper_name_cannot_hide_an_operand(tmp_path, suffix):
     "expression",
     ["x + 1", "x - float(y)", "x + b[i]", "(x + y) - y", "x * y + x", "x += y"],
 )
-def test_leave_unproved_arithmetic_to_the_double_diagnostic(
-    tmp_path, suffix, expression
-):
+def test_other_arithmetic_uses_the_general_helpers(tmp_path, suffix, expression):
     source = SOURCE.replace("x + y", expression)
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    _check(tmp_path, suffix, source)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_keep_a_user_defined_bit_search_out_of_the_rounding_helper(tmp_path, suffix):
     user = "__device__ unsigned findMSB(unsigned v) { return v; }\n"
     source = user + SOURCE.replace("threadIdx.x", "findMSB(threadIdx.x)")
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    code = _translate(tmp_path, suffix, source)
+    assert has_no_double(code)
+    assert "cgl_binary64_add(" not in code
+    _check(tmp_path, suffix, source)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_only_retry_the_selected_entry(tmp_path, suffix):
-    unsupported = SOURCE.replace("addsub", "product").replace("x + y", "x * y")
-    both = SOURCE + unsupported
+    remainder = SOURCE.replace("addsub", "leftover").replace("x + y", "fmod(x, y)")
+    both = SOURCE + remainder
     assert "cgl_binary64_add(" in _translate(tmp_path, suffix, both, "addsub")
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, both, "product")
+    code = _translate(tmp_path, suffix, both, "leftover")
+    assert has_no_double(code)
+    assert "cgl_binary64_add(" not in code
 
 
 _SIGN = 1 << 63
