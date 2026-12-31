@@ -121,6 +121,9 @@ def test_every_pinned_directx_tools_step_runs_the_one_checked_installer():
         ),
     ):
         assert archive in script
+        request = next(line for line in script.splitlines() if archive in line)
+        assert "-MaximumRetryCount 3 " in request
+        assert "-RetryIntervalSec 5 " in request
         # Each archive is checked before anything is expanded from it.
         assert script.index(archive) < script.index(digest)
         assert script.index(digest) < script.index(

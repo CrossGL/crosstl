@@ -1,0 +1,1 @@
+- CUDA and HIP `y1` keep finite results for subnormal double arguments whose reciprocal overflows.

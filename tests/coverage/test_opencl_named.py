@@ -328,6 +328,8 @@ def test_rust_dynamic_access_requires_a_private_vec4_and_both_clamped_indices():
         ("iin[i] & 3", "iin[i] & 7"),
         ("(k + 1) & 3", "(k + 1)"),
         ("unsafe { vector_insert_dynamic", "unsafe { other"),
+        ("v.z != 4.0", "v[k + 4] != 4.0"),
+        ("outp[i] = 1024.0;", "outp[i + 1] = 1024.0;"),
         ("fin[i]", "fin[0]"),
         ("let k =", "let mut k ="),
     ):

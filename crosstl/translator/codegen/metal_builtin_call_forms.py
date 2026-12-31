@@ -121,7 +121,7 @@ class MetalBuiltinCallFormMixin:
                 )
                 in self.structs_by_name
             ):
-                native = self.metal_native_narrow_bitcast_storage_type(vector_set[1])
+                native = self.metal_narrow_integer_type(vector_set[1])
                 target = self.generate_expression(expr.args[0])
                 lane = self.generate_expression_with_expected(expr.args[1], "uint")
                 selected = self.generate_expression(expr.args[2])

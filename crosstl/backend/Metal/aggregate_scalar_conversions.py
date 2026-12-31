@@ -220,6 +220,21 @@ def _aggregate_conversions(codegen, expression):
     return conversions
 
 
+def _free_operator_labels(codegen) -> frozenset:
+    """The labels of the operators that the program declares as free functions, found again when it gets functions."""
+    declared = codegen.user_function_overloads_by_name
+    known = getattr(codegen, "free_operator_labels", None)
+    if known is None or known[0] is not declared or known[1] != len(declared):
+        prefix = codegen.metal_free_operator_helper_prefix
+        labels = frozenset(
+            name[len(prefix) :].partition("__")[0]
+            for name in declared
+            if name.startswith(prefix)
+        )
+        known = codegen.free_operator_labels = (declared, len(declared), labels)
+    return known[2]
+
+
 def render_converted_aggregate_comparison(codegen, expression, is_main) -> str | None:
     """``a == b`` for two aggregates that convert to scalars, in a program without a ``==`` of its own.
 
@@ -230,10 +245,7 @@ def render_converted_aggregate_comparison(codegen, expression, is_main) -> str |
     if (
         expression.op not in {"==", "!=", "<", "<=", ">", ">="}
         or expression.op in codegen.unread_operators
-        or any(
-            name.startswith(f"{codegen.metal_free_operator_helper_prefix}{label}__")
-            for name in codegen.user_function_overloads_by_name
-        )
+        or label in _free_operator_labels(codegen)
     ):
         return None
     conversions = _aggregate_conversions(codegen, expression)

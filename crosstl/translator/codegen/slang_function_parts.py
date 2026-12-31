@@ -6,6 +6,7 @@ from .array_utils import (
 from .slang_constant_references import (
     slang_constant_reference_parameter,
 )
+from .slang_entry_names import entry_name_beside_core
 from .slang_rasterizer_order import (
     slang_rasterizer_ordered_parameter_type,
 )
@@ -150,9 +151,9 @@ class SlangFunctionPartsMixin:
                             param.param_type
                         )
                         self.register_variable_type(param.name, param_type_name, param)
-                        param_type = self.map_resource_type_with_format(
-                            param_type_name, param
-                        )
+                        param_type = self.slang_storage_buffer_resource_type(
+                            param
+                        ) or self.map_resource_type_with_format(param_type_name, param)
                     elif hasattr(param, "vtype"):
                         param_type_name = param.vtype
                         self.register_variable_type(param.name, param_type_name, param)
@@ -392,6 +393,10 @@ class SlangFunctionPartsMixin:
                 result += "[postdepthcoverage]\n"
             result += f'[shader("{shader_stage}")]\n'
         function_name = entry_name or node.name
+        if shader_type and emit_stage_decorations:
+            function_name = entry_name_beside_core(
+                function_name, self.user_function_names
+            )
         precise_prefix = "precise " if self.slang_function_is_precise(node) else ""
         signature = f"{precise_prefix}{slang_array_constructor_type(ret_type)} {function_name}({params_str}){semantic_str}"
         if getattr(node, "body", None) is None and not shader_type:

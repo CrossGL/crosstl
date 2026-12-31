@@ -1,0 +1,206 @@
+"""Observe ES domain positions on the same four patches as Vulkan."""
+
+import re
+import tempfile
+
+from . import gles_feedback, gles_tessellation, validators, vulkan_tessellation
+
+STAGE = "tessellation-evaluation"
+PROBES = gles_tessellation.PROBES
+GROUPS = {
+    STAGE: "ExecutionModel.TessellationEvaluation",
+    vulkan_tessellation.QUADS: "ExecutionMode.Quads",
+    vulkan_tessellation.ISOLINES: "ExecutionMode.Isolines",
+    "tessellation-level-input": "BuiltIn.TessLevelOuter BuiltIn.TessLevelInner",
+    "tessellation-winding-cw": "ExecutionMode.VertexOrderCw",
+    "tessellation-point-mode": "ExecutionMode.PointMode",
+}
+
+# Match the vertex and control stages in tests.conformance.vulkan_patches.
+_POSITIONS = tuple((i, i * i, 13 - 2 * i, 1 + i**3) for i in range(1, 13))
+_LEVELS = (0.25, 0.5, 1.0, 0.125, 0.75, 0.875)
+
+
+def select(source):
+    """Check the raw ES file before selecting the guarded domain stage."""
+    if "GL_TESS_" not in source:
+        return source, ""
+    if not validators.command("glslangValidator"):
+        return "", "missing glslangValidator for guarded ES evaluation shader"
+    with tempfile.TemporaryDirectory() as scratch:
+        selected, error = validators.gles_patch_source(source, STAGE, scratch)
+    if error:
+        reason = "validation timed out" if error.timed_out else "validation failed"
+        return "", f"guarded ES evaluation {reason}\n{error.log}"
+    return selected, ""
+
+
+def _wrapper(corners):
+    """Require the HLSL/Slang domain wrapper to initialize every constant."""
+    fields = [f"float edges[{corners}];"]
+    copies = [f"ds_patch.edges[{i}] = gl_TessLevelOuter[{i}];" for i in range(corners)]
+    if corners == 3:
+        fields.append("float inside;")
+        copies.append("ds_patch.inside = gl_TessLevelInner[0];")
+    elif corners == 4:
+        fields.append("float inside[2];")
+        copies.extend(
+            f"ds_patch.inside[{i}] = gl_TessLevelInner[{i}];" for i in range(2)
+        )
+    size = 3 if corners == 3 else 2
+    coord = "gl_TessCoord" if corners == 3 else "gl_TessCoord.xy"
+    signature = f"vec4 main_domain_point(PatchConstants constants, vec{size} coord)"
+    return f"""struct ControlPoint {{ vec4 position; }};
+struct PatchConstants {{ {' '.join(fields)} }};
+layout(location = 0) in vec4 te_in_position[];
+{signature};
+{signature} {{ return VALUE; }}
+void main() {{
+    PatchConstants ds_patch;
+    {' '.join(copies)}
+    vec4 ds_vertex = main_domain_point(ds_patch, {coord});
+    gl_Position = ds_vertex;
+}}"""
+
+
+def shape(source, name):
+    """Permit arithmetic damage, never an unverified control point or level read."""
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
+    if name not in GROUPS or not gles_feedback._shape(text, name):
+        return False
+    body = "".join(text.split()).removeprefix(
+        "#version320esprecisionhighpfloat;precisionhighpint;"
+    )
+    domain = vulkan_tessellation.domain(name)
+    corners = {"quads": 4, "isolines": 2, "triangles": 3}[domain]
+    winding = "cw" if name == "tessellation-winding-cw" else "ccw"
+    points = ",point_mode" if name == "tessellation-point-mode" else ""
+    layout = f"layout({domain},equal_spacing,{winding}{points})in;"
+    if domain == "isolines" and layout not in body:
+        layout = "layout(isolines,equal_spacing)in;"
+    if body.count(layout) != 1:
+        return False
+    body = body.replace(layout, "")
+    wrapper = "main_domain_point" in body
+    if wrapper:
+        pattern = re.escape("".join(_wrapper(corners).split())).replace(
+            "VALUE", "([^;]+)"
+        )
+    else:
+        pattern = r"layout\(location=0\)invec4position\[\];voidmain\(\)\{gl_Position=([^;]+);(?:return;)?\}"
+    variable = "te_in_position" if wrapper else "position"
+    reads = rf"{variable}\[[0-{corners-1}]\]"
+    if domain == "triangles":
+        reads += (
+            r"|constants\.(?:edges\[[012]\]|inside)|coord\.[xyz]"
+            if wrapper
+            else r"|gl_TessLevel(?:Outer\[[012]\]|Inner\[0\])|gl_TessCoord(?:\.[xyz]|\[[012]\])"
+        )
+    else:
+        reads += r"|coord\.[xy]" if wrapper else r"|gl_TessCoord(?:\.[xy]|\[[01]\])"
+    match = re.fullmatch(pattern, body)
+    if not match:
+        return False
+    expression = re.sub(reads + r"|vec4", "0", match[1])
+    return bool(re.fullmatch(r"[0-9.,()\-+*]+", expression))
+
+
+def _triangles(name):
+    # llvmpipe starts at the second corner. Check the order on an independent
+    # coordinate draw before using it. Never sort the outputs under test.
+    x, y, z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
+    order = (y, x, z) if name == "tessellation-winding-cw" else (y, z, x)
+    for start in range(0, len(_POSITIONS), 3):
+        a, b, c = _POSITIONS[start : start + 3]
+        for i, j, k in order:
+            coords = (i, j, k, a[3])
+            if name == "tessellation-level-input":
+                i, j = 0.25, 0.75
+            yield coords, tuple(i * u + j * v + k * w for u, v, w in zip(a, b, c))
+
+
+def _domain_vertices(name):
+    """The quad diagonal and line order are checked before comparing values."""
+
+    def basis(i):
+        return i, i * i, 37 - 2 * i, 1 + i**3
+
+    quad = name == vulkan_tessellation.QUADS
+    for start in (1, 4, 7, 10):
+        last = start + (3 if quad else 1)
+        if quad:
+            coords = ((0, 0), (1, 0), (0, 1), (1, 0), (1, 1), (0, 1))
+        else:
+            lines = 1 if start == 1 else 2
+            coords = ((x, i / 2) for i in range(lines) for x in (0, 1))
+        a, b = basis(start), basis(last)
+        for x, y in coords:
+            yield (x, y, 0, a[3]), tuple(x * u + y * v for u, v in zip(a, b))
+
+
+def _values(name, coordinates=False):
+    import numpy as np
+
+    vertices = (
+        _triangles(name)
+        if vulkan_tessellation.domain(name) == "triangles"
+        else _domain_vertices(name)
+    )
+    values = []
+    for coord, position in vertices:
+        values.extend(coord if coordinates else position)
+    values.extend([gles_feedback._GUARD] * 4)
+    return np.asarray(values, dtype="<f4").view("<u4")
+
+
+def expected(name):
+    return _values(name)
+
+
+def _control(domain):
+    # Each patch has three inputs. Emit a fresh basis of two or four points
+    # using only its first input, matching the Vulkan domain fixture.
+    width = {"quads": 4, "isolines": 2}[domain]
+    level = "(i == 1.0 ? 1.0 : 2.0)" if domain == "isolines" else "1.0"
+    return f"""#version 320 es
+precision highp float;
+layout(vertices = {width}) out;
+layout(location = 0) in vec4 supplied[];
+layout(location = 0) out vec4 positions[];
+void main() {{
+    float i = supplied[0].x + float(gl_InvocationID);
+    positions[gl_InvocationID] = vec4(i, i*i, 37.0 - 2.0*i, 1.0 + i*i*i);
+    if (gl_InvocationID == 0) {{
+        gl_TessLevelOuter[0] = {level};
+        gl_TessLevelOuter[1] = 1.0;
+        gl_TessLevelOuter[2] = 1.0;
+        gl_TessLevelOuter[3] = 1.0;
+        gl_TessLevelInner[0] = 1.0;
+        gl_TessLevelInner[1] = 1.0;
+    }}
+}}
+"""
+
+
+def read(driver, shader, name):
+    calibration = _values(name, coordinates=True)
+    domain = vulkan_tessellation.domain(name)
+    control = (
+        gles_tessellation.control(name, levels=_LEVELS)
+        if domain == "triangles"
+        else _control(domain)
+    )
+
+    def feedback(source):
+        return gles_feedback._read(
+            driver,
+            source,
+            name,
+            len(calibration),
+            positions=_POSITIONS,
+            patch=(control, 3),
+        )
+
+    if feedback(gles_tessellation.coordinates(name)) != calibration.tobytes():
+        raise RuntimeError("unverified ES patch coordinates, order or guard")
+    return feedback(shader)

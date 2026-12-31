@@ -27,8 +27,11 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
   also write some of these pointers themselves, and take this form for the programs they refuse
   (:mod:`.word_view_fallback`).
 
-A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
-program is then left as it is, for the generators to refuse.
+- A buffer or workgroup pointer that may point into two memories or be null, such as the cursor of a linked list, is
+  the number of the memory, 0 for null, the byte it starts at and an index.
+
+A pointer that is stored in memory, or used in a way that has no such form, leaves the program as it is, for the
+generators to refuse.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from ..codegen.generic_pointer_spaces import function_body_nodes, program_functi
 from ..codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
     GRAPHICS_ARGUMENT_ANNOTATION,
+    GRAPHICS_ENTRIES_ANNOTATION,
     rename_entry_arguments,
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
@@ -53,6 +57,7 @@ from ..codegen.union_layout import (
     union_size,
     valid_union_lane_layout,
 )
+from .argument_conditions import keep_argument_condition
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -94,6 +99,7 @@ from .memory_places import (
 )
 from .memory_pointer_arrays import index_pointer_arrays, is_pointer_array
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
+from .memory_pointer_views import _UnnamedBuffers, local_words
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
 from .memory_views import (
@@ -117,6 +123,7 @@ from .pointer_addresses import (
     leave_addresses,
     refuse_addresses,
 )
+from .pointer_comparisons import compares_pointers
 from .reference_targets import aim_references
 from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
@@ -512,7 +519,9 @@ class PointerLowering:
                     places[id(value)] = place
                     changed = True
             if not changed:
-                changed = self._settle_null(instance, definitions)
+                changed = self._settle_null(
+                    instance, definitions
+                ) or self._settle_branch(instance, definitions)
         for name, values in definitions.items():
             for value in values:
                 if id(value) not in places:
@@ -537,6 +546,24 @@ class PointerLowering:
             ):
                 instance.places[name] = null_place(instance.info.pointers[name])
                 return True
+        return False
+
+    def _settle_branch(self, instance, definitions):
+        """Point a pointer that waits for itself, ``p = p ? p + 1 : nodes``, where the other branch points; whether
+        there was one."""
+        for name, values in definitions.items():
+            if name in instance.places:
+                continue
+            for value in values:
+                if not isinstance(value, A.TernaryOpNode):
+                    continue
+                for branch in (value.true_expr, value.false_expr):
+                    try:
+                        place = self.defined(instance, name, branch)
+                    except _Unsettled:
+                        continue
+                    self._define(instance, name, place)
+                    return True
         return False
 
     def _pointer_value(self, instance, value):
@@ -633,6 +660,20 @@ class PointerLowering:
             which = (("+", self.number(place.root)),)
         return replace(place, root=root, members=members, which=which, derived=True)
 
+    def with_equal_members(self, instance, first, second):
+        """The pointers ``first`` and ``second`` that are compared; one into a memory that the other may point into, as
+        a pointer that may point into the same memories."""
+        sides = [first, second]
+        for index, other in ((0, second), (1, first)):
+            side = sides[index]
+            if (
+                other.members
+                and side.root != other.root
+                and set(_members(side)) <= set(other.members)
+            ):
+                sides[index] = self._one_of(instance, side, other.members)
+        return sides
+
     def number(self, root):
         """The literal that stands for the memory ``root``."""
         value = self.numbers.setdefault(root, len(self.numbers) + 1)
@@ -715,7 +756,7 @@ class PointerLowering:
                     for i, other in given.items()
                     if other is not None and callee.kinds[i] == "pointer"
                 ]
-                if roots.count(place.root) > 1:
+                if place.viewed or roots.count(place.root) > 1:
                     bound = self._bind_shared(instance, callee, name, place, holders)
                     bindings[name], types[name], places[index] = bound
                     continue
@@ -867,7 +908,10 @@ class PointerLowering:
         return binding, declared, place
 
     def _bind_shared(self, instance, callee, name, place, holders):
-        """Bind one of several pointers into one local variable: the first passes the variable, each its indices."""
+        """Bind a pointer that views a local variable as another type, or one of several into it.
+
+        The first passes the variable, each its indices.
+        """
         value_type = self._typed(instance, place.root, ())
         if (
             value_type is None
@@ -876,6 +920,8 @@ class PointerLowering:
             and not self.has_constant_size(value_type)
         ):
             raise _Unlowerable(name)
+        if place.viewed and word_kind(value_type) is None:
+            value_type = local_words(self, name, value_type)
         holder = holders.setdefault(place.root, name)
         binding = Binding("shared", holder, place.shape, self.types.key(value_type))
         binding = binding._replace(fixed=instance.is_fixed(place))
@@ -1602,10 +1648,12 @@ def declare_entry_resources(program, function, resources):
     compute = resources and _is_compute_entry(program, function)
     for parameter in resources:
         declaration = _global_resource(parameter)
+        keep_argument_condition(parameter, declaration)
         if compute:
             declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
         else:
             declaration.add_annotation(GRAPHICS_ARGUMENT_ANNOTATION, True)
+            declaration.add_annotation(GRAPHICS_ENTRIES_ANNOTATION, (function.name,))
         declarations.append(declaration)
     function.parameters = [p for p in function.parameters if p not in resources]
     return declarations
@@ -2301,7 +2349,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 needs = [needed]
             if not attempts.meet(lowering, needs):
                 return None
-        except _Unlowerable:
+        except (_Unlowerable, _UnnamedBuffers):
             if not attempts.pass_buffers:
                 return None
             attempts.pass_buffers = False
@@ -2411,6 +2459,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                 opened
                 or moved
                 or any(_reads_a_sum(node) for node in program.walk())
+                or target in _SPIRV_TARGETS
+                and compares_pointers(program)
                 or any(
                     is_pointer_array(getattr(node, "var_type", None))
                     for node in program.walk()

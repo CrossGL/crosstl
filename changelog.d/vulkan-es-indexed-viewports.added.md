@@ -1,0 +1,1 @@
+Compare fragment viewport indices between OpenGL ES and Vulkan in both translation directions. Each driver draws two indexed rectangles, and the comparison checks every color word against the expected viewport and UV coordinates.

@@ -86,7 +86,7 @@ def _claim_push_constant_slot(codegen, name: str) -> None:
     from .SPIRV_codegen import UnsupportedSPIRVFeatureError
 
     existing = getattr(codegen, "push_constant_block_name", None)
-    if existing is not None:
+    if existing is not None and not codegen.push_constants_of_stages:
         raise UnsupportedSPIRVFeatureError(
             "multiple push-constant blocks",
             f"SPIR-V push-constant block '{name}' follows '{existing}': a stage statically uses at "

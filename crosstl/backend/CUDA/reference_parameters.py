@@ -13,7 +13,9 @@ function of a program and decides how each parameter imports:
   ``inout`` copies the argument in at the call and back out at the return;
 * when a pointer and a reference name one private record, a helper accessing the reference solely through its
   array members can take a second pointer to that record, making writes visible during the call;
-* a reference the callee only reads, and every ``const T&``, imports as a value parameter, which reads the same value;
+* a helper that returns the address of its only ``const T&`` parameter can take the caller's address directly.
+* a reference the callee only reads imports as a value parameter. A function that takes a pointer output can
+  leave the caller with the address of a ``const T&``, so it marks that reference ``in``;
 * a reference to a pointer that the callee moves (``T*&``) imports as an ``inout`` pointer; one whose pointee alone is
   written imports as a pointer;
 * a written rvalue reference (``T&&``) raises :class:`ReferenceParameterError`: ``inout`` needs an lvalue argument.
@@ -63,8 +65,10 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .arithmetic_types import promoted_type
 from .local_scopes import lvalue_roots, scoped_nodes
 from .ptx_instructions import is_half_conversion
+from .record_ranges import returns_pointer
 from .reference_inlining import inline_reference_call, inline_reference_store
 from .static_local_memory import _declarations_of, _texts
 
@@ -452,6 +456,104 @@ def _record_pointer_calls(program, caller, callee, index, record):
     return sites
 
 
+def _address_place(argument, scope, fields, wanted):
+    """An object that binds to a const reference without an implicit temporary."""
+    places = [argument]
+    while places:
+        place = places.pop()
+        if isinstance(place, TernaryOpNode):
+            places.extend((place.true_expr, place.false_expr))
+            continue
+        indirect = isinstance(place, UnaryOpNode) and place.op == "*"
+        path = _path(place.operand if indirect else place)
+        if path is None:
+            return False
+        root, parts = path
+        current = scope.get(root)
+        for kind, name in parts:
+            if kind == "member":
+                member = fields.get(current, {}).get(name)
+                current = type_words(member) if member and "&" not in member else None
+            else:
+                current = RecordTypes.element(current)
+        if current != (f"{wanted} *" if indirect else wanted):
+            return False
+    return True
+
+
+def _return_statement(function):
+    return function.body[0] if isinstance(function.body, list) else function.body
+
+
+def _address_arguments(program, functions, helpers, record, fields):
+    """The places passed to related accessors and any immediate member reads of a temporary.
+
+    Check every use before changing the parameters. Do not take the address of a value converted
+    to the parameter type, or turn the address of a reference into the address of the caller's own copy.
+    """
+    pending = set()
+    for node in _walk(program):
+        if isinstance(node, FunctionCallNode) and _short_name(node.name) in helpers:
+            if (
+                not isinstance(node.name, str)
+                or node.name not in helpers
+                or len(node.args or []) != 1
+            ):
+                return None
+            pending.add(id(node))
+        elif (
+            isinstance(node, (VariableNode, RangeForNode))
+            and isinstance(node.name, str)
+            and node.name in helpers
+        ):
+            return None
+    # Between these helpers the argument will already be a pointer.
+    pending.difference_update(
+        id(_return_statement(helper).value) for helper in helpers.values()
+    )
+    if not pending or any(text in helpers for _, _, text in _texts(program)):
+        return None
+
+    def declared(node, scope):
+        text = _parameter_type(node)
+        return None if "&" in text else type_words(text)
+
+    places, members, inferred = [], [], []
+    for function in functions:
+        if any(_parameter_name(param) in helpers for param in _parameters(function)):
+            return None
+        for node, scope in scoped_nodes(function.body, {}, declared):
+            if isinstance(node, VariableNode) and id(node.value) in pending:
+                tokens = _top_level_tokens(node.vtype)
+                if [token for token in tokens if token != "const"] in (
+                    ["auto"],
+                    ["auto", "*"],
+                ):
+                    # In const auto* the pointee is const, as in the return
+                    # type. In const auto and auto* const the pointer is too.
+                    fixed = tokens[-2:] == ["*", "const"] or (
+                        "*" not in tokens and "const" in tokens
+                    )
+                    inferred.append((node, fixed))
+            if (
+                isinstance(node, MemberAccessNode)
+                and node.is_pointer
+                and id(node.object) in pending
+            ):
+                arg = node.object.args[0]
+                if isinstance(arg, FunctionCallNode) and arg.name == record:
+                    # The temporary lives until the end of this expression, but has no address we can take.
+                    members.append(node)
+                    pending.remove(id(node.object))
+            if id(node) not in pending:
+                continue
+            if not _address_place(node.args[0], scope, fields, record):
+                return None
+            places.append(node)
+            pending.remove(id(node))
+    return None if pending else (places, members, inferred)
+
+
 class ReferenceParameters:
     """How the reference parameters of every function of a CUDA or HIP program import; see the module docstring."""
 
@@ -477,9 +579,11 @@ class ReferenceParameters:
         self.shadowed_types = self.aliases.keys() | records.keys()
         self.by_name = {}
         self.kinds, self.pointer_arguments = {}, {}
+        self.pointer_outputs = set()
         self.resolved_types = {}
         declarators = {}
         instructions = []
+        accessors = []
         for function in self.functions:
             if getattr(function, "generated_matrix_instruction", False):
                 instructions.append(function)
@@ -490,8 +594,14 @@ class ReferenceParameters:
             for index, param in enumerate(parameters):
                 raw = self.resolve(_parameter_type(param))
                 if raw not in declarators:
-                    declarators[raw] = reference_kind(raw), _pointer_mode(raw)
-                kind, writable = declarators[raw]
+                    kind = reference_kind(raw)
+                    output = kind == "pointer" or (
+                        raw.count("*") >= 2 and _top_level_tokens(raw).count("*") >= 2
+                    )
+                    declarators[raw] = kind, _pointer_mode(raw), output
+                kind, writable, output = declarators[raw]
+                if output:
+                    self.pointer_outputs.add(id(function))
                 kinds.append(kind)
                 if writable is not None:
                     pointers = self.pointer_arguments.setdefault(
@@ -499,6 +609,10 @@ class ReferenceParameters:
                     )
                     pointers[index] = pointers.get(index, False) or writable
             self.kinds[id(function)] = kinds
+            if len(kinds) == 1 and kinds[0] == "const" and returns_pointer(function):
+                accessors.append(function)
+        if accessors:
+            self._return_addresses(program, accessors)
         self.written = {id(function): set() for function in self.functions}
         self._find_writes()
         self._check_kinds()
@@ -509,6 +623,76 @@ class ReferenceParameters:
             from .library_functions import drop_inlined_instructions
 
             drop_inlined_instructions(program, instructions)
+
+    def _return_addresses(self, program, accessors):
+        """Preserve the caller's address through a chain of const reference helpers."""
+        roots, callers = [], {}
+        for function in accessors:
+            name = function.name
+            param = _parameters(function)[0]
+            record = type_words(_parameter_type(param))
+            if (
+                not isinstance(name, str)
+                or not name.isidentifier()
+                or len(self.by_name.get(name, ())) != 1
+                or getattr(function, "template_parameters", None)
+                or getattr(function, "generics", None)
+                or (not record.isidentifier() and promoted_type(record) is None)
+                or type_words(function.return_type) != f"{record} *"
+            ):
+                continue
+            value = _return_statement(function).value
+            if (
+                isinstance(value, UnaryOpNode)
+                and value.op == "&"
+                and value.operand == _parameter_name(param)
+            ):
+                roots.append((record, function))
+            elif (
+                isinstance(value, FunctionCallNode)
+                and isinstance(value.name, str)
+                and value.args == [_parameter_name(param)]
+            ):
+                callers.setdefault((record, value.name), []).append(function)
+
+        # Start at return &s. Each caller returns just one call on s, so a
+        # cycle can never reach a root and is left alone.
+        for record, root in roots:
+            helpers, work = {}, [root]
+            while work:
+                helper = work.pop()
+                helpers[helper.name] = helper
+                work.extend(callers.get((record, helper.name), ()))
+            self._return_address(program, helpers, record)
+
+    def _return_address(self, program, helpers, record):
+        sites = _address_arguments(
+            program, self.functions, helpers, record, self.record_fields
+        )
+        if sites is None:
+            return
+        places, members, inferred = sites
+        # Pointer lowering needs a pointer type on the local even when the
+        # target replaces the call with the caller's address.
+        for variable, fixed in inferred:
+            result = helpers[variable.value.name].return_type
+            variable.vtype = result + (" const" if fixed else "")
+        for call in places:
+            call.args[0] = UnaryOpNode("&", call.args[0])
+        for member in members:
+            member.object = member.object.args[0]
+            member.is_pointer = False
+        for name, function in helpers.items():
+            param = _parameters(function)[0]
+            if isinstance(param, dict):
+                param["type"] = function.return_type
+            else:
+                param.vtype = function.return_type
+            statement = _return_statement(function)
+            if isinstance(statement.value, UnaryOpNode):
+                statement.value = statement.value.operand
+            self.kinds[id(function)][0] = None
+            self.pointer_arguments[name, 1] = {0: False}
 
     def resolve(self, type_text):
         """``type_text`` with the program's type aliases replaced by their declarators, as in ``Ref`` -> ``State &``."""
@@ -531,7 +715,7 @@ class ReferenceParameters:
 
     # Modes -------------------------------------------------------------------------------------------------------
     def mode(self, function, index):
-        """``"inout"`` when parameter ``index`` of ``function`` writes through to the caller, else ``None``."""
+        """How to import a write or a reference whose address a pointer output may retain."""
         kinds = self.kinds.get(id(function))
         if kinds is None:
             kind = reference_kind(
@@ -545,6 +729,10 @@ class ReferenceParameters:
             and index in self.written[id(function)]
         ):
             return "inout"
+        if kinds[index] == "const" and id(function) in self.pointer_outputs:
+            # A pointer output can keep the address of this const reference.
+            # The inliner needs to distinguish it from a value parameter.
+            return "in"
         return None
 
     def _inout_indices(self, name, count):

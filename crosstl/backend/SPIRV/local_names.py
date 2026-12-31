@@ -16,13 +16,20 @@ SPIR-V reads a member of a uniform block through the block's variable, and Cross
 does for a block without an instance name. ``float metallic; metallic = material.metallic;`` therefore became
 ``metallic = metallic``, a read of the uninitialized local in every target. :func:`module_scope_names` gives the names
 of the module's variables and of the members of its blocks, which a local may not take either.
+
+Two variables of the module may share a name as well: the kernels of one Metal file each have a buffer ``o``, and slangc
+makes a payload variable for each place that traces, all named after the source's one payload. CrossGL declares them
+at module scope, so :func:`separate_variable_names` keeps the name of the first one.
 """
 
 from __future__ import annotations
 
-__all__ = ["function_local_names", "module_scope_names"]
+from .ray_tracing_import import RAY_STORAGE
+
+__all__ = ["function_local_names", "module_scope_names", "separate_variable_names"]
 
 _BLOCK_STORAGE = frozenset({"PushConstant", "StorageBuffer", "Uniform"})
+_RESOURCE_STORAGE = _BLOCK_STORAGE | {"UniformConstant"}
 _WITHOUT_LOCAL = frozenset({"OpFunction", "OpLabel"})
 # The operand that names the type a pointer or array type is made of.
 _ELEMENT_OPERAND = {
@@ -30,6 +37,23 @@ _ELEMENT_OPERAND = {
     "OpTypeArray": 0,
     "OpTypeRuntimeArray": 0,
 }
+
+
+def separate_variable_names(variables, names):
+    """Give every resource and ray variable of the module a name of its own in ``names``."""
+    used, seen = set(names.values()), set()
+    for variable in variables:
+        name = names.get(variable["id"])
+        storage = variable.get("storage_class")
+        if not name or not (storage in _RESOURCE_STORAGE or storage in RAY_STORAGE):
+            continue
+        if name in seen:
+            suffix = 1
+            while f"{name}_{suffix}" in used:
+                suffix += 1
+            name = names[variable["id"]] = f"{name}_{suffix}"
+            used.add(name)
+        seen.add(name)
 
 
 def module_scope_names(instructions, names, member_names):

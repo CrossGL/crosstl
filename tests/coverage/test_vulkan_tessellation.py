@@ -1,4 +1,4 @@
-"""Exercise the three observable triangle-domain evaluation probes."""
+"""Exercise the observable triangle, quad and isoline evaluation probes."""
 
 import os
 from dataclasses import replace
@@ -29,7 +29,10 @@ from .construct_grammar import construct_feature
         (lang, name)
         for lang in ("glsl", "hlsl", "rust", "slang", "spirv")
         for name in evaluation.PROBES
-        if not (name == "tessellation-winding-cw" and lang in ("hlsl", "slang"))
+        if not (
+            name in ("tessellation-winding-cw", evaluation.POINTS)
+            and lang in ("hlsl", "slang")
+        )
     ],
 )
 def test_only_evaluation_templates_with_known_patch_layouts(language, name):
@@ -43,8 +46,8 @@ def test_only_evaluation_templates_with_known_patch_layouts(language, name):
         dict(category="compute"),
         dict(target="vulkan"),
         dict(language="wgsl"),
-        dict(name="tessellation-domain-quads"),
-        dict(name="tessellation-domain-isolines"),
+        dict(name="tessellation-patch-input"),
+        dict(name="tessellation-spacing-fractional-odd"),
     ):
         assert not vulkan_draws.accepts(
             replace(row, feature=replace(feature, **change))
@@ -54,7 +57,7 @@ def test_only_evaluation_templates_with_known_patch_layouts(language, name):
     pair = replace(row, direction=PAIR, into=partner, partner_target=profile)
     assert vulkan_draws.accepts(pair)
     assert not vulkan_draws.accepts(replace(pair, partner_target=rustgpu.GEOMETRY_CORE))
-    if name == "tessellation-winding-cw":
+    if name in ("tessellation-winding-cw", evaluation.POINTS):
         for target in ("hlsl", "slang"):
             assert not vulkan_draws.accepts(
                 replace(pair, into=target, partner_target="")
@@ -180,26 +183,49 @@ def test_directx_cannot_renumber_the_only_input_or_override_the_hull(
     assert module is None and result["outcome"] == "interface-changed"
 
 
-def test_another_first_corner_cannot_pass_or_hide_wrong_winding(tmp_path):
+def test_isoline_companion_checks_both_references_and_keeps_every_word():
+    keys = ("00003-native", "00003-translated")
+    for side in keys:
+        companion = "visible-" + side
+        for status in (None, "diverged", "timeout", "unavailable", "preserved"):
+            records = {}
+            outputs = {}
+            for key in keys:
+                for label, first in ((key, 0), ("visible-" + key, 64)):
+                    records[label] = {"outcome": "preserved"}
+                    outputs[label] = np.arange(first, first + 64, dtype=np.uint32)
+            if status is None:
+                del records[companion]
+            else:
+                records[companion] = {"outcome": status}
+            vulkan_draws._join_control(3, records, outputs, "single-line patch")
+            for key in keys:
+                expected = status or "unavailable" if key == side else "preserved"
+                assert records[key]["outcome"] == expected
+                total = 128 if expected == "preserved" else 64
+                assert np.array_equal(outputs[key], np.arange(total))
+
+
+def _read(tmp_path, name, image):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    record = dict(runtime=runtime.id, status="executed", device=runtime.expect)
+    (tmp_path / "pixels.bin").write_bytes(image.tobytes())
+    outputs = {}
+    result = vulkan_draws._readback(
+        tmp_path / "job", record, "00-native", outputs, name, runtime
+    )
+    return result["outcome"], outputs
+
+
+def test_another_first_corner_cannot_pass_or_hide_wrong_winding(tmp_path):
     name = "tessellation-evaluation"
     expected = vulkan_draws.expected(name).reshape(4, 4, 4)
-    record = dict(runtime=runtime.id, status="executed", device=runtime.expect)
-
-    def read(image):
-        (tmp_path / "pixels.bin").write_bytes(image.tobytes())
-        outputs = {}
-        result = vulkan_draws._readback(
-            tmp_path / "job", record, "00-native", outputs, name, runtime
-        )
-        return result["outcome"], outputs
-
     rotated = expected[:, [1, 2, 0, 3]]
-    assert read(rotated) == ("unavailable", {})
+    assert _read(tmp_path, name, rotated) == ("unavailable", {})
     reversed_order = expected[:, [0, 2, 1, 3]]
-    assert read(reversed_order)[0] == "diverged"
+    assert _read(tmp_path, name, reversed_order)[0] == "diverged"
     rotated[0, 3, 0] ^= np.uint32(1)
-    assert read(rotated)[0] == "diverged"
+    assert _read(tmp_path, name, rotated)[0] == "diverged"
 
 
 @pytest.mark.skipif(
@@ -209,6 +235,9 @@ def test_another_first_corner_cannot_pass_or_hide_wrong_winding(tmp_path):
     "name, before, after",
     [
         ("tessellation-evaluation", "[2] *", "[0] *"),
+        (evaluation.POINTS, "[2] *", "[0] *"),
+        (evaluation.QUADS, "[3] *", "[1] *"),
+        (evaluation.ISOLINES, "[1] *", "[0] *"),
         ("tessellation-level-input", "gl_TessLevelOuter[0]", "gl_TessLevelOuter[1]"),
         ("tessellation-winding-cw", "[2] *", "[1] *"),
     ],
@@ -227,17 +256,48 @@ def test_compare_positions_before_clipping(name, before, after):
     bad = translated.replace(before, after)
     order = "cw" if name == "tessellation-winding-cw" else "ccw"
     reversed_order = "ccw" if order == "cw" else "cw"
+    # Isolines have no triangle winding. Change their segment spacing instead.
+    if name == evaluation.ISOLINES:
+        wrong_mode = translated.replace("equal_spacing", "fractional_odd_spacing")
+    elif name == evaluation.POINTS:
+        wrong_mode = translated.replace(", point_mode", "")
+    else:
+        wrong_mode = translated.replace(
+            "spacing, " + order, "spacing, " + reversed_order
+        )
+    last = {evaluation.QUADS: 3, evaluation.ISOLINES: 1}.get(name, 2)
     controls = [
         (source, bad),
         (source.replace(before, after), bad),
-        (source, translated.replace("spacing, " + order, "spacing, " + reversed_order)),
+        (source, wrong_mode),
         (source.replace("location = 0", "location = 1"), translated),
-        (source, translated.replace("[2] *", "[3] *")),
+        (source, translated.replace(f"[{last}] *", f"[{last + 1}] *")),
     ]
+    if name == evaluation.ISOLINES:
+        # The Vulkan reader slots lines by value. Exchanging their Y
+        # coordinates leaves the original two-line frame unchanged.
+        def exchanged(text):
+            y = "gl_TessCoord.y" if "gl_TessCoord.y" in text else "coord.y"
+            assert text.count(y) == 1
+            return text.replace(y, f"(0.5 - {y})")
+
+        controls.extend(
+            ((source, exchanged(translated)), (exchanged(source), translated))
+        )
+    assert all(pair != row.sources for pair in controls)
     checked, devices = execution.run(
         [row, *(replace(row, sources=pair) for pair in controls)], runtime.id, workers=1
     )
     assert devices == [runtime.id]
+    if name == evaluation.ISOLINES:
+        wrong_line, bad_reference = checked[-2:]
+        assert wrong_line.outcome == "wrong" and wrong_line.runtime == runtime.id
+        # All 64 original words agree. Only the new patch changed slots.
+        assert "8 output words differ. The first, word 64," in wrong_line.detail
+        assert (
+            not bad_reference.runtime and "native probe diverged" in bad_reference.unrun
+        )
+        checked = checked[:-2]
     good, wrong, both, rebound, untrusted, unsafe = checked
     assert good.outcome == "supported" and good.runtime == runtime.id
     assert (
@@ -251,3 +311,126 @@ def test_compare_positions_before_clipping(name, before, after):
     )
     assert not untrusted.runtime and "interface-changed" in untrusted.unrun
     assert not unsafe.runtime and "supplied corners" in unsafe.unrun
+
+
+@pytest.mark.parametrize("name,size", [(evaluation.QUADS, 4), (evaluation.ISOLINES, 2)])
+def test_evaluation_reads_only_the_supplied_patch(name, size):
+    code = _MODULE.replace("Triangles", evaluation.domain(name).capitalize())
+    if name == evaluation.ISOLINES:
+        code = "\n".join(
+            line.replace(" %inner %position", " %position")
+            for line in code.splitlines()
+            if line.startswith("OpEntryPoint") or "%inner" not in line
+        )
+    code = code.replace(
+        "%size =",
+        f"%last = OpConstant %int {size-1}\n%end = OpConstant %int {size}\n%size =",
+    )
+    access = "OpAccessChain %f %corners %last"
+    code = code.replace("OpAccessChain %f %corners %two", access)
+    assert evaluation.entry(code, name, "glsl") == ("evaluate", 0)
+    for invalid in (access.replace("%last", "%end"), "OpLoad %points %corners"):
+        with pytest.raises(vulkan_vertices.IndirectOutput, match="supplied corners"):
+            evaluation.entry(code.replace(access, invalid), name, "glsl")
+    entire = code.replace("OpTypeArray %vec4 %size", "OpTypeArray %vec4 %end").replace(
+        access, "OpLoad %points %corners"
+    )
+    assert evaluation.entry(entire, name, "glsl") == ("evaluate", 0)
+
+
+@pytest.mark.parametrize(
+    "name,topology,other",
+    [
+        (evaluation.QUADS, "triangle_ccw", "line"),
+        (evaluation.ISOLINES, "line", "triangle_ccw"),
+    ],
+)
+def test_hull_and_domain_probe_must_agree(name, topology, other):
+    code = f'[partitioning("integer")] [outputtopology("{topology}")]'
+    assert evaluation.control_modes(code, name)
+    assert not evaluation.control_modes(code.replace(topology, other), name)
+
+
+@pytest.mark.parametrize("name", [evaluation.QUADS, evaluation.ISOLINES])
+def test_legal_alternate_orders_remain_unmeasured_and_guards_are_required(
+    tmp_path, name
+):
+    reference = vulkan_draws.expected(name).reshape(4, 4, 4)
+    changed = reference.copy()
+    if name == evaluation.QUADS:
+        # Two triangles sharing the opposite diagonal.
+        changed[0] = np.asarray(
+            [[-11, -12, -13, -14], [0, 2, 3, 0], [0, 3, 1, 0], [-11, -12, -13, -14]],
+            dtype="<f4",
+        ).view("<u4")
+        assert _read(tmp_path, name, changed) == ("unavailable", {})
+        changed[0, 1, :3] = changed[0, 1, [0, 2, 1]]
+        assert _read(tmp_path, name, changed)[0] == "diverged"
+        changed = reference.copy()
+        changed[0, 0, :3] = np.roll(changed[0, 0, :3], 1)
+    else:
+        changed[0, 1, :2] = changed[0, 1, [1, 0]]
+    assert _read(tmp_path, name, changed) == ("unavailable", {})
+    changed[0, 2, 0] ^= np.uint32(1)
+    assert _read(tmp_path, name, changed)[0] == "diverged"
+
+
+@pytest.mark.parametrize("language", ["rust", "spirv"])
+def test_isolines_can_leave_only_the_order_to_the_fixture(language):
+    code = """OpExecutionMode %entry Isolines
+OpExecutionMode %entry SpacingEqual
+"""
+
+    def modes(text, name=evaluation.ISOLINES):
+        evaluation._modes(text, name, language, "%entry")
+
+    modes(code)
+    modes(code + "OpExecutionMode %entry VertexOrderCcw")
+    for change in (
+        code.replace("SpacingEqual", "SpacingFractionalOdd"),
+        code.splitlines()[0],
+        code + "OpExecutionMode %entry VertexOrderCw",
+        code + "OpExecutionMode %entry PointMode",
+    ):
+        with pytest.raises(InterfaceChanged):
+            modes(change)
+    with pytest.raises(InterfaceChanged):
+        modes(code.replace("Isolines", "Quads"), evaluation.QUADS)
+
+
+def test_point_mode_requires_its_execution_mode_and_fixed_slots(tmp_path):
+    point = "OpExecutionMode %entry PointMode"
+    with pytest.raises(InterfaceChanged):
+        evaluation.entry(_MODULE, evaluation.POINTS, "glsl")
+    assert evaluation.entry(_MODULE + "\n" + point, evaluation.POINTS, "glsl") == (
+        "evaluate",
+        0,
+    )
+    with pytest.raises(InterfaceChanged):
+        evaluation.entry(_MODULE + "\n" + point, _NAME, "glsl")
+    reference = vulkan_draws.expected(evaluation.POINTS).reshape(4, 4, 4)
+    # A cyclic shift is legal for a triangle. In point mode each corner
+    # has its own pixel, regardless of submission order.
+    assert (
+        _read(tmp_path, evaluation.POINTS, reference[:, [1, 2, 0, 3]])[0] == "diverged"
+    )
+
+
+def test_one_line_patch_keeps_every_guard_and_endpoint():
+    from tests.conformance import vulkan_patches
+
+    with pytest.raises(ValueError):
+        vulkan_patches.control(domain="quads", single_first=True)
+    with pytest.raises(ValueError):
+        vulkan_patches.expected(single_first=True)
+    name = evaluation.ISOLINES
+    original = vulkan_draws.expected(name)
+    expected = vulkan_draws.expected(name, single_first=True)
+    assert original[:4].tolist() == expected[:4].tolist()
+    assert original[4:8].tolist() != expected[4:8].tolist() == expected[8:12].tolist()
+    assert original[8:].tolist() == expected[8:].tolist()
+    for index in (0, 4, 8, 12, 16, 20, 24, 28):
+        changed = expected.copy()
+        changed[index : index + 2] = expected[index : index + 2][::-1]
+        # Only active lines can have an alternative legal endpoint order.
+        assert evaluation.alternate(name, changed, expected) == (index in (0, 16, 20))

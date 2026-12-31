@@ -33,7 +33,7 @@ __all__ = ["substitute_value_parameters", "value_argument_expression"]
 # Fields of a call whose identifier names the callee rather than reading a value.
 _CALLEE_FIELDS = frozenset({"function", "func", "callee"})
 # Calls whose first argument names a type, as in ``sizeof(T)``; the same set as :mod:`..semantics.type_aliases`.
-_TYPE_OPERAND_CALLS = frozenset({"sizeof", "alignof", "metal_sizeof"})
+_TYPE_OPERAND_CALLS = frozenset({"sizeof", "alignof", "metal_sizeof", "hlsl_sizeof"})
 
 
 def _type_operand_ids(body):
@@ -59,9 +59,15 @@ def value_argument_expression(text):
     from ..parser import Parser
 
     try:
-        parser = Parser(Lexer(str(text)).get_tokens())
+        tokens = Lexer(str(text)).get_tokens()
+        parser = Parser(tokens)
         first = parser.current_token
-        if first[0] != "IDENTIFIER" and parser.current_token_starts_type():
+        converts = len(tokens) > 1 and tokens[1][0] == "LPAREN"  # ``int(5)``
+        if (
+            first[0] != "IDENTIFIER"
+            and not converts
+            and parser.current_token_starts_type()
+        ):
             # ``float``, ``vec3`` and ``vec3<float>`` are type arguments.
             return None
         expression = parser.parse_expression()
@@ -112,22 +118,31 @@ def _value_uses(body, names):
             if isinstance(node, FunctionCallNode) and field in _CALLEE_FIELDS:
                 continue
             uses.append((node, field, key, child.name, id(child) in type_operands))
+    for array_type in _array_types(body):
+        if isinstance(array_type.size, ASTNode):
+            uses += _value_uses(array_type.size, names)
     return uses
+
+
+def _array_types(body):
+    """The array types of the variables and parameters that ``body`` declares, those of arrays of arrays included."""
+    for node in _nodes(body):
+        for field in ("var_type", "vtype", "param_type"):
+            value = getattr(node, field, None)
+            while isinstance(value, ArrayType):
+                yield value
+                value = value.element_type
 
 
 def _array_size_slots(body, names):
     """Array declarations and parameters whose size is a value parameter: ``T values[N]``."""
     slots = []
-    for node in _nodes(body):
-        for field in ("var_type", "vtype", "param_type"):
-            value = getattr(node, field, None)
-            while isinstance(value, ArrayType):
-                size = value.size
-                if isinstance(size, IdentifierNode) and size.name in names:
-                    slots.append((value, size.name))
-                elif isinstance(size, str) and size.strip() in names:
-                    slots.append((value, size.strip()))
-                value = value.element_type
+    for array_type in _array_types(body):
+        size = array_type.size
+        if isinstance(size, IdentifierNode) and size.name in names:
+            slots.append((array_type, size.name))
+        elif isinstance(size, str) and size.strip() in names:
+            slots.append((array_type, size.strip()))
     return slots
 
 

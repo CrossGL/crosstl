@@ -57,6 +57,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..entry_names import entry_name
 from .hub_types import call_name
 from .linked_varyings import release_linked_names
 from .stage_distances import (
@@ -149,7 +150,7 @@ class TessellationPatchUnsupportedError(TranslationDiagnostic):
         )
 
 
-def lower_tessellation_patches(program, target) -> int:
+def lower_tessellation_patches(program, target, entry_point=None) -> int:
     """Rewrite HLSL-style tessellation stages of ``program`` for GLSL, SPIR-V or rust-gpu; returns how many stages
     changed.
 
@@ -160,8 +161,7 @@ def lower_tessellation_patches(program, target) -> int:
         GLSL_TARGETS | SPIRV_TARGETS | _RUST_GPU_TARGETS
     ):
         return 0
-    found = {}
-    value_domain = None
+    controls, domains, value_domains = [], [], []
     for stage in stages(program):
         name = stage_name(stage)
         if name in ("tessellation_control", "tessellation_evaluation"):
@@ -169,26 +169,45 @@ def lower_tessellation_patches(program, target) -> int:
             if entry is None:
                 continue
             if _returns_struct(program, stage, entry):
-                found[name] = stage
+                (controls if name == "tessellation_control" else domains).append(stage)
             elif name == "tessellation_evaluation" and _result_semantic(entry):
-                value_domain = stage
+                value_domains.append(stage)
     # The hull writes one array per returned member. Its domain stage must
     # read those same arrays, even when its own result is a single value.
     # Without a linked hull, SPIR-V handles a value return in place.
-    if value_domain is not None and (
-        target not in SPIRV_TARGETS or "tessellation_control" in found
-    ):
-        found["tessellation_evaluation"] = value_domain
+    if target not in SPIRV_TARGETS or controls:
+        domains.extend(value_domains)
+    selected = []
+    if entry_point and (len(controls) > 1 or len(domains) > 1):
+        selected = entry_name(program, entry_point)
+        if isinstance(selected, str):
+            selected = [selected]
+        # A selected hull need not supply the inputs of unselected domains.
+        domains = [stage for stage in domains if stage.entry_point.name in selected]
+    found = controls + domains
     if not found:
         return 0
-    _spell_system_values(program, found.values(), target)
+    _spell_system_values(program, found, target)
     lowering = _TessellationLowering(program, target)
-    hull = None
-    if "tessellation_control" in found:
-        hull = lowering.lower_hull(found["tessellation_control"])
-    if "tessellation_evaluation" in found:
-        lowering.lower_domain(found["tessellation_evaluation"], hull)
-    for stage in found.values():
+    # Detaching a patch function binds it to the current stage's arrays and
+    # removes its patch parameters. Keep the original until its last use.
+    last = {}
+    if len(controls) > 1:
+        for stage in controls:
+            last[id(lowering.patch_function(stage.entry_point))] = stage
+    hulls, linked = [], []
+    for stage in controls:
+        hull = lowering.lower_hull(stage, last)
+        hulls.append(hull)
+        if stage.entry_point.name in selected:
+            linked.append(hull)
+    for stage in domains:
+        lowering.lower_domain(stage, linked or hulls)
+    for stage in found:
+        if len(controls) > 1 and target in SPIRV_TARGETS:
+            # Every hull states its own modes. A domain may leave conflicting
+            # modes to the hull bound to the graphics pipeline.
+            stage.independent_tessellation_modes = True
         lowering.patch_helpers(stage)
     return len(found)
 
@@ -288,7 +307,7 @@ class _TessellationLowering:
 
     # Hull stage.
 
-    def lower_hull(self, stage):
+    def lower_hull(self, stage, last_use):
         self.stage = stage
         entry = stage.entry_point
         identity = _EntryIdentity(entry)
@@ -305,6 +324,10 @@ class _TessellationLowering:
                 "outputcontrolpoints",
             )
         patch_function = self.patch_function(entry)
+        if last_use.get(id(patch_function), stage) is not stage:
+            patch_function = copy.deepcopy(patch_function)
+            patch_function.name = self.fresh(patch_function.name)
+            stage.local_functions = [*(stage.local_functions or []), patch_function]
         point_struct = structs[type_name(entry.return_type)]
         patch_struct = structs.get(type_name(patch_function.return_type))
         if patch_struct is None:
@@ -523,9 +546,39 @@ class _TessellationLowering:
             )
         return level_writes, patch_writes
 
+    def declare_input_width(self, count):
+        # Rust takes the input arrays by value. A load of gl_MaxPatchVertices
+        # elements could read past the last control point the draw provides.
+        if self.target in _RUST_GPU_TARGETS:
+            if getattr(self.stage, "rust_input_points", count) != count:
+                self.refuse(
+                    "the hull entry point and its patch-constant function have different input patch sizes",
+                    "input-patch-size",
+                )
+            self.stage.rust_input_points = count
+
+    def point_input_builtin(self, name):
+        if self.target not in _RUST_GPU_TARGETS:
+            return per_vertex_builtin("gl_in", name)
+        # The linked stages can read the same built-in at different lengths.
+        # A shared gl_in_position would give both helpers the hull input type.
+        symbol = self.fresh(f"patch_{name}")
+        self.stage.rust_patch_inputs = {
+            **getattr(self.stage, "rust_patch_inputs", {}),
+            symbol: name,
+        }
+        return indexed(symbol)
+
+    def point_array(self, member):
+        count = getattr(self.stage, "rust_input_points", None)
+        return A.ArrayType(
+            copy.deepcopy(member_type(member)), int_literal(count) if count else None
+        )
+
     def input_patch(self, parameter, structs, cache, declarations):
         """The sources of an ``InputPatch``: per-vertex inputs located for the vertex stage, and ``gl_in[]``."""
         element, count = self.patch_shape(parameter, structs)
+        self.declare_input_width(count)
         if element.name not in cache:
             if cache:
                 self.refuse(
@@ -540,7 +593,7 @@ class _TessellationLowering:
                 if member.name in sources:
                     continue
                 if name in _POINT_BUILTINS:
-                    sources[member.name] = per_vertex_builtin("gl_in", name)
+                    sources[member.name] = self.point_input_builtin(name)
                 else:
                     self.refuse_value_member(element, member)
                     variable = neighbour_varying(
@@ -549,7 +602,7 @@ class _TessellationLowering:
                         member,
                         allocated,
                         "tc_in",
-                        A.ArrayType(copy.deepcopy(member_type(member)), None),
+                        self.point_array(member),
                         ["in"],
                     )
                     declarations.append(variable)
@@ -568,7 +621,42 @@ class _TessellationLowering:
 
     # Domain stage.
 
-    def lower_domain(self, stage, hull):
+    def linked_hulls(self, entry, hulls, count, point_struct, patch_struct):
+        """Find the producers that could supply the inputs of this domain."""
+        if len(hulls) < 2:
+            return hulls
+        points = (
+            self.user_point_members(point_struct) if point_struct is not None else []
+        )
+        constants = (
+            self.user_patch_members(patch_struct) if patch_struct is not None else []
+        )
+        domain = _attribute_text(entry, "domain")
+        matches = []
+        locations = None
+        for hull in hulls:
+            if count is not None and count != hull.points:
+                continue
+            if domain != _attribute_text(hull, "domain"):
+                continue
+            fields = hull.locations_for(points, constants)
+            if fields is None:
+                continue
+            if locations is not None and locations != fields:
+                self.refuse(
+                    f"domain entry point '{entry.name}' can read its inputs from multiple hulls at different locations",
+                    "ambiguous-hull-interface",
+                )
+            locations = fields
+            matches.append(hull)
+        if not matches:
+            self.refuse(
+                f"domain entry point '{entry.name}' has no hull matching its domain, patch size and inputs",
+                "unlinked-domain-input",
+            )
+        return matches
+
+    def lower_domain(self, stage, hulls):
         self.stage = stage
         entry = stage.entry_point
         identity = _EntryIdentity(entry)
@@ -603,18 +691,21 @@ class _TessellationLowering:
                 f"domain entry point '{entry.name}' reads an InputPatch; it reads the hull's OutputPatch",
                 "domain-patch",
             )
-        point_struct = None
+        point_struct = count = None
         if patches:
             point_struct, count = self.patch_shape(patches[0], structs)
-            if hull is not None and count != hull.points:
+            self.declare_input_width(count)
+            if len(hulls) == 1 and count != hulls[0].points:
                 self.refuse(
                     f"output patch '{patches[0].name}' has {count} control points, the hull writes "
-                    f"{hull.points}",
+                    f"{hulls[0].points}",
                     "output-patch-size",
                 )
         patch_struct = (
             structs[type_name(constants[0].param_type)] if constants else None
         )
+        hulls = self.linked_hulls(entry, hulls, count, point_struct, patch_struct)
+        hull = hulls[0] if hulls else None
         interface = self.domain_interface(hull, point_struct, patch_struct)
 
         declarations = []
@@ -680,6 +771,14 @@ class _TessellationLowering:
         for name in _DOMAIN_FROM_HULL:
             if name in present:
                 continue
+            if len(hulls) > 1 and len({_attribute_text(h, name) for h in hulls}) > 1:
+                if self.target in SPIRV_TARGETS:
+                    continue
+                self.refuse(
+                    f"domain entry point '{identity.name}' has several hulls with different [{name}] values; "
+                    f"translate it with one hull or state [{name}] on the domain",
+                    "ambiguous-hull-mode",
+                )
             taken = [a for a in hull_attributes if _attr_name(a) == name]
             if taken:
                 attributes.append(copy.deepcopy(taken[0]))
@@ -740,7 +839,7 @@ class _TessellationLowering:
             if member.name in reads:
                 continue
             if name in _POINT_BUILTINS:
-                reads[member.name] = per_vertex_builtin("gl_in", name)
+                reads[member.name] = self.point_input_builtin(name)
                 continue
             self.refuse_value_member(struct, member)
             location = self.linked_location(
@@ -749,7 +848,7 @@ class _TessellationLowering:
             variable = varying_declaration(
                 self.fresh(f"te_in_{member.name}"),
                 member,
-                A.ArrayType(copy.deepcopy(member_type(member)), None),
+                self.point_array(member),
                 location,
                 ["in"],
             )
@@ -1120,6 +1219,20 @@ class _Hull:
         self.attributes = attributes
         self.interface = interface
         self.points = points
+
+    def locations_for(self, points, constants):
+        """The locations a domain reads, or None if this hull cannot supply them."""
+        locations = []
+        for table, members in (
+            (self.interface.points, points),
+            (self.interface.patch, constants),
+        ):
+            for member in members:
+                output = table.get(_link_key(member))
+                if output is None or output[1] != _type_key(member_type(member)):
+                    return None
+                locations.append(output[0])
+        return locations
 
 
 def _returns_struct(program, stage, entry):

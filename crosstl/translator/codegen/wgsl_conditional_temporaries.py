@@ -47,6 +47,7 @@ from ..ast import (
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
+    WaveOpNode,
     WhileNode,
     iter_ast_child_nodes,
 )
@@ -72,6 +73,7 @@ _OPERAND_FIELDS = {
     CastNode: ("expression",),
     CommaExpressionNode: ("expressions",),
     ConstructorNode: ("arguments",),
+    WaveOpNode: ("arguments",),
     FunctionCallNode: ("arguments",),
     MemberAccessNode: ("object_expr",),
     SwizzleNode: ("vector_expr",),

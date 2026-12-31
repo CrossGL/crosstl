@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["glsl_mesh_builtin_value"]
+__all__ = ["glsl_mesh_builtin_value", "glsl_mesh_distance_statement"]
 
 _INT_PRIMITIVE_BUILTIN = re.compile(
     r"^gl_MeshPrimitivesEXT\[.*\]\.(?:gl_PrimitiveID|gl_Layer|gl_ViewportIndex)$",
     re.S,
 )
 _INT_LITERAL = re.compile(r"^-?\d+$")
+
+_FLOAT_ARRAY = re.compile(r"float\s*\[(\d+)\]")
+_FLOAT_VECTOR = re.compile(r"vec([234])")
 
 
 def glsl_mesh_builtin_value(codegen, target: str, value: str, value_type) -> str:
@@ -29,3 +32,20 @@ def glsl_mesh_builtin_value(codegen, target: str, value: str, value_type) -> str
     if mapped == "int":
         return value
     return f"int({value})"
+
+
+def glsl_mesh_distance_statement(codegen, target, value, value_type, indent):
+    """The assignment of an array or a vector to the distances ``target``, an array that takes no whole value; else
+    ``None``."""
+    if not target.endswith((".gl_ClipDistance", ".gl_CullDistance")):
+        return None
+    text = codegen.type_name_string(value_type) or ""
+    array = _FLOAT_ARRAY.fullmatch(text)
+    vector = _FLOAT_VECTOR.fullmatch(codegen.map_type(value_type) or "")
+    if array is None and vector is None:
+        return None
+    count = int((array or vector).group(1))
+    declared = f"float cgl_distances[{count}]" if array else f"vec{count} cgl_distances"
+    lines = [f"{{ {declared} = {value};"]
+    lines += [f"{target}[{i}] = cgl_distances[{i}];" for i in range(count)]
+    return f"{indent}{' '.join(lines)} }}\n"

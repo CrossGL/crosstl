@@ -126,6 +126,15 @@ METAL_TO_CROSSGL_TYPES = {
     "packed_uint2": "uvec2",
     "packed_uint3": "uvec3",
     "packed_uint4": "uvec4",
+    "packed_long2": "i64vec2",
+    "packed_long3": "i64vec3",
+    "packed_long4": "i64vec4",
+    "packed_ulong2": "u64vec2",
+    "packed_ulong3": "u64vec3",
+    "packed_ulong4": "u64vec4",
+    "packed_bfloat2": "bfloat16vec2",
+    "packed_bfloat3": "bfloat16vec3",
+    "packed_bfloat4": "bfloat16vec4",
     # Matrix Types - float
     "float2x2": "mat2",
     "float2x3": "mat2x3",
@@ -219,9 +228,6 @@ METAL_TO_CROSSGL_TYPES = {
     "depth2d_ms<float>": "texture2DMS",
     "depth2d_ms_array": "texture2DMSArray",
     "depth2d_ms_array<float>": "texture2DMSArray",
-    # SwiftUI layer-effect shaders expose the rendered layer as a
-    # sampler-like object with sample(coord) syntax.
-    "SwiftUI::Layer": "sampler2D",
     # RealityKit custom material shaders use framework-scoped opaque
     # parameter types with no direct CrossGL namespace syntax.
     "realitykit::surface_parameters": "surface_parameters",

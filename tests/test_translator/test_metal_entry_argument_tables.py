@@ -292,6 +292,93 @@ def test_another_entry_cannot_make_a_generic_view_writable(tmp_path, write):
         _translate(tmp_path, "readonly.cu", PAIR + helper + invalid + WRITE_PAIRS)
 
 
+COUNT = """
+__kernel void count_items(__global float *counts, int n) {
+    counts[0] = (float)n;
+}
+"""
+
+DIRECTIONS = """
+float direction(float n) { return sign(n); }
+
+__kernel void directions(__global float *result, float n) {
+    result[0] = sign(n);
+}
+__kernel void pair(__global float *xy, float2 n) {
+    xy[0] = sign(n).x;
+    xy[1] = sign(n).y;
+}
+__kernel void from_local(__global float *values, float value) {
+    float n = value;
+    values[0] = sign(n) + direction(n);
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "source",
+    [COUNT + DIRECTIONS, DIRECTIONS + COUNT],
+    ids=["integer_first", "integer_last"],
+)
+def test_each_kernel_uses_its_own_argument_types(tmp_path, source):
+    metal = _translate(tmp_path, "directions.cl", source)
+    assert "crosstl_sign_" not in metal
+    assert "sign(directions_Args.n)" in _kernel(metal, "kernel_directions")
+    assert "sign(pair_Args.n).x" in _kernel(metal, "kernel_pair")
+    assert "sign(n) + direction(n)" in _kernel(metal, "kernel_from_local")
+    assert "return sign(n);" in metal
+    for entry in ("directions", "pair", "from_local"):
+        selected = _translate(tmp_path, "directions.cl", source, entry)
+        name = f"kernel_{entry}"
+        # The next kernel's banner belongs to the surrounding module.
+        complete = _kernel(metal, name).partition("// Compute Shader")[0].strip()
+        assert _kernel(selected, name).strip() == complete
+    _compile(tmp_path, metal)
+
+
+REAL = 'extern "C" __global__ void earlier(float *out, float n) { out[0] = n; }\n'
+INTEGER = (
+    'extern "C" __global__ void remainder3(float *dst, int n) { dst[0] = n % 3; }\n'
+)
+
+
+@pytest.mark.parametrize("extension", ["cu", "hip"])
+@pytest.mark.parametrize(
+    "source", [REAL + INTEGER, INTEGER + REAL], ids=["float_first", "float_last"]
+)
+def test_integer_remainders_do_not_use_a_sibling_float_parameter(
+    tmp_path, extension, source
+):
+    path = f"remainder.{extension}"
+    for entry in (None, "remainder3"):
+        metal = _translate(tmp_path, path, source, entry)
+        assert "n % 3" in metal
+        assert "fmod(" not in metal
+        _compile(tmp_path, metal)
+
+
+def test_entry_argument_types_on_metal(tmp_path):
+    metal = _translate(tmp_path, "directions.cl", COUNT + DIRECTIONS)
+    for entry, value, expected in [
+        ("directions", struct.pack("f", 0.25), [1.0, 42.0, 43.0]),
+        ("pair", struct.pack("ff", -0.25, 0.75), [-1.0, 1.0, 43.0]),
+        ("from_local", struct.pack("f", -0.25), [-2.0, 42.0, 43.0]),
+    ]:
+        result = _run(metal, f"kernel_{entry}", {0: [41.0, 42.0, 43.0]}, 1, {1: value})
+        assert result[0] == expected
+
+    metal = _translate(tmp_path, "remainder.cu", REAL + INTEGER)
+    # As a float, 16_777_217 rounds down, changing its remainder from 2 to 1.
+    result = _run(
+        metal,
+        "kernel_remainder3",
+        {0: [41.0, 42.0]},
+        1,
+        {1: struct.pack("i", 16_777_217)},
+    )
+    assert result[0] == [2.0, 42.0]
+
+
 def test_two_cuda_kernels_take_their_own_args_block_at_the_same_index(tmp_path):
     metal = _translate(tmp_path, "k.cu", TWO_SCALAR_KERNELS)
     fill, scale = _kernel(metal, "kernel_fill"), _kernel(metal, "kernel_scale")

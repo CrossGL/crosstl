@@ -186,11 +186,9 @@ kernel void k(device int* o [[buffer(0)]]) { o[0] = c + s.y + d; }
     code = _translate(tmp_path, source, "metal")
     assert "constant uchar c [[function_constant(0)]];" in code
     assert "constant short2 s [[function_constant(1)]];" in code
-    assert "constant uint c_value = " in code and "constant int2 s_value = " in code
+    assert "constant uchar c_value = " in code and "constant short2 s_value = " in code
     assert re.search(r"constant char \w+_d \[\[function_constant\(2\)\]\];", code)
-    assert re.search(
-        r"constant int d = is_\w+\((\w+)\) \? int\(\1\) : int\(-3\);", code
-    )
+    assert re.search(r"constant char d = is_\w+\((\w+)\) \? \1 : char\(-3\);", code)
 
 
 def test_metal_asks_the_same_question(tmp_path):

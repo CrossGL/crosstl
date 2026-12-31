@@ -481,6 +481,13 @@ def _serve(request: Path, answers: Path) -> int:
                 out.flush()
                 continue
             extension = job.get("extension")
+            if "es_vulkan" in job:
+                from . import gles_vulkan_pairs
+
+                reply = gles_vulkan_pairs.capture(context, api, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             if "opencl_pair" in job:
                 from . import gles_from_opencl
 

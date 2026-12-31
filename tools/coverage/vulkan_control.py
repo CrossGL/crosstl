@@ -1,0 +1,322 @@
+"""Prove the memory footprint of each invocation before running a triangle patch."""
+
+import re
+
+from . import rustgpu
+from . import vulkan_geometry as geometry
+from . import vulkan_vertices as vertices
+from .model import PAIR
+
+VERTICES = "tessellation-patch-vertices"
+EXTRA = "tessellation-patch-output"
+PROBES = {"tessellation-control": "stage", VERTICES: "graphics", EXTRA: "graphics"}
+_LEVELS = {"TessLevelOuter": 3, "TessLevelInner": 1}
+
+
+def direct_hull(language, name):
+    return (language in ("hlsl", "slang") and name == "tessellation-control") or (
+        language == "hlsl" and name == EXTRA
+    )
+
+
+def semantics(code, name):
+    """DXC can renumber a changed semantic to the same location."""
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)
+    user = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
+    expected = ["POSITION", "EXTRA"] if name == EXTRA else ["POSITION"]
+    return [s.removesuffix("0") for s in user] == expected
+
+
+def input_points(row):
+    # Both of these native formats declare a full gl_MaxPatchVertices
+    # array. A by-value Rust translation can copy it before indexing.
+    # Keep the existing three-point fixture on every other route.
+    if (
+        row.feature.name in rustgpu.CONTROL_PROFILES
+        and row.feature.language in ("glsl", "spirv")
+        and row.into == "rust"
+        and row.partner_target == rustgpu.CONTROL_CORE
+        and row.direction == PAIR
+    ):
+        return 32
+    return 3
+
+
+def _shape(target, definitions):
+    if definitions[target] in vertices._INT:
+        return "integer"
+    if vertices._vec4(target, definitions):
+        return "vec4"
+    op, args = definitions[target]
+    if op == "OpTypeArray":
+        count = vertices._output_index(args[1], definitions)
+        if vertices._vec4(args[0], definitions):
+            return "vec4[" + count + "]"
+        if definitions[args[0]] == ("OpTypeFloat", ["32"]):
+            return "float[" + count + "]"
+    return ""
+
+
+def _interface(text, slots, name, language, supplied):
+    from tests.conformance.interface import InterfaceChanged
+
+    # DXC assigns the patch semantic EXTRA before POSITION.
+    position, patch = ("1", "0") if name == EXTRA and language == "hlsl" else ("0", "1")
+    inputs = ("vec4[32]",) if supplied == 32 else ("vec4[3]", "vec4[32]")
+    if language in ("hlsl", "slang"):
+        inputs = ("vec4[3]",)
+    wanted = {
+        ("Input", "BuiltIn", "InvocationId"): ("integer",),
+        ("Input", "Location", "0"): inputs,
+        ("Output", "Location", position): ("vec4[3]",),
+        ("Output", "BuiltIn", "TessLevelOuter"): ("float[4]",),
+        ("Output", "BuiltIn", "TessLevelInner"): ("float[2]",),
+    }
+    shared = set(_LEVELS)
+    if name == VERTICES:
+        wanted["Input", "BuiltIn", "PatchVertices"] = ("integer",)
+    if name == EXTRA:
+        wanted["Output", "Location", patch] = ("vec4",)
+        shared.add("extra")
+    patches = set()
+    decorations, members, definitions = vertices._annotations(text, patches=patches)
+    ids = {}
+    for key, storage, target in geometry.interface_pointers(
+        text, definitions, decorations, slots, language
+    ):
+        decoration = decorations.pop(key, [])
+        shapes = wanted.pop((storage, *decoration), ())
+        if _shape(target, definitions) not in shapes or len(definitions[key][1]) != 2:
+            raise InterfaceChanged("Unexpected control point or patch layout")
+        if decoration[0] == "BuiltIn":
+            role = decoration[1]
+        elif storage == "Input":
+            role = "input"
+        else:
+            role = "position" if decoration[1] == position else "extra"
+        ids[role] = key
+    if (
+        wanted
+        or set(ids.values()) != slots
+        or decorations
+        or members
+        or patches != {ids[role] for role in shared}
+    ):
+        raise InterfaceChanged("Expected three control points and patch-level outputs")
+    return ids, definitions
+
+
+def _blocks(text):
+    """Admit one entry without calls or loops. Trace both sides of the owner test."""
+    blocks = {}
+    block = None
+    body = text.partition("= OpFunction ")[2]
+    if not body:
+        raise vertices.IndirectOutput("Missing control function")
+    for line in body.splitlines()[1:]:
+        words = line.split()
+        if not words:
+            continue
+        key = None
+        if words[0].startswith("%"):
+            key, _, *words = words
+        op, *args = words
+        if op == "OpLabel":
+            block = blocks[key] = []
+        elif op != "OpFunctionEnd":
+            _require(block is not None)
+            block.append((key, op, args))
+    _require(bool(blocks))
+    return blocks
+
+
+def _require(condition):
+    if not condition:
+        raise vertices.IndirectOutput(
+            "Could not prove bounded, single-owner patch writes"
+        )
+
+
+def _access(args, roles, values, limits):
+    _require(len(args) in (3, 4) and args[2] in values)
+    base, index = roles.get(args[1]), values[args[2]]
+    _require(0 <= index < limits.get(base, 0))
+    if len(args) == 4:
+        # The optimized Rust control can load the four components separately.
+        _require(base == "input" and 0 <= values.get(args[3], -1) < 4)
+    return base, index
+
+
+def _store(args, pointers, remaining, definitions):
+    dest = pointers.get(args[0])
+    _require(len(args) == 2 and dest in remaining)
+    remaining.remove(dest)
+    if dest[0] in _LEVELS:
+        kind, value = definitions[args[1]]
+        # Both values produce one segment, so a changed half-level
+        # is safe to draw but must still fail the exact readback.
+        _require(kind == "OpConstant" and value[1] in ("1", "0.5"))
+
+
+def _check_lane(lane, ids, definitions, blocks, supplied, *, rust_hull):
+    # Only integer indices and control flow are evaluated here. All observed
+    # floating-point results still come from the shader's original arithmetic.
+    values = {
+        key: int(args[1])
+        for key, (op, args) in definitions.items()
+        if op == "OpConstant" and definitions[args[0]] in vertices._INT
+    }
+    limits = {"input": supplied, "position": 3, **_LEVELS}
+    builtins = {ids["InvocationId"]: lane}
+    if "PatchVertices" in ids:
+        builtins[ids["PatchVertices"]] = supplied
+    roles = {key: role for role, key in ids.items()}
+    remaining = {("position", lane)}
+    if lane == 0:
+        remaining.update(
+            (role, i) for role, count in _LEVELS.items() for i in range(count)
+        )
+        if "extra" in ids:
+            remaining.add(("extra", None))
+    pointers = {}
+    if "extra" in ids:
+        pointers[ids["extra"]] = ("extra", None)
+    uninitialized = set()
+    arrays = set()
+    barrier = False
+    seen = set()
+    before_barrier = []
+    label = next(iter(blocks))
+    while label not in seen:
+        seen.add(label)
+        if rust_hull and not barrier:
+            before_barrier.append(label)
+        for key, op, args in blocks[label]:
+            if op == "OpVariable":
+                _require(args[1:] == ["Function"])
+                uninitialized.add(key)
+            elif op in ("OpAccessChain", "OpInBoundsAccessChain"):
+                pointers[key] = _access(args, roles, values, limits)
+            elif op == "OpLoad":
+                _require(len(args) == 2)
+                if args[1] in builtins:
+                    values[key] = builtins[args[1]]
+                elif args[1] == ids["input"]:
+                    # A whole-array copy must fit the chosen input patch exactly.
+                    _require(_shape(args[0], definitions) == f"vec4[{supplied}]")
+                    arrays.add(key)
+                else:
+                    _require(pointers.get(args[1], (None,))[0] == "input")
+            elif op == "OpStore" and args[0] in uninitialized:
+                # Track only a single assignment of the input array or an
+                # integer built-in to each function-local temporary.
+                _require(len(args) == 2)
+                uninitialized.remove(args[0])
+                if args[1] in arrays:
+                    roles[args[0]] = "input"
+                else:
+                    _require(args[1] in values)
+                    builtins[args[0]] = values[args[1]]
+            elif op == "OpStore":
+                if rust_hull:
+                    position = pointers.get(args[0]) == ("position", lane)
+                    _require(position != barrier)
+                _store(args, pointers, remaining, definitions)
+            elif op == "OpControlBarrier":
+                # The optimized typed hull reads one full input patch. All
+                # three invocations must reach this same barrier after writing
+                # their own position and before invocation zero writes levels.
+                _require(
+                    rust_hull and not barrier and ("position", lane) not in remaining
+                )
+                _require(
+                    len(arrays) == 1 and [values.get(arg) for arg in args] == [2, 4, 0]
+                )
+                barrier = True
+            elif op == "OpBitcast":
+                _require(definitions[args[0]] in vertices._INT and args[1] in values)
+                _require(0 <= values[args[1]] < 2**31)
+                values[key] = values[args[1]]
+            elif op in ("OpIEqual", "OpULessThan"):
+                _require(args[1] in values and args[2] in values)
+                a, b = values[args[1]], values[args[2]]
+                if op == "OpULessThan":
+                    _require(a >= 0 and b >= 0)
+                    values[key] = a < b
+                else:
+                    values[key] = a == b
+            elif op == "OpSwitch":
+                # rust-gpu emits a structured scope with only a default label.
+                _require(len(args) == 2)
+                label = args[1]
+            elif op == "OpBranchConditional":
+                _require(args[0] in values)
+                label = args[1] if values[args[0]] else args[2]
+            elif op == "OpBranch":
+                label = args[0]
+            elif op == "OpReturn":
+                _require(not remaining and barrier == rust_hull)
+                return tuple(before_barrier)
+            else:
+                _require(
+                    op in (
+                        "OpVectorTimesScalar",
+                        "OpCompositeConstruct",
+                        "OpFMul",
+                        "OpSelectionMerge",
+                        "OpConvertSToF",
+                        "OpConvertUToF",
+                    )
+                )
+    raise vertices.IndirectOutput("Loop in tessellation control")
+
+
+def entry(text, name, language, *, supplied=3, hull=False):
+    from tests.conformance.interface import InterfaceChanged
+
+    entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
+    if len(entries) != 1 or entries[0][0] != "TessellationControl":
+        raise InterfaceChanged("Expected one tessellation control shader")
+    _, entry_id, symbol, slots = entries[0]
+    modes = re.findall(r"^\s*OpExecutionMode(?:Id)? (.*)$", text, re.M)
+    expected = [entry_id + " OutputVertices 3"]
+    if language in ("hlsl", "slang"):
+        _require(direct_hull(language, name))
+        hull = True
+    if hull:
+        _require(
+            name in PROBES
+            and name != VERTICES
+            and supplied == 3
+            and language in ("glsl", "spirv", "rust", "hlsl", "slang")
+        )
+        # The native and CrossGL hull templates request these modes. A GLSL
+        # control shader leaves them to the paired evaluation fixture.
+        if language != "glsl":
+            expected.extend(
+                entry_id + " " + mode
+                for mode in ("Triangles", "SpacingEqual", "VertexOrderCw")
+            )
+    if sorted(modes) != sorted(expected):
+        raise InterfaceChanged(
+            "Expected three control points per triangle and matching hull modes"
+        )
+    _require("= OpUndef" not in text)
+    _require(supplied in (3, 32))
+    ids, definitions = _interface(text, set(slots.split()), name, language, supplied)
+    if hull and language != "rust":
+        from .vulkan_control_helpers import check
+
+        check(text, entry_id, ids, definitions, language=language)
+        return symbol
+    _require(text.count("= OpFunction ") == 1)
+    if hull:
+        _require(name == "tessellation-control" and text.count("OpControlBarrier") == 1)
+    blocks = _blocks(text)
+    # Every bounds check before the barrier must take the same path.
+    paths = {
+        _check_lane(lane, ids, definitions, blocks, supplied, rust_hull=hull)
+        for lane in range(3)
+    }
+    _require(len(paths) == 1)
+    return symbol

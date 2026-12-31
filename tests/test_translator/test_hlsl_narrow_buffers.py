@@ -186,7 +186,7 @@ def test_metal_keeps_the_registers_of_16_bit_arrays(tmp_path):
         "char _pad8[12];",
         "uint4 b[2];",
     ]
-    assert "int(c.s[i][0].x)" in code and "int2(c.grid[1][i][0].xy).x" in code
+    assert "c.s[i][0].x" in code and "c.grid[1][i][0].xy.x" in code
     if validators.available("metal"):
         verdict = validators.validate("metal", code)
         assert verdict.accepted, verdict.log + code
@@ -214,22 +214,22 @@ kernel void k(device P* src [[buffer(0)]], device packed_ushort3* threes [[buffe
 
 
 def test_metal_converts_what_narrow_vectors_store(tmp_path):
-    """Metal has no implicit conversion from ``int3``, which the values are computed as, to ``short3``."""
+    """Metal computes with ``short3`` as it stores it: a store converts only what has another type."""
     path = tmp_path / "kernel.metal"
     path.write_text(METAL)
     code = crosstl.translate(str(path), backend="metal", format_output=False)
     for store in (
-        "src[i].c = short3(",
-        "src[i].e.wz = uchar2(",
-        "threes[i] = ushort3(",
-        "shared[i] = short2(",
-        "shared[i].yx = short2(",
-        "q[1] = uchar4(",
-        "(*q).xy = uchar2(",
-        "t[1] = short3(",
+        "short3 v = src[i].c + short3(1);",
+        "src[i].c += v;",
+        "src[i].e.wz = q[i].xy;",
+        "threes[i] = ushort3(v);",
+        "shared[i] = v.xy;",
+        "shared[i].yx = shared[0];",
+        "q[1] = q[0];",
+        "(*q).xy = q[2].zw;",
+        "t[1] = t[0];",
     ):
         assert store in code, code
-    assert "= int3(short3(src" not in code and "threes[i] = uint3(" not in code
     if validators.available("metal"):
         verdict = validators.validate("metal", code)
         assert verdict.accepted, verdict.log + code

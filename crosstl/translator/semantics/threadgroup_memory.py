@@ -99,24 +99,27 @@ def _is_workgroup_variable(node):
     )
 
 
-def _declaration_counts(program):
-    """How often the program declares each name."""
-    return Counter(
-        node.name
-        for node in _walk(program)
-        if isinstance(node, (A.VariableNode, A.ParameterNode, A.FunctionNode))
-        and isinstance(node.name, str)
-    )
+def _declaration_counts(program, taken=None):
+    """Count declarations and optionally reserve all identifiers on the same walk."""
+    counts = Counter()
+    declarations = (A.VariableNode, A.ParameterNode, A.FunctionNode)
+    for node in _walk(program):
+        if isinstance(node, declarations) and isinstance(node.name, str):
+            counts[node.name] += 1
+        if taken is not None and isinstance(node, A.IdentifierNode):
+            taken.add(node.name)
+    return counts
 
 
 class _ProgramNames:
     """The names of ``program``, read once for all of its kernels: a library can have a thousand."""
 
     def __init__(self, program):
-        counts = _declaration_counts(program)
-        taken = {n.name for n in _walk(program) if isinstance(n, A.IdentifierNode)}
+        taken = set()
+        counts = _declaration_counts(program, taken)
+        taken.update(counts)
         self._renamer = ScopedRenamer(
-            taken | set(counts),
+            taken,
             lambda node: _is_workgroup_variable(node) and counts[node.name] > 1,
         )
 
@@ -275,7 +278,9 @@ def place_threadgroup_memory(program, target) -> int:
     if target in _KEEPING or not isinstance(program, A.ShaderNode):
         return 0
     stages = getattr(program, "stages", None) or {}
-    names = _ProgramNames(program)
+    # Only the Rust and Mojo paths move or rename declarations here.
+    # Their name snapshot must precede changes to the module and the entries.
+    names = _ProgramNames(program) if target in ("rust", "mojo") else None
     count = 0
     values = set()
     if target == "mojo":

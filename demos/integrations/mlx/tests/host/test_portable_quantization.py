@@ -152,7 +152,10 @@ def test_upstream_affine_runner_retains_workers_and_source_checks(
         destination = Path(command[command.index("--output-dir") + 1])
         destination.mkdir()
         if mode != "random":
-            upstream.write_json(destination / "results.json", upstream_record(mode))
+            record = dict(
+                upstream_record(mode), seed=int(command[command.index("--seed") + 1])
+            )
+            upstream.write_json(destination / "results.json", record)
             if mode == "native":
                 (destination / "trace.jsonl").write_text(
                     "\n".join(json.dumps(item) for item in upstream_trace())
@@ -643,3 +646,55 @@ def test_affine_native_host_chains_large_quantize_dequantize(tmp_path, dtype):
         close = getattr(executor.runtime_adapter.runtime, "close", None)
         if close:
             close()
+
+
+@pytest.mark.parametrize("seed", [0, 2**64 - 1, None])
+@pytest.mark.parametrize(
+    "fault", [None, "worker", "wrong-seed", "missing-seed", "bool-seed"]
+)
+def test_affine_workers_share_a_replayable_seed_without_retry(
+    tmp_path, monkeypatch, seed, fault
+):
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    (packages / "index.json").write_text(json.dumps({"target": "opengl"}))
+    monkeypatch.setattr(upstream, "verify_prepared", lambda root: {"source": "pinned"})
+    monkeypatch.setattr(upstream, "upstream_test_sources", lambda *args: {})
+    monkeypatch.setattr(upstream.os, "urandom", lambda n: bytes(range(n)))
+    expected = int.from_bytes(bytes(range(8)), "little") if seed is None else seed
+    commands = []
+
+    def execute(command, **kwargs):
+        destination = Path(command[command.index("--output-dir") + 1])
+        destination.mkdir()
+        if "--worker" not in command:
+            assert "--seed" not in command
+            return SimpleNamespace(returncode=0)
+        mode = command[command.index("--worker") + 1]
+        commands.append((mode, int(command[command.index("--seed") + 1])))
+        record = dict(upstream_record(mode), seed=expected)
+        if mode == "native":
+            if fault == "wrong-seed":
+                record["seed"] ^= 1
+            if fault == "missing-seed":
+                del record["seed"]
+            if fault == "bool-seed":
+                record["seed"] = False
+            (destination / "trace.jsonl").write_text(
+                "\n".join(json.dumps(item) for item in upstream_trace())
+            )
+        upstream.write_json(destination / "results.json", record)
+        return SimpleNamespace(returncode=int(mode == "cpu" and fault == "worker"))
+
+    monkeypatch.setattr(upstream.subprocess, "run", execute)
+    output = tmp_path / "evidence"
+    args = tmp_path, packages, tmp_path / "reductions", output
+    if fault:
+        pattern = f"failed: cpu.*--seed {expected}" if fault == "worker" else "seed"
+        with pytest.raises(RuntimeError, match=pattern):
+            upstream.run(*args, seed=seed)
+        assert not (output / "evidence.json").exists()
+    else:
+        assert upstream.run(*args, seed=seed)["seed"] == expected
+    assert commands == [("cpu", expected), ("native", expected)]
+    assert json.loads((output / "inputs.json").read_text())["seed"] == expected

@@ -8,6 +8,8 @@ convert between any two scalar types, so :func:`convert_overloaded_arguments` wr
 
 from __future__ import annotations
 
+from crosstl.translator.semantics.bit_reinterpretations import glsl_bit_reinterpretation
+
 from .aggregate_equality import GlslExpressionTypes
 from .explicit_operand_types import number_type
 
@@ -49,6 +51,10 @@ def convert_overloaded_arguments(importer, name, arguments, rendered):
         all(found == declared for found, (declared, _written) in zip(given, overload))
         for overload in overloads
     ):
+        return rendered
+    # A built-in can be a better match than every user overload. A cast to
+    # a wider argument here would hide the exact signature from lowering.
+    if len(given) == 1 and glsl_bit_reinterpretation(name, given[0]) is not None:
         return rendered
     ranked = [
         (ranks, overload)

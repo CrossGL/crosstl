@@ -91,15 +91,27 @@ def templates_called_by_structures(
     """The names of ``templates`` that a member of a structure names, such as ``init = zero<T>(0)``.
 
     No function of the program calls them while the structure is a template, or while only a template calls the member,
-    as ``near<Pad>`` calls ``Pad::source(x)``. They look unused until then.
+    as ``near<Pad>`` calls ``Pad::source(x)``. They look unused until then, as do the templates that they call.
     """
-    names = {template.name for template in templates}
-    return {
+    bodies: dict[str, list[tuple[int, int]]] = {}
+    for template in templates:
+        bodies.setdefault(template.name, []).append(
+            (template.body_start, template.span[1])
+        )
+    called = {
         name
         for structure in (
             *preprocessor._find_template_structs(source),
             *preprocessor._find_concrete_struct_definitions(source),
         )
         for name in _IDENTIFIERS.findall(source, *structure.span)
-        if name in names
+        if name in bodies
     }
+    pending = list(called)
+    while pending:
+        for start, end in bodies[pending.pop()]:
+            for name in _IDENTIFIERS.findall(source, start, end):
+                if name in bodies and name not in called:
+                    called.add(name)
+                    pending.append(name)
+    return called

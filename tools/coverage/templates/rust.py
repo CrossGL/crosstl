@@ -192,7 +192,8 @@ RUST = {
     ),
     "matrix-vector-product": Template(
         "let m = $mat2::from_cols($vec2::new(fin[i], 1.0), $vec2::new(2.0, 3.0));\n"
-        "let v = m * $vec2::new(1.0, fin[i]);\noutp[i] = v.y;"
+        "let v = m * $vec2::new(1.0, fin[i]);\n"
+        "outp[i] = if v.x == 3.0 * fin[i] { v.y } else { 32.0 };"
     ),
     **operators.RUST,
     **composites.RUST,
@@ -358,7 +359,7 @@ RUST = {
     ),
     "task": _rust_stage(
         "task_ext(threads(1))",
-        "pub struct Payload {\n    pub value: u32,\n}\n\n",
+        "#[repr(C)]\npub struct Payload {\n    pub value: u32,\n}\n\n",
         params="#[spirv(task_payload_workgroup_ext)] payload: &mut Payload",
         body="    payload.value = 1;\n    unsafe {\n"
         "        spirv_std::arch::emit_mesh_tasks_ext_payload(1, 1, 1, payload);\n    }\n",

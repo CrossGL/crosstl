@@ -15,6 +15,8 @@ CrossGL texel functions return four components, so reads are narrowed to the
 declared element width and stores are widened, exactly as for textures.
 """
 
+from crosstl.translator.wide_image_types import wide_element_kind, wide_image_type
+
 from ..common_ast import ArrayAccessNode
 
 SAMPLED_TEXEL_BUFFER_TYPES = frozenset({"Buffer"})
@@ -53,6 +55,17 @@ class HLSLTexelBufferMixin:
             self.refuse_import(
                 f"DirectX {base_type}<{generic_type}> needs a scalar or vector "
                 "element type for a texel buffer"
+            )
+        if crossgl_type == "imageBuffer":
+            wide = wide_image_type(
+                crossgl_type, self.canonical_composite_type(arguments[0])
+            )
+            if wide is not None:
+                return wide
+        elif wide_element_kind(self.canonical_composite_type(arguments[0])):
+            self.refuse_import(
+                f"DirectX {base_type}<{generic_type}>: no target has sampled texels "
+                "of 64-bit integers"
             )
         if family == "uint":
             return f"u{crossgl_type}"

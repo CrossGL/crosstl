@@ -1,0 +1,1 @@
+Constants that a function or structure declares can be template arguments in HLSL, Slang and CrossGL, as in `static const uint K = 4; scaled<K + 1>(a)`. `vector<uint, K>` with such a constant became a vector of four floats.

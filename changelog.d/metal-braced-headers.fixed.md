@@ -1,0 +1,1 @@
+- Metal: read variables with braces or parentheses in statement headers, `for (int i{0}; ...)` and `if (Mask m{x}; m.ok())`, and lambdas that a declaration calls at once.

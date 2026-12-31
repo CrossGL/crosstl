@@ -280,9 +280,27 @@ class SpirvFunctionPhaseMixin:
             self.local_variables[patch_info["name"]] = patch_variable
             self.mark_function_interface_variable(patch_variable)
 
+        if execution_model_hint is not None:
+            self.assign_computed_initializers()
         if entry_point_uses_void_signature:
             self.initialize_entry_point_parameters(
                 signature.runtime_parameters, execution_model_hint
+            )
+
+    def assign_computed_initializers(self):
+        """Give the private variables whose initializers SPIR-V has no constant for their first values."""
+        saved, self.local_variables = self.local_variables, {}
+        try:
+            for variable, value, _name in self.computed_initializers:
+                self.store_to_variable(variable, self.process_expression(value))
+        finally:
+            self.local_variables = saved
+
+    def refuse_initializers_that_never_run(self):
+        """Refuse the computed initializers of a library, which has no entry point that could store them."""
+        for _variable, _value, name in self.computed_initializers:
+            self.refuse_lowering(
+                f"SPIR-V module-scope variable {name} has an initializer that is not a constant expression"
             )
 
     def emit_spirv_function_body(

@@ -1,16 +1,17 @@
 """Scalars where a vector is expected, written as vector constructors for the targets that convert nothing.
 
 MSL and HLSL repeat a scalar over the components of the vector it initializes, is stored in, returned as or passed
-as. The generators repeat most scalars themselves, but two kinds reached the output unrepeated:
+as. The generators repeat most scalars themselves, but three kinds reached the output unrepeated:
 
 - the result of a depth comparison, which looks like the four components of a sampled colour, and one component of
   a sample: ``return shadow.sample_compare(s, uv, ref);`` from a function that returns ``float4``;
-- a scalar stored in several components, ``colour.xyz = 1.0``, which SPIR-V output refused.
+- a scalar stored in several components, ``colour.xyz = 1.0``, which SPIR-V output refused;
+- a scalar shifted by a vector, ``1 << counts``. GLSL, SPIR-V, WGSL and OpenCL C shift a scalar by a scalar only.
 
 A texel is four components of the image's type, and HLSL converts what is stored: ``image[p] = 1``,
 ``image[p] = id.xyzx`` of an unsigned ``id``. The generators refused an integer stored in a ``float`` image.
 
-:func:`repeat_scalar_stores` writes all three as ``vecN(value)``. MSL and HLSL repeat a scalar themselves, so only
+:func:`repeat_scalar_stores` writes all of them as ``vecN(value)``. MSL and HLSL repeat a scalar themselves, so only
 texels are converted for them.
 """
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .hub_types import call_name, iter_functions, type_from_node
+from .lane_reads import type_spelling
 from .memory_places import literal_int
 from .rewrite import call
 from .scoped_walk import ScopedWalker, parameter_type
@@ -81,6 +83,9 @@ class _ScalarStores(ScopedWalker):
             ):
                 node.value = self._repeated(node.value, self.scope.infer(node.target))
                 node.right = node.value
+        elif isinstance(node, A.BinaryOpNode) and node.operator in ("<<", ">>"):
+            if self.repeats:
+                self._repeat_shifted_scalar(node)
         elif isinstance(node, A.BinaryOpNode):
             if self._is_sampled_scalar(node.left):
                 node.left = self._repeated(node.left, self.scope.infer(node.right))
@@ -95,6 +100,16 @@ class _ScalarStores(ScopedWalker):
                 if index < len(expected) and self._is_sampled_scalar(argument):
                     # ``arguments`` and its ``args`` alias share one list.
                     node.arguments[index] = self._repeated(argument, expected[index])
+
+    def _repeat_shifted_scalar(self, node):
+        counts = self.scope.infer(node.right)
+        if counts is None or counts.lanes == 1:
+            return
+        value = self.scope.infer(node.left)
+        if value is not None and value.lanes == 1:
+            vector = type_spelling(value.with_lanes(counts.lanes))
+            if vector is not None:
+                node.left = call(vector, [node.left])
 
     def _convert_texel(self, node):
         if "imageStore" in self.scope.functions:

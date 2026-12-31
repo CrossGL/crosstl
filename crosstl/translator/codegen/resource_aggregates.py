@@ -3489,14 +3489,19 @@ def lower_resource_aggregates(
     """Lower a selected compute entry's private resource-reference aggregates."""
     if not isinstance(ast, ASTNode):
         return ast
+    # A library can contain many full kernels. Reject ineligible stage
+    # layouts before walking every function looking for a resource field.
+    stages = list((getattr(ast, "stages", None) or {}).values())
+    if (
+        len(stages) != 1
+        or (_name(getattr(stages[0], "stage", None)) or "").lower() != "compute"
+    ):
+        return ast
     if not any(
         isinstance(node, StructNode)
         and (_contains_storage_pointer(node) or _contains_thread_pointer(node))
         for node in ast.walk()
     ):
-        return ast
-    stages = list(getattr(ast, "stages", {}).values())
-    if len(stages) != 1 or _name(stages[0].stage).lower() != "compute":
         return ast
     result = deepcopy(ast)
     _resolve_narrow_float_aliases(result)

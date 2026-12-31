@@ -11,7 +11,6 @@ from ..aggregate_constructors import (
 )
 from ..aggregate_scalar_conversions import (
     generate_condition,
-    refuse_structure_operator,
     render_aggregate_scalar_conversion,
 )
 from ..array_braces import without_array_braces
@@ -20,7 +19,6 @@ from ..atomic_result_conversions import (
     is_atomic_result_call,
 )
 from ..bit_field_members import promoted_bit_field_update
-from ..free_operator_names import COMPOUND_OPERATORS
 from ..half_texels import render_half_texel_operand
 from ..implicit_constructor_conversions import converted_assignment_value
 from ..MetalAst import (
@@ -37,6 +35,7 @@ from ..MetalAst import (
     VariableNode,
     VectorConstructorNode,
 )
+from ..structure_assignments import structure_operator_assignment
 from .support import (
     MetalCallableLoweringError,
     MetalConstexprBranchLoweringError,
@@ -415,45 +414,6 @@ class MetalStatementMixin:
             expr = expr.operand
         return self.metal_side_effect_free_lvalue_part(expr)
 
-    def generate_metal_compound_operator_assignment(self, node, is_main):
-        """Lower ``x op= y`` on an aggregate through its source ``operator op=``.
-
-        The preprocessor materializes a thread ``operator op=`` as a helper
-        that applies the source body to a copy of ``x`` and returns it, so
-        ``x = helper(x, y)`` stores the value the source operator stores in
-        ``x``. A device or threadgroup ``x`` is read and written back as a whole:
-        the source has an overload for it, or it would not compile. An ``x`` that
-        cannot be evaluated twice is refused.
-        """
-        operator = getattr(node, "operator", None)
-        if operator not in COMPOUND_OPERATORS:
-            return None
-        target_type = self.expression_metal_type(node.left)
-        if (
-            target_type is None
-            or self.metal_pointer_pointee_type_once(target_type) is not None
-            or self.normalized_metal_type(self.resolve_type_alias(target_type))
-            not in self.struct_member_types
-        ):
-            return None
-        call = None
-        if self.metal_repeatable_lvalue(node.left):
-            call = self.generate_metal_free_operator_call(
-                operator,
-                (node.left, node.right),
-                is_main,
-                getattr(node, "source_location", None),
-            )
-        if call is None:
-            refuse_structure_operator(
-                self,
-                operator,
-                (node.left,),
-                getattr(node, "source_location", None),
-            )
-            return None
-        return f"{self.generate_expression(node.left, is_main)} = {call}"
-
     def structured_buffer_lvalue_root(self, expr):
         """The structured-buffer element a member, swizzle or index chain writes through, if any."""
         node = expr
@@ -517,11 +477,9 @@ class MetalStatementMixin:
         contracted_assignment = self.generate_metal_contracted_assignment(node, is_main)
         if contracted_assignment is not None:
             return contracted_assignment
-        compound_assignment = self.generate_metal_compound_operator_assignment(
-            node, is_main
-        )
-        if compound_assignment is not None:
-            return compound_assignment
+        operator_assignment = structure_operator_assignment(self, node, is_main)
+        if operator_assignment is not None:
+            return operator_assignment
         if (
             node.operator in {"/=", "+=", "-=", "*="}
             and self.metal_arithmetic_profile(node.operator[:-1])[0] is not None
@@ -957,6 +915,11 @@ class MetalStatementMixin:
             return self.generate_initializer_list(expr, is_main, expected_type)
         return self.generate_explicit_constructor_call(
             expected_type, arguments, is_main, location, receiver_address_space
+        )
+
+    def is_braced_matrix(self, value, metal_type):
+        return isinstance(value, InitializerListNode) and (
+            self.metal_matrix_type_parts(metal_type) is not None
         )
 
     def is_pointer(self, metal_type):

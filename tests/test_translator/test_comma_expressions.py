@@ -427,7 +427,8 @@ def test_for_update_comma_is_the_update_list():
 
 def test_metal_discarded_comma_operands_compile_with_werror(tmp_path):
     generated = translate(tmp_path, "metal", DISCARDED_NARROW_UPDATES)
-    assert "(void)(" in generated
+    # The updates are Metal's own, so no old value is left over that would need a cast to void.
+    assert "a++" in generated and "b--" in generated and "(void)" not in generated
     xcrun = require_tool("xcrun")
     shader = write(tmp_path, "probe.metal", generated)
     result = subprocess.run(

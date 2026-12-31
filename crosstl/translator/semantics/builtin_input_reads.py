@@ -75,18 +75,25 @@ from .. import ast as A
 from ..codegen.metal_builtin_reads import lower_metal_builtin_reads
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_values import BuiltinValueUnsupportedError, glsl_builtin_name
+from .declaration_scopes import FreeReads
 from .hub_types import call_name
 from .rewrite import child_slot_list, child_values, get_child, set_child
 from .warp import inline_cuda_warp_helpers
 from .wave_lane_inputs import name_wave_lane_inputs
 
-__all__ = ["function_stage", "pass_builtin_inputs", "stage_entries"]
+__all__ = [
+    "function_stage",
+    "pass_builtin_inputs",
+    "pass_copied_inputs",
+    "stage_entries",
+]
 
 _SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Targets whose fragment generators bind only gl_FragCoord (HLSL, Metal) or no built-in read by name (the rust-gpu
 # output), so every other fragment input is passed here.
 _FRAGMENT_BINDING_TARGETS = _HLSL_TARGETS | {"metal", "rust"}
+_NAMED_INPUT_TARGETS = _HLSL_TARGETS | {"slang"}
 TARGETS = _FRAGMENT_BINDING_TARGETS | {"slang", "wgsl"} | _SPIRV_TARGETS
 _FRAGMENT_INPUTS = {
     "gl_FragCoord": "vec4",
@@ -327,7 +334,7 @@ class _NameIndex:
     def taken(self):
         """The names in use in the program; :func:`_fresh` adds the ones it makes."""
         if self._taken is None:
-            self._taken = _all_names(self.program)
+            self._taken = _all_names(self.program, self.declared)
         return self._taken
 
     def _entry(self, function):
@@ -344,6 +351,8 @@ class _NameIndex:
                     identifiers.add(node.name)
                 elif isinstance(node, A.VariableNode):
                     declared.add(node.name)
+                elif isinstance(node, A.ForInNode):
+                    declared.add(node.pattern)
                 elif isinstance(node, A.FunctionCallNode):
                     calls.add(call_name(node))
             entry = (function, declared, identifiers, calls)
@@ -355,6 +364,13 @@ class _NameIndex:
 
     def reads(self, function, names):
         return self._entry(function)[2] & names
+
+    def free_reads(self, function, names):
+        """An input may be visible before or outside a declaration of the same name."""
+        used = self.reads(function, names)
+        if used and not used.isdisjoint(self.declared(function)):
+            return set(FreeReads(function, used).reads)
+        return used
 
     def readers(self, names):
         """The ids of the stages' functions that read one of ``names``."""
@@ -413,7 +429,7 @@ def _program_names(program):
     return names
 
 
-def _all_names(program):
+def _all_names(program, declared):
     names = _program_names(program)
     for struct in getattr(program, "structs", None) or []:
         names.add(struct.name)
@@ -423,10 +439,10 @@ def _all_names(program):
             functions.append(stage.entry_point)
         for function in functions:
             names.add(function.name)
-            names |= _declared(function)
+            names |= declared(function)
     for function in getattr(program, "functions", None) or []:
         names.add(function.name)
-        names |= _declared(function)
+        names |= declared(function)
     return names
 
 
@@ -524,6 +540,38 @@ def _entry_structures(structs, entry, program_names, target):
     return {name: node for name, node in found.items() if name not in program_names}
 
 
+def _hidden_inputs(stage, entry, index, excluded):
+    """HLSL and Slang ordinarily pass each free input to a helper by name.
+
+    A helper can hide the name it forwards to its callee. Overloads also
+    need the same additional arguments even when only one of them reads
+    the input. Give those inputs explicit parameters before generation.
+    """
+    helpers = getattr(stage, "local_functions", None)
+    if not helpers:
+        return {}
+    parameters = {
+        p.name: p.param_type
+        for p in entry.parameters or []
+        if p.name
+        and p.name not in excluded
+        and not {"out", "inout"} & set(p.qualifiers or [])
+    }
+    if not parameters:
+        return {}
+    hidden = set()
+    seen = set()
+    for helper in helpers:
+        if helper is entry or helper.body is None:
+            continue
+        if helper.name in seen:
+            hidden.update(parameters)
+            break
+        seen.add(helper.name)
+        hidden.update(index.declared(helper).intersection(parameters))
+    return {name: A.VariableNode(name, parameters[name]) for name in hidden}
+
+
 def _declared_inputs(stage, inputs):
     """The stage's variables that declare one of its built-in inputs, by name."""
     declared = {}
@@ -608,10 +656,13 @@ def _passes(target, kind, builtin, helper_reads):
     return True
 
 
+_LANE_INPUTS = frozenset({"gl_SubgroupInvocationID", "gl_SubgroupSize"})
+
+
 def _declares_lane_input(entry):
     """Whether a parameter of ``entry`` is the lane number or count, which WGSL allows once and under one name."""
     return any(
-        attribute.name in {"gl_SubgroupInvocationID", "gl_SubgroupSize"}
+        attribute.name in _LANE_INPUTS
         for parameter in entry.parameters or []
         for attribute in getattr(parameter, "attributes", None) or []
     )
@@ -686,12 +737,21 @@ def pass_builtin_inputs(
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
         if target == "wgsl" and kind in {"compute", "fragment", "pixel"}:
-            named = [entry] if _declares_lane_input(entry) else []
-            for function in [*named, *helpers]:
+            for function in helpers:
                 if id(function) not in lanes_named:
                     lanes_named.add(id(function))
                     if name_wave_lane_inputs(function):
                         index.forget([function])
+            # An entry point that hands an input to a helper reads it by the same name.
+            if (
+                _declares_lane_input(entry)
+                or any(
+                    index.reads(helper, _LANE_INPUTS)
+                    or _LANE_INPUTS & set(threaded.get(id(helper), ()))
+                    for helper in helpers
+                )
+            ) and name_wave_lane_inputs(entry):
+                index.forget([entry])
         candidates = set(inputs) - program_names
         if "gl_SampleMaskIn" in candidates:
             _read_sample_mask_word([entry, *helpers], index, target, program_names)
@@ -704,6 +764,14 @@ def pass_builtin_inputs(
         if target in {"wgsl", "rust"}:
             declared_inputs.update(
                 _entry_structures(structs, entry, program_names, target)
+            )
+        elif (
+            target in _NAMED_INPUT_TARGETS
+            and helpers
+            and kind in {"vertex", "fragment", "pixel"}
+        ):
+            declared_inputs.update(
+                _hidden_inputs(stage, entry, index, program_names | candidates)
             )
         # Of a library's many functions few read an input, and the others have no part in what follows.
         readers = index.readers(candidates | set(declared_inputs)) | set(threaded)
@@ -744,9 +812,9 @@ def pass_builtin_inputs(
         # A stage input the stage declares (``uint3 gl_GlobalInvocationID @input @gl_GlobalInvocationID;``) is bound
         # by the generator in the entry point only, so a helper that reads it takes it as a parameter.
         for helper in reading:
-            direct[helper.name] |= index.reads(
-                helper, set(declared_inputs) - index.declared(helper)
-            ) | (set(threaded.get(id(helper), ())) & set(declared_inputs))
+            direct[helper.name] |= index.free_reads(helper, set(declared_inputs)) | (
+                set(threaded.get(id(helper), ())) & set(declared_inputs)
+            )
         declared = sorted(
             set().union(*(direct[helper.name] for helper in reading))
             & set(declared_inputs)
@@ -767,6 +835,85 @@ def pass_builtin_inputs(
         index.forget(rewritten)
         changed += 1
     return changed
+
+
+def bind_raw_entry_inputs(program, target):
+    """Give a freshly parsed program the same hidden inputs as the semantic pass.
+
+    HLSL and Slang generators also accept a tree directly. Only copy a caller's
+    tree if a helper reads an entry input that cannot be forwarded by name.
+    Copy the entry references with the tree so each value stays in its stage.
+    """
+    if not isinstance(program, A.ShaderNode) or "rule_carrying" in program.annotations:
+        return program
+    if not any(
+        getattr(stage, "local_functions", None)
+        and getattr(getattr(stage, "entry_point", None), "parameters", None)
+        and _stage_kind(stage) in {"vertex", "fragment", "pixel"}
+        for stage in _stages(program)
+    ):
+        return program
+    entries = stage_entries(program)
+    index = _NameIndex(program, entries)
+    excluded = _program_names(program)
+    captured = []
+    for kind, entry, helpers, stage in entries:
+        if entry is None or kind not in {"vertex", "fragment", "pixel"}:
+            continue
+        inputs = _hidden_inputs(
+            stage, entry, index, excluded | set(_stage_inputs(target, kind))
+        )
+        if inputs and any(
+            index.free_reads(helper, inputs.keys()) for helper in helpers
+        ):
+            captured.extend(
+                (entry, name, variable.var_type) for name, variable in inputs.items()
+            )
+    if captured:
+        program, captured = copy.deepcopy((program, captured))
+        pass_copied_inputs(program, target, captured)
+    return program
+
+
+def pass_copied_inputs(program, target, copied) -> None:
+    """Pass the stage inputs that entry points hold in locals to the helpers that read them by name.
+
+    ``copied`` lists them as ``(entry point, name, type)``. A generator passes an entry point's parameters to such a
+    helper itself, but not its locals. WGSL and Rust get theirs from :func:`pass_builtin_inputs`.
+    """
+    if not copied or target in {"wgsl", "rust"}:
+        return
+    program_names = _program_names(program)
+    entries = stage_entries(program)
+    index = _NameIndex(program, entries)
+    threaded = {}
+    for _kind, entry, helpers, _stage in entries:
+        inputs = {
+            name: A.VariableNode(name, declared)
+            for function, name, declared in copied
+            if function is entry and name not in program_names
+        }
+        direct = {}
+        for helper in helpers if inputs else ():
+            direct.setdefault(helper.name, set()).update(
+                index.free_reads(helper, set(inputs)),
+                set(threaded.get(id(helper), ())) & set(inputs),
+            )
+        read = sorted(set().union(*direct.values()))
+        if read:
+            declared = {name: inputs[name] for name in read}
+            index.forget(
+                _thread(
+                    program,
+                    entry,
+                    helpers,
+                    direct,
+                    ([], declared),
+                    index,
+                    threaded,
+                    target,
+                )
+            )
 
 
 def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
@@ -902,5 +1049,12 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
                 ]
                 # ``args`` aliases ``arguments`` on call nodes.
                 call.arguments = call.args = arguments
-        _replace_reads(function, replaced)
+        # A helper can forward an input without reading it. An argument or a local
+        # of the same name still refers to that declaration, even in an overload.
+        if function is not entry and not index.declared(function).isdisjoint(replaced):
+            for name, reads in FreeReads(function, replaced).reads.items():
+                for read in reads:
+                    read.name = replaced[name].name
+        else:
+            _replace_reads(function, replaced)
     return rewritten

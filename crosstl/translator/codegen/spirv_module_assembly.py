@@ -46,7 +46,8 @@ from .spirv_geometry_streams import (
     geometry_output_streams,
     stream_decorations,
 )
-from .spirv_per_vertex_builtins import lower_per_vertex_builtin_arrays
+from .spirv_library_linkage import library_function_exports
+from .spirv_per_vertex_builtins import VertexInputs, lower_per_vertex_builtin_arrays
 from .spirv_ray_builtins import volatile_ray_input_decorations
 from .spirv_specialized_workgroup_size import declare_specialized_workgroup_size
 from .spirv_union_storage import lower_union_storage
@@ -277,6 +278,13 @@ class SpirvModuleAssemblyMixin:
             for name in sorted(self.aliased_buffer_names)
             if name in self.global_variables
         )
+        if not entry_points:
+            capabilities.append("OpCapability Linkage")
+            annotations.extend(
+                library_function_exports(
+                    self.external_function_names, self.function_overloads
+                )
+            )
         if "VulkanMemoryModel" not in self.required_capabilities:
             # The Vulkan memory model replaces the decoration with a memory operand on each load.
             annotations.extend(
@@ -430,9 +438,11 @@ class SpirvModuleAssemblyMixin:
         validate_recursion_free(ast, "vulkan")
         separate_builtin_overloads(ast)
         lower_relational_builtins(ast)
-        lower_per_vertex_builtin_arrays(ast, self)
+        inputs = VertexInputs(ast)
+        lower_per_vertex_builtin_arrays(ast, self, inputs)
         self.reset_generation_state()
-        self.geometry_output_streams = geometry_output_streams(ast)
+        if inputs.may_have_streams:
+            self.geometry_output_streams = geometry_output_streams(ast)
         self.quad_execution_models = {
             self.spirv_execution_model(self.stage_key(stage_type))
             for stage_type, stage in (getattr(ast, "stages", None) or {}).items()
@@ -454,7 +464,7 @@ class SpirvModuleAssemblyMixin:
         )
         ast = fold_workgroup_size_extents(ast, "SPIR-V", self.refuse_lowering)
         ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
-        ast = scope_spirv_entry_resources(ast)
+        ast = scope_spirv_entry_resources(self, ast)
         self.spirv_program_ast = ast
         self.per_vertex_program_stages = list(
             (getattr(ast, "stages", None) or {}).items()

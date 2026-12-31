@@ -81,6 +81,8 @@ _MODF = f"""
 _D = "f64"
 # The definitions of one component, in the form of :data:`.builtin_definitions._COMPONENTS`.
 DOUBLE_COMPONENTS = {
+    # ``exp2(x * log2(10))`` multiplies the rounding of the product by ``x``.
+    "exp10.d": (_D, "T", "T x", "return pow(T(10.0), x);"),
     "fract.d": (_D, "T", "T x", "return x - floor(x);"),
     "inversesqrt.d": (_D, "T", "T x", "return T(1.0) / sqrt(x);"),
     "degrees.d": (

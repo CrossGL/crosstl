@@ -189,6 +189,48 @@ def test_the_parsed_program_is_not_changed():
     assert MetalCodeGen().generate(program) == first
 
 
+@pytest.mark.parametrize("second", [False, True])
+def test_renaming_only_reuses_a_private_argument_table_copy(monkeypatch, second):
+    from crosstl.translator.codegen import metal_argument_tables, metal_shadowed_storage
+
+    source = """shader S {
+        int add(int x) {
+            int v = data[0];
+            { int data = x; v += data; }
+            return v;
+        }
+        compute {
+            layout(binding = 0) buffer int* data;
+            void main() { data[0] = add(5); }
+        }
+    """
+    if second:
+        source += """
+        compute {
+            layout(binding = 0) buffer int* other;
+            void main() { other[0] = 1; }
+        }
+        """
+    program = parse(source + "}")
+    copies = []
+    deepcopy = metal_shadowed_storage.deepcopy
+
+    def record(node):
+        copies.append(node)
+        return deepcopy(node)
+
+    monkeypatch.setattr(metal_argument_tables, "deepcopy", record)
+    monkeypatch.setattr(metal_shadowed_storage, "deepcopy", record)
+    for _ in range(2):
+        copies.clear()
+        metal = MetalCodeGen().generate(program)
+        assert "int data_ = x;" in metal and "v += data_;" in metal
+        assert "data[0] = add(5, data);" in metal
+        assert metal.count("[[buffer(0)]]") == (2 if second else 1)
+        assert len(copies) == 1
+        assert all(getattr(node, "name", None) != "data_" for node in program.walk())
+
+
 def _metal_library(tmp_path, source, suffix):
     if sys.platform != "darwin" or shutil.which("xcrun") is None:
         pytest.skip("the Metal compiler requires macOS with xcrun")

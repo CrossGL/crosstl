@@ -7,6 +7,8 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
+from crosstl.translator.codegen import metal_namespace_names as names
 from crosstl.translator.codegen.metal_namespace_names import METAL_NAMESPACE_NAMES
 
 
@@ -184,3 +186,65 @@ def test_metal_macros_that_a_program_reads_stay(tmp_path):
     )
     assert "INFINITY_" not in code and "M_PI_F_" not in code and "INT_MAX_" not in code
     _compile(tmp_path, code)
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_a_later_kernel_reserves_its_names_before_earlier_constructors_are_renamed(
+    in_place,
+):
+    shared = A.NamedType("filter")
+    first = A.VariableNode(
+        "a", shared, A.FunctionCallNode(A.IdentifierNode("filter"), [])
+    )
+    second = A.VariableNode(
+        "b", A.PrimitiveType("filter"), A.FunctionCallNode("filter", [])
+    )
+    kernels = [
+        A.FunctionNode("one", A.PrimitiveType("void"), [], A.BlockNode([first])),
+        A.FunctionNode(
+            "two",
+            A.PrimitiveType("void"),
+            [A.ParameterNode("filter_", shared)],
+            A.BlockNode([second]),
+        ),
+    ]
+    compute = A.ShaderStage.COMPUTE
+    program = A.ShaderNode(
+        "S",
+        A.ExecutionModel.COMPUTE_KERNEL,
+        stages={compute: [A.StageNode(compute, fn) for fn in kernels]},
+        structs=[A.StructNode("filter", [])],
+    )
+    renamed = names.rename_metal_namespace_names(program, in_place=in_place)
+    assert (renamed is program) is in_place
+    assert renamed.structs[0].name == "filter__"
+    one, two = (stage.entry_point for stage in renamed.stages.values())
+    a, b = one.body.statements[0], two.body.statements[0]
+    assert a.var_type is two.parameters[0].param_type
+    assert two.parameters[0].name == "filter_"
+    assert a.var_type.name == b.var_type.name == "filter__"
+    assert a.initial_value.function is a.initial_value.name
+    assert (
+        a.initial_value.function.name
+        == a.initial_value.function.identifier
+        == "filter__"
+    )
+    assert b.initial_value.function == b.initial_value.name == "filter__"
+    if not in_place:
+        assert shared.name == program.structs[0].name == "filter"
+        assert (
+            first.initial_value.function.name == second.initial_value.name == "filter"
+        )
+
+
+def test_a_function_collision_needs_no_structure_or_constant_search(monkeypatch):
+    function = A.FunctionNode("bias", A.PrimitiveType("void"), [], A.BlockNode([]))
+    program = A.ShaderNode("S", A.ExecutionModel.GENERAL_PURPOSE, functions=[function])
+
+    def unexpected(*args):
+        pytest.fail("A function-only collision should not need another program walk")
+
+    monkeypatch.setattr(names, "_collect_names", unexpected)
+    renamed = names.rename_metal_namespace_names(program)
+    assert renamed.functions[0].name == "bias_fn"
+    assert function.name == "bias"

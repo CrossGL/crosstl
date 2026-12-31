@@ -1,0 +1,1 @@
+- SPIR-V output converts the result of a function with a buffer or texture parameter to the type that the function returns. `uint scaled(device const float* p) { return p[0] * 2.5; }` gave `7.5` instead of `6` in `scaled(p) * 2`.

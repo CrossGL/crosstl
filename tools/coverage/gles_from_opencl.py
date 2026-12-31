@@ -328,6 +328,7 @@ def _inputs(names, name, *, wide=False, from_es=False):
             "unsigned-division",
             "unsigned-shift",
             "integer-to-float",
+            "signed-to-unsigned",
         }:
             scalar_operators.seed(name, k, execution.THREADS)
         buffers = [{"iin": k, "fin": f}[n] for n in names]
@@ -371,12 +372,11 @@ def scalar_words(feature):
 
     from . import execution
 
-    if feature.name in (
+    if feature.name in scalar_operators.FOUR_BLOCKS or feature.name in (
         "unsigned-division",
         "unsigned-shift",
-        "bitwise-logic",
-        "unsigned-wraparound",
         "integer-to-float",
+        "signed-to-unsigned",
     ):
         (samples,), _ = _inputs(("iin",), feature.name)
         return scalar_operators.expected(feature.name, samples, execution.THREADS)

@@ -158,12 +158,12 @@ def test_interpolation_at_the_centroid_is_evaluate_attribute_at_centroid():
     assert "EvaluateAttributeAtCentroid(input.a0)" in slang
 
 
-def test_interpolation_at_an_offset_stays_refused():
-    # EvaluateAttributeSnapped takes an int2 offset in sixteenths of a pixel, not GLSL's vec2 offset in pixels.
-    with pytest.raises(SlangLoweringRefused, match="interpolateAtOffset"):
-        generate(
-            FRAGMENT.format(value="interpolateAtOffset(input.a0, vec2(0.25, 0.25))")
-        )
+def test_interpolation_at_an_offset_is_in_sixteenths_of_a_pixel():
+    # EvaluateAttributeSnapped takes an int2 offset in sixteenths of a pixel, GLSL's is a vec2 in pixels.
+    slang = generate(
+        FRAGMENT.format(value="interpolateAtOffset(input.a0, vec2(0.25, 0.25))")
+    )
+    assert "EvaluateAttributeSnapped(input.a0, int2(clamp(floor(" in slang
 
 
 SLANG_SOURCE = """RWStructuredBuffer<float> f;

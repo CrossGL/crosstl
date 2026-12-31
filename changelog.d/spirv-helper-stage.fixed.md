@@ -1,0 +1,1 @@
+- Use the declared geometry input primitive or tessellation control output patch size when a module-level CrossGL helper reads per-vertex positions in SPIR-V.

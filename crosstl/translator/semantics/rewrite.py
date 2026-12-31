@@ -100,7 +100,7 @@ def child_slot_list(node):
     # Most nodes have at most two distinct children, often under several names.
     # Compare those by identity without building tuples of ids.
     first = second = None
-    seen = ()
+    seen = None
     for field in plan:
         value = attributes[field]
         kind = kinds.get(type(value))
@@ -119,9 +119,11 @@ def child_slot_list(node):
             continue
         else:
             value_id = id(value)
-            if value_id in seen:
+            if seen is None:
+                seen = set()
+            elif value_id in seen:
                 continue
-            seen += (value_id,)
+            seen.add(value_id)
         if kind == _NODE:
             slots.append((field, None))
         elif kind == _LIST:
@@ -211,7 +213,7 @@ def child_slots(node):
     node_type = A.ASTNode
     # Keep the same identity checks as child_slot_list on this streaming path.
     first = second = None
-    seen = ()
+    seen = None
     for field in plan:
         value = snapshot[field]
         kind = kinds.get(type(value))
@@ -229,9 +231,11 @@ def child_slots(node):
             continue
         else:
             value_id = id(value)
-            if value_id in seen:
+            if seen is None:
+                seen = set()
+            elif value_id in seen:
                 continue
-            seen += (value_id,)
+            seen.add(value_id)
         if kind == _NODE:
             yield field, None
         elif kind == _LIST:
@@ -291,6 +295,22 @@ def set_child(node, field, key, new):
             setattr(node, name, new)
 
 
+def _clone_mapping(mapping):
+    # A child's copy hook can change the source before we reach its siblings.
+    entries = list(mapping.items())
+    # StageMap.items() includes repeated keys. Assigning by key would drop
+    # all but one entry point of each stage.
+    if isinstance(mapping, A.StageMap):
+        return A.StageMap((stage, clone(block)) for stage, block in entries)
+
+    # Keep the mapping type and its state (for example a default factory).
+    result = copy.copy(mapping)
+    for key, item in entries:
+        if isinstance(item, A.ASTNode):
+            result[key] = clone(item)
+    return result
+
+
 def clone(node):
     """Copy a structural subtree; types and metadata are shared, back links are cleared."""
     duplicate = copy.copy(node)
@@ -305,15 +325,42 @@ def clone(node):
         elif isinstance(value, A.ASTNode):
             copies[id(value)] = clone(value)
             setattr(duplicate, field, copies[id(value)])
-        elif isinstance(value, list) and any(isinstance(v, A.ASTNode) for v in value):
+        # An empty argument list or stage map may receive entries later.
+        # Never ask a container subclass for a Python truth value here.
+        elif isinstance(value, list) and (
+            (type(value) is list and not value)
+            or any(isinstance(v, A.ASTNode) for v in value)
+        ):
             copies[id(value)] = [
                 clone(v) if isinstance(v, A.ASTNode) else v for v in value
             ]
+            setattr(duplicate, field, copies[id(value)])
+        elif isinstance(value, dict) and (
+            (type(value) in (dict, A.StageMap) and not value)
+            or any(isinstance(item, A.ASTNode) for item in value.values())
+        ):
+            copies[id(value)] = _clone_mapping(value)
             setattr(duplicate, field, copies[id(value)])
     if isinstance(duplicate, A.FunctionCallNode):
         duplicate.name = duplicate.function
         duplicate.args = duplicate.arguments
     return duplicate
+
+
+def separate_shared_nodes(root) -> None:
+    """Give every place of the tree ``root`` a node of its own: a pass that rewrites a shared one does so twice."""
+    seen, pending = {id(root)}, [root]
+    while pending:
+        node = pending.pop()
+        for field, key in child_slot_list(node):
+            child = get_child(node, field, key)
+            if not isinstance(child, A.ASTNode) or isinstance(child, A.TypeNode):
+                continue
+            if id(child) in seen:
+                child = clone(child)
+                set_child(node, field, key, child)
+            seen.add(id(child))
+            pending.append(child)
 
 
 def replace_identifier(node, name, value) -> None:

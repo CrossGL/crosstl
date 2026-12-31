@@ -123,6 +123,34 @@ such a buffer keeps the source's bytes in all its buffers without the option, in
 DirectX, SPIR-V, WGSL and Slang output. A project's report then has
 ``"narrowBufferLayout": "source"`` in the ``provenance`` of the artifact.
 
+Dense ARM Tensor Input
+----------------------
+
+When translating GLSL, CrossTL maps each supported ``GL_ARM_tensors``
+uniform to one storage buffer at its declared binding. The host must bind
+a buffer even on systems with native tensor objects. Code that requires
+the original opaque resource can pass
+``source_options={"tensor_buffers": False}`` to ``crosstl.translate`` to
+get an import diagnostic. Direct users of ``GLSLToCrossGLConverter``
+opt into the buffer convention with ``tensor_buffers=True``.
+
+The header holds one unsigned 32-bit extent per dimension, in
+outermost-to-innermost order. The elements follow immediately as 32-bit
+words with the last coordinate varying fastest. Initialize the extents
+even for a write-only tensor. For example, a rank-three tensor with
+shape ``[2, 3, 5]`` occupies 33 words. Coordinate ``[1, 0, 2]`` is at
+word ``3 + (1 * 3 + 0) * 5 + 2 = 20``, counting from zero.
+
+The importer accepts literal ranks from one to eight and element types
+``float``, ``int`` and ``uint``. ``tensorSizeARM`` reads the requested extent.
+Use ``tensorReadARM`` and ``tensorWriteARM`` as statements with a named
+``uint`` array of exactly that rank and a named scalar or fixed-length
+one-dimensional array of the element type. Array transfers start at
+the given coordinate and continue along the last dimension. Keep the
+whole transfer within that dimension and the buffer within the target's
+storage limits and 32-bit word indexing range. Strided storage, arrays
+of tensor resources and optional tensor operands are unsupported.
+
 Half-Precision Values
 ---------------------
 

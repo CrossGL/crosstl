@@ -1,0 +1,1 @@
+Keep named GLSL mesh blocks intact on SPIR-V fragment inputs so nested fields match the structures the mesh stage writes. Preserve per-primitive frequency on fields with their own interpolation rules.

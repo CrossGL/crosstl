@@ -1,6 +1,7 @@
 """Rust output shifts a value in its own type, and clamps integers of every width."""
 
 import crosstl
+from tests.kernel_value_helpers import kernel_values
 
 SOURCE = """
 shader Shifts {
@@ -57,3 +58,11 @@ def test_integer_scalars_are_clamped(tmp_path):
     assert "o[0] = i32::min(i32::max(o[1], 1), 5);" in result
     assert "u[0] = u32::min(u32::max(u[1], 2), u[2]);" in result
     assert "i64::min(i64::max((o[1] as i64), (1 as i64)), (5 as i64))" in result
+
+
+def test_the_larger_of_two_literals_has_a_type(tmp_path):
+    body = "u[0] = uint(float(max(39u, 19u) & 63u)); u[1] = uint(float(min(-3, -4)) * -1.0); u[2] = max(3u, u[2]);"
+    source = SOURCE.replace("BODY", body)
+    buffers = [("i", [0]), ("I", [0, 0, 7])]
+    values = kernel_values(tmp_path, source, "rust", buffers, 1, suffix=".cgl")
+    assert [*values[1]] == [39, 4, 7]

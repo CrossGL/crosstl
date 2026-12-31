@@ -46,6 +46,25 @@ def resolve_concrete_scoped_member_type(converter: Any, text: Any) -> str | None
     return None
 
 
+def member_alias_target(struct_node: Any, member: str) -> str | None:
+    """The type that the alias ``member`` of a struct is written for, through the struct's other aliases.
+
+    ``None`` when the struct declares no such alias, or several.
+    """
+    seen = set()
+    while member not in seen:
+        seen.add(member)
+        aliases = [
+            alias
+            for alias in getattr(struct_node, "type_aliases", None) or ()
+            if getattr(alias, "name", None) == member
+        ]
+        if len(aliases) != 1:
+            break
+        member = str(aliases[0].alias_type).strip()
+    return member if len(seen) > 1 else None
+
+
 class MetalUndeclaredMemberTypeError(ValueError):
     """``Owner::member`` names a member type that the concrete struct ``Owner`` does not declare."""
 
@@ -240,7 +259,10 @@ def _member_type_target(
     if aliases:
         if len(aliases) != 1 or getattr(aliases[0], "template_parameters", None):
             return None
-        return str(aliases[0].alias_type).strip()
+        target = member_alias_target(struct_node, member)
+        nested = f"{name}::{target}"
+        declarations = getattr(converter, "struct_declarations", None) or {}
+        return nested if nested in declarations else target
     nested = f"{name}::{member}"
     if nested in (getattr(converter, "struct_declarations", None) or {}):
         return nested

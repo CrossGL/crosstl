@@ -1,0 +1,1 @@
+HLSL's `sizeof` works in templates and for structures, matrices and bit-fields, with the values of DXC, and is unsigned as there. Typed loads and stores of byte-address buffers work in templates, and structured buffers can hold template structures.

@@ -143,12 +143,183 @@ subtraction, keeping both conversions and their sum exact in binary32.
 The host checks each word against 1.5k + 2³² for negative inputs and
 1.5k − 4 for the original ramp.
 
+The signed-to-unsigned probe subtracts 8 before converting to unsigned,
+then casts that value back to signed. On compute hosts the 64 lanes include
+all inputs from 0 through 15 and the first operands outside each end of the
+signed 8-, 16- and 24-bit ranges. Only duplicate inputs change. The host
+expects the original input plus the high nibble of the unsigned value.
+Both terms and their sum are exact in binary32. The 16 distinct WebGL
+inputs stay unchanged.
+
+Chained assignment keeps the original weighted sum. Its high bit now
+requires both integer destinations to agree and both vector destinations
+to contain the expected two components. Equal but incorrect vectors fail
+this check. For input s, the scalar terms contribute 2s, 2s + 1, 4s + 2
+and s + 1 with weights 1, 32, 1024 and 65536. Including the 2²¹ check,
+the host independently expects 69698s + 2164768, exact in binary32 for
+all sixteen inputs.
+
+Integer literal limits retain the four shifted fields and the signed cast
+of 0xfffffff0. The shifts alone lose low bits. Comparing the four original
+integers with values built from smaller parts adds 2²² on any mismatch.
+The host expects 131072s − 1972097, exact for every input from 0 to 15.
+
+Unsigned vector arithmetic retains the high byte of the second component
+of the quotient and remainder sum. A mismatch in any bit of the wrapped
+product plus two or that component adds 2²². Their expected values are
+4294967295 and 613566756. The host independently checks the original sum.
+
+The Boolean vector conversion probe includes ordinary negative values
+and the minimum signed integer. Converting either to a Boolean must
+produce true. These replace duplicate compute inputs and preserve
+every original mask. The host checks both input vectors and the
+conversion of true and false back to numbers.
+
+The HLSL, Slang, Rust and WGSL matrix-resize probes keep the
+weighted sum and check all 35 components of the four results. The sum
+misses 22 components and can hide a small change to the input. A
+mismatch writes 262144, far outside the valid range of 139946–139954.
+The host independently checks the native sum. Strict DXIL adds the
+terms in order. Lavapipe adds the combined constant to the input.
+The translation keeps its original comparison on each device.
+
+The vector conditional in HLSL, Slang, Rust and WGSL still writes
+16 times the first component plus the second. A changed low bit can
+round away in this sum, and changes to both components can cancel.
+The probe checks each selected component against the corresponding
+input and writes 128 on a mismatch. The bounded input keeps valid
+sums between −63 and 65. The host derives the sum independently from
+the float input and integer condition.
+
+HLSL, Slang, Rust and WGSL swizzles keep their original sum of 4.
+Three more 64-word regions retain the input through the reverse and
+two-component swizzles and check the remaining component order.
+They hold the input, twice the input and its negative. An incorrect
+permutation writes 256 in the final region. The host checks these
+words independently before comparing the translation. Target-language
+references for a source with one output region keep that single region.
+
+Vector truncation checks all nine components before writing the original
+weighted result. The three-component prefix previously contributed only
+its final component. A mismatch in any prefix writes 4194304, above all
+valid sums. The host computes the expected sum from both input buffers.
+
+The numeric vector conversion probe stores its original weighted sum.
+The sum sees only the high nibble of the second unsigned component.
+A change to either converted unsigned word or either shift instead
+produces 8388608, outside the range of all valid sums. The host checks
+the native sum independently, including truncation toward zero.
+
+Floating vector comparisons keep the original four mask bits, including
+the reduction of both equality components. The first component compares
+a finite value with itself. A false result adds 16 so that a false
+second component cannot hide it. The host checks all six expected masks
+independently before judging the translation.
+
+Boolean vector logic checks that equality and inequality disagree for
+both components. Otherwise a false first component of equality can
+hide the second in all(), and a true second component of inequality
+can hide the first in any(). Both checks leave the original mask
+unchanged on correct outputs. The reference identifies both the float
+and integer inputs, including changes which produce the same mask.
+
+Integer vector comparisons now include 3 and 5, the ties for inequality
+and strict greater-than. Only repeated input values are replaced. Four
+extra bits check the second components of greater-or-equal, greater-than,
+less-or-equal and inequality. All four must be false, preserving every
+original result while revealing errors hidden by a reduction.
+
+The vector shift sum omits the low 29 bits of one right shift and
+the high 24 bits of one left shift. The probe checks the full words
+against 2²⁹ and 8(s + 64). It also checks the second components of both
+signed vectors to detect compensating errors. A mismatch writes 2²⁴.
+The host computes the original sum using multiplication and division.
+
+The bitwise vector sum omits bits 8 to 11 of the final unsigned component
+and allows the two components of either signed vector to cancel each
+other. Checking the three second components preserves the sum on success
+and writes 2²⁴ on a mismatch, above every correct result. The host derives
+the original sum independently for all sixteen input values.
+
+The rectangular matrix products are (s + 6, 9, 12) and (s + 5, 17).
+The second component of the first product used to be ignored. Checking
+it against 9 adds 2¹⁹ only when it differs, preserving the weighted sum of
+257s + 398790 on all sixteen inputs.
+
+The array copy records its first element before overwriting it. The other
+three elements must still equal the input plus their index after the write.
+A copy error adds 256, outside the original range of 12 to 177. The host
+expects 11 times the input plus 12, including the unchanged source element.
+
+Constructing a matrix from the columns (s, 1) and (2, 3) still yields
+120 + s on the sixteen inputs. Checking the last element against 3 before
+adding an error of 256 detects even a one-bit change in the stored value.
+
+When indexing a matrix, check the selected column before combining its
+components. For even s it must be (s, 1) and for odd s it must be (2, 3).
+Increasing the first component by one and decreasing the second by two
+would otherwise preserve the sum. A mismatch writes 256. The host expects
+210.5 + s for even inputs and 213.5 for odd inputs.
+
+For the array of two symmetric matrices, double one matrix and write the
+opposite diagonal element. The original sum reads six elements. The remaining
+two must be 2 and 5 on even inputs or 1 and 10 on odd inputs. A mismatch
+writes 2²², above the maximum correct result of 4018735.
+
+In the vector compound assignment, the subtraction after doubling cancels
+the first addition. The probe checks all four sums immediately and adds 2¹⁹
+on a mismatch. The original result remains 204872 + s/2 for every input.
+
+The diagonal matrix sum checks both rows of the result. The first row must
+contain s + 2 and zero. A mismatch adds 2²¹, above every correct result
+of 69633s + 131072. The original weighted terms still check both rows of
+the first matrix and the second row of the sum.
+
+The matrix-vector product keeps the second component, 1 + 3f. Its native
+check allows exactly the contracted or separately rounded result at each
+input. The first component must equal 3f because multiplying f by one or
+two is exact on these inputs. An error writes 32, outside the interval
+from −11 to 13 of every valid second component. The comparison between the
+two programs retains its existing tolerance.
+
+The dynamic vector index probe writes one component and checks that
+the other three kept their initial values. If any changed, the shader
+writes 1024 instead of its original weighted sum in [−389, 481]. The
+native check calculates that sum from the inputs. It checks the
+contracted and separate multiply-add results and the sum when the
+first component is added to the rounded product before the neighbor.
+Inputs that yield three different results in a lane are unmeasured.
+The comparison between the two programs retains its original rules.
+
+The nested array probe overwrites the last element of one of two rows.
+It keeps the weighted sum of the same three elements and checks the other
+three after the write. A changed element yields 1024, outside the valid
+range of −377 to 543. The host calculates the native sum independently,
+allowing either fused or separate multiply-add rounding in each lane.
+If another evaluation order could produce a third result, the host leaves
+the input unmeasured. A failed native check withholds the comparison.
+
 Unsigned wraparound reads the full sum, product and difference through four
 exact 24-bit integers. The first component preserves the old answer on all
 sixteen inputs. The remaining components expose the low 24 bits of each of
 the product and difference, and the remaining high bits. The compute rows
 use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
 input. The host computes each result modulo 2³² before checking every word.
+
+Unsigned negation keeps the original summary, including the equality of
+the first negation and the complement plus one. The summary misses the
+middle 24 bits of the second negation and matching errors in the equality
+operands. Three more words expose the low 24 bits of each negation and both
+upper bytes. The host checks the full results of −k and 4 − k modulo 2³²
+in four compute blocks or four WebGL channels, using the original inputs.
+
+Unsigned float conversion keeps its original summary of the high bits,
+fractional truncation and the comparison against 2³¹. The first conversion
+uses multiples of 2²⁸ and the unsigned addition wraps at 2³². Two more
+words check that every bit omitted from the two integers is zero. A fourth
+word checks the entire conversion back to binary32. All sixteen values
+are exactly representable. The host checks the same four results in
+compute buffers and WebGL pixels.
 
 The bitwise logic probe also returns four values. The first is the original
 sum of the OR and the complement. That sum alone hides changes to the upper
@@ -538,9 +709,11 @@ constant for both observable shaders.
 For structure selection the CrossGL input to the output row keeps both ternary
 expressions. Its WebGL reference selects the same whole structures with branches.
 The host checks the selected fields, the updated copy and the unchanged original.
-An input row still draws the original WebGL source. If the browser rejects its
-structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
-probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+For the direct input row, WebGL 2 disallows a structure as the result of a
+conditional expression. Each arm assigns the whole structure and yields a
+scalar member. Both conditions, the copy and its writeback remain observable.
+The pair matrix and IR comparisons keep the original probe shapes.
+Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
 overloads translated to desktop GLSL or GLSL ES,

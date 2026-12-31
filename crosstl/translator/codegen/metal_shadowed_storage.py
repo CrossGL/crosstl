@@ -10,7 +10,7 @@ HIP kernels are often written this way: ``__device__ int twice(int o)`` next to 
 in its scope, following the C and GLSL scope rules: a parameter is visible in the whole body, and a local from just
 after its declarator (its own initializer still reads the outer name) to the end of its block. A declaration of a
 resource type keeps its name unless the same global must also be passed to the helper or one of its overloads.
-The program is copied before anything is renamed.
+Renaming uses a private copy of the program.
 """
 
 from __future__ import annotations
@@ -265,8 +265,11 @@ def _rename_targets(ast, functions, names, is_resource_type, always_renamed):
     return targets
 
 
-def rename_metal_shadowing_declarations(ast, codegen):
-    """Return ``ast``, or a renamed copy when a function declares a name of program-scope storage it reaches."""
+def rename_metal_shadowing_declarations(ast, codegen, *, in_place=False):
+    """Rename declarations shadowing storage a function reaches.
+
+    Copy before renaming unless the caller already owns a private copy.
+    """
     names = metal_program_storage_names(ast)
     if not names:
         return ast
@@ -281,7 +284,8 @@ def rename_metal_shadowing_declarations(ast, codegen):
     if not targets:
         return ast
     planned = [targets.get(id(function)) for function in _program_functions(ast)]
-    ast = deepcopy(ast)
+    if not in_place:
+        ast = deepcopy(ast)
     walk = _ScopedWalk(
         names, is_resource_type, codegen.collect_metal_program_identifier_names(ast)
     )

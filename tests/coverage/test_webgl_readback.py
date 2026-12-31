@@ -469,6 +469,11 @@ def test_structure_branches_are_only_the_webgl_output_reference():
     crossgl = runner._row_probe(feature, "crossgl-es")
     reference = runner._output_reference(feature, "webgl")
     assert native.source.count("?") == crossgl.source.count("?") == 2
+    assert "? (r = p).a : (r = q).a" in native.source
+    assert "? (s = q).b : (s = p).b" in native.source
+    original = probes.build(feature, "webgl")
+    for probe in (original, crossgl):
+        assert "? p : q" in probe.source and "? q : p" in probe.source
     assert "Pair r = q;" in reference.source and "Pair s = p;" in reference.source
     assert reference.source.count("if (") == 2 and "?" not in reference.source
     for probe in (native, crossgl, reference):
@@ -507,18 +512,7 @@ def _check_uniform_mutations(category, mutations, *, output_mutations=()):
     results, used = execution.run(cases, webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
     for row in results[: -len(mutations)]:
-        if (
-            row.direction == "input"
-            and row.feature.name == "struct-conditional"
-            and not row.runtime
-        ):
-            # ANGLE can reject the native ESSL probe even when glslang accepts it.
-            assert row.unrun.startswith(
-                f"on {webgl.RUNTIME}, its native probe did not run (invalid)\n"
-            )
-            assert "ternary operator is not allowed for structures" in row.unrun
-        else:
-            assert row.runtime == webgl.RUNTIME and row.outcome == "supported", row
+        assert row.runtime == webgl.RUNTIME and row.outcome == "supported", row
     for result, (_, _, _, slot) in zip(results[-len(mutations) :], mutations):
         assert (
             result.outcome == "wrong"
@@ -549,28 +543,74 @@ def test_webgl_checks_control_flow_and_writebacks():
             2,
         ),
     ]
+    selections = [
+        ("struct-conditional", "iin[i] > 7", "iin[i] > 8", 32),
+        ("struct-conditional", "iin[i] & 1", "iin[i] & 0", 4),
+        ("struct-conditional", "s.b + 4.0", "s.b + 3.0", 0),
+        ("struct-conditional", "r.a, s.b, q.b", "r.a, s.b, q.b + 1.0", 3),
+    ]
     _check_uniform_mutations(
-        "control-flow",
-        mutations,
-        output_mutations=[
-            ("struct-conditional", "iin[i] > 7", "iin[i] > 8", 32),
-            ("struct-conditional", "iin[i] & 1", "iin[i] & 0", 4),
-            ("struct-conditional", "s.b + 4.0", "s.b + 3.0", 0),
-            ("struct-conditional", "r.a, s.b, q.b", "r.a, s.b, q.b + 1.0", 3),
-        ],
+        "control-flow", [*mutations, *selections], output_mutations=selections
     )
 
 
 def test_webgl_checks_value_copies_and_indexed_lanes():
-    # Include a change to a copied element, and three changes to channels
-    # the scalar alone cannot observe.
+    # Each bit flip is lost from the scalar sum on the chosen input. The
+    # color channel must reveal it even if all other components are correct.
+    def flip(field, sample, channel):
+        store = "outp[i] ="
+        change = f"{field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u);"
+        return (
+            "vector-array",
+            store,
+            f"if (iin[i] == {sample}) {change} {store}",
+            sample * 4 + channel,
+        )
+
     mutations = [
         ("array-copy", "b[0] = 9.0;", "b[0] = 8.0;", 0),
         ("swizzle", "v.x, v.x, v.x);", "v.x, v.x, v.w);", 3),
         ("matrix-indexing", "c.x, c.y, m[0][0]", "c.x, c.y, m[1][0]", 3),
+        # At input 1 the selected column is (2, 3). Each change leaves the
+        # old sum unchanged. Catch it in the scalar before the extra channels.
+        *[
+            (
+                "matrix-indexing",
+                "bool first =",
+                f"if (iin[i] == 1) {{ {change} }} bool first =",
+                4,
+            )
+            for change in (
+                "c.x = uintBitsToFloat(floatBitsToUint(c.x) ^ 1u);",
+                "c.y = uintBitsToFloat(floatBitsToUint(c.y) ^ 1u);",
+                "c += vec2(1.0, -2.0);",
+            )
+        ],
+        # Leave one element unscaled. The two stores matter on
+        # different inputs and neither is part of an extra color channel.
+        ("matrix-array", "bool first =", "ms[0][1][0] = 1.0; bool first =", 0),
+        ("matrix-array", "bool first =", "ms[1][0][1] = 5.0; bool first =", 4),
+        # A constant selector passes on even inputs. Reversing it fails at once.
+        ("matrix-array", "iin[i] & 1", "iin[i] & 0", 4),
+        ("matrix-array", "iin[i] & 1", "(iin[i] ^ 1) & 1", 0),
         ("struct-array-copy", "a[j].b, b[j].b,", "a[j].b, a[j].b,", 2),
     ]
-    _check_uniform_mutations("type", mutations)
+    _check_uniform_mutations(
+        "type",
+        [
+            *mutations,
+            # Check the original sum even when all extra channels agree.
+            ("vector-array", "outp[i] =", "outp[i] = 2.0 +", 0),
+            flip("pts[0].x", 0, 1),
+            flip("pts[1].y", 5, 2),
+            flip("pts[2].x", 4, 3),
+        ],
+        output_mutations=[
+            flip("pts[1].x", 2, 1),
+            flip("pts[0].y", 3, 2),
+            flip("pts[2].y", 8, 3),
+        ],
+    )
 
 
 def _vector_features():

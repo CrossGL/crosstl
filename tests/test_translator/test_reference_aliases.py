@@ -11,6 +11,7 @@ from crosstl import translate
 from crosstl.project import build_native_loader_dispatch_request
 from crosstl.translator import parse
 from crosstl.translator.ast import (
+    BinaryOpNode,
     BlockNode,
     ForInNode,
     FunctionCallNode,
@@ -240,6 +241,21 @@ def _canonical(tmp_path, case="nested"):
     source = tmp_path / "source.metal"
     source.write_text(_source(case))
     return translate(str(source), backend="crossgl", format_output=False)
+
+
+def test_distinct_arguments_leave_the_owned_program_in_place(tmp_path):
+    program = parse(_canonical(tmp_path, "distinct"))
+    # An eligible signature alone should not force a recursive rewrite of
+    # unrelated expressions. Both arguments to update are distinct.
+    helper = next(f for f in program.functions if f.name == "update")
+    body = helper.body
+    value = IdentifierNode("a")
+    for _ in range(2000):
+        value = BinaryOpNode(value, "+", IdentifierNode("b"))
+    body.statements.append(value)
+    assert lower_reference_aliases(program, copy=False) is program
+    assert helper.body is body
+    assert body.statements[-1] is value
 
 
 def test_reference_aliases_preserve_source_ast_and_reuse(tmp_path):

@@ -79,8 +79,9 @@ OPENCL = {
     ),
     "vector-compound-assignment": Template(
         "float4 v = (float4)((float)iin[i], 1.0f, 2.0f, 3.0f);\nfloat4 w = (float4)(0.5f, 0.25f, 4.0f, 1.0f);\n"
-        "v += w;\nv *= 2.0f;\nv -= w * 2.0f;\nv /= (float4)(2.0f, 4.0f, 8.0f, 2.0f);\nv *= w;\nv.y += 1.0f;\n"
-        "outp[i] = v.x + v.y * 64.0f + v.z * 4096.0f + v.w * 65536.0f;"
+        "v += w;\nbool added = v.x == (float)iin[i] + 0.5f && v.y == 1.25f && v.z == 6.0f && v.w == 4.0f;\n"
+        "v *= 2.0f;\nv -= w * 2.0f;\nv /= (float4)(2.0f, 4.0f, 8.0f, 2.0f);\nv *= w;\nv.y += 1.0f;\n"
+        "outp[i] = v.x + v.y * 64.0f + v.z * 4096.0f + v.w * 65536.0f + (added ? 0.0f : 524288.0f);"
     ),
     "nested-member-assignment": Template(_c("nested-member-assignment"), _C_BAG),
     "bool-array": Template(_c("bool-array")),
@@ -106,8 +107,9 @@ WGSL = {
     ),
     "vector-compound-assignment": Template(
         "var v = vec4<f32>(f32(iin[i]), 1.0, 2.0, 3.0);\nlet w = vec4<f32>(0.5, 0.25, 4.0, 1.0);\n"
-        "v += w;\nv *= 2.0;\nv -= w * 2.0;\nv /= vec4<f32>(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
-        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0;"
+        "v += w;\nlet added = v.x == f32(iin[i]) + 0.5 && v.y == 1.25 && v.z == 6.0 && v.w == 4.0;\n"
+        "v *= 2.0;\nv -= w * 2.0;\nv /= vec4<f32>(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
+        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0 + select(524288.0, 0.0, added);"
     ),
     "nested-member-assignment": Template(
         "var b: Bag;\nfor (var j = 0; j < 2; j++) {\n    b.items[j].pos.x = f32(j);\n"
@@ -145,8 +147,10 @@ RUST = {
     ),
     "vector-compound-assignment": Template(
         "let mut v = $vec4::new(iin[i] as f32, 1.0, 2.0, 3.0);\nlet w = $vec4::new(0.5, 0.25, 4.0, 1.0);\n"
-        "v += w;\nv *= 2.0;\nv -= w * 2.0;\nv /= $vec4::new(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
-        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0;"
+        "v += w;\nlet added = v.x == iin[i] as f32 + 0.5 && v.y == 1.25 && v.z == 6.0 && v.w == 4.0;\n"
+        "v *= 2.0;\nv -= w * 2.0;\nv /= $vec4::new(2.0, 4.0, 8.0, 2.0);\nv *= w;\nv.y += 1.0;\n"
+        "let error = if added { 0.0 } else { 524288.0 };\n"
+        "outp[i] = v.x + v.y * 64.0 + v.z * 4096.0 + v.w * 65536.0 + error;"
     ),
     "nested-member-assignment": Template(
         "let item = Item {\n    pos: $vec2::ZERO,\n    w: [0.0; 2],\n};\nlet mut b = Bag {\n    items: [item; 2],\n"
@@ -186,8 +190,10 @@ MOJO = {
     ),
     "vector-compound-assignment": Template(
         "var v = $vec4(Float32(iin[i]), 1.0, 2.0, 3.0)\nvar w = $vec4(0.5, 0.25, 4.0, 1.0)\n"
-        "v += w\nv *= 2.0\nv -= w * 2.0\nv /= $vec4(2.0, 4.0, 8.0, 2.0)\nv *= w\nv[1] += 1.0\n"
-        "outp[i] = v[0] + v[1] * 64.0 + v[2] * 4096.0 + v[3] * 65536.0"
+        "v += w\nvar added = v[0] == Float32(iin[i]) + 0.5 and v[1] == 1.25 and v[2] == 6.0 and v[3] == 4.0\n"
+        "v *= 2.0\nv -= w * 2.0\nv /= $vec4(2.0, 4.0, 8.0, 2.0)\nv *= w\nv[1] += 1.0\n"
+        "var error: Float32 = 0.0 if added else 524288.0\n"
+        "outp[i] = v[0] + v[1] * 64.0 + v[2] * 4096.0 + v[3] * 65536.0 + error"
     ),
     "nested-member-assignment": Template(
         "var item = Item($vec2(0.0, 0.0), Array[Float32, 2](fill=0.0))\n"

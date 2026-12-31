@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+import subprocess
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -12,10 +14,13 @@ from . import (
     lowering,
     rustgpu,
     validators,
+    vulkan_control,
     vulkan_derivatives,
     vulkan_geometry,
     vulkan_interpolants,
+    vulkan_mesh,
     vulkan_projections,
+    vulkan_task,
     vulkan_tessellation,
     vulkan_vertices,
 )
@@ -68,19 +73,42 @@ PROBES = {
 NOT_SELECTED = "no Vulkan runtime was selected for a graphics draw"
 
 
+def slang_patch(language: str, name: str) -> bool:
+    # These probes bind the control point and patch constant through DXC.
+    return language == "slang" and name == vulkan_control.EXTRA
+
+
 def _supported(language: str, target: str, name: str) -> bool:
+    if slang_patch(language, name):
+        return target == "hlsl"
     # The regular DirectX and WGSL templates have no rasterized point input.
     # A Vulkan-only DXC output profile does not supply the native HLSL half.
     if name in vulkan_vertices.PARAMETERS and (
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
         return False
+    if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
+        return vulkan_control.direct_hull(language, name) and not target
     if name in vulkan_tessellation.PROBES and (
         language == "wgsl"
-        or (name == "tessellation-winding-cw" and language in ("hlsl", "slang"))
+        or (
+            name in ("tessellation-winding-cw", vulkan_tessellation.POINTS)
+            and language in ("hlsl", "slang")
+        )
     ):
         return False
-    if language == "wgsl" and name in vulkan_geometry.TOPOLOGIES:
+    if language == "wgsl" and (
+        name in vulkan_geometry.TOPOLOGIES
+        or name in vulkan_mesh.PROBES
+        or name in vulkan_task.PROBES
+    ):
+        return False
+    # DXC reloads and stores the whole record in both lanes. The native
+    # Rust bounds guard can also leave the launch inside a conditional.
+    if name == vulkan_task.LANES and language in ("hlsl", "rust"):
+        return False
+    # DirectX mesh shaders emit lines and triangles only.
+    if language == "hlsl" and name == "mesh-output-points":
         return False
     if name == "cull-distance" and language == "wgsl":
         return False
@@ -108,8 +136,20 @@ def supports(feature: Feature) -> bool:
                 and vulkan_vertices.PROBES.get(feature.name) == feature.category
             )
             or (
+                feature.stage == "tessellation-control"
+                and vulkan_control.PROBES.get(feature.name) == feature.category
+            )
+            or (
                 feature.stage == "tessellation-evaluation"
                 and vulkan_tessellation.PROBES.get(feature.name) == feature.category
+            )
+            or (
+                feature.stage == "task"
+                and vulkan_task.PROBES.get(feature.name) == feature.category
+            )
+            or (
+                feature.stage == "mesh"
+                and vulkan_mesh.PROBES.get(feature.name) == feature.category
             )
             or (
                 feature.stage == "geometry"
@@ -131,6 +171,12 @@ def accepts(result: Result) -> bool:
     if not supports(result.feature) or result.reference:
         return False
     if result.direction == PAIR:
+        # HLSL and Slang agree on the typed three-point POSITION input
+        # and winding. The Slang patch constant also requires the HLSL target.
+        sides = {result.feature.language, result.into}
+        if result.feature.name in vulkan_control.PROBES and sides & {"hlsl", "slang"}:
+            if sides != {"hlsl", "slang"}:
+                return False
         return (
             _supported(result.into, result.partner_target, result.feature.name)
             and result.into != result.feature.language
@@ -148,6 +194,8 @@ def compilers(language: str, name: str) -> tuple[str, ...]:
     """The compilers that produce one side of a Vulkan draw."""
     if _wgsl_mask(language, name):
         return ("naga", "dxc")
+    if slang_patch(language, name):
+        return validators.toolchain("slang", "hlsl")
     return (validators.TOOLS[language],)
 
 
@@ -202,7 +250,14 @@ def _sample_pixels(name: str):
                 yield (*uv, value, 1)
 
 
-def expected(name: str, language: str = ""):
+def expected(
+    name: str,
+    language: str = "",
+    *,
+    input_points=3,
+    clockwise=False,
+    single_first=False,
+):
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
@@ -215,18 +270,39 @@ def expected(name: str, language: str = ""):
         return np.fromiter(vulkan_derivatives.pixels(language, name), dtype="<f4").view(
             "<u4"
         )
+    if name in vulkan_task.PROBES:
+        from tests.conformance import vulkan_task as task
+
+        return np.asarray(task.expected(name), dtype="<f4").view("<u4")
+    if name in vulkan_mesh.PROBES:
+        from tests.conformance import vulkan_mesh as mesh
+
+        return np.asarray(mesh.expected(name), dtype="<f4").view("<u4")
+    if name in vulkan_control.PROBES:
+        from tests.conformance import vulkan_patches
+
+        words = vulkan_patches.control_expected(
+            patch_vertices=name == vulkan_control.VERTICES,
+            input_points=input_points,
+            clockwise=clockwise,
+        )
+        return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_tessellation.PROBES:
         from tests.conformance import vulkan_patches
 
         words = vulkan_patches.expected(
+            domain=vulkan_tessellation.domain(name),
             levels=name == "tessellation-level-input",
             clockwise=name == "tessellation-winding-cw",
+            points=name == vulkan_tessellation.POINTS,
+            single_first=single_first,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_geometry.TOPOLOGIES:
         from tests.conformance import vulkan_geometry as geometry
 
-        return np.asarray(geometry.expected(), dtype="<f4").view("<u4")
+        words = geometry.expected(vulkan_geometry.TOPOLOGIES[name])
+        return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_vertices.PROBES:
         return vulkan_vertices.expected(name)
     if name in _SAMPLES:
@@ -487,15 +563,18 @@ def _vertex(root: Path, location: int, variant: str):
     )
 
 
-def _fixture(source: Path, shader: str):
+def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONMENT):
     """Build and validate the exact fixture module used by the driver."""
     root = source.parent
     binary = source.with_suffix(".spv")
     source.write_text(shader)
     label = {
+        ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
         ".tesc": "tessellation control",
+        ".tese": "tessellation evaluation",
+        ".task": "task",
         ".frag": "fragment",
     }[source.suffix]
     for tool, args in (
@@ -506,7 +585,7 @@ def _fixture(source: Path, shader: str):
         if not command:
             return None, f"the {label} fixture requires {tool}"
         verdict = validators.run(
-            [*command, "--target-env", validators.SPIRV_ENVIRONMENT, *args], str(root)
+            [*command, "--target-env", environment, *args], str(root)
         )
         if not verdict.accepted:
             return None, f"the {label} fixture failed {tool}\n{verdict.log[:400]}"
@@ -558,6 +637,11 @@ def _lower_wgsl_mask(source: str, location: int):
 def _lower(language: str, source: str, profile: str, stage="fragment"):
     if language == "spirv":
         return source, ""
+    if language == "gles":
+        # Use glslang with the original #version and precision declarations.
+        if stage != "fragment" or profile or source != lowering.vulkan_glsl(source):
+            return "", "Expected an unchanged ES fragment shader"
+        language = "glsl"
     if not lowering.can_lower(language):
         return "", f"the {language} compiler or spirv-dis is unavailable"
     symbol = "main"
@@ -589,16 +673,58 @@ def _supported_module(
     capabilities = set(re.findall(r"^\s*OpCapability (\w+)", assembly, re.M))
     extensions = set(re.findall(r'^\s*OpExtension "([^"]+)"', assembly, re.M))
     required = {"Shader"}
+    if language == "gles" and (
+        (
+            not vulkan_derivatives.opcode(language, name)
+            and not vulkan_interpolants.opcode(language, name)
+        )
+        or profile
+        or parameters
+        or re.findall(r"^\s*OpSource (.*)$", assembly, re.M)
+        not in (["ESSL 310"], ["ESSL 320"])
+    ):
+        return False
     if parameters:
         required.add("DrawParameters")
     if name in ("clip-distance", "cull-distance"):
         required.add(vulkan_vertices.EXTRA[name])
-    if name in vulkan_geometry.TOPOLOGIES or name in vulkan_tessellation.PROBES:
+    if (
+        name in vulkan_geometry.TOPOLOGIES
+        or name in vulkan_tessellation.PROBES
+        or name in vulkan_control.PROBES
+    ):
         # Geometry and Tessellation each imply Shader. glslang and DXC can omit it.
         required.add(
             "Geometry" if name in vulkan_geometry.TOPOLOGIES else "Tessellation"
         )
         if not profile and "Shader" not in capabilities:
+            required.remove("Shader")
+    if name in vulkan_mesh.PROBES or name in vulkan_task.PROBES:
+        required.add("MeshShadingEXT")
+        if "SPV_EXT_mesh_shader" not in extensions:
+            return False
+        extensions.remove("SPV_EXT_mesh_shader")
+        # Slang declares the Vulkan 1.2 output capabilities. DXC uses
+        # Geometry or MultiViewport for the same per-primitive writes.
+        if language == "hlsl":
+            if name in ("mesh-primitive-id", "mesh-layer"):
+                required.add("Geometry")
+            elif name == "mesh-viewport-index":
+                required.add("MultiViewport")
+        elif language == "slang":
+            if name == "mesh-layer":
+                required.add("ShaderLayer")
+            elif name == "mesh-viewport-index":
+                required.add("ShaderViewportIndex")
+        if profile:
+            # SPIR-V 1.5 has the Vulkan memory model in core.
+            required.add("VulkanMemoryModel")
+            return (
+                profile == rustgpu.DRAW_PROFILES.get(name)
+                and capabilities == required
+                and not extensions
+            )
+        if "Shader" not in capabilities:
             required.remove("Shader")
     if name == "primitive-id":
         required.add("Geometry")
@@ -666,6 +792,72 @@ class _Module:
     mode_kept: bool = True
 
 
+@dataclass(frozen=True)
+class _MeshReference:
+    """The input and fixed reader of a Rust point or line draw, independent of the translation."""
+
+    source: str
+    profile: str
+    module: _Module
+    reader: Path
+    route: str
+
+    def receipt(self, name: str, record: dict, expected: bytes, actual: bytes) -> str:
+        if (
+            self.profile != rustgpu.MESH_POINTS_LINES
+            or self.profile != rustgpu.MESH_PROFILES.get(name)
+            or self.route != "mesh-points-lines"
+            or record.get("runtime") != "vulkan-lavapipe"
+            or not isinstance(record.get("device"), str)
+            or not record["device"].strip()
+            or not self.source.strip()
+            or not self.module.symbol
+            or len(expected) != 256
+            or len(actual) != len(expected)
+            or expected == actual
+        ):
+            return ""
+        try:
+            compilers = tuple(
+                validators.version(tool)
+                for tool in (
+                    "rust-gpu",
+                    "glslangValidator",
+                    "spirv-as",
+                    "spirv-dis",
+                    "spirv-val",
+                )
+            )
+            binaries = self.module.binary.read_bytes(), self.reader.read_bytes()
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            # A missing receipt must never hide or merge the failure itself.
+            return ""
+        if (
+            not all(isinstance(value, str) and value.strip() for value in compilers)
+            or not all(binaries)
+            or not re.fullmatch(r"rust-gpu [^?()\s]+ \(rustc .+\)", compilers[0])
+        ):
+            return ""
+        fields = (
+            name,
+            self.source,
+            self.profile,
+            *rustgpu.DRAW_FLAGS[self.profile],
+            *compilers,
+            self.module.symbol,
+            self.route,
+            str(self.module.geometry),
+            str(self.module.parameters),
+            record["runtime"],
+            record["device"],
+        )
+        digest = hashlib.sha256()
+        for data in (*map(str.encode, fields), *binaries, expected, actual):
+            digest.update(len(data).to_bytes(8, "big"))
+            digest.update(data)
+        return digest.hexdigest()
+
+
 def _module(
     folder: Path,
     language: str,
@@ -675,6 +867,8 @@ def _module(
     profile: str,
     origin: str = "",
     scalar: bool = False,
+    visible: bool = False,
+    input_points: int = 3,
 ):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
     from tests.conformance import validators as checks
@@ -683,7 +877,34 @@ def _module(
     vertex = name in vulkan_vertices.PROBES
     geometry_probe = name in vulkan_geometry.TOPOLOGIES
     evaluation = name in vulkan_tessellation.PROBES
+    mesh = name in vulkan_mesh.PROBES
     stage = "geometry" if geometry_probe else "vertex" if vertex else "fragment"
+    task = name in vulkan_task.PROBES
+    if task:
+        stage = "task"
+        if language == "rust" and (
+            not profile or profile != rustgpu.TASK_PROFILES.get(name)
+        ):
+            return None, {
+                "outcome": "unavailable",
+                "message": "Expected a Vulkan 1.2 rust-gpu task profile",
+            }
+    if mesh:
+        stage = "mesh"
+        if language == "rust" and profile != rustgpu.MESH_PROFILES[name]:
+            return None, {
+                "outcome": "unavailable",
+                "message": "Expected the Vulkan 1.2 rust-gpu mesh profile",
+            }
+    if name in vulkan_control.PROBES:
+        stage = "tessellation-control"
+        if language == "rust" and (
+            not profile or profile != rustgpu.CONTROL_PROFILES.get(name)
+        ):
+            return None, {
+                "outcome": "unavailable",
+                "message": "Expected the optimized rust-gpu control profile",
+            }
     if evaluation:
         stage = "tessellation-evaluation"
         if language == "rust" and profile != rustgpu.EVALUATION_CORE:
@@ -691,13 +912,39 @@ def _module(
                 "outcome": "unavailable",
                 "message": "Expected the optimized rust-gpu evaluation profile",
             }
-    if language in ("hlsl", "slang"):
-        code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
-    if (geometry_probe or evaluation) and language in ("hlsl", "slang"):
-        if evaluation and not vulkan_tessellation.control_modes(code):
+    if slang_patch(language, name):
+        if profile != "hlsl":
+            return None, {
+                "outcome": "unavailable",
+                "message": "Expected the Slang HLSL target",
+            }
+        # Check both declarations. A renamed semantic can compile to the
+        # same location, and the Vulkan draw only sees DXC's numbering.
+        if not vulkan_control.semantics(source, name):
             return None, {
                 "outcome": "interface-changed",
-                "message": "Expected equal spacing and counter-clockwise triangles",
+                "message": "Unexpected Slang control point or patch semantic",
+            }
+        source, reason = validators.checked_slang_hlsl(source, stage=stage)
+        if not source:
+            return None, {
+                "outcome": "unavailable",
+                "message": f"Slang hull via HLSL and DXC: {reason}",
+            }
+        language, profile = "hlsl", ""
+    if language in ("hlsl", "slang"):
+        code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
+    if vulkan_control.direct_hull(language, name):
+        if not vulkan_control.semantics(code, name):
+            return None, {
+                "outcome": "interface-changed",
+                "message": "Unexpected control point or patch semantic",
+            }
+    elif (geometry_probe or evaluation) and language in ("hlsl", "slang"):
+        if evaluation and not vulkan_tessellation.control_modes(code, name):
+            return None, {
+                "outcome": "interface-changed",
+                "message": "Expected equal spacing and a matching hull topology",
             }
         # DXC can renumber a single input. Preserve the source array's
         # semantic, including when it is a member of a structure array.
@@ -715,12 +962,20 @@ def _module(
                 "outcome": "interface-changed",
                 "message": f"Expected one {semantic}0 geometry input",
             }
+    elif mesh and language in ("hlsl", "slang"):
+        if not vulkan_mesh.semantics(code, name, origin):
+            return None, {
+                "outcome": "interface-changed",
+                "message": "Unexpected mesh primitive semantic",
+            }
     elif vertex and language in ("hlsl", "slang"):
         semantics = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
         # Explicit source location zero maps to TEXCOORD0. A named
         # DirectX position or the template's default attribute uses POSITION.
         semantic = (
-            "TEXCOORD" if origin in ("glsl", "spirv", "rust", "wgsl") else "POSITION"
+            "TEXCOORD"
+            if origin in ("glsl", "gles", "spirv", "rust", "wgsl")
+            else "POSITION"
         )
         if [item for item in semantics if not item.startswith("SV_")] not in (
             [semantic],
@@ -730,7 +985,7 @@ def _module(
                 "outcome": "interface-changed",
                 "message": f"Expected one {semantic}0 input",
             }
-    elif language in ("hlsl", "slang"):
+    elif not task and language in ("hlsl", "slang"):
         # With a single varying DXC can also number TEXCOORD1 as 0.
         # Check the template semantic before relying on its Vulkan location.
         kind = "FLOAT" if scalar else "FLOAT2"
@@ -786,10 +1041,24 @@ def _module(
     parameters = False
     retained = True
     try:
-        if evaluation:
+        if mesh:
+            symbol = vulkan_mesh.entry(
+                assembly, name, uv_location, language=language, visible=visible
+            )
+        elif name in vulkan_control.PROBES:
+            symbol = vulkan_control.entry(
+                assembly,
+                name,
+                language,
+                supplied=input_points,
+                hull=origin == "crossgl",
+            )
+        elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif geometry_probe:
             symbol = vulkan_geometry.entry(assembly, name, language)
+        elif task:
+            symbol = vulkan_task.entry(assembly, name)
         elif vertex:
             symbol, block_members, parameters = vulkan_vertices.entry(
                 assembly, name, language, origin
@@ -826,7 +1095,10 @@ def _module(
                 "graphics draw needs additional Vulkan capabilities or extensions"
             ),
         }
-    geometry = bool(re.search(r"^\s*OpCapability Geometry$", assembly, re.M))
+    # The fixed PrimitiveId fragment reader itself declares Geometry.
+    geometry = name == "mesh-primitive-id" or bool(
+        re.search(r"^\s*OpCapability Geometry$", assembly, re.M)
+    )
     mode_kept = retained and vulkan_derivatives.keeps_mode(
         assembly, vulkan_derivatives.opcode(language, name)
     )
@@ -864,7 +1136,21 @@ def _alternate_centroid(words, inputs, scalar=False):
     return True
 
 
-def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=True):
+def _readback(
+    job,
+    record,
+    key,
+    outputs,
+    name,
+    runtime,
+    language="",
+    mode_kept=True,
+    reference=None,
+    input_points=3,
+    clockwise=False,
+    *,
+    single_first=False,
+):
     import numpy as np
 
     if record["status"] != "executed":
@@ -875,7 +1161,13 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
         return dict(outcome="harness-error", message="wrong Vulkan device")
     path = job.parent / "pixels.bin"
     data = path.read_bytes() if path.is_file() else b""
-    inputs = expected(name, language)
+    inputs = expected(
+        name,
+        language,
+        input_points=input_points,
+        clockwise=clockwise,
+        single_first=single_first,
+    )
     stencil = name == "stencil-export"
     if len(data) != (256 + 16 if stencil else inputs.nbytes):
         return dict(outcome="harness-error", message="incomplete fragment readback")
@@ -888,12 +1180,12 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
     differs = not np.array_equal(words, inputs)
     if (
         differs
-        and name in vulkan_tessellation.PROBES
-        and vulkan_tessellation.rotated(words, inputs)
+        and (name in vulkan_tessellation.PROBES or name in vulkan_control.PROBES)
+        and vulkan_tessellation.alternate(name, words, inputs)
     ):
         return dict(
             outcome="unavailable",
-            message="tessellator emitted a different first corner",
+            message="tessellator emitted a different legal corner order",
             execution=record,
         )
     if (
@@ -937,6 +1229,12 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
                 plane = "view"
             label = f"{plane} {target} pixel ({pixel%4}, {pixel//4}) component {i%4}"
         reason = f"{label}: expected {inputs[i]:#010x}, observed {words[i]:#010x}"
+        if (
+            language == "rust"
+            and reference
+            and (receipt := reference.receipt(name, record, inputs.tobytes(), data))
+        ):
+            reason += f" (mesh reference {receipt})"
         return dict(
             outcome="diverged",
             numericalMatch=False,
@@ -949,7 +1247,11 @@ def _readback(job, record, key, outputs, name, runtime, language="", mode_kept=T
 def _variant(name):
     if name in vulkan_vertices.EXTRA:
         return "capture-extra"
-    if name in vulkan_vertices.PROBES or name in vulkan_tessellation.PROBES:
+    if (
+        name in vulkan_vertices.PROBES
+        or name in vulkan_tessellation.PROBES
+        or name in vulkan_control.PROBES
+    ):
         return "capture"
     if name in _SAMPLE_BUILTINS:
         return "multisample"
@@ -967,11 +1269,46 @@ def _variant(name):
     return "fixed"
 
 
+def _draw_pairs(items):
+    for index, row in items:
+        key = f"{index:05d}"
+        yield key, row, row.sources, False
+        if row.feature.name == vulkan_tessellation.ISOLINES:
+            # Drawing both lines on every patch hides a shader that exchanges
+            # their coordinates. Vary the first patch on a second draw with
+            # the very same evaluation module and a fresh attachment.
+            yield "visible-" + key, row, row.sources, True
+        if row.feature.name in vulkan_mesh.WITH_CONTROL and row.visible_mesh:
+            yield "visible-" + key, row, row.visible_mesh, True
+
+
+def _join_control(index, records, outputs, description):
+    """Require two verified references and compare every word from both draws."""
+    import numpy as np
+
+    for side in ("native", "translated"):
+        key = f"{index:05d}-{side}"
+        if records[key]["outcome"] != "preserved":
+            continue
+        visible = "visible-" + key
+        control = records.get(visible)
+        if not control:
+            records[key] = dict(
+                outcome="unavailable", message=f"Missing {description} control"
+            )
+        elif control["outcome"] != "preserved":
+            records[key] = control
+        else:
+            outputs[key] = np.concatenate((outputs[key], outputs[visible]))
+
+
 def run(items, selection, root: Path):
     """Return separate draw records. Only immutable compiled modules may be reused."""
     from tests.conformance import runner, runtimes, vulkan_draw
     from tests.conformance import vulkan_geometry as point_reader
+    from tests.conformance import vulkan_mesh as mesh_reader
     from tests.conformance import vulkan_patches
+    from tests.conformance import vulkan_task as task_reader
 
     def unavailable(reason):
         return {}, "", {i: reason for i, _ in items}
@@ -990,9 +1327,30 @@ def run(items, selection, root: Path):
     runtime, device = available[0]
     root.mkdir()
     modules, jobs, records, outputs = {}, {}, {}, {}
+    references = {}
 
     @cache
     def fixture(location, variant):
+        if variant in vulkan_mesh.PROBES:
+            return _fixture(
+                root / f"{variant}-{location}.frag",
+                mesh_reader.reader(variant, location=location),
+                environment=validators.SPIRV_1_4_ENVIRONMENT,
+            )
+        if variant == "task-fragment":
+            return _fixture(root / "task-color.frag", task_reader.FRAGMENT)
+        if variant in ("task-mesh", "task-array"):
+            return _fixture(
+                root / f"{variant}.mesh",
+                task_reader.ARRAY_MESH if variant == "task-array" else task_reader.MESH,
+                environment=validators.SPIRV_1_4_ENVIRONMENT,
+            )
+        if variant == "payload-producer":
+            return _fixture(
+                root / "payload.task",
+                mesh_reader.TASK,
+                environment=validators.SPIRV_1_4_ENVIRONMENT,
+            )
         if variant == "geometry-reader":
             return _fixture(root / "point-reader.frag", point_reader.FRAGMENT)
         if variant in vulkan_geometry.TOPOLOGIES:
@@ -1021,46 +1379,70 @@ def run(items, selection, root: Path):
             vulkan_draw.capture_geometry(block_members=count, extra=extra),
         )
 
-    for i, row in items:
+    for key_prefix, row, sources, visible in _draw_pairs(items):
         name = row.feature.name
         capture = name in vulkan_vertices.PROBES
         topology = vulkan_geometry.TOPOLOGIES.get(name)
         evaluation = name in vulkan_tessellation.PROBES
+        control_probe = name in vulkan_control.PROBES
+        input_points = vulkan_control.input_points(row) if control_probe else 3
+        clockwise = (
+            control_probe
+            and (row.direction == "output" or row.feature.language in ("hlsl", "slang"))
+            and name != vulkan_control.VERTICES
+        )
+        mesh = name in vulkan_mesh.PROBES
+        task = name in vulkan_task.PROBES
         source = row.feature.language
         scalar = name in vulkan_interpolants.NAMES and vulkan_interpolants.scalar(
             source, name
         )
         variant = ("scalar-" if scalar else "") + _variant(name)
         for side, language, text in zip(
-            ("native", "translated"), (source, row.into or source), row.sources
+            ("native", "translated"), (source, row.into or source), sources
         ):
-            label = f"{i:05d}-{side}"
-            location = (
-                0
-                if capture or topology or evaluation
-                else _uv_location(source, language)
-            )
+            label = f"{key_prefix}-{side}"
+            origin = source
+            # The CrossGL domain template retains the POSITION input.
+            if side == "translated" and row.direction == "output" and not evaluation:
+                origin = "crossgl"
+            if mesh:
+                location = vulkan_mesh.location(name, origin, language)
+            elif task:
+                location, variant = 0, "task-fragment"
+            else:
+                location = (
+                    0
+                    if capture or topology or evaluation or control_probe
+                    else _uv_location(source, language)
+                )
             profile = row.rust_profile if language == "rust" else ""
+            if slang_patch(language, name):
+                profile = (
+                    row.feature.target if language == source else row.partner_target
+                )
             # Naga preserves the original WGSL location in the HLSL semantic.
             # DXC binds that single input at zero after the check in _lower_wgsl_mask.
             fixture_location = 0 if _wgsl_mask(language, name) else location
-            helper, reason = fixture(fixture_location, name if topology else variant)
+            helper, reason = fixture(
+                fixture_location, name if topology or mesh else variant
+            )
             if helper and topology:
                 reader, reason = fixture(0, "geometry-reader")
             options = {}
+            if helper and task:
+                reader_variant = (
+                    "task-array"
+                    if name in (vulkan_task.ARRAY, vulkan_task.LANES)
+                    else "task-mesh"
+                )
+                options["mesh"], reason = fixture(0, reader_variant)
+            if helper and name == "mesh-task-payload":
+                options["task"], reason = fixture(0, "payload-producer")
             if helper and name in _SAMPLES:
                 options["sample_reader"], reason = fixture(0, "reader")
             module = None
             if not reason:
-                origin = source
-                # Unlike the geometry template, the CrossGL evaluation template
-                # declares its input control point with a POSITION semantic.
-                if (
-                    side == "translated"
-                    and row.direction == "output"
-                    and not evaluation
-                ):
-                    origin = "crossgl"
                 # Validate the target spelling and compiler profile, even when
                 # the source language uses a different name for the operation.
                 operation = vulkan_projections.counterpart(source, name, language)
@@ -1071,14 +1453,26 @@ def run(items, selection, root: Path):
                     origin = "hlsl" if origin in ("hlsl", "slang") else "crossgl"
                     if language not in ("hlsl", "slang"):
                         origin = ""
+                elif mesh:
+                    # Keep COLOR0 separate from numeric TEXCOORD0 after DXC renumbering.
+                    named = vulkan_mesh.named_color(name, origin)
+                    origin = (
+                        "crossgl" if named and language in ("hlsl", "slang") else ""
+                    )
                 key = (
                     language,
                     text,
                     operation or name,
                     location,
                     profile,
-                    origin if capture or topology or evaluation else "",
+                    (
+                        origin
+                        if capture or topology or evaluation or mesh or clockwise
+                        else ""
+                    ),
                     scalar,
+                    visible and name == vulkan_mesh.LOCAL,
+                    input_points,
                 )
                 if key not in modules:
                     modules[key] = _module(root / f"module-{len(modules)}", *key)
@@ -1086,18 +1480,49 @@ def run(items, selection, root: Path):
             if module and capture:
                 extra = name if name in vulkan_vertices.EXTRA else ""
                 options["capture"], reason = geometry(module.block_members, extra)
-            if module and evaluation:
-                hull = language in ("hlsl", "slang")
+            if module and control_probe:
+                extra = name == vulkan_control.EXTRA
+                patch_first = extra and language in ("hlsl", "slang")
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
                 if not reason:
+                    observer, reason = patch_fixture(
+                        (
+                            f"patch-dxc-{clockwise}.tese"
+                            if patch_first
+                            else f"patch-{extra}-{clockwise}.tese"
+                        ),
+                        vulkan_patches.evaluation(
+                            patch_output=extra,
+                            clockwise=clockwise,
+                            patch_first=patch_first,
+                        ),
+                    )
+                if not reason:
+                    reader, reason = patch_fixture(
+                        "triangles-reader-4.geom", vulkan_patches.reader(4)
+                    )
+                    options["evaluation"] = (module.binary, observer, reader)
+            if module and evaluation:
+                domain = vulkan_tessellation.domain(name)
+                hull = language in ("hlsl", "slang") or domain == "isolines"
+                vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
+                if not reason:
+                    control_kind = "hull" if hull else "control"
+                    if visible:
+                        control_kind = "single-line"
                     control, reason = patch_fixture(
-                        "hull.tesc" if hull else "control.tesc",
-                        vulkan_patches.control(hull_modes=hull),
+                        f"{domain}-{control_kind}.tesc",
+                        vulkan_patches.control(
+                            hull_modes=hull, domain=domain, single_first=visible
+                        ),
                     )
                 if not reason:
                     count = module.block_members
+                    points = name == vulkan_tessellation.POINTS
+                    primitive = "points" if points else domain
                     reader, reason = patch_fixture(
-                        f"reader-{count}.geom", vulkan_patches.reader(count)
+                        f"{primitive}-reader-{count}.geom",
+                        vulkan_patches.reader(count, domain=domain, points=points),
                     )
                     options["evaluation"] = (control, module.binary, reader)
             if reason:
@@ -1109,15 +1534,29 @@ def run(items, selection, root: Path):
             }
             if module is None:
                 if side == "native":
-                    records[f"{i:05d}-translated"] = {"outcome": "unavailable"}
+                    records[f"{key_prefix}-translated"] = {"outcome": "unavailable"}
                     break
                 continue
-            if evaluation:
-                fragment, route = helper, "triangles"
+            if task:
+                vertex, fragment, route = None, helper, name
+                options["task"] = module.binary
+            elif evaluation:
+                fragment, route = helper, domain
             elif topology:
                 vertex, fragment = helper, reader
                 options["geometry"] = module.binary
                 route = topology
+            elif mesh:
+                vertex, fragment, route = None, helper, mesh_reader.route(name)
+                options["mesh"] = module.binary
+                if side == "native" and profile == rustgpu.MESH_POINTS_LINES:
+                    references[label] = _MeshReference(
+                        text, profile, module, fragment, route
+                    )
+            elif control_probe:
+                fragment, route = helper, (
+                    "control-32" if input_points == 32 else "control"
+                )
             elif capture:
                 vertex, fragment = module.binary, helper
                 route = vulkan_vertices.route(name)
@@ -1141,15 +1580,40 @@ def run(items, selection, root: Path):
                 **options,
             )
             # Both halves must retain the source overload's component count.
-            jobs[job] = (label, name, source, module.mode_kept)
+            # The visible mesh control must draw the fixed triangle.
+            jobs[job] = (
+                label,
+                "mesh" if visible and mesh else name,
+                source,
+                module.mode_kept,
+                input_points,
+                clockwise,
+            )
     if jobs:
         for path, result in zip(jobs, runtimes.execute(device, list(jobs), root)):
-            label, name, language, mode_kept = jobs[path]
+            label, name, language, mode_kept, input_points, clockwise = jobs[path]
             records[label].update(
                 _readback(
-                    path, result, label, outputs, name, runtime, language, mode_kept
+                    path,
+                    result,
+                    label,
+                    outputs,
+                    name,
+                    runtime,
+                    language,
+                    mode_kept,
+                    reference=references.get(label),
+                    single_first=name == vulkan_tessellation.ISOLINES
+                    and label.startswith("visible-"),
+                    input_points=input_points,
+                    clockwise=clockwise,
                 )
             )
+    for i, row in items:
+        if row.feature.name == vulkan_tessellation.ISOLINES:
+            _join_control(i, records, outputs, "single-line patch")
+        elif row.feature.name in vulkan_mesh.WITH_CONTROL:
+            _join_control(i, records, outputs, "visible mesh")
     found = {
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items

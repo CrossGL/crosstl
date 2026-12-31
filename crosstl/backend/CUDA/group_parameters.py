@@ -21,9 +21,12 @@ A tile passed as a parameter does not say which group it was cut from, so its ``
 
 from __future__ import annotations
 
+from ...translator.integer_literals import IntegerLiteralError, integer_literal_parts
+
 __all__ = [
     "GroupParameters",
     "IMPLICIT_GROUP_KINDS",
+    "literal_tile_size",
     "tile_in_block",
     "tile_meta_group",
 ]
@@ -71,6 +74,15 @@ def _call_base_name(name):
         return None
     name = name[2:] if name.startswith("::") else name
     return name.split("<", 1)[0].strip()
+
+
+def literal_tile_size(argument):
+    """Compare tile types by their C++ integer value. Preserve template parameters."""
+    try:
+        digits, _ = integer_literal_parts(argument, legacy_octal=True)
+    except IntegerLiteralError:
+        return argument
+    return str(int(digits, 0))
 
 
 def tile_in_block(metadata):

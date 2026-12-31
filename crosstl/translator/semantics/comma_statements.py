@@ -27,9 +27,9 @@ _STATEMENT_LISTS = (
 )
 
 
-def split_comma_statements(program, target) -> int:
+def split_comma_statements(program, target, targets=TARGETS) -> int:
     """Split the comma expressions that are statements or a statement's value; returns how many statements."""
-    if str(target or "").lower() not in TARGETS or not isinstance(
+    if str(target or "").lower() not in targets or not isinstance(
         program, A.ShaderNode
     ):
         return 0

@@ -40,6 +40,9 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
         for name, old, changed in (
             ("integer-arithmetic", "iin[i]", "iin[1]"),
             ("matrix-product", "m * n", "n * m"),
+            # Both vectors start with y = 0 at input zero. Selecting the
+            # wrong one for the write and the read preserves the scalar.
+            ("vector-array", "pts[j].y =", "if (iin[i] == 0) j = 2; pts[j].y ="),
             ("conditional-side-effect", "float(k), r, s", "float(k), r, s + 1.0"),
             ("early-return", "outp[i] = 0.0;", "outp[i] = 5.0;"),
             ("short-circuit-logic", "(-99.0)", "(-98.0)"),
@@ -78,6 +81,8 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                     replace(row, sources=(native, shader + "invalid;")),
                     execution.REJECTED,
                 )
+            if name in {"integer-arithmetic", "vector-array"}:
+                assert old in native
                 add(
                     replace(
                         row,

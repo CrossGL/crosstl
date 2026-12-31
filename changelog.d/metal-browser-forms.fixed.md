@@ -1,0 +1,3 @@
+- Metal templates that share a name and differ in whether their first parameter is a number or a type (`toFloat<8, uchar>(x)` and `toFloat<uchar>(x)`) are told apart by the arguments that a call writes.
+- Metal's `assert` disappears where `NDEBUG` is defined when its header is included, as in C and CUDA.
+- Names of a nested namespace are found through `using namespace` (`FormatID::R8` after `using namespace rx::sh;`).

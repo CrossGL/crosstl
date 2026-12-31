@@ -38,6 +38,7 @@ from typing import Any, Mapping
 __all__ = [
     "argument_binds_parameter",
     "argument_is_lvalue",
+    "binds_changing_reference",
     "member_call_result",
     "resolve_qualified_aliases",
 ]
@@ -176,6 +177,38 @@ def argument_binds_parameter(
     return argument_is_lvalue(
         pre, argument, local_variable_types, buffer_element_types, structs_by_name
     )
+
+
+def binds_changing_reference(
+    pre: Any,
+    parameter_type: str,
+    argument: str,
+    local_variable_types: Mapping[str, str],
+    buffer_element_types: Any,
+    structs_by_name: Mapping[str, Any] | None,
+) -> bool | None:
+    """Whether the parameter, if it is a reference that can change its argument, can refer to ``argument``.
+
+    A number or the result of an operation is no object to refer to. ``None`` where the text does not tell.
+    """
+    if _split_reference(parameter_type)[1] != "&" or _reference_binds_temporaries(
+        parameter_type
+    ):
+        return True
+    if argument_is_lvalue(
+        pre, argument, local_variable_types, buffer_element_types, structs_by_name
+    ):
+        return True
+    expr = pre._strip_enclosing_parens(
+        pre._strip_template_argument_comments(argument).strip()
+    )
+    if (
+        re.match(r"[-+~!]?\s*\.?\d", expr)
+        or expr in ("true", "false")
+        or pre._split_top_level_binary_arithmetic(expr) is not None
+    ):
+        return False
+    return None
 
 
 def _receiver_state(pre: Any, declared: str) -> tuple[str, bool, str] | None:

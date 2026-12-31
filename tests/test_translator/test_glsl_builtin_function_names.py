@@ -240,6 +240,54 @@ def test_user_overload_that_differs_by_qualifiers_is_renamed(tmp_path):
     _assert_glslang_accepts(tmp_path, glsl, "comp")
 
 
+def test_es_reserves_the_explicit_arithmetic_type_functions(tmp_path):
+    # GLSL ES 3.10 forbids even an unrelated overload of these names.
+    names = (
+        "halfBitsToInt16 halfBitsToUint16 int16BitsToHalf uint16BitsToHalf "
+        "pack16 pack32 pack64 unpack8 unpack16 unpack32"
+    ).split()
+    helpers = "\n".join(f"uint {name}(uint x) {{ return x + 1u; }}" for name in names)
+    calls = " + ".join(f"{name}(v)" for name in names)
+    source = f"""shader main {{
+        buffer uint* data;
+        {helpers}
+        compute {{
+            layout(local_size_x = 1) in;
+            void main() {{
+                uint v = data[0];
+                data[1] = {calls};
+            }}
+        }}
+    }}"""
+    glsl = _translate(tmp_path, source, "gles")
+    for name in names:
+        assert f"uint {name}_(uint x)" in glsl
+        assert f"{name}_(v)" in glsl
+    _assert_glslang_accepts(tmp_path, glsl, "comp")
+
+
+def test_es_keeps_half_casts_distinct_from_both_user_functions(tmp_path):
+    source = """#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Words { uint words[]; };
+uint16_t halfBitsToUint16(float16_t v) { return uint16_t(13u); }
+uint16_t halfBitsToUint16_(float16_t v) { return uint16_t(3u); }
+void main() {
+    float16_t value = uint16BitsToHalf(uint16_t(words[0]));
+    words[1] = uint(halfBitsToUint16(value)) + uint(halfBitsToUint16_(value));
+    words[2] = uint(halfBitsToInt16(value));
+}
+"""
+    glsl = _translate(tmp_path, source, "gles", ".comp")
+    for name in ("halfBitsToUint16_", "halfBitsToUint16_2"):
+        assert f"uint {name}(float v)" in glsl
+        assert f"{name}(value)" in glsl
+    assert "cgl_rule_bits_uint16BitsToFloat16(" in glsl
+    assert "cgl_rule_bits_float16BitsToInt16(value)" in glsl
+    _assert_glslang_accepts(tmp_path, glsl, "comp")
+
+
 def test_rendering_again_reserves_only_called_names():
     from crosstl.translator.codegen.glsl_builtin_functions import (
         glsl_builtin_name_reserved,

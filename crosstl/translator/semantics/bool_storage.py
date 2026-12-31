@@ -207,6 +207,10 @@ class _Plan:
         if _is_storage(declaration, declared, not self.holds_flags):
             self.buffers.append(declaration)
             self._reach(_innermost(element_type_node(declared) or declared))
+        elif self.holds_flags and not self.holds_blocks and _is_uniform(declaration):
+            if _bool_lanes(_innermost(declared)):
+                self.members.append(declaration)
+            self._reach(_innermost(declared))
 
     def _reach(self, node):
         struct = self.structs.get(getattr(node, "name", None))
@@ -559,6 +563,12 @@ def _is_set(value, lanes):
     if lanes > 1:
         return call(f"bvec{lanes}", [value])
     return A.BinaryOpNode(value, "!=", A.LiteralNode(0, A.PrimitiveType("uint")))
+
+
+def _is_uniform(declaration):
+    """Whether ``declaration`` is a loose ``uniform S s``, whose structure the host fills."""
+    qualifiers = getattr(declaration, "qualifiers", None) or []
+    return any(str(qualifier).lower() == "uniform" for qualifier in qualifiers)
 
 
 def legalize_bool_storage(program, source, target) -> None:

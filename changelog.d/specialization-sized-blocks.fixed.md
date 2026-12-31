@@ -1,0 +1,2 @@
+- SPIR-V output takes buffer blocks whose arrays a specialization constant sizes, or a constant computed from one, in front of other members. The layout follows the default size, as GLSL defines it.
+- WGSL output takes storage blocks that end in such an array.

@@ -16,6 +16,7 @@ from ..MetalAst import (
     VariableNode,
     VectorConstructorNode,
 )
+from ..portable_builtins import with_vector_arguments
 from .support import (
     MetalBuiltinResultTypeResolutionError,
     MetalStandardLibraryWrapperLoweringError,
@@ -596,6 +597,8 @@ class MetalMathBuiltinMixin:
         return f"{element}{rows}x{columns}" if builtin_name == "transpose" else None
 
     def metal_math_builtin_result_type(self, expression):
+        # `mulhi(s, v)` has the type of the vector that `s` becomes.
+        expression = with_vector_arguments(self, expression)
         builtin_name = self.resolve_metal_math_builtin_name(
             expression.name, expression.args
         )

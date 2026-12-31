@@ -96,7 +96,7 @@ def test_fragment_word_is_exported_at_both_exits(
 def test_fragment_word_never_truncates_an_unsupported_output(
     tmp_path, declaration, target
 ):
-    with pytest.raises(MetalRefusal, match="one 32-bit integer word"):
+    with pytest.raises(MetalRefusal, match="requires one integer"):
         _metal(tmp_path, declaration, target)
 
 

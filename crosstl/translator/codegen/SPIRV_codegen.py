@@ -1093,5 +1093,7 @@ class VulkanSPIRVCodeGen(
             self.main_fn_id = entry_points[0][1].id
             for execution_model, function_id, entry_name, stage in entry_points:
                 self.emit_entry_point(execution_model, function_id, entry_name, stage)
+        else:
+            self.refuse_initializers_that_never_run()
 
         return "\n".join(self.ordered_module_lines())

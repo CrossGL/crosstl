@@ -462,7 +462,9 @@ class MetalRecordParsingMixin:
             var_name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
             member_type = self.apply_declarator_type_suffix(vtype, type_suffix)
             if var_name == "operator":
-                declares_assignment_operator |= self.current_token[0] == "EQUALS"
+                declares_assignment_operator |= self.current_token[
+                    0
+                ] == "EQUALS" and not self.member_is_defaulted(self.pos + 1)
                 # The declarator parser reads ``operator[]`` as an array of unknown bound.
                 declares_subscript_operator |= bool(array_sizes) or (
                     self.current_token[0] == "LBRACKET"
@@ -528,6 +530,20 @@ class MetalRecordParsingMixin:
                 "operator",
             )
             if names_operator and self.tokens[index + 1][0] == "EQUALS":
+                return not self.member_is_defaulted(index + 2)
+            index += 1
+        return False
+
+    def member_is_defaulted(self, index):
+        """Whether the member whose parameters start at ``index`` ends in ``= default``: the copy it would have anyway."""
+        while index + 2 < len(self.tokens):
+            if self.tokens[index][0] in {"LBRACE", "SEMICOLON", "EOF"}:
+                return False
+            if (
+                self.tokens[index][0] == "EQUALS"
+                and self.tokens[index + 1][1] == "default"
+                and self.tokens[index + 2][0] == "SEMICOLON"
+            ):
                 return True
             index += 1
         return False

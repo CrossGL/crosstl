@@ -27,7 +27,9 @@ def _check(feature):
         return "refused", str(error)
     except runner.Broken as error:
         return "wrong", str(error)
-    verdict = validators.validate("hlsl", hlsl, feature.stage)
+    # DXC compiles a print only to SPIR-V, as for HLSL's own probe of it.
+    target = validators.HLSL_SPIRV if feature.name == "printf" else ""
+    verdict = validators.validate("hlsl", hlsl, feature.stage, target=target)
     if not verdict.accepted:
         return "wrong", validators.first_error(verdict.log, "hlsl")
     comment = placeholders.placeholder(hlsl)

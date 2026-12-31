@@ -115,6 +115,7 @@ from . import (
     gles_from_opencl,
     gles_shared,
     gles_vulkan,
+    gles_vulkan_pairs,
     glsl_opencl_desktop,
     half_words,
     hlsl_barrier,
@@ -127,6 +128,7 @@ from . import (
     opengl_pairs,
     opengl_sampler_pairs,
     ray_addresses,
+    rounded_sums,
     rust_matrices,
     rust_runtime_arrays,
     scalar_operators,
@@ -435,7 +437,11 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
-    if vulkan_draws.accepts(result) or wgsl_samples.accepts(result):
+    if (
+        gles_vulkan_pairs.accepts(result)
+        or vulkan_draws.accepts(result)
+        or wgsl_samples.accepts(result)
+    ):
         return True
     if opengl_sampler_pairs.direct(result):
         return opengl_sampler_pairs.accepts(result)
@@ -786,7 +792,7 @@ def direct_inputs(name: str, buffer: str):
         if buffer == "iin":
             return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
     values = inputs(buffer)
-    if buffer == "iin" and name in scalar_operators.NAMES:
+    if buffer == "iin" and name in scalar_operators.INPUTS:
         scalar_operators.seed(name, values, THREADS)
     return values
 
@@ -1516,6 +1522,8 @@ def _case(
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
+        if isinstance(word_reference, rounded_sums.Reference):
+            return word_reference.check(capture[identity])
         if word_reference is not None:
             expected, operation, active, rule = word_reference
             if (
@@ -2022,24 +2030,39 @@ def _execute(
                     # Do not dispatch a read that races another invocation's write.
                     # The native shader still has to pass an independent readback.
                     rebound[index] = LOST_BARRIER
-        if word_reference is not None:
-            within, floating = None, False
-        elif scalar_operators.accepts(result.feature):
-            if names != ("iin",):
-                skipped[index] = "the scalar operator needs a single integer input"
+        if word_reference is None and scalar_operators.accepts(result.feature):
+            name = result.feature.name
+            if names != scalar_operators.input_names(result.feature):
+                skipped[index] = (
+                    f"the {name} probe needs a float input"
+                    if name in ("swizzle", "matrix-resize")
+                    else (
+                        "the vector probe needs float and integer inputs"
+                        if name in scalar_operators.MIXED_VECTORS
+                        else "the scalar operator needs a single integer input"
+                    )
+                )
                 continue
             word_reference = scalar_operators.reference(
-                result.feature.name,
-                data[0],
+                name,
+                data if name in scalar_operators.MIXED_VECTORS else data[0],
                 THREADS,
                 WORDS,
                 _UNWRITTEN,
+                ordered_adds=runtime == "d3d12-warp",
                 native=(
                     (result.sources[0], texts[0])
                     if runtime == "vulkan-lavapipe" and not result.reference
                     else None
                 ),
             )
+        # Validate the native vector result exactly. Keep its existing
+        # floating-point policy for the translation on each runtime.
+        if (
+            word_reference is not None
+            and result.feature.name not in scalar_operators.FLOAT_SUMMARIES
+            and result.feature.name not in ("swizzle", "matrix-resize")
+        ):
             within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
@@ -2053,6 +2076,38 @@ def _execute(
         else:
             within = None
             floating = _writes_floats(texts[0], runs_as)
+        # Preserve the existing translation comparison. This additional
+        # check of the rounded sum applies only to the native readback.
+        if result.feature.name in rounded_sums.INPUTS:
+            if (
+                not rounded_sums.accepts(result.feature)
+                or names != rounded_sums.INPUTS[result.feature.name]
+            ):
+                skipped[index] = (
+                    "the matrix-vector product needs one floating-point input"
+                    if result.feature.name == rounded_sums.MATRIX
+                    else (
+                        "the vector index needs floating-point and signed inputs"
+                        if result.feature.name == rounded_sums.DYNAMIC
+                        else "the array of arrays needs floating-point and signed inputs"
+                    )
+                )
+                continue
+            word_reference = rounded_sums.reference(
+                result.feature.name,
+                data,
+                THREADS,
+                THREADS * WORDS,
+                _UNWRITTEN,
+                native=(
+                    (result.sources[0], texts[0])
+                    if runtime == "vulkan-lavapipe" and not result.reference
+                    else None
+                ),
+            )
+            if word_reference is None:
+                skipped[index] = rounded_sums.unverified(result.feature.name)
+                continue
         ties = None
         if nearest_even.accepts(result, runtime):
             ties = nearest_even.alternate(
@@ -2412,6 +2467,17 @@ def _judge(
     )
     if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
         compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
+    elif (
+        via_spirv
+        and result.feature.stage == "tessellation-control"
+        and vulkan_draws.accepts(result)
+    ):
+        if vulkan_draws.slang_patch(result.feature.language, result.feature.name):
+            compilers = slang_dst.COMPILERS
+            if result.into:
+                compilers += " (native) and dxc (translation)"
+        elif vulkan_draws.slang_patch(result.into, result.feature.name):
+            compilers = f"dxc (native) and {slang_dst.COMPILERS} (translation)"
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
@@ -2715,7 +2781,9 @@ def comparison_tools(results: list[Result]) -> set[str]:
             or device.endswith("-to-" + _WEBGPU)
         ):
             tools.add("tint")
-        if not device.removeprefix(_MIXED).startswith("vulkan-"):
+        if device != gles_vulkan_pairs.TO_VULKAN and not device.removeprefix(
+            _MIXED
+        ).startswith("vulkan-"):
             continue
         tools.update(validators.toolchain("spirv"))
         for language in ends:
@@ -3014,6 +3082,7 @@ def run(
     WGSL pair also accepts the recorded pair of runtime names. A result the selected runtime did not run,
     or ran without a verdict, says why in ``unrun``.
     """
+    runtimes = gles_vulkan_pairs.expand(runtimes)
     runtimes = opengl_pairs.expand(runtimes)
     gl_devices = runtimes == "available" or set(opengl_pairs.DEVICES.values()).issubset(
         runtimes.split(",")
@@ -3039,6 +3108,7 @@ def run(
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
+    mixed_draws = []
     gl_pairs = []
     samplers = []
     draws = []
@@ -3087,7 +3157,21 @@ def run(
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
             continue
+        if gles_vulkan_pairs.accepts(result):
+            # Keep any independent ES link verdict when a draw is unavailable.
+            result = replace(result, runtime="", unrun="", runtime_failures={})
+            if "available" in selected or set(gles_vulkan_pairs.DEVICES).issubset(
+                selected
+            ):
+                mixed_draws.append((index, result))
+            else:
+                results[index] = replace(result, unrun=gles_vulkan_pairs.NOT_SELECTED)
+            continue
         if vulkan_draws.accepts(result):
+            # Both skipped draws and fresh verdicts use this row. Keep independent
+            # compiler and link evidence, but require a new device comparison.
+            result = replace(result, runtime="", unrun="", runtime_failures={})
+            results[index] = result
             draws.append((index, result))
             continue
         if opengl_sampler_pairs.direct(result):
@@ -3177,6 +3261,13 @@ def run(
             ):
                 results[index] = checked
                 used.add(checked.runtime)
+        if mixed_draws:
+            for index, checked in gles_vulkan_pairs.run(
+                mixed_draws, Path(scratch, "es-vulkan")
+            ):
+                results[index] = checked
+                if checked.runtime:
+                    used.update(gles_vulkan_pairs.DEVICES)
         if gl_pairs:
             for index, checked in opengl_pairs.run(gl_pairs, Path(scratch, "gl-pairs")):
                 results[index] = checked
@@ -3290,6 +3381,8 @@ def _label(result: Result) -> str:
     if opengl_sampler_pairs.direct(result):
         return "glsl (OpenGL fragment samplers)"
     own = result.feature.language
+    if gles_vulkan_pairs.accepts(result):
+        return f"{own} to {result.into} ({gles_vulkan_pairs.label(result)})"
     if opengl_pairs.applies(result):
         return f"{own} to {result.into} ({opengl_pairs.label(result)})"
     return f"{own} to {result.into}" if result.into and result.into != own else own
@@ -3376,6 +3469,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         path(r)
         for r in results
         if not r.reference
+        and r.unrun != gles_vulkan_pairs.NOT_SELECTED
         and r.unrun != opengl_pairs.NOT_SELECTED
         and r.unrun != opengl_sampler_pairs.NOT_SELECTED
         and executable(r)

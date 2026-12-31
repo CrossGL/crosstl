@@ -48,7 +48,7 @@ def run(program, report, entry_point=None) -> None:
     store_row_major_members_transposed(program, report.target, report.source)
     store_row_major_constant_members_transposed(program, report.target)
     legalize_texel_offsets(program, report.target)
-    fold_sizeof_values(program, report.target)
+    fold_sizeof_values(program, report.target, lowers_members=True)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
         compute_matrices_by_column(program, report.target)
         lower_matrix_relations(program, report.target, report.source)
@@ -64,6 +64,8 @@ def run(program, report, entry_point=None) -> None:
     index_memory_dereferences(program, report.target)
     dereference_vector_pointers(program, report.target)
     lower_bit_fields(program, report.target)
+    if report.may_use({"hlsl_sizeof"}):
+        fold_sizeof_values(program, report.target)
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)
     lower_uniform_variables(program, report.target)

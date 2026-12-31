@@ -13,9 +13,6 @@ QUALIFIER_TOKENS = {
     "INLINE",
     "VOLATILE",
     "RESTRICT",
-    "READ",
-    "WRITE",
-    "READ_WRITE",
 }
 CAST_TYPE_QUALIFIER_NAMES = {
     "constant",
@@ -29,9 +26,6 @@ CAST_TYPE_QUALIFIER_NAMES = {
     "inline",
     "volatile",
     "restrict",
-    "read",
-    "write",
-    "read_write",
 }
 TYPE_TOKENS = {
     "VOID",
@@ -109,9 +103,6 @@ SCOPED_IDENTIFIER_PART_TOKENS = (
     | STAGE_TOKENS
     | {
         "METAL",
-        "READ",
-        "WRITE",
-        "READ_WRITE",
     }
 )
 UNARY_KEYWORDS = {"SIZEOF", "ALIGNOF"}
@@ -143,9 +134,6 @@ KEYWORD_IDENTIFIER_TOKENS = {
     "SAMPLER",
     "METAL",
     "RESTRICT",
-    "READ",
-    "WRITE",
-    "READ_WRITE",
 }
 TYPE_IDENTIFIER_TOKENS = {"PACKED_VECTOR"}
 GNU_EXTENSION_PREFIXES = {"__extension__"}

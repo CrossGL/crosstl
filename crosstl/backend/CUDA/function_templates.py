@@ -210,7 +210,7 @@ def generic_prefix(codegen, func, language, convert_type, signature=""):
     return f"generic<{', '.join(rendered)}> "
 
 
-def generic_call_name(name, templates, convert_type):
+def generic_call_name(name, templates, convert_type, convert_name):
     """``twice<vec2<f32>>`` for a call ``twice<float2>`` of a function template in ``templates``, else ``None``.
 
     ``templates`` maps a function template's name to its :class:`TemplateParameter` list.
@@ -237,4 +237,4 @@ def generic_call_name(name, templates, convert_type):
             rendered.append(f"{literal.group(1)}u" if unsigned else literal.group(1))
         else:
             rendered.append(argument)
-    return f"{match.group('base')}<{', '.join(rendered)}>"
+    return f"{convert_name(match.group('base'))}<{', '.join(rendered)}>"

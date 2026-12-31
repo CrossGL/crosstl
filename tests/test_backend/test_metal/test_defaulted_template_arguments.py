@@ -316,3 +316,89 @@ def test_materialized_names_are_indexed_once_per_scan():
     records["Inner_float"] = ("Inner", ("float",))
     assert arguments() == [["float"]] * 3
     assert records.scans == 2
+
+
+@pytest.mark.parametrize("qualified", [False, True])
+def test_bind_each_partial_specialization_once_per_use(monkeypatch, qualified):
+    source = """
+        template <typename T, typename = void>
+        struct Cell { using value_type = int; T a; T b; };
+        template <typename T>
+        struct Cell<T, enable_if_t<is_floating_point_v<T>>> {
+            using value_type = half;
+            T a;
+        };
+    """
+    suffix = "::value_type" if qualified else ""
+    source += f"Cell<float>{suffix} a; Cell<int>{suffix} b;"
+    processor = MetalPreprocessor()
+    primary, partial = processor._find_template_structs(source)
+    templates = {"Cell": primary}
+    pattern = processor._template_struct_specialization_arguments(partial)
+    partials = {"Cell": [(partial, pattern)]}
+    original = processor._partial_struct_specialization_bindings
+    checks = []
+
+    def count(template, pattern, arguments, *, code, position):
+        checks.append((position, tuple(arguments)))
+        return original(template, pattern, arguments, code=code, position=position)
+
+    monkeypatch.setattr(processor, "_partial_struct_specialization_bindings", count)
+    if qualified:
+        for name, expected in (("Cell<float>", "half"), ("Cell<int>", "int")):
+            resolved = processor._resolve_concrete_qualified_template_struct_aliases(
+                name + suffix,
+                templates,
+                partials,
+                {},
+                [],
+                source.index(name),
+                source_code=source,
+            )
+            assert resolved == expected
+    else:
+        spans = processor._find_template_declaration_spans(source)
+        uses, selected = processor._find_explicit_template_struct_instantiations(
+            source, templates, spans, set(), partials
+        )
+        assert [arguments for _, arguments, _ in uses] == [["float", "void"], ["int"]]
+        assert selected == {("Cell", ("float", "void")): (partial, {"T": "float"})}
+    assert checks == [
+        (source.index("Cell<float>"), ("float", "void")),
+        (source.index("Cell<int>"), ("int", "void")),
+    ]
+
+
+def test_possible_partial_pack_blocks_the_primary_and_its_alias():
+    source = """
+        template <typename... Ts> struct Tuple;
+        template <typename T, typename U = int>
+        struct Cell { using value_type = float; T a; };
+        template <typename... Ts>
+        struct Cell<Tuple<Ts...>, int> { using value_type = int; int a; };
+        Cell<Tuple<int,float>> a;
+        Cell<float> b;
+    """
+    processor = MetalPreprocessor()
+    primary, partial = processor._find_template_structs(source)
+    templates = {"Cell": primary}
+    pattern = processor._template_struct_specialization_arguments(partial)
+    partials = {"Cell": [(partial, pattern)]}
+    spans = processor._find_template_declaration_spans(source)
+    uses, selected = processor._find_explicit_template_struct_instantiations(
+        source, templates, spans, set(), partials
+    )
+    assert [arguments for _, arguments, _ in uses] == [["float"]]
+    assert not selected
+    for name in ("Cell<Tuple<int,float>>", "Cell<float>"):
+        qualified = name + "::value_type"
+        result = processor._resolve_concrete_qualified_template_struct_aliases(
+            qualified,
+            templates,
+            partials,
+            {},
+            [],
+            source.index(name),
+            source_code=source,
+        )
+        assert result == ("float" if name == "Cell<float>" else qualified)

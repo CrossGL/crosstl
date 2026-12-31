@@ -169,7 +169,7 @@ def test_materialized_free_operators_keep_template_linkage(tmp_path, qualifier, 
     generated = _translate(tmp_path, source)
     prefix = "static inline" if private else "inline"
     assert f"{prefix} Pair_float {operator.name}(" in generated
-    assert "float exported_first(float x) [[visible]]" in generated
+    assert "[[visible]] float exported_first(float x)" in generated
     assert "static float exported_first" not in generated
     assert "kernel void first(" in generated
 
@@ -250,7 +250,7 @@ def test_private_helpers_and_exported_functions_keep_distinct_linkage(tmp_path):
     assert "inline float shared(" in generated
     assert "inline float twice_float(" in generated
     assert "static inline float local_transform_float(" in generated
-    assert "float exported_first(float x) [[visible]]" in generated
+    assert "[[visible]] float exported_first(float x)" in generated
     assert "static float exported_first" not in generated
     assert "kernel void first(" in generated
 

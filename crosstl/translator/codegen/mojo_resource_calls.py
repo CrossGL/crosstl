@@ -3,6 +3,7 @@
 import re
 
 from ..refusals import MojoRefusal
+from .mojo_arithmetic_conversions import is_untyped
 from .mojo_tables import (
     MOJO_BUFFER_COUNTER_METHODS,
     MOJO_BUFFER_LOAD_RESOURCE_TYPES,
@@ -667,6 +668,10 @@ class MojoResourceCallMixin:
         arg_type = self.reinterpret_argument_type(source_type)
         self.required_reinterpret_helpers.add((func_name, arg_type, return_type))
         generated_args = ", ".join(self.generate_expression(arg) for arg in args)
+        # An untyped literal can also fill a SIMD argument. Select the
+        # source scalar overload before reinterpreting its bits.
+        if len(args) == 1 and is_untyped(args[0]):
+            generated_args = f"{arg_type}({generated_args})"
         return f"{func_name}({generated_args})"
 
     def mojo_reinterpret_builtin_name(self, func_name):

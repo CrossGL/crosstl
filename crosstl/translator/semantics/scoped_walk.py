@@ -19,7 +19,7 @@ def program_stages(program):
     return list(stages.values()) if isinstance(stages, dict) else list(stages)
 
 
-def _shared_argument_names(program):
+def entry_declarations(program):
     """Entry point -> the globals and constant buffers that stand for its arguments, where another's has its name."""
     owners, users = {}, {}
     for declaration in [
@@ -68,11 +68,13 @@ class ScopedWalker:
 
     A pass that only replaces existing children can implement ``visit_slots(node, slots)`` instead. It receives
     the nonempty slot list used for the descent, after all children and before declaring a local. Read the slots'
-    current values so replacements of later siblings are visible. Use the regular hooks when a pass can change
-    which slots exist during the descent.
+    current values so replacements of later siblings are visible. Set ``visit_empty_slots`` when the visitor must
+    also see nodes without children, such as a call with no arguments. Use the regular hooks when a pass can
+    change which slots exist during the descent.
     """
 
     visit_slots = None
+    visit_empty_slots = False
     infers_locals = False
     scope_type = TypeScope
 
@@ -90,7 +92,7 @@ class ScopedWalker:
             self._declare_variable(variable)
         for cbuffer in getattr(program, "cbuffers", None) or []:
             self.scope.declare_cbuffer(cbuffer)
-        self._entry_declarations = _shared_argument_names(program)
+        self._entry_declarations = entry_declarations(program)
 
     def _declare_variable(self, variable):
         if getattr(variable, "is_type_alias", False):
@@ -156,7 +158,7 @@ class ScopedWalker:
             )
         declaration = isinstance(node, A.VariableNode)
         if self.visit_slots is not None:
-            if slots:
+            if slots or self.visit_empty_slots:
                 self.visit_slots(node, slots)
         elif declaration:
             self.visit_declaration(node)

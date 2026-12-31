@@ -10,11 +10,10 @@ from ..ast import (
     IdentifierNode,
     MemberAccessNode,
     StructNode,
-    VariableNode,
 )
 from ..refusals import SlangRefusal
 from .array_utils import format_c_style_array_declaration
-from .entry_captures import visible_in_helpers
+from .entry_captures import read_in_helper, visible_in_helpers
 from .enum_utils import sanitize_type_name
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
@@ -301,25 +300,6 @@ class SlangProgramSymbolsMixin:
                 called_names.add(func_name)
         return called_names
 
-    def direct_slang_stage_parameter_dependencies(self, func, stage_parameters):
-        local_names = {
-            getattr(param, "name", None)
-            for param in getattr(func, "parameters", getattr(func, "params", [])) or []
-            if getattr(param, "name", None)
-        }
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if isinstance(node, VariableNode) and getattr(node, "name", None):
-                local_names.add(node.name)
-
-        dependencies = set()
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, IdentifierNode):
-                continue
-            name = getattr(node, "name", None)
-            if name and name in stage_parameters and name not in local_names:
-                dependencies.add(name)
-        return dependencies
-
     def collect_slang_function_stage_parameter_dependencies(self, ast):
         direct_dependencies = {}
         function_calls = {}
@@ -358,10 +338,8 @@ class SlangProgramSymbolsMixin:
                     func_name = getattr(func, "name", None)
                     if not func_name:
                         continue
-                    direct_dependencies[func_name] = (
-                        self.direct_slang_stage_parameter_dependencies(
-                            func, stage_parameters
-                        )
+                    direct_dependencies[func_name] = read_in_helper(
+                        func, stage_parameters
                     )
                     function_calls[func_name] = self.slang_called_function_names(func)
 

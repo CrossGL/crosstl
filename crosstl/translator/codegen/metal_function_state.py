@@ -17,6 +17,8 @@ METAL_FUNCTION_STATE_ATTRIBUTES = (
     "local_variable_types",
     "current_address_space_variables",
     "current_generic_function_substitutions",
+    "current_metal_cbuffers",
+    "metal_cbuffer_member_types",
     "cbuffer_parameter_names",
     "cbuffer_member_references",
     "ambiguous_cbuffer_members",
@@ -50,8 +52,6 @@ METAL_FUNCTION_STATE_ATTRIBUTES = (
 METAL_FUNCTION_BODY_STATE_ATTRIBUTES = (
     "current_metal_stage_output_return_active",
     "current_metal_half_conversions",
-    "current_metal_native_width_local_array_declaration_ids",
-    "current_metal_native_width_names",
 )
 
 # Saved just before the body is emitted, once the texture and sampler parameter maps are known.

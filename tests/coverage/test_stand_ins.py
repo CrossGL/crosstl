@@ -113,6 +113,47 @@ def test_opencl_texture_probes_use_the_same_sampler_as_the_rust_stand_in(name):
             assert ".sample_by_lod(" in source
 
 
+@pytest.mark.parametrize("source", ("metal", "mojo", "opencl"))
+@pytest.mark.parametrize("target", ("hlsl", "slang", "rust", "wgsl"))
+def test_swizzle_stand_in_keeps_the_single_source_store(source, target):
+    feature = construct_feature(source, "swizzle")
+    partner = construct_feature(target, "swizzle")
+    native = probes.build(partner, target).source
+    reference = pairs.stand_in(feature, source, target, partner)
+    assert "outp[i] = " in reference and "outp[i + " not in reference
+    assert reference == probes.build(feature, target).source
+    assert native.count("outp[i + ") == 3
+    assert probes.build(partner, "crossgl").source.count("outp[i + ") == 3
+
+
+@pytest.mark.parametrize("source", ("cuda", "hip", "metal", "mojo", "opencl"))
+@pytest.mark.parametrize("target", ("hlsl", "slang", "rust", "wgsl"))
+def test_vector_conditional_stand_in_preserves_the_original_selection(source, target):
+    name = "vector-conditional"
+    feature = construct_feature(source, name)
+    partner = construct_feature(target, name)
+    reference = pairs.stand_in(feature, source, target, partner)
+    assert "outp[i] = " in reference and "outp[i] = 128.0;" not in reference
+    assert reference == probes.build(feature, target).source
+    for dialect in (target, "crossgl"):
+        checked = probes.build(partner, dialect).source
+        assert "r.x * 16.0 + r.y" in checked
+        assert "outp[i] = 128.0;" in checked
+
+
+@pytest.mark.parametrize("target", ("hlsl", "slang", "rust", "wgsl"))
+def test_matrix_resize_stand_in_preserves_the_original_weighted_sum(target):
+    feature = construct_feature("metal", "matrix-resize")
+    partner = construct_feature(target, "matrix-resize")
+    reference = pairs.stand_in(feature, "metal", target, partner)
+    assert reference == probes.build(feature, target).source
+    assert reference.count("outp[i] = ") == 1 and " * 262144.0;" in reference
+    for dialect in (target, "crossgl"):
+        checked = probes.build(partner, dialect).source
+        assert " * 262144.0;" in checked
+        assert checked.count("outp[i] = 262144.0;") == 4
+
+
 def test_a_function_has_no_stand_in():
     # Two languages need not round a function alike.
     scalar = Type("float")

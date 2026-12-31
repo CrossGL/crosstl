@@ -67,6 +67,7 @@ from ..source_licenses import source_license_comments
 from ..structure_conversions import StructureConversionKind
 from ..validation import expression_debug_name
 from ..vulkan_memory_scope import declares_vulkan_memory_model
+from ..wide_image_types import WIDE_IMAGE_TYPES
 from .array_utils import (
     collect_literal_int_constants,
     evaluate_literal_int_expression,
@@ -248,7 +249,7 @@ from .opengl_group_votes import OpenGLGroupVoteMixin
 from .opengl_image_operations import OpenGLImageOperationMixin
 from .opengl_interface_blocks import OpenGLInterfaceBlockMixin
 from .opengl_local_identifiers import OpenGLLocalIdentifierMixin
-from .opengl_loop_writes import loop_write_query
+from .opengl_loop_writes import loop_write_query, parameter_write_query
 from .opengl_mesh_layouts import OpenGLMeshLayoutMixin
 from .opengl_metal_builtins import OpenGLMetalBuiltinMixin
 from .opengl_metal_math import OpenGLMetalMathMixin
@@ -1106,10 +1107,10 @@ class GLSLCodeGen(
             "uimage2DArray": "uimage2DArray",
             "uimage2DMS": "uimage2DMS",
             "uimage2DMSArray": "uimage2DMSArray",
+            **{name: name for name in ("uimageBuffer", *WIDE_IMAGE_TYPES)},
             "samplerBuffer": "samplerBuffer",
             "imageBuffer": "imageBuffer",
             "iimageBuffer": "iimageBuffer",
-            "uimageBuffer": "uimageBuffer",
             "image1D": "image1D",
             "image1DArray": "image1DArray",
             "image2D": "image2D",
@@ -2912,11 +2913,13 @@ class GLSLCodeGen(
                 self.walk_ast,
                 self.map_operator,
             )
+        self.glsl_index_self_calls(ast)
         self.glsl_lowered_program = WalkedProgram(ast)
         target_stage = requested_stage_name(target_stage)
         self.glsl_stage_reachable_function_names = self.stage_reachable_function_names(
             ast, target_stage
         )
+        self.glsl_skipped_functions = None
         self.global_type_aliases = self.collect_glsl_type_aliases(ast)
         self.current_type_aliases = dict(self.global_type_aliases)
         self.glsl_builtin_option_available = self.glsl_ast_declares_type(ast, "Option")
@@ -5127,6 +5130,8 @@ class GLSLCodeGen(
             calls[id(node)] = candidates
             return candidates
 
+        parameter_writes = parameter_write_query(self)
+
         def call_argument_mutation_keys(candidates, argument_index, argument):
             result = set()
             for candidate in candidates:
@@ -5156,12 +5161,7 @@ class GLSLCodeGen(
                 parameter_name = getattr(parameter, "name", None)
                 if not parameter_name or getattr(candidate, "body", None) is None:
                     return target_interval_keys(argument)
-                mutations = self.glsl_function_mutated_interval_keys(candidate)
-                relevant = {
-                    key
-                    for key in mutations
-                    if key == parameter_name or key.startswith(f"{parameter_name}.")
-                }
+                relevant = parameter_writes(candidate, parameter_name)
                 if not relevant:
                     continue
                 argument_name = expression_debug_name(argument)
@@ -7980,18 +7980,7 @@ class GLSLCodeGen(
         )
         copied_nodes = {}
         clone = deepcopy(source_func, copied_nodes)
-        # Resource specialization changes bindings, not the proven control flow.
-        # Copy only facts attached to these exact source nodes, never by name.
-        for proven in (
-            self.glsl_software_subgroup_uniform_for_node_ids,
-            self.glsl_software_subgroup_uniform_if_node_ids,
-            self.glsl_software_subgroup_zero_trip_for_node_ids,
-        ):
-            proven.update(
-                id(copied_nodes[node_id])
-                for node_id in tuple(proven)
-                if node_id in copied_nodes
-            )
+        self.glsl_copy_control_flow(source_func, clone, copied_nodes)
         null_storage_pointer_parameters = {
             parameter_name
             for parameter_name, binding in bindings.values()
@@ -10457,7 +10446,7 @@ class GLSLCodeGen(
                 signbit_result_type = self.glsl_signbit_result_type(func_name, args)
                 if signbit_result_type is not None:
                     return signbit_result_type
-            if func_name in {"normalize", "reflect"} and args:
+            if func_name in {"normalize", "reflect", "refract"} and args:
                 return self.expression_result_type(args[0])
             if (
                 func_name in {"max", "min", "fabs", "fmin", "fmax", "select"}
@@ -10554,6 +10543,8 @@ class GLSLCodeGen(
                 return "bool"
             if func_name == "imageLoad" and args:
                 return self.image_load_result_type(args[0])
+            if is_image_atomic_operation(func_name) and args:
+                return self.vector_component_type(self.image_load_result_type(args[0]))
             if func_name in self.GLSL_SAMPLED_RESULT_FUNCTIONS and args:
                 return self.texture_sampling_result_type(args[0], func_name)
             if str(func_name).startswith("textureCompare"):

@@ -46,7 +46,8 @@ def test_declared_type_holds_the_literal(tmp_path, statements, declaration):
     assert declaration in translate(tmp_path, statements)
 
 
-def test_a_double_literal_is_refused_like_a_double_variable(tmp_path):
+def test_a_double_literal_is_held_like_a_double_variable(tmp_path):
     for declared in ("let", "double"):
-        with pytest.raises(ValueError, match="Metal has no double type"):
-            translate(tmp_path, f"{declared} r = 1.5lf;")
+        code = translate(tmp_path, f"{declared} r = 1.5lf;")
+        assert "uint64_t r = 4609434218613702656ul;" in code
+        assert "values[0] = cgl_double_to_long(r);" in code

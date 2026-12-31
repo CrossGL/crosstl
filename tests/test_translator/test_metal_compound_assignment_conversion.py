@@ -48,8 +48,8 @@ def _updates():
     [
         # A float operand is rounded to the bfloat target before combining.
         ("b", ("+=", "bfloat(f)")),
-        # A bfloat operand of a bfloat target keeps the same conversion.
-        ("c", ("-=", "bfloat(b)")),
+        # A bfloat operand of a bfloat target needs none.
+        ("c", ("-=", "b")),
     ],
 )
 def test_bfloat_targets_convert_the_operand_like_other_floating_targets(

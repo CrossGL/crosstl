@@ -58,7 +58,7 @@ TOKENS = tuple(
         # HIP built-in functions
         ("SYNCTHREADS", r"\b__syncthreads\b|hipDeviceSynchronize\b"),
         ("SYNCWARP", r"\b__syncwarp\b"),
-        ("ATOMICADD", r"\batomicAdd(?:_system)?\b|hipAtomicAdd\b"),
+        ("ATOMICADD", r"\batomicAdd(?:_system)?\b|hipAtomicAdd\b|atomicAddNoRet\b"),
         ("ATOMICSUB", r"\batomicSub(?:_system)?\b|hipAtomicSub\b"),
         ("ATOMICMAX", r"\batomicMax(?:_system)?\b|hipAtomicMax\b"),
         ("ATOMICMIN", r"\batomicMin(?:_system)?\b|hipAtomicMin\b"),

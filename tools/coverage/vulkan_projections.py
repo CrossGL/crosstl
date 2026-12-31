@@ -6,7 +6,10 @@ from . import vulkan_derivatives, vulkan_interpolants
 from .model import DIRECTIONS, PAIR, Feature, Result
 
 
-def supports(feature: Feature, *, draw=False) -> bool:
+def supports(feature: Feature, *, draw=False, paired=False) -> bool:
+    # The direct ES rows already have their own driver-side projections.
+    if feature.language == "gles" and not paired:
+        return False
     return vulkan_derivatives.supports(
         feature, draw=draw
     ) or vulkan_interpolants.supports(feature)
@@ -21,8 +24,8 @@ def counterpart(language: str, name: str, target: str) -> str:
 def partners(source: Feature, target: Feature) -> bool:
     return (
         source.language != target.language
-        and supports(source)
-        and supports(target)
+        and supports(source, paired=True)
+        and supports(target, paired=True)
         and target.name == counterpart(source.language, source.name, target.language)
     )
 
@@ -34,7 +37,9 @@ def profile(language: str, name: str) -> str:
 def accepts(result: Result) -> bool:
     """Check both compiler profiles and rule out a substituted reference."""
     feature = result.feature
-    if result.reference or not supports(feature, draw=True):
+    if result.reference or not supports(
+        feature, draw=True, paired=result.direction == PAIR
+    ):
         return False
     if result.direction == PAIR:
         name = counterpart(feature.language, feature.name, result.into)

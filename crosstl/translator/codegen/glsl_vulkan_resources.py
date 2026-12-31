@@ -396,13 +396,14 @@ class VulkanResourceForms:
             choices = codegen.explicit_resource_binding_choices(
                 node, flatten_sets=False
             )
+            descriptor_set = codegen.resource_descriptor_set_index(node)
+            # An HLSL register names a number of its own in a register space (:mod:`..semantics.register_spaces`),
+            # but not among the bindings of set 0.
+            named = {"binding", "sampler"} | ({"register"} if descriptor_set else set())
             bindings = [
-                binding
-                for attribute, _source, binding in choices
-                if attribute in {"binding", "sampler"}
+                binding for attribute, _source, binding in choices if attribute in named
             ]
             if bindings:
-                descriptor_set = codegen.resource_descriptor_set_index(node)
                 explicit[name] = (descriptor_set, bindings[0])
                 if not descriptor_set:
                     used.add(bindings[0])

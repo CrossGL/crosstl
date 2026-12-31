@@ -143,43 +143,22 @@ _RESOURCE_QUALIFIERS = frozenset(
 )
 
 
-def _stages(program):
-    stages = getattr(program, "stages", None) or {}
-    return list(stages.values() if isinstance(stages, dict) else stages)
-
-
-_BACK_LINKS = frozenset({"parent", "annotations", "source_location"})
-
-
-def _children(node):
-    """Every node ``node`` holds, types included, which :func:`~..semantics.rewrite.child_slots` skips."""
-    for field, value in list(vars(node).items()):
-        if field in _BACK_LINKS:
-            continue
-        if isinstance(value, A.ASTNode):
-            yield value
-        elif isinstance(value, dict):
-            for item in list(value.values()):
-                yield from (item if isinstance(item, list) else [item])
-        elif isinstance(value, (list, tuple)):
-            yield from value
-
-
-def _walk(node, seen):
-    if not isinstance(node, A.ASTNode) or id(node) in seen:
-        return
-    seen.add(id(node))
-    yield node
-    for child in list(_children(node)):
-        yield from _walk(child, seen)
-
-
-def _all_names(program):
-    return {
-        node.name
-        for node in _walk(program, set())
-        if isinstance(getattr(node, "name", None), str)
-    }
+def _collect_names(program, structs):
+    """Reserve every spelling before choosing replacements, including uses in later stages."""
+    taken = set()
+    references = []
+    for node in program.walk():
+        name = getattr(node, "name", None)
+        if isinstance(name, str):
+            taken.add(name)
+        # Inspect callees only after the constants have been renamed. An identifier
+        # in a call may also be reachable through another field of the program.
+        if structs and (
+            isinstance(node, A.FunctionCallNode)
+            or (isinstance(node, (A.NamedType, A.PrimitiveType)) and name in structs)
+        ):
+            references.append(node)
+    return taken, references
 
 
 def _qualifiers(variable):
@@ -200,22 +179,15 @@ def _program_constants(program):
     return values
 
 
-def _functions(program):
-    functions = list(getattr(program, "functions", None) or [])
-    for stage in _stages(program):
-        functions += list(getattr(stage, "local_functions", None) or [])
-        if getattr(stage, "entry_point", None) is not None:
-            functions.append(stage.entry_point)
-    return functions
-
-
 def _local_names(function):
     names = {
         getattr(p, "name", None) for p in getattr(function, "parameters", None) or []
     }
-    for node in _walk(getattr(function, "body", None), set()):
-        if isinstance(node, A.VariableNode):
-            names.add(node.name)
+    body = getattr(function, "body", None)
+    if isinstance(body, A.ASTNode):
+        names.update(
+            node.name for node in body.walk() if isinstance(node, A.VariableNode)
+        )
     return names
 
 
@@ -246,18 +218,18 @@ def _rename_values(program, renames):
             and node.name not in hidden
         ):
             _set_identifier(node, renames[node.name])
-        for child in list(_children(node)):
+        for child in node.child_nodes():
             visit(child, hidden)
 
     visit(program, frozenset())
 
 
-def _rename_structs(program, renames):
+def _rename_structs(program, renames, references):
     user_functions = user_function_names(program)
     for struct in getattr(program, "structs", None) or []:
         if struct.name in renames:
             struct.name = renames[struct.name]
-    for node in _walk(program, set()):
+    for node in references:
         if isinstance(node, (A.NamedType, A.PrimitiveType)) and node.name in renames:
             node.name = renames[node.name]
         elif isinstance(node, A.FunctionCallNode):
@@ -309,9 +281,13 @@ def rename_metal_namespace_names(ast, in_place=False):
         ast = deepcopy(ast)
     if functions:
         rename_functions(ast, functions, by_arity=True)
-    taken = _all_names(ast)
+    if not (values or structs):
+        return ast
+    taken, references = _collect_names(ast, structs)
     if values:
         _rename_values(ast, {name: _fresh(name, taken) for name in sorted(values)})
     if structs:
-        _rename_structs(ast, {name: _fresh(name, taken) for name in sorted(structs)})
+        _rename_structs(
+            ast, {name: _fresh(name, taken) for name in sorted(structs)}, references
+        )
     return ast
