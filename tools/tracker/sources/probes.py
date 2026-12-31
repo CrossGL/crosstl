@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 import shlex
+from array import array
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -153,6 +154,35 @@ class _Probe:
             and reason.startswith(
                 f"on {pairs.device(self.language)}, its native probe "
             )
+        )
+
+    def webgl_scalar_mismatch(self) -> bool:
+        """The first readback of a projected scalar pair comes from Chromium."""
+        webgl = execution.webgl
+        if self.category not in webgl._SCALARS or not self.webgl_reference(self.reason):
+            return False
+        expected = webgl.scalar_results(self.category).get(self.name)
+        if not expected or not _reference_check(self.reason, output_only=True):
+            return False
+        match = re.fullmatch(
+            r"Component (0|[1-9][0-9]?) is (\S{1,32}), expected (\S{1,32})\.",
+            self.reason.partition("\n")[2],
+        )
+        if not match:
+            return False
+        slot = int(match[1])
+        if slot >= len(expected) or match[3] != str(expected[slot]):
+            return False
+        try:
+            actual = float(match[2])
+        except ValueError:
+            return False
+        # The browser serializes integral components as JSON integers.
+        return (
+            math.isfinite(actual)
+            and str(actual) in (match[2], match[2] + ".0")
+            and array("f", [actual])[0] == actual
+            and actual != expected[slot]
         )
 
     def webgl_host_mismatch(self, reason: str) -> bool:
@@ -500,10 +530,19 @@ def _report(
         )
     invalid = [probe for probe in probes if probe.invalid_reference()]
     host_checks = sorted({p.name for p in probes if p.webgl_host_mismatch(p.reason)})
+    browser_checks = sorted(
+        {p.name for p in probes if p.source == "webgl" and p.shared_reference}
+    )
     extra = []
+    if browser_checks:
+        intro.append(
+            "A WebGL scalar probe in Chromium differed from its expected component. "
+            "Check the original shader and the host calculation. The translation remains unmeasured."
+        )
     if host_checks:
         intro.append(
-            "The unchanged WebGL shader passed its Chromium check. On the target's Mesa context "
+            ("For the math checks, the" if browser_checks else "The")
+            + " unchanged WebGL shader passed its Chromium check. On the target's Mesa context "
             "it differed from host arithmetic by more than the native reference bound. "
             "The comparison with the translation remains unmeasured."
         )
@@ -522,7 +561,7 @@ def _report(
             first = next(p for p in probes if not p.invalid_reference())
             extra = [invalid[0].command(prefix="reference-")]
             intro.append("The second command isolates the rejected native reference.")
-    elif any(_reference_check(probe.reason) for probe in probes):
+    elif not browser_checks and any(_reference_check(probe.reason) for probe in probes):
         intro.append(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
             "expected output and buffer bindings before comparing the translation."
@@ -534,7 +573,7 @@ def _report(
             "WebGPU runs a WGSL reference in place of the source shader. Check that it writes each "
             "expected output and leaves the final guard word intact before comparing the translation."
         )
-    elif matrix and first.runtime and not host_checks:
+    elif matrix and first.runtime and not (host_checks or browser_checks):
         intro.append(
             "The reference compiled, but the checker could not compare the translated shader. "
             "Validate the emitted program with the same compiler and target environment."
@@ -544,7 +583,9 @@ def _report(
             "This outage covers too many probes to list individually. Recovery requires a complete rerun "
             "of the same probe inventory for each affected route."
         )
-    others = tuple(name for name in host_checks if name != first.name)
+    others = tuple(
+        name for name in (*host_checks, *browser_checks) if name != first.name
+    )
     languages = {p.language for p in probes} | {p.source for p in probes if p.source}
     if any(
         p.direction == "output" and f"{p.language}/{p.name}" in missing_ir
@@ -960,13 +1001,19 @@ def _missing_checks(
         ):
             missing.setdefault((field, device), reason)
     for (field, device), reason in missing.items():
-        # Only an unambiguous native diagnostic can identify a shared mesh draw.
+        # Only an unambiguous native diagnostic can identify the original draw.
         failure = replace(probe, reason=reason, runtime=device, check=field)
-        if probe.mesh_profile and any(
+        if (probe.mesh_profile or probe.source == "webgl") and any(
             _stable(other) != reason and other.startswith(f"on {device},")
             for other in reasons
         ):
             failure = replace(failure, mesh_profile=False)
+        elif (
+            probe.source == "webgl"
+            and not feature.get("validation_timeout")
+            and failure.webgl_scalar_mismatch()
+        ):
+            failure = replace(failure, shared_reference=True)
         yield failure
 
 
@@ -1109,6 +1156,11 @@ _OPERATOR_REFERENCES = {
     "bool-vector-conversion": "boolean vector conversions",
     "bool-vector-logic": "boolean vector logic",
     "vector-comparison": "floating vector comparisons",
+    "vector-conversion": "numeric vector conversions",
+    "vector-truncation": "truncated vector components",
+    "swizzle": "swizzled vector components",
+    "matrix-resize": "resized matrix components",
+    "vector-conditional": "selected vector components",
     "integer-vector-comparison": "integer vector comparisons",
     "vector-shift": "shifted vector components",
     "vector-bitwise": "bitwise vector components",
@@ -1147,7 +1199,16 @@ def _operator_reference(probe: _Probe) -> bool:
         rf"expected (0x[0-9a-f]{{8}})(?: or (0x[0-9a-f]{{8}}))? \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
-    words = 4 if probe.name in scalar_operators.FOUR_BLOCKS else 1
+    if (
+        probe.name in scalar_operators.NAMED_VECTOR_GROUPS
+        and probe.source not in scalar_operators.NAMED_VECTOR_SOURCES
+    ):
+        return False
+    words = (
+        4
+        if probe.name in scalar_operators.FOUR_BLOCKS or probe.name == "swizzle"
+        else 1
+    )
     if not match or match[1] == match[3] or int(match[2]) >= words * execution.THREADS:
         return False
     return match[4] is None or (
@@ -1264,12 +1325,29 @@ def matrix(
     for failure in _matrix_references(blocked):
         key = make_key("pair-check", failure.checker, "runtime", failure.runtime)
         groups[key].append(failure)
+    findings = []
+    for key, group in sorted(groups.items()):
+        finding = _finding(key, group, repository, set(), observed)
+        # The old key belongs to the target. Adopt an untouched report
+        # only if its exact browser failures recur and the target needs
+        # no separate report. Historical scans can omit compiler failures.
+        prior = [
+            replace(p, shared_reference=False)
+            for p in group
+            if p.source == "webgl" and p.shared_reference
+        ]
+        if prior:
+            old = make_key("pair-check", prior[0].language, "runtime", prior[0].runtime)
+            if old not in groups:
+                previous = (_report(old, prior, repository, set(), observed),)
+                independent = finding.independent
+                if independent:
+                    independent = replace(independent, previous=previous)
+                finding = replace(finding, previous=previous, independent=independent)
+        findings.append(finding)
     return Scan(
         "matrix probe checks",
-        [
-            _finding(key, probes, repository, set(), observed)
-            for key, probes in sorted(groups.items())
-        ],
+        findings,
         ("pair-check/",),
         "Every affected language pair now has a verdict for these probes.",
         commit=(report.get("matrix", report) or {}).get("commit") or "",

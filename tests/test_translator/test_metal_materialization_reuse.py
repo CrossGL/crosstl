@@ -233,3 +233,66 @@ def test_qualified_type_spans_include_typename_and_keep_distinct_owners():
         ("A", "A"): ["typename A :: A"],
         ("B", "Type"): ["B :: Type", "B::Type"],
     }
+
+
+def test_placeholder_struct_references_must_be_outside_the_definition():
+    source = """
+        struct Drop_T { Drop_T* next; };
+        struct DropTail_value { int value; };
+        Before_T* before;
+        struct Before_T { int a; };
+        struct After_T { int b; };
+        After_T* after;
+        struct Bound_element { int c; };
+        struct Plain_value { int d; };
+        typedef struct Alias_T { int e; } Alias;
+    """
+    result = pipeline._metal_prune_unused_placeholder_concrete_structs(
+        MetalPreprocessor(), source, {"element"}
+    )
+    assert result == source.replace("struct Drop_T { Drop_T* next; };", "").replace(
+        "struct Bound_element { int c; };", ""
+    )
+
+
+def test_placeholder_struct_names_keep_word_boundaries_and_duplicate_definitions():
+    source = """
+        namespace first { struct Pair_T { int a; }; }
+        namespace second { struct Pair_T { int b; }; }
+        struct Item_T { int x; };
+        struct Item_TT { int y; };
+        Item_TT item;
+        int preItem_T, Item_T_suffix, Item_T2, Item_Té;
+    """
+    result = pipeline._metal_prune_unused_placeholder_concrete_structs(
+        MetalPreprocessor(), source, set()
+    )
+    assert result == source.replace("struct Item_T { int x; };", "")
+
+
+def test_placeholder_struct_uses_do_not_copy_the_source_for_each_name():
+    class Source(str):
+        copied = 0
+
+        def __getitem__(self, item):
+            value = super().__getitem__(item)
+            if isinstance(item, slice):
+                self.copied += len(value)
+            return value
+
+    source = Source(
+        "".join(
+            f"struct Value{i}_T {{ int x; }}; Value{i}_T v{i};\n" for i in range(40)
+        )
+    )
+    preprocessor = MetalPreprocessor()
+    # Isolate the lookup from the initial scan of the declarations.
+    assert len(preprocessor._find_concrete_struct_definitions(source)) == 40
+    source.copied = 0
+    assert (
+        pipeline._metal_prune_unused_placeholder_concrete_structs(
+            preprocessor, source, set()
+        )
+        is source
+    )
+    assert source.copied <= len(source)

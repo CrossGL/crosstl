@@ -2032,30 +2032,36 @@ def _execute(
                     rebound[index] = LOST_BARRIER
         if word_reference is None and scalar_operators.accepts(result.feature):
             name = result.feature.name
-            if names != scalar_operators.INPUTS[name]:
+            if names != scalar_operators.input_names(result.feature):
                 skipped[index] = (
-                    "the boolean vector probe needs float and integer inputs"
-                    if name in scalar_operators.BOOL_VECTORS
-                    else "the scalar operator needs a single integer input"
+                    f"the {name} probe needs a float input"
+                    if name in ("swizzle", "matrix-resize")
+                    else (
+                        "the vector probe needs float and integer inputs"
+                        if name in scalar_operators.MIXED_VECTORS
+                        else "the scalar operator needs a single integer input"
+                    )
                 )
                 continue
             word_reference = scalar_operators.reference(
                 name,
-                data if name in scalar_operators.BOOL_VECTORS else data[0],
+                data if name in scalar_operators.MIXED_VECTORS else data[0],
                 THREADS,
                 WORDS,
                 _UNWRITTEN,
+                ordered_adds=runtime == "d3d12-warp",
                 native=(
                     (result.sources[0], texts[0])
                     if runtime == "vulkan-lavapipe" and not result.reference
                     else None
                 ),
             )
-        # Validate the native comparison mask exactly. Keep its existing
+        # Validate the native vector result exactly. Keep its existing
         # floating-point policy for the translation on each runtime.
         if (
             word_reference is not None
-            and result.feature.name != scalar_operators.VECTOR_COMPARISON
+            and result.feature.name not in scalar_operators.FLOAT_SUMMARIES
+            and result.feature.name not in ("swizzle", "matrix-resize")
         ):
             within, floating = None, False
         elif _cell(result):
@@ -2461,6 +2467,17 @@ def _judge(
     )
     if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
         compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
+    elif (
+        via_spirv
+        and result.feature.stage == "tessellation-control"
+        and vulkan_draws.accepts(result)
+    ):
+        if vulkan_draws.slang_patch(result.feature.language, result.feature.name):
+            compilers = slang_dst.COMPILERS
+            if result.into:
+                compilers += " (native) and dxc (translation)"
+        elif vulkan_draws.slang_patch(result.into, result.feature.name):
+            compilers = f"dxc (native) and {slang_dst.COMPILERS} (translation)"
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )

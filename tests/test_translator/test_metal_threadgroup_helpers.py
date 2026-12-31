@@ -7,6 +7,7 @@ declared in the entry and passed to every helper that reaches it, directly or th
 
 import re
 import shutil
+import struct
 import subprocess
 
 import pytest
@@ -15,6 +16,8 @@ import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.metal_threadgroup_forwarding import _storage_uses
+
+from .test_byte_address_buffers import _run_metal
 
 STAGE_BLOCK = """shader S {
     compute {
@@ -209,6 +212,25 @@ def test_program_scope_groupshared_is_declared_in_the_kernel(tmp_path):
     assert "bump(2, tile);" in kernel
     assert "addTotal(5, tile, total)" in kernel
     assert not re.search(r"^threadgroup ", code, re.MULTILINE)
+
+
+@pytest.mark.parametrize(
+    "seed,expected",
+    [(3, (124, 3000, 7000, 9000)), (-7, (64, -7000, -13000, -21000))],
+)
+def test_shared_tile_values_on_metal(tmp_path, seed, expected):
+    extra = "groupshared int unreadScratch[8];\n"
+    code = _translate(tmp_path, extra + PROGRAM_SCOPE, "hlsl")
+    guard = struct.pack("<2i", 0x13579BDF, -0x2468ACE)
+    seeds = struct.pack("<i", seed) + guard
+    buffers = {
+        "seeds": seeds,
+        "outBuf": struct.pack("<4i", *([0x31415926] * 4)) + guard,
+    }
+    actual = _run_metal(code, buffers, threads=4)
+    # After bump(2), the sum is 6 * seed + 1. Only lane zero adds it and total (105).
+    assert actual["seeds"] == seeds
+    assert actual["outBuf"] == struct.pack("<4i", *expected) + guard
 
 
 def test_atomic_on_forwarded_storage_keeps_the_threadgroup_address_space(tmp_path):

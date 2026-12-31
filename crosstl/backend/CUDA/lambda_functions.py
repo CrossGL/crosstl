@@ -36,6 +36,7 @@ from .keyword_renames import source_identifier_names, unused_identifier_name
 from .local_scopes import lvalue_roots, scoped_nodes
 from .parameter_packs import takes_arguments
 from .record_types import parameter_name, parameter_type, type_words, walk
+from .reference_parameters import _STORAGE_QUALIFIERS
 
 __all__ = ["lower_lambdas"]
 
@@ -313,6 +314,17 @@ class _Lambdas:
         return True
 
     # Closures ----------------------------------------------------------------------------------------------------
+    def is_local_array(self, name, function):
+        """Whether the array ``name`` is an object of ``function`` itself, not a parameter or shared memory."""
+        declaration = self.types.declaration(name, function)
+        if declaration is None or any(declaration is p for p in function.params or []):
+            return False
+        words = {str(item) for item in getattr(declaration, "qualifiers", None) or ()}
+        words.update(str(declaration.vtype).split())
+        return isinstance(declaration, VariableNode) and words.isdisjoint(
+            _STORAGE_QUALIFIERS
+        )
+
     def closure(self, node, scope, name, rest):
         """The closure for the lambda ``node`` and the copies it keeps, or ``None``."""
         function = scope.function
@@ -341,7 +353,12 @@ class _Lambdas:
                 if not by_reference or "[" in extents:
                     return None
                 constant = "const " if "const" in vtype.split() else ""
-                vtype = f"{constant}{head.strip()} *"
+                if self.is_local_array(item, function):
+                    rest = f"&[{extents}"
+                else:
+                    # The body may change the pointer that an array parameter is.
+                    rest = "*&" if item in changed else "*"
+                vtype = f"{constant}{head.strip()} {rest}"
             elif by_reference:
                 # Without a change in the body, the value at the call is what the reference would read.
                 vtype = f"{plain} &" if names & changed else plain

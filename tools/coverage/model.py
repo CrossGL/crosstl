@@ -397,6 +397,11 @@ class Result:
     )
     # The native probe and the translation the validator accepted, which :mod:`.execution` runs; empty otherwise.
     sources: tuple[str, str] = field(default=(), compare=False, repr=False)
+    # For invisible mesh probes, keep the separately translated visible
+    # triangle alongside the original pair, under the same feature key.
+    visible_mesh: tuple[str, str] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # The runtime :mod:`.execution` ran both on, when it did.
     runtime: str = ""
     # A verified native run where the compiler listing proved the translation

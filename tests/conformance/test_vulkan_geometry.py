@@ -90,20 +90,13 @@ def test_missing_geometry_support_never_falls_back_to_a_triangle(
     ],
 )
 def test_observe_position_of_each_emitted_point(tmp_path, topology, indices, change):
-    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
-    device = runtimes.provision(runtime)
-    if not device.available:
-        pytest.skip(device.reason)
     adjust = {
         "scale": "gl_Position *= 2.0;",
         "subpixel": "gl_Position.x += 0.125 * gl_Position.w;",
         "depth": "gl_Position.z += 0.25 * gl_Position.w;",
     }.get(change, "")
     expression = " + ".join(f"position[{i}]" for i in indices)
-    geometry = _module(
-        tmp_path,
-        "probe.geom",
-        f"""#version 450
+    source = f"""#version 450
 layout({topology.replace('-', '_')}) in;
 layout(points, max_vertices = 1) out;
 layout(location = 0) in vec4 position[];
@@ -113,8 +106,18 @@ void main() {{
     {"EmitVertex();" if change != "missing" else ""}
     EndPrimitive();
 }}
-""",
-    )
+"""
+    image = _readback(tmp_path, topology, source)
+    expected = struct.pack("<64f", *vulkan_geometry.expected())
+    assert (image == expected) == (not change)
+
+
+def _readback(tmp_path, topology, source):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    geometry = _module(tmp_path, "probe.geom", source)
     vertex = _module(tmp_path, "probe.vert", vulkan_geometry.vertex(topology))
     fragment = _module(tmp_path, "probe.frag", vulkan_geometry.FRAGMENT)
     job = vulkan_draw.stage(
@@ -130,6 +133,45 @@ void main() {{
     [record] = runtimes.execute(device, [job], tmp_path)
     assert record["status"] == "executed", record
     assert record["runtime"] == runtime.id and runtime.expect in record["device"]
-    image = (job.parent / "pixels.bin").read_bytes()
-    expected = struct.pack("<64f", *vulkan_geometry.expected())
-    assert (image == expected) == (not change)
+    return (job.parent / "pixels.bin").read_bytes()
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 for a Vulkan draw",
+)
+@pytest.mark.parametrize(
+    "count, scale, emit, first_alpha",
+    [
+        (2, "gl_InvocationID + 1", "true", -6.0),
+        (2, "2 - gl_InvocationID", "true", -5.5),
+        (2, "1", "true", -12.0),
+        (2, "2", "true", -2.75),
+        (4, "(gl_InvocationID % 2) + 1", "true", -2.0),
+        (2, "4", "true", -0.5625),
+        (2, "gl_InvocationID + 1", "gl_InvocationID == 1", -6.5),
+        (2, "gl_InvocationID + 1", "gl_InvocationID == 0", -13.0),
+        (2, "gl_InvocationID + 1", "false", -14.0),
+    ],
+)
+def test_overlapping_geometry_invocations_are_ordered(
+    tmp_path, count, scale, emit, first_alpha
+):
+    source = f"""#version 450
+layout(points, invocations = {count}) in;
+layout(points, max_vertices = 1) out;
+layout(location = 0) in vec4 position[];
+void main() {{
+    gl_Position = position[0] * float({scale});
+    if ({emit}) EmitVertex();
+    EndPrimitive();
+}}
+"""
+    image = _readback(tmp_path, "invocations", source)
+    expected = struct.pack("<64f", *vulkan_geometry.expected("invocations"))
+    # At (0, 2) the two correct W values are 1 and 2. Check the actual
+    # order-sensitive signal independently of the full image oracle.
+    assert struct.unpack_from("<f", image, (8 * 4 + 3) * 4) == (first_alpha,)
+    assert (image == expected) == (
+        count == 2 and scale == "gl_InvocationID + 1" and emit == "true"
+    )

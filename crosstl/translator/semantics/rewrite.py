@@ -100,7 +100,7 @@ def child_slot_list(node):
     # Most nodes have at most two distinct children, often under several names.
     # Compare those by identity without building tuples of ids.
     first = second = None
-    seen = ()
+    seen = None
     for field in plan:
         value = attributes[field]
         kind = kinds.get(type(value))
@@ -119,9 +119,11 @@ def child_slot_list(node):
             continue
         else:
             value_id = id(value)
-            if value_id in seen:
+            if seen is None:
+                seen = set()
+            elif value_id in seen:
                 continue
-            seen += (value_id,)
+            seen.add(value_id)
         if kind == _NODE:
             slots.append((field, None))
         elif kind == _LIST:
@@ -211,7 +213,7 @@ def child_slots(node):
     node_type = A.ASTNode
     # Keep the same identity checks as child_slot_list on this streaming path.
     first = second = None
-    seen = ()
+    seen = None
     for field in plan:
         value = snapshot[field]
         kind = kinds.get(type(value))
@@ -229,9 +231,11 @@ def child_slots(node):
             continue
         else:
             value_id = id(value)
-            if value_id in seen:
+            if seen is None:
+                seen = set()
+            elif value_id in seen:
                 continue
-            seen += (value_id,)
+            seen.add(value_id)
         if kind == _NODE:
             yield field, None
         elif kind == _LIST:

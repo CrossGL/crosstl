@@ -37,6 +37,44 @@ def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
     }
 
 
+def test_rust_matrix_installs_both_drivers_and_draws_before_measuring():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    rust = workflow["jobs"]["rust"]
+    steps = rust["steps"]
+    vulkan = _step(rust, "Install Mesa lavapipe")
+    egl = _step(rust, "Install Mesa llvmpipe for the matrix")
+    check = _step(rust, "Check Rust and OpenGL ES viewport readbacks")
+    measure = _step(rust, "Measure the translation matrix")
+    assert (
+        steps.index(vulkan)
+        < steps.index(egl)
+        < steps.index(check)
+        < steps.index(measure)
+    )
+    assert {"libvulkan-dev", "mesa-vulkan-drivers"} <= set(
+        vulkan["with"]["packages"].split()
+    )
+    assert egl["uses"] == "./.github/actions/apt-install"
+    assert {"libegl1", "libegl-mesa0", "libgl1", "libgl1-mesa-dri"} <= set(
+        egl["with"]["packages"].split()
+    )
+    for step in (egl, check):
+        assert step["if"] == measure["if"]
+        assert not step.get("continue-on-error")
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert check["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
+    assert shlex.split(check["run"]) == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_gles_viewport_pairs.py::test_rust_and_es_draw_both_viewports",
+    ]
+
+
 def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
     workflow = yaml.safe_load(
         WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
@@ -264,6 +302,7 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_overloads.py::test_metal_selected_overload",
         "tests/test_translator/test_storage_image_overloads.py::test_forwarding_images_compiles_on_metal",
+        "tests/test_translator/test_metal_threadgroup_helpers.py::test_shared_tile_values_on_metal",
         "tests/test_translator/test_metal_vector_component_casts.py::test_vector_component_references_on_metal",
         "tests/test_translator/test_metal_reference_overload_types.py::test_reference_overloads_on_metal",
         "tests/test_translator/test_metal_reference_overload_types.py::test_mixed_reference_overloads_on_metal",
@@ -277,6 +316,7 @@ def test_metal_checks_buffer_strides_and_binary64_on_a_device():
         "tests/test_translator/test_metal_integer_reciprocals.py::test_integer_reciprocal_on_metal",
         "tests/test_translator/test_metal_double_float_casts.py::test_fp8_double_boundaries_on_metal",
         "tests/test_translator/test_metal_bound_array_widths.py::test_reverse_six_elements_without_touching_padding",
+        "tests/test_translator/test_metal_entry_argument_tables.py::test_entry_argument_types_on_metal",
     }
 
 

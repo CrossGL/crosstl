@@ -94,6 +94,7 @@ GEOMETRY_CORE = "vulkan1.1-geometry"
 GEOMETRY_PROFILES = dict.fromkeys(
     (
         "geometry",
+        "geometry-invocations",
         "geometry-input-lines",
         "geometry-input-triangles",
         "geometry-input-lines-adjacency",
@@ -133,6 +134,8 @@ MESH_PROFILES = dict.fromkeys(
         "mesh-viewport-index",
         "mesh-workgroup-id",
         "mesh-task-payload",
+        "mesh-cull-primitive",
+        "mesh-local-invocation-index",
     ),
     MESH_CORE,
 )
@@ -141,7 +144,9 @@ MESH_PROFILES.update(
     dict.fromkeys(("mesh-output-points", "mesh-output-lines"), MESH_POINTS_LINES)
 )
 TASK_CORE = "vulkan1.2-task"
-TASK_PROFILES = dict.fromkeys(("task", "task-workgroup-id"), TASK_CORE)
+TASK_PROFILES = dict.fromkeys(
+    ("task", "task-workgroup-id", "task-payload-array"), TASK_CORE
+)
 DRAW_PROFILES = {
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,

@@ -30,9 +30,7 @@ def test_control_routes_are_distinct_from_evaluation(language, name):
     feature = construct_feature(language, name)
     row = Result(feature, "input", "supported", sources=("native", "translated"))
     assert execution.executable(row)
-    assert execution.executable(replace(row, direction="output")) == (
-        name == vulkan_control.VERTICES
-    )
+    assert execution.executable(replace(row, direction="output"))
     for change in (
         dict(stage="tessellation-evaluation"),
         dict(stage="compute"),
@@ -336,3 +334,33 @@ def test_both_halves_must_declare_a_full_patch_before_wide_reads():
             "rust",
             supplied=32,
         )
+
+
+def test_typed_rust_hull_needs_a_matching_copy_before_the_barrier():
+    def shader(size):
+        return (
+            _rust_copy(size)
+            .replace(
+                "OpExecutionMode %main OutputVertices 3",
+                """OpExecutionMode %main OutputVertices 3
+OpExecutionMode %main Triangles
+OpExecutionMode %main SpacingEqual
+OpExecutionMode %main VertexOrderCw""",
+            )
+            .replace(
+                "OpStore %slot %value",
+                "OpStore %slot %value\nOpControlBarrier %two %four %zero",
+            )
+        )
+
+    three = shader("%three")
+    assert vulkan_control.entry(three, CONTROL, "rust", hull=True) == "control"
+    for invalid in (
+        shader("%max"),
+        three.replace("%lane %zero", "%zero %zero"),
+        three.replace("%array = OpLoad", "%other = OpLoad %in %input\n%array = OpLoad"),
+        three.replace("OpControlBarrier %two %four %zero", ""),
+    ):
+        assert invalid != three
+        with pytest.raises(IndirectOutput):
+            vulkan_control.entry(invalid, CONTROL, "rust", hull=True)

@@ -858,7 +858,10 @@ class MetalHlslResourceMixin:
         if not isinstance(name, str) or not name:
             return None
         if name not in getattr(self, "ambiguous_cbuffer_members", set()):
-            for cbuffer in getattr(self, "cbuffer_variables", []) or []:
+            cbuffers = self.current_metal_cbuffers
+            if cbuffers is None:
+                cbuffers = self.cbuffer_variables
+            for cbuffer in cbuffers or ():
                 for member in getattr(cbuffer, "members", []) or []:
                     if getattr(member, "name", None) == name:
                         return (
@@ -869,7 +872,9 @@ class MetalHlslResourceMixin:
         for node, _binding, vtype, _size in (
             getattr(self, "structured_buffer_variables", []) or []
         ):
-            if getattr(node, "name", None) == name:
+            if getattr(node, "name", None) == name and self.metal_current_entry_takes(
+                node
+            ):
                 return vtype
         return None
 

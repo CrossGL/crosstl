@@ -4873,6 +4873,7 @@ jobs:
               tests/test_translator/test_metal_additive_profile.py \
               tests/test_translator/test_precise_returns.py \
               tests/test_translator/test_metal_half_widening.py::test_half_widening_profile_executes \
+              tests/test_translator/test_cuda_half_bitcasts.py::test_raw_half_casts_execute \
               tests/test_translator/test_half_bitcast_identity.py::test_half_bitcasts_execute \
               tests/test_translator/test_half_bitcast_identity.py::test_half_buffer_bitcasts_execute
 

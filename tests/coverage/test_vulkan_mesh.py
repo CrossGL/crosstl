@@ -42,9 +42,9 @@ def test_only_the_single_primitive_templates_are_drawn(name, language):
     for change in (
         dict(stage="task"),
         dict(category="compute"),
-        dict(name="mesh-cull-primitive"),
+        dict(name="mesh-cull-distance"),
         dict(name="task-payload-array"),
-        dict(name="mesh-local-invocation-index"),
+        dict(name="mesh-local-invocation-id"),
         dict(language="wgsl"),
         dict(target="vulkan1.2"),
     ):
@@ -218,6 +218,111 @@ def _workgroup():
 OpStore %v1 %position""",
         )
     )
+
+
+def _culling():
+    return (
+        _MODULE.replace(
+            "OpDecorate %color Location 0", "OpDecorate %color BuiltIn CullPrimitiveEXT"
+        )
+        .replace(
+            "%colors = OpTypeArray %vec",
+            "%bool = OpTypeBool\n%hide = OpConstantTrue %bool\n%colors = OpTypeArray %bool",
+        )
+        .replace(
+            "%out = OpTypePointer",
+            "%flag = OpTypePointer Output %bool\n%out = OpTypePointer",
+        )
+        .replace("%col = OpAccessChain %out", "%col = OpAccessChain %flag")
+        .replace("OpStore %col %value", "OpStore %col %hide")
+        .replace(
+            "%positions =",
+            """%z = OpConstant %float 0
+%origin = OpConstantComposite %vec %z %z %z %f
+%right = OpConstantComposite %vec %f %z %z %f
+%top = OpConstantComposite %vec %z %f %z %f
+%positions =""",
+        )
+        .replace("%v0 %value", "%v0 %origin")
+        .replace("%v1 %value", "%v1 %right")
+        .replace("%v2 %value", "%v2 %top")
+    )
+
+
+@pytest.mark.parametrize("literal", ["OpConstantTrue", "OpConstantFalse"])
+def test_culling_proves_the_same_geometry_even_when_nothing_is_visible(literal):
+    text = _culling().replace("OpConstantTrue", literal)
+    assert vulkan_mesh.entry(text, vulkan_mesh.CULL, 0) == "probe"
+    for expected, changed in [
+        (literal, "OpSpecConstantTrue"),
+        ("%v1 %right", "%v1 %origin"),
+        ("%zero %one %two", "%zero %two %one"),
+        ("OpStore %col %hide", ""),
+        ("OpStore %v0 %origin", ""),
+    ]:
+        assert expected in text
+        with pytest.raises(vulkan_vertices.IndirectOutput):
+            vulkan_mesh.entry(text.replace(expected, changed), vulkan_mesh.CULL, 0)
+    with pytest.raises(InterfaceChanged):
+        vulkan_mesh.entry(
+            text.replace("OpTypeBool", "OpTypeInt 32 0"), vulkan_mesh.CULL, 0
+        )
+
+
+@pytest.mark.parametrize("direction", ["input", "output", PAIR])
+def test_cull_control_translates_fresh_source_without_changing_the_original(
+    monkeypatch, direction
+):
+    feature = construct_feature("glsl", vulkan_mesh.CULL)
+    into = "hlsl" if direction == PAIR else ""
+    result = Result(feature, direction, "supported", into=into)
+    targets = []
+
+    def translate(source, suffix, backend, *args, **kwargs):
+        assert " = false;" in source
+        targets.append(backend)
+        return source + "// control"
+
+    monkeypatch.setattr(runner, "translate", translate)
+    monkeypatch.setattr(
+        runner, "_validated", lambda *args: validators.Verdict(True, "")
+    )
+
+    def build():
+        if direction == PAIR:
+            return runner._mesh_sources(result, "original", "unchanged")
+        accepted = validators.Verdict(True)
+        return runner._with_sources(result, "original", "unchanged", accepted, accepted)
+
+    checked = build()
+    assert checked.sources == ("original", "unchanged")
+    assert checked.visible_mesh[1].endswith("// control")
+    assert (
+        targets
+        == {"input": ["cgl", "opengl"], "output": ["opengl"], PAIR: ["directx"]}[
+            direction
+        ]
+    )
+    monkeypatch.setattr(
+        runner, "_validated", lambda *args: validators.Verdict(False, "rejected")
+    )
+    absent = build()
+    assert absent.outcome == "supported" and not absent.sources and not absent.runtime
+    assert "invalid native visible triangle" in absent.unrun
+
+    timeout = validators.Verdict(False, "interrupted", timed_out=True)
+    monkeypatch.setattr(runner, "_validated", lambda *args: timeout)
+    unavailable = build()
+    assert unavailable.outcome == "supported" and not unavailable.sources
+    assert "could not verify native visible triangle" in unavailable.unrun
+    assert not unavailable.runtime and not unavailable.visible_mesh
+
+    verdicts = iter((validators.Verdict(True), timeout))
+    monkeypatch.setattr(runner, "_validated", lambda *args: next(verdicts))
+    failed = build()
+    assert failed.outcome == "wrong" and not failed.runtime
+    assert failed.validation_timeout == validators.TOOLS[into or feature.language]
+    assert "visible triangle draw: interrupted" in failed.detail
 
 
 def _payload():
@@ -448,6 +553,8 @@ def test_uncertain_or_unsafe_mesh_shaders_are_never_submitted(before, after):
         ("mesh-viewport-index", "gl_ViewportIndex = 1", "gl_ViewportIndex = 0"),
         ("mesh-workgroup-id", "gl_WorkGroupID.x", "gl_WorkGroupID.y"),
         ("mesh-task-payload", "uvec3(0, 1, 2)", "uvec3(0, 2, 1)"),
+        (vulkan_mesh.LOCAL, "& 1u", ">> 1u"),
+        (vulkan_mesh.CULL, "gl_CullPrimitiveEXT = true", "gl_CullPrimitiveEXT = false"),
         ("mesh-output-points", ", 0.0, 0.0, 1.0)", ", 0.5, 0.0, 1.0)"),
         ("mesh-output-lines", ", 0.0, 0.0, 1.0)", ", 0.5, 0.0, 1.0)"),
     ],
@@ -462,6 +569,9 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
     row = runner.run_output(construct_feature("glsl", name), "glsl")
     assert row.outcome == "supported" and row.sources
     source, translated = row.sources
+    if name == vulkan_mesh.LOCAL:
+        _check_indexed_mesh(row, runtime.id, before, after)
+        return
     if name == _COLOR:
         before = "color[0] " + before
         after = "color[0] " + after
@@ -505,9 +615,25 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
         for index in (-1, 2):
             invalid = translated.replace(before, before[:-1] + str(index))
             jobs.append((source, invalid))
-    checked, devices = execution.run(
-        [row, *(replace(row, sources=pair) for pair in jobs)], runtime.id, workers=1
-    )
+    draws = [row, *(replace(row, sources=pair) for pair in jobs)]
+    if name == vulkan_mesh.CULL:
+        visible, control = row.visible_mesh
+        assert after in visible and after in control
+        removed = (
+            translated.split("    SetMeshOutputsEXT")[0]
+            + "    SetMeshOutputsEXT(0, 0);\n}\n"
+        )
+        flat = translated.replace("uvec3(0, 1, 2)", "uvec3(0, 1, 0)")
+        draws.extend(
+            [
+                replace(row, visible_mesh=(visible, translated)),
+                replace(row, visible_mesh=(source, translated)),
+                replace(row, visible_mesh=()),
+                replace(row, sources=(source, removed)),
+                replace(row, sources=(source, flat)),
+            ]
+        )
+    checked, devices = execution.run(draws, runtime.id, workers=1)
     assert devices == [runtime.id]
     good, wrong, both, unsafe, *extra = checked
     assert good.outcome == "supported" and good.runtime == runtime.id
@@ -524,6 +650,19 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
         for constant in extra:
             assert constant.outcome == "wrong"
             assert execution.failure(constant.detail) == execution.DIVERGED
+    if name == vulkan_mesh.CULL:
+        hidden, blank, missing, removed, flat = extra
+        assert (
+            hidden.outcome == "wrong"
+            and execution.failure(hidden.detail) == execution.DIVERGED
+        )
+        assert not blank.runtime and "native probe diverged" in blank.unrun
+        assert not missing.runtime and "Missing visible mesh control" in missing.unrun
+        assert (
+            removed.outcome == "wrong"
+            and execution.failure(removed.detail) == execution.REBOUND
+        )
+        assert not flat.runtime and "triangle indices" in flat.unrun
     if routing:
         for unbounded in extra:
             assert (
@@ -537,3 +676,43 @@ def test_mesh_triangle_requires_verified_pixels(name, before, after):
             and execution.failure(rebound.detail) == execution.REBOUND
         )
         assert not untrusted.runtime and "interface-changed" in untrusted.unrun
+
+
+def _check_indexed_mesh(row, runtime, before, after):
+    source, target = row.sources
+    native, visible = row.visible_mesh
+    assert before not in source and before not in target
+    assert before in native and before in visible
+    # The new coordinates still read each lane. Projecting both axes onto
+    # the high bit is safe but collapses the triangle to a line.
+    bad = visible.replace(before, after)
+    alias = target.replace("[gl_LocalInvocationIndex]", "[0]")
+    hidden = target.replace("float(gl_LocalInvocationIndex)", "0.0")
+    wrong_lane = target.replace("== 0u", "== 1u")
+    assert len({target, bad, alias, hidden, wrong_lane, visible}) == 6
+    checks, devices = execution.run(
+        [
+            row,
+            replace(row, visible_mesh=(native, bad)),
+            replace(row, visible_mesh=(native.replace(before, after), bad)),
+            replace(row, visible_mesh=()),
+            replace(row, sources=(source, alias)),
+            replace(row, sources=(source, hidden)),
+            replace(row, sources=(source, wrong_lane)),
+        ],
+        runtime,
+        workers=1,
+    )
+    good, changed, both, missing, shared, flat, guard = checks
+    assert (
+        devices == [runtime] and good.runtime == runtime and good.outcome == "supported"
+    )
+    assert (
+        changed.outcome == "wrong"
+        and execution.failure(changed.detail) == execution.DIVERGED
+    )
+    assert not both.runtime and "native probe diverged" in both.unrun
+    assert not missing.runtime and "Missing visible mesh control" in missing.unrun
+    assert not shared.runtime and "own lane" in shared.unrun
+    assert not flat.runtime and "original mesh lane position" in flat.unrun
+    assert not guard.runtime and "invocation guard" in guard.unrun

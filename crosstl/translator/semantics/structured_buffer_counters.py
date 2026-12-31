@@ -420,7 +420,10 @@ def _rewrite_function(program, names, function, stage_scope, counted_indices):
 
 
 def _uses_counters(ast):
-    return any(_call_name(node) in COUNTER_INTRINSICS for node in _walk(ast))
+    # Most programs have no counter. The structural walk skips scalar fields
+    # and duplicate child aliases before adding nodes to its work list.
+    nodes = ast.walk() if isinstance(ast, ASTNode) else _walk(ast)
+    return any(_call_name(node) in COUNTER_INTRINSICS for node in nodes)
 
 
 def materialize_structured_buffer_counters(ast, refuse=None):

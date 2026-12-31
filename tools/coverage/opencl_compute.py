@@ -539,7 +539,7 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
         if reason:
             return {"unrun": reason}
     elif name in scalar_operators.INPUTS:
-        data = inputs if name in scalar_operators.BOOL_VECTORS else inputs[0]
+        data = inputs if name in scalar_operators.MIXED_VECTORS else inputs[0]
         reason = scalar_operators.mismatch(name, data, reference, execution.THREADS)
         if reason:
             return {"unrun": reason}

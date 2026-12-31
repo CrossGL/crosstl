@@ -11367,6 +11367,75 @@ def test_metal_trace_ray_infers_local_acceleration_structure_aliases():
     )
 
 
+@pytest.mark.parametrize("where", ["before", "after", "loop"])
+@pytest.mark.parametrize("trace_inside", [False, True])
+def test_metal_trace_ray_uses_the_table_visible_at_the_call(where, trace_inside):
+    trace = """
+        TraceRay(hit, 0, 0xff, 0, 1, 0, vec3(0.0), 0.001,
+                 vec3(0.0, 0.0, 1.0), 1000.0, 0);
+    """
+    inside = trace if trace_inside else ""
+    head = "for (uint i = 0u; i < 2u; ++i)" if where == "loop" else "if (flag)"
+    block = f"{head} {{ let hit = primitiveAS; {inside} }}"
+    body = block + trace if where == "before" else trace + block
+    source = f"""
+    shader rt {{
+        accelerationStructureEXT instanceAS @binding(0);
+        intersection_function_table<instancing> instances @binding(1);
+        primitive_acceleration_structure primitiveAS @binding(2);
+        intersection_function_table<triangle_data> primitives @binding(3);
+
+        void shoot(accelerationStructureEXT scene, bool flag) {{
+            let hit = scene;
+            {body}
+        }}
+        ray_generation {{
+            void main() {{ shoot(instanceAS, true); }}
+        }}
+    }}
+    """
+    program = parse_code(tokenize_code(source))
+    if where == "loop":
+        # Direct callers can pass a statement list and reuse one trace in two scopes.
+        _, outer, loop = program.functions[0].body.statements
+        loop.body = loop.body.statements
+        if trace_inside:
+            loop.body[-1] = outer
+    generated = generate_code(program)
+    helper = generated.split("void shoot(", 1)[1].split(")", 1)[0]
+    assert "intersection_function_table<instancing> instances" in helper
+    assert "hit, 255, instances);" in generated
+    assert (
+        "intersection_function_table<triangle_data> primitives" in helper
+    ) is trace_inside
+    assert ("hit, primitives);" in generated) is trace_inside
+    tables = "instances, primitives" if trace_inside else "instances"
+    assert f"shoot(instanceAS, true, primitiveAS, {tables});" in generated
+    if shutil.which("xcrun"):
+        compile_with_metal_if_available(generated)
+
+
+def test_metal_ordinary_locals_need_no_acceleration_structure_types(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("a compute initializer was being typed for a ray call")
+
+    monkeypatch.setattr(
+        MetalCodeGen, "acceleration_structure_dependency_argument_type", unexpected
+    )
+    source = """
+    shader math {
+        compute {
+            void main(RWStructuredBuffer<uint> data @buffer(0)) {
+                uint value = data[0] * 2u;
+                data[0] = value;
+            }
+        }
+    }
+    """
+    generated = generate_code(parse_code(tokenize_code(source)))
+    assert "data[0] = value;" in generated
+
+
 def test_metal_trace_ray_helper_acceleration_structure_aliases_select_matching_tables():
     code = """
     shader rt {

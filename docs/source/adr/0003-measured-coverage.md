@@ -175,6 +175,41 @@ produce true. These replace duplicate compute inputs and preserve
 every original mask. The host checks both input vectors and the
 conversion of true and false back to numbers.
 
+The HLSL, Slang, Rust and WGSL matrix-resize probes keep the
+weighted sum and check all 35 components of the four results. The sum
+misses 22 components and can hide a small change to the input. A
+mismatch writes 262144, far outside the valid range of 139946–139954.
+The host independently checks the native sum. Strict DXIL adds the
+terms in order. Lavapipe adds the combined constant to the input.
+The translation keeps its original comparison on each device.
+
+The vector conditional in HLSL, Slang, Rust and WGSL still writes
+16 times the first component plus the second. A changed low bit can
+round away in this sum, and changes to both components can cancel.
+The probe checks each selected component against the corresponding
+input and writes 128 on a mismatch. The bounded input keeps valid
+sums between −63 and 65. The host derives the sum independently from
+the float input and integer condition.
+
+HLSL, Slang, Rust and WGSL swizzles keep their original sum of 4.
+Three more 64-word regions retain the input through the reverse and
+two-component swizzles and check the remaining component order.
+They hold the input, twice the input and its negative. An incorrect
+permutation writes 256 in the final region. The host checks these
+words independently before comparing the translation. Target-language
+references for a source with one output region keep that single region.
+
+Vector truncation checks all nine components before writing the original
+weighted result. The three-component prefix previously contributed only
+its final component. A mismatch in any prefix writes 4194304, above all
+valid sums. The host computes the expected sum from both input buffers.
+
+The numeric vector conversion probe stores its original weighted sum.
+The sum sees only the high nibble of the second unsigned component.
+A change to either converted unsigned word or either shift instead
+produces 8388608, outside the range of all valid sums. The host checks
+the native sum independently, including truncation toward zero.
+
 Floating vector comparisons keep the original four mask bits, including
 the reduction of both equality components. The first component compares
 a finite value with itself. A false result adds 16 so that a false

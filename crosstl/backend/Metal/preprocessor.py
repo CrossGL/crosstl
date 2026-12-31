@@ -3830,42 +3830,18 @@ class MetalPreprocessor(
                     )
                 resume = angle_end + 1
                 continue
-            matching_partials: List[Tuple[_MetalTemplateStruct, Dict[str, str]]] = []
-            matching_patterns: List[List[str]] = []
-            has_unmaterializable_partial = False
-            for (
-                partial_template,
-                specialization_arguments,
-            ) in partial_specializations.get(ident, []):
-                canonical_specialization_arguments = [
-                    self._canonical_partial_struct_specialization_pattern(
-                        partial_template,
-                        argument,
-                        partial_match_type_aliases,
-                        allow_unqualified_remove_cv_t=(allow_unqualified_remove_cv_t),
-                    )
-                    for argument in specialization_arguments
-                ]
-                if not self._template_arguments_may_match_partial_struct_specialization(
-                    partial_template,
-                    canonical_specialization_arguments,
-                    partial_match_arguments,
-                    code=code,
-                    position=i,
-                ):
-                    continue
-                bindings = self._partial_struct_specialization_bindings(
-                    partial_template,
-                    canonical_specialization_arguments,
-                    partial_match_arguments,
-                    code=code,
-                    position=i,
-                )
-                if bindings is None:
-                    has_unmaterializable_partial = True
-                else:
-                    matching_partials.append((partial_template, bindings))
-                    matching_patterns.append(canonical_specialization_arguments)
+            (
+                matching_partials,
+                matching_patterns,
+                has_unmaterializable_partial,
+            ) = self._match_partial_struct_candidates(
+                partial_specializations.get(ident, ()),
+                partial_match_arguments,
+                partial_match_type_aliases,
+                code=code,
+                position=i,
+                allow_unqualified_remove_cv_t=allow_unqualified_remove_cv_t,
+            )
             matching_partials = self._most_specialized_struct_partials(
                 ident,
                 resolved_arguments,
