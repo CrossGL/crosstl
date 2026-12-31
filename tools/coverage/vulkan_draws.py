@@ -20,6 +20,7 @@ from . import (
     vulkan_interpolants,
     vulkan_mesh,
     vulkan_projections,
+    vulkan_task,
     vulkan_tessellation,
     vulkan_vertices,
 )
@@ -90,7 +91,9 @@ def _supported(language: str, target: str, name: str) -> bool:
     ):
         return False
     if language == "wgsl" and (
-        name in vulkan_geometry.TOPOLOGIES or name in vulkan_mesh.PROBES
+        name in vulkan_geometry.TOPOLOGIES
+        or name in vulkan_mesh.PROBES
+        or name in vulkan_task.PROBES
     ):
         return False
     # DirectX mesh shaders emit lines and triangles only.
@@ -128,6 +131,10 @@ def supports(feature: Feature) -> bool:
             or (
                 feature.stage == "tessellation-evaluation"
                 and vulkan_tessellation.PROBES.get(feature.name) == feature.category
+            )
+            or (
+                feature.stage == "task"
+                and vulkan_task.PROBES.get(feature.name) == feature.category
             )
             or (
                 feature.stage == "mesh"
@@ -241,6 +248,10 @@ def expected(name: str, language: str = "", *, input_points=3, single_first=Fals
         return np.fromiter(vulkan_derivatives.pixels(language, name), dtype="<f4").view(
             "<u4"
         )
+    if name in vulkan_task.PROBES:
+        from tests.conformance import vulkan_task as task
+
+        return np.asarray(task.expected(name), dtype="<f4").view("<u4")
     if name in vulkan_mesh.PROBES:
         from tests.conformance import vulkan_mesh as mesh
 
@@ -533,6 +544,7 @@ def _fixture(source: Path, shader: str, *, environment=validators.SPIRV_ENVIRONM
     binary = source.with_suffix(".spv")
     source.write_text(shader)
     label = {
+        ".mesh": "mesh",
         ".vert": "vertex",
         ".geom": "geometry",
         ".task": "task",
@@ -662,7 +674,7 @@ def _supported_module(
         )
         if not profile and "Shader" not in capabilities:
             required.remove("Shader")
-    if name in vulkan_mesh.PROBES:
+    if name in vulkan_mesh.PROBES or name in vulkan_task.PROBES:
         required.add("MeshShadingEXT")
         if "SPV_EXT_mesh_shader" not in extensions:
             return False
@@ -683,7 +695,7 @@ def _supported_module(
             # SPIR-V 1.5 has the Vulkan memory model in core.
             required.add("VulkanMemoryModel")
             return (
-                profile == rustgpu.MESH_PROFILES[name]
+                profile == rustgpu.DRAW_PROFILES.get(name)
                 and capabilities == required
                 and not extensions
             )
@@ -841,6 +853,14 @@ def _module(
     evaluation = name in vulkan_tessellation.PROBES
     mesh = name in vulkan_mesh.PROBES
     stage = "geometry" if geometry_probe else "vertex" if vertex else "fragment"
+    task = name in vulkan_task.PROBES
+    if task:
+        stage = "task"
+        if language == "rust" and profile != rustgpu.TASK_PROFILES[name]:
+            return None, {
+                "outcome": "unavailable",
+                "message": "Expected a Vulkan 1.2 rust-gpu task profile",
+            }
     if mesh:
         stage = "mesh"
         if language == "rust" and profile != rustgpu.MESH_PROFILES[name]:
@@ -911,7 +931,7 @@ def _module(
                 "outcome": "interface-changed",
                 "message": f"Expected one {semantic}0 input",
             }
-    elif language in ("hlsl", "slang"):
+    elif not task and language in ("hlsl", "slang"):
         # With a single varying DXC can also number TEXCOORD1 as 0.
         # Check the template semantic before relying on its Vulkan location.
         kind = "FLOAT" if scalar else "FLOAT2"
@@ -977,6 +997,8 @@ def _module(
             )
         elif geometry_probe:
             symbol = vulkan_geometry.entry(assembly, name, language)
+        elif task:
+            symbol = vulkan_task.entry(assembly, name)
         elif vertex:
             symbol, block_members, parameters = vulkan_vertices.entry(
                 assembly, name, language, origin
@@ -1219,6 +1241,7 @@ def run(items, selection, root: Path):
     from tests.conformance import vulkan_geometry as point_reader
     from tests.conformance import vulkan_mesh as mesh_reader
     from tests.conformance import vulkan_patches
+    from tests.conformance import vulkan_task as task_reader
 
     def unavailable(reason):
         return {}, "", {i: reason for i, _ in items}
@@ -1245,6 +1268,14 @@ def run(items, selection, root: Path):
             return _fixture(
                 root / f"{variant}-{location}.frag",
                 mesh_reader.reader(variant, location=location),
+                environment=validators.SPIRV_1_4_ENVIRONMENT,
+            )
+        if variant == "task-fragment":
+            return _fixture(root / "task-color.frag", task_reader.FRAGMENT)
+        if variant == "task-mesh":
+            return _fixture(
+                root / "task-reader.mesh",
+                task_reader.MESH,
                 environment=validators.SPIRV_1_4_ENVIRONMENT,
             )
         if variant == "payload-producer":
@@ -1289,6 +1320,7 @@ def run(items, selection, root: Path):
         control_probe = name in vulkan_control.PROBES
         input_points = vulkan_control.input_points(row) if control_probe else 3
         mesh = name in vulkan_mesh.PROBES
+        task = name in vulkan_task.PROBES
         source = row.feature.language
         scalar = name in vulkan_interpolants.NAMES and vulkan_interpolants.scalar(
             source, name
@@ -1304,6 +1336,8 @@ def run(items, selection, root: Path):
                 origin = "crossgl"
             if mesh:
                 location = vulkan_mesh.location(name, origin, language)
+            elif task:
+                location, variant = 0, "task-fragment"
             else:
                 location = (
                     0
@@ -1320,6 +1354,8 @@ def run(items, selection, root: Path):
             if helper and topology:
                 reader, reason = fixture(0, "geometry-reader")
             options = {}
+            if helper and task:
+                options["mesh"], reason = fixture(0, "task-mesh")
             if helper and name == "mesh-task-payload":
                 options["task"], reason = fixture(0, "payload-producer")
             if helper and name in _SAMPLES:
@@ -1406,7 +1442,10 @@ def run(items, selection, root: Path):
                     records[f"{key_prefix}-translated"] = {"outcome": "unavailable"}
                     break
                 continue
-            if evaluation:
+            if task:
+                vertex, fragment, route = None, helper, name
+                options["task"] = module.binary
+            elif evaluation:
                 fragment, route = helper, domain
             elif topology:
                 vertex, fragment = helper, reader
