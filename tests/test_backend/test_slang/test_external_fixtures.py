@@ -2365,7 +2365,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "image2DMS tex;",
+            "image2DMS tex @format(unknown) @texel(float);",
             # ``0.xx`` is the literal 0 swizzled into an int2.
             "return imageLoad(tex, ivec2(0), 0).x;",
         ],

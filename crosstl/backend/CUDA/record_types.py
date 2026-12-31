@@ -21,6 +21,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .overload_ranks import null_pointer_constant
 from .parameter_defaults import parameter_default
 from .std_array_types import array_parts
 
@@ -165,15 +166,48 @@ def with_anonymous_members(fields, known):
     return found
 
 
+def type_aliases(declarations) -> dict:
+    """The type that each alias among ``declarations`` names."""
+    return {
+        str(alias.name): str(alias.alias_type)
+        for alias in declarations or []
+        if isinstance(alias, TypeAliasNode)
+    }
+
+
+def aliased_type(text, aliases):
+    """``text`` without qualifiers, and with a type alias replaced by what it names."""
+    text = type_words(text)
+    for _ in range(8):
+        if text not in aliases:
+            break
+        text = type_words(aliases[text])
+    return text
+
+
+def resolve_aliased_bases(declarations) -> None:
+    """Name the structure itself as the base of ``struct D : Alias``."""
+    aliases = type_aliases(declarations)
+    if not aliases:
+        return
+    for struct in declarations:
+        if aliases.keys().isdisjoint(base_names(struct)):
+            continue
+        struct.base_classes = [
+            (
+                {**base, "type": aliased_type(str(base["type"]), aliases)}
+                if isinstance(base, dict)
+                else aliased_type(base, aliases)
+            )
+            for base in struct.base_classes
+        ]
+
+
 class RecordTypes:
     """The declared types of a program's structures, functions and globals."""
 
     def __init__(self, program):
-        self.aliases = {
-            str(alias.name): str(alias.alias_type)
-            for alias in getattr(program, "typedefs", None) or []
-            if isinstance(alias, TypeAliasNode)
-        }
+        self.aliases = type_aliases(getattr(program, "typedefs", None))
         self.records = {}
         for struct in getattr(program, "structs", None) or []:
             if isinstance(struct, StructNode) and not isinstance(struct, EnumNode):
@@ -203,12 +237,7 @@ class RecordTypes:
 
     def resolved(self, text):
         """``text`` without qualifiers, and with a type alias replaced by what it names."""
-        text = type_words(text)
-        for _ in range(8):
-            if text not in self.aliases:
-                break
-            text = type_words(self.aliases[text])
-        return text
+        return aliased_type(text, self.aliases)
 
     def record_of(self, text):
         """The structure that a value of type ``text`` is, or ``None``; a specialization gives its template."""
@@ -223,6 +252,19 @@ class RecordTypes:
             if "<" in name and name.endswith(">") and base in self.records
             else None
         )
+
+    def is_mutable(self, record, name):
+        """Whether the member ``name`` of ``record`` is ``mutable``, so that a constant object can change it."""
+        for member in getattr(self.records.get(record), "members", None) or []:
+            if not isinstance(member, VariableNode):
+                continue
+            if str(member.name) == name:
+                return "mutable" in (member.qualifiers or ())
+            if str(member.name).startswith(ANONYMOUS_PREFIXES) and name in (
+                self.fields.get(held := self.record_of(member.vtype), ())
+            ):
+                return self.is_mutable(held, name)
+        return False
 
     def scope(self, function, owner=None):
         """The types of the names that the body of ``function`` can use, a member function's of ``owner`` too."""
@@ -294,7 +336,12 @@ class RecordTypes:
         if isinstance(node, ArrayAccessNode):
             return self.element(self.type_of(node.array, scope))
         if isinstance(node, TernaryOpNode):
-            return self.type_of(node.true_expr, scope)
+            left = self.type_of(node.true_expr, scope)
+            if null_pointer_constant(node.true_expr, left):
+                right = self.type_of(node.false_expr, scope)
+                if right and (right.endswith("*") or _ARRAY_SUFFIX.search(right)):
+                    return right
+            return left
         if isinstance(node, AssignmentNode):
             return self.type_of(node.left, scope)
         if isinstance(node, PostfixOpNode):
@@ -319,6 +366,8 @@ class RecordTypes:
         return None
 
     def _name_type(self, text, scope):
+        if text == "nullptr":
+            return "std::nullptr_t"
         number = _FLOAT.fullmatch(text)
         if number is not None:
             return "float" if number["suffix"] else "double"

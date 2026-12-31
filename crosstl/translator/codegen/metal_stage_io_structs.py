@@ -44,7 +44,8 @@ from .metal_array_copies import (
 )
 from .metal_grid_quads import metal_grid_quad_lane_requirements
 from .metal_imageblocks import metal_pixel_format_type, with_raster_order_group
-from .metal_library_structs import is_metal_library_struct
+from .metal_interpolation_qualifiers import is_integer_varying
+from .metal_library_structs import SWIFT_UI_LAYER, is_metal_library_struct
 from .metal_member_attributes import attach_member_attributes
 from .metal_nested_stage_io import collect_metal_nested_stage_io_member_lowerings
 from .metal_render_walks import names_identifier_class
@@ -53,6 +54,7 @@ from .metal_wave_extended import (
     metal_subgroup_lane_mask_expression,
     metal_wave_extension_lane_requirements,
 )
+from .signed_input_reads import SIGNED_INPUTS, signed_input_read
 
 
 class MetalStageIOStructMixin:
@@ -148,6 +150,9 @@ class MetalStageIOStructMixin:
         if is_metal_library_struct(node):
             # <metal_stdlib> declares it; a second declaration is ambiguous.
             return None
+        if node.name == SWIFT_UI_LAYER and self.takes_swift_ui_layers:
+            alias = f"using {node.name} = SwiftUI::Layer;\n"
+            return {"name": node.name, "dependencies": set(), "code": alias}
         if node.name in self.glsl_buffer_block_struct_names:
             code = self.glsl_buffer_block_diagnostic("Metal", node.name, None, None)
             code += self.unsupported_glsl_buffer_block_struct_placeholder(
@@ -182,10 +187,6 @@ class MetalStageIOStructMixin:
                 member,
                 default_member_semantics,
                 node.name,
-                preserve_native_narrow_storage=(
-                    alignment is not None
-                    or node.name not in self.metal_stage_io_struct_names
-                ),
             )
             if is_union and self.metal_union_layout_attribute(member, "volatile"):
                 member_code = f"    volatile {member_code.lstrip()}"
@@ -362,7 +363,7 @@ class MetalStageIOStructMixin:
         )
 
     def generate_struct_constructor_argument(self, expr, field_type):
-        """Convert promoted narrow values back to the aggregate's physical field type."""
+        """The value of a field of a narrow integer type, which braces do not convert to, or ``None`` for others."""
         array_initializer = generate_metal_array_initializer(self, expr, field_type)
         if array_initializer is not None:
             return array_initializer
@@ -371,8 +372,8 @@ class MetalStageIOStructMixin:
         if expr is None and (array_suffix or base_type in self.structs_by_name):
             # A type name with a size is no constructor in Metal.
             return "{}"
-        native = self.metal_native_narrow_bitcast_storage_type(base_type)
-        if native is None or not re.fullmatch(r"(?:u?char|u?short)[234]?", native):
+        native = self.metal_narrow_integer_type(base_type)
+        if native is None:
             return None
         if expr is None:
             return f"{native}(0)"
@@ -527,6 +528,19 @@ class MetalStageIOStructMixin:
         )
         return metal_varying_attribute(self, member, semantic, offset=offset)
 
+    def metal_member_interpolation_attribute(self, member, semantic_attr, struct_name):
+        """How a varying is interpolated. An integer is not, also where HLSL leaves out ``nointerpolation``."""
+        attribute = self.metal_interpolation_attribute_suffix(member)
+        if attribute or not self.metal_is_varying_struct(struct_name):
+            return attribute
+        if struct_name in getattr(self, "metal_mesh_primitive_struct_names", ()):
+            return attribute
+        if "[[user(" in semantic_attr and is_integer_varying(
+            self.map_type(self.struct_member_raw_type(member))
+        ):
+            return " [[flat]]"
+        return attribute
+
     def metal_member_semantic_attribute(
         self, member, semantic, struct_name, default_member_semantics
     ):
@@ -557,7 +571,6 @@ class MetalStageIOStructMixin:
         member,
         default_member_semantics,
         struct_name=None,
-        preserve_native_narrow_storage=False,
     ):
         static_declaration = self.metal_static_struct_member_declaration(member)
         if static_declaration is not None:
@@ -580,6 +593,10 @@ class MetalStageIOStructMixin:
                 )
                 if semantic_attr is None:
                     semantic_attr = self.map_semantic(semantic) if semantic else ""
+                elif not interpolation_attr:
+                    interpolation_attr = self.metal_member_interpolation_attribute(
+                        member, semantic_attr, struct_name
+                    )
                 code += (
                     f"    {field_type} {field_name}{semantic_attr}"
                     f"{interpolation_attr};\n"
@@ -599,7 +616,9 @@ class MetalStageIOStructMixin:
                 semantic_attr = self.metal_member_semantic_attribute(
                     member, semantic, struct_name, default_member_semantics
                 )
-                interpolation_attr = self.metal_interpolation_attribute_suffix(member)
+                interpolation_attr = self.metal_member_interpolation_attribute(
+                    member, semantic_attr, struct_name
+                )
                 declaration = attach_member_attributes(
                     resource_array_declaration, member.name, abi_attr
                 )
@@ -616,10 +635,10 @@ class MetalStageIOStructMixin:
             semantic_attr = self.metal_member_semantic_attribute(
                 member, semantic, struct_name, default_member_semantics
             )
-            interpolation_attr = self.metal_interpolation_attribute_suffix(member)
+            interpolation_attr = self.metal_member_interpolation_attribute(
+                member, semantic_attr, struct_name
+            )
             mapped_type = self.map_type(element_type)
-            if preserve_native_narrow_storage:
-                mapped_type = self.metal_struct_storage_type(element_type)
             mapped_type = self.metal_packed_storage_type(member, mapped_type)
             dependencies.update(self.metal_struct_type_dependencies(mapped_type))
             if member.size:
@@ -645,7 +664,9 @@ class MetalStageIOStructMixin:
         semantic_attr = self.metal_member_semantic_attribute(
             member, semantic, struct_name, default_member_semantics
         )
-        interpolation_attr = self.metal_interpolation_attribute_suffix(member)
+        interpolation_attr = self.metal_member_interpolation_attribute(
+            member, semantic_attr, struct_name
+        )
 
         if hasattr(member, "member_type"):
             if self.is_array_type_node(member.member_type):
@@ -682,8 +703,6 @@ class MetalStageIOStructMixin:
             if str(type(member.member_type)).find("ArrayType") != -1:
                 member_type_str = self.convert_type_node_to_string(member.member_type)
                 member_type = self.map_type(member_type_str)
-                if preserve_native_narrow_storage:
-                    member_type = self.metal_struct_storage_type(member_type_str)
                 member_type = self.metal_packed_storage_type(member, member_type)
                 dependencies.update(self.metal_struct_type_dependencies(member_type))
                 declaration = format_c_style_array_declaration(member_type, member.name)
@@ -729,10 +748,6 @@ class MetalStageIOStructMixin:
         else:
             member_type = "float"
 
-        if preserve_native_narrow_storage:
-            raw_type = self.struct_member_raw_type(member)
-            if self.metal_native_narrow_bitcast_storage_type(raw_type) is not None:
-                member_type = self.metal_struct_storage_type(raw_type)
         member_type = self.metal_packed_storage_type(member, member_type)
         if member.name in self.metal_signed_builtin_members.get(struct_name, ()):
             member_type = "uint"
@@ -1085,10 +1100,7 @@ class MetalStageIOStructMixin:
         parameter = self.current_metal_graphics_builtin_parameter_names.get(name)
         if parameter is None:
             return None
-        if name == "gl_ViewIndex":
-            # GLSL's view index is an int; Metal's amplification_id is a uint.
-            return f"int({parameter})"
-        return parameter
+        return signed_input_read(parameter) if name in SIGNED_INPUTS else parameter
 
     def metal_builtin_expression_name(self, name):
         graphics_name = self.metal_graphics_builtin_expression_name(name)
@@ -1112,9 +1124,7 @@ class MetalStageIOStructMixin:
             or name not in self.current_metal_graphics_builtin_parameter_names
         ):
             return None
-        if name in ("gl_VertexIndex", "gl_InstanceIndex"):
-            return "uint"
-        if name == "gl_ViewIndex":
+        if name in SIGNED_INPUTS:
             return "int"
         if name == "gl_FragCoord":
             return "float4"
@@ -1272,43 +1282,39 @@ class MetalStageIOStructMixin:
         return stage_parameters
 
     def validate_compute_builtin_parameter_types(self, parameters):
-        # Metal allows the positional / dimension compute builtins to be declared
-        # as a scalar `uint`, `uint2`, or `uint3` (the driver fills the requested
-        # component count). See Apple's "Creating threads and threadgroups" guide,
-        # which uses the uint2 form. Restricting these to uint3 rejected valid MLX
-        # reduction kernels (softmax/rms_norm/layer_norm/... use scalar `uint`).
-        positional_builtin_types = ("uint", "uint2", "uint3")
+        # Metal fills as many components of a position or size as the parameter
+        # has: MLX's reductions take a scalar ``uint``, Apple's guide "Creating
+        # threads and threadgroups" a ``uint2``. Each built-in may also be 16 bits wide.
+        index_builtin_types = ("uint", "ushort")
+        positional_builtin_types = ("uint", "uint2", "uint3") + (
+            "ushort",
+            "ushort2",
+            "ushort3",
+        )
         expected_types = {
             "thread_position_in_grid": positional_builtin_types,
             "thread_position_in_threadgroup": positional_builtin_types,
             "threadgroup_position_in_grid": positional_builtin_types,
-            "thread_index_in_threadgroup": "uint",
-            "quadgroup_index_in_threadgroup": "uint",
-            "thread_index_in_quadgroup": "uint",
+            "thread_index_in_threadgroup": index_builtin_types,
+            "quadgroup_index_in_threadgroup": index_builtin_types,
+            "thread_index_in_quadgroup": index_builtin_types,
             "threads_per_threadgroup": positional_builtin_types,
             "threadgroups_per_grid": positional_builtin_types,
-            "thread_index_in_simdgroup": "uint",
-            "threads_per_simdgroup": "uint",
-            "simdgroup_index_in_threadgroup": "uint",
-            "simdgroups_per_threadgroup": "uint",
+            "thread_index_in_simdgroup": index_builtin_types,
+            "threads_per_simdgroup": index_builtin_types,
+            "simdgroup_index_in_threadgroup": index_builtin_types,
+            "simdgroups_per_threadgroup": index_builtin_types,
         }
         for parameter in parameters or []:
             semantic = self.semantic_from_node(parameter)
             metal_semantic = self.canonical_metal_semantic(semantic)
-            expected_type = expected_types.get(metal_semantic)
-            if expected_type is None:
+            expected_values = expected_types.get(metal_semantic)
+            if expected_values is None:
                 continue
             actual_type = self.map_type(self.parameter_raw_type(parameter))
-            expected_values = (
-                expected_type if isinstance(expected_type, tuple) else (expected_type,)
-            )
             if actual_type not in expected_values:
                 name = getattr(parameter, "name", "<anonymous>")
-                expected_label = (
-                    expected_values[0]
-                    if len(expected_values) == 1
-                    else "one of " + ", ".join(expected_values)
-                )
+                expected_label = "one of " + ", ".join(expected_values)
                 raise MetalRefusal(
                     f"Metal compute semantic '{semantic}' maps to "
                     f"'{metal_semantic}' and requires parameter '{name}' to "

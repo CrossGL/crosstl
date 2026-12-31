@@ -52,7 +52,8 @@ def capture(driver, identity, job):
     if _version(gl) < (4, 6) or _version(glsl) < (4, 60):
         return {"unrun": f"needs OpenGL 4.6 and GLSL 4.60, found {version}"}
     source = job["glsl_pocl"]
-    if not vulkan_to_opencl._layout(source):
+    name = job.get("feature")
+    if not name or not vulkan_to_opencl._layout(source, name):
         return {"unrun": "unverified desktop GLSL layout"}
     linked = driver.link(linking.SHADER_TYPES["compute"], source)
     if linked["status"] != "linked":
@@ -66,7 +67,7 @@ def capture(driver, identity, job):
         import numpy as np
     except ImportError as error:
         return {"unrun": str(error)}
-    inputs, initial = shared._inputs(opencl_from_gles._inputs(source), job["feature"])
+    inputs, initial = shared._inputs(opencl_from_gles._inputs(source), name)
     try:
         context = moderngl.get_context()
         if context.info.get("GL_VERSION") != gl or context.info.get(
@@ -86,7 +87,7 @@ def capture(driver, identity, job):
     words = np.frombuffer(data, np.uint32)
     if words.size != initial.size:
         return {"unrun": "incomplete desktop GLSL readback"}
-    n = execution.THREADS
+    n = shared._count(name)
     if changed or not np.array_equal(words[n:], initial[n:]):
         return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
     return {"version": version, "words": words[:n].tolist()}

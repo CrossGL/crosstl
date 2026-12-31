@@ -15,7 +15,7 @@ program (:func:`explicit_specialization_refusals`).
 
 from __future__ import annotations
 
-from .ast import FunctionNode, IdentifierNode, LiteralNode
+from .ast import FunctionNode, IdentifierNode, LiteralNode, UnaryOpNode
 from .refusals import CrossGLSyntaxError
 
 __all__ = [
@@ -36,6 +36,9 @@ def _argument_text(argument):
         return str(argument.name)
     if isinstance(argument, LiteralNode):
         return str(argument.value)
+    if isinstance(argument, UnaryOpNode) and argument.op == "-":
+        operand = _argument_text(argument.operand)
+        return None if operand is None else f"-{operand}"
     name = getattr(argument, "name", None)
     return str(name) if name is not None else None
 

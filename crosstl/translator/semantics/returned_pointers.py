@@ -18,7 +18,8 @@ effect that would happen more or less than once. A function that no call names a
 
 ``thread float& at(thread float* p, int i) { return p[i]; }`` returns a reference, which CrossGL writes as the value
 type. Its calls are replaced as well when one of them is written to (``at(p, 2) = 5.0;``), for every target: the value
-a call returns cannot be assigned. A written call that has to stay is refused.
+a call returns cannot be assigned. A function that returns one of its references, ``return a > b ? a : b;``, makes a
+write to the choice, see :mod:`.conditional_places`. A written call that has to stay is refused.
 """
 
 from __future__ import annotations
@@ -28,10 +29,19 @@ from collections import Counter
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_input_reads import stage_entries
-from .hub_types import call_name, iter_functions, type_from_node
+from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .opaque_structs import _is_opaque
 from .returned_offsets import return_offsets
-from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .rewrite import (
+    call,
+    child_slots,
+    child_values,
+    clone,
+    get_child,
+    is_pure,
+    iter_subtree_nodes,
+    set_child,
+)
 from .scoped_walk import program_stages
 
 __all__ = [
@@ -64,6 +74,8 @@ TARGETS = frozenset(
 _CARRYING = frozenset({"cgl", "crossgl"})
 # Accessors that call accessors are resolved this deep; a deeper chain is a recursion.
 _DEPTH = 16
+# Null pointers are names without a declaration.
+_NULL = ("nullptr", "NULL")
 # A choice written out in place of a call names at most this many variables.
 _LONGEST = 64
 
@@ -79,21 +91,26 @@ def inline_pointer_functions(program, target) -> int:
     target = str(target or "").lower()
     if target in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
-    accessors = _accessors(program, target in TARGETS)
+    written, addressed, shared = _call_places(program)
+    accessors = _accessors(program, target in TARGETS, written | addressed, shared)
     replaced = _inline_all(program, accessors) if accessors else 0
-    if target in TARGETS and any(entry for _, entry, _, _ in stage_entries(program)):
-        # A header's functions that this program does not call are no reason to refuse it.
-        _drop_uncalled(
-            program,
-            [
-                function
-                for function in iter_functions(program)
-                if isinstance(function.return_type, A.PointerType)
-            ],
-        )
+    pointers = []
     if target in TARGETS:
-        replaced += return_offsets(program)
-    _refuse_written_calls(program, target)
+        pointers = [
+            function
+            for function in iter_functions(program)
+            if isinstance(function.return_type, A.PointerType)
+        ]
+        if pointers:
+            if any(entry for _, entry, _, _ in stage_entries(program)):
+                # An unused function from a header is no reason to refuse the program.
+                _drop_uncalled(program, pointers)
+            replaced += return_offsets(program)
+    # Even dropping a function can remove the only offending write. Reuse
+    # the initial scan only while the functions and their bodies are unchanged.
+    if replaced or pointers:
+        written, _, _ = _call_places(program)
+    _refuse_written_calls(program, target, written)
     return replaced
 
 
@@ -129,92 +146,108 @@ def _inline_all(program, accessors, *, drop_unused=False):
     return replaced
 
 
-def _accessors(program, returns_pointers):
+def _accessors(program, returns_pointers, written, shared):
     """Name -> ``(function, returned expression)`` for the functions whose calls can be replaced."""
     named = {}
     for function in iter_functions(program):
         named.setdefault(function.name, []).append(function)
     accessors = {}
-    written = set()
-    for function in iter_functions(program):
-        _written_calls(function, written)
-    shared = _shared_names(program)
     for name, functions in named.items():
         function = functions[0]
         pointer = isinstance(function.return_type, (A.PointerType, A.ReferenceType))
-        if len(functions) == 1 and (
-            (pointer and returns_pointers)
-            or (
-                not pointer
-                and name in written
-                and _is_place(_returned(function, shared))
-            )
-        ):
-            value = _returned(function, shared, pointer)
-            if value is not None:
-                accessors[name] = (function, value)
+        if len(functions) > 1 or not (returns_pointers if pointer else name in written):
+            continue
+        value = _returned(function, shared, chooses=True)
+        if value is not None and (pointer or _is_place(value, function)):
+            accessors[name] = (function, value)
     return accessors
 
 
-def _written_calls(node, found, ignored=()):
-    """Add the names of the functions whose calls ``node`` assigns, steps or takes the address of."""
-    target = None
-    if isinstance(node, A.AssignmentNode):
-        target = node.target
-    elif isinstance(node, A.UnaryOpNode) and (
-        node.operator in ("++", "--", "&") and node.operator not in ignored
-    ):
-        target = node.operand
-    while isinstance(target, (A.MemberAccessNode, A.ArrayAccessNode)):
-        target = (
-            target.object_expr
-            if isinstance(target, A.MemberAccessNode)
-            else target.array_expr
+def _record_call(place, found):
+    while isinstance(place, (A.MemberAccessNode, A.ArrayAccessNode)):
+        place = (
+            place.object_expr
+            if isinstance(place, A.MemberAccessNode)
+            else place.array_expr
         )
-    if isinstance(target, A.FunctionCallNode):
-        found.add(call_name(target))
-    for field, key in child_slots(node):
-        _written_calls(get_child(node, field, key), found, ignored)
+    if isinstance(place, A.FunctionCallNode):
+        found.add(call_name(place))
 
 
-def _refuse_written_calls(program, target):
-    """Refuse an assignment to a call of a function that returns a number, a vector or a matrix."""
-    written = set()
+def _call_places(program):
+    """Find calls used as places and unshadowed globals in one pass over each body.
+
+    Taking an address can require inlining an accessor. On its own it
+    does not make a call an invalid assignment target.
+    """
+    shared = {variable.name for variable in program.global_variables or []}
+    changing = {}
+    for function in iter_functions(program):
+        for position, parameter in enumerate(function.parameters or []):
+            shared.discard(parameter.name)
+            if "inout" in (getattr(parameter, "qualifiers", None) or []):
+                changing.setdefault(function.name, set()).add(position)
+    written, addressed = set(), set()
+    for function in iter_functions(program):
+        for child in child_values(function):
+            in_body = child is function.body
+            for node in iter_subtree_nodes(child):
+                if isinstance(node, A.AssignmentNode):
+                    _record_call(node.target, written)
+                elif isinstance(node, A.UnaryOpNode):
+                    if node.operator in ("++", "--"):
+                        _record_call(node.operand, written)
+                    elif node.operator == "&":
+                        _record_call(node.operand, addressed)
+                elif in_body and isinstance(node, A.VariableNode):
+                    shared.discard(node.name)
+                    if isinstance(node.var_type, A.ReferenceType):
+                        _record_call(node.initial_value, written)
+                elif in_body and changing and isinstance(node, A.FunctionCallNode):
+                    arguments = node.arguments or []
+                    for position in changing.get(call_name(node), ()):
+                        if position < len(arguments):
+                            _record_call(arguments[position], written)
+    return written, addressed, shared
+
+
+def _refuse_written_calls(program, target, written):
+    """Refuse an assignment to a call of a function that returns a number, a vector, a matrix or a structure."""
+    if not written:
+        return
     functions = {}
     for function in iter_functions(program):
-        _written_calls(function, written, ("&",))
         functions.setdefault(function.name, []).append(function)
+    structures = {struct.name for struct in iter_structs(program)}
     for name in sorted(written & set(functions)):
-        if all(type_from_node(f.return_type) is not None for f in functions[name]):
+        if all(
+            type_from_node(f.return_type) is not None
+            or getattr(f.return_type, "name", None) in structures
+            for f in functions[name]
+        ):
             raise WrittenCallError(
-                f"the value {name}() returns is assigned, and {name} is not a function that only returns an element or "
+                f"the value {name}() returns is changed, and {name} is not a function that only returns an element or "
                 "a member of what its parameters refer to; write through the parameter instead",
                 target=target,
             )
 
 
-def _is_place(value):
-    """Whether ``value`` is an element, a member or what a pointer points at, and so can be assigned."""
+def _is_place(value, function):
+    """Whether ``value`` can be assigned: a reference parameter, an element, a member, what a pointer points at, or a
+    choice of such."""
+    if isinstance(value, A.TernaryOpNode):
+        return all(
+            _is_place(side, function) for side in (value.true_expr, value.false_expr)
+        )
+    if isinstance(value, A.IdentifierNode):
+        return any(
+            parameter.name == value.name
+            and "inout" in (getattr(parameter, "qualifiers", None) or [])
+            for parameter in function.parameters or []
+        )
     return isinstance(value, (A.ArrayAccessNode, A.MemberAccessNode)) or (
         isinstance(value, A.UnaryOpNode) and value.operator == "*"
     )
-
-
-def _shared_names(program):
-    """The variables outside functions whose names mean the same in every function."""
-    local = set()
-    for function in iter_functions(program):
-        local.update(parameter.name for parameter in function.parameters or [])
-        if function.body is not None:
-            _declared_names(function.body, local)
-    return {variable.name for variable in program.global_variables or []} - local
-
-
-def _declared_names(node, found):
-    if isinstance(node, A.VariableNode):
-        found.add(node.name)
-    for field, key in child_slots(node):
-        _declared_names(get_child(node, field, key), found)
 
 
 def _returned(function, shared=frozenset(), chooses=False):
@@ -225,7 +258,7 @@ def _returned(function, shared=frozenset(), chooses=False):
     """
     if getattr(function, "generic_params", None):
         return None
-    known = dict.fromkeys(shared)
+    known = dict.fromkeys([*shared, *_NULL])
     known.update((parameter.name, None) for parameter in function.parameters or [])
     value = _value_of(getattr(function, "body", None), known, chooses)
     if value is None or len(_identifiers(A.ReturnNode(value))) > _LONGEST:

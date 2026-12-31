@@ -13,7 +13,6 @@ import pytest
 from crosstl.translator import parse
 from crosstl.translator.codegen.GLSL_codegen import (
     GLSLCodeGen,
-    OpenGLFloatingRemainderError,
 )
 from crosstl.translator.codegen.webgl_codegen import WebGLCodeGen
 
@@ -102,11 +101,8 @@ def test_desktop_output_keeps_the_binary32_remainder_helper(tmp_path):
     _validate(tmp_path, code, "comp")
 
 
-def test_es_output_refuses_the_binary64_remainder():
-    with pytest.raises(OpenGLFloatingRemainderError) as caught:
-        GLSLCodeGen(target_profile="gles").generate(parse(DOUBLE_COMPUTE))
-    assert caught.value.reason in {"unsupported-profile", "unsupported-operand-type"}
-    assert (
-        caught.value.project_diagnostic_code
-        == "project.translate.opengl-fmod-unrepresentable"
-    )
+def test_es_output_computes_the_binary64_remainder_in_integers(tmp_path):
+    code = GLSLCodeGen(target_profile="gles").generate(parse(DOUBLE_COMPUTE))
+    assert "cgl_double_fmod(values[1], values[2])" in code
+    assert "double " not in code
+    _validate(tmp_path, code, "comp")

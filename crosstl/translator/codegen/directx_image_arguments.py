@@ -32,6 +32,11 @@ from ..validation import (
     texture_query_lod_coordinate_argument_index,
     texture_sample_index_argument_index,
 )
+from ..wide_image_types import (
+    WIDE_FORMAT_SCALARS,
+    WIDE_IMAGE_SCALARS,
+    wide_image_kind,
+)
 from .directx_values import (
     DirectXContextualConversionError,
     DirectXMappedOverloadError,
@@ -762,7 +767,9 @@ class DirectXImageArgumentMixin:
         expected_label = self.hlsl_atomic_result_expected_label(
             self.current_expression_expected_type
         )
-        if expected_label is None:
+        if expected_label is None or expected_label == (
+            self.hlsl_storage_image_component_type(image_type)
+        ):
             return
         expected_kind = image_atomic_result_kind_mismatch(
             expected_label, component_kind
@@ -1254,6 +1261,9 @@ class DirectXImageArgumentMixin:
             self.expression_result_type(value_arg)
         ):
             return None
+        component_type = self.hlsl_storage_image_component_type(image_type)
+        if component_type in WIDE_IMAGE_SCALARS.values():
+            return component_type
         if image_format:
             return image_format_component_kind(image_format)
         component_kind = self.hlsl_storage_image_component_kind(image_type)
@@ -1263,7 +1273,15 @@ class DirectXImageArgumentMixin:
 
     def image_load_result_type(self, image_arg):
         # imageLoad yields four components whatever the format.
+        wide = WIDE_IMAGE_SCALARS.get(
+            wide_image_kind(
+                self.type_name_string(self.expression_result_type(image_arg))
+            )
+        )
         image_format = self.image_resource_format(image_arg)
+        wide = wide or WIDE_FORMAT_SCALARS.get(image_format)
+        if wide is not None:
+            return f"{wide}4"
         if image_format:
             component_kind = image_format_component_kind(image_format)
         else:

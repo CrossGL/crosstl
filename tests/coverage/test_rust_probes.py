@@ -301,6 +301,31 @@ def test_rust_mesh_and_task_probes_compile_for_vulkan_1_2(monkeypatch):
     [
         ("geometry", rustgpu.GEOMETRY_CORE, ["-Ctarget-feature=+Geometry"]),
         (
+            "mesh",
+            rustgpu.MESH_CORE,
+            ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],
+        ),
+        (
+            "task",
+            rustgpu.TASK_CORE,
+            ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],
+        ),
+        (
+            "mesh",
+            rustgpu.MESH_POINTS_LINES,
+            ["-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader"],
+        ),
+        (
+            "tessellation-control",
+            rustgpu.CONTROL_CORE,
+            [
+                "-Ctarget-feature=+Tessellation",
+                "-Copt-level=1",
+                "-Clto=off",
+                "-Ccodegen-units=1",
+            ],
+        ),
+        (
             "tessellation-evaluation",
             rustgpu.EVALUATION_CORE,
             [
@@ -333,13 +358,17 @@ def test_graphics_profiles_check_the_exact_compiler_output(
         "tessellation-control",
         "geometry",
         "tessellation-evaluation",
+        "task",
+        "mesh",
     ):
         if other != stage:
             assert not validators.compile_rust(other, profile, [], ".").accepted
     result = validators.compile_rust(stage, profile, ["input.rs"], ".")
+    target = rustgpu.MESH_TARGET if stage in ("mesh", "task") else rustgpu.TARGET
+    environment = "vulkan1.2" if stage in ("mesh", "task") else "vulkan1.1"
     assert calls == [
-        [rustgpu.TARGET, *flags, "input.rs"],
-        ["spirv-val", "--target-env", "vulkan1.1", "probe.spv"],
+        [target, *flags, "input.rs"],
+        ["spirv-val", "--target-env", environment, "probe.spv"],
     ]
     assert not result.accepted and result.log == "rejected module"
 

@@ -1,0 +1,1 @@
+- Constants that a Metal module computes from booleans and numbers (`constant bool BLENDS = MODE != OTHER || MODE;`, `1 + BLENDS`) are converted in WGSL, SPIR-V and Slang output, also those of function constants.

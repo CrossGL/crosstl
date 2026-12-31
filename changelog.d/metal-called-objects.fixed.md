@@ -1,0 +1,1 @@
+- Metal function objects can be called where they are made: `Scale{k}(x)`, `make(k)(x)`, `scale.more()(x)` and `make(k).operator()(x)`. They were refused.

@@ -7,16 +7,19 @@ Mojo have no swizzles or matrices.
 from __future__ import annotations
 
 from .base import ABSENT, Template
-from .family import C_FAMILY
+from .family import C_FAMILY, INDEXED_COLUMN
 
 _NESTED_BODY = C_FAMILY["nested-struct"].body
+_LET_COLUMN = INDEXED_COLUMN.replace("bool ", "let ")
 
 # HLSL fills a matrix from scalars by rows, so float2x2(f, 2.0, 1.0, 3.0) is CrossGL's mat2(f, 1.0, 2.0, 3.0), and
 # CrossGL's column k is the k-th element of each HLSL row.
 HLSL = {
     "matrix-indexing": Template(
         "float f = float(iin[i]);\nfloat2x2 m = float2x2(f, 2.0, 1.0, 3.0);\nint k = iin[i] & 1;\n"
-        "float2 c = float2(m[0][k], m[1][k]);\noutp[i] = m[0][1] * 100.0 + m[1].x * 10.0 + c.x + 0.5 * c.y;"
+        "float2 c = float2(m[0][k], m[1][k]);\n"
+        f"{INDEXED_COLUMN}\n"
+        "outp[i] = intact ? m[0][1] * 100.0 + m[1].x * 10.0 + c.x + 0.5 * c.y : 256.0;"
     ),
 }
 
@@ -58,7 +61,8 @@ WGSL = {
     "swizzle-assignment": ABSENT,
     "matrix-indexing": Template(
         "let f = f32(iin[i]);\nvar m = mat2x2<f32>(f, 1.0, 2.0, 3.0);\nlet c = m[iin[i] & 1];\n"
-        "outp[i] = m[1][0] * 100.0 + m[0].y * 10.0 + c.x + 0.5 * c.y;"
+        f"{_LET_COLUMN}\n"
+        "outp[i] = select(256.0, m[1][0] * 100.0 + m[0].y * 10.0 + c.x + 0.5 * c.y, intact);"
     ),
 }
 
@@ -78,7 +82,8 @@ RUST = {
     "matrix-indexing": Template(
         "let f = iin[i] as f32;\nlet m = $mat2::from_cols($vec2::new(f, 1.0), $vec2::new(2.0, 3.0));\n"
         "let c = m.col((iin[i] & 1) as usize);\n"
-        "outp[i] = m.col(1).x * 100.0 + m.col(0).y * 10.0 + c.x + 0.5 * c.y;"
+        f"{_LET_COLUMN}\n"
+        "outp[i] = if intact { m.col(1).x * 100.0 + m.col(0).y * 10.0 + c.x + 0.5 * c.y } else { 256.0 };"
     ),
 }
 

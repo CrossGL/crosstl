@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..entry_names import entry_name
 from .aggregate_equality import (
     AggregateEqualityOperandError,
     AggregateEqualityUnsupportedError,
@@ -40,7 +41,6 @@ from .fragment_colour_outputs import (
     FragmentColourOutputUnsupportedError,
     name_fragment_colour_outputs,
 )
-from .fragment_rate_barycentrics import MetalBarycentricsUnsupportedError
 from .geometry_streams import GeometryStreamUnsupportedError
 from .glsl_mesh_stages import GlslMeshStageUnsupportedError
 from .half import HalfFloatUnsupportedError, legalize_half_floats
@@ -71,7 +71,7 @@ from .nested_stage_interfaces import NestedStageInterfaceError
 from .opaque_structs import OpaqueStructUnsupportedError, legalize_opaque_struct_members
 from .packed_members import PackedMemberLayoutError
 from .partitioned_waves import PartitionedWaveUnsupportedError
-from .passes import GROUPS
+from .passes import GROUPS, stages
 from .portable_math import PortableMathError
 from .powi_helpers import PowiUnsupportedError
 from .program_words import ProgramWords, program_words
@@ -190,7 +190,6 @@ __all__ = [
     "IntersectionResultUnsupportedError",
     "IntrinsicOverloadAmbiguousError",
     "LocalStructUnsupportedError",
-    "MetalBarycentricsUnsupportedError",
     "MetalRayDispatchUnsupportedError",
     "MetalRuntimeTypeUnsupportedError",
     "NarrowIntegerUnsupportedError",
@@ -301,7 +300,9 @@ def check_crossgl_program(program, *, target="cgl") -> None:
     check_values(program, report)
 
 
-def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
+def apply_rule_carrying(
+    program, source, target, entry_point=None, *, word_retry=None
+) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
     The passes run in the groups of :mod:`.passes`; each describes itself in its own module. The AST is rewritten in
@@ -310,12 +311,22 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     construct, and so on. The report's JSON form is also stored in ``program.annotations["rule_carrying"]``.
     ``entry_point`` names the entry a translation selects, or the sequence of entries it writes one artifact each
     for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
+    A batch may pass a :class:`.word_view_fallback.WordViewRetry` as ``word_retry`` to retain the result of the groups
+    shared between its typed and word-backed layouts.
     """
     report = _report(program, source, target)
+    entry_point = entry_name(program, entry_point)
     annotations = getattr(program, "annotations", None)
     if isinstance(annotations, dict) and report.source:
         annotations[KEEPS_NARROW_TYPES] = report.source not in PROMOTING_SOURCES
-    for group in GROUPS:
+    return _carry_groups(program, report, entry_point, GROUPS, word_retry)
+
+
+def _carry_groups(program, report, entry_point, groups, word_retry=None):
+    for group in groups:
+        # The stage group is the first to read a requested word layout.
+        if word_retry is not None and group is stages:
+            word_retry.remember(program, report, entry_point)
         group.run(program, report, entry_point)
     # A pass can have replaced them.
     annotations = getattr(program, "annotations", None)

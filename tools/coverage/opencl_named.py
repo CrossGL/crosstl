@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from . import gles_from_opencl as shared
+from . import scalar_operators
 
 _DX = (
     "[numthreads(1, 1, 1)]\n"
@@ -47,7 +48,10 @@ _RUST_VECTOR = re.compile(
     r"    let k = \(iin\[i\] & 3\) as usize;\n"
     r"    v = unsafe \{ vector_insert_dynamic\(v, k, fin\[i\]\) \};\n"
     r"    outp\[i\] = unsafe \{ vector_extract_dynamic\(v, k\) \} \* [0-9.]+ \+ "
-    r"unsafe \{ vector_extract_dynamic\(v, \(k \+ 1\) & 3\) \} \* [0-9.]+ \+ v\.x;\n\}\n"
+    r"unsafe \{ vector_extract_dynamic\(v, \(k \+ 1\) & 3\) \} \* [0-9.]+ \+ v\.x;\n"
+    r"(?:    if \(k != 0 && v\.x != 1\.0\) \|\| \(k != 1 && v\.y != 2\.0\)\n"
+    r"        \|\| \(k != 2 && v\.z != 4\.0\) \|\| \(k != 3 && v\.w != 8\.0\) \{\n"
+    r"        outp\[i\] = 1024\.0;\n    \}\n)?\}\n"
 )
 _RUST_KERNEL = "__kernel __attribute__((reqd_work_group_size(1, 1, 1))) void probe"
 _INPUTS = (["fin"], ["iin"], ["fin", "iin"])
@@ -120,8 +124,9 @@ def _rust_inputs(source):
     return []
 
 
-def inputs(language, source):
+def inputs(language, source, name=""):
     """Verify the raw declarations, entry and access pattern before allocating buffers."""
+    source = scalar_operators.block_stores(source, name, unsuffixed=language == "rust")
     if language == "rust":
         return _rust_inputs(source)
     if language not in _ENTRY:
@@ -140,7 +145,7 @@ def inputs(language, source):
     return []
 
 
-def bounded(source, names, *, language):
+def bounded(source, names, *, language, name=""):
     """The translated arguments preserve variable names in positional order."""
     from . import opencl_from_gles as cl
 
@@ -164,4 +169,7 @@ def bounded(source, names, *, language):
     else:
         signature += re.escape(_GLOBAL_ID)
     match = re.match(signature, kernel)
-    return bool(entry and match and _private(helpers, kernel[match.end() :], _TARGET))
+    if not entry or not match:
+        return False
+    body = scalar_operators.block_stores(kernel[match.end() :], name, unsuffixed=rust)
+    return _private(helpers, body, _TARGET)

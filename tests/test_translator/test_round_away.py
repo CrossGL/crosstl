@@ -12,7 +12,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import RuleInexpressibleError
 from crosstl.translator.semantics.rule_table import (
     HELPERS,
     ROUND_AWAY,
@@ -125,16 +124,15 @@ def test_a_binary64_operand_calls_the_binary64_helper(tmp_path):
     assert "round(a[i])" in translate(tmp_path, source, ".cu", "cuda")
 
 
-def test_a_binary64_operand_without_a_helper_is_refused(tmp_path):
+def test_a_binary64_sine_calls_the_binary64_helper(tmp_path):
     source = """__global__ void k(const double *a, double *o) {
     unsigned int i = threadIdx.x;
     o[i] = sin(a[i]);
 }
 """
-    # Metal has no binary64 type; DirectX, OpenGL and Vulkan call the binary64 helper of libm_binary64 instead.
-    with pytest.raises(RuleInexpressibleError, match="binary32"):
-        translate(tmp_path, source, ".cu", "metal")
-    assert "cgl_rule_libm64_sin(" in translate(tmp_path, source, ".cu", "directx")
+    # Metal has no binary64 type and computes it in integers.
+    for backend in ("directx", "metal"):
+        assert "cgl_rule_libm64_sin(" in translate(tmp_path, source, ".cu", backend)
     assert "sin(a[i])" in translate(tmp_path, source, ".cu", "cuda")
 
 

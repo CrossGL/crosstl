@@ -1,0 +1,1 @@
+WGSL lane queries, first-lane votes and dynamic quad reads now use the entry parameter shared with helper functions. This fixes undefined subgroup identifiers in shaders that also rotate values between lanes.

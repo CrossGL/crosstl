@@ -242,6 +242,43 @@ def test_a_bug_stays_open_while_one_of_its_features_is_untested():
     assert [a for a in actions if a.key.startswith("wrong/")] == []
 
 
+def test_unknown_outcomes_do_not_close_a_bug_or_drop_a_pending_feature():
+    # An older reader can still read the other probes in a report with a new outcome.
+    def measured(first, second):
+        error = "compiler rejected the output"
+        p = feature_entry("p", first, detail=error)
+        q = feature_entry(
+            "q", "untested" if second == "unknown" else second, detail=error
+        )
+        row = backend_row("hlsl", "input", [p, q])
+        if second == "unknown":
+            q["outcome"] = "unknown"
+            row["counts"].update(unknown=1, untested=0)
+        return coverage_report(row)
+
+    state = issues_after(issues.plan(measured("wrong", "wrong"), []))
+    (bug,) = (i for i in state if i.key.startswith("wrong/"))
+    pending = measured("supported", "unknown")
+    assert not issues.plan(pending, state)
+    assert not issues.plan(pending, [])
+
+    # Repeating the failure for p must retain the unverified q in the same issue.
+    mixed = measured("wrong", "unknown")
+    changes = issues.plan(mixed, state)
+    assert all(a.kind == "edit" for a in changes)
+    state = issues_after(changes, state)
+    (current,) = (i for i in state if i.key == bug.key)
+    assert current.number == bug.number
+    assert issues.FEATURES.format("p,q") in current.body
+    assert not issues.plan(mixed, state)
+    assert not issues.plan(pending, state)
+
+    good = measured("supported", "supported")
+    close = issues.plan(good, state)
+    assert kinds(close) == [("close", "tracking/hlsl/input"), ("close", bug.key)]
+    assert not issues.plan(good, issues_after(close, state))
+
+
 def _wrong(row_features):
     """An HLSL output row of wrong results, from ``(name, detail)`` pairs."""
     return coverage_report(

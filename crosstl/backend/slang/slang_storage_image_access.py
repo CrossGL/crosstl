@@ -8,6 +8,8 @@ image operations the HLSL importer writes:
 
 - a load becomes ``imageLoad`` narrowed to the declared element type, because
   CrossGL image loads return four components;
+- ``image[location, sample]`` names a sample of a multisampled texture, which
+  ``imageLoad`` and ``imageStore`` take behind the coordinate;
 - a store becomes ``imageStore`` of the value widened to four components with
   the texel fill (0, 0, 1); a compound store and an increment load the texel
   first, and a store to some components updates a loaded copy of the texel;
@@ -47,6 +49,7 @@ from ..common_ast import (
 from ..import_refusals import SlangImportRefused
 from ..storage_image_texels import storage_image_element_type
 from .slang_pointers import pointee
+from .SlangAst import ParenthesizedCommaNode
 
 __all__ = ["SlangStorageImageAccessMixin", "texel_element_shape"]
 
@@ -85,10 +88,10 @@ _FLOAT_BITWISE = {
 }
 
 _TEXEL_SCALAR = re.compile(
-    r"(?:(?:unorm|snorm)\s*)?(?P<scalar>float|half|int|uint|dword)(?P<count>[1-4]?)"
+    r"(?:(?:unorm|snorm)\s*)?(?P<scalar>float|half|u?int64_t|int|uint|dword)(?P<count>[1-4]?)"
 )
 _TEXEL_GENERIC = re.compile(
-    r"(?:(?:unorm|snorm)\s*)?vector\s*<\s*(?P<scalar>float|half|int|uint|dword)"
+    r"(?:(?:unorm|snorm)\s*)?vector\s*<\s*(?P<scalar>float|half|u?int64_t|int|uint|dword)"
     r"\s*,\s*(?P<count>[1-4])\s*>"
 )
 _SCALAR_FAMILY = {
@@ -97,10 +100,18 @@ _SCALAR_FAMILY = {
     "int": "int",
     "uint": "uint",
     "dword": "uint",
+    "int64_t": "int64_t",
+    "uint64_t": "uint64_t",
 }
-_VECTOR_PREFIX = {"float": "vec", "int": "ivec", "uint": "uvec"}
-_ZERO = {"float": "0.0", "int": "0", "uint": "0u"}
-_ONE = {"float": "1.0", "int": "1", "uint": "1u"}
+_VECTOR_PREFIX = {
+    "float": "vec",
+    "int": "ivec",
+    "uint": "uvec",
+    "int64_t": "i64vec",
+    "uint64_t": "u64vec",
+}
+_ZERO = {"float": "0.0", "int": "0", "uint": "0u", "int64_t": "0", "uint64_t": "0u"}
+_ONE = {"float": "1.0", "int": "1", "uint": "1u", "int64_t": "1", "uint64_t": "1u"}
 _NARROWING = {1: ".x", 2: ".xy", 3: ".xyz", 4: ""}
 _INCREMENTS = {
     "POST_INCREMENT": ("+", "++"),
@@ -158,9 +169,15 @@ class SlangStorageImageAccessMixin:
 
     def storage_image_texel_shape(self, access, resource_type):
         """``(scalar family, count)`` of the texels ``access`` reaches; refuses unsupported ones."""
-        if self.is_multisample_resource_base(self.resource_type_base(resource_type)):
+        if self.is_multisample_resource_base(
+            self.resource_type_base(resource_type)
+        ) and not (
+            isinstance(access.index, ParenthesizedCommaNode)
+            and len(access.index.expressions) == 2
+        ):
             self.refuse_storage_image_texel(
-                access, "a multisampled storage texture has no texel subscript"
+                access,
+                "a texel of a multisampled storage texture is 'image[location, sample]'",
             )
         shape = texel_element_shape(storage_image_element_type(resource_type))
         if shape is None:
@@ -174,9 +191,15 @@ class SlangStorageImageAccessMixin:
         raise SlangImportRefused([f"Slang texel access on '{image}': {reason}"])
 
     def storage_image_access_parts(self, access, is_main):
+        """The image, and its coordinate with the sample of ``image[location, sample]``."""
         image = self.generate_expression(access.array, is_main)
-        coord = self.generate_expression(access.index, is_main)
-        return image, coord
+        index = access.index
+        parts = (
+            index.expressions if isinstance(index, ParenthesizedCommaNode) else [index]
+        )
+        return image, ", ".join(
+            self.generate_expression(part, is_main) for part in parts
+        )
 
     def generate_storage_image_texel_load(self, expr, is_main=False, narrow=True):
         """``imageLoad`` of a texel subscript, narrowed to the element type; ``None`` otherwise."""
@@ -301,6 +324,8 @@ class SlangStorageImageAccessMixin:
             parts = (expr.array, expr.index)
         elif isinstance(expr, TernaryOpNode):
             parts = (expr.condition, expr.true_expr, expr.false_expr)
+        elif isinstance(expr, ParenthesizedCommaNode):
+            parts = expr.expressions
         else:
             return False
         return all(self.texel_expression_side_effect_free(part) for part in parts)

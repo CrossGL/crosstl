@@ -44,6 +44,7 @@ from .parsing.struct_methods import CudaStructMethodMixin
 from .parsing.types import CudaTypeMixin
 from .parsing.variable_declarations import CudaVariableDeclarationMixin
 from .pragma_pack import PragmaPack
+from .record_types import resolve_aliased_bases
 from .template_type_names import TemplateTypeNames
 
 
@@ -469,6 +470,8 @@ class CudaParser(
                 self.parse_template_declaration()
             elif self.is_namespace_alias_start():
                 self.parse_namespace_alias()
+            elif self.current_token[0] == "NAMESPACE":
+                self.skip_namespace_header()
             elif self.is_type_alias_start():
                 aliases = self.parse_type_alias()
                 if isinstance(aliases, list):
@@ -547,6 +550,7 @@ class CudaParser(
                     self.namespace_scopes, steps, self.current_index, declarations
                 )
             )
+        resolve_aliased_bases([*structs, *typedefs])
         shader = ShaderNode(
             includes, functions, structs, global_variables, kernels, typedefs=typedefs
         )

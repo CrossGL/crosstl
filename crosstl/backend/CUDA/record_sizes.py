@@ -31,7 +31,7 @@ from .function_templates import template_parameters
 from .record_types import ANONYMOUS_PREFIXES, base_names, walk
 from .record_union_sizes import UnionQueries
 
-__all__ = ["Layouts", "fold_record_sizes", "operand_type"]
+__all__ = ["Layouts", "fold_record_sizes", "operand_type", "adjusted_parameter"]
 
 _LISTS = ("structs", "typedefs", "global_variables", "statements")
 _SIZE_CALLS = {"sizeof": 0, "alignof": 1, "__alignof": 1, "__alignof__": 1}
@@ -157,6 +157,8 @@ class Layouts:
     def layout(self, text, resolving=()):
         """``(size, alignment)`` in bytes of the type with the spelling ``text``, or ``None``."""
         text = " ".join(str(text or "").replace("&", " ").split())
+        if "(*)" in text:
+            return _POINTER
         extents = _EXTENTS.search(text)
         if extents is not None:
             element = self.layout(text[: extents.start()], resolving)
@@ -358,12 +360,24 @@ class Layouts:
         )
 
 
+def adjusted_parameter(text):
+    """The type of a parameter that is declared as ``text``: ``short *`` for ``short[3]`` ([dcl.fct]p5)."""
+    first = re.search(r"\[[^\[\]]*\]", text)
+    if first is None or "&" in text or "(" in text or "<" in text[: first.start()]:
+        return text
+    rest = text[first.end() :].strip()
+    return f"{text[: first.start()].strip()} {f'(*){rest}' if rest else '*'}"
+
+
 def operand_type(operand, layouts, types, function):
     """The type that ``sizeof(operand)`` measures: the operand itself, or the type of the expression."""
     if not isinstance(operand, str):
         return types.type_of(operand, function)
     declared = types.declared_type(operand.strip(), function)
     if declared is not None:
+        declaration = types.declaration(operand.strip(), function)
+        if any(declaration is item for item in function.params or []):
+            return adjusted_parameter(declared)
         return declared
     element = _ELEMENT.fullmatch(operand)
     if element is not None:
@@ -392,8 +406,14 @@ def fold_record_sizes(program, types, language="CUDA"):
         for item in getattr(program, name, None) or []
         if isinstance(item, FunctionNode)
     ]
+    for record in layouts.records.values():
+        for name in ("members", "methods", "static_methods", "constructors"):
+            for item in getattr(record, name, None) or []:
+                if isinstance(item, FunctionNode):
+                    functions.append(item)
     for function in functions:
         for node in walk(function.body):
+            types.place = node
             for field, value in list(vars(node).items()):
                 if isinstance(value, list):
                     for index, item in enumerate(value):
@@ -402,6 +422,7 @@ def fold_record_sizes(program, types, language="CUDA"):
                     setattr(
                         node, field, _folded(value, layouts, types, function, unions)
                     )
+    types.place = None
 
     # A local declaration can hide the SDK name for only part of a function.
     # Give the existing lexical sizeof resolver the outer typedef as well.

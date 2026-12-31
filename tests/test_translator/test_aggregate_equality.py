@@ -389,6 +389,14 @@ def test_only_build_copy_state_for_functions_with_a_candidate(monkeypatch):
     plain = program(PAIR, "outp[i] = next_value(outp[i]);", helpers)
     assert aggregate_calls.store_aggregate_calls(parse(plain), "directx") == 0
     assert not visits
+    nested = program(
+        PAIR,
+        "outp[i] = next_value(outp[i]) + 1.0 == outp[i] ? 1.0 : 2.0;",
+        helpers,
+    )
+    for target in ("vulkan", "directx", "slang"):
+        assert aggregate_calls.store_aggregate_calls(parse(nested), target) == 0
+        assert not visits
     comparison = program(
         PAIR,
         "Pair p; p.a = 1.0; p.b = 2.0; outp[i] = p != Pair(1.0, outp[i]++) ? 1.0 : 0.0;",
@@ -396,3 +404,50 @@ def test_only_build_copy_state_for_functions_with_a_candidate(monkeypatch):
     )
     assert aggregate_calls.store_aggregate_calls(parse(comparison), "directx") == 1
     assert visits == ["main"]
+
+
+@pytest.mark.parametrize("target", ["metal", "cuda", "hip", "opencl"])
+def test_copy_analysis_reads_stage_variables_once_per_pass(monkeypatch, target):
+    from crosstl.translator.semantics import aggregate_calls
+
+    visits = 0
+    stages = aggregate_calls.program_stages
+
+    def counted(shader):
+        nonlocal visits
+        visits += 1
+        return stages(shader)
+
+    helpers = "".join(
+        f"float helper{j}(float x) {{ return x + {j}.0; }}" for j in range(32)
+    )
+    source = program(
+        "struct Row { float cells[2]; }; Row rows[4];",
+        "float values[2]; values = rows[i++].cells;",
+        helpers,
+    )
+    shader = parse(source)
+    monkeypatch.setattr(aggregate_calls, "program_stages", counted)
+    assert aggregate_calls.store_aggregate_calls(shader, target) == 1
+    assert visits == 1
+
+
+def test_array_copy_types_respect_duplicate_names_and_stay_local_to_a_pass():
+    from crosstl.translator.semantics import aggregate_calls
+
+    def copies(global_rows, stage_rows, local_rows):
+        source = program(
+            "struct Row { float cells[2]; };" + global_rows,
+            local_rows + "float values[2]; values = rows[i++].cells;",
+            stage_rows,
+        )
+        return aggregate_calls.store_aggregate_calls(parse(source), "metal")
+
+    rows = "Row rows[4];"
+    assert copies(rows, "", "") == 1
+    assert copies("", rows, "") == 1
+    assert copies("", "", rows) == 1
+    assert copies(rows, rows, "") == 0
+    assert copies("", rows, rows) == 0
+    assert copies(rows, "", rows) == 0
+    assert copies("", "", rows) == 1

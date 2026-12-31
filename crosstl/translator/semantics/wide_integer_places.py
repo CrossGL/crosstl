@@ -34,6 +34,7 @@ from ..codegen.hlsl_buffer_layout import (
     structured_size_align,
 )
 from .hub_types import iter_structs
+from .scoped_walk import parameter_type, program_stages
 from .structured_layouts import (
     StructuredLayoutUnsupportedError,
     _buffer_type,
@@ -41,10 +42,14 @@ from .structured_layouts import (
     layouts_agree,
 )
 
-__all__ = ["keep_places", "placed_words"]
+__all__ = ["interface_structures", "keep_places", "placed_words"]
 
 _STRUCTURED = "hlsl_structured"
 _WIDE = frozenset({"long", "ulong"})
+# Variables that neither the host nor another stage sees.
+_OWN = frozenset(
+    {"workgroup", "threadgroup", "groupshared", "shared", "static", "private", "const"}
+)
 
 
 def _words(layout_type, layout, start=0):
@@ -66,6 +71,8 @@ def _words(layout_type, layout, start=0):
         return (start, start + 4)
     if layout_type.kind == "vector" and layout_type.scalar == "uint":
         return tuple(start + 4 * lane for lane in range(layout_type.components))
+    if layout_type.kind == "vector" and layout_type.scalar in _WIDE:
+        return tuple(start + 4 * word for word in range(2 * layout_type.components))
     return (start,)
 
 
@@ -194,3 +201,41 @@ def keep_places(program, before):
         if declared_layout(node) == layout and places.words(node, layout) != words:
             return node
     return None
+
+
+def interface_structures(program):
+    """The names of the structures that lie in a resource or pass between stages, whose bytes and members are fixed."""
+    held = []
+    stages = list(program_stages(program))
+    for owner, field in [(program, "global_variables")] + [
+        (stage, "local_variables") for stage in stages
+    ]:
+        for variable in getattr(owner, field, None) or []:
+            if not {str(q).lower() for q in variable.qualifiers or []} & _OWN:
+                held.append(variable.var_type)
+    for owner, field in [(program, "cbuffers")] + [
+        (stage, "local_cbuffers") for stage in stages
+    ]:
+        for block in getattr(owner, field, None) or []:
+            held += [getattr(m, "member_type", None) for m in block.members or []]
+    for stage in stages:
+        entry = getattr(stage, "entry_point", None)
+        if entry is not None:
+            held.append(entry.return_type)
+            held += [parameter_type(parameter) for parameter in entry.parameters or []]
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    names, seen = set(), set()
+    while held:
+        node = held.pop()
+        if not isinstance(node, A.ASTNode) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        name = str(getattr(node, "name", None) or "")
+        if name in structs and name not in names:
+            names.add(name)
+            members = getattr(structs[name], "members", None) or []
+            held += [getattr(member, "member_type", None) for member in members]
+        for field in ("element_type", "pointee_type", "referenced_type"):
+            held.append(getattr(node, field, None))
+        held += getattr(node, "generic_args", None) or []
+    return names

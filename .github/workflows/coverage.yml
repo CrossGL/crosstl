@@ -205,7 +205,7 @@ jobs:
           version: ${{ env.SLANG_VERSION }}
           sha256: ${{ env.SLANG_SHA256 }}
 
-      # Check buffer bindings, a sine-to-cosine substitution and a reversed subgroup election.
+      # Check buffer bindings, altered operations and a reversed subgroup election.
       - name: Check SPIR-V interfaces and readbacks on lavapipe
         timeout-minutes: 3
         env:
@@ -219,6 +219,7 @@ jobs:
           'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[slang]'
           'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[wgsl]'
           tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result
+          tests/coverage/test_comparison_masks.py::test_hlsl_wrong_operator_requires_a_good_reference
 
       # slangc writes CUDA source for the Slang functions only CUDA has, and nvcc compiles it.
       - name: Install nvcc 13.0
@@ -406,6 +407,8 @@ jobs:
           tests/coverage/test_vulkan_geometry.py::test_geometry_positions_match_a_verified_reference
           tests/conformance/test_vulkan_patches.py::test_each_patch_has_one_observable_triangle
           tests/coverage/test_vulkan_tessellation.py::test_compare_positions_before_clipping
+          tests/conformance/test_vulkan_mesh.py::test_mesh_triangle_observes_only_three_front_pixels
+          tests/coverage/test_vulkan_mesh.py::test_mesh_triangle_requires_verified_pixels
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
@@ -707,6 +710,26 @@ jobs:
       - name: Activate Tint for the matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: *tint-check
+
+      # An indexed viewport pair needs the original ES fragment on llvmpipe
+      # as well as the Rust fragment on lavapipe. Check both before the matrix.
+      - name: Install Mesa llvmpipe for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
+          recommends: "false"
+
+      - name: Check Rust and OpenGL ES viewport readbacks
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_gles_viewport_pairs.py::test_rust_and_es_draw_both_viewports
 
       # The nightly run also measures the translation matrix into this leg's languages (tools/coverage/pairs.py). The
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
@@ -1149,6 +1172,9 @@ jobs:
             exit 0
           fi
           python -m tools.coverage issues published/coverage.json --repository "$GITHUB_REPOSITORY" | tee changes.txt
+          # The daily tracker may find that main has advanced by the time it sees this measurement.
+          python -m tools.tracker --repository "$GITHUB_REPOSITORY" coverage-fixes published/coverage.json \
+            --publication "$REVISION" --apply | tee -a changes.txt
           {
             echo "### Issue changes"
             echo

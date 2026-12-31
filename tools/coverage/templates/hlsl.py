@@ -87,6 +87,7 @@ HLSL = {
     "global-constant": Template(
         "outp[i] = fin[i] * SCALE;", "static const float SCALE = 2.0;"
     ),
+    "array": aggregates.private_array("asuint", "asfloat"),
     "runtime-array-length": Template(
         "uint count;\nuint stride;\nfin.GetDimensions(count, stride);\noutp[i] = float(count);"
     ),
@@ -94,7 +95,7 @@ HLSL = {
     # by rows to make the matrix CrossGL's mat2(fin[i], 1.0, 2.0, 3.0).
     "matrix-vector-product": Template(
         "float2x2 m = float2x2(fin[i], 2.0, 1.0, 3.0);\nfloat2 v = mul(m, float2(1.0, fin[i]));\n"
-        "outp[i] = v.y;"
+        "outp[i] = v.x == 3.0 * fin[i] ? v.y : 32.0;"
     ),
     **operators.HLSL,
     **composites.HLSL,

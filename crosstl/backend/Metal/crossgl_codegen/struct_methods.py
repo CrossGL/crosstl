@@ -12,11 +12,25 @@ from ..MetalAst import (
     VariableNode,
 )
 from ..unused_generic_definitions import STAGE_QUALIFIERS
+from ..value_receiver_forms import value_receiver_form
 from .support import (
     MetalIndexedComponentTypeResolutionError,
     MetalOutOfLineCallOperatorLoweringError,
     MetalStructMethodCallResolutionError,
 )
+
+
+def undominated_matches(ranked):
+    """The entries of ``ranked`` whose first item, a rank for each argument, no other entry betters."""
+
+    def dominates(left, right):
+        return left != right and all(a >= b for a, b in zip(left, right))
+
+    return [
+        entry
+        for entry in ranked
+        if not any(dominates(other[0], entry[0]) for other in ranked)
+    ]
 
 
 class MetalStructMethodMixin:
@@ -422,24 +436,13 @@ class MetalStructMethodMixin:
             ).append(candidate)
 
         ranked = []
-        for source_signature, declarations in source_groups.items():
+        for declarations in source_groups.values():
             parameters = list(getattr(declarations[0], "params", []) or [])
-            ranks = []
-            for argument, argument_type, parameter in zip(
-                expression.args,
-                argument_types,
-                parameters,
-            ):
-                rank = self.metal_source_overload_argument_match_rank(
-                    argument,
-                    argument_type,
-                    parameter,
-                )
-                if rank is None:
-                    break
-                ranks.append(rank)
-            else:
-                ranked.append((tuple(ranks), source_signature, declarations))
+            ranks = self.member_argument_match_ranks(
+                expression.args, argument_types, parameters
+            )
+            if ranks is not None:
+                ranked.append((ranks, declarations))
 
         if not ranked:
             raise MetalStructMethodCallResolutionError(
@@ -451,18 +454,7 @@ class MetalStructMethodMixin:
                 getattr(expression, "source_location", None),
             )
 
-        def dominates(left, right):
-            return all(a >= b for a, b in zip(left, right)) and any(
-                a > b for a, b in zip(left, right)
-            )
-
-        winners = [
-            entry
-            for entry in ranked
-            if not any(
-                other is not entry and dominates(other[0], entry[0]) for other in ranked
-            )
-        ]
+        winners = undominated_matches(ranked)
         if len(winners) != 1:
             raise MetalStructMethodCallResolutionError(
                 owner,
@@ -470,13 +462,13 @@ class MetalStructMethodMixin:
                 diagnostic_argument_types,
                 tuple(
                     self.lowered_static_method_candidate_signature(declarations[0])
-                    for _ranks, _source, declarations in winners
+                    for _ranks, declarations in winners
                 ),
                 "multiple source-compatible static-helper overloads remain",
                 getattr(expression, "source_location", None),
             )
 
-        declarations = winners[0][2]
+        declarations = winners[0][1]
         selected = next(
             (
                 candidate
@@ -624,7 +616,9 @@ class MetalStructMethodMixin:
         else:
             matches = [
                 candidate for candidate in viable if candidate[1] == argument_types
-            ]
+            ] or self.converted_sibling_matches(
+                expression.args, viable, len(current_transport)
+            )
             if not matches:
                 raise MetalStructMethodCallResolutionError(
                     context["owner"],
@@ -636,7 +630,7 @@ class MetalStructMethodMixin:
                         )
                         for candidate, _mapped, _source, _readonly in viable
                     ),
-                    "no exact overload matches the available argument types",
+                    "no overload takes the available argument types best",
                     getattr(expression, "source_location", None),
                 )
 
@@ -681,6 +675,30 @@ class MetalStructMethodMixin:
                 getattr(expression, "source_location", None),
             )
         return selected, current_transport
+
+    def member_argument_match_ranks(self, arguments, argument_types, parameters):
+        """How well each argument of a member call fits its parameter, or ``None`` if one has no conversion to it."""
+        ranks = tuple(
+            self.metal_source_overload_argument_match_rank(argument, kind, parameter)
+            for argument, kind, parameter in zip(arguments, argument_types, parameters)
+        )
+        return None if None in ranks else ranks
+
+    def converted_sibling_matches(self, arguments, viable, transported):
+        """The entries of ``viable`` for the one overload that converts the arguments best, or none."""
+        argument_types = [
+            self.metal_source_overload_value_type(self.expression_metal_type(argument))
+            for argument in arguments
+        ]
+        ranked = []
+        for entry in viable:
+            ranks = self.member_argument_match_ranks(
+                arguments, argument_types, entry[0].params[1 + transported :]
+            )
+            if ranks is not None:
+                ranked.append((ranks, entry))
+        best = [entry for _ranks, entry in undominated_matches(ranked)]
+        return best if len({entry[2] for entry in best}) == 1 else []
 
     def generate_lowered_struct_method_call(self, expression, is_main=False):
         resolved = self.resolve_lowered_struct_method_call(expression)
@@ -810,11 +828,19 @@ class MetalStructMethodMixin:
             and context["owner"] == owner
             and len(candidate.params) == 1 + len(expression.args)
         ]
-        contracts = {
+        contracts = [
             tuple(self.lowered_method_parameter_contract(p) for p in candidate.params)
             for candidate in candidates
-        }
-        if len(contracts) != 1:
+        ]
+        if len(set(contracts)) > 1:
+            viable = [
+                (candidate, None, contract)
+                for candidate, contract in zip(candidates, contracts)
+            ]
+            best = self.converted_sibling_matches(expression.args, viable, 0)
+            contracts = [entry[2] for entry in best] or contracts
+            candidates = [entry[0] for entry in best] or candidates
+        if len(set(contracts)) != 1:
             reason = (
                 "several overloads take this number of arguments"
                 if contracts
@@ -830,6 +856,10 @@ class MetalStructMethodMixin:
                 call = FunctionCallNode(
                     candidates[0].name, [receiver_value, *expression.args]
                 )
+                return call, owner, candidates, ""
+            form = value_receiver_form(candidates[0])
+            if form is not None:
+                call = FunctionCallNode(form, [receiver_value, *expression.args])
                 return call, owner, candidates, ""
             reason = "a value can only be the receiver of a const thread method"
         return None, owner, candidates, reason

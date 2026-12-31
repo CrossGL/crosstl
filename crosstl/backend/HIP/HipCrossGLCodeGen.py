@@ -3,6 +3,7 @@
 import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ...translator.entry_names import stage_entry_attribute
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
 from ..common_ast import InitializerListNode
 from ..compound_literals import CompoundLiteralMixin
@@ -33,6 +34,7 @@ from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.lambda_functions import lower_lambdas
 from ..CUDA.library_functions import define_library_functions
+from ..CUDA.local_aliases import name_local_aliases
 from ..CUDA.local_memory_spaces import drop_block_scope_externs
 from ..CUDA.local_records import refuse_local_records
 from ..CUDA.member_enumerations import lower_member_enumerations, settle_enumerations
@@ -55,6 +57,7 @@ from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
+from ..CUDA.unknown_types import refuse_unknown_types
 from ..CUDA.unreferenced_functions import (
     drop_unreferenced_functions,
     drop_unused_static_variants,
@@ -93,6 +96,7 @@ from .crossgl_codegen.textures import HipTextureMixin
 from .crossgl_codegen.type_conversion import HipTypeConversionMixin
 from .crossgl_codegen.union_layouts import HipUnionLayoutMixin
 from .crossgl_codegen.wave_shuffles import (
+    ShuffleLanes,
     ballot_mask,
     is_repeatable,
     is_runtime_width,
@@ -615,6 +619,7 @@ class HipToCrossGLConverter(
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
         self.indent_level = 0
         self.output = []
+        self.shuffle_lanes = ShuffleLanes(())
         self.block_votes = BlockVoteLibrary(())
         # Inside a __global__ kernel or a __device__ function, where host runtime calls are refused.
         self.in_device_code = False
@@ -689,6 +694,7 @@ class HipToCrossGLConverter(
         lower_member_enumerations(ast_node)
         settle_enumerations(ast_node)
         name_standard_functions(ast_node)
+        name_local_aliases(ast_node)
         separate_local_types(ast_node)
         # A lambda expression takes the types of what it captures along.
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
@@ -725,6 +731,8 @@ class HipToCrossGLConverter(
             self.collect_generated_matrix_helper_types(ast_node),
         )
         drop_unused_static_variants(ast_node)
+        if refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import):
+            self.host_functions = host_functions(ast_node)
         reach_anonymous_members(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
         )
@@ -800,6 +808,7 @@ class HipToCrossGLConverter(
         self.reference_parameters = ReferenceParameters(ast_node)
         self.emitted_buffer_layouts = self.new_buffer_layouts()
         self.begin_union_layout_contracts()
+        self.shuffle_lanes = ShuffleLanes(self.source_identifier_names)
         self.block_votes = BlockVoteLibrary(self.source_identifier_names)
         self.directed_rounding = DirectedRoundingLibrary(self.source_identifier_names)
         self.products = (
@@ -820,6 +829,7 @@ class HipToCrossGLConverter(
         insert_directed_rounding_functions(
             self.output, self.directed_rounding, "// HIP to CrossGL conversion"
         )
+        self.shuffle_lanes.insert(self.output)
         if self.products is not None:
             self.products.insert(self.output)
         return "\n".join(self.output)
@@ -1549,7 +1559,8 @@ class HipToCrossGLConverter(
             kernel, file_scope_off=self.fp_contract_file_scope_off
         ):
             self.emit(PRECISE_FUNCTION_ATTRIBUTE)
-        self.emit("@stage_entry")
+        written = self.format_function_declaration_name(kernel.name)
+        self.emit(f"@{stage_entry_attribute(kernel.name, written)}")
         self.emit(
             kernel_workgroup_size_attribute(self.threadgroup_size, whole_groups=True)
         )
@@ -1626,7 +1637,9 @@ class HipToCrossGLConverter(
                             value_params.append((param_type, len(params)))
                             params.append(f"{param_type} {output_name}")
 
-            kernel_name = self.format_function_declaration_name(kernel.name)
+            kernel_name = self.format_function_declaration_name(
+                kernel.name, kernel=True
+            )
             self.emit(f"fn {kernel_name}(")
             self.indent_level += 1
             layouts = getattr(self, "emitted_buffer_layouts", None)
@@ -1787,13 +1800,9 @@ class HipToCrossGLConverter(
                 return self.format_unsupported_hip_warp_intrinsic(function_name, args)
             if width_limit == "WaveGetLaneCount()":
                 return f"WaveReadLaneAt({args[1]}, {args[2]})"
-            # HIP reads lane srcLane & (width - 1) of the caller's width-lane segment (HIP __shfl).
-            return (
-                f"WaveReadLaneAt({args[1]}, ((WaveGetLaneIndex() - "
-                f"(WaveGetLaneIndex() % {width_limit})) + (({args[2]}) & ({width_limit} - 1))))"
-            )
+            return self.shuffle_lanes.read("shfl", args[1], args[2], width_limit)
 
-        if function_name in {"__shfl_up_sync", "__shfl_down_sync"}:
+        if function_name in {"__shfl_up_sync", "__shfl_down_sync", "__shfl_xor_sync"}:
             width_limit = self.hip_warp_shuffle_width_limit(args[3:] or None)
             if (
                 len(args) not in {3, 4}
@@ -1801,49 +1810,13 @@ class HipToCrossGLConverter(
                 or width_limit is None
             ):
                 return self.format_unsupported_hip_warp_intrinsic(function_name, args)
-            value, delta = args[1], args[2]
-            # Lanes shift within their width-lane segment; a source lane outside it keeps the caller's value.
-            segment_lane = (
-                "WaveGetLaneIndex()"
-                if width_limit == "WaveGetLaneCount()"
-                else f"(WaveGetLaneIndex() % {width_limit})"
-            )
-            # Select the source lane first and read in every lane, as the
-            # mask-less __shfl_up/__shfl_down below do: the source lane is
-            # inactive in the lanes that take the other arm of ?: (#4569).
-            if function_name == "__shfl_up_sync":
-                return (
-                    f"WaveReadLaneAt({value}, "
-                    f"(({segment_lane} >= ({delta})) ? "
-                    f"(WaveGetLaneIndex() - ({delta})) : WaveGetLaneIndex()))"
-                )
-            return (
-                f"WaveReadLaneAt({value}, "
-                f"((({segment_lane} + ({delta})) < {width_limit}) ? "
-                f"(WaveGetLaneIndex() + ({delta})) : WaveGetLaneIndex()))"
-            )
-
-        if function_name == "__shfl_xor_sync":
-            width_limit = self.hip_warp_shuffle_width_limit(args[3:] or None)
             if (
-                len(args) not in {3, 4}
-                or not self.is_full_or_active_warp_mask(args[0])
-                or width_limit is None
+                function_name == "__shfl_xor_sync"
+                and width_limit == "WaveGetLaneCount()"
             ):
-                return self.format_unsupported_hip_warp_intrinsic(function_name, args)
-            if width_limit == "WaveGetLaneCount()":
-                return (
-                    f"WaveReadLaneAt({args[1]}, " f"(WaveGetLaneIndex() ^ {args[2]}))"
-                )
-            # HIP __shfl_xor: a partner beyond the caller's width-lane segment reads the caller's own lane.
-            partner = f"(WaveGetLaneIndex() ^ {args[2]})"
-            segment_end = (
-                f"((WaveGetLaneIndex() - (WaveGetLaneIndex() % {width_limit})) "
-                f"+ {width_limit})"
-            )
-            return (
-                f"WaveReadLaneAt({args[1]}, (({partner} < {segment_end}) ? "
-                f"{partner} : WaveGetLaneIndex()))"
+                return f"WaveReadLaneAt({args[1]}, (WaveGetLaneIndex() ^ {args[2]}))"
+            return self.shuffle_lanes.read(
+                function_name[2:-5], args[1], args[2], width_limit
             )
 
         if function_name in {"__shfl", "__shfl_up", "__shfl_down", "__shfl_xor"}:
@@ -1863,75 +1836,18 @@ class HipToCrossGLConverter(
             if len(args) not in {2, 3} or width_limit is None:
                 return self.format_unsupported_hip_warp_intrinsic(function_name, args)
             value, lane = args[0], args[1]
-            if width_limit == "WaveGetLaneCount()":
-                if function_name == "__shfl":
-                    # HIP reads lane src & (width - 1), so a negative or
-                    # out-of-range source lane still reads inside the wave
-                    # (HIP __shfl). Handing the raw index to WaveReadLaneAt is
-                    # undefined outside the subgroup.
-                    return (
-                        f"WaveReadLaneAt({value}, "
-                        f"(({lane}) & (WaveGetLaneCount() - 1)))"
-                    )
-                if function_name == "__shfl_xor":
-                    # The partner lane may leave the wave (HIP __shfl_xor
-                    # returns the caller's own value there), so the index is
-                    # selected before the read; ROCm returns 0 for a disabled
-                    # source lane and the partner is inactive when it leaves.
-                    partner = f"(WaveGetLaneIndex() ^ {lane})"
-                    return (
-                        f"WaveReadLaneAt({value}, "
-                        f"(({partner} < WaveGetLaneCount()) ? {partner} "
-                        f": WaveGetLaneIndex()))"
-                    )
-                # Select the source index first and read in every lane: the
-                # shuffle must not sit in a branch, because the source lane is
-                # inactive in the lanes that take the other arm.
-                if function_name == "__shfl_up":
-                    return (
-                        f"WaveReadLaneAt({value}, "
-                        f"((WaveGetLaneIndex() >= ({lane})) ? "
-                        f"(WaveGetLaneIndex() - ({lane})) : WaveGetLaneIndex()))"
-                    )
+            if width_limit == "WaveGetLaneCount()" and function_name == "__shfl":
+                # HIP reads lane src & (width - 1), so a negative or
+                # out-of-range source lane still reads inside the wave
+                # (HIP __shfl). Handing the raw index to WaveReadLaneAt is
+                # undefined outside the subgroup.
                 return (
                     f"WaveReadLaneAt({value}, "
-                    f"(((WaveGetLaneIndex() + ({lane})) < WaveGetLaneCount()) ? "
-                    f"(WaveGetLaneIndex() + ({lane})) : WaveGetLaneIndex()))"
+                    f"(({lane}) & (WaveGetLaneCount() - 1)))"
                 )
-            # A width splits the wave into width-lane segments: __shfl reads
-            # the same offset inside the caller's segment, and the up/down/xor
-            # forms return the caller's own value when the source lane leaves
-            # it (HIP __shfl family). These are the same expressions the _sync
-            # family uses.
-            segment_lane = f"(WaveGetLaneIndex() % {width_limit})"
-            segment_base = (
-                f"(WaveGetLaneIndex() - (WaveGetLaneIndex() % {width_limit}))"
-            )
-            if function_name == "__shfl":
-                return (
-                    f"WaveReadLaneAt({value}, ({segment_base} + "
-                    f"(({lane}) & ({width_limit} - 1))))"
-                )
-            if function_name == "__shfl_up":
-                return (
-                    f"WaveReadLaneAt({value}, "
-                    f"(({segment_lane} >= ({lane})) ? "
-                    f"(WaveGetLaneIndex() - ({lane})) : WaveGetLaneIndex()))"
-                )
-            if function_name == "__shfl_down":
-                return (
-                    f"WaveReadLaneAt({value}, "
-                    f"((({segment_lane} + ({lane})) < {width_limit}) ? "
-                    f"(WaveGetLaneIndex() + ({lane})) : WaveGetLaneIndex()))"
-                )
-            partner = f"(WaveGetLaneIndex() ^ {lane})"
-            segment_end = f"({segment_base} + {width_limit})"
-            return (
-                f"WaveReadLaneAt({value}, (({partner} < {segment_end}) ? "
-                f"{partner} : WaveGetLaneIndex()))"
-            )
+            return self.shuffle_lanes.read(function_name[2:], value, lane, width_limit)
 
-        if function_name == "__ballot":
+        if function_name in {"__ballot", "__ballot64"}:
             if len(args) != 1 or not is_repeatable(args[0]):
                 return self.format_unsupported_hip_warp_intrinsic(function_name, args)
             return ballot_mask(self.format_wave_predicate(args[0]))
@@ -2012,32 +1928,9 @@ class HipToCrossGLConverter(
                 group_metadata["kind"], member_name
             )
 
-        lane = "WaveGetLaneIndex()"
-        local_lane = f"({lane} % {tile_size})"
-        if member_name == "shfl":
-            source_lane = f"(({lane} - {local_lane}) + {lane_arg})"
-            return f"WaveReadLaneAt({value}, {source_lane})"
-        # The shuffle runs in every lane and only its source lane is selected; a
-        # source outside the tile reads the caller's own lane (#4569).
-        if member_name == "shfl_down":
-            return (
-                f"WaveReadLaneAt({value}, "
-                f"((({local_lane} + ({lane_arg})) < {tile_size}) ? "
-                f"({lane} + ({lane_arg})) : {lane}))"
-            )
-        if member_name == "shfl_up":
-            return (
-                f"WaveReadLaneAt({value}, "
-                f"(({local_lane} >= ({lane_arg})) ? "
-                f"({lane} - ({lane_arg})) : {lane}))"
-            )
-
-        source_local_lane = f"({local_lane} ^ ({lane_arg}))"
-        source_lane = f"(({lane} - {local_lane}) + {source_local_lane})"
-        return (
-            f"WaveReadLaneAt({value}, "
-            f"(({source_local_lane} < {tile_size}) ? {source_lane} : {lane}))"
-        )
+        # HIP's thread_block_tile invokes the corresponding warp shuffle
+        # with the tile size as its width (amd_hip_cooperative_groups.h).
+        return self.shuffle_lanes.read(member_name, value, lane_arg, tile_size)
 
     def format_unsupported_cooperative_group_expression(
         self, group_kind, member, fallback="0"

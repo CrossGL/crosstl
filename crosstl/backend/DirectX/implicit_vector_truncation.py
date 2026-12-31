@@ -98,16 +98,28 @@ class HLSLImplicitVectorTruncationMixin:
         if len(signatures) < 2:
             return None
         widths = [self.hlsl_component_width(arg) for arg in args]
-        matches = [
-            types
-            for types, function in signatures.items()
-            if [self.raw_type_component_width(item) for item in types] == widths
-            and not any(
-                self._parameter_direction(param) or getattr(param, "array_sizes", None)
-                for param in function.params
-            )
-        ]
-        return matches[0] if None not in widths and len(matches) == 1 else None
+        if None in widths:
+            return None
+        matches = []
+        for types, function in signatures.items():
+            if [self.raw_type_component_width(item) for item in types] != widths:
+                continue
+            if any(getattr(param, "array_sizes", None) for param in function.params):
+                continue
+            outputs = [
+                (param, arg)
+                for param, arg in zip(function.params, args)
+                if self._parameter_direction(param)
+            ]
+            if not outputs:
+                matches.append(types)
+            elif all(
+                self._converted_out_type(param, arg) is None for param, arg in outputs
+            ):
+                # Casting a matching lvalue can select a value overload
+                # and lose the store through an out or inout parameter.
+                return None
+        return matches[0] if len(matches) == 1 else None
 
     def converted_to_parameter(self, arg, rendered, param_type):
         """``rendered`` with the scalar type of a parameter that is as wide as ``arg``."""

@@ -1,4 +1,4 @@
-"""Only single-invocation, point-emitting geometry shaders can use the fixed readback."""
+"""Only geometry shaders that emit one point per invocation can use the fixed readback."""
 
 import os
 from dataclasses import replace
@@ -34,13 +34,14 @@ def test_only_single_point_geometry_templates_are_selected(language, name):
     assert feature.target == (rustgpu.GEOMETRY_CORE if language == "rust" else "")
     assert vulkan_geometry.TOPOLOGIES[name] in fixture.TOPOLOGIES
     if language == "rust":
-        assert "invocations = 1" in probes.build(feature, "rust").source
+        count = 2 if name == vulkan_geometry.INSTANCED else 1
+        assert f"invocations = {count}" in probes.build(feature, "rust").source
     for change in (
         dict(stage="fragment"),
         dict(category="compute"),
         dict(target="vulkan"),
         dict(language="wgsl"),
-        dict(name="geometry-invocations"),
+        dict(name="geometry-output-line-strip"),
         dict(name="geometry-output-triangle-strip"),
         dict(name="geometry-streams"),
     ):
@@ -59,6 +60,7 @@ def test_only_single_point_geometry_templates_are_selected(language, name):
 
 
 _MODULE = """OpCapability Geometry
+OpMemoryModel Logical GLSL450
 OpEntryPoint Geometry %1 "draw" %2 %3
 OpExecutionMode %1 Invocations 1
 OpExecutionMode %1 InputLinesAdjacency
@@ -113,6 +115,65 @@ def test_require_the_right_layout_and_one_position_before_emission(before, after
     assert vulkan_geometry.entry(_MODULE, _NAME, "glsl") == "draw"
     with pytest.raises(InterfaceChanged):
         vulkan_geometry.entry(_MODULE.replace(before, after), _NAME, "glsl")
+
+
+_INSTANCED = (
+    _MODULE.replace('"draw" %2 %3', '"draw" %2 %3 %id')
+    .replace("Invocations 1", "Invocations 2")
+    .replace("InputLinesAdjacency", "InputPoints")
+    .replace("OpConstant %6 4", "OpConstant %6 1")
+    .replace("OpDecorate %2", "OpDecorate %id BuiltIn InvocationId\nOpDecorate %2")
+    .replace(
+        "%2 = OpVariable",
+        "%idptr = OpTypePointer Input %6\n%id = OpVariable %idptr Input\n"
+        "%element = OpTypePointer Input %5\n%zero = OpConstant %6 0\n%2 = OpVariable",
+    )
+    .replace(
+        "OpStore %3 %13",
+        "%i = OpLoad %6 %id\n%ptr = OpAccessChain %element %2 %zero\n"
+        "%position = OpLoad %5 %ptr\nOpStore %3 %position",
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("Invocations 2", "Invocations 1"),
+        ("Invocations 2", "Invocations 3"),
+        ("Invocations 2", "Invocations 4"),
+        ("BuiltIn InvocationId", "BuiltIn PrimitiveId"),
+        ("OpTypePointer Input %6", "OpTypePointer Input %4"),
+        ("OpDecorate %id BuiltIn InvocationId", ""),
+        ("OutputVertices 1", "OutputVertices 2"),
+        ("OpEmitVertex", ""),
+    ],
+)
+def test_invocation_count_and_id_must_match_the_blended_reader(before, after):
+    name = vulkan_geometry.INSTANCED
+    assert vulkan_geometry.entry(_INSTANCED, name, "glsl") == "draw"
+    assert before in _INSTANCED
+    with pytest.raises(InterfaceChanged):
+        vulkan_geometry.entry(_INSTANCED.replace(before, after), name, "glsl")
+
+
+def test_wrapped_geometry_point_accepts_first_record_and_first_member():
+    # DXC represents point GeometryInput[1] as a local array of records.
+    vulkan_geometry._check_instanced_access(
+        {
+            "%zero": ("OpConstant", ["%uint", "0"]),
+            "%ptr": ("OpAccessChain", ["%vector", "%points", "%zero", "%zero"]),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "index", ["%i", "%7", "%zero %7", "%i %zero", "%zero %i", "%zero %zero %zero"]
+)
+def test_both_geometry_invocations_read_the_one_input_point(index):
+    source = _INSTANCED.replace("%2 %zero", "%2 " + index)
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_geometry.entry(source, vulkan_geometry.INSTANCED, "glsl")
 
 
 def test_only_an_unused_spirv_declaration_can_keep_an_extra_point_size():
@@ -179,6 +240,7 @@ def test_single_array_semantics_cannot_move_and_be_renumbered(
     "name,before,after",
     [
         ("geometry", "* 2.0", "* 3.0"),
+        ("geometry-invocations", "gl_InvocationID + 1", "2 - gl_InvocationID"),
         ("geometry-input-lines", "[1]", "[0]"),
         ("geometry-input-triangles", "[2]", "[1]"),
         ("geometry-input-lines-adjacency", "[3]", "[0]"),
@@ -224,3 +286,140 @@ def test_geometry_positions_match_a_verified_reference(name, before, after):
     )
     assert not untrusted.runtime and "interface-changed" in untrusted.unrun
     assert not unsupported.runtime and unsupported.unrun
+
+
+def _dxc_wrapper():
+    # DXC passes one pointer to the entry's identifier and another to its
+    # converted scale. The conversion's second branch only runs for ID one.
+    return (
+        _INSTANCED.replace(
+            "%1 = OpFunction",
+            """%uintptr = OpTypePointer Function %6
+%drawfn = OpTypeFunction %11 %uintptr
+%convertfn = OpTypeFunction %4 %uintptr
+%bool = OpTypeBool
+%two = OpConstant %6 2
+%first = OpConstant %4 1
+%second = OpConstant %4 2
+%1 = OpFunction %11 None %12
+%main = OpLabel
+%arg = OpVariable %uintptr Function
+%idvalue = OpLoad %6 %id
+OpStore %arg %idvalue
+%execute = OpFunctionCall %11 %draw %arg
+OpReturn
+OpFunctionEnd
+%draw = OpFunction""",
+        )
+        .replace(
+            "%11 None %12\n%14 = OpLabel\n%i = OpLoad %6 %id",
+            """%11 None %drawfn
+%index = OpFunctionParameter %uintptr
+%14 = OpLabel
+%local = OpVariable %uintptr Function
+%i = OpLoad %6 %index
+%scale = OpIAdd %6 %i %7
+OpStore %local %scale
+%factor = OpFunctionCall %4 %convert %local""",
+        )
+        .replace(
+            "OpStore %3 %position",
+            "%scaled = OpVectorTimesScalar %5 %position %factor\nOpStore %3 %scaled",
+        )
+        + """%convert = OpFunction %4 None %convertfn
+%value = OpFunctionParameter %uintptr
+%start = OpLabel
+%copy = OpLoad %6 %value
+%test = OpIEqual %bool %copy %two
+OpSelectionMerge %end None
+OpBranchConditional %test %late %end
+%late = OpLabel
+OpReturnValue %second
+%end = OpLabel
+OpReturnValue %first
+OpFunctionEnd
+"""
+    )
+
+
+def test_only_dxc_can_use_the_bounded_geometry_scale_helper():
+    entry = vulkan_geometry.entry
+    name = vulkan_geometry.INSTANCED
+    assert entry(_dxc_wrapper(), name, "hlsl") == "draw"
+    # A wrong finite scale must still reach the image comparison.
+    assert (
+        entry(
+            _dxc_wrapper().replace("OpConstant %4 2", "OpConstant %4 1"), name, "hlsl"
+        )
+        == "draw"
+    )
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        entry(_dxc_wrapper(), name, "spirv")
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("OpIAdd %6 %i %7", "OpIAdd %6 %i %two"),
+        ("OpStore %arg %idvalue", "OpStore %arg %zero"),
+        (
+            "OpStore %local %scale",
+            "%alias = OpCopyObject %uintptr %local\nOpStore %alias %scale",
+        ),
+        ("OpStore %local %scale", "OpStore %local %scale\nOpStore %index %i"),
+        ("OpStore %local %scale", "OpStore %local %scale\nOpStore %local %i"),
+        ("%convert %local", "%convert %index"),
+        ("OpLoad %6 %value", "OpLoad %6 %id"),
+        ("OpReturnValue %second", "OpStore %value %two\nOpReturnValue %second"),
+        ("OpReturnValue %first", "OpEmitVertex\nOpReturnValue %first"),
+        ("OpReturnValue %second", "OpBranch %start"),
+        ("OpReturnValue %second", "%bad = OpUndef %4\nOpReturnValue %bad"),
+        (
+            "OpReturnValue %first",
+            "%recurse = OpFunctionCall %11 %1\nOpReturnValue %first",
+        ),
+        (
+            "OpStore %3 %scaled",
+            "%again = OpFunctionCall %4 %convert %local\nOpStore %3 %scaled",
+        ),
+    ],
+)
+def test_unproved_geometry_scale_or_branch_is_unmeasured(before, after):
+    source = _dxc_wrapper()
+    assert before in source
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_geometry.entry(
+            source.replace(before, after), vulkan_geometry.INSTANCED, "hlsl"
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="needs a Vulkan device"
+)
+def test_unoptimized_dxc_scales_both_geometry_invocations():
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("hlsl") or not validators.available("spirv"):
+        pytest.skip("requires DXC and SPIR-V validation")
+    row = runner.run_input(construct_feature("hlsl", vulkan_geometry.INSTANCED), "hlsl")
+    assert row.outcome == "supported" and row.sources
+    source, translated = row.sources
+    exponent = "exponent + 127u"
+    assert exponent in translated and "id + 1" in translated
+    controls = [
+        (source, translated.replace(exponent, "exponent + 128u")),
+        (source, translated.replace("id + 1", "id + 2")),
+    ]
+    checked, devices = execution.run(
+        [row, *(replace(row, sources=pair) for pair in controls)], runtime.id, workers=1
+    )
+    assert devices == [runtime.id]
+    good, wrong, unproven = checked
+    assert good.outcome == "supported" and good.runtime == runtime.id
+    assert (
+        wrong.outcome == "wrong"
+        and execution.failure(wrong.detail) == execution.DIVERGED
+    )
+    assert not unproven.runtime and "unavailable" in unproven.unrun

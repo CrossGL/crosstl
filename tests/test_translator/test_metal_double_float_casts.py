@@ -6,8 +6,7 @@ import struct
 
 import pytest
 
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
-
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_metal_double_conversions import _kernel, _translate
 
@@ -35,8 +34,7 @@ def test_cuda_fp8_conversions_use_the_float_intermediate(tmp_path):
         assert "cgl_binary64_from_float(float(cgl_fp8_e4m3_to_float(" in code
         assert "cgl_float_to_fp8_e4m3(cgl_binary64_to_float(y[i]))" in code
         assert not re.search(r"\b(double|__nv_fp8_e4m3)\b", code)
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, "cu", mixed)
+    assert has_no_double(_translate(tmp_path, "cu", mixed))
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -87,12 +85,15 @@ def test_float_helper_result_widens_after_the_cast(tmp_path, suffix):
         ),
     ],
 )
-def test_do_not_reinterpret_other_casts_or_names(
+def test_other_casts_and_names_compute_in_integers(
     tmp_path, suffix, prefix, src, dst, expr
 ):
     source = prefix + "\n" + _kernel(src, dst, f"y[i] = {expr};")
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    # Mesa takes the ``float`` of a ``double`` for the ``double``, so every value here is a ``float``.
+    items = [3, -7, 0, 1000] if src == "int" else [1.5, -0.0, 2.0**90, 0.375]
+    buffers = [(src[0], items), (dst[0], [9.0] * 4)]
+    assert_same_values(tmp_path, source, buffers, 4, "." + suffix)
 
 
 def test_fp8_double_boundaries_on_metal(tmp_path):

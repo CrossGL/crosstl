@@ -220,7 +220,8 @@ def test_metal_narrow_update_tail_values_remain_used(operator, postfix, return_t
     statement.is_tail_expression = True
     used = generator.generate_expression(expression)
     discarded = generator.generate_discarded_expression(expression)
-    assert discarded == f"(void)({used})"
+    assert used == ("value" + operator if postfix else operator + "value")
+    assert discarded == used
     assert generator.generate_expression(expression) == used
     tail = generator.generate_statement(statement)
     if return_type == "void":

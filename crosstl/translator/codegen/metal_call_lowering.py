@@ -1,4 +1,4 @@
-"""Call lowering in the Metal generator: mesh output accumulators and writes, mesh dispatch, structured buffer calls and parameters, value array returns, visible and intersection function table types, resource dimension descriptors and parameter resource bindings."""
+"""Call lowering in the Metal generator: mesh output writes, mesh dispatch, structured buffer calls and parameters, value array returns, visible and intersection function table types, resource dimension descriptors and parameter resource bindings."""
 
 import re
 
@@ -6,7 +6,6 @@ from ...backend.common_ast import ReturnNode as BackendReturnNode
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
-    AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
@@ -18,6 +17,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.argument_conditions import argument_condition
 from .array_utils import split_array_type_suffix
 from .buffer_length import BufferLengthUnsupportedError
 from .generic_function_utils import (
@@ -35,80 +35,15 @@ from .metal_array_copies import (
 )
 from .metal_buffer_scalars import is_metal_buffer_scalar_type_name
 from .metal_colour_attachment_inputs import is_metal_colour_attachment_input_parameter
-from .metal_narrow_storage_views import narrow_vector_storage_type
+from .metal_narrow_vectors import NARROW_COMPONENTS
 from .metal_restrict import metal_restrict_suffix
 from .metal_texel_buffers import TEXEL_BUFFER_TYPES
 from .metal_threadgroup_parameters import metal_threadgroup_parameter_attribute
+from .metal_wide_images import WIDE_TEXTURES
 
 
 class MetalCallLoweringMixin:
     """Call lowering members of ``MetalCodeGen``."""
-
-    def collect_metal_mesh_output_accumulators(self, func, reserved_parameter_names):
-        if not self.current_metal_mesh_output_config:
-            return {}
-
-        accumulators = {}
-        reserved_names = set(reserved_parameter_names or ())
-        reserved_names.add(self.current_metal_mesh_output_parameter)
-        reserved_names.update(self.metal_function_local_variable_names(func))
-
-        for node in self.metal_render_walks.body_nodes_of_type(func, AssignmentNode):
-            target = getattr(node, "target", getattr(node, "left", None))
-            target_info = self.metal_mesh_output_assignment_target(target)
-            if target_info is None or target_info["member"] is None:
-                continue
-            if target_info["role"] not in {"vertices", "primitives"}:
-                continue
-
-            element_type = target_info["output"]["element_type"]
-            member_types = self.struct_member_types.get(element_type, {})
-            operator = getattr(node, "operator", "=")
-            if operator == "=" and list(member_types) == [target_info["member"]]:
-                continue
-
-            key = self.metal_mesh_output_accumulator_key(target_info)
-            if key in accumulators:
-                continue
-
-            temp_base = (
-                f"_crossglMesh{target_info['role'].title()}"
-                f"_{target_info['name']}"
-                f"_{self.metal_identifier_suffix(key[2])}"
-            )
-            temp_name = self.unique_metal_generated_name(temp_base, reserved_names)
-            reserved_names.add(temp_name)
-            accumulators[key] = {
-                "name": temp_name,
-                "type": element_type,
-            }
-        return accumulators
-
-    def generate_metal_mesh_output_accumulator_declarations(self):
-        lines = []
-        for accumulator in self.current_metal_mesh_output_accumulators.values():
-            lines.append(f"    {accumulator['type']} {accumulator['name']} = {{}};\n")
-        return "".join(lines)
-
-    def metal_mesh_output_accumulator(self, target_info):
-        return self.current_metal_mesh_output_accumulators.get(
-            self.metal_mesh_output_accumulator_key(target_info)
-        )
-
-    def metal_mesh_output_accumulator_key(self, target_info):
-        index_expr = target_info.get("index")
-        index_text = self.safe_expression_to_string(index_expr) if index_expr else "0"
-        return (target_info["role"], target_info["name"], index_text)
-
-    def metal_identifier_suffix(self, value):
-        suffix = "".join(
-            ch if (ch.isalnum() or ch == "_") else "_" for ch in str(value)
-        ).strip("_")
-        if not suffix:
-            suffix = "value"
-        if suffix[0].isdigit():
-            suffix = f"i_{suffix}"
-        return suffix
 
     def metal_mesh_output_assignment_target(self, target):
         mesh_output = self.current_metal_mesh_output_config
@@ -215,7 +150,7 @@ class MetalCallLoweringMixin:
         if (
             len(mapped_type) < 2
             or mapped_type[-1] not in {"2", "3", "4"}
-            or mapped_type[:-1] not in {"bool", "int", "uint"}
+            or mapped_type[:-1] not in {"bool", "int", "uint"} | NARROW_COMPONENTS
         ):
             return None
         return int(mapped_type[-1])
@@ -411,25 +346,23 @@ class MetalCallLoweringMixin:
         if func_name == "buffer_store" and len(args) >= 3:
             buffer = self.generate_expression(args[0])
             index = self.generate_expression(args[1])
-            value = self.generate_expression(args[2])
-            stored = narrow_vector_storage_type(self, ArrayAccessNode(args[0], args[1]))
-            if stored is not None:
-                value = f"{stored}({value})"
+            value = self.generate_expression_with_expected(
+                args[2],
+                self.expression_result_type(ArrayAccessNode(args[0], args[1])),
+            )
             return f"{buffer}[{index}] = {value}"
         if func_name == "buffer_append" and len(args) >= 2:
             buffer = self.generate_expression(args[0])
-            value = self.generate_expression(args[1])
+            element = ArrayAccessNode(args[0], LiteralNode(0, PrimitiveType("int")))
+            value = self.generate_expression_with_expected(
+                args[1], self.expression_result_type(element)
+            )
             counter = self.structured_buffer_counter_reference(args[0])
             if counter is None:
                 return self.refuse_lowering(
                     "buffer append: requires append/consume counter buffer", "(void)0"
                 )
             index = f"atomic_fetch_add_explicit({counter}, 1u, memory_order_relaxed)"
-            stored = narrow_vector_storage_type(
-                self, ArrayAccessNode(args[0], LiteralNode(0, PrimitiveType("int")))
-            )
-            if stored is not None:
-                value = f"{stored}({value})"
             return f"{buffer}[{index}] = {value}"
         if func_name == "buffer_consume" and args:
             buffer = self.generate_expression(args[0])
@@ -583,9 +516,7 @@ class MetalCallLoweringMixin:
         if "<" not in type_name or not type_name.endswith(">"):
             return "uint"
         element_type_name = type_name.split("<", 1)[1][:-1].strip()
-        return self.metal_native_narrow_bitcast_storage_type(
-            element_type_name
-        ) or self.map_type(element_type_name)
+        return self.map_type(element_type_name)
 
     def structured_buffer_load_source(self, expr):
         if not isinstance(expr, FunctionCallNode):
@@ -660,9 +591,7 @@ class MetalCallLoweringMixin:
         ):
             return None
 
-        pointee_type = self.metal_native_narrow_bitcast_storage_type(
-            pointer_type.pointee_type
-        ) or self.map_type(pointer_type.pointee_type)
+        pointee_type = self.map_type(pointer_type.pointee_type)
         if pointee_type != self.structured_buffer_element_type(declared_type):
             return None
         return pointer_type
@@ -825,9 +754,7 @@ class MetalCallLoweringMixin:
 
     def format_metal_pointer_return_type(self, pointer_type):
         address_space = self.normalized_address_space(pointer_type.address_space)
-        pointee_type = self.metal_native_narrow_bitcast_storage_type(
-            pointer_type.pointee_type
-        ) or self.map_type(pointer_type.pointee_type)
+        pointee_type = self.map_type(pointer_type.pointee_type)
         const_prefix = "" if pointer_type.is_mutable else "const "
         return f"{const_prefix}{address_space} {pointee_type}*"
 
@@ -1049,6 +976,7 @@ class MetalCallLoweringMixin:
                 "image2DArray",
                 "image2DMS",
                 "image2DMSArray",
+                *WIDE_TEXTURES,
                 *TEXEL_BUFFER_TYPES,
             }
         )
@@ -1347,15 +1275,24 @@ class MetalCallLoweringMixin:
     def validate_stage_parameter_resource_bindings(self, parameters, func_name=None):
         used_bindings = {}
         self.reserve_global_parameter_resource_bindings(used_bindings, func_name)
-        for parameter in parameters or []:
+        # Two parameters that are each there only with a function constant may name one index: a program gives such a
+        # pair constants that are never both true. Each still needs an index no other parameter always holds.
+        ordered = sorted(
+            parameters or [],
+            key=lambda parameter: argument_condition(parameter) is not None,
+        )
+        for parameter in ordered:
             metadata = self.parameter_resource_binding_metadata(
                 self.parameter_raw_type(parameter), parameter
             )
             if metadata is None:
                 continue
+            taken = used_bindings
+            if argument_condition(parameter) is not None:
+                taken = {space: list(held) for space, held in used_bindings.items()}
             namespace, binding, resource_count, name = metadata
             self.reserve_resource_binding_range(
-                used_bindings,
+                taken,
                 "Metal",
                 namespace,
                 binding,

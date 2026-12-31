@@ -14,12 +14,17 @@ import struct
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
 from crosstl.translator import parse
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
+    metal_storage_pointer_reinterpret_contract,
+    validate_pointer_reinterpretation_target,
 )
+from tests.metal_compiler import compile_where_available
 from tests.metal_compute_dispatch import dispatch_word_buffer
+from tests.metal_kernel_on_cpu import run_metal_kernel
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_REFERENCE_ALIASING_EXECUTION"
 
@@ -116,8 +121,8 @@ kernel void k(device uint* o [[buffer(0)]], uint i [[thread_position_in_grid]]) 
     o[i] = masks[i & 3] + local[i & 3];
 }""",
     )
-    assert "constant uint masks[4]" in metal
-    assert "uint local[4]" in metal
+    assert "constant uchar masks[4]" in metal
+    assert "uchar local[4]" in metal
 
 
 def test_views_read_and_write_the_source_bytes(tmp_path):
@@ -164,18 +169,20 @@ def test_a_record_with_a_pointer_member_keeps_its_cast():
     assert re.search(r"reinterpret_cast<const device Pair ?\*>\(words\)", metal), metal
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "return *((thread uint16*)(&value));",
-        "u8vec4 local = u8vec4(value); return *((thread uint16*)(&local));",
-    ],
-    ids=("value-parameter", "vector-local"),
-)
-def test_views_of_widened_registers_are_refused(body):
-    """A narrow value parameter and a narrow vector are 32 bits per component in Metal output."""
-    error = _refusal(f"shader main {{ uint16 read(uint8 value) {{ {body} }} }}")
-    assert error.reason == "source-storage-widened"
+def test_views_of_narrow_registers_read_their_bytes(tmp_path):
+    """A narrow parameter and a narrow vector have the bytes of the source in Metal output."""
+    metal = _translate(
+        tmp_path,
+        """uchar high(ushort value) { return ((thread uchar*)&value)[1]; }
+kernel void k(device uint* o [[buffer(0)]]) {
+    uchar4 local = uchar4(o[0], o[1], o[2], o[3]);
+    o[0] = ((thread ushort*)&local)[1];
+    o[1] = high(ushort(o[4]));
+}""",
+    )
+    compile_where_available(tmp_path, metal)
+    [words] = run_metal_kernel(tmp_path, metal, [("I", [1, 2, 3, 4, 0x1234])])
+    assert words[:2] == [0x0403, 0x12]
 
 
 def test_a_converted_read_through_a_cast_without_const_reads_a_const_view(tmp_path):
@@ -210,3 +217,49 @@ kernel void convert(device const float* y [[buffer(0)]]) {
         crosstl.translate(str(path), backend="metal", format_output=False)
 
     assert error.value.reason == "const-removal"
+
+
+@pytest.mark.parametrize(("offsets", "read_only"), [(0, True), (13, True), (14, False)])
+def test_nested_pointer_arithmetic_preserves_the_conversion_consumer(
+    offsets, read_only
+):
+    view = A.PointerReinterpretNode(
+        A.IdentifierNode("data"),
+        A.PointerType(A.PrimitiveType("uint"), address_space="device"),
+    )
+    pointer = view
+    for _ in range(offsets):
+        pointer = A.BinaryOpNode(pointer, "+", A.IdentifierNode("offset"))
+    element = A.ArrayAccessNode(pointer, A.IdentifierNode("i"))
+    conversion = A.ConstructorNode(A.PrimitiveType("float"), [element])
+    validate_pointer_reinterpretation_target(conversion, "metal")
+    assert metal_storage_pointer_reinterpret_contract(view)["readOnlyUse"] is read_only
+
+    # A later traversal must check the current use even for the same expression.
+    validate_pointer_reinterpretation_target(
+        A.AssignmentNode(element, A.IdentifierNode("value")), "metal"
+    )
+    assert not metal_storage_pointer_reinterpret_contract(view)["readOnlyUse"]
+
+
+def test_the_first_unsupported_view_is_found_in_an_extension_field():
+    class Views(list):
+        def __bool__(self):
+            return False
+
+    def cast(name):
+        return A.PointerReinterpretNode(
+            A.IdentifierNode("data"),
+            A.PointerType(A.PrimitiveType(name), address_space="device"),
+        )
+
+    program = parse("shader S {}")
+    program.parent = cast("int")
+    program.annotations["other"] = cast("float")
+    first = cast("uint")
+    program.views = {"nested": (Views([first, first]),), "next": cast("ushort")}
+    program.views["cycle"] = program
+    with pytest.raises(PointerReinterpretationError) as raised:
+        validate_pointer_reinterpretation_target(program, "wgsl")
+    assert raised.value.target_type == "uint"
+    assert raised.value.reason == "target-lowering-unavailable"

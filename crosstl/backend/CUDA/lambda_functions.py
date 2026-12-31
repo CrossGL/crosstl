@@ -29,12 +29,14 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from . import type_spellings
 from .array_extents import fold_integer_constant
 from .function_templates import TemplateParameter, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .local_scopes import lvalue_roots, scoped_nodes
 from .parameter_packs import takes_arguments
 from .record_types import parameter_name, parameter_type, type_words, walk
+from .reference_parameters import _STORAGE_QUALIFIERS
 
 __all__ = ["lower_lambdas"]
 
@@ -81,6 +83,19 @@ def _names(node):
     return found
 
 
+def _only_called(name, node):
+    """Whether ``node`` uses ``name`` as the function of a call and nowhere else."""
+    for item in walk(node):
+        for key, value in vars(item).items():
+            if key in _NO_NAMES or (
+                key == "name" and isinstance(item, FunctionCallNode)
+            ):
+                continue
+            if name in (value if isinstance(value, (list, tuple)) else [value]):
+                return False
+    return True
+
+
 def _free_names(statements, own):
     """The names that the ``statements`` of a lambda with the parameters ``own`` use and do not declare."""
     found = set()
@@ -98,6 +113,18 @@ def _free_names(statements, own):
             ]
         found.update(text for text in texts if text not in names)
     return found
+
+
+def _writable_reference(vtype):
+    """A callee can change a pointer through const T*&, even though it cannot write its pointee."""
+    if "&" not in vtype:
+        return False
+    if "const" not in vtype:
+        return True
+    spelling = type_spellings.type_spelling(vtype)
+    if spelling is None:
+        return "const" not in vtype.split()
+    return bool(spelling.reference) and "const" not in spelling.outer
 
 
 def _changed(statements, functions):
@@ -145,7 +172,7 @@ def _changed(statements, functions):
                         if index < len(parameters)
                         else ""
                     )
-                    if "&" in vtype and "const" not in vtype.split():
+                    if _writable_reference(vtype):
                         found |= places(argument, names)
     # A change of a reference changes what it is bound to, which may be another reference.
     for name, roots, element in reversed(references):
@@ -221,6 +248,7 @@ class _Lambdas:
                     scope.closures[str(node.name)] = closure
                     body[index : index + 1] = kept
                     index += len(kept)
+                    self.types.forget(scope.function)
                     continue
             body[index] = self.expression(node, scope)
             index += 1
@@ -269,7 +297,7 @@ class _Lambdas:
     def uses_are_followed(self, name, scope):
         """Whether every use of the closure ``name`` is a call, or an argument of a template of the program."""
         for item in walk(scope.function.body):
-            if is_lambda(item) and name in _names(item.statements):
+            if is_lambda(item) and not _only_called(name, item.statements):
                 return False
             for key, value in vars(item).items():
                 if key in _NO_NAMES:
@@ -286,10 +314,21 @@ class _Lambdas:
         return True
 
     # Closures ----------------------------------------------------------------------------------------------------
+    def is_local_array(self, name, function):
+        """Whether the array ``name`` is an object of ``function`` itself, not a parameter or shared memory."""
+        declaration = self.types.declaration(name, function)
+        if declaration is None or any(declaration is p for p in function.params or []):
+            return False
+        words = {str(item) for item in getattr(declaration, "qualifiers", None) or ()}
+        words.update(str(declaration.vtype).split())
+        return isinstance(declaration, VariableNode) and words.isdisjoint(
+            _STORAGE_QUALIFIERS
+        )
+
     def closure(self, node, scope, name, rest):
         """The closure for the lambda ``node`` and the copies it keeps, or ``None``."""
         function = scope.function
-        captures = self.captures(node, function)
+        captures = self.captures(node, function, self.inner_calls(node, scope))
         if captures is None:
             return None
         made_name = self.unused(f"{str(function.name).split('<')[0]}_{name}")
@@ -297,6 +336,7 @@ class _Lambdas:
         parameters = []
         changed = _changed(body, self.types.functions)
         later = _changed(rest, self.types.functions)
+        later |= self.changed_by_closures(rest, scope)
         for item, by_reference, value in captures:
             vtype = self.types.type_of(item if value is None else value, function)
             if vtype is None or vtype == "auto":
@@ -313,7 +353,12 @@ class _Lambdas:
                 if not by_reference or "[" in extents:
                     return None
                 constant = "const " if "const" in vtype.split() else ""
-                vtype = f"{constant}{head.strip()} *"
+                if self.is_local_array(item, function):
+                    rest = f"&[{extents}"
+                else:
+                    # The body may change the pointer that an array parameter is.
+                    rest = "*&" if item in changed else "*"
+                vtype = f"{constant}{head.strip()} {rest}"
             elif by_reference:
                 # Without a change in the body, the value at the call is what the reference would read.
                 vtype = f"{plain} &" if names & changed else plain
@@ -366,6 +411,17 @@ class _Lambdas:
             kept,
         )
 
+    @staticmethod
+    def changed_by_closures(statements, scope):
+        """The variables that the closures of ``scope`` change when ``statements`` call them or pass them on."""
+        used = _names(statements) & set(scope.closures)
+        return {
+            name
+            for closure in used
+            for name, vtype in scope.closures[closure].captured
+            if "&" in vtype
+        }
+
     def add(self, function, made):
         """Put the function ``made`` in front of ``function``."""
         lists = self.lists
@@ -389,9 +445,36 @@ class _Lambdas:
             return VariableNode(vtype, name)
         return {"type": vtype, "name": name}  # the form of the HIP parser
 
-    def captures(self, node, function):
-        """``(name, by reference, value)`` of each variable that ``node`` captures, or ``None``."""
-        default, found = None, {}
+    def inner_calls(self, node, scope):
+        """Rewrite the calls of closures of ``scope`` in the lambda ``node``, and return what those take.
+
+        A closure that captures another one holds what that one captured.
+        """
+        used = {
+            str(item.name): item
+            for item in walk(node.statements)
+            if isinstance(item, FunctionCallNode) and str(item.name) in scope.closures
+        }
+        for item in list(walk(node.statements)) if used else ():
+            if isinstance(item, FunctionCallNode) and str(item.name) in used:
+                self.enter(item, scope.closures[str(item.name)])
+        node.captures = [
+            item
+            for item in getattr(node, "captures", None) or []
+            if item["text"].lstrip("&") not in scope.closures
+        ]
+        return {
+            name: (name, "&" in vtype, None)
+            for closure in used
+            for name, vtype in scope.closures[closure].captured
+        }
+
+    def captures(self, node, function, found):
+        """``(name, by reference, value)`` of each variable that ``node`` captures, or ``None``.
+
+        ``found`` holds those that it captures for the closures it calls.
+        """
+        default = None
         for item in getattr(node, "captures", None) or []:
             text = item["text"]
             if text in ("=", "&"):

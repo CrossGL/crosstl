@@ -2911,7 +2911,7 @@ def test_preprocessor_preserves_explicit_specialization_called_through_local_ali
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "convert_type<U>(1.0)" in output
+    assert "convert_type<uint>(1.0)" in output
     assert "convert_type_uint(1.0)" not in output
     assert "uint convert_type<uint>(float value)" in output
     assert "uint convert_type_uint(float value)" not in output
@@ -2941,9 +2941,9 @@ def test_preprocessor_preserves_alias_equivalent_explicit_specialization_call():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "choose<LocalWord>(gid)" in output
-    assert "uint choose<Word>(Word value)" in output
-    assert "choose_LocalWord" not in output
+    assert "choose<uint>(gid)" in output
+    assert "uint choose<uint>(uint value)" in output
+    assert "choose_uint" not in output
 
 
 @pytest.mark.parametrize("specialized_name", ["choose", "choose<>"])
@@ -4196,8 +4196,9 @@ def test_preprocessor_selects_full_struct_specialization_by_argument_key():
     """
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Trait<bool, 8> specialized;" in output
-    assert "struct Trait_bool_8 {" not in output
+    # The specialization has its own member, not those of the primary template.
+    assert "Trait_bool_8 specialized;" in output
+    assert re.search(r"struct Trait_bool_8 \{\s*int value;\s*\}", output)
     assert "Trait_float_8 primary;" in output
     assert "struct Trait_float_8" in output
     assert "Tile_4 tile;" in output
@@ -4222,8 +4223,8 @@ def test_preprocessor_matches_full_struct_specialization_across_default_argument
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Trait<bool, float> specialized;" in output
-    assert "struct Trait_bool_float {" not in output
+    assert "Trait_bool_float specialized;" in output
+    assert re.search(r"struct Trait_bool_float \{\s*int value;\s*\}", output)
     assert "Trait_int primary;" in output
     assert "struct Trait_int" in output
 
@@ -4270,8 +4271,8 @@ def test_preprocessor_resolves_local_alias_before_struct_specialization_selectio
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Limits_U" not in output
-    assert "Limits<U>::finite_min" in output
+    assert "Limits_float" not in output
+    assert "Limits<float>::finite_min" in output
     assert output.count("struct Limits<float>") == 1
     assert "metal::numeric_limits<float>::max()" in output
 
@@ -4681,8 +4682,8 @@ def test_preprocessor_rejects_unproven_constexpr_local_template_arguments(
         ),
         (
             """
-            void unsupported_call() {
-                constexpr int Width = choose_width();
+            void unsupported_call(int input) {
+                constexpr int Width = choose_width(input);
                 Block<Width> call_value;
             }
             """,
@@ -4711,8 +4712,8 @@ def test_preprocessor_reports_unproven_function_local_constants(
         int values[N];
     };
 
-    constexpr int choose_width() {
-        return 2;
+    constexpr int choose_width(int input) {
+        return 2 * input;
     }
     """ + function_source
 
@@ -4768,8 +4769,8 @@ def test_preprocessor_matches_cv_qualified_full_struct_specialization():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "Trait<const float> specialized;" in output
-    assert "struct Trait_const_float {" not in output
+    assert "Trait_const_float specialized;" in output
+    assert re.search(r"struct Trait_const_float \{\s*int value;\s*\}", output)
 
 
 def test_preprocessor_selects_partial_struct_specialization_by_fixed_argument():
@@ -4858,6 +4859,56 @@ def test_preprocessor_resolves_scalar_alias_from_selected_partial_specialization
     assert "typename ConditionalType_" not in output
     assert "struct ConditionalType_1_uint_uchar" not in output
     assert "struct ConditionalType_0_uint_uchar" not in output
+
+
+@pytest.mark.parametrize(
+    "prefix, body, visible",
+    [
+        ("using namespace metal;", "", True),
+        ("using namespace ::metal;", "using value = metal::remove_cv_t<int>;", True),
+        ("namespace M { using namespace metal; }", "", False),
+        ("// using namespace metal;\n", "using value = remove_cv_t<int>;", False),
+    ],
+)
+def test_remove_cv_visibility_skips_unrelated_templates(
+    monkeypatch, prefix, body, visible
+):
+    preprocessor = MetalPreprocessor()
+    calls = []
+    original = preprocessor._find_matching_template_param_angle
+
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(preprocessor, "_find_matching_template_param_angle", counted)
+    source = (
+        prefix
+        + "\n"
+        + body
+        + "\n".join(
+            f"template<class T> struct Box{index} {{ T value; }};"
+            for index in range(40)
+        )
+    )
+    assert preprocessor._metal_unqualified_remove_cv_t_available(source) is visible
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "spelling, visible",
+    [
+        ("template<typename T> using /* alias */ remove_cv_t = T;", False),
+        ("typedef unsigned int remove_cv_t;", False),
+        ("struct remove_cv_t {};", False),
+        ("/* template<class T> using remove_cv_t = T; */", True),
+        ('const char* s = "using remove_cv_t = int;";', True),
+    ],
+)
+def test_remove_cv_visibility_keeps_real_shadows(spelling, visible):
+    preprocessor = MetalPreprocessor()
+    source = "using namespace metal;\n" + spelling
+    assert preprocessor._metal_unqualified_remove_cv_t_available(source) is visible
 
 
 def test_preprocessor_resolves_remove_cv_before_pointer_trait_specialization():
@@ -5416,9 +5467,7 @@ def test_preprocessor_lowers_method_with_elaborated_struct_return_type():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert (
-        "struct Result Factory__make(thread Factory& self [[maybe_unused]])" in output
-    )
+    assert "Result Factory__make(thread Factory& self [[maybe_unused]])" in output
     assert "Result result = Factory__make(factory);" in output
     assert "factory.make()" not in output
 
@@ -9867,7 +9916,7 @@ def test_preprocessor_lowers_const_template_operator_on_stateless_temporary():
     assert "Identity{}(" not in output
 
 
-def test_preprocessor_rejects_stateful_temporary_without_dropping_side_effects():
+def test_preprocessor_keeps_both_side_effects_of_a_called_stateful_temporary():
     code = """
     int next_state();
     int next_value();
@@ -9883,18 +9932,11 @@ def test_preprocessor_rejects_stateful_temporary_without_dropping_side_effects()
     }
     """
 
-    with pytest.raises(MetalStructMethodError) as excinfo:
-        MetalPreprocessor().preprocess(code)
+    output = MetalPreprocessor().preprocess(code)
 
-    error = excinfo.value
-    assert error.project_diagnostic_code == "project.translate.metal-struct-method"
-    assert error.struct_name == "AddState"
-    assert error.method_name == "operator()"
-    assert error.reason == "temporary-functor-constructor-stateful"
-    assert error.requested_signature == "AddState{next_state()}(next_value())"
-    assert error.source_location["length"] == len(error.requested_signature)
-    assert "next_state()" in str(error)
-    assert "next_value()" in str(error)
+    # The object is built before the arguments of its call are evaluated ([expr.call]/8).
+    assert "values[0] = AddState{next_state()}.operator_call(next_value());" in output
+    assert "int AddState__operator_call(" in output
 
 
 @pytest.mark.parametrize("functor_name", ["Op", "missing_functor"])
@@ -11213,8 +11255,7 @@ def test_preprocessor_preserves_method_local_alias_shadowing_struct_alias():
 
     output = MetalPreprocessor().preprocess(code)
 
-    assert "using value_t = int" in output
-    assert "value_t local = input" in output
+    assert "int local = input" in output
     assert "float local = input" not in output
 
 

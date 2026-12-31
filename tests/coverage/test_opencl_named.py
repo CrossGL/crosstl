@@ -156,6 +156,22 @@ def _controls(language):
     logic = _pair(language, _LOGIC)
     yield row, ""
     yield logic, ""
+    wrapped = _pair(
+        language,
+        Feature(
+            "opencl", "operator", "unsigned-wraparound", None, "OpIAdd OpIMul OpISub"
+        ),
+    )
+    yield wrapped, ""
+    raw, translated = wrapped.sources
+    offset = {"hlsl": 64, "slang": 128, "wgsl": 192}[language]
+    target = next(
+        line for line in translated.splitlines() if f"outp[(i + {offset}u)] =" in line
+    )
+    yield (
+        replace(wrapped, sources=(raw, translated.replace(target, ""))),
+        f"Word {offset}:",
+    )
     store = next(line for line in kernel.splitlines() if "outp[i] = " in line)
     for before, after, reason in (
         ("8.0f", "9.0f", "Word 3:"),
@@ -202,7 +218,10 @@ def test_unchanged_sources_and_fresh_buffers_across_compiler_environments(monkey
         for case in members:
             lang = case.id.split("-", 1)[0]
             text = case.src.read_text()
-            assert case.threads == case.out_count == 64 and case.group == 1
+            row = cases[int(case.id.split("-")[1])][0]
+            expected = 256 if row.feature.name == "unsigned-wraparound" else 64
+            assert case.threads == 64 and case.group == 1
+            assert case.out_count == len(case.out_init) == expected
             assert environment == validators.spirv_environment([text])
             environments[lang] = environment
         return suite(
@@ -238,7 +257,7 @@ def test_unchanged_sources_and_fresh_buffers_across_compiler_environments(monkey
             assert result.outcome == ("wrong" if reason else "supported")
             assert reason in result.detail
     for cell in report._pairs(results, [(lang, "opencl") for lang in _ORIGINS], True):
-        assert cell["executions"] == {host.RUNTIME: 5}
+        assert cell["executions"] == {host.RUNTIME: 7}
 
 
 def test_rust_storage_slices_and_their_opencl_arguments_are_not_interchangeable():
@@ -309,8 +328,46 @@ def test_rust_dynamic_access_requires_a_private_vec4_and_both_clamped_indices():
         ("iin[i] & 3", "iin[i] & 7"),
         ("(k + 1) & 3", "(k + 1)"),
         ("unsafe { vector_insert_dynamic", "unsafe { other"),
+        ("v.z != 4.0", "v[k + 4] != 4.0"),
+        ("outp[i] = 1024.0;", "outp[i + 1] = 1024.0;"),
         ("fin[i]", "fin[0]"),
         ("let k =", "let mut k ="),
     ):
         assert before in source
         assert not host.accepts(_changed(row, source.replace(before, after)))
+
+
+# SPIR-V uses the compiler input and assembly together in test_opencl_spirv.
+@pytest.mark.parametrize("language", ("glsl", *opencl_named.LANGUAGES))
+def test_wraparound_blocks_must_belong_to_the_invocation(language, monkeypatch):
+    from tools.coverage import opencl_from_gles, runner
+
+    target = Feature(
+        "opencl", "operator", "unsigned-wraparound", None, "OpIAdd OpIMul OpISub"
+    )
+    row = _raw(language, target)
+    assert host.accepts(row)
+    raw = probes.build(row.feature, language)
+    kernel = runner.translate(
+        raw.source,
+        raw.suffix,
+        runner.OUTPUT_BACKENDS["opencl"],
+        runner.INPUT_BACKENDS[language],
+    )
+
+    def bounded(source, name=target.name):
+        if language == "glsl":
+            return opencl_from_gles._bounded(source, ["iin"], name)
+        return opencl_named.bounded(source, ["iin"], language=language, name=name)
+
+    assert bounded(kernel)
+    assert not bounded(kernel, "unsigned-shift")
+    for invalid in (1, 63, 65, 191, 193, 256):
+        source = raw.source.replace("i + 64", f"i + {invalid}")
+        assert source != raw.source and not host.accepts(_changed(row, source))
+        offset = "((uint)(64))" if language == "rust" else "64u"
+        broken = kernel.replace(offset, offset.replace("64", str(invalid)))
+        assert broken != kernel and not bounded(broken)
+    monkeypatch.setattr(execution, "THREADS", 32)
+    assert not host.accepts(row)
+    assert not bounded(kernel)

@@ -27,6 +27,7 @@ from ..library_arrays import names_subscripted_storage
 from ..method_arity import named_parameter_arguments
 from ..receiver_visibility import is_product, parameter_scope_end
 from ..reference_alias_arguments import call_argument_designates
+from ..subscript_operators import written_method_name
 from ..text_scanners import call_name_start, declares_function
 from .support import (
     IDENTIFIER_RE,
@@ -864,7 +865,11 @@ class MetalReferenceAliasMixin:
         )
 
     def _enclosing_function_returns_reference(self, code: str, position: int) -> bool:
-        """Whether the free function around ``position`` returns a reference; ``True`` when there is none."""
+        """Whether the function around ``position`` returns a reference; ``True`` when there is none."""
+        if self._call_argument_rewriters:
+            source, _rewrite, returned = self._call_argument_rewriters[-1]
+            if returned is not None and source is code:
+                return returned.rstrip().endswith("&")
         for function in self._find_non_template_function_definitions(
             code, self._find_template_declaration_spans(code)
         ):
@@ -1055,12 +1060,14 @@ class MetalReferenceAliasMixin:
         if source_location is None and source_location_factory is not None:
             source_location = source_location_factory()
         owner = getattr(struct, "name", None) or str(struct)
+        written = written_method_name(method.name)
+        signature = signature.replace(f"::{method.name}(", f"::{written}(")
         raise MetalStructMethodError(
             "Cannot lower reference-returning struct method "
-            f"'{owner}::{method.name}' without preserving the returned lvalue "
+            f"'{owner}::{written}' without preserving the returned lvalue "
             f"identity. Requested call: {signature}.",
             struct_name=owner,
-            method_name=method.name,
+            method_name=written,
             requested_signature=signature,
             suggested_action=(
                 "rewrite the accessor as a direct operation on the underlying "

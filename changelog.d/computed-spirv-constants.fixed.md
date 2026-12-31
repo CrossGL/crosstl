@@ -1,0 +1,1 @@
+- SPIR-V output computes a module constant that SPIR-V has no constant instruction for where a function reads it, such as `inverse(M)` or a product of floating-point specialization constants. It was refused.

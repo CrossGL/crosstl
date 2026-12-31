@@ -99,6 +99,11 @@ reads ``gl_VertexID`` alone because WebGL 2 draws take no base vertex. OpenGL ES
 and WGSL draws can have one that their shaders cannot read, so output for them
 refuses it.
 
+Texture lookups through a sampler that return integers (Metal's
+``texture2d<uint>.sample``, GLSL's ``usampler2D``) need Shader Model 6.7, so
+compile such a shader with ``ps_6_7`` or later. Reading texels by their
+coordinates has no such limit.
+
 A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
 ``gl_VertexID``, which every target, OpenGL ES and WGSL included, can express.
@@ -185,7 +190,41 @@ Compute shaders read the dispatch dimensions directly through Vulkan's
 Project reports record ``hlsl-vulkan`` in ``provenance.targetProfile``. The
 generated source requires DXC's ``-spirv`` option. The DirectX loader reports
 a ``compile-vulkan-hlsl`` action and leaves the artifact unavailable for DXIL
-execution. Standard DirectX targets continue to reject point coordinates.
+execution. Standard DirectX targets use a geometry shader instead (see below).
+
+Point sprites in Direct3D
+-------------------------
+
+Direct3D 10 and later draw a point as one pixel. They have no counterpart for
+``gl_PointSize`` and ``gl_PointCoord``. For a fragment shader that reads
+``gl_PointCoord``, the ``directx`` output therefore has a third stage, a geometry
+shader that turns each point into two triangles of ``gl_PointSize`` pixels:
+
+.. code-block:: console
+
+   $ dxc -T vs_6_0 -E VSMain sprite.hlsl -Fo sprite.vs.dxil
+   $ dxc -T gs_6_0 -E GSMain sprite.hlsl -Fo sprite.gs.dxil
+   $ dxc -T ps_6_0 -E PSMain sprite.hlsl -Fo sprite.ps.dxil
+
+The first lines of the output have a ``// crosstl-point-sprites:`` record. It
+names each geometry shader with its pixel shader, and the register of the
+constant buffer ``PointSpriteViewport``. The host does three things:
+
+* It adds the geometry shader to the pipeline that draws the points, with
+  ``D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT``.
+* It stores the width and the height of the viewport, in pixels, as two floats
+  in ``PointSpriteViewport``.
+* It keeps ``FrontCounterClockwise`` at ``FALSE``, or turns culling off: the
+  triangles are clockwise.
+
+A size under one pixel becomes one pixel, as in Vulkan. Clip distances,
+``gl_PrimitiveID`` and the layer reach the pixel shader through the new stage.
+When the vertex shader is in a file of its own, as in GLSL, it has to write
+``gl_PointSize``. A program with a geometry, tessellation or mesh stage of its
+own is still refused when it reads ``gl_PointCoord``.
+
+A program that writes ``gl_PointSize`` and never reads ``gl_PointCoord`` gets no
+such stage. Its size is a ``PSIZE`` output, which Direct3D ignores.
 
 Vulkan device addresses in HLSL
 ---------------------------------
@@ -199,10 +238,19 @@ referenced buffers alive, in bounds and aligned as declared by the source.
 The generated HLSL uses DXC's ``vk::RawBufferLoad`` and ``vk::RawBufferStore``
 with a byte address and the alignment guaranteed at that offset. Compile
 with ``-spirv -fspv-target-env=vulkan1.2``. Aggregate accesses follow the
-declared member offsets and array and matrix strides. The profile rejects
-atomics through a buffer reference, coherent or volatile accesses and
-8-bit or 16-bit elements. Standard DirectX output continues to reject
-Vulkan buffer references.
+declared member offsets and array and matrix strides.
+
+For signed or unsigned 32-bit and 64-bit integer atomics, the generated
+HLSL calls ``Interlocked`` operations on ``vk::BufferPointer``. Add,
+minimum, maximum, bitwise AND, OR and XOR, exchange and compare-exchange
+return the previous value. Use DXC with ``vk::BufferPointer`` support
+and a Shader Model 6.6 profile. Provide naturally aligned addresses and
+enable ``shaderBufferInt64Atomics`` for 64-bit operations.
+
+GLSL atomics must use relaxed memory semantics. CrossTL rejects stronger
+ordering, coherent or volatile accesses through a reference, and 8-bit
+or 16-bit elements. Standard DirectX output continues to reject Vulkan
+buffer references.
 
 Domain Shaders without Their Hull Shader
 ----------------------------------------

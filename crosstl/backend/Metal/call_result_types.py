@@ -380,6 +380,16 @@ class CallResultScope:
 
     source: str | None = None
     indexed: CallResultTypes | None = None
+    # The source around member functions, for calls whose name is known to be no member's.
+    around_members: CallResultScope | None = None
+
+    @contextmanager
+    def around(self, source: str) -> Iterator[None]:
+        previous, self.around_members = self.around_members, CallResultScope(source)
+        try:
+            yield
+        finally:
+            self.around_members = previous
 
     @contextmanager
     def active(self, source: str) -> Iterator[None]:
@@ -475,6 +485,9 @@ def infer_call_result_type(
     if len(parts) == 1 and name in local_variable_types:
         return None
     if structs_by_name and name in structs_by_name:
+        return None
+    if name in preprocessor._METAL_SCALAR_VECTOR_TYPES:
+        # ``short2(x, y)`` converts. Reading every declaration of a large source to find no such function takes long.
         return None
     call_result_types = scope.types(preprocessor)
     return_type = call_result_types.types.get(name)

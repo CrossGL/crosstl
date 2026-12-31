@@ -8,6 +8,7 @@ from typing import (
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
+    ArrayType,
     ConstantNode,
     ConstructorNode,
     FunctionCallNode,
@@ -144,6 +145,10 @@ class SpirvPointerParameterMixin:
                         ):
                             return None
                         continue
+                    pointer_arg = self.array_result_variable(
+                        param, func_name, arg, index
+                    )
+                if pointer_arg is None:
                     self.refuse_lowering(
                         f"function call '{func_name}' requires a "
                         f"storage buffer argument for parameter {param_name}"
@@ -272,6 +277,20 @@ class SpirvPointerParameterMixin:
             )
         return prepared
 
+    def array_result_variable(self, param, func_name, arg, index) -> Optional[SpirvId]:
+        """A variable with the array that the call ``arg`` returns, for a parameter ``constant float weights[3]``."""
+        if not isinstance(arg, FunctionCallNode) or not isinstance(
+            getattr(param, "param_type", None), ArrayType
+        ):
+            return None
+        value = self.process_call_argument(func_name, arg, index)
+        value_type = self.registered_value_type(value) if value is not None else None
+        if value_type is None or self.array_type_info_from_type(value_type) is None:
+            return None
+        variable = self.create_variable(value_type, "Function")
+        self.store_to_variable(variable, value)
+        return variable
+
     def inline_function_body(self, function_node) -> Optional[SpirvId]:
         body = getattr(function_node, "body", [])
         statements = (
@@ -311,7 +330,13 @@ class SpirvPointerParameterMixin:
                     )
                 if isinstance(stmt.value, MatchNode):
                     return self.process_match_expression_return(stmt.value)
-                return self.process_expression(stmt.value)
+                value = self.process_expression_with_expected_type(
+                    stmt.value, self.current_return_type_source
+                )
+                if value is None or self.current_return_type is None:
+                    return value
+                # ``uint raw() { return depth * 16.0; }`` gives an integer to the expression with the call.
+                return self.convert_value_to_type(value, self.current_return_type)
 
             self.process_statement(stmt)
 

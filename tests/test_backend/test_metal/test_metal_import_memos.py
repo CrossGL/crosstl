@@ -102,3 +102,37 @@ def test_partial_constraints_share_definitions_only_for_the_same_source(monkeypa
     assert snapshots[0] is snapshots[1]
     assert result(source.replace("Offset = int", "Offset = float"), "int") == "float"
     assert snapshots[-1] is not snapshots[0]
+
+
+def test_reachable_functions_are_found_once_per_source_and_question(monkeypatch):
+    processor = MetalPreprocessor()
+    find = processor._find_reachable_function_spans
+    searches = []
+
+    def record(code, excluded_spans):
+        searches.append(code)
+        return find(code, excluded_spans)
+
+    monkeypatch.setattr(processor, "_find_reachable_function_spans", record)
+    source = """
+        float unused(float x) { return x; }
+        float helper(float x) { return x * 2.0f; }
+        kernel void k(device float* o [[buffer(0)]]) { o[0] = helper(1.0f); }
+    """
+
+    def names(code, excluded_spans=()):
+        spans = processor._reachable_function_spans(code, list(excluded_spans))
+        return [code[start:end].partition("(")[0].split()[-1] for start, end in spans]
+
+    assert names(source) == ["helper", "k"]
+    # What a caller does to the list it gets changes no later answer.
+    processor._reachable_function_spans(source, []).clear()
+    assert names(source) == ["helper", "k"]
+    assert len(searches) == 1
+    assert names(source.replace("helper(1.0f)", "unused(1.0f)")) == ["unused", "k"]
+    monkeypatch.setattr(
+        processor, "_additional_reachability_roots", frozenset({"unused"})
+    )
+    assert names(source) == ["unused", "helper", "k"]
+    assert len(searches) == 3
+    assert processor._reachable_function_spans("float f() { return 1.0f; }", []) is None

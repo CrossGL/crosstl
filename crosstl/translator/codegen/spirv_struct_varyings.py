@@ -14,6 +14,9 @@ location when it has one, otherwise the location after the previous field's, and
 ``component`` decorations together with those of the enclosing member. Nested structures are flattened the same
 way. A vertex output and a fragment input flattened alike occupy the same locations, so the two stages still match,
 and a variable per location also matches a GLSL ``Block`` or an HLSL structure semantic in the other stage.
+
+A named GLSL mesh output block is an array of ordinary structures in SPIR-V. A fragment reading that mesh
+interface must keep the same structure on input after removing the outer array dimension (VUID 08743).
 """
 
 from __future__ import annotations
@@ -32,7 +35,9 @@ __all__ = [
 ]
 
 _INTERPOLATION = frozenset({"flat", "noperspective", "smooth"})
+_PER_PRIMITIVE = frozenset({"perprimitive", "perprimitiveext", "per_primitive"})
 _QUALIFIER_GROUPS = (
+    _PER_PRIMITIVE,
     _INTERPOLATION,
     frozenset({"centroid", "sample"}),
     frozenset({"invariant"}),
@@ -68,6 +73,42 @@ def _struct_fields(codegen, type_id):
         (field_type, field_name, metadata.get(field_name, {}).get("node"))
         for field_type, field_name in members
     ]
+
+
+def _needs_field_variables(codegen, type_id):
+    """Keep individual decorations and integer interpolation even in nested fields."""
+    array = codegen.array_type_info_from_type(type_id)
+    if array is not None:
+        return _needs_field_variables(codegen, array[0])
+    fields = _struct_fields(codegen, type_id)
+    if fields is None:
+        return codegen.interface_type_requires_flat(type_id)
+    return any(
+        codegen.declaration_metadata_names(node)
+        or is_builtin_interface_value(
+            codegen, "Fragment", "Input", node, field_type, name
+        )
+        or _needs_field_variables(codegen, field_type)
+        for field_type, name, node in fields
+    )
+
+
+def _mesh_block_input(codegen, member_type, member_node, metadata):
+    # A per-primitive input identifies a mesh interface. Merely enabling the mesh extension cannot distinguish
+    # a vertex-to-fragment link, where both stages flatten the fields. Match the actual block instance too.
+    block = codegen.struct_declarations.get(member_type.type.base_type)
+    qualifiers = codegen.function_attribute_arguments(block, "glsl_interface_block")
+    instance = codegen.function_attribute_arguments(block, "glsl_interface_instance")
+    return (
+        any(getattr(arg, "name", arg) == "in" for arg in qualifiers)
+        and len(instance) == 1
+        and getattr(instance[0], "name", instance[0]) == member_node.name
+        and any(
+            codegen.declaration_metadata_names(info.get("node")) & _PER_PRIMITIVE
+            for info in metadata.values()
+        )
+        and not _needs_field_variables(codegen, member_type)
+    )
 
 
 def _contains_struct_array(codegen, type_id) -> bool:
@@ -165,6 +206,7 @@ def flatten_struct_varying(
     member_type,
     member_node,
     planned_location: int | None = None,
+    input_metadata=None,
 ) -> list[FlattenedField] | None:
     """Register one interface variable per leaf field of a structure-typed varying.
 
@@ -172,8 +214,8 @@ def flatten_struct_varying(
     plan gave the member (Metal nests the vertex and primitive structures of a fragment's ``[[stage_in]]``); a
     built-in field, such as a fragment's ``[[position]]``, becomes its built-in variable and takes no location.
     Returns the fields in declaration order, or None when ``member_node`` is not such a varying: not a vertex output
-    or fragment input, not of structure type, without a location, or holding an array of structures, which keeps
-    its single variable.
+    or fragment input, not of structure type, without a location, holding an array of structures, or matching a
+    mesh block that keeps its single variable.
     """
     if (execution_model, storage_class) not in FLATTENED_INTERFACES:
         return None
@@ -185,6 +227,10 @@ def flatten_struct_varying(
     if location is None:
         return None
     if _has_struct_array(codegen, member_type):
+        return None
+    if input_metadata and _mesh_block_input(
+        codegen, member_type, member_node, input_metadata
+    ):
         return None
 
     inherited = [

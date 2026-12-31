@@ -231,3 +231,71 @@ def test_a_function_that_shadows_a_subgroup_built_in_enables_no_extension():
     assert not uses_subgroups(
         "fn subgroup_size_of(x: u32) -> u32 {\n    return x;\n}\n"
     )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "WaveGetLaneIndex() + WaveGetLaneCount()",
+        "WaveIsFirstLane() ? 1u : 0u",
+        "QuadReadLaneAt(i, i & 3u)",
+        "WaveRotate(i, WaveGetLaneCount() - 1u)",
+    ],
+)
+def test_direct_lane_reads_use_the_builtin_already_passed_to_a_helper(tmp_path, query):
+    code = _translate(
+        tmp_path,
+        f"""
+        shader Queries {{
+            buffer uint* results;
+            uint helper() {{ return WaveGetLaneIndex() + WaveGetLaneCount(); }}
+            compute {{
+                layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+                void main() {{
+                    uint i = gl_GlobalInvocationID.x;
+                    results[i] = helper() + ({query});
+                }}
+            }}
+        }}
+        """,
+    )
+    for builtin in ("subgroup_invocation_id", "subgroup_size"):
+        assert code.count(f"@builtin({builtin})") == 1
+        # An attribute's spelling is not a variable in the function body.
+        assert not re.search(
+            rf"\b{builtin}\b", code.split("fn compute_main(", 1)[1].split("{", 1)[1]
+        )
+    _naga(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "expression, sequence",
+    [
+        (
+            "WaveReadLaneAt(u, u++)",
+            "let _crosstl_chosen_0: u32 = u; let _crosstl_prior_0: u32 = u; "
+            "u += 1; var r: u32 = subgroupShuffle(_crosstl_chosen_0, _crosstl_prior_0);",
+        ),
+        (
+            "WaveReadLaneAt(++u, u)",
+            "u += 1; var r: u32 = subgroupShuffle(u, u);",
+        ),
+        (
+            "WaveActiveSum(u++)",
+            "let _crosstl_prior_0: u32 = u; u += 1; var r: u32 = subgroupAdd(_crosstl_prior_0);",
+        ),
+        (
+            "WaveReadLaneAt(u, b ? u++ : 0u)",
+            "let _crosstl_chosen_0: u32 = u; var _crosstl_chosen_1: u32; "
+            "if (b) { let _crosstl_prior_0: u32 = u; u += 1; "
+            "_crosstl_chosen_1 = _crosstl_prior_0; } else { _crosstl_chosen_1 = 0u; } "
+            "var r: u32 = subgroupShuffle(_crosstl_chosen_0, _crosstl_chosen_1);",
+        ),
+    ],
+)
+def test_subgroup_operands_keep_evaluation_order(tmp_path, expression, sequence):
+    code = _wave(tmp_path, "uint", expression)
+    assert sequence in " ".join(code.split())
+    assert code.count("u += 1;") == 1
+    assert code.count("subgroupShuffle(") + code.count("subgroupAdd(") == 1
+    _naga(code, tmp_path)

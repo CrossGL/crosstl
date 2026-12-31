@@ -8,7 +8,7 @@ from ..CudaAst import (
     MemberAccessNode,
     UnaryOpNode,
 )
-from ..group_parameters import tile_in_block
+from ..group_parameters import literal_tile_size, tile_in_block
 
 
 class CudaImportCooperativeGroupMixin:
@@ -269,7 +269,7 @@ class CudaImportCooperativeGroupMixin:
         if base_name and base_name.startswith("thread_block_tile"):
             metadata = {"kind": "thread_block_tile"}
             if template_args:
-                metadata["tile_size"] = template_args[0]
+                metadata["tile_size"] = literal_tile_size(template_args[0])
             return metadata
         return None
 
@@ -298,7 +298,7 @@ class CudaImportCooperativeGroupMixin:
         metadata = {"kind": group_kind}
         if group_kind == "thread_block_tile":
             if template_args:
-                metadata["tile_size"] = template_args[0]
+                metadata["tile_size"] = literal_tile_size(template_args[0])
             if value.args:
                 parent = self.resolve_cooperative_group_metadata(value.args[0])
                 if parent is not None:

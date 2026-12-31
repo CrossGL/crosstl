@@ -127,6 +127,207 @@ independently computes the small quotient and remainder, adding 16 only for a
 negative signed input. A raster row without a repeated sample keeps its original
 inputs.
 
+For unsigned shifts, the compute hosts replace repeated operands with values
+that exercise bits 29 and 30 separately and together. Those bits shift out
+to the left and change the low bits of the right shift. A fourth operand
+makes the combined answer reach 2²⁴. Every result remains exact in binary32.
+The host computes both contributions with division and modular arithmetic
+before accepting a native reference. The WebGL ramp has no duplicates and
+keeps all sixteen original values.
+
+The integer-to-float probe adds two terms. For an input k from 0 through 15,
+they are half the signed value of k − 8 and the unsigned value of k.
+On compute hosts two repeated inputs become −512 and −2³⁰ so that the
+unsigned conversion sees bit 31. For those inputs the shader omits the
+subtraction, keeping both conversions and their sum exact in binary32.
+The host checks each word against 1.5k + 2³² for negative inputs and
+1.5k − 4 for the original ramp.
+
+The signed-to-unsigned probe subtracts 8 before converting to unsigned,
+then casts that value back to signed. On compute hosts the 64 lanes include
+all inputs from 0 through 15 and the first operands outside each end of the
+signed 8-, 16- and 24-bit ranges. Only duplicate inputs change. The host
+expects the original input plus the high nibble of the unsigned value.
+Both terms and their sum are exact in binary32. The 16 distinct WebGL
+inputs stay unchanged.
+
+Chained assignment keeps the original weighted sum. Its high bit now
+requires both integer destinations to agree and both vector destinations
+to contain the expected two components. Equal but incorrect vectors fail
+this check. For input s, the scalar terms contribute 2s, 2s + 1, 4s + 2
+and s + 1 with weights 1, 32, 1024 and 65536. Including the 2²¹ check,
+the host independently expects 69698s + 2164768, exact in binary32 for
+all sixteen inputs.
+
+Integer literal limits retain the four shifted fields and the signed cast
+of 0xfffffff0. The shifts alone lose low bits. Comparing the four original
+integers with values built from smaller parts adds 2²² on any mismatch.
+The host expects 131072s − 1972097, exact for every input from 0 to 15.
+
+Unsigned vector arithmetic retains the high byte of the second component
+of the quotient and remainder sum. A mismatch in any bit of the wrapped
+product plus two or that component adds 2²². Their expected values are
+4294967295 and 613566756. The host independently checks the original sum.
+
+The Boolean vector conversion probe includes ordinary negative values
+and the minimum signed integer. Converting either to a Boolean must
+produce true. These replace duplicate compute inputs and preserve
+every original mask. The host checks both input vectors and the
+conversion of true and false back to numbers.
+
+The HLSL, Slang, Rust and WGSL matrix-resize probes keep the
+weighted sum and check all 35 components of the four results. The sum
+misses 22 components and can hide a small change to the input. A
+mismatch writes 262144, far outside the valid range of 139946–139954.
+The host independently checks the native sum. Strict DXIL adds the
+terms in order. Lavapipe adds the combined constant to the input.
+The translation keeps its original comparison on each device.
+
+The vector conditional in HLSL, Slang, Rust and WGSL still writes
+16 times the first component plus the second. A changed low bit can
+round away in this sum, and changes to both components can cancel.
+The probe checks each selected component against the corresponding
+input and writes 128 on a mismatch. The bounded input keeps valid
+sums between −63 and 65. The host derives the sum independently from
+the float input and integer condition.
+
+HLSL, Slang, Rust and WGSL swizzles keep their original sum of 4.
+Three more 64-word regions retain the input through the reverse and
+two-component swizzles and check the remaining component order.
+They hold the input, twice the input and its negative. An incorrect
+permutation writes 256 in the final region. The host checks these
+words independently before comparing the translation. Target-language
+references for a source with one output region keep that single region.
+
+Vector truncation checks all nine components before writing the original
+weighted result. The three-component prefix previously contributed only
+its final component. A mismatch in any prefix writes 4194304, above all
+valid sums. The host computes the expected sum from both input buffers.
+
+The numeric vector conversion probe stores its original weighted sum.
+The sum sees only the high nibble of the second unsigned component.
+A change to either converted unsigned word or either shift instead
+produces 8388608, outside the range of all valid sums. The host checks
+the native sum independently, including truncation toward zero.
+
+Floating vector comparisons keep the original four mask bits, including
+the reduction of both equality components. The first component compares
+a finite value with itself. A false result adds 16 so that a false
+second component cannot hide it. The host checks all six expected masks
+independently before judging the translation.
+
+Boolean vector logic checks that equality and inequality disagree for
+both components. Otherwise a false first component of equality can
+hide the second in all(), and a true second component of inequality
+can hide the first in any(). Both checks leave the original mask
+unchanged on correct outputs. The reference identifies both the float
+and integer inputs, including changes which produce the same mask.
+
+Integer vector comparisons now include 3 and 5, the ties for inequality
+and strict greater-than. Only repeated input values are replaced. Four
+extra bits check the second components of greater-or-equal, greater-than,
+less-or-equal and inequality. All four must be false, preserving every
+original result while revealing errors hidden by a reduction.
+
+The vector shift sum omits the low 29 bits of one right shift and
+the high 24 bits of one left shift. The probe checks the full words
+against 2²⁹ and 8(s + 64). It also checks the second components of both
+signed vectors to detect compensating errors. A mismatch writes 2²⁴.
+The host computes the original sum using multiplication and division.
+
+The bitwise vector sum omits bits 8 to 11 of the final unsigned component
+and allows the two components of either signed vector to cancel each
+other. Checking the three second components preserves the sum on success
+and writes 2²⁴ on a mismatch, above every correct result. The host derives
+the original sum independently for all sixteen input values.
+
+The rectangular matrix products are (s + 6, 9, 12) and (s + 5, 17).
+The second component of the first product used to be ignored. Checking
+it against 9 adds 2¹⁹ only when it differs, preserving the weighted sum of
+257s + 398790 on all sixteen inputs.
+
+The array copy records its first element before overwriting it. The other
+three elements must still equal the input plus their index after the write.
+A copy error adds 256, outside the original range of 12 to 177. The host
+expects 11 times the input plus 12, including the unchanged source element.
+
+Constructing a matrix from the columns (s, 1) and (2, 3) still yields
+120 + s on the sixteen inputs. Checking the last element against 3 before
+adding an error of 256 detects even a one-bit change in the stored value.
+
+When indexing a matrix, check the selected column before combining its
+components. For even s it must be (s, 1) and for odd s it must be (2, 3).
+Increasing the first component by one and decreasing the second by two
+would otherwise preserve the sum. A mismatch writes 256. The host expects
+210.5 + s for even inputs and 213.5 for odd inputs.
+
+For the array of two symmetric matrices, double one matrix and write the
+opposite diagonal element. The original sum reads six elements. The remaining
+two must be 2 and 5 on even inputs or 1 and 10 on odd inputs. A mismatch
+writes 2²², above the maximum correct result of 4018735.
+
+In the vector compound assignment, the subtraction after doubling cancels
+the first addition. The probe checks all four sums immediately and adds 2¹⁹
+on a mismatch. The original result remains 204872 + s/2 for every input.
+
+The diagonal matrix sum checks both rows of the result. The first row must
+contain s + 2 and zero. A mismatch adds 2²¹, above every correct result
+of 69633s + 131072. The original weighted terms still check both rows of
+the first matrix and the second row of the sum.
+
+The matrix-vector product keeps the second component, 1 + 3f. Its native
+check allows exactly the contracted or separately rounded result at each
+input. The first component must equal 3f because multiplying f by one or
+two is exact on these inputs. An error writes 32, outside the interval
+from −11 to 13 of every valid second component. The comparison between the
+two programs retains its existing tolerance.
+
+The dynamic vector index probe writes one component and checks that
+the other three kept their initial values. If any changed, the shader
+writes 1024 instead of its original weighted sum in [−389, 481]. The
+native check calculates that sum from the inputs. It checks the
+contracted and separate multiply-add results and the sum when the
+first component is added to the rounded product before the neighbor.
+Inputs that yield three different results in a lane are unmeasured.
+The comparison between the two programs retains its original rules.
+
+The nested array probe overwrites the last element of one of two rows.
+It keeps the weighted sum of the same three elements and checks the other
+three after the write. A changed element yields 1024, outside the valid
+range of −377 to 543. The host calculates the native sum independently,
+allowing either fused or separate multiply-add rounding in each lane.
+If another evaluation order could produce a third result, the host leaves
+the input unmeasured. A failed native check withholds the comparison.
+
+Unsigned wraparound reads the full sum, product and difference through four
+exact 24-bit integers. The first component preserves the old answer on all
+sixteen inputs. The remaining components expose the low 24 bits of each of
+the product and difference, and the remaining high bits. The compute rows
+use four disjoint blocks of 64 words. WebGL returns one RGBA32F pixel per
+input. The host computes each result modulo 2³² before checking every word.
+
+Unsigned negation keeps the original summary, including the equality of
+the first negation and the complement plus one. The summary misses the
+middle 24 bits of the second negation and matching errors in the equality
+operands. Three more words expose the low 24 bits of each negation and both
+upper bytes. The host checks the full results of −k and 4 − k modulo 2³²
+in four compute blocks or four WebGL channels, using the original inputs.
+
+Unsigned float conversion keeps its original summary of the high bits,
+fractional truncation and the comparison against 2³¹. The first conversion
+uses multiples of 2²⁸ and the unsigned addition wraps at 2³². Two more
+words check that every bit omitted from the two integers is zero. A fourth
+word checks the entire conversion back to binary32. All sixteen values
+are exactly representable. The host checks the same four results in
+compute buffers and WebGL pixels.
+
+The bitwise logic probe also returns four values. The first is the original
+sum of the OR and the complement. That sum alone hides changes to the upper
+bits and one bit of the AND. The three remaining values expose the AND,
+XOR and OR independently. The host derives all four from the input digits.
+Compute hosts use repeated lanes for signed values near ±2²³, keeping all
+previous distinct inputs and exact results. WebGL retains its sixteen pixels.
+
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
 Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
 Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
@@ -292,6 +493,17 @@ at least its memory classes and scope before the translated store. For example, 
 memory fence covers atomic counters too. A missing native operation or an unrecognized tree
 leaves the check unmeasured. This compile check confers no additional device coverage.
 
+For these six direct GLSL ES functions, llvmpipe must also run the original one-invocation
+program and its translation, then a separate two-invocation exchange and its translation.
+Each lane publishes through shared memory, a coherent buffer, a coherent unsigned image
+or an atomic counter. The memory fence must precede an unconditional workgroup barrier.
+The host checks both operations in glslang's full tree before dispatching a known schedule.
+It checks the zero stores, exchanged words, image or counter contents, input buffers and
+unused words. The input round trip currently widens `memoryBarrierAtomicCounter()` to
+`memoryBarrier()`. The direct output must retain the original counter fence.
+The exchange tests the resulting behavior in one workgroup. It cannot establish
+ordering between workgroups or prove that removing the fence alone would change a value.
+
 The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
 `OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
 SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
@@ -310,6 +522,12 @@ wait and both reads follow it. A workgroup barrier between storage fences also
 satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+The direct desktop GLSL `barrier()` rows check the same published word on OpenGL llvmpipe.
+The host checks the shader text handed to the driver for a single publisher and an unconditional
+workgroup barrier before the read. A Vulkan replay checks the compiled SPIR-V instead.
+An incorrect native word leaves the comparison unmeasured even if both shaders agree.
+A translation missing the rendezvous is withheld. Only a verified native readback on the
+same device can establish that failure, which earns no execution credit.
 For the direct GLSL ES `barrier()` rows, llvmpipe runs this exchange twice with different inputs.
 Both programs must link in the same ES context. The host requires a single in-bounds publisher
 and an unconditional barrier before any shared read. It checks every word, the input and the
@@ -324,6 +542,18 @@ If the translation omits the required synchronization, the checker withholds dis
 A verified native exchange can establish the defect, but the pair earns no execution count.
 An unrecognized memory layout or control flow leaves the comparison unmeasured.
 
+Direct HLSL and Slang probes of `GroupMemoryBarrier`, `DeviceMemoryBarrier` and
+`AllMemoryBarrier` run one invocation per workgroup. Each invocation writes zero
+to its own output word. That value alone cannot reveal a missing fence.
+Before dispatch the checker follows the entry to the store in the SPIR-V sent
+to lavapipe or the signed HLSL DXIL sent to WARP. The native operation must
+order the requested memory. The translation may provide stronger ordering
+or use separate fences for shared and device memory. A missing or weaker
+translated fence is reported only after the native marker, input and guards
+pass. The withheld translation earns no execution count. An unverified
+reference leaves the comparison unmeasured. These checks establish instruction
+ordering and the marker values without relying on a race between invocations.
+
 When a feature runs on several devices and at least one comparison fails,
 `runtime_verdicts` records the diagnostic or explicit success for each measured
 device. One feature still contributes one verdict to the score. An independent
@@ -331,6 +561,12 @@ failure on a second device gets its own issue. A timeout after a successful
 native run and an invalid reference use their existing checks. Only a
 comparison on the affected device can resolve its mismatch. Older reports
 with a single diagnostic do not establish success on another device.
+
+When a verified native exchange exposes an unsafe translation, `withheld`
+identifies the device that stopped before the second dispatch. The report
+keeps that diagnostic alongside results from other devices. Only completed
+comparisons appear in `runtime` and the execution totals. Neither a withheld
+shader nor a compiler-only pass can close a device mismatch.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
@@ -473,9 +709,11 @@ constant for both observable shaders.
 For structure selection the CrossGL input to the output row keeps both ternary
 expressions. Its WebGL reference selects the same whole structures with branches.
 The host checks the selected fields, the updated copy and the unchanged original.
-An input row still draws the original WebGL source. If the browser rejects its
-structure ternaries, that comparison stays unmeasured. The pair matrix keeps its original
-probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+For the direct input row, WebGL 2 disallows a structure as the result of a
+conditional expression. Each arm assigns the whole structure and yields a
+scalar member. Both conditions, the copy and its writeback remain observable.
+The pair matrix and IR comparisons keep the original probe shapes.
+Templates without an observable output receive no execution credit.
 
 For WebGL 2 operators, types, control flow, uniform blocks and exact function
 overloads translated to desktop GLSL or GLSL ES,
@@ -701,7 +939,7 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 `vulkan-lavapipe-to-opencl-pocl` compares scalar operators, control flow and
-types in desktop GLSL 4.60, HLSL, Slang, WGSL and Rust with their generated
+types in desktop GLSL 4.60, HLSL, Slang, WGSL, Rust and SPIR-V with their generated
 OpenCL C kernels. glslang, DXC, slangc, naga and rust-gpu each receive the original compute shader
 with its declared workgroup size and storage bindings intact. The Vulkan
 conformance worker validates and dispatches each SPIR-V module on lavapipe in
@@ -710,8 +948,18 @@ the OpenCL buffer arguments must retain their source names, positional order
 and scalar types. Rust inputs must be immutable storage slices translated to
 pointers to constant elements. Only the output slice is mutable. The scheduled
 matrix uses the installed rust-gpu compiler and its normal compute profile.
+For SPIR-V inputs, the original GLSL establishes that each invocation owns its
+storage addresses. The host validates and runs the exact module handed to
+the importer. The set-zero bindings determine the inputs and output, while
+the module’s storage variable declarations determine the order of kernel
+arguments. For example, a shader that declares binding 1 before binding 0
+can have the output as its first OpenCL argument. Neither value comparisons
+nor readback guards depend on guessing the order from the generated writes.
 An absent compiler or an unverified layout leaves the pair unmeasured.
-All storage accesses must use the invocation's own index. The host checks every result word against an
+All storage accesses must belong to the current invocation. The unsigned
+wraparound probe stores four exact words per lane at offsets 0, 64, 128 and
+192 on its 64-lane grid. Both the Vulkan and desktop GLSL routes verify all
+256 words before checking the output guard. The host checks every result word against an
 independent calculation before dispatching the translation on PoCL with
 the same inputs. Both devices must preserve the inputs and trailing guards.
 A missing reference or a disagreement with the independent calculation
@@ -904,6 +1152,21 @@ dimensions for all 64 work-items. The direct array query stores both words of
 the layer count in a `uint2`. Compare the translation on both images,
 counting each row once. Mip levels and multisample counts stay outside this
 profile.
+
+The direct `read_imagef`, `read_imagei`, `read_imageui` and corresponding
+`write_image*` probes compare two 15×14 images with different data and
+coordinates. Each launch gets a fresh image whose dimensions, format and
+contents the host verifies before dispatch. Pixel coordinates for reads
+exercise nearest sampling and clamp-to-edge. Each of the 64 writes owns a
+distinct pixel. The host reads the entire image after each launch, including
+untouched pixels, alongside the original output buffer and its guards. A
+write probe can still return zero when the translated store is missing.
+
+OpenCL C leaves the channel count to the host. Use RGBA for the unqualified
+native programs. For output, keep the CrossGL storage layout in the execution
+cache key and bind the declared single-channel or four-channel view. The
+four-channel integer test is a separate control. It contributes no additional
+coverage. Half-precision image overloads stay outside this profile.
 
 The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
 conversion from `float` in a `uint2`. The host computes both words from the same

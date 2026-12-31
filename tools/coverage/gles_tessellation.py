@@ -64,7 +64,7 @@ def positions(name):
     return CONTROL_POINTS[: _DOMAINS[_LAYOUTS[name].domain][1]]
 
 
-def control(name):
+def control(name, *, levels=None):
     """One invocation writes all patch constants. Each writes its own position."""
     patch = name == "tessellation-patch-input"
     level = (
@@ -77,7 +77,7 @@ def control(name):
     )
     # Positive levels below one subdivide like one, but the evaluation stage
     # reads the distinct values written by the control stage.
-    a, b, c, d, e, f = (
+    a, b, c, d, e, f = levels or (
         (0.875, 0.75, 0.625, 0.5, 0.375, 0.25)
         if name == "tessellation-level-input"
         else (level,) * 6

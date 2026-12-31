@@ -40,11 +40,12 @@ from .metal_comparison_signs import (
 from .metal_feature_errors import (
     UnsupportedMetalFeatureError,
 )
-from .metal_texture_operands import selected_level_text
+from .metal_texture_operands import selected_query_text
 from .metal_texture_subscripts import metal_texture_subscript_refusal
 from .relational_builtins import (
     metal_logical_not_operand,
 )
+from .signed_input_reads import plain_signed_input
 from .storage_image_texels import (
     is_whole_texel_load,
 )
@@ -152,12 +153,8 @@ class MetalExpressionFormMixin:
     ):
         """Render a binary operation."""
         operator = self.map_operator(expr.op)
-        left = self.metal_narrow_vector_operand(
-            expr.left, self.generate_binary_operand(expr.left, operator)
-        )
-        right = self.metal_narrow_vector_operand(
-            expr.right, self.generate_binary_operand(expr.right, operator, True)
-        )
+        left = self.generate_binary_operand(expr.left, operator)
+        right = self.generate_binary_operand(expr.right, operator, True)
         if operator in {"<", ">", "<=", ">="}:
             if self.map_type(self.expression_result_type(expr.left)) == "bool":
                 left = f"int({left})"
@@ -184,9 +181,7 @@ class MetalExpressionFormMixin:
         # converts the result: converting each operand to the declared
         # type would turn an integer division into a floating one, or a
         # signed one into an unsigned one (#3166).
-        return self.metal_narrow_vector_wrap(
-            expr, operator, f"{left} {operator} {right}"
-        )
+        return f"{left} {operator} {right}"
 
     def generate_metal_array_literal_expression(
         self,
@@ -278,11 +273,6 @@ class MetalExpressionFormMixin:
                 return component
         operand = self.generate_unary_operand(expr.operand)
         if operator in {"++", "--"}:
-            byte_update = self.metal_narrow_integer_update_expression(
-                expr, expr.operand, operator
-            )
-            if byte_update is not None:
-                return byte_update
             # Buffer storage whose reads convert (a packed vector's
             # components) is updated in place through the storage itself.
             layout_store = self.metal_hlsl_layout_store_target(expr.operand)
@@ -294,8 +284,6 @@ class MetalExpressionFormMixin:
             operand = metal_logical_not_operand(
                 operand, self.expression_result_type(expr.operand)
             )
-        if operator != "&":
-            operand = self.metal_narrow_vector_operand(expr.operand, operand)
         if operator == "-":
             matrix_negation = self.metal_matrix_builtins.negation(expr.operand, operand)
             if matrix_negation is not None:
@@ -303,7 +291,7 @@ class MetalExpressionFormMixin:
         if operator in {"+", "-"} and operand.startswith(("+", "-")):
             # Keep adjacent signs from becoming an increment or decrement.
             operand = f"({operand})"
-        return self.metal_narrow_vector_wrap(expr, operator, f"{operator}{operand}")
+        return f"{operator}{operand}"
 
     def generate_metal_array_access_expression(
         self,
@@ -353,7 +341,7 @@ class MetalExpressionFormMixin:
             ),
         ):
             array = f"({array})"
-        index = self.generate_expression(expr.index)
+        index = plain_signed_input(expr.index, self.generate_expression(expr.index))
         return f"{array}[{index}]"
 
     def metal_struct_constructor(self, expr):
@@ -501,9 +489,9 @@ class MetalExpressionFormMixin:
             obj = self.generate_expression_with_expected(expr.object, None)
         finally:
             self.suppress_image_load_component_suffix = previous_suppression
-        level = selected_level_text(expr.object, obj, expr.member)
-        if level is not None:
-            return level
+        query = selected_query_text(expr.object, obj, expr.member)
+        if query is not None:
+            return query
         if isinstance(
             expr.object, (BinaryOpNode, TernaryOpNode, UnaryOpNode)
         ) and not self.metal_expression_is_parenthesized(obj):
@@ -516,7 +504,7 @@ class MetalExpressionFormMixin:
         if (
             layout_member is not None
             and layout_member.read_conversion
-            and layout_member.array_count is None
+            and not layout_member.dimensions
         ):
             return f"{layout_member.read_conversion}({obj}.{expr.member})"
         return f"{obj}.{expr.member}"

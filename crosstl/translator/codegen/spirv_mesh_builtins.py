@@ -8,8 +8,8 @@ and the topology's index array ``gl_Primitive{Point,Line,Triangle}IndicesEXT[]``
 ``BuiltIn``-decorated ``Output`` arrays, so the GLSL arrays are described with
 the parameter metadata those lowerings consume.
 
-Only built-ins with a single SPIR-V decoration are described. Writes to other
-members, such as ``gl_ClipDistance``, find no member and are refused.
+The arrays ``gl_ClipDistance`` and ``gl_CullDistance`` are members where the program
+gives them a size (:func:`..semantics.stage_distances.distance_sizes`).
 
 A SPIR-V import spells the index array as a stage output carrying its built-in
 name as the semantic. That declaration names the same built-in, so it is not
@@ -39,6 +39,12 @@ _INDEX_ARRAYS = {
     "PrimitiveLineIndicesEXT": "gl_PrimitiveLineIndicesEXT",
     "PrimitiveTriangleIndicesEXT": "gl_PrimitiveTriangleIndicesEXT",
 }
+
+
+def _vertex_members(codegen):
+    sizes = getattr(codegen, "per_vertex_distance_sizes", None) or {}
+    distances = ((name, f"float[{size}]", name) for name, size in sorted(sizes.items()))
+    return (*_VERTEX_MEMBERS, *distances)
 
 
 def _members(codegen, members):
@@ -88,7 +94,10 @@ def glsl_mesh_builtin_output_infos(codegen) -> dict:
     infos = {}
     if "gl_MeshVerticesEXT" not in declared:
         infos["gl_MeshVerticesEXT"] = _info(
-            "gl_MeshVerticesEXT", "vertices", None, _members(codegen, _VERTEX_MEMBERS)
+            "gl_MeshVerticesEXT",
+            "vertices",
+            None,
+            _members(codegen, _vertex_members(codegen)),
         )
     if "gl_MeshPrimitivesEXT" not in declared:
         infos["gl_MeshPrimitivesEXT"] = _info(

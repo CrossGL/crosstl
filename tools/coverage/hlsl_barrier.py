@@ -1,4 +1,4 @@
-"""Inspect the signed DXIL for the HLSL cross-invocation exchange before WARP dispatch."""
+"""Inspect the signed DXIL of HLSL barrier probes before WARP dispatch."""
 
 from __future__ import annotations
 
@@ -70,8 +70,7 @@ def _paths(body, threads):
     return index, before, write, read
 
 
-def synchronized(assembly: str, *, operation: str, threads: int) -> bool | None:
-    """True orders both sides of the known exchange, False lacks its wait, None is unrecognized."""
+def _entry(assembly: str, threads: int) -> str | None:
     # The conformance runner decodes the compiler bytes without newline translation.
     assembly = assembly.replace("\r\n", "\n")
     if re.findall(r"^; NumThreads=\(([^)]+)\)", assembly, re.MULTILINE) != [
@@ -81,9 +80,65 @@ def synchronized(assembly: str, *, operation: str, threads: int) -> bool | None:
     bodies = re.findall(
         r"^define void @\w+\(\) \{(.*?)^}", assembly, re.MULTILINE | re.DOTALL
     )
-    if len(bodies) != 1:
+    return bodies[0] if len(bodies) == 1 else None
+
+
+def ordered(assembly: str, *, operation: str, native: bool) -> bool | None:
+    """Check the single zero store's memory fences without requiring a rendezvous."""
+    body = _entry(assembly, 1)
+    if not body:
         return None
-    body = bodies[0]
+    body = "\n".join(line.partition(";")[0] for line in body.splitlines())
+    if (
+        body.count("ret void") != 1
+        or not body.rstrip().endswith("ret void")
+        or re.search(r"(?m)^\s*(?:br|switch|unreachable)\b", body)
+    ):
+        return None
+    handles = _HANDLE.findall(body)
+    views = _VIEW.findall(body)
+    stores = list(_BUFFER.finditer(body))
+    if (
+        len(handles) != 1
+        or handles[0][1] != "1"
+        or len(views) != 1
+        or views[0][1] != handles[0][0]
+        or len(stores) != 1
+    ):
+        return None
+    store = stores[0]
+    ids = re.findall(
+        rf"({_ID}) = call i32 @dx\.op\.threadId\.i32\(i32 93, i32 0\)", body
+    )
+    if len(ids) != 1 or store.groups() != ("Store", views[0][0], ids[0]):
+        return None
+    # Only creation, annotation, thread ID and the store may accompany the barriers.
+    modes = [int(word) for word in _WAIT.findall(body)]
+    if body.count("call ") != 4 + len(modes) or any(mode & ~15 for mode in modes):
+        return None
+    before = [int(word) for word in _WAIT.findall(body[: store.start()])]
+    # BarrierMode 2 orders global UAVs and 8 orders groupshared memory. Local
+    # UAV ordering (4) alone cannot replace a device-wide fence.
+    required = {
+        "AllMemoryBarrier": 10,
+        "GroupMemoryBarrier": 8,
+        "DeviceMemoryBarrier": 2,
+    }.get(operation)
+    if required is None:
+        return None
+    if native:
+        return before == [required]
+    mask = 0
+    for mode in before:
+        mask |= mode
+    return mask & required == required
+
+
+def synchronized(assembly: str, *, operation: str, threads: int) -> bool | None:
+    """True orders both sides of the known exchange, False lacks its wait, None is unrecognized."""
+    body = _entry(assembly, threads)
+    if not body:
+        return None
     if operation not in workgroup_barrier.HLSL_BARRIERS:
         return None
     flow = _paths(body, threads)

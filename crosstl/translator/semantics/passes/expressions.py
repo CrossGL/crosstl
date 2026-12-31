@@ -47,6 +47,7 @@ from ..numeric_traits import lower_numeric_traits
 from ..output_argument_copies import copy_output_arguments
 from ..overlapping_references import share_overlapping_references
 from ..packed_functions import lower_packed_functions
+from ..pointed_locals import name_pointed_locals
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..program_words import ATOMIC_WORDS, MATRIX_TYPE_WORDS
@@ -110,19 +111,24 @@ def run(program, report, entry_point=None) -> None:
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target, source=report.source)
     lower_integer_dots(program, report.target)
-    lower_packed_functions(program, report.target)
+    if report.may_use(("f32tof16_",)):
+        lower_packed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
     # An exported OpenCL call such as native_exp10 can already have become exp10.
     if report.may_use_part(*METAL_MATH_SPELLINGS):
         lower_metal_math_spellings(program, report.target)
-    lower_powi_calls(program, report.target)
-    lower_float_relations(program, report.target)
+    # The pass also diagnoses declarations with the reserved cgl_rule_powi_ prefix.
+    if report.may_use_part("powi"):
+        lower_powi_calls(program, report.target)
+    if report.may_use(("isordered", "isunordered", "isnormal")):
+        lower_float_relations(program, report.target)
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
     write_after_assignments(program, report.target)
     if lower_local_references(program, report.target):
         write_to_chosen_places(program, report.target)
+    name_pointed_locals(program, report.target)
     share_overlapping_references(program, report.target)
     write_union_constructors(program, report.target)
     split_wide_union_members(program, report.target)
@@ -138,13 +144,16 @@ def run(program, report, entry_point=None) -> None:
     repeat_scalar_stores(program, report.target)
     ask_host_about_buffers(program, report.target)
     store_aggregate_calls(program, report.target)
-    lower_aggregate_equality(program, report.target)
+    compared = lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
     lower_vector_selections(program, report.target, report.source)
-    lower_boolean_reductions(program, report.target)
+    # Matrix and aggregate comparisons can introduce reductions of vector comparisons.
+    matrices = report.may_use_part(*MATRIX_TYPE_WORDS)
+    if compared or matrices or report.may_use(("any", "all")):
+        lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
     fold_wrapped_constants(program, report.target)
-    if report.may_use_part(*MATRIX_TYPE_WORDS):
+    if matrices:
         convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)

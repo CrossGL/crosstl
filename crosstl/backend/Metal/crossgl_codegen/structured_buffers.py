@@ -19,10 +19,6 @@ from .support import MetalStageEntryArrayResourceError
 class MetalStructuredBufferMixin:
     """Members of ``MetalToCrossGLConverter``: buffer attributes, stage entry buffer bindings and structured buffer access."""
 
-    def is_samplerless_sample_expression(self, expr):
-        metal_type = self.resolve_type_alias(self.expression_metal_type(expr))
-        return self.normalized_metal_type(metal_type) in {"SwiftUI::Layer"}
-
     def has_attribute(self, node, name):
         name = str(name).lower()
         return any(

@@ -1,24 +1,40 @@
-"""Utilities for lowering defaulted function arguments in ASTs."""
+"""Utilities for lowering defaulted function arguments in ASTs.
+
+A call that omits trailing arguments gets their default values. Where the types of the arguments choose between several
+functions, ``size(S s, int n = 2)`` beside ``size(T t)``, the call stays as it is and the function gets an overload
+without the omitted parameters, ``size(S s) { return size(s, 2); }``. The target then chooses as the source language
+does, which looks at the types of the written arguments only (C++ [over.match.viable]).
+"""
 
 from __future__ import annotations
 
 import copy
 
+from ..backend import common_ast
+from . import ast as A
 from .ast import IdentifierNode
 
+# Their trees name a variable by its text.
+_TEXT_NAMES = frozenset({"cuda", "hip", "opencl"})
 
-def lower_default_arguments(ast):
-    """Append explicit default values to calls that omit trailing arguments."""
+
+def lower_default_arguments(ast, language=None):
+    """Append explicit default values to calls that omit trailing arguments.
+
+    ``ast`` is a CrossGL program or, with its ``language``, the tree of a source file.
+    """
     if ast is None:
         return ast
 
-    functions_by_name = {}
-    for function in _iter_functions(ast):
+    functions_by_name, scopes = {}, {}
+    for scope, function in _iter_functions(ast):
         if getattr(function, "template_parameters", None):
             # A default may name a template parameter that only the call binds; the importer adds overloads instead.
             continue
         functions_by_name.setdefault(function.name, []).append(function)
+        scopes[id(function)] = scope
 
+    chosen_by_types = {}
     for node in _walk_ast(ast):
         if _node_class_name(node) != "FunctionCallNode":
             continue
@@ -26,12 +42,21 @@ def lower_default_arguments(ast):
         if not function_name:
             continue
         arguments = list(getattr(node, "arguments", getattr(node, "args", [])) or [])
-        target_function = _default_argument_target(
-            functions_by_name.get(function_name, []), len(arguments)
-        )
-        if target_function is None:
+        functions = functions_by_name.get(function_name, [])
+        candidates = _default_argument_targets(functions, len(arguments))
+        if not candidates:
             continue
-        parameters = _function_parameters(target_function)
+        if len(candidates) > 1 or any(
+            len(_function_parameters(function)) == len(arguments)
+            for function in functions
+        ):
+            for function in candidates:
+                chosen_by_types[id(function), len(arguments)] = function
+            continue
+        if language == "hip":
+            # Its importer writes the default values of the parameters, and the CrossGL program fills the call.
+            continue
+        parameters = _function_parameters(candidates[0])
         # The names in these are those of the place where the function is declared.
         node.defaulted = len(parameters) - len(arguments)
         for parameter in parameters[len(arguments) :]:
@@ -40,7 +65,63 @@ def lower_default_arguments(ast):
             node.arguments = arguments
         node.args = arguments
 
+    for (_function, count), function in chosen_by_types.items():
+        overload = _shorter_overload(function, count, language)
+        taken = map(_parameter_types, functions_by_name[function.name])
+        if _parameter_types(overload) not in taken:
+            functions_by_name[function.name].append(overload)
+            scope = scopes[id(function)]
+            scope.insert(scope.index(function) + 1, overload)
     return ast
+
+
+def _shorter_overload(function, count, language):
+    """An overload of ``function`` with its first ``count`` parameters, which gives the others their default values."""
+    parameters = _function_parameters(function)
+    values = [
+        _clone_default_value(_parameter_default_value(parameter))
+        for parameter in parameters[count:]
+    ]
+    body, function.body = function.body, None
+    try:
+        overload = copy.deepcopy(function)
+    finally:
+        function.body = body
+    _clear_parent_links(overload)
+    kept = _function_parameters(overload)[:count]
+    if isinstance(function, A.FunctionNode):
+        overload.parameters = overload.params = kept
+        names = [IdentifierNode(parameter.name) for parameter in kept]
+        call = A.FunctionCallNode(IdentifierNode(function.name), names + values)
+        result = getattr(function.return_type, "name", "")
+        statement = (
+            A.ExpressionStatementNode(call) if result == "void" else A.ReturnNode(call)
+        )
+        overload.body = A.BlockNode([statement])
+        return overload
+    overload.params = kept
+    names = [
+        parameter["name"] if isinstance(parameter, dict) else parameter.name
+        for parameter in kept
+    ]
+    if language not in _TEXT_NAMES:
+        names = [common_ast.VariableNode("", name) for name in names]
+    call = common_ast.FunctionCallNode(function.name, names + values)
+    is_void = str(function.return_type) == "void"
+    overload.body = [call if is_void else common_ast.ReturnNode(call)]
+    return overload
+
+
+def _parameter_types(function):
+    return [
+        str(
+            parameter.get("type")
+            if isinstance(parameter, dict)
+            else getattr(parameter, "param_type", None)
+            or getattr(parameter, "vtype", "")
+        )
+        for parameter in _function_parameters(function)
+    ]
 
 
 def _clone_default_value(value):
@@ -105,15 +186,19 @@ def _walk_ast(root):
 
 
 def _iter_functions(ast):
-    for function in getattr(ast, "functions", []) or []:
-        if _node_class_name(function) == "FunctionNode":
-            yield function
+    """Each function of ``ast`` with the list that holds it."""
+    # The HIP parser keeps the declarations of a file in one list.
+    scopes = [getattr(ast, "functions", None) or getattr(ast, "statements", None)]
     for stage in getattr(ast, "stages", {}).values():
         # A CrossGL stage block keeps the helpers declared inside it in ``local_functions``.
-        for attribute in ("functions", "local_functions"):
-            for function in getattr(stage, attribute, []) or []:
-                if _node_class_name(function) == "FunctionNode":
-                    yield function
+        scopes += [
+            getattr(stage, attribute, None)
+            for attribute in ("functions", "local_functions")
+        ]
+    for scope in scopes:
+        for function in scope or []:
+            if _node_class_name(function) == "FunctionNode":
+                yield scope, function
 
 
 def _node_class_name(node):
@@ -129,23 +214,16 @@ def _function_call_name(node):
     return None
 
 
-def _default_argument_target(functions, argument_count):
-    if any(
-        len(_function_parameters(function)) == argument_count for function in functions
-    ):
-        return None
-
+def _default_argument_targets(functions, argument_count):
+    """The functions whose parameters behind the first ``argument_count`` all have default values."""
     candidates = []
     for function in functions:
-        parameters = _function_parameters(function)
-        if argument_count >= len(parameters):
-            continue
-        omitted = parameters[argument_count:]
-        if all(
+        omitted = _function_parameters(function)[argument_count:]
+        if omitted and all(
             _parameter_default_value(parameter) is not None for parameter in omitted
         ):
             candidates.append(function)
-    return candidates[0] if len(candidates) == 1 else None
+    return candidates
 
 
 def _function_parameters(function):
@@ -153,4 +231,9 @@ def _function_parameters(function):
 
 
 def _parameter_default_value(parameter):
-    return getattr(parameter, "default_value", getattr(parameter, "value", None))
+    if isinstance(parameter, dict):
+        value = parameter.get("default")
+    else:
+        value = getattr(parameter, "default_value", getattr(parameter, "value", None))
+    # The CUDA and HIP importers refuse a default value that their parsers could not read.
+    return None if _node_class_name(value) == "UnparsedParameterDefault" else value

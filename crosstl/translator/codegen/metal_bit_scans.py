@@ -8,8 +8,9 @@ component (MSL 3.2 section 6.13). The scans return an ``int`` per component:
   signed value it is the highest bit that differs from the sign bit, so a negative value scans its complement:
   ``31 - clz(x < 0 ? ~x : x)``, which is -1 for both 0 and -1.
 
-Each call goes through a helper per operand type, so the operand is evaluated once. Only 32-bit ``int`` and
-``uint`` components are scanned, as in GLSL; any other operand is refused rather than emitted as an undeclared call.
+Each call goes through a helper per operand type, so the operand is evaluated once. An 8- or 16-bit operand is
+scanned in 32 bits, where it has the same value. A 64-bit operand is refused rather than emitted as an undeclared
+call.
 """
 
 from __future__ import annotations
@@ -25,15 +26,16 @@ __all__ = [
 
 BIT_SCAN_FUNCTIONS = frozenset({"findMSB", "findLSB"})
 
-_METAL_INTEGER = re.compile(r"(int|uint)([234]?)")
+_METAL_INTEGER = re.compile(r"(u?)(?:int|short|char)([234]?)")
 _GLSL_INTEGER = re.compile(r"([iu])vec([234])")
 
 
 def _metal_operand_type(type_name):
-    """The Metal spelling of a 32-bit ``int``/``uint`` scalar or vector type, else ``None``."""
+    """The 32-bit Metal type that scans an integer of ``type_name``, else ``None``."""
     text = str(type_name or "").strip()
-    if _METAL_INTEGER.fullmatch(text):
-        return text
+    match = _METAL_INTEGER.fullmatch(text)
+    if match:
+        return f"{match.group(1)}int{match.group(2)}"
     match = _GLSL_INTEGER.fullmatch(text)
     if match:
         return ("int" if match.group(1) == "i" else "uint") + match.group(2)
@@ -81,7 +83,10 @@ def metal_bit_scan_call(codegen, name, args):
         + _helper_body(name, operand, result)
         + "}\n",
     )
-    return f"{helper}({codegen.generate_expression(args[0])})"
+    rendered = codegen.generate_expression(args[0])
+    if operand[-1] in "234" and codegen.map_type(argument_type) != operand:
+        rendered = f"{operand}({rendered})"
+    return f"{helper}({rendered})"
 
 
 def emit_metal_bit_scan_helpers(codegen):

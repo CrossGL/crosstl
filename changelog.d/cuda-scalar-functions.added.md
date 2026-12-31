@@ -1,0 +1,4 @@
+- CUDA's and HIP's `umin` to `ullmax`, `labs` and `llabs`, and HIP's `__bitinsert_*`, `__bitextract_u64`, `__fns32`, `__fns64`, `__mbcnt_*`, `__lanemask_*`, `__ballot64` and `__hip_ds_permute` translate to every target that has their types.
+- `lgamma`, `tgamma`, `remainder`, `remquo`, `sincospi`, `j0`, `j1`, `y0` and `y1` of `double` translate to SPIR-V, GLSL, HLSL, Slang and Rust, and so do CUDA's `jn`, `yn`, `erfinv`, `erfcinv`, `erfcx`, `normcdfinv`, `cyl_bessel_i0` and `cyl_bessel_i1`.
+- Double-precision `j1`, `cyl_bessel_i1` and `tgamma` keep the sign of zero at the domain boundaries and on underflow.
+- The double-precision Bessel functions keep their small finite results even for arguments above `1e300`.

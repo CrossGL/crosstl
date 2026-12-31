@@ -107,10 +107,11 @@ def test_tables_share_the_set_in_buffer_texture_sampler_order(tmp_path):
     assert bindings["scaleUniform"] == (0, 0)
     assert bindings["heights"] == (0, 1)
     assert bindings["hs"] == (0, 2)
-    # The fragment entry point has its own tables: texture(0), texture(1), then sampler(0) at 2.
-    assert bindings["albedo"] == (0, 0)
-    assert bindings["detail"] == (0, 1)
-    assert bindings["samp"] == (0, 2)
+    # The fragment entry point has its own tables, and shares the pipeline's set with the vertex entry point: its
+    # texture(0), texture(1) and sampler(0) take the bindings behind.
+    assert bindings["albedo"] == (0, 3)
+    assert bindings["detail"] == (0, 4)
+    assert bindings["samp"] == (0, 5)
     _validate(tmp_path, spirv)
 
 

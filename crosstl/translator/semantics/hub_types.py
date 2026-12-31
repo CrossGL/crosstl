@@ -16,9 +16,10 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from ..ray_query_vocabulary import canonical_ray_query_type, ray_query_result_type
 from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
-from .builtin_results import builtin_result, matrix_vector_product
+from .builtin_results import builtin_result, matrix_value, matrix_vector_product
 from .constant_buffers import constant_buffer_element
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
@@ -156,9 +157,37 @@ _BUILTIN_VARIABLES = {
     "gl_Position": FLOAT32.with_lanes(4),
     "gl_PointCoord": FLOAT32.with_lanes(2),
     "gl_TessCoord": FLOAT32.with_lanes(3),
+    # GLSL_EXT_ray_tracing.
+    "gl_LaunchIDEXT": UINT32.with_lanes(3),
+    "gl_LaunchSizeEXT": UINT32.with_lanes(3),
+    "gl_WorldRayOriginEXT": FLOAT32.with_lanes(3),
+    "gl_WorldRayDirectionEXT": FLOAT32.with_lanes(3),
+    "gl_ObjectRayOriginEXT": FLOAT32.with_lanes(3),
+    "gl_ObjectRayDirectionEXT": FLOAT32.with_lanes(3),
     "gl_HitTEXT": FLOAT32,
     "gl_RayTminEXT": FLOAT32,
     "gl_RayTmaxEXT": FLOAT32,
+    "gl_HitKindEXT": UINT32,
+    "gl_IncomingRayFlagsEXT": UINT32,
+    "gl_InstanceCustomIndexEXT": INT32,
+    "gl_GeometryIndexEXT": INT32,
+}
+# The ray tracing intrinsics of HLSL (DirectX Raytracing specification, "Shader intrinsics").
+_RAY_VALUE_CALLS = {
+    "DispatchRaysIndex": UINT32.with_lanes(3),
+    "DispatchRaysDimensions": UINT32.with_lanes(3),
+    "WorldRayOrigin": FLOAT32.with_lanes(3),
+    "WorldRayDirection": FLOAT32.with_lanes(3),
+    "ObjectRayOrigin": FLOAT32.with_lanes(3),
+    "ObjectRayDirection": FLOAT32.with_lanes(3),
+    "RayTMin": FLOAT32,
+    "RayTCurrent": FLOAT32,
+    "RayFlags": UINT32,
+    "HitKind": UINT32,
+    "InstanceIndex": UINT32,
+    "InstanceID": UINT32,
+    "PrimitiveIndex": UINT32,
+    "GeometryIndex": UINT32,
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
 # The boolean calls whose result has the lanes of their operands.
@@ -225,10 +254,13 @@ SAME_AS_ARGUMENTS = frozenset(
     }
 )
 # Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
-# the vector functions, the bit fields and the derivatives.
+# the vector functions, the bit fields, the derivatives and WGSL's read behind a barrier.
 _SAME_AS_FIRST = frozenset(
     {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
     | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {"workgroupUniformLoad"}
+    | {f"atomic{name}" for name in ("Load", "Add", "Sub", "Min", "Max", "And", "Or")}
+    | {"atomicXor", "atomicExchange", "atomicCompSwap", "atomicCompareExchange"}
     | {
         f"{name}{detail}"
         for name in ("dFdx", "dFdy", "fwidth")
@@ -254,6 +286,15 @@ _VECTOR_RELATIONS = frozenset(
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
 # Reads of a byte-address buffer; the plain ``buffer_load`` reads an element of whatever buffer it names.
 _WORD_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
+_WORD_LOAD_METHODS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
+# ``buffer_load(b, address)`` and ``b.Load(address)`` of one of these read a word.
+_BYTE_BUFFERS = frozenset(
+    {
+        "ByteAddressBuffer",
+        "RWByteAddressBuffer",
+        "RasterizerOrderedByteAddressBuffer",
+    }
+)
 _PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
@@ -380,7 +421,7 @@ _SHADOW_GATHER_CALLS = frozenset(
     {"textureGather", "textureGatherOffset", "texelFetch", "texelFetchOffset"}
 )
 _TEXEL_RESOURCE = re.compile(
-    r"([iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
+    r"([iu]64(?=image)|[iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
 )
 _SIZE_QUERIES = frozenset({"textureSize", "imageSize"})
 _RESOURCE_QUERIES = _SIZE_QUERIES | {
@@ -390,10 +431,16 @@ _RESOURCE_QUERIES = _SIZE_QUERIES | {
 }
 RESOURCE_VALUE_CALLS = _TEXEL_READ_CALLS | _RESOURCE_QUERIES
 _RESOURCE_SHAPE = re.compile(
-    r"[iu]?(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
+    r"(?:[iu]64(?=image)|[iu]?)(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
 )
 _SIZE_LANES = {"1D": 1, "Buffer": 1, "2D": 2, "2DRect": 2, "Cube": 2, "3D": 3}
-_TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
+_TEXEL_KINDS = {
+    "": FLOAT32,
+    "i": INT32,
+    "u": UINT32,
+    "i64": HubType("i", 64),
+    "u64": HubType("u", 64),
+}
 
 
 def _constant_block_value(declared):
@@ -404,10 +451,16 @@ def _constant_block_value(declared):
 
 # Subgroup operations whose result has the type of their first operand.
 _WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
-    "WaveActiveSum WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor "
-    "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
-    "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
-)
+    "WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor WaveShuffleAndFillUp WaveRotate "
+    "WaveClusteredRotate QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
+) | {
+    f"{lanes}{operation}"
+    for lanes in (
+        "WaveActive WavePrefix WavePrefixInclusive WavePrefixExclusive WaveClustered WaveMulti WaveMultiPrefix "
+        "WaveMultiPrefixInclusive WaveMultiPrefixExclusive QuadActive"
+    ).split()
+    for operation in "Sum Product Min Max BitAnd BitOr BitXor".split()
+}
 
 # CUDA's warp functions that give another lane's value, their second argument.
 _WARP_MOVES = frozenset(
@@ -458,7 +511,10 @@ class TypeScope:
                     members[member.name] = member_type
             self.structs[struct.name] = members
         overloaded = set()
+        self.generics: dict[str, list] = {}
         for function in iter_functions(program):
+            if getattr(function, "generic_params", None):
+                self.generics.setdefault(function.name, []).append(function)
             known = self.functions.get(function.name)
             if known is not None and _type_key(known) != _type_key(
                 function.return_type
@@ -582,7 +638,9 @@ class TypeScope:
         declared = self.node_type(access.object_expr)
         if declared is None and isinstance(access.object_expr, A.FunctionCallNode):
             name = call_name(access.object_expr)
-            if name in self.structs and name not in self.functions:
+            if name in self.functions:
+                declared = self.functions[name]
+            elif name in self.structs:
                 return A.NamedType(name)  # a structure built in place
         if _is_pointer(declared):
             return element_type_node(declared)
@@ -617,7 +675,10 @@ class TypeScope:
                 return type_from_node(self.node_type(expr))
             if expr.op == "&":
                 return None  # an address, not a value of the operand's type
-            return self.infer(expr.operand)
+            operand = self.infer(expr.operand)
+            if expr.op in ("-", "~", "+") and operand and not self.keeps_narrow:
+                return promote(operand)
+            return operand
         if isinstance(expr, A.TernaryOpNode):
             return self._infer_selection(
                 expr.condition, expr.true_expr, expr.false_expr
@@ -634,7 +695,11 @@ class TypeScope:
             return type_from_node(expr.target_type)
         if isinstance(expr, A.ConstructorNode):
             return type_from_node(expr.constructor_type)
+        if isinstance(expr, A.RayQueryOpNode):
+            return type_from_name(ray_query_result_type(expr.operation) or "")
         if isinstance(expr, A.FunctionCallNode):
+            if isinstance(expr.function, A.MemberAccessNode):
+                return self._infer_method(expr.function)
             return self._infer_call(expr)
         if isinstance(expr, A.WaveOpNode):
             arguments = expr.arguments or []
@@ -693,7 +758,7 @@ class TypeScope:
             lanes = max(left.lanes if left else 1, right.lanes if right else 1)
             return BOOL.with_lanes(lanes)
         if op == "*" and (left is None) != (right is None):
-            return matrix_vector_product(self, expr.left, expr.right)
+            return matrix_vector_product(self, expr.left, expr.right, (left, right))
         kept = _narrow_result(op, left, right) if self.keeps_narrow else None
         return kept or component_result(op, left, right)
 
@@ -707,9 +772,10 @@ class TypeScope:
             if matrix is not None:
                 return matrix
         value = self.infer(expr.array_expr)
-        if value is not None and value.lanes > 1:
-            return value.scalar
-        return None
+        if value is None:
+            matrix = matrix_value(self, expr.array_expr)
+            return None if matrix is None else matrix[0]
+        return value.scalar if value.lanes > 1 else None
 
     def _infer_member(self, object_expr, member, member_expr):
         if member_expr is not None:
@@ -720,6 +786,16 @@ class TypeScope:
         if value is not None and value.lanes > 1 and _SWIZZLE.fullmatch(member or ""):
             return value.with_lanes(len(member)) if len(member) > 1 else value.scalar
         return None
+
+    def _infer_method(self, access):
+        """The type of a call of ``access``, when it is a method of a ray query or a load of a byte-address buffer."""
+        declared = self.node_type(access.object_expr)
+        if _struct_name(declared) in _BYTE_BUFFERS:
+            words = _WORD_LOAD_METHODS.get(access.member)
+            return UINT32.with_lanes(words) if words else None
+        if canonical_ray_query_type(str(getattr(declared, "name", ""))) is None:
+            return None
+        return type_from_name(ray_query_result_type(access.member) or "")
 
     def _infer_call(self, expr):
         carried = expr.annotations.get("cgl_rule_type")
@@ -743,12 +819,8 @@ class TypeScope:
         direct = type_from_name(name)
         if direct is not None:
             return direct
-        if (
-            not arguments
-            and name in ("DispatchRaysIndex", "DispatchRaysDimensions")
-            and name not in self.functions
-        ):
-            return UINT32.with_lanes(3)
+        if not arguments and name in _RAY_VALUE_CALLS and name not in self.functions:
+            return _RAY_VALUE_CALLS[name]
         if name in WORKGROUP_COLLECTIVES and name not in self.functions:
             # A workgroup vote is a bool; every other collective has its first operand's type.
             if name in WORKGROUP_VOTES:
@@ -797,6 +869,8 @@ class TypeScope:
         if name in SAME_AS_ARGUMENTS and arguments:
             result = first
             for value in map(self.infer, arguments[1:]):
+                if value is not None and value == result and value.kind in "iu":
+                    continue  # These functions exist for every integer type.
                 kept = (
                     _narrow_result(name, result, value) if self.keeps_narrow else None
                 )
@@ -825,9 +899,19 @@ class TypeScope:
             return texel
         if self._loads_an_element(expr):
             element = self.node_type(expr)
-            return type_from_node(element) if element is not None else None
+            if element is None:
+                kind = _struct_name(self.node_type(expr.arguments[0]))
+                return UINT32 if kind in _BYTE_BUFFERS else None
+            return type_from_node(element)
         if name in _WORD_LOADS and name not in self.functions:
             return UINT32.with_lanes(_WORD_LOADS[name])
+        generics = self.generics and self.generics.get(name.partition("<")[0].strip())
+        if generics:
+            from .generic_results import generic_result
+
+            result = generic_result(self, generics, name, expr)
+            if result is not None:
+                return result
         if name in self.overloads:
             return self._infer_overload(name, expr)
         if name in self.functions:
@@ -867,6 +951,8 @@ class TypeScope:
         if name not in _TEXEL_READ_CALLS or not arguments:
             return None
         resource = self.node_type(arguments[0])
+        if resource is None and isinstance(arguments[0], A.FunctionCallNode):
+            resource = self.functions.get(call_name(arguments[0]))
         match = _TEXEL_RESOURCE.fullmatch(str(getattr(resource, "name", "") or ""))
         if match is None:
             return None
@@ -1035,6 +1121,13 @@ def _matrix_column(node):
     return _MATRIX_ELEMENTS[prefix].with_lanes(int(rows or columns))
 
 
+def _matrix_columns(node):
+    """The number of columns of the matrix type ``node``."""
+    if isinstance(node, A.MatrixType):
+        return int(node.cols)
+    return int(_GLSL_MATRIX.fullmatch(str(node.name)).group(2))
+
+
 def _transposed(node):
     if isinstance(node, A.MatrixType):
         return A.MatrixType(node.element_type, node.cols, node.rows)
@@ -1063,6 +1156,15 @@ def iter_functions(program):
         yield from getattr(stage, "local_functions", None) or []
         if getattr(stage, "entry_point", None) is not None:
             yield stage.entry_point
+
+
+def resource_declarations(program):
+    """The global variables of ``program``, those of its stages, and the parameters of its functions."""
+    yield from getattr(program, "global_variables", None) or []
+    for stage in _stages(program):
+        yield from getattr(stage, "local_variables", None) or []
+    for function in iter_functions(program):
+        yield from function.parameters or []
 
 
 def _stages(program):

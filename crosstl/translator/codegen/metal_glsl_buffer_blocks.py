@@ -61,6 +61,24 @@ from .metal_buffer_component_stores import (
 from .metal_exact_lookups import METAL_MATRIX_ORDER_ATTRIBUTES
 from .metal_imageblocks import IMAGEBLOCK_MEMBER_ATTRIBUTES
 from .metal_raster_order_groups import RASTERIZER_ORDERED
+from .metal_wide_images import WIDE_TEXTURES
+
+
+def metal_placed_store(placed, target, value):
+    """The store of ``value`` in ``target``, a member with the storage ``placed`` or an element of one."""
+    if placed is None:
+        return f"{target} = {value}"
+    if placed.write_conversion:
+        value = f"{placed.write_conversion}({value})"
+    return f"{target}{placed.element_suffix} = {value}"
+
+
+def metal_placed_load(placed, source):
+    """The value of ``source``, a member with the storage ``placed`` or an element of one."""
+    if placed is None:
+        return source
+    source += placed.element_suffix
+    return f"{placed.read_conversion}({source})" if placed.read_conversion else source
 
 
 class MetalGLSLBufferBlockMixin:
@@ -318,6 +336,11 @@ class MetalGLSLBufferBlockMixin:
 
     def map_image_base_type_with_format(self, vtype, node=None):
         base_type = self.resource_base_type(vtype)
+        if base_type in WIDE_TEXTURES:
+            access = explicit_image_access(node, self.attribute_value_to_string)
+            return WIDE_TEXTURES[base_type].replace(
+                "read_write", access or "read_write"
+            )
         explicit_format = (
             explicit_image_format(node, self.attribute_value_to_string)
             if node is not None
@@ -884,6 +907,7 @@ class MetalGLSLBufferBlockMixin:
         for field_name, member in access["members"].items():
             member_offset = byte_offset_add(offset, member["offset"])
             member_target = f"{target_name}.{field_name}"
+            placed = self.metal_placed_member(access, field_name)
             field_access = {
                 **member,
                 "buffer": buffer_name,
@@ -914,7 +938,9 @@ class MetalGLSLBufferBlockMixin:
                         value = self.metal_buffer_load(
                             buffer_name, element_offset, field_access
                         )
-                        lines.append(f"{indent_str}{element_target} = {value};")
+                        lines.append(
+                            f"{indent_str}{metal_placed_store(placed, element_target, value)};"
+                        )
                 continue
             if member.get("members"):
                 nested_lines = self.metal_aggregate_load_assignments(
@@ -925,8 +951,15 @@ class MetalGLSLBufferBlockMixin:
                 lines.extend(nested_lines)
             else:
                 value = self.metal_buffer_load(buffer_name, member_offset, field_access)
-                lines.append(f"{indent_str}{member_target} = {value};")
+                lines.append(
+                    f"{indent_str}{metal_placed_store(placed, member_target, value)};"
+                )
         return lines
+
+    def metal_placed_member(self, access, name):
+        """The storage of member ``name`` where a constant buffer places the members of the structure, or ``None``."""
+        plan = self.metal_hlsl_struct_plans.get(access["metal_type"])
+        return plan.member(name) if plan is not None else None
 
     def generate_glsl_buffer_aggregate_load_helpers(self):
         if not self.required_glsl_buffer_aggregate_load_helpers:
@@ -952,7 +985,10 @@ class MetalGLSLBufferBlockMixin:
         return "".join(helpers)
 
     def metal_aggregate_load(self, buffer_name, offset, access):
-        if self.metal_aggregate_has_array_member(access):
+        plan = self.metal_hlsl_struct_plans.get(access["metal_type"])
+        if self.metal_aggregate_has_array_member(access) or (
+            plan is not None and self.metal_hlsl_layout_planner.has_gaps(plan)
+        ):
             helper_name = self.metal_aggregate_load_helper_name(access)
             return f"{helper_name}({buffer_name}, {offset})"
 
@@ -984,6 +1020,7 @@ class MetalGLSLBufferBlockMixin:
         for field_name, member in access["members"].items():
             member_offset = byte_offset_add(offset, member["offset"])
             member_value = f"{value}.{field_name}"
+            placed = self.metal_placed_member(access, field_name)
             field_access = {
                 **member,
                 "buffer": buffer_name,
@@ -1008,7 +1045,10 @@ class MetalGLSLBufferBlockMixin:
                         lines.extend(nested_stores)
                     else:
                         store = self.metal_buffer_store(
-                            buffer_name, element_offset, element_value, field_access
+                            buffer_name,
+                            element_offset,
+                            metal_placed_load(placed, element_value),
+                            field_access,
                         )
                         if store is None:
                             return None
@@ -1023,7 +1063,10 @@ class MetalGLSLBufferBlockMixin:
                 lines.extend(nested_stores)
             else:
                 store = self.metal_buffer_store(
-                    buffer_name, member_offset, member_value, field_access
+                    buffer_name,
+                    member_offset,
+                    metal_placed_load(placed, member_value),
+                    field_access,
                 )
                 if store is None:
                     return None

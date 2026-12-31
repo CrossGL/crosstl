@@ -205,30 +205,13 @@ def test_up_and_down_shuffles_run_in_every_lane(function, width, wave):
     assert _lanes_that_shuffle(expression, values, wave) == list(range(wave))
 
 
-def _tile_reference(member, values, operand, tile, wave):
-    """cooperative_groups thread_block_tile shfl_down, shfl_up and shfl_xor for a
-    partner inside the tile; up/down read the caller's own value when the source
-    leaves the tile."""
-    results = []
-    for lane in range(wave):
-        local = lane % tile
-        if member == "shfl_down":
-            index = lane + operand if local + operand < tile else lane
-        elif member == "shfl_up":
-            index = lane - operand if local >= operand else lane
-        else:
-            partner = local ^ operand
-            index = lane - local + partner if partner < tile else lane
-        results.append(values[index])
-    return results
-
-
-@pytest.mark.parametrize("member", ["shfl_down", "shfl_up", "shfl_xor"])
+@pytest.mark.parametrize("member", ["shfl", "shfl_down", "shfl_up", "shfl_xor"])
 @pytest.mark.parametrize("tile", [4, 16, 32])
-@pytest.mark.parametrize("operand", [2, 5])
-def test_tile_shuffles_run_in_every_lane_and_stay_in_the_tile(member, tile, operand):
-    # With 5 the source leaves a 4-lane tile.
-    wave = 32
+@pytest.mark.parametrize("operand", [2, 5, 37])
+@pytest.mark.parametrize("wave", [32, 64])
+def test_tile_shuffles_run_in_every_lane_and_follow_hip_segments(
+    member, tile, operand, wave
+):
     crossgl = _import(
         "namespace cg = cooperative_groups;\n"
         "__global__ void probe(int* out, int value) {\n"
@@ -241,15 +224,39 @@ def test_tile_shuffles_run_in_every_lane_and_stay_in_the_tile(member, tile, oper
     expression = _assigned_expression(crossgl, "r")
     values = [100 + lane for lane in range(wave)]
     assert _lanes_that_shuffle(expression, values, wave) == list(range(wave))
-    if member == "shfl_xor" and operand >= tile:
-        # ROCm reads an xor partner in an earlier segment and keeps the
-        # caller's value only for a later one; the importer keeps it for both.
-        # That is a separate question from this issue, so only the lane
-        # execution is checked here.
-        return
-    assert _evaluate(expression, values, wave) == _tile_reference(
-        member, values, operand, tile, wave
+    # HIP's thread_block_tile delegates to the width-limited warp functions.
+    # For width 4 and mask 5, lane 4 reads lane 1 while lane 1 reads itself.
+    operation = member.split("_")[-1]
+    assert _evaluate(expression, values, wave) == _hip_reference(
+        operation, values, operand, tile, wave
     )
+
+
+@pytest.mark.parametrize("member", ["shfl_up", "shfl_down", "shfl_xor"])
+@pytest.mark.parametrize("form", ["tile", "full", "segment", "sync", "sync_segment"])
+def test_shuffle_lane_expression_evaluates_once(member, form):
+    calls = {
+        "tile": f"tile.{member}(value, step++)",
+        "full": f"__{member}(value, step++)",
+        "segment": f"__{member}(value, step++, 4)",
+        "sync": f"__{member}_sync(0xffffffffffffffff, value, step++)",
+        "sync_segment": f"__{member}_sync(0xffffffffffffffff, value, step++, 4)",
+    }
+    source = (
+        "namespace cg = cooperative_groups;\n"
+        "__global__ void probe(int* out, int value) {\n"
+        "  auto block = cg::this_thread_block();\n"
+        "  auto tile = cg::tiled_partition<4>(block);\n"
+        "  unsigned step = 1u;\n"
+        f"  int r = {calls[form]};\n"
+        "  out[threadIdx.x] = r + 100 * step;\n"
+        "}\n"
+    )
+    crossgl = _import(source)
+    result = _assigned_expression(crossgl, "r")
+    assert result.startswith("WaveReadLaneAt(")
+    assert crossgl.count("step++") == 1
+    assert result.count("step++") == 1
 
 
 RUNTIME_WIDTH_SHUFFLES = {
@@ -390,3 +397,30 @@ def test_ballot_refuses_a_predicate_with_a_side_effect(call):
     )
     with pytest.raises(HipImportRefused, match="__ballot"):
         _import(source)
+
+
+def test_shuffle_index_helper_avoids_source_names_and_saves_call_results():
+    code = _import(
+        "__device__ unsigned int cgl_hip_shfl_xor_lane(unsigned int x) { return x; }\n"
+        "__global__ void probe(int* out, int value, unsigned int step) {\n"
+        "  int a = __shfl_xor(value, cgl_hip_shfl_xor_lane(step), 4);\n"
+        "  int b = __shfl_xor(value, step++, 8);\n"
+        "  out[threadIdx.x] = a + b + step;\n"
+        "}\n"
+    )
+    assert code.count("cgl_hip_shfl_xor_lane(step)") == 1
+    assert code.count("step++") == 1
+    assert code.count("u32 cgl_hip_shfl_xor_lane_(") == 1
+    assert code.count("WaveReadLaneAt(value, cgl_hip_shfl_xor_lane_(") == 2
+
+
+@pytest.mark.parametrize("op", ["<<=", ">>="])
+def test_shift_assignment_in_a_shuffle_index_runs_once(op):
+    code = _import(
+        "__global__ void probe(int* out, int value, unsigned int step) {\n"
+        f"  int r = __shfl_down(value, step {op} 1, 8);\n"
+        "  out[threadIdx.x] = r + step;\n"
+        "}\n"
+    )
+    assert code.count(op) == 1
+    assert _assigned_expression(code, "r").startswith("WaveReadLaneAt(value, ")

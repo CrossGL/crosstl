@@ -156,3 +156,71 @@ def test_an_exact_overload_keeps_its_argument(tmp_path):
         "float f(int x) { return x; } float f(uint x) { return x; }\n",
     )
     assert "(i)" in code and "(u)" in code
+
+
+@pytest.mark.parametrize("direction", ["out", "inout"])
+@pytest.mark.parametrize("value_first", [True, False])
+def test_a_writable_overload_keeps_its_lvalue(tmp_path, direction, value_first):
+    write = f"void store({direction} float value) {{ value = 2.5; }}\n"
+    read = "void store(int value) {}\n"
+    code = _crossgl(
+        tmp_path,
+        "store(o[1]); int i = 0; store(i);",
+        read + write if value_first else write + read,
+    )
+    assert "store(o[1]);" in code
+    assert "store(i);" in code
+
+
+def test_a_vector_alias_can_match_the_writable_overload(tmp_path):
+    code = _crossgl(
+        tmp_path,
+        "Pair pair = float2(o[0], o[2]); o[1] = alter(pair);",
+        "typedef float2 Pair;\n"
+        "float alter(inout Pair x) { x += 2.0; return x.x * 2.0; }\n"
+        "float alter(int2 x) { return float(x.x) + 2.0; }\n",
+    )
+    assert "alter(pair)" in code
+
+
+def test_a_double_does_not_match_a_writable_float_parameter_exactly(tmp_path):
+    code = _crossgl(
+        tmp_path,
+        "double x = double(o[0]); o[1] = alter(x);",
+        "float alter(inout float x) { x += 2.0; return x * 2.0; }\n"
+        "float alter(int x) { return float(x) + 2.0; }\n",
+    )
+    assert "alter(int(x))" in code
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_writable_and_value_overloads_update_only_the_matching_storage(
+    tmp_path, target
+):
+    source = """
+RWStructuredBuffer<float> arr : register(u0);
+StructuredBuffer<int> ids : register(t1);
+RWStructuredBuffer<float> results : register(u2);
+float alter(int dst, float src) { return float(dst) + src; }
+float alter(inout float dst, float src) { dst += src; return dst * 2.0; }
+[numthreads(4, 1, 1)]
+void CSMain(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    float a = alter(arr[i + 1], 2.0);
+    float b = alter(ids[i], 4.0);
+    results[i] = a + b;
+}
+"""
+    ids = [2, -4, 1, 7]
+    arr, unchanged, results = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("f", [31.0, -1.5, 2.25, -3.0, 0.125, 19.0]), ("i", ids), ("f", [8.0] * 5)],
+        1,
+        suffix=".hlsl",
+        dx_layout=target == "directx",
+    )
+    assert arr == [31.0, 0.5, 4.25, -1.0, 2.125, 19.0]
+    assert unchanged == ids
+    assert results == [7.0, 8.5, 3.0, 15.25, 8.0]

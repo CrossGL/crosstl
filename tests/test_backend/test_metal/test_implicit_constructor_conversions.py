@@ -105,13 +105,36 @@ kernel void k(device hcpx* out [[buffer(0)]], constant bool& inv [[buffer(1)]],
     )
 
 
-def test_user_assignment_operator_is_refused(tmp_path):
+def test_user_assignment_operator_is_called(tmp_path):
     source = """
 struct cpx {
   float real;
   float imag;
   cpx(float2 v) thread : real(v.x), imag(v.y) {}
   thread cpx& operator=(float2 v) thread { real = v.y; imag = v.x; return *this; }
+};
+kernel void k(device float2* io [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  cpx c = io[i];
+  c = io[i + 1];
+  io[i] = float2(c.real, c.imag);
+}
+"""
+    cgl = _translate(tmp_path, source)
+    assert (
+        "c = crosstl_metal_operator_assign__cpx__float2(c, buffer_load(io, i + 1));"
+        in cgl
+    )
+    assert "self.real = v.y;" in cgl
+
+
+def test_user_assignment_operator_template_is_refused(tmp_path):
+    source = """
+struct cpx {
+  float real;
+  float imag;
+  cpx(float2 v) thread : real(v.x), imag(v.y) {}
+  template <typename U>
+  thread cpx& operator=(U v) thread { real = v.y; imag = v.x; return *this; }
 };
 kernel void k(device float2* io [[buffer(0)]], uint i [[thread_position_in_grid]]) {
   cpx c = io[i];
@@ -154,7 +177,8 @@ struct c { float x; bool operator==(c o) const { return true; } };
 """
     ast = MetalParser(MetalLexer(source).tokenize()).parse()
     flags = {node.name: node.declares_assignment_operator for node in ast.structs}
-    assert flags == {"a": True, "b": True, "c": False}
+    # The operator of ``a`` is an ordinary member function; a call of the template would need its type.
+    assert flags == {"a": False, "b": True, "c": False}
 
 
 # Two scale formats, each constructible from float and converting back to it.

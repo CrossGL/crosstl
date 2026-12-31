@@ -13,7 +13,9 @@ from typing import (
 
 from ..address_space_overloads import as_void_pointer
 from ..array_reference_parameters import ArrayArgument, deduced_extents
+from ..deduced_tags import leaves_tag_undeduced
 from ..deduction_arguments import deduction_argument_type
+from ..discarded_statements import without_discarded_statements
 from ..integral_constant_arithmetic import (
     fold_integral_constant_parameter_arithmetic,
     integral_constants_as_numbers,
@@ -26,8 +28,10 @@ from ..static_member_constants import (
     canonicalize_materialized_template_ids,
     fold_argument_static_members,
 )
+from ..template_argument_kinds import explicit_arguments_fit
 from ..template_reference_accessors import _TemplateReferenceAccessor
 from ..text_scanners import call_name_start
+from ..variable_templates import expand_value_variable_templates
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -1038,7 +1042,7 @@ class MetalTemporaryFunctorMixin:
         # site forces to two different concrete types (`pick(float, int)` for
         # `T pick(T, T)`) must clean-fail, not silently keep the first guess.
         explicit_template_arguments = explicit_template_arguments or []
-        if len(explicit_template_arguments) > len(method.template_parameters):
+        if not explicit_arguments_fit(self, method, explicit_template_arguments):
             return None
         bindings: Dict[str, str] = {
             name: self._normalize_template_binding_type(argument)
@@ -1150,6 +1154,11 @@ class MetalTemporaryFunctorMixin:
                         != canonical_scalar_type_spelling(right)
                     ):
                         return None
+        if any(
+            leaves_tag_undeduced(declared, template_parameter_set, bindings)
+            for declared in declared_parameter_types
+        ):
+            return None
         # Apply declared defaults only after explicit and inferred bindings so a
         # dependent default can reference an earlier template parameter.
         for name in method.template_parameters:
@@ -1258,6 +1267,7 @@ class MetalTemporaryFunctorMixin:
             instantiated_return = expand(instantiated_return)
             instantiated_parameters = expand(instantiated_parameters)
             instantiated_body = expand(instantiated_body)
+        instantiated_body = expand_value_variable_templates(self, instantiated_body)
         if rewrite_structs_by_name:
             instantiated_return, instantiated_parameters, instantiated_body = (
                 canonicalize_materialized_template_ids(
@@ -1280,6 +1290,7 @@ class MetalTemporaryFunctorMixin:
             self, instantiated_parameters, instantiated_body
         )
         instantiated_body = integral_constants_as_numbers(self, instantiated_body)
+        instantiated_body = without_discarded_statements(self, instantiated_body)
         concrete_parameters = self._strip_function_parameter_defaults(
             instantiated_parameters
         )

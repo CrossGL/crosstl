@@ -31,6 +31,7 @@ __all__ = [
     "declares_specialization_id",
     "identifier_names",
     "module_constant_names",
+    "specialized_member_extents",
     "specialization_constant_ids",
     "specialization_dependent_constants",
     "walk_nodes",
@@ -241,6 +242,31 @@ def array_sizes_reading(
         for name in sorted((_size_names(node.size) & names) - reported):
             reported.add(name)
             yield node, name
+
+
+def specialized_member_extents(ast) -> set[str]:
+    """The constants that follow a specialization constant and size an array member of a struct of ``ast``."""
+    dependent = specialization_dependent_constants(
+        getattr(ast, "constants", None), declares_specialization_id
+    )
+    if not dependent:
+        return set()
+    stages = (getattr(ast, "stages", None) or {}).values()
+    structs = [
+        *(getattr(ast, "structs", None) or []),
+        *(
+            struct
+            for stage in stages
+            for struct in getattr(stage, "local_structs", None) or []
+        ),
+    ]
+    members = [getattr(struct, "members", None) or [] for struct in structs]
+    return {
+        name
+        for node in walk_nodes(members)
+        if isinstance(node, ArrayType)
+        for name in _size_names(node.size) & dependent
+    }
 
 
 def case_labels_reading(root, names: set[str]) -> Iterator[tuple[CaseNode, str]]:

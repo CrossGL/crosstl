@@ -37,6 +37,41 @@ def test_children_are_shared_only_until_the_varying_names_settle(monkeypatch):
     assert not values.value(expression)
 
 
+def test_nested_writes_still_make_a_barrier_condition_vary(monkeypatch):
+    program = parse("""shader Local {
+        uvec2 next_value(out uint y) { y = gl_LocalInvocationID.x; return uvec2(y); }
+        void work(uint lane) {
+            uint x = 0u; uint y = 0u; uint z = 0u;
+            uint source[4];
+            if (lane != 0u) {
+                uint v = source[x++] + next_value(y).x;
+            }
+            if (z != y) { barrier(); }
+        }
+    }""")
+    function = program.functions[1]
+    statements = function.body.statements
+    # Even an identifier can carry a structural child added by a frontend.
+    name = A.IdentifierNode("source")
+    name.extra = A.AssignmentNode(A.IdentifierNode("z"), A.IdentifierNode("lane"))
+    statements.insert(-1, A.ExpressionStatementNode(name))
+    facts = exits._Program(program, "vulkan")
+    checked = set()
+    written = exits._written
+
+    def record(node):
+        checked.add(type(node))
+        return written(node)
+
+    monkeypatch.setattr(exits, "_written", record)
+    values = exits._Uniformity(facts, function, set())
+    assert {"x", "y", "z", "v", "lane"} <= values.varying
+    assert values.value(name)
+    assert not values.value(statements[-1].condition)
+    assert {A.AssignmentNode, A.UnaryOpNode} <= checked
+    assert checked.isdisjoint({A.ArrayAccessNode, A.BinaryOpNode, A.IdentifierNode})
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_nested_arms_are_restored_even_when_analysis_fails(monkeypatch, fail):
     program = parse("""shader K {

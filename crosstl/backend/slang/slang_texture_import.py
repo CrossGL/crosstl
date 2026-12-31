@@ -200,13 +200,14 @@ def texel_subscript(codegen, expr, is_main=False):
     if base_type not in codegen.SAMPLEABLE_RESOURCE_TYPES:
         return None
     operands = [expr.index]
-    if codegen.is_multisample_resource_base(base_type):
-        if not isinstance(expr.index, ParenthesizedCommaNode):
-            return None
+    if codegen.is_multisample_resource_base(base_type) and isinstance(
+        expr.index, ParenthesizedCommaNode
+    ):
         operands = expr.index.expressions
     rendered = [codegen.generate_expression(expr.array, is_main)]
     rendered += [codegen.generate_expression(operand, is_main) for operand in operands]
     if len(rendered) == 2 and base_type != "Buffer":
+        # The mip level, or the sample of a multisampled texture.
         rendered.append("0")
     text = f"texelFetch({', '.join(rendered)})"
     return narrowed_texel(codegen, resource_type, "texelFetch", text)

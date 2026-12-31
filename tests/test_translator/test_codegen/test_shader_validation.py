@@ -7017,6 +7017,13 @@ decltype(copy_values<float>) copy_values<float>;
 """
 
 
+def _translated_metal(tmp_path, code):
+    """The Metal text of the CrossGL program ``code``, with every pass that comes before the generator."""
+    source = tmp_path / "program.cgl"
+    source.write_text(code, encoding="utf-8")
+    return crosstl.translate(str(source), "metal", format_output=False)
+
+
 def run_validator(command):
     result = subprocess.run(command, capture_output=True, text=True)
     diagnostics = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
@@ -7389,6 +7396,10 @@ def test_generated_spirv_codegen_examples_validate_with_spirv_tools(tmp_path):
     assert validated >= 50
 
 
+# SampleCmpLevel needs Shader Model 6.7 but SampleCmpGrad needs 6.8.
+_CMP_PROFILE = "ps_6_8"
+
+
 def dxc_supports_sample_cmp_lod_grad(dxc, tmp_path):
     source = tmp_path / "sample_cmp_lod_grad_probe.hlsl"
     output = tmp_path / "sample_cmp_lod_grad_probe.dxil"
@@ -7405,17 +7416,23 @@ SamplerComparisonState shadowSampler : register(s0);
 	    float lodOffsetValue = shadowMap.SampleCmpLevel(shadowSampler, uv, 0.5, 1.0, offset);
 	    float gradValue = shadowMap.SampleCmpGrad(shadowSampler, uv, 0.5, ddx, ddy);
 	    float gradOffsetValue = shadowMap.SampleCmpGrad(shadowSampler, uv, 0.5, ddx, ddy, offset);
-	    return float4(lodValue + lodOffsetValue + gradValue + gradOffsetValue);
+	    return float4(lodValue, lodOffsetValue, gradValue, gradOffsetValue);
 	}
 """,
         encoding="utf-8",
     )
     result = subprocess.run(
-        [dxc, "-T", "ps_6_7", "-E", "PSMain", str(source), "-Fo", str(output)],
+        [dxc, "-T", _CMP_PROFILE, "-E", "PSMain", str(source), "-Fo", str(output)],
         capture_output=True,
         text=True,
     )
-    return result.returncode == 0
+    if result.returncode == 0:
+        return True
+    diagnostics = result.stdout + result.stderr
+    message = diagnostics.lower()
+    if "invalid profile" in message or "unable to parse shader model" in message:
+        return False
+    pytest.fail(diagnostics)
 
 
 INTEGER_GATHER_OFFSETS_FRAGMENT_SHADER = """
@@ -8426,17 +8443,15 @@ def test_generated_metal_mesh_output_signature_compiles_with_metal3(tmp_path):
 
     source = tmp_path / "mesh_output_signature.metal"
     output = tmp_path / "mesh_output_signature.air"
-    code = MetalCodeGen().generate(
-        crosstl.translator.parse(METAL_MESH_OUTPUT_SIGNATURE_SHADER)
-    )
+    code = _translated_metal(tmp_path, METAL_MESH_OUTPUT_SIGNATURE_SHADER)
     source.write_text(code, encoding="utf-8")
 
     assert "mesh<MeshVertex, MeshPrimitive, 3, 1, topology::triangle>" in code
     assert "MeshVertex verts[3]" not in code
     assert "uint3 tris[1]" not in code
     assert "MeshPrimitive prims[1]" not in code
-    assert "MeshVertex _crossglMeshVertices_verts_i_0 = {};" in code
-    assert "_crossglMeshVertices_verts_i_0.uv = float2(0.0);" in code
+    assert "_crossglMeshOut.set_vertex(0, mesh_vertex);" in code
+    assert "mesh_vertex.uv = float2(0.0);" in code
 
     run_validator(
         [
@@ -8515,30 +8530,15 @@ def test_generated_metal_mesh_output_variable_member_writes_compile_with_metal3(
 
     source = tmp_path / "mesh_output_variable_member_writes.metal"
     output = tmp_path / "mesh_output_variable_member_writes.air"
-    code = MetalCodeGen().generate(
-        crosstl.translator.parse(METAL_MESH_OUTPUT_VARIABLE_MEMBER_WRITES_SHADER)
-    )
+    code = _translated_metal(tmp_path, METAL_MESH_OUTPUT_VARIABLE_MEMBER_WRITES_SHADER)
     source.write_text(code, encoding="utf-8")
 
-    assert "MeshVertex _crossglMeshVertices_verts_vertexIndex = {};" in code
-    assert "MeshPrimitive _crossglMeshPrimitives_prims_primitiveIndex = {};" in code
-    assert (
-        "_crossglMeshVertices_verts_vertexIndex.position += "
-        "float4(0.0, 1.0, 0.0, 0.0);"
-    ) in code
-    assert ("_crossglMeshVertices_verts_vertexIndex.uv += float2(0.25, 0.0);") in code
-    assert "_crossglMeshPrimitives_prims_primitiveIndex.layer += 3u;" in code
-    assert (
-        "_crossglMeshPrimitives_prims_primitiveIndex.bary += float2(0.5, 0.0);"
-    ) in code
-    assert (
-        "_crossglMeshOut.set_vertex(vertexIndex, "
-        "_crossglMeshVertices_verts_vertexIndex);"
-    ) in code
-    assert (
-        "_crossglMeshOut.set_primitive(primitiveIndex, "
-        "_crossglMeshPrimitives_prims_primitiveIndex);"
-    ) in code
+    assert "mesh_vertex.position += float4(0.0, 1.0, 0.0, 0.0);" in code
+    assert "mesh_vertex.uv += float2(0.25, 0.0);" in code
+    assert "mesh_primitive.layer += 3u;" in code
+    assert "mesh_primitive.bary += float2(0.5, 0.0);" in code
+    assert "_crossglMeshOut.set_vertex(vertexIndex, mesh_vertex);" in code
+    assert "_crossglMeshOut.set_primitive(primitiveIndex, mesh_primitive);" in code
     assert "verts[vertexIndex]" not in code
     assert "tris[primitiveIndex]" not in code
     assert "prims[primitiveIndex]" not in code
@@ -13373,7 +13373,7 @@ def test_generated_hlsl_fragment_shadow_compare_lod_grad_validates_with_dxc(
     if dxc is None:
         pytest.skip("dxc is not installed")
     if not dxc_supports_sample_cmp_lod_grad(dxc, tmp_path):
-        pytest.skip("dxc does not support SampleCmpLevel/SampleCmpGrad variants")
+        pytest.skip(f"dxc does not support {_CMP_PROFILE}")
 
     source = tmp_path / "fragment_shadow_compare_lod_grad.hlsl"
     output = tmp_path / "fragment_shadow_compare_lod_grad.dxil"
@@ -13381,10 +13381,11 @@ def test_generated_hlsl_fragment_shadow_compare_lod_grad_validates_with_dxc(
         crosstl.translator.parse(SHADOW_COMPARE_LOD_GRAD_FRAGMENT_SHADER),
         "fragment",
     )
+    assert ".SampleCmpLevel(" in code and ".SampleCmpGrad(" in code
     source.write_text(code, encoding="utf-8")
 
     run_validator(
-        [dxc, "-T", "ps_6_7", "-E", "PSMain", str(source), "-Fo", str(output)]
+        [dxc, "-T", _CMP_PROFILE, "-E", "PSMain", str(source), "-Fo", str(output)]
     )
 
 
@@ -13395,7 +13396,7 @@ def test_generated_hlsl_fragment_projected_shadow_compare_validates_with_dxc(
     if dxc is None:
         pytest.skip("dxc is not installed")
     if not dxc_supports_sample_cmp_lod_grad(dxc, tmp_path):
-        pytest.skip("dxc does not support SampleCmpLevel/SampleCmpGrad variants")
+        pytest.skip(f"dxc does not support {_CMP_PROFILE}")
 
     source = tmp_path / "fragment_projected_shadow_compare.hlsl"
     output = tmp_path / "fragment_projected_shadow_compare.dxil"
@@ -13403,10 +13404,11 @@ def test_generated_hlsl_fragment_projected_shadow_compare_validates_with_dxc(
         crosstl.translator.parse(PROJECTED_SHADOW_COMPARE_FRAGMENT_SHADER),
         "fragment",
     )
+    assert ".SampleCmpLevel(" in code and ".SampleCmpGrad(" in code
     source.write_text(code, encoding="utf-8")
 
     run_validator(
-        [dxc, "-T", "ps_6_7", "-E", "PSMain", str(source), "-Fo", str(output)]
+        [dxc, "-T", _CMP_PROFILE, "-E", "PSMain", str(source), "-Fo", str(output)]
     )
 
 

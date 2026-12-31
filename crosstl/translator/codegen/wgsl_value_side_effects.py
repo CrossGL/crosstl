@@ -56,6 +56,7 @@ from ..ast import (
     TypeNode,
     UnaryOpNode,
     VariableNode,
+    WaveOpNode,
     WhileNode,
     iter_ast_child_nodes,
 )
@@ -377,7 +378,7 @@ class WGSLValueSideEffectsMixin:
             )
         if isinstance(expr, UnaryOpNode):
             return replaced(expr, operand=hoist(expr.operand, prelude, conditional))
-        if isinstance(expr, (FunctionCallNode, ConstructorNode)):
+        if isinstance(expr, (FunctionCallNode, ConstructorNode, WaveOpNode)):
             if contains_value_side_effect(
                 getattr(expr, "function", None)
             ) or contains_value_side_effect(getattr(expr, "named_arguments", None)):

@@ -146,11 +146,8 @@ def test_the_imported_functions_translate_to_every_target(tmp_path, suffix, prel
     crossgl = translate_source(
         tmp_path, suffix, DOUBLE_KERNEL.format(prelude=prelude, call=double)
     )
-    for backend in ("cuda", "hip", "directx", "opengl", "vulkan"):
+    for backend in ("cuda", "hip", "metal", "directx", "opengl", "vulkan"):
         assert translate_crossgl(tmp_path, crossgl, backend)
-    # Metal has no double (MSL 4.1 section 2.1) and says so.
-    with pytest.raises(TranslationDiagnostic, match="double"):
-        translate_crossgl(tmp_path, crossgl, "metal")
 
 
 @LANGUAGES

@@ -190,8 +190,16 @@ class IdentifierAttributeMixin:
 
     def collect_cbuffer_reserved_names(self, ast):
         names = set()
+        structs = getattr(ast, "structs", []) or []
+        # `struct { … } View = …;` declares a global variable beside its structure.
+        struct_variables = [
+            declaration
+            for node in structs
+            for declaration in getattr(node, "variable_declarations", []) or []
+        ]
         for collection in (
-            getattr(ast, "structs", []) or [],
+            structs,
+            struct_variables,
             getattr(ast, "global_variables", []) or [],
             getattr(ast, "functions", []) or [],
             getattr(ast, "typedefs", []) or [],

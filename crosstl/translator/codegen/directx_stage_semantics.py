@@ -1226,7 +1226,15 @@ class DirectXStageSemanticMixin:
         used_names = collect_stage_entry_reserved_function_names(
             ast, target_stage, stage_entry_types
         )
-        return assign_stage_entry_names(entries, used_names, self.stage_entry_base_name)
+        # A function would hide a type or a variable of its name.
+        declared = {
+            getattr(node, "name", None)
+            for field in ("structs", "global_variables", "constants", "cbuffers")
+            for node in getattr(ast, field, None) or []
+        }
+        return assign_stage_entry_names(
+            entries, declared.union(used_names), self.stage_entry_base_name
+        )
 
     def hlsl_stage_entry_functions(self, ast, expected_stage_name):
         functions = []

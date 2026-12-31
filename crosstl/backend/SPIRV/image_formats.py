@@ -4,7 +4,7 @@ Most operands spell the GLSL format qualifier in camel case (``Rgba16Snorm`` is
 ``rgba16_snorm``). The packed formats do not: ``Rgb10A2``, ``Rgb10a2ui`` and
 ``R11fG11fB10f`` are GLSL's ``rgb10_a2``, ``rgb10_a2ui`` and ``r11f_g11f_b10f``.
 
-An operand CrossGL has no format for, such as ``R64ui`` (``Int64ImageEXT``), is
+An operand CrossGL has no format for is
 refused: dropping it would turn the image into one whose format the runtime
 chooses, which reads and writes texels differently.
 """

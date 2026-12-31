@@ -9,6 +9,7 @@ asked to, accepts no ``0X`` prefix or bare ``.5``, and declares several variable
 
 from __future__ import annotations
 
+from . import integer_outputs
 from .base import ABSENT, Template
 from .family import C_FAMILY, FIND
 
@@ -20,10 +21,7 @@ def _c_casts(name: str) -> str:
     """The C family's probe with casts in place of the functional conversions of ints."""
     return (
         C_FAMILY[name]
-        .body.replace("float(b)", "(float)b")
-        .replace("float(c >> 28u)", "(float)(c >> 28u)")
-        .replace("float(d >> 28u)", "(float)(d >> 28u)")
-        .replace("uint(iin[i])", "(uint)iin[i]")
+        .body.replace("uint(iin[i])", "(uint)iin[i]")
         .replace("uint(iin[i] * 37)", "(uint)(iin[i] * 37)")
         .replace("float(h)", "(float)h")
         .replace("float(m)", "(float)m")
@@ -39,9 +37,7 @@ CUDA = {
         "float2 r = iin[i] > 7 ? a : b;\noutp[i] = r.x * 16.0f + r.y;"
     ),
     "loop-return": Template(C_FAMILY["loop-return"].body, f"__device__ {FIND}"),
-    "unsigned-wraparound": Template(
-        _c_casts("unsigned-wraparound").replace("uint", "unsigned int")
-    ),
+    "unsigned-wraparound": integer_outputs.wraparound("cuda"),
     "numeric-literals": Template(
         _c_casts("numeric-literals").replace("uint", "unsigned int")
     ),
@@ -53,7 +49,7 @@ OPENCL = {
         "float2 r = iin[i] > 7 ? a : b;\noutp[i] = r.x * 16.0f + r.y;"
     ),
     "loop-return": Template(C_FAMILY["loop-return"].body, _C_FIND),
-    "unsigned-wraparound": Template(_c_casts("unsigned-wraparound")),
+    "unsigned-wraparound": integer_outputs.wraparound("opencl"),
     "numeric-literals": Template(_c_casts("numeric-literals")),
     "struct-array-member": Template(_c_casts("struct-array-member"), _C_BINS),
     "multiple-declarators": Template(_c_casts("multiple-declarators")),
@@ -69,10 +65,7 @@ WGSL = {
         "fn find(n: i32, x: f32) -> f32 {\n    for (var k = 0; k < 8; k++) {\n        if (k == n) {\n"
         "            return x + f32(k);\n        }\n    }\n    return -1.0;\n}",
     ),
-    "unsigned-wraparound": Template(
-        "let a = 4294967295u;\nlet n = u32(iin[i]);\nlet b = a + n + 1u;\nlet c = n * 2654435761u;\n"
-        "let d = n - 16u;\noutp[i] = f32(b) + f32(c >> 28u) * 16.0 + f32(d >> 28u) * 256.0;"
-    ),
+    "unsigned-wraparound": integer_outputs.wraparound("wgsl"),
     "numeric-literals": Template(
         "let h = 0x1F + 0X0a;\nlet m = 0xFFu & u32(iin[i] * 37);\nlet e = 2.5e-1 + 1E2 + .5;\n"
         "outp[i] = f32(h) + f32(m) * 64.0 + e * 4.0;"
@@ -95,11 +88,7 @@ RUST = {
         "fn find(n: i32, x: f32) -> f32 {\n    for k in 0..8 {\n        if k == n {\n"
         "            return x + k as f32;\n        }\n    }\n    -1.0\n}",
     ),
-    "unsigned-wraparound": Template(
-        "let a: u32 = 4294967295;\nlet n = iin[i] as u32;\nlet b = a.wrapping_add(n).wrapping_add(1);\n"
-        "let c = n.wrapping_mul(2654435761);\nlet d = n.wrapping_sub(16);\n"
-        "outp[i] = b as f32 + (c >> 28) as f32 * 16.0 + (d >> 28) as f32 * 256.0;"
-    ),
+    "unsigned-wraparound": integer_outputs.wraparound("rust"),
     "numeric-literals": Template(
         "let h: i32 = 0x1F + 0x0a;\nlet m = 0xFFu32 & (iin[i] * 37) as u32;\nlet e: f32 = 2.5e-1 + 1E2 + 0.5;\n"
         "outp[i] = h as f32 + m as f32 * 64.0 + e * 4.0;"
@@ -126,10 +115,7 @@ MOJO = {
         "def find(n: Int32, x: Float32) -> Float32:\n    for k in range(8):\n        if k == Int(n):\n"
         "            return x + Float32(k)\n    return -1.0",
     ),
-    "unsigned-wraparound": Template(
-        "var a: UInt32 = 4294967295\nvar n = UInt32(iin[i])\nvar b = a + n + 1\nvar c = n * 2654435761\n"
-        "var d = n - 16\noutp[i] = Float32(b) + Float32(c >> 28) * 16.0 + Float32(d >> 28) * 256.0"
-    ),
+    "unsigned-wraparound": integer_outputs.wraparound("mojo"),
     "numeric-literals": Template(
         "var h: Int32 = 0x1F + 0X0a\nvar m = UInt32(0xFF) & UInt32(iin[i] * 37)\nvar e: Float32 = 2.5e-1 + 1E2 + .5\n"
         "outp[i] = Float32(h) + Float32(m) * 64.0 + e * 4.0"

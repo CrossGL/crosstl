@@ -11,9 +11,14 @@ from typing import (
 )
 
 from ..source_analysis_cache import memoized
+from ..template_argument_kinds import argument_kind_fits
 from ..template_argument_text import unfolded_template_argument_text
 from ..template_function_parameters import template_function_pointer_parameter
-from ..text_scanners import next_template_head, strip_comments_outside_strings
+from ..text_scanners import (
+    next_template_head,
+    strip_comments_outside_strings,
+    trailing_name_start,
+)
 from .support import (
     IDENTIFIER_RE,
     METAL_NAMESPACE_DELIMITER_RE,
@@ -22,6 +27,11 @@ from .support import (
     _TemplateParameter,
 )
 
+# `enable_if_t<C>`, the default of a type parameter that only selects overloads.
+_ENABLER_DEFAULT_RE = re.compile(
+    r"\s*(?:typename\s+)?(?:::\s*)?(?:metal\s*::\s*)?enable_if(?:_t)?\s*<"
+)
+_REMOVE_CV_ALIAS = re.compile(r"using\s+remove_cv_t\s*=")
 _PARAMETER_ANGLE_STOP = re.compile(r"[\"'(<>]|//|/\*")
 
 
@@ -34,7 +44,7 @@ class MetalTemplateParameterMixin:
         Only a global ``using namespace metal`` admits the unqualified spelling.
         Any source type declaration with the same name disables this shortcut for
         the whole materialization snapshot: resolving through a possibly
-        possibly shadowed declaration would be a silent specialization guess.
+        shadowed declaration would be a silent specialization guess.
         """
         return memoized(
             self._source_analysis(code).values,
@@ -43,7 +53,27 @@ class MetalTemplateParameterMixin:
         )
 
     def _scan_unqualified_remove_cv_t_available(self, code: str) -> bool:
+        if "namespace" not in code or "using" not in code or "metal" not in code:
+            return False
         ignored_spans = self._find_comment_and_literal_spans(code)
+        lexical_scopes = self._find_lexical_brace_scopes(code)
+        for match in re.finditer(
+            r"\busing\s+namespace\s+(?:::)?metal\s*;",
+            code,
+        ):
+            if self._containing_span(match.start(), ignored_spans) is not None:
+                continue
+            if self._innermost_lexical_scope(
+                lexical_scopes,
+                match.start(),
+                len(code),
+            ) == (0, len(code)):
+                return "remove_cv_t" not in code or not self._declares_remove_cv_t(
+                    code, ignored_spans
+                )
+        return False
+
+    def _declares_remove_cv_t(self, code, ignored_spans):
         masked = self._mask_comments_and_literals(code)
         if re.search(
             r"\b(?:struct|class|union)\s+remove_cv_t\b"
@@ -51,6 +81,10 @@ class MetalTemplateParameterMixin:
             r"|\btypedef\b[^;{}]*\bremove_cv_t\s*;",
             masked,
         ):
+            return True
+        # The template scan can only find a shadow when the same alias
+        # spelling occurs in the raw source after a template parameter list.
+        if _REMOVE_CV_ALIAS.search(code) is None:
             return False
         position = 0
         while True:
@@ -65,25 +99,7 @@ class MetalTemplateParameterMixin:
             if angle_end is None:
                 continue
             cursor = self._skip_cpp_trivia(code, angle_end + 1)
-            alias_match = re.match(
-                r"using\s+remove_cv_t\s*=",
-                code[cursor:],
-            )
-            if alias_match is not None:
-                return False
-
-        lexical_scopes = self._find_lexical_brace_scopes(code)
-        for match in re.finditer(
-            r"\busing\s+namespace\s+(?:::)?metal\s*;",
-            code,
-        ):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
-            if self._innermost_lexical_scope(
-                lexical_scopes,
-                match.start(),
-                len(code),
-            ) == (0, len(code)):
+            if _REMOVE_CV_ALIAS.match(code, cursor) is not None:
                 return True
         return False
 
@@ -520,11 +536,11 @@ class MetalTemplateParameterMixin:
             # is an anonymous SFINAE constraint (`metal::enable_if_t<...> [= v]`).
             if self._non_type_parameter_has_name(declarator_no_pack):
                 name = tokens[-1]
-                name_match = re.search(rf"\b{re.escape(name)}\s*$", declarator_no_pack)
+                name_start = trailing_name_start(declarator_no_pack, name)
                 declared_type = ""
-                if name_match is not None:
+                if name_start is not None:
                     declared_type = self._normalize_inferred_type(
-                        declarator_no_pack[: name_match.start()]
+                        declarator_no_pack[:name_start]
                     )
                 records.append(
                     _TemplateParameter(
@@ -652,12 +668,20 @@ class MetalTemplateParameterMixin:
         ]
 
     def _template_parameter_constraints(self, template_parameters: str) -> List[str]:
-        # SFINAE constraint texts from the anonymous non-type parameters, in
-        # source order, for overload selection.
+        # SFINAE constraint texts, in source order, for overload selection: of the
+        # anonymous non-type parameters, `enable_if_t<C, bool> = true`, and of the
+        # defaults of type parameters, `typename = enable_if_t<C>`.
         return [
-            parameter.constraint_text
+            (
+                parameter.default.strip()
+                if parameter.is_type_parameter
+                else parameter.constraint_text
+            )
             for parameter in self._parse_template_parameter_list(template_parameters)
-            if parameter.is_constraint and parameter.constraint_text
+            if (parameter.is_constraint and parameter.constraint_text)
+            or parameter.is_type_parameter
+            and parameter.default is not None
+            and _ENABLER_DEFAULT_RE.match(parameter.default)
         ]
 
     def _template_parameter_defaults(self, template_parameters: str) -> Dict[str, str]:
@@ -896,6 +920,9 @@ class MetalTemplateParameterMixin:
                 argument_index += variadic_count
                 continue
             if argument_index < len(template_arguments):
+                argument = template_arguments[argument_index]
+                if not argument_kind_fits(self, template, name, argument):
+                    return False
                 argument_index += 1
                 continue
             if name not in defaults:

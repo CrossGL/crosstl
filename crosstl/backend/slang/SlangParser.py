@@ -5,6 +5,7 @@ import re
 from crosstl.translator.loop_controls import hinted_loop, source_loop_attribute
 from crosstl.translator.refusals import SlangSyntaxError
 
+from ...translator.declared_values import names_a_value
 from ..import_refusals import SlangImportRefused
 from .slang_classes import NewNode
 from .slang_descriptor_handles import handle_type
@@ -17,6 +18,8 @@ from .SlangAst import *
 from .SlangLexer import *
 
 _SIZED_SCALAR = re.compile(r"(?:u?int|float)(?:8|16|32|64)_t")
+# The operators that stand in front of an operand and behind one.
+_SIGNS = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
 
 
 class SlangParser:
@@ -3877,6 +3880,10 @@ class SlangParser:
                 operand_pos = close_pos + 1
                 if operand_pos >= len(self.tokens):
                     return False
+                if self.tokens[operand_pos][0] in _SIGNS and names_a_value(
+                    self.tokens, star_pos - 1
+                ):
+                    return False  # `(a.b) - c`, `(a)++`
                 return self.is_cast_operand_start_token(
                     self.tokens[operand_pos][0],
                     names_type=close_pos > star_pos
@@ -4266,6 +4273,9 @@ class SlangParser:
             return False
         if self.generic_expression_suffix_crosses_boundary(suffix_end):
             return False
+        if any(token[0] == "COMMA" for token in self.tokens[self.pos : suffix_end]):
+            if names_a_value(self.tokens, self.pos - 1):
+                return False  # ``f(a < b, c > (d))``
         if self.tokens[suffix_end][0] == "COLON":
             return (
                 suffix_end + 1 < len(self.tokens)

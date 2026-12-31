@@ -1,12 +1,11 @@
-"""Refuse double-precision values in Metal output.
+"""Refuse double-precision values that are left in Metal output.
 
 The Metal Shading Language has no double-precision type: "Metal does not support the double, long long, unsigned
 long long, and long double data types" (Metal Shading Language Specification, section 2.1, "Scalar Data Types").
 The Metal compiler rejects ``double`` with "'double' is not supported in Metal", and ``double2`` to ``double4``
-are not usable vector types either. The emitter used to print CrossGL ``double``, ``dvecN`` and ``dmatN`` values
-as ``double``, ``doubleN`` or the GLSL spelling unchanged, so the program failed to compile instead of being
-refused. Emulating binary64 with pairs of binary32 values would not round like binary64, so no lowering is
-faithful; generation records a refusal instead.
+are not usable vector types either. The translator writes them as 64-bit integers
+(:mod:`crosstl.translator.semantics.software_doubles`). A program that reaches the generator another way, such as a
+tree built by hand, is refused here instead of printing text that does not compile.
 
 The check reads the rendered program, so it covers every place a type or a constructor is printed: declarations,
 parameters, struct members, casts and constructor calls.

@@ -104,6 +104,25 @@ class MetalStaticMemberMixin:
             resolve(name)
         return resolved
 
+    _call_initializers: Optional[
+        Dict[int, Tuple[_MetalStructDefinition, Dict[str, str]]]
+    ] = None
+
+    def _method_initializers(self, struct: _MetalStructDefinition) -> Dict[str, str]:
+        # Accessors read the same class constants at each call. The declaration
+        # and its aliases are fixed for one scan, including calls in subscripts.
+        cache = self._call_initializers
+        if cache is None:
+            return self._resolved_static_data_member_initializers(struct)
+        key = id(struct)
+        if key not in cache:
+            # Hold the declaration itself so another cannot reuse its identity.
+            cache[key] = (
+                struct,
+                self._resolved_static_data_member_initializers(struct),
+            )
+        return cache[key][1]
+
     def _substitute_static_data_member_initializers(
         self,
         struct: _MetalStructDefinition,
@@ -114,13 +133,20 @@ class MetalStaticMemberMixin:
         # data member that remains nested in the data-only struct. Inline the
         # initializer for initialized static constants, but only at bare,
         # unshadowed uses. Mutable static members are deliberately excluded.
+        # A reference accessor can be rewritten at every call. Avoid scanning its
+        # locals and folding every constant on the owner when none is named.
+        if not any(
+            member.default is not None
+            and "static" in member.type_text
+            and member.name in body
+            for member in struct.data_members
+        ):
+            return body
         shadowed = set(method.parameter_names)
         shadowed.update(self._local_variable_names(body))
         mapping = {
             name: f"({initializer})"
-            for name, initializer in self._resolved_static_data_member_initializers(
-                struct
-            ).items()
+            for name, initializer in self._method_initializers(struct).items()
             if name not in shadowed
         }
         if not mapping:

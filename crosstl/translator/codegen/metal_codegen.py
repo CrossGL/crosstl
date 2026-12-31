@@ -1,7 +1,7 @@
 """CrossGL-to-Metal code generator."""
 
 import re
-from functools import cached_property
+from functools import cached_property, partial
 
 from ...backend.common_ast import AssignmentNode as BackendAssignmentNode
 from ...backend.common_ast import ReturnNode as BackendReturnNode
@@ -42,6 +42,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..entry_names import output_entry_name
 from ..loop_controls import writes_loop_control
 from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
@@ -81,7 +82,6 @@ from .metal_argument_tables import metal_entry_argument_table
 from .metal_array_arguments import MetalArrayArguments
 from .metal_array_copies import generate_metal_array_initializer
 from .metal_atomic_addresses import metal_vector_component_address
-from .metal_buffer_scalars import metal_buffer_scalar_type
 from .metal_buffer_sizes import with_metal_buffer_sizes
 from .metal_call_expressions import MetalCallExpressionMixin
 from .metal_call_lowering import MetalCallLoweringMixin
@@ -89,6 +89,7 @@ from .metal_constant_initializers import (
     metal_constant_initializer,
     restore_static_initializer_helpers,
 )
+from .metal_debug_printf import metal_debug_printf_expression
 from .metal_entry_return import (
     metal_entry_return_semantic_key,
 )
@@ -112,17 +113,18 @@ from .metal_keyword_identifiers import METAL_UNDECLARABLE_NAMES
 from .metal_local_declarations import MetalLocalDeclarationMixin
 from .metal_matrix_builtins import MetalMatrixBuiltins
 from .metal_mesh_outputs import MetalMeshOutputMixin
-from .metal_narrow_storage_views import (
-    narrow_vector_storage_type,
-    pointer_used_global_names,
+from .metal_narrow_vectors import (
+    NARROW_COMPONENTS,
+    MetalNarrowVectorMixin,
+    common_component,
 )
-from .metal_narrow_vectors import MetalNarrowVectorMixin
 from .metal_parameter_address_spaces import MetalParameterAddressSpaceMixin
 from .metal_post_tessellation import MetalPostTessellationMixin
 from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
 from .metal_program_state import MetalProgramStateMixin
+from .metal_ray_flags import HIT_KIND_CONSTANTS
 from .metal_ray_pipeline import MetalRayPipelineMixin, ray_shader_plan
 from .metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES, MetalRayQueryMixin
 from .metal_ray_tracing import MetalRayTracingMixin
@@ -134,7 +136,7 @@ from .metal_reference_sequenced_calls import generate_conditional_call_statement
 from .metal_refusals import metal_refusals
 from .metal_render_walks import MetalRenderWalks
 from .metal_resource_arguments import MetalResourceArgumentMixin
-from .metal_result_types import MetalResultTypeMixin
+from .metal_result_types import MetalResultTypeMixin, common_scalar_type
 from .metal_safe_math import METAL_SAFE_MATH_PRAGMA
 from .metal_signed_builtins import (
     metal_signed_member_assignment,
@@ -148,6 +150,7 @@ from .metal_texel_buffers import (
     TEXEL_BUFFER_TYPES,
     MetalTexelBuffers,
 )
+from .metal_texture_operands import unsigned_query_text
 from .metal_texture_operations import MetalTextureOperationMixin
 from .metal_texture_validation import MetalTextureValidationMixin
 from .metal_threadgroup_forwarding import (
@@ -161,17 +164,14 @@ from .metal_wide_atomics import (
     is_metal_wide_atomic,
     metal_wide_atomic_call,
 )
+from .metal_wide_images import WIDE_TEXTURES
 from .stage_io_semantic_locations import SEMANTIC_LOCATIONS
 from .stage_utils import (
     collect_stage_entry_records,
     normalize_stage_name,
 )
+from .standard_constant_types import standard_constant_type
 from .type_query_memo import scoped_type_query
-
-FRAGMENT_INVOCATION_DENSITY_CAPABILITIES = (
-    "glsl.extension.GL_EXT_fragment_invocation_density",
-    "glsl.builtin.gl_FragSizeEXT",
-)
 
 # The value types of an MSL colour attachment output: a scalar or a vector of up to four components.
 METAL_COLOR_ATTACHMENT_TYPE = re.compile(
@@ -638,11 +638,14 @@ class MetalCodeGen(
             "uint",
         ),
     }
-    # Ray flags and intersection kinds, in their DXR and GLSL spellings.
+    # Ray flags, intersection kinds and hit kinds, in their DXR and GLSL spellings.
     METAL_RAY_FLAG_VALUES = {
-        name: constant.value
-        for constant in RAY_QUERY_CONSTANTS
-        for name in (constant.hlsl, constant.glsl)
+        **HIT_KIND_CONSTANTS,
+        **{
+            name: constant.value
+            for constant in RAY_QUERY_CONSTANTS
+            for name in (constant.hlsl, constant.glsl)
+        },
     }
     METAL_RAY_QUERY_RETURN_TYPES = METAL_RAY_QUERY_RETURN_TYPES
 
@@ -677,8 +680,6 @@ class MetalCodeGen(
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_constant_types = {}
         self.metal_program_scope_groupshared_globals = set()
-        self.metal_native_width_globals = set()
-        self.metal_pointer_used_globals = (frozenset(), frozenset())
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
         self.metal_lowered_program_scope_groupshared_global_ids = set()
         self.metal_forwarded_thread_private_globals = {}
@@ -687,6 +688,8 @@ class MetalCodeGen(
         self.metal_specialization_macro_constants = set()
         self.metal_type_aliases = {}
         self.cbuffer_variables = []
+        self.current_metal_cbuffers = None
+        self.metal_cbuffer_member_types = {}
         self.cbuffer_binding_indices = {}
         self.cbuffer_parameter_names = {}
         self.cbuffer_member_references = {}
@@ -750,8 +753,6 @@ class MetalCodeGen(
         self.current_generic_function_substitutions = {}
         self.local_variable_types = {}
         self.current_address_space_variables = {}
-        self.current_metal_native_width_local_array_declaration_ids = set()
-        self.current_metal_native_width_names = set()
         self.current_local_identifier_remaps = {}
         self.struct_member_types = {}
         self.struct_member_address_spaces = {}
@@ -807,7 +808,6 @@ class MetalCodeGen(
         self.current_metal_mesh_grid_properties_parameter = None
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_reasons = {}
@@ -837,9 +837,9 @@ class MetalCodeGen(
         self.type_mapping = {
             # Scalar Types
             "void": "void",
-            "short": "int",
-            "signed short": "int",
-            "unsigned short": "uint",
+            "short": "short",
+            "signed short": "short",
+            "unsigned short": "ushort",
             "int": "int",
             "signed int": "int",
             "unsigned int": "uint",
@@ -862,31 +862,31 @@ class MetalCodeGen(
             "bfloat16vec2": "bfloat2",
             "bfloat16vec3": "bfloat3",
             "bfloat16vec4": "bfloat4",
-            "i8": "int",
-            "u8": "uint",
-            "i16": "int",
-            "u16": "uint",
+            "i8": "char",
+            "u8": "uchar",
+            "i16": "short",
+            "u16": "ushort",
             "i32": "int",
             "u32": "uint",
             "i64": "int64_t",
             "u64": "uint64_t",
             "str": "int",
-            "char": "int",
-            "signed char": "int",
-            "int8": "int",
-            "int8_t": "int",
-            "uchar": "uint",
-            "unsigned char": "uint",
-            "uint8": "uint",
-            "uint8_t": "uint",
-            "int16": "int",
-            "int16_t": "int",
+            "char": "char",
+            "signed char": "char",
+            "int8": "char",
+            "int8_t": "char",
+            "uchar": "uchar",
+            "unsigned char": "uchar",
+            "uint8": "uchar",
+            "uint8_t": "uchar",
+            "int16": "short",
+            "int16_t": "short",
             "int32_t": "int",
             "int64": "int64_t",
             "int64_t": "int64_t",
             "ptrdiff_t": "int64_t",
-            "uint16": "uint",
-            "uint16_t": "uint",
+            "uint16": "ushort",
+            "uint16_t": "ushort",
             "uint32_t": "uint",
             "uint64": "uint64_t",
             "uint64_t": "uint64_t",
@@ -908,18 +908,18 @@ class MetalCodeGen(
             "vec2<f64>": "double2",
             "vec3<f64>": "double3",
             "vec4<f64>": "double4",
-            "vec2<i8>": "int2",
-            "vec3<i8>": "int3",
-            "vec4<i8>": "int4",
-            "vec2<u8>": "uint2",
-            "vec3<u8>": "uint3",
-            "vec4<u8>": "uint4",
-            "vec2<i16>": "int2",
-            "vec3<i16>": "int3",
-            "vec4<i16>": "int4",
-            "vec2<u16>": "uint2",
-            "vec3<u16>": "uint3",
-            "vec4<u16>": "uint4",
+            "vec2<i8>": "char2",
+            "vec3<i8>": "char3",
+            "vec4<i8>": "char4",
+            "vec2<u8>": "uchar2",
+            "vec3<u8>": "uchar3",
+            "vec4<u8>": "uchar4",
+            "vec2<i16>": "short2",
+            "vec3<i16>": "short3",
+            "vec4<i16>": "short4",
+            "vec2<u16>": "ushort2",
+            "vec3<u16>": "ushort3",
+            "vec4<u16>": "ushort4",
             "vec2<i32>": "int2",
             "vec3<i32>": "int3",
             "vec4<i32>": "int4",
@@ -941,18 +941,18 @@ class MetalCodeGen(
             "i64vec2": "long2",
             "i64vec3": "long3",
             "i64vec4": "long4",
-            "short2": "int2",
-            "short3": "int3",
-            "short4": "int4",
-            "ushort2": "uint2",
-            "ushort3": "uint3",
-            "ushort4": "uint4",
-            "char2": "int2",
-            "char3": "int3",
-            "char4": "int4",
-            "uchar2": "uint2",
-            "uchar3": "uint3",
-            "uchar4": "uint4",
+            "short2": "short2",
+            "short3": "short3",
+            "short4": "short4",
+            "ushort2": "ushort2",
+            "ushort3": "ushort3",
+            "ushort4": "ushort4",
+            "char2": "char2",
+            "char3": "char3",
+            "char4": "char4",
+            "uchar2": "uchar2",
+            "uchar3": "uchar3",
+            "uchar4": "uchar4",
             "packed_int2": "int2",
             "packed_int3": "int3",
             "packed_int4": "int4",
@@ -998,18 +998,18 @@ class MetalCodeGen(
             "f16vec2": "half2",
             "f16vec3": "half3",
             "f16vec4": "half4",
-            "i8vec2": "int2",
-            "i8vec3": "int3",
-            "i8vec4": "int4",
-            "i16vec2": "int2",
-            "i16vec3": "int3",
-            "i16vec4": "int4",
-            "u8vec2": "uint2",
-            "u8vec3": "uint3",
-            "u8vec4": "uint4",
-            "u16vec2": "uint2",
-            "u16vec3": "uint3",
-            "u16vec4": "uint4",
+            "i8vec2": "char2",
+            "i8vec3": "char3",
+            "i8vec4": "char4",
+            "i16vec2": "short2",
+            "i16vec3": "short3",
+            "i16vec4": "short4",
+            "u8vec2": "uchar2",
+            "u8vec3": "uchar3",
+            "u8vec4": "uchar4",
+            "u16vec2": "ushort2",
+            "u16vec3": "ushort3",
+            "u16vec4": "ushort4",
             "min16float2": "half2",
             "min16float3": "half3",
             "min16float4": "half4",
@@ -1088,6 +1088,7 @@ class MetalCodeGen(
             "uimage2DArray": "texture2d_array<uint, access::read_write>",
             "uimage2DMS": "texture2d_ms<uint, access::read>",
             "uimage2DMSArray": "texture2d_ms_array<uint, access::read>",
+            **WIDE_TEXTURES,
             "image1D": "texture1d<float, access::read_write>",
             "image1DArray": "texture1d_array<float, access::read_write>",
             "image2D": "texture2d<float, access::read_write>",
@@ -1379,9 +1380,27 @@ class MetalCodeGen(
             copy_double_words(scoped_ast, double_source)
         return scoped_ast
 
+    def _render_pointer_copy(self, ast, target_stage):
+        # Only the built-in renderer and rewrite consume this copy once.
+        # An override can retain it or pass it to the renderer a second time.
+        if (
+            getattr(self.render_program, "__func__", None)
+            is not MetalCodeGen.render_program
+            or getattr(self.rewrite_rendered_program, "__func__", None)
+            is not MetalProgramEntryMixin.rewrite_rendered_program
+        ):
+            return self.render_program(ast, target_stage)
+        rewrite = partial(self.rewrite_rendered_program, private_copy=ast)
+        return self._render_with_rewrite(ast, target_stage, rewrite)
+
     def render_program(self, ast, target_stage=None):
+        return self._render_with_rewrite(
+            ast, target_stage, self.rewrite_rendered_program
+        )
+
+    def _render_with_rewrite(self, ast, target_stage, rewrite):
         with self.metal_render_walks.suspended():
-            ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
+            ast, target_stage = rewrite(ast, target_stage)
         with self.metal_render_walks.replaying():
             code = self.render_rewritten_program(ast, target_stage)
         return with_metal_buffer_sizes(code, self, ast)
@@ -1390,7 +1409,6 @@ class MetalCodeGen(
         """Render ``ast`` once its rewrites are done; generation only reads the AST from here on."""
         self.reset_metal_program_resource_state(ast)
         all_functions = self.collect_metal_program_function_tables(ast)
-        self.metal_pointer_used_globals = pointer_used_global_names(self, all_functions)
         self.reset_metal_program_parameter_state(ast)
         structs = self.collect_metal_program_type_tables(ast, target_stage)
         global_vars = self.collect_metal_program_global_tables(
@@ -1514,6 +1532,7 @@ class MetalCodeGen(
             "image2DArray",
             "image2DMS",
             "image2DMSArray",
+            *WIDE_TEXTURES,
             *TEXEL_BUFFER_TYPES,
         ]:
             self.declare_metal_texture_variable(
@@ -1672,6 +1691,13 @@ class MetalCodeGen(
         )
         self.current_function_name = getattr(func, "name", None)
         self.current_metal_argument_table = metal_entry_argument_table(func)
+        # Resolve member types and references against the same argument table.
+        function_cbuffers = [
+            cbuffer
+            for cbuffer in self.cbuffer_variables
+            if self.metal_current_entry_takes(cbuffer)
+        ]
+        self.current_metal_cbuffers = function_cbuffers
         self.current_function_return_wrapper = None
         self.current_local_identifier_remaps = {}
         self.current_metal_stage_output_return_active = False
@@ -1712,12 +1738,6 @@ class MetalCodeGen(
         )
 
         reserved_parameter_names.update(self.global_resource_parameter_names())
-        # An entry reads constant-block members through the blocks it takes.
-        function_cbuffers = [
-            cbuffer
-            for cbuffer in self.cbuffer_variables
-            if self.metal_current_entry_takes(cbuffer)
-        ]
         # A synthesized block parameter shares the function scope with
         # declarations in the body, including whole-array reads of that block.
         if function_cbuffers:
@@ -1773,13 +1793,10 @@ class MetalCodeGen(
             body is not None and self.metal_function_requires_no_contraction(func)
         )
         if shader_type is None and body is None:
-            semantic = self.semantic_from_node(func)
-            function_name = entry_name or func.name
-            semantic_attr = self.map_non_stage_function_semantic(semantic)
-            code += (
-                f"{self.metal_function_linkage_prefix(func)}"
-                f"{return_type} {function_name}({params_str}){semantic_attr};\n\n"
+            head = self.metal_plain_function_head(
+                func, return_type, entry_name or func.name, params_str
             )
+            code += f"{head};\n\n"
             restore_metal_function_state(self, previous_function_state)
             return code
 
@@ -1849,13 +1866,6 @@ class MetalCodeGen(
             }
             or ray_shader_plan(func) is not None,
         )
-        if shader_type == "mesh" and self.current_metal_mesh_output_config is not None:
-            self.current_metal_mesh_output_accumulators = (
-                self.collect_metal_mesh_output_accumulators(
-                    func, reserved_parameter_names
-                )
-            )
-            code += self.generate_metal_mesh_output_accumulator_declarations()
         for diagnostic in unsupported_metal_ray_function_table_parameter_diagnostics:
             code += f"    {diagnostic}\n"
         for declaration in self.metal_entry_buffer_array_declarations:
@@ -1915,23 +1925,6 @@ class MetalCodeGen(
         restore_metal_function_state(self, previous_function_state)
 
         return self.drop_unused_ray_bindings(func, code + "}\n\n")
-
-    def validate_metal_fragment_invocation_density(self, func, shader_type):
-        if shader_type != "fragment":
-            return
-        for reachable_func in self.metal_reachable_functions(func):
-            if self.function_uses_metal_fragment_invocation_density(reachable_func):
-                raise UnsupportedMetalFeatureError(
-                    "gl_FragSizeEXT",
-                    (
-                        "Metal target does not expose a fragment invocation density "
-                        "or fragment-size input equivalent for "
-                        "GL_EXT_fragment_invocation_density / gl_FragSizeEXT; keep "
-                        "this shader on a target with fragment density builtins or "
-                        "specialize the density path before Metal generation."
-                    ),
-                    missing_capabilities=FRAGMENT_INVOCATION_DENSITY_CAPABILITIES,
-                )
 
     def validate_metal_kernel_derivatives(self, func, shader_type):
         """Refuse derivatives reached from a Metal ``kernel``, ``mesh`` or ``object`` function.
@@ -2423,11 +2416,13 @@ class MetalCodeGen(
 
         return lowered_by_function
 
-    def metal_narrow_integer_update_expression(
-        self, node, target, operator, value=None
-    ):
+    def metal_narrow_integer_update_expression(self, node, target, operator, value):
+        """``x = short2(int2(x) / y)`` where Metal has no ``x /= y`` with the source's result, else ``None``."""
         value_type = self.expression_result_type(target)
-        if self.metal_narrow_integer_conversion_expression("value", value_type) is None:
+        shape = self.metal_narrow_shape(value_type)
+        if shape is None or self.metal_updates_narrow_value_in_place(
+            value_type, operator, value
+        ):
             return None
         if not self.metal_narrow_update_repeatable_lvalue(target):
             raise UnsupportedMetalFeatureError(
@@ -2436,43 +2431,20 @@ class MetalCodeGen(
                 reason="byte-update-lvalue-unsupported",
                 source_location=getattr(node, "source_location", None),
             )
-        lhs = self.generate_expression(target)
-        mapped = self.map_type(value_type)
-        promoted = mapped.replace("uint", "int")
-        rhs = (
-            self.generate_expression_with_expected(value, None)
-            if value is not None
-            else "1"
-        )
-        native = self.metal_native_narrow_bitcast_storage_type(value_type)
-        if native[-1:] in {"2", "3", "4"} and (
-            self.metal_native_narrow_bitcast_storage_type(
-                self.expression_result_type(value)
-            )
-            == native
-        ):
-            rhs = f"{promoted}({rhs})"
-        binary = operator[0] if operator in {"++", "--"} else operator[:-1]
-        converted = f"({promoted}({lhs}) {binary} ({rhs}))"
+        native, lanes = shape
+        operand_type = self.map_type(self.expression_result_type(value))
+        component = self.vector_component_type(operand_type) or "int"
+        common = common_component((native, component))
+        left = f"{common}{lanes}({self.generate_expression(target)})"
+        right = self.generate_expression_with_expected(value, None)
+        if component != common and self.vector_value_width(operand_type):
+            right = f"{common}{lanes}({right})"
         stored, conversion = self.metal_hlsl_layout_store_target(target) or (
-            lhs,
-            narrow_vector_storage_type(self, target),
+            self.generate_expression(target),
+            None,
         )
-        if conversion:
-            converted = f"{conversion}{converted}"
-        else:
-            converted = self.metal_narrow_integer_conversion_expression(
-                converted, value_type
-            )
-        updated = f"({stored} = {converted})"
-        if value is None and getattr(node, "is_postfix", False):
-            inverse = "-" if operator == "++" else "+"
-            # Fixed-width increment is bijective; invert the stored result.
-            previous = self.metal_narrow_integer_conversion_expression(
-                f"({promoted}({lhs}) {inverse} 1)", value_type
-            )
-            return f"({updated}, {previous})"
-        return updated
+        conversion = conversion or f"{native}{lanes}"
+        return f"({stored} = {conversion}({left} {operator[:-1]} ({right})))"
 
     def metal_registered_structure_assignment(self, target, value):
         """Lower an implicit registered-structure conversion in ``target = value``.
@@ -2692,36 +2664,19 @@ class MetalCodeGen(
             return None
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
-        if isinstance(expr, IdentifierNode):
-            builtin_type = self.metal_graphics_builtin_result_type(expr.name)
-            if builtin_type is not None:
-                return builtin_type
-            builtin_type = self.metal_compute_builtin_result_type(expr.name)
-            if builtin_type is not None:
-                return builtin_type
-            return (
-                self.local_variable_types.get(expr.name)
-                or self.metal_program_scope_value_global_types.get(expr.name)
-                or self.metal_global_resource_value_type(expr.name)
-                or getattr(self, "metal_cbuffer_member_types", {}).get(expr.name)
-                or getattr(self, "metal_program_scope_constant_types", {}).get(
-                    expr.name
-                )
-            )
-        if isinstance(expr, (VariableNode, BackendVariableNode)):
+        if isinstance(expr, (IdentifierNode, VariableNode, BackendVariableNode)):
             name = getattr(expr, "name", None)
-            builtin_type = self.metal_graphics_builtin_result_type(name)
-            if builtin_type is not None:
-                return builtin_type
-            builtin_type = self.metal_compute_builtin_result_type(name)
-            if builtin_type is not None:
-                return builtin_type
+            constant = standard_constant_type(name)
             return (
-                self.local_variable_types.get(name)
+                self.metal_graphics_builtin_result_type(name)
+                or self.metal_compute_builtin_result_type(name)
+                or self.local_variable_types.get(name)
                 or self.metal_program_scope_value_global_types.get(name)
                 or self.metal_global_resource_value_type(name)
                 or getattr(self, "metal_cbuffer_member_types", {}).get(name)
                 or getattr(self, "metal_program_scope_constant_types", {}).get(name)
+                # Metal has no double, so ``M_PI`` is computed as a float too.
+                or ("float" if constant == "double" else constant)
             )
         if isinstance(expr, (int, float)):
             return "float" if isinstance(expr, float) else "int"
@@ -2746,6 +2701,11 @@ class MetalCodeGen(
                     return f"bool{self.vector_value_width(mapped)}"
                 if isinstance(mapped, str) and self.is_scalar_value_type(mapped):
                     return "bool"
+            if (
+                getattr(expr, "operator", None) in {"-", "+", "~"}
+                and self.map_type(operand_type) in NARROW_COMPONENTS
+            ):
+                return "int"
             return operand_type
         if isinstance(expr, TernaryOpNode):
             true_type = self.expression_result_type(getattr(expr, "true_expr", None))
@@ -2761,6 +2721,10 @@ class MetalCodeGen(
                 return true_type
             if true_type == "float" or false_type == "float":
                 return "float"
+            if true_type and false_type:
+                mapped = self.map_type(true_type), self.map_type(false_type)
+                if mapped[0] != mapped[1]:
+                    return common_scalar_type(*mapped) or true_type
             return true_type or false_type
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.expression_result_type(
@@ -2821,6 +2785,9 @@ class MetalCodeGen(
         wide_atomic = discarded_wide_atomic_call(self, expr)
         if wide_atomic is not None:
             return wide_atomic
+        printed = metal_debug_printf_expression(self, expr)
+        if printed is not None:
+            return printed
         expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
             return self.generate_assignment(expr, as_expression=True)
@@ -2832,19 +2799,13 @@ class MetalCodeGen(
                 discarded=True,
             )
         rendered = self.generate_expression(expr)
-        narrow_update = (
+        signed_builtin_update = (
             isinstance(expr, UnaryOpNode)
             and self.map_operator(expr.op) in {"++", "--"}
-            and (
-                self.metal_narrow_integer_conversion_expression(
-                    "value", self.expression_result_type(expr.operand)
-                )
-                is not None
-                or self.is_metal_signed_builtin_member(expr.operand)
-            )
+            and self.is_metal_signed_builtin_member(expr.operand)
         )
         if (
-            narrow_update
+            signed_builtin_update
             or self.is_discarded_metal_type_constructor(expr)
             or self.is_discarded_metal_texel_atomic(expr, rendered)
         ):
@@ -2996,45 +2957,6 @@ class MetalCodeGen(
                 previous_unsupported_locals
             )
 
-    def node_uses_identifier(self, node, name):
-        if node is None:
-            return False
-        if isinstance(node, str):
-            return re.search(rf"\b{re.escape(name)}\b", node) is not None
-        if isinstance(node, IdentifierNode):
-            return getattr(node, "name", None) == name
-        if isinstance(node, VariableNode):
-            if (
-                getattr(node, "initial_value", None) is not None
-                or getattr(node, "var_type", None) is not None
-                or getattr(node, "vtype", None) is not None
-            ):
-                return self.node_uses_identifier(
-                    getattr(node, "initial_value", None),
-                    name,
-                )
-            return getattr(node, "name", None) == name
-        if isinstance(node, ArrayNode):
-            return False
-        if isinstance(node, dict):
-            return any(
-                self.node_uses_identifier(value, name) for value in node.values()
-            )
-        if isinstance(node, (list, tuple, set)):
-            return any(self.node_uses_identifier(value, name) for value in node)
-        if hasattr(node, "__dict__"):
-            for key, value in vars(node).items():
-                if key in {"name", "type_name", "var_type", "vtype", "parent"}:
-                    continue
-                if key in {"body", "if_body", "else_body", "statements"}:
-                    if self.statement_body_uses_identifier(value, name):
-                        return True
-                    continue
-                if self.node_uses_identifier(value, name):
-                    return True
-            return False
-        return False
-
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into Metal expression syntax."""
         if expr is None:
@@ -3097,7 +3019,9 @@ class MetalCodeGen(
         elif isinstance(expr, ConstructorNode):
             return self.generate_metal_constructor_expression(expr)
         elif isinstance(expr, FunctionCallNode):
-            return self.generate_metal_function_call_expression(expr)
+            return unsigned_query_text(
+                expr, self.generate_metal_function_call_expression(expr)
+            )
         elif isinstance(expr, MemberAccessNode):
             return self.generate_metal_member_access_expression(expr)
         elif isinstance(expr, PointerAccessNode):
@@ -3420,10 +3344,7 @@ class MetalCodeGen(
                 raw_param_type, name
             )
         if self.is_bound_scalar_value_parameter(raw_param_type, node, shader_type):
-            scalar_type = metal_buffer_scalar_type(
-                self.type_name_string(raw_param_type), mapped_type
-            )
-            return f"constant {scalar_type}& {name}"
+            return f"constant {mapped_type}& {name}"
         address_space_declaration = self.format_address_space_parameter_declaration(
             raw_param_type, mapped_type, name, node, shader_type
         )
@@ -3522,7 +3443,7 @@ class MetalCodeGen(
         return None
 
     def stage_entry_base_name(self, stage_name, func):
-        func_name = getattr(func, "name", None) or "main"
+        func_name = output_entry_name(func) or "main"
         # Metal rejects an entry function called `main`, so it is renamed like
         # an entry without the attribute.
         if func_name != "main" and self.function_has_explicit_stage_entry_attribute(

@@ -14,15 +14,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.directx_pointer_alias_errors import (
-    DirectXResourcePointerAliasError,
-)
-from crosstl.translator.codegen.opengl_values import OpenGLStoragePointerError
-from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
-from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
-from crosstl.translator.refusals import WGSLRefusal
-from tests.test_translator.test_memory_views import TARGETS, _results, _translate
+from tests.test_translator.test_memory_views import TARGETS, _results
 
 HELPERS = """#include <metal_stdlib>
 using namespace metal;
@@ -101,22 +93,33 @@ def test_a_pointer_keeps_the_changes_of_a_function(tmp_path, target, case):
 
 
 @pytest.mark.parametrize("target", TARGETS)
-def test_a_pointer_placed_in_another_buffer_is_refused(tmp_path, target):
+def test_a_function_places_a_pointer_in_another_buffer(tmp_path, target):
     place = (
         "void place(device const uint*& p, device const uint* start) { p = start + 1; }"
     )
-    body = "device const uint* q = data; place(q, other); outp[0] = q[0];"
-    source = HELPERS[: HELPERS.index("void advance")] + place + KERNEL % body
-    refusals = (
-        DirectXResourcePointerAliasError,
-        OpenGLStoragePointerError,
-        PointerReinterpretationError,
-        SlangLoweringRefused,
-        SpirvLoweringRefused,
-        WGSLRefusal,
+    body = (
+        "device const uint* q = data; outp[1] = q[0]; place(q, other); outp[0] = q[0];"
     )
-    with pytest.raises(refusals):
-        _translate(tmp_path, source, target)
+    source = HELPERS[: HELPERS.index("void advance")] + place + KERNEL % body
+    buffers = [DATA, [1, 2, 3, 4], [0] * 4]
+    results = _results(tmp_path, target, source, ".metal", buffers)
+    assert results[2] == [2, DATA[0], 0, 0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_condition_of_a_loop_places_a_pointer(tmp_path, target):
+    place = (
+        "uint place(device const uint*& p, device const uint* start, uint n) "
+        "{ p = start + n; return p[0]; }"
+    )
+    body = (
+        "device const uint* q = data; uint n = 0; "
+        "outp[2] = q[0]; while (n < 3 && place(q, other, n) < 3) n++; outp[0] = q[0]; outp[1] = n;"
+    )
+    source = HELPERS[: HELPERS.index("void advance")] + place + KERNEL % body
+    buffers = [DATA, [1, 2, 3, 4], [0] * 4]
+    results = _results(tmp_path, target, source, ".metal", buffers)
+    assert results[2] == [3, 2, DATA[0], 0]
 
 
 def test_a_pointer_that_never_changes_stays_a_value(tmp_path):

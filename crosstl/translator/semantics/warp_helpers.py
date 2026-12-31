@@ -211,6 +211,17 @@ def _assigned_names(body):
     return names
 
 
+def _place_root(node):
+    """The name of the variable that ``node`` is, or is a member or an element of."""
+    while isinstance(node, (A.MemberAccessNode, A.ArrayAccessNode)):
+        node = (
+            node.object_expr
+            if isinstance(node, A.MemberAccessNode)
+            else node.array_expr
+        )
+    return node.name if isinstance(node, A.IdentifierNode) else None
+
+
 def fresh_warp_name(stem, taken, next_index):
     """Take the first unused numeric suffix for ``stem`` in a growing set of names.
 
@@ -228,8 +239,12 @@ def fresh_warp_name(stem, taken, next_index):
 class HelperInliner:
     """Writes the calls of selected functions out where they stand (module docstring).
 
-    :mod:`.pointer_members` selects the functions that return a structure with pointers.
+    :mod:`.pointer_members` selects the functions that return a structure with pointers, and :mod:`.pointer_outputs`
+    those that assign a pointer of their caller.
     """
+
+    # Whether a ``return`` inside a loop may end the loop by itself.
+    leaves_loops = False
 
     def __init__(self, program, is_intrinsic, refuse, names):
         self.program = program
@@ -405,7 +420,11 @@ class HelperInliner:
                 replacement = self.expression(child, prelude, results, stack)
                 if replacement is not child:
                     set_child(owner, field, None, replacement)
-        if results and not self.off_path_pure(owner, results):
+        if results and not all(
+            self.off_path_pure(getattr(owner, field), results)
+            for field in fields
+            if getattr(owner, field, None) is not None
+        ):
             self.refuse(
                 "a call to a device function that uses CUDA warp intrinsics in a statement whose other "
                 "operands have side effects",
@@ -465,9 +484,43 @@ class HelperInliner:
         """Whether ``parameter`` stands for its argument's name in the body, rather than for a local copy."""
         return _is_reference(parameter)
 
+    def names_variable(self, parameter, argument):
+        """Whether ``parameter`` stands for the variable ``argument``, whose changes the body makes in place."""
+        return False
+
+    def binds_reference(self, parameter):
+        """Whether the parameter must keep the argument's storage even for non-name arguments."""
+        return False
+
     def is_repeatable(self, node):
         """Whether evaluating ``node`` before or after the body of a call makes no difference."""
         return is_pure(node)
+
+    def takes_address(self, body, name, seen=()):
+        """Whether ``body`` has ``&name`` or ``&name.member``, or calls a written out function that does so by reference."""
+        for node in (item for statement in body for item in _walk(statement)):
+            if isinstance(node, A.UnaryOpNode) and node.op == "&":
+                if _place_root(node.operand) == name:
+                    return True
+            elif isinstance(node, A.FunctionCallNode):
+                given = [_place_root(argument) == name for argument in node.arguments]
+                if not any(given):
+                    continue
+                base = _split_generic_call(call_name(node))[0]
+                for function in self.helpers_by_name.get(base, []):
+                    if id(function) not in self.warp or id(function) in seen:
+                        continue
+                    called = _statements_of(function.body)
+                    if any(
+                        here
+                        and set(parameter.qualifiers or []) & _REFERENCE_QUALIFIERS
+                        and self.takes_address(
+                            called, parameter.name, (*seen, id(function))
+                        )
+                        for here, parameter in zip(given, function.parameters or [])
+                    ):
+                        return True
+        return False
 
     def fresh(self, stem):
         return fresh_warp_name(stem, self.names, self.next_index)
@@ -570,6 +623,7 @@ class HelperInliner:
             function,
             _statements_of(function.body),
             self.fresh,
+            leaves_loops=self.leaves_loops,
         )
         if body is None:
             _refuse_early_return(self.refuse, function)
@@ -580,11 +634,16 @@ class HelperInliner:
             self.refuse(
                 f"the value of {base}, which returns void", "helper-void-value", node
             )
-        renames, statements, copies_back = {}, [], []
+        renames, statements, copies_back, places = {}, [], [], {}
         assigned = None
         for parameter, argument in zip(function.parameters or [], arguments):
             kind = self.substituted(clone(parameter.param_type), bound)
             qualifiers = set(getattr(parameter, "qualifiers", None) or [])
+            if isinstance(argument, A.IdentifierNode) and self.names_variable(
+                parameter, argument
+            ):
+                renames[parameter.name] = argument.name
+                continue
             if self.names_storage(parameter):
                 named = isinstance(argument, A.IdentifierNode)
                 if named and assigned is None:
@@ -606,6 +665,10 @@ class HelperInliner:
                 continue
             local = self.fresh(parameter.name)
             renames[parameter.name] = local
+            if self.binds_reference(parameter):
+                reference = A.ReferenceType(kind, is_mutable="in" not in qualifiers)
+                statements.append(A.VariableNode(local, reference, argument))
+                continue
             if qualifiers & _REFERENCE_QUALIFIERS:
                 if not is_pure(argument):
                     self.refuse(
@@ -613,6 +676,10 @@ class HelperInliner:
                         "helper-reference-argument",
                         node,
                     )
+                if self.takes_address(body, parameter.name):
+                    # The pointer may outlive the call, and has to point at the argument and not at a copy.
+                    places[local] = argument
+                    continue
                 copies_back.append(
                     A.ExpressionStatementNode(
                         A.AssignmentNode(clone(argument), A.IdentifierNode(local))
@@ -624,6 +691,9 @@ class HelperInliner:
         for statement in body:
             self.substituted(statement, bound)
         body = self.renamed(body, renames)
+        for local, argument in places.items():
+            for statement in body:
+                rewrite.replace_identifier(statement, local, argument)
         result = None
         if final is not None:
             body.pop()

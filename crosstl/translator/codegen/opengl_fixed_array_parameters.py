@@ -713,6 +713,11 @@ class OpenGLFixedArrayParameterMixin:
         return members(statements[-1].value, local_intervals, local_constants)
 
     def glsl_workgroup_call_parameter_intervals(self, function, arguments):
+        # A tail call updates the parameters before the next iteration. Entry
+        # bounds are not loop invariants. Keying a copy by each successive
+        # bound (e.g. n - 1) can also keep producing new specializations.
+        if id(function) in self.glsl_self_calls:
+            return {}
         result = {}
         constants = self.glsl_active_literal_int_constants()
         parameters = list(

@@ -1,10 +1,13 @@
-"""Whole arrays of a GLSL buffer block that a function writes, for outputs that hold the block as bytes.
+"""Values of a GLSL buffer block that a function writes, for outputs that hold the block as bytes.
 
 HLSL and Metal output reach a block through byte offsets, so an array of it is no l-value: ``flip(b.values)`` with
 ``void flip(inout float values[3])`` has nothing to pass. GLSL copies such an argument in and out (GLSL 4.60 section
 6.1.1), and :func:`copy_block_arrays` writes the copies with :mod:`.structured_layout_arguments`::
 
     float cgl_element_argument0[3] = b.values; flip(cgl_element_argument0); b.values = cgl_element_argument0;
+
+The outputs copy the other arguments of the program's own functions, but not those of a built-in function that the
+target lacks, so the outputs of ``uaddCarry(a, b, block.carry)`` are copied here as well.
 
 Neither has an expression for ``i > 0 ? b.first : b.second``, so the choice between arrays of a block becomes an ``if``
 that fills a local. HLSL returns an array in a structure or a vector, which it fills from the elements of a local.
@@ -19,6 +22,7 @@ from ..diagnostics import CODE_PREFIX
 from ..refusals import TargetRefusal
 from .block_increments import block_types
 from .hub_types import call_name, iter_functions
+from .match_values import type_node
 from .rewrite import clone
 from .scoped_walk import ScopedWalker
 from .statement_split import StatementSplitter
@@ -27,7 +31,11 @@ from .value_steps import place_path
 
 __all__ = ["BlockArrayArgumentError", "copy_block_arrays"]
 
-_TARGETS = frozenset({"directx", "metal"})
+_TARGETS = frozenset({"directx", "metal", "slang"})
+# Targets that keep whole arrays of a block as they are.
+_KEEPS_ARRAYS = frozenset({"slang"})
+# Targets that reach a block member by its byte offset, where a built-in function cannot write it.
+_COPIES_BUILTIN_OUTPUTS = frozenset({"directx", "metal", "slang"})
 
 
 class BlockArrayArgumentError(TargetRefusal):
@@ -70,9 +78,13 @@ class _Arguments(ScopedWalker):
                 self.chosen[id(node)] = node, declared
         elif isinstance(node, A.FunctionCallNode):
             arguments = node.arguments or []
-            for index in self.copies.positions(call_name(node), len(arguments)):
+            name = call_name(node)
+            builtin = self.target in _COPIES_BUILTIN_OUTPUTS and (
+                name not in self.scope.functions
+            )
+            for index in self.copies.positions(name, len(arguments)):
                 if index < len(arguments):
-                    declared = self.array_type(arguments[index])
+                    declared = self.array_type(arguments[index], builtin)
                     if declared is not None:
                         self.places[id(arguments[index])] = _Place(declared)
 
@@ -88,14 +100,22 @@ class _Arguments(ScopedWalker):
             if declared is not None:
                 self.chosen[id(node)] = node, declared
 
-    def array_type(self, node):
-        """The type of the array of fixed length that ``node`` names in a block, or ``None``."""
+    def array_type(self, node, any_type=False):
+        """The type of the array of fixed length that ``node`` names in a block, or ``None``.
+
+        With ``any_type`` it is the type of whatever ``node`` names.
+        """
         name = place_path(node)[0]
         if name not in self.blocks:
             return None
         if self.scope.lookup(name) is not self.blocks[name]:
             return None
         declared = self.scope.node_type(node)
+        if any_type:
+            value = self.scope.infer(node)
+            return declared or (type_node(value) if value is not None else None)
+        if self.target in _KEEPS_ARRAYS:
+            return None
         fixed = isinstance(declared, A.ArrayType) and declared.size is not None
         return declared if fixed else None
 

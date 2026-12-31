@@ -328,11 +328,9 @@ class DirectXMeshOutputMixin:
                 ("SV_PrimitiveID",),
             )
 
-        if shader_type == "compute":
-            self.validate_hlsl_compute_system_value_types(parameters)
-
-        if shader_type in {"mesh", "task", "amplification", "object"}:
+        if shader_type in {"compute", "mesh", "task", "amplification", "object"}:
             self.validate_hlsl_thread_system_value_types(parameters, shader_type)
+        if shader_type in {"mesh", "task", "amplification", "object"}:
             self.validate_hlsl_mesh_view_id_system_value(parameters, shader_type)
 
     def validate_hlsl_geometry_stream_output_semantics(self, parameters):

@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 
 from ..ast import MemberAccessNode, PrimitiveType
-from .wgsl_integer_builtins import SCALAR_BUILTINS
+from .wgsl_integer_builtins import SAMPLE_MASK, SCALAR_BUILTINS
 from .wgsl_stage_io import WGSLStageIOUnsupportedError
 
 __all__ = [
@@ -32,7 +32,7 @@ _SOURCE_TYPES = {"i32", "u32"}
 def scalar_builtin_of(attributes):
     """The unsigned scalar built-in that rendered WGSL ``attributes`` bind, or ``None``."""
     match = _BUILTIN.search(attributes or "")
-    if match is None or match.group(1) not in SCALAR_BUILTINS:
+    if match is None or match.group(1) not in SCALAR_BUILTINS | {SAMPLE_MASK}:
         return None
     return match.group(1)
 

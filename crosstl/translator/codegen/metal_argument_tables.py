@@ -28,7 +28,7 @@ from .. import ast as A
 from ..refusals import MetalRefusal
 from ..semantics.rewrite import child_slots, clone, get_child
 from ..semantics.scoped_walk import program_stages
-from .hlsl_entry_arguments import GRAPHICS_ARGUMENT_ANNOTATION
+from .hlsl_entry_arguments import GRAPHICS_ARGUMENT_ANNOTATION, entry_argument_owners
 
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
@@ -114,15 +114,17 @@ def _owned_declarations(ast, entries, is_stage_resource):
         container = getattr(ast, field, None) or []
         for node in container:
             get = getattr(node, "get_annotation", None)
-            kernel = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
-            indices = entries_by_name.get(kernel, [])
+            indices = [
+                entries_by_name.get(owner, []) for owner in entry_argument_owners(node)
+            ]
             if callable(get) and get(GRAPHICS_ARGUMENT_ANNOTATION) and compute:
                 # A parameter of a vertex or fragment function, which every stage of the graphics pipeline may take.
                 owned.append((node, container, graphics, None))
                 continue
             # A kernel name two entries share names neither of them; the declaration stays program-scope.
-            if len(indices) == 1:
-                owned.append((node, container, frozenset(indices), None))
+            if indices and all(len(found) == 1 for found in indices):
+                tables = frozenset(index for found in indices for index in found)
+                owned.append((node, container, tables, None))
     for index, stage, _entry in entries:
         container = getattr(stage, "local_variables", None) or []
         for node in container:
@@ -361,8 +363,8 @@ def _rename_colliding_stage_functions(entries, colliding, used_names):
                     function.name = renamed
 
 
-def assign_metal_argument_tables(ast, codegen):
-    """Return ``ast``, or a copy whose entries and entry-owned declarations carry their argument tables."""
+def assign_metal_argument_tables(ast, codegen, *, in_place=False):
+    """Assign argument tables on a copy unless given a private program to edit."""
     is_stage_resource = codegen.is_stage_local_resource_variable
     entries = _entries(ast)
     if len(entries) < 2:
@@ -371,8 +373,9 @@ def assign_metal_argument_tables(ast, codegen):
     colliding = _colliding_stage_function_names(ast, entries)
     if not owned and not colliding:
         return ast
-    ast = deepcopy(ast)
-    entries = _entries(ast)
+    if not in_place:
+        ast = deepcopy(ast)
+        entries = _entries(ast)
     used_names = codegen.collect_metal_program_identifier_names(ast)
     _rename_colliding_stage_functions(entries, colliding, used_names)
     if owned:

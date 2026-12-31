@@ -35,6 +35,7 @@ from ..metadata_preconditions import (
     with_metadata_precondition_header,
 )
 from ..refusals import DirectXRefusal, TranslatorArgumentError
+from ..semantics.builtin_input_reads import bind_raw_entry_inputs
 from ..semantics.builtin_values import BuiltinValueUnsupportedError
 from ..semantics.declared_types import declared_type_names
 from ..semantics.direct3d_draw_bases import (
@@ -61,6 +62,7 @@ from .generic_pointer_spaces import (
     refuse_written_generic_pointers,
 )
 from .hlsl_builtin_input_members import lower_hlsl_builtin_input_members
+from .hlsl_conservative_depth import interpolate_conservative_position
 from .hlsl_entry_arguments import (
     drop_other_entry_arguments,
     entry_argument_names,
@@ -76,6 +78,7 @@ from .hlsl_vk_locations import validate_vulkan_points
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
 from .lane_symmetry import UNIFORM, LaneSymmetryAnalysis, SymmetryRules
 from .loop_induction import fixed_stride_loop_terminates, geometric_loop_terminates
+from .point_sprite_contracts import with_hlsl_point_sprites
 from .pointer_reinterpret import scalar_storage_layout
 from .relational_builtins import lower_relational_builtins
 from .stage_utils import (
@@ -593,6 +596,7 @@ class DirectXProgramOptionMixin:
             ast = deepcopy(ast)
             request_vulkan_hlsl(ast, VULKAN_HLSL)
             apply_rule_carrying(ast, "cgl", "directx")
+        ast = bind_raw_entry_inputs(ast, "directx")
         end_guarded_recursion(ast)
         ast = separate_entry_argument_names(ast)
         pin_hlsl_node_names(ast)
@@ -604,8 +608,10 @@ class DirectXProgramOptionMixin:
         ast = lower_hlsl_fragment_interlocks(ast)
         lower_relational_builtins(ast)
         select_narrowing_constructor_components(ast)
-        code = merge_adjacent_hlsl_barriers(
-            self.refusals.run(self.render_program, ast, target_stage)
+        code = interpolate_conservative_position(
+            merge_adjacent_hlsl_barriers(
+                self.refusals.run(self.render_program, ast, target_stage)
+            )
         )
         code = link_registers(code)
         return SPIRV_GUARD + code if vulkan else code
@@ -672,6 +678,9 @@ class DirectXProgramOptionMixin:
         finally:
             self.hlsl_immutable_storage_names = frozenset()
         code = with_hlsl_fixed_samplers(code, fixed_samplers, ast)
+        code = with_hlsl_point_sprites(
+            code, ast, lambda program: self.stage_entry_names(program, target_stage)
+        )
         if records:
             code = with_metadata_precondition_header(code, records)
         if immutable:

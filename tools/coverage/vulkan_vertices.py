@@ -31,6 +31,16 @@ _PER_VERTEX = ("Position", "PointSize", "ClipDistance", "CullDistance")
 _INT = (("OpTypeInt", ["32", "0"]), ("OpTypeInt", ["32", "1"]))
 
 
+# The worker keeps four distinct attributes. A nonzero base is
+# independent of the final vertex or instance that reaches each pixel.
+POSITIONS = (
+    (-0.75, 0.25, 0.5, 1.0),
+    (0.125, -0.375, 0.75, 1.5),
+    (0.5, 0.875, 0.25, 2.0),
+    (-0.25, -0.625, 1.0, 0.75),
+)
+
+
 def route(name: str) -> str:
     if name in PARAMETERS or name in EXTRA:
         return name
@@ -41,14 +51,7 @@ def expected(name: str):
     """Return four clip-space positions, optional scalar results and untouched pixels."""
     import numpy as np
 
-    # The worker keeps four distinct attributes. A nonzero base is
-    # independent of the final vertex or instance that reaches each pixel.
-    row = [
-        (-0.75, 0.25, 0.5, 1.0),
-        (0.125, -0.375, 0.75, 1.5),
-        (0.5, 0.875, 0.25, 2.0),
-        (-0.25, -0.625, 1.0, 0.75),
-    ]
+    row = list(POSITIONS)
     if name == "draw-index":
         # The indirect list shrinks from four vertices to one as DrawIndex rises.
         row.reverse()
@@ -175,7 +178,7 @@ def _uses_base(name: str, language: str, origin: str) -> bool:
     return relative and language in ("rust", "spirv")
 
 
-def _annotations(text, *, patches=None):
+def _annotations(text, *, patches=None, per_primitive=None):
     """Read canonical disassembly, rejecting duplicate and indirect decorations."""
     from tests.conformance.interface import InterfaceChanged
 
@@ -185,6 +188,16 @@ def _annotations(text, *, patches=None):
     for line in text.splitlines():
         words = line.split()
         if not words:
+            continue
+        if (
+            per_primitive is not None
+            and words[0] in ("OpDecorate", "OpMemberDecorate")
+            and words[-1] == "PerPrimitiveEXT"
+        ):
+            target = tuple(words[1:-1])
+            if target in per_primitive:
+                raise InterfaceChanged("Duplicate per-primitive decoration")
+            per_primitive.add(target)
             continue
         if words[0] == "OpDecorate":
             if patches is not None and words[2:] == ["Patch"]:

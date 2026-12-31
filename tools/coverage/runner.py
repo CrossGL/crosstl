@@ -24,6 +24,7 @@ from . import (
     opencl_atomics,
     opencl_fp64,
     opencl_image_queries,
+    opencl_image_texels,
     opencl_wide,
     optix,
     placeholders,
@@ -33,6 +34,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    vulkan_mesh,
     vulkan_projections,
     wgsl_queries,
     wgsl_samples,
@@ -364,6 +366,31 @@ def _native_verdict(
     return feature, verdict
 
 
+def _webgl_probe(
+    feature: Feature, language: str, *, output_reference: bool
+) -> probes.Probe:
+    """Use legal structure selection for the browser without changing the CrossGL source."""
+    from . import webgl
+
+    if language == "webgl" and feature == Feature(
+        "webgl", "control-flow", "struct-conditional", None, group=feature.group
+    ):
+        from .templates.values import BRANCHED_PAIR, WEBGL_PAIR
+
+        pair = BRANCHED_PAIR if output_reference else WEBGL_PAIR
+        dialect = probes.DIALECTS[language]
+        source = dialect.kernel(
+            [("float", "fin"), ("int", "iin"), ("float", "outp")],
+            pair.body.splitlines(),
+            declarations=pair.declarations.splitlines(),
+            fragment_color=webgl.projection(feature),
+        )
+        return probes.Probe(language, source, dialect.entry, dialect.suffix)
+    if color := webgl.projection(feature):
+        return probes.build(feature, language, fragment_color=color)
+    return probes.build(feature, language)
+
+
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
     if language in ("opencl", "crossgl") and (
@@ -427,32 +454,15 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
         source, reads = opencl_fp64.kernel(feature, dialect)
         return probes.Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
-        from . import webgl
-
-        if color := webgl.projection(feature):
-            return probes.build(feature, language, fragment_color=color)
+        return _webgl_probe(feature, language, output_reference=False)
     return probes.build(feature, language)
 
 
 def _output_reference(feature: Feature, language: str) -> probes.Probe:
     if language == "wgsl" and (query := wgsl_queries.reference(feature)):
         return query
-    if language == "webgl" and feature == Feature(
-        "webgl", "control-flow", "struct-conditional", None, group=feature.group
-    ):
-        # WebGL rejects ?: with structure operands. The CrossGL source keeps
-        # both selections. Only its native output reference uses branches.
-        from . import webgl
-        from .templates.values import BRANCHED_PAIR
-
-        dialect = probes.DIALECTS[language]
-        source = dialect.kernel(
-            [("float", "fin"), ("int", "iin"), ("float", "outp")],
-            BRANCHED_PAIR.body.splitlines(),
-            declarations=BRANCHED_PAIR.declarations.splitlines(),
-            fragment_color=webgl.projection(feature),
-        )
-        return probes.Probe(language, source, dialect.entry, dialect.suffix)
+    if feature.language == language == "webgl":
+        return _webgl_probe(feature, language, output_reference=True)
     return _row_probe(feature, language)
 
 
@@ -489,6 +499,32 @@ def _missing_validator(language: str, target: str) -> str:
     if tool == optix.INCLUDE:
         return f"needs the OptiX SDK headers in {optix.INCLUDE}"
     return f"{tool} is not installed"
+
+
+def _es_fence_exchange(row: Result) -> Result:
+    """Supplement the one-invocation program without replacing either checked shader."""
+    from . import gles_fences
+
+    f = row.feature
+    native = gles_fences.source(f.name, probes.DIALECTS["gles"])
+    _keep(f, row.direction, "gles", "exchange.comp", native)
+    try:
+        if row.direction == "input":
+            crossgl = translate(
+                native, ".comp", "cgl", INPUT_BACKENDS["gles"], **probe_options(f)
+            )
+        else:
+            crossgl = gles_fences.source(f.name, probes.DIALECTS["crossgl"])
+        _keep(f, row.direction, "gles", "exchange.cgl", crossgl)
+        if row.direction == "input":
+            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS["gles"], "cgl")
+        else:
+            probe = probes.Probe("crossgl", crossgl, "main", ".cgl")
+            translated = _checked_translation(probe, OUTPUT_BACKENDS["gles"])
+    except (Broken, Refused) as error:
+        return replace(row, unrun=f"the fence exchange did not translate\n{error}")
+    _keep(f, row.direction, "gles", "translated-exchange.comp", translated)
+    return replace(row, companion_sources=(native, translated))
 
 
 def _check_glsl_fence(result: Result, text: str, *, native: bool) -> Result | None:
@@ -536,6 +572,8 @@ def _with_sources(
         )
         if gap:
             return gap
+        if result.feature.language == "gles":
+            return _es_fence_exchange(replace(result, sources=(native, translated)))
     if result.feature.language == "opencl" and (
         detail := opencl_output_difference(native, translated, result.feature)
     ):
@@ -543,10 +581,32 @@ def _with_sources(
         return replace(
             result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
         )
-    row = replace(result, sources=(native, translated))
+    row = _mesh_sources(result, native, translated)
     if execution.opengl_sampler_pairs.direct(row):
         return _sampler_draw(row)
     return row
+
+
+def _mesh_sources(result: Result, native: str, translated: str) -> Result:
+    """Keep both original programs and require the visible companion when applicable."""
+    if (
+        result.feature.name in vulkan_mesh.WITH_CONTROL
+        and execution.vulkan_draws.accepts(result)
+    ):
+        from .templates import meshes
+
+        control = _draw_sources(
+            result,
+            "mesh",
+            "visible triangle",
+            meshes.visible_source,
+            result.feature.target,
+            result.partner_target if result.into else result.feature.target,
+        )
+        if not control.sources:
+            return control
+        result = replace(result, visible_mesh=control.sources)
+    return replace(result, sources=(native, translated))
 
 
 def _sampler_draw(row: Result) -> Result:
@@ -600,30 +660,45 @@ def _varying_draw(result: Result) -> Result:
     )
     operation = family.LABEL
     target = vulkan_projections.profile(language, feature.name)
-    suffix = validators.suffix(language, "fragment")
     into = result.into or language
     partner = vulkan_projections.counterpart(language, feature.name, into)
     profile = vulkan_projections.profile(into, partner)
+    return _draw_sources(result, "fragment", operation, family.source, target, profile)
+
+
+def _draw_sources(result, stage, operation, build, target, profile):
+    """Compile a separate projection through the same input, output or pair path."""
+    feature = result.feature
+    language = feature.language
+    into = result.into or language
+    suffix = validators.suffix(language, stage)
 
     def keep(name, source):
         folder = f"to-{into}" if result.direction == PAIR else result.direction
         _keep(feature, folder, language, "draw-" + name, source)
 
-    native = family.source(feature)
+    native = build(feature)
     if language == "spirv":
-        keep("basis.frag", native)
+        keep("basis" + validators.suffix("glsl", stage), native)
         if not lowering.can_lower("glsl"):
             return replace(
                 result,
                 unrun=f"a SPIR-V {operation} draw requires glslangValidator and spirv-dis",
             )
         native, reason = lowering.lower(
-            "glsl", native, "main", stage="fragment", debug=False, keep_bindings=True
+            "glsl",
+            native,
+            "main",
+            stage=stage,
+            debug=False,
+            keep_bindings=True,
+            # Keep the IDs the regular SPIR-V input probe uses for mesh import.
+            raw_ids=stage != "mesh",
         )
         if not native:
             return replace(result, unrun=f"no native {operation} draw: {reason}")
     keep("native" + suffix, native)
-    checked = _validated(language, native, "fragment", "main", target)
+    checked = _validated(language, native, stage, "main", target)
     if not checked.accepted:
         reason = "could not verify" if checked.timed_out else "invalid"
         return replace(result, unrun=f"{reason} native {operation} draw: {checked.log}")
@@ -646,14 +721,14 @@ def _varying_draw(result: Result) -> Result:
                     **probe_options(feature),
                 )
             else:
-                crossgl = family.source(feature, crossgl=True)
+                crossgl = build(feature, crossgl=True)
             keep("probe.cgl", crossgl)
             translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except (Refused, Broken) as error:
         outcome = "refused" if isinstance(error, Refused) else "wrong"
         return replace(result, outcome=outcome, detail=f"{operation} draw: {error}")
-    keep("translated" + validators.suffix(into, "fragment"), translated)
-    checked = _validated(into, translated, "fragment", "", profile)
+    keep("translated" + validators.suffix(into, stage), translated)
+    checked = _validated(into, translated, stage, "", profile)
     if not checked.accepted:
         return replace(
             result,
@@ -778,9 +853,12 @@ def run_output(feature: Feature, language: str) -> Result:
             )
             or linking.links(feature, language)
         ):
-            return _with_sources(
-                result("supported"), native.source, translated, original, verdict
-            )
+            row = result("supported")
+            if language == "opencl":
+                row.storage_format = opencl_image_texels.storage_format(
+                    feature, probe.source
+                )
+            return _with_sources(row, native.source, translated, original, verdict)
     return result("supported")
 
 

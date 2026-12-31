@@ -205,3 +205,57 @@ def test_structures_with_precise_members_include_their_holders():
         ).tokens
     ).parse()
     assert structures_with_precise_members(program) == frozenset({"A", "B"})
+
+
+def test_aliased_body_and_replaced_statements_use_their_current_qualifiers():
+    body = parse_body("""shader main {
+        float f(float a) {
+            float x = a * a;
+            float y = x;
+            return y;
+        }
+    }""")
+    statements = getattr(body, "statements", body)
+    y = statements[1]
+    alias = [body, body]
+    assert precise_contributors(alias) == frozenset()
+    y.qualifiers = ["precise"]
+    assert precise_contributors(alias) == {"a", "x", "y"}
+    replacement = parse_body("shader main { void other() { float y = 2.0; } }")
+    statements[1] = getattr(replacement, "statements", replacement)[0]
+    assert precise_contributors(alias) == frozenset()
+    statements[1] = y
+    assert precise_contributors(alias) == {"a", "x", "y"}
+
+
+def test_plain_locals_only_skip_default_unseeded_analysis(monkeypatch):
+    from crosstl.translator.codegen import precise_dataflow
+
+    body = parse_body("shader main { void f(float a) { float x = a * a; } }")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            precise_dataflow, "_walk", lambda _: pytest.fail("walked definitions")
+        )
+        assert precise_contributors(body) == frozenset()
+    assert precise_contributors(body, seeds=["x"]) == {"x", "a"}
+    seen = []
+
+    def chosen(node):
+        seen.append(node.name)
+        return node.name == "x"
+
+    assert precise_contributors(body, is_precise=chosen) == {"x", "a"}
+    assert seen == ["x"]
+
+
+def test_precision_query_does_not_consume_one_shot_qualifiers_or_follow_parents():
+    body = parse_body("shader main { void f(float a) { float x = a * a; } }")
+    statements = getattr(body, "statements", body)
+    declaration = statements[0]
+    declaration.qualifiers = iter(["precise"])
+    assert precise_contributors(body) == {"x", "a"}
+    declaration.qualifiers = []
+    declaration.parent = parse_body(
+        "shader main { void g() { precise float y = 3.0; } }"
+    )
+    assert precise_contributors(body) == frozenset()

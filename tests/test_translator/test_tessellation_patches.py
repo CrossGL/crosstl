@@ -362,3 +362,127 @@ def test_unlowered_tessellation_constructs_are_refused(tmp_path, source, reason)
     with pytest.raises(TessellationPatchUnsupportedError) as error:
         _translate(tmp_path, COMMON_HLSL + source, "r.hlsl", "opengl")
     assert error.value.reason_code == reason
+
+
+def _two_quads(other_mode="point", other_width=4):
+    definitions, control, evaluation = QUAD_HLSL.split('[domain("quad")]')
+    hull = '[shader("hull")][domain("quad")]' + control
+    other = hull.replace("QuadHull", "QuadOther").replace('"point"', f'"{other_mode}"')
+    other = other.replace(
+        "[outputcontrolpoints(4)]", f"[outputcontrolpoints({other_width})]"
+    )
+    return (
+        definitions + hull + other + '[shader("domain")][domain("quad")]' + evaluation
+    )
+
+
+@pytest.mark.parametrize("entry", ["QuadHull", "QuadOther"])
+def test_each_hull_invokes_the_shared_patch_function_after_a_barrier(tmp_path, entry):
+    source = _two_quads()
+    spirv = _translate(tmp_path, source, "q.hlsl", "vulkan", entry)
+    assert spirv.count("OpControlBarrier") == 1
+    assert "BuiltIn TessLevelOuter" in spirv
+    assert "BuiltIn TessLevelInner" in spirv
+    _spirv_val(tmp_path, spirv)
+
+    hull = _translate(tmp_path, source, "q.hlsl", "opengl", entry)
+    assert hull.index("barrier();") < hull.index("gl_TessLevelOuter[3] =")
+    assert "gl_TessLevelInner[1] =" in hull
+    _glslang(tmp_path, hull, "tesc")
+
+
+def test_shared_domain_takes_the_common_modes_of_both_hulls(tmp_path):
+    domain = _translate(tmp_path, _two_quads(), "q.hlsl", "opengl", "QuadDomain")
+    assert "layout(quads, equal_spacing, point_mode) in;" in domain
+    _glslang(tmp_path, domain, "tese")
+
+
+def test_alternative_hulls_do_not_give_each_other_or_the_domain_their_winding(tmp_path):
+    source = _two_quads("triangle_cw")
+    spirv = _translate(tmp_path, source, "q.hlsl", "vulkan")
+    assert spirv.count("OpControlBarrier") == 2
+    modes = {
+        name: re.findall(rf"OpExecutionMode {entry} (.+)", spirv)
+        for entry, name in re.findall(r'OpEntryPoint \w+ (%\w+) "(\w+)"', spirv)
+    }
+    common = ["OutputVertices 4", "Quads", "SpacingEqual"]
+    assert modes == {
+        "QuadHull": [*common, "PointMode"],
+        "QuadOther": [*common, "VertexOrderCw"],
+        "QuadDomain": ["Quads", "SpacingEqual"],
+    }
+    _spirv_val(tmp_path, spirv)
+    with pytest.raises(TessellationPatchUnsupportedError) as error:
+        _translate(tmp_path, source, "q.hlsl", "opengl", "QuadDomain")
+    assert error.value.reason_code == "ambiguous-hull-mode"
+
+
+def _other_hull(normal_semantic):
+    other = f"struct Other {{ float4 Pos : SV_Position; float2 UV : TEXCOORD0; float3 Normal : {normal_semantic}; }};\n"
+    patch = HULL_HLSL[HULL_HLSL.index("PatchOut PatchFunc") :]
+    second = patch.replace("PatchFunc", "PatchOther").replace("HSOut", "Other")
+    return (
+        COMMON_HLSL
+        + other
+        + HULL_HLSL
+        + second.replace("HSMain", "HSOther")
+        + DOMAIN_HLSL
+    ).replace(
+        '[domain("tri")]\n[partitioning',
+        '[shader("hull")][domain("tri")]\n[partitioning',
+    )
+
+
+def test_link_only_hulls_that_supply_the_domain_inputs(tmp_path):
+    # Only HSMain writes NORMAL0. HSOther has a different order as well.
+    source = _other_hull("NORMAL1")
+    domain = _translate(tmp_path, source, "t.hlsl", "opengl", "DSMain")
+    assert "layout(location = 1) in vec2 te_in_UV" in domain
+    _glslang(tmp_path, domain, "tese")
+    other = _translate(tmp_path, source, "t.hlsl", "opengl", "HSOther")
+    assert "layout(location = 0) out vec2 tc_out_UV" in other
+    _glslang(tmp_path, other, "tesc")
+
+
+def test_refuse_a_domain_with_two_different_locations_for_the_same_input(tmp_path):
+    with pytest.raises(TessellationPatchUnsupportedError) as error:
+        _translate(tmp_path, _other_hull("NORMAL0"), "t.hlsl", "vulkan", "DSMain")
+    assert error.value.reason_code == "ambiguous-hull-interface"
+
+
+def test_domain_links_to_the_hull_of_the_right_width(tmp_path):
+    source = _two_quads(other_width=3)
+    module = _translate(tmp_path, source, "q.hlsl", "vulkan")
+    assert re.findall(r"OpExecutionMode %\w+ OutputVertices (\d+)", module) == [
+        "4",
+        "3",
+    ]
+    assert _spirv_entry_modes(module, "TessellationEvaluation") == [
+        "Quads",
+        "SpacingEqual",
+        "PointMode",
+    ]
+    _spirv_val(tmp_path, module)
+    hull = _translate(tmp_path, source, "q.hlsl", "opengl", "QuadOther")
+    assert "layout(vertices = 3) out;" in hull
+    _glslang(tmp_path, hull, "tesc")
+
+    incompatible = source.replace("OutputPatch<CP, 4>", "OutputPatch<CP, 5>")
+    with pytest.raises(TessellationPatchUnsupportedError) as error:
+        _translate(tmp_path, incompatible, "q.hlsl", "vulkan", "QuadDomain")
+    assert error.value.reason_code == "unlinked-domain-input"
+
+
+def test_separate_hulls_can_use_the_same_user_locations(tmp_path):
+    module = _translate(tmp_path, _other_hull("NORMAL1"), "t.hlsl", "vulkan")
+    entries = re.findall(r'OpEntryPoint TessellationControl %\w+ "(\w+)"', module)
+    assert entries == ["HSMain", "HSOther"]
+    assert module.count("OpControlBarrier") == 2
+    assert _spirv_locations(module, "Input", "TessellationEvaluation") == [
+        (0, False),
+        (1, False),
+        (2, True),
+        (3, True),
+        (4, True),
+    ]
+    _spirv_val(tmp_path, module)

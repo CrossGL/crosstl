@@ -40,6 +40,8 @@ binding another module declaration, or a different parameter of another entry, a
 
 from __future__ import annotations
 
+from functools import cached_property
+
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
@@ -138,7 +140,11 @@ class _Lowerer:
             if isinstance(struct, A.StructNode)
             and not getattr(struct, "is_cbuffer", False)
         }
-        self.parents = _parents(program)
+
+    @cached_property
+    def parents(self):
+        """Build the parent index at the first reference that might need rewriting."""
+        return _parents(self.program)
 
     def refuse(self, node, why):
         raise StorageVariableUnsupportedError(

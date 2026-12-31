@@ -22,7 +22,9 @@ from string import Template as _Text
 from .. import crossgl, execution, templates
 from ..dialect import ProbeError
 from ..model import Feature, Type
+from ..scalar_operators import NAMED_VECTOR_SOURCES
 from ..templates import ABSENT, Template
+from ..templates.vectors import SWIZZLE_STORES, resized_components, selected_components
 from ..validators import GLSL_STAGES
 from . import compute, graphics, language, resources
 from .base import Construct
@@ -227,6 +229,16 @@ def build(feature: Feature, dialect, *, fragment_color=""):
     if template.output:
         buffers[-1] = (_Text(template.output).substitute(spelled), "outp")
     body = _lines(template.body, spelled)
+    if feature.language in NAMED_VECTOR_SOURCES and language in (
+        *NAMED_VECTOR_SOURCES,
+        "crossgl",
+    ):
+        if feature.name == "swizzle":
+            body.extend(_lines(SWIZZLE_STORES[language], spelled))
+        elif feature.name == "vector-conditional":
+            body.extend(selected_components(language))
+        elif feature.name == "matrix-resize":
+            body.extend(resized_components(language))
     if fragment_color and feature.name == "short-circuit-logic":
         # The shader skips stores on two paths. Seed the local before reading it.
         body = ["outp[0] = -99.0;", *body]

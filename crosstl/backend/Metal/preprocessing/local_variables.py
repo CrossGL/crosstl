@@ -2,20 +2,24 @@
 
 import re
 from typing import (
+    Any,
     Dict,
     List,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
 
 from ..explicit_operator_calls import index_dereferenced_functors
 from ..identifier_index import identifier_index
-from ..value_receiver_templates import template_call_on_value
+from ..text_scanners import trailing_name_start
+from ..value_receiver_templates import called_object, template_call_on_value
 from .support import (
     CALL_CONTINUATION_RE,
     IDENTIFIER_RE,
     SIMPLE_DECLARATION_EVENT_RE,
+    MetalStructMethodError,
     _keyword_before,
     _MetalIntegralConstantSource,
     _MetalStructDefinition,
@@ -53,11 +57,11 @@ class MetalLocalVariableMixin:
                 if open_bracket == -1:
                     break
                 declarator = declarator[:open_bracket].rstrip()
-            name_match = re.search(rf"\b{re.escape(name)}\s*$", declarator)
-            if name_match is None:
+            name_start = trailing_name_start(declarator, name)
+            if name_start is None:
                 continue
 
-            declaration_position = statement_start + leading + name_match.start()
+            declaration_position = statement_start + leading + name_start
             scope_start, scope_end = self._innermost_lexical_scope(
                 lexical_scopes,
                 declaration_position,
@@ -203,11 +207,49 @@ class MetalLocalVariableMixin:
             if open_bracket == -1:
                 break
             declarator = declarator[:open_bracket].rstrip()
-        type_text = re.sub(rf"\b{re.escape(name)}\s*$", "", declarator).strip()
+        type_text = declarator[: trailing_name_start(declarator, name)].strip()
         normalized = self._normalize_inferred_type(type_text)
         return normalized or None
 
     def _rewrite_struct_member_call_sites(
+        self, code: str, *arguments: Any, **options: Any
+    ) -> List[Tuple[int, int, str]]:
+        """Replacements for the member calls of ``code``.
+
+        Functions that no entry point reaches are left alone, except for calls of methods that return a reference: no
+        free function stands for those later. What cannot be rewritten there does not refuse the program.
+        """
+        structs = options["field_structs_by_name"]
+        skipped = sorted(
+            options["all_struct_spans"] + self._find_template_declaration_spans(code)
+        )
+        unreached = self._unreachable_function_spans(code, skipped)
+        accessors = sorted(
+            {
+                re.escape(method.name)
+                for struct in structs.values()
+                for method in struct.methods
+                if self._method_returns_lvalue_reference(method)
+            }
+        )
+        calls = re.compile(rf"(?:\.|->)\s*(?:{'|'.join(accessors)})\s*\(")
+        left = [
+            span
+            for span in unreached
+            if not accessors or calls.search(code, *span) is None
+        ]
+        if len(left) < len(unreached):
+            try:
+                return self._struct_member_call_replacements(
+                    code, *arguments, **options, skipped_functions=left
+                )
+            except MetalStructMethodError:
+                pass
+        return self._struct_member_call_replacements(
+            code, *arguments, **options, skipped_functions=unreached
+        )
+
+    def _struct_member_call_replacements(
         self,
         code: str,
         struct_names: Set[str],
@@ -220,6 +262,7 @@ class MetalLocalVariableMixin:
         field_structs_by_name: Optional[Dict[str, _MetalStructDefinition]] = None,
         all_struct_spans: Optional[List[Tuple[int, int]]] = None,
         all_struct_names: Optional[Set[str]] = None,
+        skipped_functions: Sequence[Tuple[int, int]] = (),
     ) -> List[Tuple[int, int, str]]:
         # Rewrite call sites across the source (outside the struct definitions we
         # are replacing):
@@ -249,9 +292,7 @@ class MetalLocalVariableMixin:
         template_declaration_spans = self._find_template_declaration_spans(code)
         if template_declaration_spans:
             scan_skip_spans = sorted(all_struct_spans + template_declaration_spans)
-        scan_skip_spans = sorted(
-            scan_skip_spans + self._unreachable_function_spans(code, scan_skip_spans)
-        )
+        scan_skip_spans = sorted([*scan_skip_spans, *skipped_functions])
         # Member specialization uses the same proven lexical constants as nested
         # struct materialization; unresolved or runtime bindings remain absent.
         local_constant_owner_spans = [
@@ -349,6 +390,25 @@ class MetalLocalVariableMixin:
         )
 
         identifiers = identifier_index(code).outside_ranges(scan_skip_spans)
+        value_calls: Dict[str, Any] = {
+            "typing": {
+                "buffer_element_types": buffer_element_types,
+                "local_variable_types": local_variable_types,
+                "structs_by_name": field_structs_by_name,
+                "variable_types": field_variable_types,
+            },
+            "rewriting": {
+                "instantiated_template_functions": instantiated_template_functions,
+                "template_methods_by_struct": template_methods_by_struct,
+                "methods_by_struct": methods_by_struct,
+                "operator_call_structs": operator_call_structs,
+                "rewrite_structs_by_name": structs_by_name,
+            },
+            "infer": {
+                "local_integral_constants": local_integral_constants,
+                "argument_type_aliases": self._source_type_alias_bindings,
+            },
+        }
 
         def scan(start: int, limit: int) -> List[Tuple[int, int, str]]:
             replacements: List[Tuple[int, int, str]] = []
@@ -357,49 +417,29 @@ class MetalLocalVariableMixin:
                 ident_end = i + len(ident)
                 if i < rewritten_to or not CALL_CONTINUATION_RE.match(code, ident_end):
                     continue
-                rewrite = self._try_rewrite_call_at(
-                    code,
-                    i,
-                    ident,
-                    ident_end,
-                    struct_names,
-                    methods_by_struct,
-                    template_methods_by_struct,
-                    operator_call_structs,
-                    variable_types,
-                    structs_by_name,
-                    buffer_element_types,
-                    local_variable_types,
-                    instantiated_template_functions,
-                    field_variable_types=field_variable_types,
-                    field_structs_by_name=field_structs_by_name,
-                    struct_type_aliases=struct_type_aliases,
-                    local_integral_constants=local_integral_constants,
-                    type_aliases=self._source_type_alias_bindings,
-                ) or template_call_on_value(
-                    self,
-                    code,
-                    i,
-                    ident,
-                    typing={
-                        "buffer_element_types": buffer_element_types,
-                        "local_variable_types": local_variable_types,
-                        "structs_by_name": field_structs_by_name,
-                        "variable_types": field_variable_types,
-                    },
-                    rewriting={
-                        "instantiated_template_functions": (
-                            instantiated_template_functions
-                        ),
-                        "template_methods_by_struct": template_methods_by_struct,
-                        "methods_by_struct": methods_by_struct,
-                        "operator_call_structs": operator_call_structs,
-                        "rewrite_structs_by_name": structs_by_name,
-                    },
-                    infer={
-                        "local_integral_constants": local_integral_constants,
-                        "argument_type_aliases": self._source_type_alias_bindings,
-                    },
+                rewrite = (
+                    called_object(self, code, i, ident, **value_calls)
+                    or self._try_rewrite_call_at(
+                        code,
+                        i,
+                        ident,
+                        ident_end,
+                        struct_names,
+                        methods_by_struct,
+                        template_methods_by_struct,
+                        operator_call_structs,
+                        variable_types,
+                        structs_by_name,
+                        buffer_element_types,
+                        local_variable_types,
+                        instantiated_template_functions,
+                        field_variable_types=field_variable_types,
+                        field_structs_by_name=field_structs_by_name,
+                        struct_type_aliases=struct_type_aliases,
+                        local_integral_constants=local_integral_constants,
+                        type_aliases=self._source_type_alias_bindings,
+                    )
+                    or template_call_on_value(self, code, i, ident, **value_calls)
                 )
                 if rewrite is not None and rewrite[0] <= limit:
                     rewritten_to, replacement = rewrite
@@ -415,11 +455,14 @@ class MetalLocalVariableMixin:
                 [(begin - start, end - start, text) for begin, end, text in nested],
             )
 
-        self._call_argument_rewriters.append((code, rewrite_range))
+        previous = self._call_initializers
+        self._call_initializers = {}
+        self._call_argument_rewriters.append((code, rewrite_range, None))
         try:
             return scan(0, len(code))
         finally:
             self._call_argument_rewriters.pop()
+            self._call_initializers = previous
 
     def _rewritten_call_arguments(
         self, code: str, arg_open: int, arg_close: int
@@ -435,7 +478,7 @@ class MetalLocalVariableMixin:
         """
         if not self._call_argument_rewriters:
             return None
-        source, rewrite = self._call_argument_rewriters[-1]
+        source, rewrite, _returned = self._call_argument_rewriters[-1]
         if source is not code:
             return None
         rewritten = rewrite(arg_open + 1, arg_close)

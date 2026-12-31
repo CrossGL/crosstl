@@ -574,6 +574,10 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
                 return _width_probe(target, 1)
         if target == "spirv":
             return spirv_input.build(partner).source
+        if feature.name in ("swizzle", "vector-conditional", "matrix-resize"):
+            # Match the source's original single store, even in dialects
+            # that add component checks on their own input and output rows.
+            return probes.build(feature, target).source
         return probes.build(partner, target).source
     except probes.ProbeError:
         return ""
@@ -697,7 +701,9 @@ def _workgroup_programs(feature, target, probe):
     native = (
         gles_opencl_exchange.companion(feature.name, probes.DIALECTS[language])
         if feature.name in gles_opencl_shared.GROUPS
-        else gles_opencl_ids.larger_group(probe, language)
+        else gles_opencl_ids.larger_group(
+            probe, language, swizzle=feature.name == "swizzle"
+        )
     )
     if not native:
         return (), "missing native workgroup or address"
@@ -743,7 +749,14 @@ def _direct_compute(row, probe):
         templates = (target.source, "")
     return replace(
         row,
-        direct=model.DirectCompute(feature, probe.source, companion, error, templates),
+        direct=model.DirectCompute(
+            feature,
+            probe.source,
+            companion,
+            error,
+            templates,
+            glsl_source=probe.glsl_source,
+        ),
         storage_offset=_storage_offset(feature.language, probe.source),
     )
 
@@ -941,6 +954,13 @@ def run_pair(
         if (
             feature.language == source
             and partner.language == target
+            and stage == feature.stage
+            and execution.gles_vulkan_pairs.accepts(checked, partner)
+        ):
+            return replace(checked, sources=(probe.source, translated))
+        if (
+            feature.language == source
+            and partner.language == target
             and vulkan_projections.partners(feature, partner)
         ):
             return runner._varying_draw(checked)
@@ -952,7 +972,7 @@ def run_pair(
             and partner.name == feature.name
             and stage == feature.stage
         ):
-            return replace(checked, sources=(probe.source, translated))
+            return runner._mesh_sources(checked, probe.source, translated)
         return checked
     if (
         feature.language == source

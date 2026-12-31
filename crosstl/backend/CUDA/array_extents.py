@@ -53,6 +53,7 @@ from .integer_types import (
     variable_type,
     wrapped,
 )
+from .record_types import parameter_name, parameter_type
 
 __all__ = [
     "IntegerConstants",
@@ -420,10 +421,7 @@ def _call_value(function, arguments, constants):
             if isinstance(argument, tuple)
             else _evaluate_node(argument, constants)
         )[0]
-        # A parameter in a HIP program is a dictionary.
-        is_node = not isinstance(parameter, dict)
-        name = parameter.name if is_node else parameter.get("name")
-        text = parameter.vtype if is_node else parameter.get("type")
+        name, text = parameter_name(parameter), parameter_type(parameter)
         known = converted(value, _unqualified(text))
         if known[0] is None:
             raise _NotConstant

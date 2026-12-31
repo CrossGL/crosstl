@@ -20,6 +20,7 @@ from .generic_function_utils import (
     generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
+from .signed_input_reads import plain_signed_input
 from .slang_binary64_math import slang_binary64_math_refusal
 from .slang_buffer_lengths import (
     slang_glsl_buffer_block_length,
@@ -381,6 +382,8 @@ class SlangCallExpressionMixin:
                 [self.generate_expression_without_expected(arg) for arg in node.args]
             )
         callee = self.convert_type(callee)
+        if len(node.args) == 1 and callee in {"int", "uint", "float", "asuint"}:
+            args = plain_signed_input(node.args[0], args)
         if (
             callee == "saturate"
             and len(node.args) == 1

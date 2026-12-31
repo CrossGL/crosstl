@@ -12,7 +12,11 @@ from crosstl.translator.parsing.vocabulary import WAVE_INTRINSICS
 from crosstl.translator.refusals import OpenGLSourceRefusal
 from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
-from ...translator.ray_query_vocabulary import GLSL_HIT_METHODS, GLSL_QUERY_METHODS
+from ...translator.ray_query_vocabulary import (
+    GLSL_HIT_METHODS,
+    GLSL_QUERY_METHODS,
+    GLSL_SIGNED_INDICES,
+)
 from ..switch_clauses import ordered_switch_clauses
 from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
@@ -105,6 +109,9 @@ HALF_FLOAT_LITERAL_SUFFIX_RE = re.compile(
     r"|\d+[eE][+-]?\d+"
     r")[hH][fF]$"
 )
+
+
+_NV_INTERLOCKS = frozenset({"beginInvocationInterlockNV", "endInvocationInterlockNV"})
 
 
 class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
@@ -293,7 +300,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
     DEFAULT_SHADER_TYPE = "vertex"
 
-    def __init__(self, shader_type=None):
+    def __init__(self, shader_type=None, *, tensor_buffers=False):
+        self.tensor_buffers = tensor_buffers
         self.shader_type = shader_type
         self.indent_level = 0
         self.indent_str = "    "
@@ -535,6 +543,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 "image",
                 "iimage",
                 "uimage",
+                "i64image",
+                "u64image",
             )
         )
 
@@ -922,7 +932,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     def _is_image_resource_type(self, type_name):
         if not type_name:
             return False
-        return str(type_name).startswith(("image", "iimage", "uimage"))
+        return str(type_name).startswith(
+            ("image", "iimage", "uimage", "i64image", "u64image")
+        )
 
     def supports_image_format_metadata(self, type_name):
         return self._is_image_resource_type(type_name)
@@ -2340,7 +2352,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             self.shader_type = previous_shader_type
 
     def generate_shader(self, node):
-        refuse_unsupported_glsl_types(node)
+        refuse_unsupported_glsl_types(node, tensor_buffers=self.tensor_buffers)
         import_cooperative_matrices(self, node)
         import_cooperative_vectors(self, node)
         retype_shadow_textures(node)
@@ -3082,6 +3094,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         if name == "helperInvocationEXT" and not node.args:
             return "gl_HelperInvocation"
 
+        if name in _NV_INTERLOCKS and not node.args:
+            # OpenGL ES has the functions of GL_ARB_fragment_shader_interlock in GL_NV_fragment_shader_interlock.
+            return f"{name[:-2]}ARB()"
+
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:
             return subgroup_call
@@ -3206,7 +3222,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         candidate_method, committed_method = self.RAY_QUERY_COMMITTED_METHODS[name]
         method = committed_method if committed else candidate_method
         method_args = ", ".join(self.generate_expression(arg) for arg in args[2:])
-        return f"{query}.{method}({method_args})"
+        call = f"{query}.{method}({method_args})"
+        return f"int({call})" if name in GLSL_SIGNED_INDICES else call
 
     def ray_query_committed_argument(self, arg):
         if isinstance(arg, str):

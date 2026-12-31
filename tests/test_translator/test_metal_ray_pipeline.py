@@ -11,7 +11,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
-from crosstl.translator.semantics import MetalRayDispatchUnsupportedError
 from tests.conformance.corpus import checks
 
 PAYLOAD = "struct Payload { float3 color; float distance; };\n"
@@ -87,7 +86,7 @@ void nothing(inout Payload p) {{ p.distance = -1; }}
     assert "_Resources {" not in code
     hit, sky, nothing = (
         re.search(rf"void {name}\(.*?\n\}}\n", code, re.S)[0]
-        for name in ("closesthit_main", "miss_main", "miss_main_2")
+        for name in ("hit", "sky", "nothing")
     )
     # Each names the members that it reads.
     assert "crossgl_resources.colors" in hit and "resources.light" not in hit
@@ -336,7 +335,7 @@ void main() {
 
 def test_ray_flags_select_the_intersectors_settings(tmp_path):
     code = translate(tmp_path, RAYGEN.replace("FLAGS", "options"))
-    trace = re.search(r"void crossgl_trace_ray\(.*?\n\}\n", code, re.S)[0]
+    trace = re.search(r"uint crossgl_find_hit\(.*?\n\}\n", code, re.S)[0]
     settings = re.findall(r"tracer\.(\w+)\(", trace)
     assert settings == [
         "force_opacity",
@@ -399,19 +398,6 @@ def closest_hit(body):
 )
 def test_what_metal_cannot_express_is_refused(tmp_path, source, reason):
     assert reason in refusal(tmp_path, source)
-
-
-def test_vertex_positions_of_the_hit_triangle_are_refused(tmp_path):
-    source = """#version 460
-#extension GL_EXT_ray_tracing : require
-#extension GL_EXT_ray_tracing_position_fetch : require
-layout(location = 0) rayPayloadInEXT vec3 color;
-void main() { color = gl_HitTriangleVertexPositionsEXT[0]; }
-"""
-    message = refusal(
-        tmp_path, source, "shader.rchit", MetalRayDispatchUnsupportedError
-    )
-    assert "gl_HitTriangleVertexPositionsEXT" in message and "target metal" in message
 
 
 def test_a_program_with_its_own_function_table_traces_itself(tmp_path):

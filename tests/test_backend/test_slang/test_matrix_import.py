@@ -240,12 +240,12 @@ def test_translated_matrix_kernel_reaches_every_graphics_target(tmp_path):
             "increment or decrement of a matrix row",
         ),
         (
-            "float2x2 m = { 1.0, 2.0, 3.0 };",
-            "component count the importer cannot match",
+            "float2x2 m = { 1.0, 2.0, 3.0, 4.0, 5.0 };",
+            "too many values for 'float2x2'",
         ),
         (
-            "Holder h = { { 1.0, 2.0, 3.0, 4.0 } };",
-            "initializer list for Holder, which has a matrix member",
+            "Holder h = { { 1.0, 2.0, 3.0, 4.0, 5.0 } };",
+            "too many values for 'float2x2'",
         ),
     ],
 )

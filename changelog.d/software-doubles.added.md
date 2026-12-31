@@ -1,0 +1,1 @@
+Programs with `double` translate to Metal, WGSL and OpenGL ES, which have no such type. A number is held as its 64 bits, buffers keep the bytes the host wrote, and arithmetic, comparisons, conversions and math functions run in integers that round as IEEE 754 does. Such code is much slower than code in `float`. Atomics on doubles are still refused.

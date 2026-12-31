@@ -37,6 +37,21 @@ The backend focuses on Vulkan shader module structure:
 * storage buffers whose 8- and 16-bit values take 32 bits, or keep the source's bytes
   with ``narrow_buffer_layout="source"`` (see :doc:`glsl`)
 
+Binding the Functions of a Metal File
+-------------------------------------
+
+Metal gives each function its own numbers for buffers, textures and samplers,
+and a Vulkan pipeline has one number for each resource, whatever stage reads it.
+An argument keeps its Metal number where that is free. Otherwise it takes the
+next free binding, in the order buffers, textures, samplers:
+
+* A vertex and a fragment function that both use ``[[buffer(0)]]`` get two
+  bindings, since one pipeline has both. When the two declare the same name and
+  type at the same number, they share one binding.
+* Two vertex functions keep their numbers, and so do two kernels.
+
+Read the numbers from the names in the module, or from the project report.
+
 Binding Nested Metal Argument Buffers
 -------------------------------------
 
@@ -58,8 +73,19 @@ use the bindings of the generated SPIR-V module.
   suffix to avoid a collision. Device support for nonuniform indexing is
   required when threads select different descriptors.
 
-Select a record in the entry point before using its members. Recursive
-pointer chains and writes to a record pointer cannot use this layout.
+Other uses of such pointers have no table of starting indices: a chain that
+leads back to its own type, a pointer that a helper function follows, a
+writable one, and a null test. The module then reads the pointers themselves.
+Every member of the argument buffer keeps the place it has in Metal, and the
+host stores:
+
+* the ``VkDeviceAddress`` of a buffer where Metal's host stores its
+  ``gpuAddress``;
+* the 64-bit index of a texture or sampler in the descriptor heap where
+  Metal's host stores its ``gpuResourceID``.
+
+The module declares ``PhysicalStorageBufferAddresses`` when it follows an
+address. An array of pointers inside a record remains unsupported.
 
 Reading Colour Attachments
 --------------------------

@@ -148,6 +148,23 @@ def test_glsl_es_requires_the_extension(tmp_path):
     assert "layout(location = 1) inout vec4 cgl_color_input_1;" in code
 
 
+def test_attachments_with_fewer_components(tmp_path):
+    code = _translate(
+        tmp_path,
+        """#include <metal_stdlib>
+using namespace metal;
+struct Out { float4 color [[color(0)]]; float depth [[color(1)]]; int2 id [[color(2)]]; };
+fragment Out blend(float4 color [[color(0)]], float depth [[color(1)]], int2 id [[color(2)]]) {
+    Out o; o.color = color * depth; o.depth = min(depth, color.x); o.id = id.yx; return o;
+}
+""",
+    )
+    assert "#define CROSSGL_COLOR_INPUT_1 vec4(out_depth, 0, 0, 1)" in code
+    assert "#define CROSSGL_COLOR_INPUT_2 ivec4(out_id, 0, 1)" in code
+    assert "CROSSGL_COLOR_OUTPUT float out_depth;" in code
+    _glslang(tmp_path, code)
+
+
 def test_an_attachment_read_and_written_as_different_types_is_refused(tmp_path):
     source = DIRECT.replace("TYPE blend", "float2 blend").replace("TYPE", "float4")
     source = source.replace("below + below", "below.xy")

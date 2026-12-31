@@ -4,7 +4,6 @@ SPIR-V lets each form's instruction take, and their probes."""
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import TextureOperandUnsupportedError
 from tools.coverage import probes, validators
 from tools.coverage.features import spirv_std
 from tools.coverage.model import Type
@@ -265,9 +264,11 @@ def test_depth_comparison_keeps_the_bias(tmp_path, features, method, operation, 
         verdict = validators.validate("hlsl", hlsl, feature.stage)
         assert verdict.accepted, verdict.log
 
-    with pytest.raises(TextureOperandUnsupportedError) as caught:
-        crosstl.translate(str(path), backend="wgsl")
-    assert caught.value.missing_capabilities == ("wgsl.compare-bias",)
+    wgsl = crosstl.translate(str(path), backend="wgsl")
+    assert "crosstl_compare_bias_2d(u0, u1," in wgsl
+    if validators.available("wgsl"):
+        verdict = validators.validate("wgsl", wgsl, feature.stage)
+        assert verdict.accepted, verdict.log
 
     # Without the explicit result type the importer must still infer a scalar.
     inferred = source.replace("let r: f32 =", "let r =")
