@@ -296,6 +296,7 @@ class HipParser(
     CLASS_MEMBER_FUNCTION_SPECIFIER_VALUES = {"explicit"}
     ATOMIC_FUNCTION_NAMES = {
         "atomicAdd",
+        "atomicAddNoRet",
         "atomicAdd_system",
         "hipAtomicAdd",
         "atomicSub",

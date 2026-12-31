@@ -12,6 +12,7 @@ from pathlib import Path
 from demos.integrations.mlx.portable_host.prepare import COMMIT, verify_prepared
 from demos.integrations.mlx.portable_host.runtime import HostRuntime
 from demos.integrations.mlx.portable_host.trace_records import read_trace_summary
+from demos.integrations.mlx.portable_host.upstream_test_seeds import parse_seed
 from demos.integrations.mlx.portable_host.verify import upstream_test_sources
 
 UPSTREAM_TESTS = ("test_quantized.TestQuantized.test_quantize_dequantize",)
@@ -79,7 +80,7 @@ def validate_trace(trace, target, count):
         )
 
 
-def worker(args, tests=UPSTREAM_TESTS, *, trace_values=True):
+def worker(args, tests=UPSTREAM_TESTS, *, trace_values=True, seed=None):
     """Run ``tests`` unchanged on MLX's CPU or through the translated host.
 
     ``trace_values=False`` records long value arrays only by length and digest.
@@ -111,6 +112,8 @@ def worker(args, tests=UPSTREAM_TESTS, *, trace_values=True):
         suite = unittest.TestSuite(
             unittest.defaultTestLoader.loadTestsFromName(name) for name in tests
         )
+        if seed is not None:
+            mx.random.seed(seed)
         with (args.output_dir / "upstream.log").open("w", encoding="utf-8") as stream:
             result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
         record = {
@@ -123,6 +126,8 @@ def worker(args, tests=UPSTREAM_TESTS, *, trace_values=True):
             "failures": [(test.id(), message) for test, message in result.failures],
             "nativeDispatches": host.dispatch_count if host else 0,
         }
+        if seed is not None:
+            record["seed"] = seed
         write_json(args.output_dir / "results.json", record)
         validate_result(record, args.worker, tests)
     finally:
@@ -172,17 +177,22 @@ def execute(output, commands, tests, label):
     return failures, results
 
 
-def run(root, packages, reductions, output):
+def run(root, packages, reductions, output, *, seed=None):
     root, packages, reductions, output = (
         Path(path).resolve() for path in (root, packages, reductions, output)
     )
     output.mkdir(parents=True, exist_ok=False)
+    # Separate processes otherwise draw unrelated normal inputs for the comparison.
+    if seed is None:
+        seed = int.from_bytes(os.urandom(8), "little")
+    if type(seed) is not int or not 0 <= seed < 1 << 64:
+        raise ValueError("Expected an unsigned 64-bit MLX seed")
     preparation = verify_prepared(root)
     sources = upstream_test_sources(root, UPSTREAM_TESTS)
     target = json.loads((packages / "index.json").read_text())["target"]
     write_json(
         output / "inputs.json",
-        {"adaptation": preparation, "sources": sources, "target": target},
+        {"adaptation": preparation, "sources": sources, "target": target, "seed": seed},
     )
     random = output / "random-packages"
     commands = [
@@ -217,6 +227,8 @@ def run(root, packages, reductions, output):
                     str(packages),
                     "--reductions",
                     str(reductions),
+                    "--seed",
+                    str(seed),
                     "--random",
                     str(random),
                     "--output-dir",
@@ -224,6 +236,7 @@ def run(root, packages, reductions, output):
                 ],
             )
         )
+    print(f"MLX upstream quantization replay option: --seed {seed}", flush=True)
     failures, results = execute(
         output, commands, UPSTREAM_TESTS, "MLX upstream quantization"
     )
@@ -235,14 +248,22 @@ def run(root, packages, reductions, output):
         )
     if failures:
         raise RuntimeError(
-            f"Upstream quantization workers failed: {', '.join(failures)}; inspect {output}"
+            f"Upstream quantization workers failed: {', '.join(failures)}. "
+            f"Replay verify_upstream_quantization with --seed {seed}. See {output}"
         )
+    for mode in WORKER_MODES:
+        used = results[mode].get("seed")
+        if type(used) is not int or used != seed:
+            raise RuntimeError(
+                f"Unexpected MLX seed for the {mode} worker, expected {seed}"
+            )
     trace = read_trace_summary(output / "native/trace.jsonl")
     validate_trace(trace, target, results["native"]["nativeDispatches"])
     evidence = {
         "commit": COMMIT,
         "target": target,
         "upstreamTestSources": sources,
+        "seed": seed,
         "results": results,
         "sourceUnchanged": True,
         "fullUpstreamSuite": False,
@@ -258,9 +279,20 @@ if __name__ == "__main__":
     parser.add_argument("--reductions", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--random", type=Path)
+    parser.add_argument(
+        "--seed",
+        type=parse_seed,
+        help="replay the same unsigned 64-bit MLX seed on both workers",
+    )
     parser.add_argument("--worker", choices=("cpu", "native"))
     args = parser.parse_args()
     if args.worker:
-        worker(args)
+        worker(args, seed=args.seed)
     else:
-        run(args.mlx_root, args.packages, args.reductions, args.output_dir)
+        run(
+            args.mlx_root,
+            args.packages,
+            args.reductions,
+            args.output_dir,
+            seed=args.seed,
+        )

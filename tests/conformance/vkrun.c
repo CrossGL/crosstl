@@ -17,6 +17,8 @@
 // usage: vkrun --evaluate-triangles <vertex.spv> <fragment.spv> <evaluation-entry> <output> <control.spv> <evaluation.spv> <geometry.spv> [--vulkan-memory-model]
 //   --evaluate-quads and --evaluate-isolines take the same arguments. Each draw supplies four
 //   three-point input patches. The control fixture determines the output count for each domain.
+//   --control-triangles and --control-32 select a control entry instead. Both expect three output
+//   points and capture the resulting triangle. The latter supplies 32 input points per patch.
 // usage: vkrun --geometry-<input> <vertex.spv> <fragment.spv> <geometry-entry> <output> <geometry.spv> [--vulkan-memory-model]
 //   Draw four primitives. Each emits one point. A fixed fragment stage reads its position and reciprocal W.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
@@ -464,6 +466,7 @@ typedef struct {
   const char *control;
   const char *evaluation;
   int control_probe;
+  uint32_t input_points;
 } PatchStages;
 
 typedef struct {
@@ -586,7 +589,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     CHECK(vkCreatePipelineLayout(dev, &layout, NULL, &pipeline.layout));
   }
   VkPipelineTessellationStateCreateInfo tess = {VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO};
-  tess.patchControlPoints = 3;
+  tess.patchControlPoints = pass.patch.input_points;
   if (evaluate) pipeline.pTessellationState = &tess;
   pipeline.renderPass = render;
   pipeline.stageCount = count;
@@ -856,7 +859,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
     }
 #endif
   } else if (patch.evaluation) {
-    vkCmdDraw(cb, 12, 1, 0, 0);
+    vkCmdDraw(cb, 4 * patch.input_points, 1, 0, 0);
   } else if (primitive) {
     vkCmdDraw(cb, 4 * primitive->vertices, 1, 0, 0);
   } else if (geometry) {
@@ -940,7 +943,8 @@ int main(int argc, char **argv) {
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
   const GeometryInput *primitive = argc > 1 ? geometry_input(argv[1]) : NULL;
-  const int control_probe = argc > 1 && !strcmp(argv[1], "--control-triangles");
+  const int full_patch = argc > 1 && !strcmp(argv[1], "--control-32");
+  const int control_probe = full_patch || (argc > 1 && !strcmp(argv[1], "--control-triangles"));
   const int evaluate = argc > 1 && (control_probe || !strcmp(argv[1], "--evaluate-triangles") ||
       !strcmp(argv[1], "--evaluate-quads") || !strcmp(argv[1], "--evaluate-isolines"));
   if (primitive || evaluate) colors = 1;
@@ -967,7 +971,7 @@ int main(int argc, char **argv) {
   }
   const char *extra_stage = extra ? argv[argc - 1] : NULL;
   PatchStages patch = {0};
-  if (evaluate) patch = (PatchStages){argv[6], argv[7], control_probe};
+  if (evaluate) patch = (PatchStages){argv[6], argv[7], control_probe, full_patch ? 32u : 3u};
   argc -= extra;
   const char *spv_path = argv[1], *entry = argv[2];
   uint32_t gx = 0, gy = 0, gz = 0;
@@ -1294,6 +1298,10 @@ int main(int argc, char **argv) {
   if (primitive || evaluate) features.features.shaderTessellationAndGeometryPointSize = VK_FALSE;
   if (evaluate && !features.features.tessellationShader) {
     printf("unavailable the device has no tessellation shader support\n");
+    return VKRUN_UNAVAILABLE;
+  }
+  if (evaluate && patch.input_points > props.limits.maxTessellationPatchSize) {
+    printf("unavailable the requested input patch exceeds maxTessellationPatchSize\n");
     return VKRUN_UNAVAILABLE;
   }
   if ((geometry_shader || capture || primitive || evaluate) && !features.features.geometryShader) {

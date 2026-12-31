@@ -29,6 +29,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from . import type_spellings
 from .array_extents import fold_integer_constant
 from .function_templates import TemplateParameter, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
@@ -113,6 +114,18 @@ def _free_names(statements, own):
     return found
 
 
+def _writable_reference(vtype):
+    """A callee can change a pointer through const T*&, even though it cannot write its pointee."""
+    if "&" not in vtype:
+        return False
+    if "const" not in vtype:
+        return True
+    spelling = type_spellings.type_spelling(vtype)
+    if spelling is None:
+        return "const" not in vtype.split()
+    return bool(spelling.reference) and "const" not in spelling.outer
+
+
 def _changed(statements, functions):
     """The variables from outside of ``statements`` that these assign to, or give to something that may.
 
@@ -158,7 +171,7 @@ def _changed(statements, functions):
                         if index < len(parameters)
                         else ""
                     )
-                    if "&" in vtype and "const" not in vtype.split():
+                    if _writable_reference(vtype):
                         found |= places(argument, names)
     # A change of a reference changes what it is bound to, which may be another reference.
     for name, roots, element in reversed(references):

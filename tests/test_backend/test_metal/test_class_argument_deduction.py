@@ -63,3 +63,57 @@ def test_arguments_come_from_constructors_and_guides(tmp_path, target):
 def test_a_class_that_holds_a_buffer(tmp_path, target):
     cases = {"device": ("o[1] = 6; Stored r(o); o[0] = r.get(1);", [6, 6])}
     check_cases(tmp_path, target, DECLARATIONS, cases)
+
+
+def test_deduction_only_checks_the_token_before_each_class_name(monkeypatch):
+    from crosstl.backend.Metal import class_argument_deduction as deduction
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    # Check the work on the surrounding text independently of the regex engine's speed.
+    before = deduction._BEFORE
+    scanned = 0
+
+    class Counted:
+        def search(self, text, start, end):
+            nonlocal scanned
+            scanned += end - start
+            return before.search(text, start, end)
+
+    monkeypatch.setattr(deduction, "_BEFORE", Counted())
+    declaration = "template <typename T> struct Pair { Pair(T a, T b) {} };\n"
+    space = " /*" + "x" * 512 + "*/\n\t"
+    qualified = "".join(f"obj{i}::{space}Pair(2, 3);\n" for i in range(32))
+    source = declaration + "void f() { " + qualified + "Pair p(1, 2); }"
+    found = deduction.write_deduced_class_arguments(MetalPreprocessor(), source)
+    assert found == source.replace("Pair p", "Pair<int> p")
+    assert 0 < scanned <= len(source)
+
+
+def test_qualified_names_and_keyword_suffixes_around_deduced_classes():
+    from crosstl.backend.Metal.class_argument_deduction import (
+        write_deduced_class_arguments,
+    )
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    decl = "template <typename T> struct Pair { Pair(T a, T b) {} };\n"
+    prefixes = (
+        "struct",
+        "class",
+        "union",
+        "enum",
+        "typename",
+        "template",
+        "n::",
+        "p->",
+        "v.",
+        "~",
+    )
+    skip = "".join(f"{prefix} /* note */\n\tPair(2, 3);\n" for prefix in prefixes)
+    calls = "mytypename Pair(1, 2); Pair a(3, 4); Pair b(0.5f, 1.0f);"
+    body = decl + "void f() {\n" + skip
+    result = write_deduced_class_arguments(MetalPreprocessor(), body + calls + "\n}")
+    assert (
+        result
+        == body
+        + "mytypename Pair<int>(1, 2); Pair<int> a(3, 4); Pair<float> b(0.5f, 1.0f);\n}"
+    )

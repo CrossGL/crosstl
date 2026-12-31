@@ -24,6 +24,7 @@ from copy import deepcopy
 from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import (
     GRAPHICS_ARGUMENT_ANNOTATION,
+    GRAPHICS_ENTRIES_ANNOTATION,
     entry_argument_owners,
     rename_module_references,
     rename_references,
@@ -34,6 +35,7 @@ from .stage_utils import declaration_signature, structural_signature
 __all__ = [
     "EntryResources",
     "entry_pipelines",
+    "resource_signature",
     "resources_meet",
     "resources_of_different_entries",
     "separate_entry_resources",
@@ -135,7 +137,8 @@ def entry_pipelines(entries):
         yield entry, pipeline
 
 
-def _resource_signature(node):
+def resource_signature(node):
+    """What two declarations of one resource, in different entry points, have in common."""
     # Memory qualifiers can live on the parameter itself, outside its type and binding
     # attributes. Two kernels can use the same slot and name with different access rules.
     return declaration_signature(node), structural_signature(
@@ -153,7 +156,7 @@ def _module_signatures(ast) -> dict:
         for node in getattr(ast, field, None) or []:
             names[getattr(node, "name", None)] = None
     for variable in getattr(ast, "global_variables", None) or []:
-        names[getattr(variable, "name", None)] = _resource_signature(variable)
+        names[getattr(variable, "name", None)] = resource_signature(variable)
     return names
 
 
@@ -205,7 +208,7 @@ def _clashes(ast, bound):
     declared = _module_signatures(ast) if bound else {}
     for resource in bound:
         node = resource[-1]
-        signature = _resource_signature(node)
+        signature = resource_signature(node)
         if declared.setdefault(node.name, signature) != signature:
             yield resource
 
@@ -240,6 +243,17 @@ def separate_entry_resources(ast, entries=None, is_resource=None):
     for _pipeline, _entry, _helpers, node in bound:
         resources.annotate(node)
         node.add_annotation(_ENTRIES_ANNOTATION, frozenset(entry_points[node.name]))
+    for node in (*(getattr(ast, "global_variables", None) or []), *blocks):
+        names = _annotation(node, GRAPHICS_ENTRIES_ANNOTATION)
+        if names and entries:
+            node.add_annotation(
+                _ENTRIES_ANNOTATION,
+                frozenset(
+                    id(stage.entry_point)
+                    for _stage_name, stage in entries(ast)
+                    if getattr(stage.entry_point, "name", None) in names
+                ),
+            )
     return ast, resources
 
 

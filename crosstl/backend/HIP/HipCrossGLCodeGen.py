@@ -1938,7 +1938,7 @@ class HipToCrossGLConverter(
                 f"{partner} : WaveGetLaneIndex()))"
             )
 
-        if function_name == "__ballot":
+        if function_name in {"__ballot", "__ballot64"}:
             if len(args) != 1 or not is_repeatable(args[0]):
                 return self.format_unsupported_hip_warp_intrinsic(function_name, args)
             return ballot_mask(self.format_wave_predicate(args[0]))

@@ -70,6 +70,7 @@ def write_bool_number_conversions(program, target) -> int:
         return 0
     if target in _TARGETS:
         walker = _BoolNumberConversions(program)
+        walker.run_constants()
     elif target in _OPERAND_TARGETS:
         walker = _OperandConversions(program)
         walker.keeps_bool_min_max = target in _BOOL_MIN_MAX_TARGETS
@@ -81,6 +82,10 @@ def write_bool_number_conversions(program, target) -> int:
             walker.paired = _ARITHMETIC | _RELATIONAL
             # slangc computes ``!v`` of an integer vector as ``~v``.
             walker.converts_negated_vectors = True
+            # ``FLAG || COUNT`` of specialization constants is no constant for slangc, ``FLAG || bool(COUNT)`` is.
+            walker.converts_truth_values = True
+            walker.run_constants()
+            walker.converts_truth_values = False
     else:
         return 0
     walker.run_program()
@@ -112,6 +117,16 @@ class _OperandConversions(ScopedWalker):
         # The HLSL generator gives ``flag + narrow`` the type of its left side.
         self.converts_mixed = False
         self.converts_negated_vectors = False
+        self.converts_truth_values = False
+
+    def run_constants(self):
+        """Convert inside the values of the program's constants and other module variables."""
+        for constant in getattr(self.program, "constants", None) or []:
+            if isinstance(constant, A.ConstantNode):
+                self._walk(constant)
+        for variable in getattr(self.program, "global_variables", None) or []:
+            if getattr(variable, "initial_value", None) is not None:
+                self._walk(variable)
 
     def visit(self, node):
         if isinstance(node, A.ArrayAccessNode):
@@ -128,10 +143,25 @@ class _OperandConversions(ScopedWalker):
                 self._number(node, "right", types[0])
         elif isinstance(node, A.FunctionCallNode):
             self._builtin_arguments(node)
+        elif self.converts_truth_values and self._takes_truth_values(node):
+            pass
         elif self.converts_negated_vectors and isinstance(node, A.UnaryOpNode):
             value = self.scope.infer(node.operand) if node.op == "!" else None
             if value is not None and value.lanes > 1:
                 self._condition(node, "operand")
+
+    def _takes_truth_values(self, node):
+        """Convert the operands of a logical operator, ``!`` or ``?:``; whether ``node`` is one."""
+        if isinstance(node, A.BinaryOpNode) and node.op in _LOGICAL:
+            self._condition(node, "left")
+            self._condition(node, "right")
+        elif isinstance(node, A.UnaryOpNode) and node.op == "!":
+            self._condition(node, "operand")
+        elif isinstance(node, A.TernaryOpNode):
+            self._condition(node, "condition")
+        else:
+            return False
+        return True
 
     def _selector(self, node):
         """``switch (flag) { case true: }`` switches on ``int(flag)`` with ``case 1``."""
@@ -219,6 +249,8 @@ class _BoolNumberConversions(_OperandConversions):
             self.scope.declare(node.name, node.var_type)
             return
         super()._walk(node)
+        if isinstance(node, A.ConstantNode):
+            self._store(node, "value", type_from_node(node.const_type))
 
     def visit(self, node):
         # Children are visited first, so an operand's own conversions are in place when its type is read.

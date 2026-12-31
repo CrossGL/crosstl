@@ -1824,6 +1824,12 @@ test, not evidence that the entire quantization or MLX suite passes.
 python -m demos.integrations.mlx.portable_host.verify_upstream_quantization --mlx-root mlx-upstream --packages host-packages --reductions reduction-packages --output-dir upstream-quantization-evidence
 ```
 
+Each run picks one fresh 64-bit MLX seed for both workers. To replay a failure,
+append `--seed N` to the command above, using the seed printed in the log or
+saved in `inputs.json`. Use a new output directory and the same packages.
+Both worker results must report that seed. Each backend still computes its
+own normal samples and runs every upstream assertion.
+
 ## Row Reductions
 
 The row package family implements the same numeric and Boolean operations for

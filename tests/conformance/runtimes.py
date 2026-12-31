@@ -452,6 +452,17 @@ def execute(prepared, jobs, root, *, timeout=60):
     worker = ["-m", "tests.conformance.worker"]
     if prepared.mode == "host":
         env = {**os.environ, **dict(prepared.env), "PYTHONPATH": str(REPOSITORY)}
+        if (
+            sys.platform == "linux"
+            and prepared.runtime == "vulkan-lavapipe"
+            and prepared.target == "spirv"
+            and timeout == 60
+            and isinstance(jobs, (list, tuple))
+            and len(jobs) > 1
+        ):
+            from . import vulkan_batch
+
+            return vulkan_batch.execute(jobs, env, timeout)
         outcomes = []
         for job in jobs:
             process = run([sys.executable, *worker, job], timeout=timeout, env=env)

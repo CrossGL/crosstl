@@ -122,6 +122,15 @@ def test_pocl_high_bit_tie_detects_an_exclusive_comparison(monkeypatch):
 @pytest.mark.skipif(
     not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
 )
+def test_pocl_vector_comparison_detects_swapped_components(monkeypatch):
+    from .test_comparison_readbacks import _check_vector_comparison
+
+    _check_vector_comparison(monkeypatch, "opencl", host)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
+)
 def test_pocl_compares_outputs_and_protects_input_storage():
     different = SOURCE.replace("+ 1;", "+ 2;")
     partial = SOURCE.replace(WRITE, "if (i != 0u) " + WRITE)

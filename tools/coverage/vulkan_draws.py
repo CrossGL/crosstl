@@ -228,7 +228,7 @@ def _sample_pixels(name: str):
                 yield (*uv, value, 1)
 
 
-def expected(name: str, language: str = ""):
+def expected(name: str, language: str = "", *, input_points=3, single_first=False):
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
@@ -249,7 +249,7 @@ def expected(name: str, language: str = ""):
         from tests.conformance import vulkan_patches
 
         words = vulkan_patches.control_expected(
-            patch_vertices=name == vulkan_control.VERTICES
+            patch_vertices=name == vulkan_control.VERTICES, input_points=input_points
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_tessellation.PROBES:
@@ -260,6 +260,7 @@ def expected(name: str, language: str = ""):
             levels=name == "tessellation-level-input",
             clockwise=name == "tessellation-winding-cw",
             points=name == vulkan_tessellation.POINTS,
+            single_first=single_first,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_geometry.TOPOLOGIES:
@@ -829,6 +830,7 @@ def _module(
     profile: str,
     origin: str = "",
     scalar: bool = False,
+    input_points: int = 3,
 ):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
     from tests.conformance import validators as checks
@@ -897,7 +899,9 @@ def _module(
         # Explicit source location zero maps to TEXCOORD0. A named
         # DirectX position or the template's default attribute uses POSITION.
         semantic = (
-            "TEXCOORD" if origin in ("glsl", "spirv", "rust", "wgsl") else "POSITION"
+            "TEXCOORD"
+            if origin in ("glsl", "gles", "spirv", "rust", "wgsl")
+            else "POSITION"
         )
         if [item for item in semantics if not item.startswith("SV_")] not in (
             [semantic],
@@ -968,7 +972,9 @@ def _module(
         elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
         elif name in vulkan_control.PROBES:
-            symbol = vulkan_control.entry(assembly, name, language)
+            symbol = vulkan_control.entry(
+                assembly, name, language, supplied=input_points
+            )
         elif geometry_probe:
             symbol = vulkan_geometry.entry(assembly, name, language)
         elif vertex:
@@ -1058,6 +1064,9 @@ def _readback(
     language="",
     mode_kept=True,
     reference=None,
+    *,
+    input_points=3,
+    single_first=False,
 ):
     import numpy as np
 
@@ -1069,7 +1078,9 @@ def _readback(
         return dict(outcome="harness-error", message="wrong Vulkan device")
     path = job.parent / "pixels.bin"
     data = path.read_bytes() if path.is_file() else b""
-    inputs = expected(name, language)
+    inputs = expected(
+        name, language, input_points=input_points, single_first=single_first
+    )
     stencil = name == "stencil-export"
     if len(data) != (256 + 16 if stencil else inputs.nbytes):
         return dict(outcome="harness-error", message="incomplete fragment readback")
@@ -1171,6 +1182,37 @@ def _variant(name):
     return "fixed"
 
 
+def _draw_pairs(items):
+    for index, row in items:
+        key = f"{index:05d}"
+        yield key, row, row.sources, False
+        if row.feature.name == vulkan_tessellation.ISOLINES:
+            # Drawing both lines on every patch hides a shader that exchanges
+            # their coordinates. Vary the first patch on a second draw with
+            # the very same evaluation module and a fresh attachment.
+            yield "visible-" + key, row, row.sources, True
+
+
+def _join_control(index, records, outputs, description):
+    """Require two verified references and compare every word from both draws."""
+    import numpy as np
+
+    for side in ("native", "translated"):
+        key = f"{index:05d}-{side}"
+        if records[key]["outcome"] != "preserved":
+            continue
+        visible = "visible-" + key
+        control = records.get(visible)
+        if not control:
+            records[key] = dict(
+                outcome="unavailable", message=f"Missing {description} control"
+            )
+        elif control["outcome"] != "preserved":
+            records[key] = control
+        else:
+            outputs[key] = np.concatenate((outputs[key], outputs[visible]))
+
+
 def run(items, selection, root: Path):
     """Return separate draw records. Only immutable compiled modules may be reused."""
     from tests.conformance import runner, runtimes, vulkan_draw
@@ -1239,12 +1281,13 @@ def run(items, selection, root: Path):
             vulkan_draw.capture_geometry(block_members=count, extra=extra),
         )
 
-    for i, row in items:
+    for key_prefix, row, sources, visible in _draw_pairs(items):
         name = row.feature.name
         capture = name in vulkan_vertices.PROBES
         topology = vulkan_geometry.TOPOLOGIES.get(name)
         evaluation = name in vulkan_tessellation.PROBES
         control_probe = name in vulkan_control.PROBES
+        input_points = vulkan_control.input_points(row) if control_probe else 3
         mesh = name in vulkan_mesh.PROBES
         source = row.feature.language
         scalar = name in vulkan_interpolants.NAMES and vulkan_interpolants.scalar(
@@ -1252,9 +1295,9 @@ def run(items, selection, root: Path):
         )
         variant = ("scalar-" if scalar else "") + _variant(name)
         for side, language, text in zip(
-            ("native", "translated"), (source, row.into or source), row.sources
+            ("native", "translated"), (source, row.into or source), sources
         ):
-            label = f"{i:05d}-{side}"
+            label = f"{key_prefix}-{side}"
             origin = source
             # The CrossGL domain template retains the POSITION input.
             if side == "translated" and row.direction == "output" and not evaluation:
@@ -1307,6 +1350,7 @@ def run(items, selection, root: Path):
                     profile,
                     origin if capture or topology or evaluation or mesh else "",
                     scalar,
+                    input_points,
                 )
                 if key not in modules:
                     modules[key] = _module(root / f"module-{len(modules)}", *key)
@@ -1332,9 +1376,14 @@ def run(items, selection, root: Path):
                 hull = language in ("hlsl", "slang") or domain == "isolines"
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
                 if not reason:
+                    control_kind = "hull" if hull else "control"
+                    if visible:
+                        control_kind = "single-line"
                     control, reason = patch_fixture(
-                        f"{domain}-hull.tesc" if hull else f"{domain}-control.tesc",
-                        vulkan_patches.control(hull_modes=hull, domain=domain),
+                        f"{domain}-{control_kind}.tesc",
+                        vulkan_patches.control(
+                            hull_modes=hull, domain=domain, single_first=visible
+                        ),
                     )
                 if not reason:
                     count = module.block_members
@@ -1354,7 +1403,7 @@ def run(items, selection, root: Path):
             }
             if module is None:
                 if side == "native":
-                    records[f"{i:05d}-translated"] = {"outcome": "unavailable"}
+                    records[f"{key_prefix}-translated"] = {"outcome": "unavailable"}
                     break
                 continue
             if evaluation:
@@ -1371,7 +1420,9 @@ def run(items, selection, root: Path):
                     )
                 options["mesh"] = module.binary
             elif control_probe:
-                fragment, route = helper, "control"
+                fragment, route = helper, (
+                    "control-32" if input_points == 32 else "control"
+                )
             elif capture:
                 vertex, fragment = module.binary, helper
                 route = vulkan_vertices.route(name)
@@ -1395,10 +1446,16 @@ def run(items, selection, root: Path):
                 **options,
             )
             # Both halves must retain the source overload's component count.
-            jobs[job] = (label, name, source, module.mode_kept)
+            jobs[job] = (
+                label,
+                name,
+                source,
+                module.mode_kept,
+                input_points,
+            )
     if jobs:
         for path, result in zip(jobs, runtimes.execute(device, list(jobs), root)):
-            label, name, language, mode_kept = jobs[path]
+            label, name, language, mode_kept, input_points = jobs[path]
             records[label].update(
                 _readback(
                     path,
@@ -1410,8 +1467,13 @@ def run(items, selection, root: Path):
                     language,
                     mode_kept,
                     reference=references.get(label),
+                    single_first=label.startswith("visible-"),
+                    input_points=input_points,
                 )
             )
+    for i, row in items:
+        if row.feature.name == vulkan_tessellation.ISOLINES:
+            _join_control(i, records, outputs, "single-line patch")
     found = {
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items

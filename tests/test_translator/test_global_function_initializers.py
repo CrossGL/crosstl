@@ -79,6 +79,44 @@ def test_targets_that_run_such_an_initializer_keep_it(tmp_path, target):
     assert re.search(r"float first\w* = start\(1\);", code), code
 
 
+def _vector_globals(name):
+    components = ", ".join(str(i + 3) for i in range(int(name[-1])))
+    return f"""#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Results {{ uint outp[]; }};
+{name} load_pair() {{ return {name}({components}); }}
+{name} pair = load_pair();
+uint sum_of_pair = uint(pair.x) + uint(pair.y);
+void main() {{ outp[0] = sum_of_pair; }}
+"""
+
+
+@pytest.mark.parametrize(
+    "name", ["f16vec2", "f16vec3", "f16vec4", "i16vec2", "u16vec2"]
+)
+def test_explicit_width_vector_and_dependent_global_run_in_order(tmp_path, name):
+    path = tmp_path / "globals.comp"
+    path.write_text(_vector_globals(name))
+    code = crosstl.translate(str(path), backend="directx", format_output=False)
+    body = code.split("set_global_values() {", 1)[1].split("}", 1)[0]
+    assert re.findall(r"^\s*(\w+) = ", body, re.M) == ["pair", "sum_of_pair"]
+    assert "set_global_values();" in code.split("void CSMain()", 1)[1]
+
+
+def test_half_vector_initializer_sets_the_value_used_by_the_next_global(tmp_path):
+    guard = 0xC0DEF00D
+    (values,) = kernel_values(
+        tmp_path,
+        _vector_globals("f16vec2"),
+        "directx",
+        [("I", [0, guard])],
+        1,
+        suffix=".comp",
+    )
+    assert values == [7, guard]
+
+
 def test_a_constant_initializer_stays(tmp_path):
     source = COMPUTE.replace("start(1)", "2.0")
     code = _translate(tmp_path, source, "directx")

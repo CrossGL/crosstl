@@ -21,6 +21,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .overload_ranks import null_pointer_constant
 from .parameter_defaults import parameter_default
 from .std_array_types import array_parts
 
@@ -252,6 +253,19 @@ class RecordTypes:
             else None
         )
 
+    def is_mutable(self, record, name):
+        """Whether the member ``name`` of ``record`` is ``mutable``, so that a constant object can change it."""
+        for member in getattr(self.records.get(record), "members", None) or []:
+            if not isinstance(member, VariableNode):
+                continue
+            if str(member.name) == name:
+                return "mutable" in (member.qualifiers or ())
+            if str(member.name).startswith(ANONYMOUS_PREFIXES) and name in (
+                self.fields.get(held := self.record_of(member.vtype), ())
+            ):
+                return self.is_mutable(held, name)
+        return False
+
     def scope(self, function, owner=None):
         """The types of the names that the body of ``function`` can use, a member function's of ``owner`` too."""
         scope = {**self.globals, **self.fields.get(owner, {})}
@@ -322,7 +336,12 @@ class RecordTypes:
         if isinstance(node, ArrayAccessNode):
             return self.element(self.type_of(node.array, scope))
         if isinstance(node, TernaryOpNode):
-            return self.type_of(node.true_expr, scope)
+            left = self.type_of(node.true_expr, scope)
+            if null_pointer_constant(node.true_expr, left):
+                right = self.type_of(node.false_expr, scope)
+                if right and (right.endswith("*") or _ARRAY_SUFFIX.search(right)):
+                    return right
+            return left
         if isinstance(node, AssignmentNode):
             return self.type_of(node.left, scope)
         if isinstance(node, PostfixOpNode):
@@ -347,6 +366,8 @@ class RecordTypes:
         return None
 
     def _name_type(self, text, scope):
+        if text == "nullptr":
+            return "std::nullptr_t"
         number = _FLOAT.fullmatch(text)
         if number is not None:
             return "float" if number["suffix"] else "double"

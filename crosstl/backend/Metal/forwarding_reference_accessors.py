@@ -75,6 +75,41 @@ def forwarded_storage_expression(
     return storage
 
 
+def reads_through_value_method(
+    preprocessor: Any,
+    struct: Any,
+    name: str,
+    code: str,
+    arg_open: int,
+    receiver_is_const: bool | None,
+) -> bool:
+    """Whether the call at ``arg_open`` on a constant ``struct`` runs a ``const`` method that returns a value.
+
+    ``thread float& at(int i) thread`` takes no constant object, and its twin ``float at(int i) const`` does.
+    """
+
+    if receiver_is_const is not True:
+        return False
+    close = preprocessor._find_matching_delimiter(code, arg_open, "(", ")")
+    if close is None:
+        return False
+    count = sum(
+        1
+        for argument in preprocessor._split_top_level_commas(code[arg_open + 1 : close])
+        if argument.strip()
+    )
+    taking = [
+        method
+        for method in struct.methods
+        if method.name == name
+        and method.is_const
+        and preprocessor._method_accepts_arguments(method, count)
+    ]
+    return bool(taking) and not any(
+        preprocessor._method_returns_lvalue_reference(method) for method in taking
+    )
+
+
 _IF_CONSTEXPR_HEAD_RE = re.compile(r"if\s+constexpr\s*\(")
 _MAX_BRANCH_FOLDS = 16
 

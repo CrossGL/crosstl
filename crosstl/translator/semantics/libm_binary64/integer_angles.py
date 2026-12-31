@@ -77,10 +77,7 @@ def _reduction():
         "    int jv = e0 > 3 ? int(uint(e0 - 3) / 24u) : 0;",
         "    int q0 = e0 - int(24u * uint(jv + 1));",
     ]
-    for m in range(columns + 3):
-        lines.append(
-            f"    uint64_t g{m} = uint64_t({trig._TWO_OVER_PI_CHUNK}(jv + {m} - 2));"
-        )
+    lines.extend(trig._chunk_loads("uint64_t"))
     # The three terms and incoming carry need at most 50 bits. Distill
     # the low 24 bits first. Leave the top column in z.
     lines.append("    uint64_t z = uint64_t(0u);")

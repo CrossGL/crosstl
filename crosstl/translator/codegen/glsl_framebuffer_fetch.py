@@ -20,6 +20,8 @@ its macro and compiles the first, for which the host binds nothing; every other 
     #endif
     layout(location = 0) CROSSGL_COLOR_OUTPUT vec4 lighting;
 
+An output with fewer components, as in ``float depth``, is read as ``vec4(depth, 0, 0, 1)``.
+
 An attachment the shader reads but does not write gets an ``inout`` output of its own. OpenGL leaves an attachment without
 a written output undefined, unlike Metal, so the host turns its colour writes off (``glColorMaski``), with either form;
 drivers do drop a write that stores the value just read. OpenGL ES has no texture barrier, so GLSL ES output requires the extension.
@@ -59,6 +61,23 @@ def _outputs(code):
     return found
 
 
+def _as_vector(name, written, vector, code, fetch):
+    """The output ``name`` of type ``written`` as the ``vector`` that ``fetch`` gives, or ``None``.
+
+    An output with fewer components holds only these, so every read has to select among them.
+    """
+    if written == vector:
+        return name
+    scalar = {"vec4": "float", "ivec4": "int", "uvec4": "uint"}[vector]
+    size = {scalar: 1, f"{vector[:-1]}2": 2, f"{vector[:-1]}3": 3}.get(written)
+    if size is None:
+        return None
+    reads = re.findall(rf"{re.escape(fetch)}(?:\.([xyzw]+)\b)?", code)
+    if not all(selected and set(selected) <= set("xyzw"[:size]) for selected in reads):
+        return None
+    return f"{vector}({', '.join([name, *'0' * (3 - size), '1'])})"
+
+
 def write_framebuffer_fetch(codegen, ast, code):
     """``code`` with its colour attachment reads written for drivers with and without framebuffer fetch."""
     inputs = (getattr(ast, "annotations", None) or {}).get(ANNOTATION)
@@ -83,8 +102,13 @@ def write_framebuffer_fetch(codegen, ast, code):
             own = f"layout(location = {location}) inout {vector} {texture};\n"
         else:
             written = output.group("type")
-            place, own = output.group("name"), ""
-            if output.group("array") or written != vector:
+            name, own = output.group("name"), ""
+            place = (
+                None
+                if output.group("array")
+                else _as_vector(name, written, vector, code, fetch)
+            )
+            if place is None:
                 codegen.refuse_lowering(
                     f"colour attachment {location} is read as {vector} and written as {written}"
                     f"{output.group('array') or ''}; an inout fragment output has one type"
@@ -92,7 +116,7 @@ def write_framebuffer_fetch(codegen, ast, code):
                 return code
             code = code.replace(
                 output.group(),
-                f"{output.group('head')}{_OUTPUT} {written} {place};",
+                f"{output.group('head')}{_OUTPUT} {written} {name};",
             )
         fetched.append(f"#define {read} {place}")
         sampled.append(f"#define {read} {fetch}")

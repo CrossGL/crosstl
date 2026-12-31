@@ -5,7 +5,7 @@ import struct
 import pytest
 
 import crosstl
-from tests.kernel_value_helpers import VALUE_TARGETS, run_code
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values, run_code
 
 CUDA = """
 extern "C" __global__ void read_bits(const unsigned int* src, unsigned int* dst) {
@@ -37,11 +37,13 @@ void main() {
     dst[5u*i+5u] = count;
 }
 """
-SOURCES = {
-    ".cu": "#include <cuda_fp16.h>\n" + CUDA,
-    ".hip": "#include <hip/hip_runtime.h>\n#include <hip/hip_fp16.h>\n" + CUDA,
-    ".comp": GLSL,
+INCLUDES = {
+    ".cu": "#include <cuda_fp16.h>\n",
+    ".hip": "#include <hip/hip_runtime.h>\n#include <hip/hip_fp16.h>\n",
 }
+SOURCES = {suffix: include + CUDA for suffix, include in INCLUDES.items()}
+SOURCES[".comp"] = GLSL
+TARGETS = ("vulkan", "wgsl", "opengl", "directx", "slang")
 
 
 def translate(tmp_path, target, suffix):
@@ -53,15 +55,19 @@ def translate(tmp_path, target, suffix):
     )
 
 
-@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
+@pytest.mark.parametrize("target", (*TARGETS, "metal"))
 @pytest.mark.parametrize("suffix", SOURCES)
 def test_bit_casts_do_not_pack_numeric_values(tmp_path, target, suffix):
     code = translate(tmp_path, target, suffix)
     assert "packhalf2x16" not in code.lower()
     assert "pack2x16float" not in code.lower()
+    if target == "metal":
+        assert "as_type<ushort>" in code and "as_type<half>" in code
+    if target == "directx":
+        assert "asuint16(" in code and "asfloat16(" in code
 
 
-@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
+@pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize("suffix", SOURCES)
 def test_half_bit_patterns_and_signed_extension(tmp_path, target, suffix):
     code = translate(tmp_path, target, suffix)
@@ -85,7 +91,7 @@ def test_half_bit_patterns_and_signed_extension(tmp_path, target, suffix):
     assert output == expected
 
 
-@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
+@pytest.mark.parametrize("target", TARGETS)
 def test_half_casts_in_global_initializers_and_a_user_function(tmp_path, target):
     source = HEADER.replace("local_size_x = 64", "local_size_x = 1") + """
 float16_t sample_value = uint16BitsToHalf(uint16_t(0x7c91u));
@@ -107,7 +113,7 @@ void main() {
     assert output == [0x7C91, 0xFE917C91, 0xABCD]
 
 
-@pytest.mark.parametrize("target", ["wgsl", "vulkan"])
+@pytest.mark.parametrize("target", TARGETS)
 def test_shader_constants_can_depend_on_the_same_half_cast(tmp_path, target):
     path = tmp_path / "constants.cgl"
     path.write_text(
@@ -130,3 +136,45 @@ def test_shader_constants_can_depend_on_the_same_half_cast(tmp_path, target):
     code = crosstl.translate(str(path), backend=target, format_output=False)
     (output,) = run_code(tmp_path, VALUE_TARGETS[target], code, [("I", [0] * 3)], 1)
     assert output == [0x7C91, 0xFE91, 0xFE917C91]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "slang"])
+@pytest.mark.parametrize("suffix", INCLUDES)
+def test_numeric_rounding_precedes_the_half_bit_cast(tmp_path, target, suffix):
+    source = INCLUDES[suffix] + """
+extern "C" __global__ void round_then_read(const unsigned int* src, unsigned int* dst) {
+    unsigned int i = blockDim.x * blockIdx.x + threadIdx.x;
+    __half h = __float2half_rn(__uint_as_float(src[i]));
+    dst[i] = (unsigned int)__half_as_ushort(h);
+}
+"""
+    # Signed zeros, subnormal and normal boundaries, ties in both
+    # directions near one, and finite values on either side of overflow.
+    cases = [
+        (0, 0),
+        (0x80000000, 0x8000),
+        (0x33000000, 0),
+        (0x33000001, 1),
+        (0xB3000001, 0x8001),
+        (0x387FDFFF, 0x03FF),
+        (0x387FE000, 0x0400),
+        (0x3F801000, 0x3C00),
+        (0x3F801001, 0x3C01),
+        (0x3F803000, 0x3C02),
+        (0x477FEFFF, 0x7BFF),
+        (0x477FF000, 0x7C00),
+        (0x7F800000, 0x7C00),
+        (0xFF800000, 0xFC00),
+    ]
+    words, expected = map(list, zip(*cases))
+    inputs, output = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("I", words), ("I", [0xDECAFBAD] * len(words))],
+        len(words),
+        suffix=suffix,
+        source_options={"threadgroup_size": (1, 1, 1)},
+    )
+    assert inputs == words
+    assert output == expected

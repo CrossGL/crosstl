@@ -39,7 +39,8 @@ def test_a_vertex_shader_need_not_feed_each_fragment_shader(tmp_path, target, so
 
 
 def test_a_pair_of_shaders_has_to_match(tmp_path):
-    alone = SHADOWS.replace("Surface VSMesh(", "Surface mesh(")
+    start = SHADOWS.index("Surface VSMesh(")
+    alone = SHADOWS[:start] + SHADOWS[SHADOWS.index("Depth VSShadow(") :]
     with pytest.raises(CrossGLRefusal, match="Missing cross-stage interface output"):
         _translate(tmp_path, alone, "metal")
 

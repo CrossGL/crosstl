@@ -19,6 +19,7 @@ from ..namespaced_specializations import specialization_namespaces
 from ..return_type_enablers import return_type_enabler_condition
 from ..struct_head_specifiers import skip_struct_head_specifiers
 from ..text_scanners import next_template_head, trailing_name_start
+from ..variable_templates import expand_value_variable_templates
 from .support import (
     IDENTIFIER_RE,
     MLX_HOST_NAME_DECL_RE,
@@ -625,7 +626,9 @@ class MetalTemplateInstantiationMixin:
         )
         if not substitutions:
             return ""
-        materialized = self._replace_identifiers(template.source, substitutions)
+        materialized = expand_value_variable_templates(
+            self, self._replace_identifiers(template.source, substitutions)
+        )
         materialized = self._rename_injected_class_name(
             materialized,
             template.name,
@@ -656,7 +659,9 @@ class MetalTemplateInstantiationMixin:
     ) -> str:
         if not bindings:
             return ""
-        materialized = self._replace_identifiers(template.source, bindings)
+        materialized = expand_value_variable_templates(
+            self, self._replace_identifiers(template.source, bindings)
+        )
         materialized = self._rename_struct_definition(
             materialized,
             template.name,

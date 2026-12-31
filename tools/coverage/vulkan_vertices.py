@@ -31,6 +31,16 @@ _PER_VERTEX = ("Position", "PointSize", "ClipDistance", "CullDistance")
 _INT = (("OpTypeInt", ["32", "0"]), ("OpTypeInt", ["32", "1"]))
 
 
+# The worker keeps four distinct attributes. A nonzero base is
+# independent of the final vertex or instance that reaches each pixel.
+POSITIONS = (
+    (-0.75, 0.25, 0.5, 1.0),
+    (0.125, -0.375, 0.75, 1.5),
+    (0.5, 0.875, 0.25, 2.0),
+    (-0.25, -0.625, 1.0, 0.75),
+)
+
+
 def route(name: str) -> str:
     if name in PARAMETERS or name in EXTRA:
         return name
@@ -41,14 +51,7 @@ def expected(name: str):
     """Return four clip-space positions, optional scalar results and untouched pixels."""
     import numpy as np
 
-    # The worker keeps four distinct attributes. A nonzero base is
-    # independent of the final vertex or instance that reaches each pixel.
-    row = [
-        (-0.75, 0.25, 0.5, 1.0),
-        (0.125, -0.375, 0.75, 1.5),
-        (0.5, 0.875, 0.25, 2.0),
-        (-0.25, -0.625, 1.0, 0.75),
-    ]
+    row = list(POSITIONS)
     if name == "draw-index":
         # The indirect list shrinks from four vertices to one as DrawIndex rises.
         row.reverse()

@@ -431,7 +431,7 @@ def execute_vulkan_draw(job):
             raise ValueError(
                 "A patch draw needs a control shader, an evaluation shader and a geometry reader"
             )
-        routes = ("triangles", "quads", "isolines", "control")
+        routes = ("triangles", "quads", "isolines", "control", "control-32")
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
@@ -447,7 +447,9 @@ def execute_vulkan_draw(job):
     elif mesh is not None:
         mode, layers = mesh_routes[route]
     elif evaluation is not None:
-        mode = "--control-triangles" if route == "control" else "--evaluate-" + route
+        mode = {"control": "--control-triangles", "control-32": "--control-32"}.get(
+            route, "--evaluate-" + route
+        )
     elif route:
         mode, layers = fragment_routes[route]
     elif reader is not None:

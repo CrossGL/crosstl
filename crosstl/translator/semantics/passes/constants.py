@@ -67,7 +67,8 @@ def run(program, report, entry_point=None) -> None:
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
     # The definitions of library functions depend on the types of their operands.
-    if resolve_type_aliases(program, report.target):
+    # Earlier passes may move an alias, but do not introduce any.
+    if report.may_use(("typedef",)) and resolve_type_aliases(program, report.target):
         # The sizes of operands with a named type are known now.
         lower_lane_bit_casts(program, report.target)
     keep_written_field_order(program, report.target)

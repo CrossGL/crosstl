@@ -17,8 +17,11 @@ from .enum_utils import generic_type_parts
 from .precise_dataflow import declaration_is_precise
 from .spirv_conservative_depth import record_depth_layout
 from .spirv_constant_folding import spirv_computable_initializer
+from .spirv_entry_bindings import entry_buffer_table_bindings
 from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
 from .spirv_hlsl_registers import (
+    is_displaced_argument,
+    place_displaced_arguments,
     reserve_exact_binding,
     reserve_hlsl_descriptor_slots,
 )
@@ -344,6 +347,7 @@ class SpirvGlobalDeclarationMixin:
             hlsl_slot = self.entry_descriptor_slots.get(getattr(node, "name", None))
         if hlsl_slot is not None:
             self.used_resource_bindings.add(hlsl_slot)
+            self.pipeline_slots.record(hlsl_slot, node)
             return hlsl_slot
         descriptor_set = self.resource_descriptor_set(node)
         explicit_binding = self.explicit_descriptor_binding(node)
@@ -357,7 +361,7 @@ class SpirvGlobalDeclarationMixin:
             scope = spirv_entry_scope(node)
             claims = self.binding_occupants.get(key)
             if claims and not any(
-                spirv_entry_scopes_meet(claimed, scope)
+                spirv_entry_scopes_meet(self, claimed, scope, node)
                 for _half, _id, claimed in claims
             ):
                 # Every other declaration at this slot belongs to entries that never see this one.
@@ -385,8 +389,15 @@ class SpirvGlobalDeclarationMixin:
         if memory in self.aliased_slots:
             self.aliased_buffer_names.add(node.name)
             return self.aliased_slots[memory]
+        slot = self.pipeline_slots.shared(node)
+        if slot is not None and slot not in (
+            self.reserved_resource_bindings | self.used_resource_bindings
+        ):
+            self.used_resource_bindings.add(slot)
+            return slot
         binding = self.next_available_resource_binding(descriptor_set)
         self.used_resource_bindings.add((descriptor_set, binding))
+        self.pipeline_slots.record((descriptor_set, binding), node)
         if memory is not None:
             self.aliased_buffer_names.add(node.name)
             self.aliased_slots[memory] = (descriptor_set, binding)
@@ -405,12 +416,14 @@ class SpirvGlobalDeclarationMixin:
 
     def next_available_resource_binding(self, descriptor_set: int) -> int:
         binding = self.next_resource_bindings.get(descriptor_set, 0)
+        other_stages = self.pipeline_slots.others()
         while any(
             (descriptor_set, binding) in bindings
             for bindings in (
                 self.reserved_resource_bindings,
                 self.used_resource_bindings,
                 self.awaited_entry_bindings,
+                other_stages,
             )
         ):
             binding += 1
@@ -440,18 +453,18 @@ class SpirvGlobalDeclarationMixin:
         self.used_resource_bindings = set(used_resource_bindings)
 
     def reserve_explicit_resource_bindings(self, ast: ShaderNode):
+        displaced, holders = [], {}
         for node in self.global_descriptor_binding_nodes(ast):
             explicit_binding = self.explicit_descriptor_binding(node)
             if explicit_binding is None:
                 continue
 
-            descriptor_set = self.resource_descriptor_set(node)
-            reserve_exact_binding(
-                self,
-                (descriptor_set, explicit_binding),
-                node,
-                getattr(node, "name", "resource"),
-            )
+            key = (self.resource_descriptor_set(node), explicit_binding)
+            if is_displaced_argument(self, holders.get(key, ()), node):
+                displaced.append((key, node))
+                continue
+            holders.setdefault(key, []).append(node)
+            reserve_exact_binding(self, key, node, getattr(node, "name", "resource"))
         stage_of = {
             id(node): str(stage_name)
             for stage_name, stage in (getattr(ast, "stages", None) or {}).items()
@@ -463,6 +476,11 @@ class SpirvGlobalDeclarationMixin:
             skip=lambda node: is_push_constant_block(self, node),
             scope=lambda node: stage_of.get(id(node)),
         )
+        if displaced:
+            awaited = entry_buffer_table_bindings(self, ast)
+            self.hlsl_descriptor_slots.update(
+                place_displaced_arguments(self, displaced, awaited)
+            )
 
     def explicit_descriptor_binding(self, node: VariableNode) -> Optional[int]:
         binding = self.explicit_interface_integer_attribute(node, "binding")

@@ -15,7 +15,7 @@ number of arguments that a call in the file has::
     T blend(T a) { return blend<T, step>(a, step + 1); }
 
 The template itself loses its default values, so that one function is left for each number of arguments. Files in which
-every call writes all arguments, or all template arguments, keep their text.
+every call writes all arguments, or all template arguments apart from defaulted flags, keep their text.
 """
 
 from __future__ import annotations
@@ -50,6 +50,25 @@ class _DefaultedTemplate(NamedTuple):
         return next(
             (i for i, value in enumerate(self.defaults) if value is not None),
             len(self.defaults),
+        )
+
+    @property
+    def explicit_prefix(self) -> int:
+        """How many explicit template arguments let a call keep its defaults."""
+        # A trailing flag with a default needs no deduction unless it
+        # occurs in a function parameter, as N in array<T, N> does.
+        # Keep forwarding omitted types so the concrete overload can
+        # substitute them into the default expressions.
+        names = set(re.findall(r"[A-Za-z_]\w*", " ".join(self.declarations)))
+        return max(
+            (
+                i
+                for i, parameter in enumerate(self.template_parameters, 1)
+                if parameter.is_type_parameter
+                or parameter.default is None
+                or parameter.name in names
+            ),
+            default=1,
         )
 
 
@@ -176,7 +195,7 @@ def _call_argument_counts(
     longest: dict[str, int] = {}
     for template in templates:
         longest[template.name] = max(
-            longest.get(template.name, 0), len(template.template_parameters)
+            longest.get(template.name, 0), template.explicit_prefix
         )
     counts: dict[str, set[int]] = {name: set() for name in longest}
     deduced: dict[str, set[int]] = {name: set() for name in longest}

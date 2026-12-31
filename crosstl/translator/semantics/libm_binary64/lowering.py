@@ -34,6 +34,7 @@ import re
 
 from ... import ast as A
 from ...diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..builtin_definitions import PREFIX as BUILTIN_PREFIX
 from ..helpers import HELPER_MARK, is_helper
 from ..hub_types import HubType, call_name, iter_functions
 from ..rewrite import call, clone
@@ -244,6 +245,24 @@ class _Calls(ScopedWalker):
         self.needed = []
         self.count = 0
 
+    def pair_bessel_phase(self, function):
+        """Use one reduction for the two calls in the generated Bessel phase."""
+        if (
+            not is_helper(function)
+            or function.annotations[HELPER_MARK] == _MARK
+            or "sin" not in self.functions
+            or "cos" not in self.functions
+            or self.user_names.intersection(("sin", "cos"))
+        ):
+            return
+        # Both definitions have the same signature. Keep the name used by
+        # both orders and install only the paired kernel's dependencies.
+        phase = trig.BESSEL_PHASE
+        function.body = clone(_parsed(phase, False, self.integer_reduction).body)
+        function.annotations[HELPER_MARK] = _MARK
+        self.needed.extend(_dependencies(phase, self.integer_reduction)[:-1])
+        self.count += 2
+
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode):
             return
@@ -327,6 +346,9 @@ def lower_binary64_math(program, target, source=None, *, families=()) -> int:
             )
     user_names = set(existing)
     walker = _Calls(program, target, user_names, source, FP_IEEE in families)
+    phase = existing.get(BUILTIN_PREFIX + "bessel_phase")
+    if phase is not None:
+        walker.pair_bessel_phase(phase)
     walker.run_program()
     if not walker.count:
         return 0

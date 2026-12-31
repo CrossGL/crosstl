@@ -66,6 +66,7 @@ from ..overload_conversions import convert_overloaded_arguments
 from ..overloaded_functions import (
     rename_array_overloads,
     rename_enum_overloads,
+    rename_image_overloads,
     rename_overloaded_functions,
     rename_pointer_overloads,
     rename_reference_overloads,
@@ -203,6 +204,8 @@ def run(program, report, entry_point=None) -> None:
     lower_struct_methods(program, report.target)
     rename_pointer_overloads(program, report.target, report.source)
     rename_array_overloads(program, report.target, report.source)
+    if report.may_use_part("image", "rwtexture", "rasterizerorderedtexture"):
+        rename_image_overloads(program, report.target, report.source)
     pass_resources_beside_values(program, report.target)
     if report.may_use({"buffer_store"}):
         write_stored_values_as_assignments(program)
@@ -269,7 +272,7 @@ def run(program, report, entry_point=None) -> None:
         refuse_work_graph_nodes(program, report.target)
         check_work_graph_nodes(program, report.target)
     name_leading_type_arguments(program)
-    lower_bit_reinterpretations(program, report.target)
+    lower_bit_reinterpretations(program, report.target, report.source)
     lower_lane_bit_casts(program, report.target)
     if report.may_use({"printf", "opencl_printf"}) and write_debug_printf_values(
         program, report.source, report.target

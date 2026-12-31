@@ -40,6 +40,7 @@ from .generic_function_utils import (
     generic_function_value_arguments,
 )
 from .glsl_exact_lookups import glsl_call_names_resolving_to
+from .image_access_contracts import record_explicit_image_metadata
 from .opengl_values import OpenGLPrivatePointerParameterError
 
 
@@ -401,6 +402,35 @@ class OpenGLResourceSpecializationMixin:
             )
         return declarations
 
+    def glsl_entry_image_aliases(self, function):
+        """The storage images among the parameters of an entry point, which GLSL declares as globals.
+
+        A function parameter can't name the format of its image (GLSL 4.60 section 4.10), and glslang takes no image
+        with a format for one that is read. Each helper is therefore written for the image it is called with.
+        """
+        aliases = {}
+        for parameter in getattr(function, "parameters", None) or []:
+            declared = getattr(parameter, "param_type", None)
+            if isinstance(declared, ArrayType):
+                continue
+            name = parameter.name
+            image_type = self.map_resource_type_with_format(
+                self.resource_base_type(self.type_name_string(declared)), parameter
+            )
+            if self.is_storage_image_type(image_type):
+                image_format, access = record_explicit_image_metadata(
+                    name, parameter, self.attribute_value_to_string
+                )
+                aliases[name] = {
+                    "expression": self.glsl_module_identifier_name(name),
+                    "type": image_type,
+                    "format": image_format,
+                    "access": access,
+                    "specializable": True,
+                    "dynamic_parameters": [],
+                }
+        return aliases
+
     def glsl_resource_binding_info(self, arg, aliases):
         arg_name = self.expression_name(arg)
         is_array_access = isinstance(arg, ArrayAccessNode) or (
@@ -468,7 +498,7 @@ class OpenGLResourceSpecializationMixin:
         if isinstance(arg, str):
             return arg
         if hasattr(arg, "name") and isinstance(arg.name, str):
-            return arg.name
+            return self.glsl_module_identifier_name(arg.name)
         return None
 
     def glsl_resource_argument_dynamic_parameters(self, arg):

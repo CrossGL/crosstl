@@ -91,6 +91,16 @@ _VALUES = (
     A.ArrayAccessNode, A.ArrayLiteralNode, A.BinaryOpNode, A.CastNode, A.ConstructorNode, A.MemberAccessNode,
     A.SwizzleNode, A.TernaryOpNode, A.UnaryOpNode,
 )  # fmt: skip
+# These common nodes can contain writes, but neither write nor change
+# which invocations run their children. Keep the full check for subclasses.
+_NESTED_WRITES_ONLY = (
+    A.IdentifierNode,
+    A.BinaryOpNode,
+    A.ArrayAccessNode,
+    A.MemberAccessNode,
+    A.ExpressionStatementNode,
+    A.BlockNode,
+)
 
 
 class _Unproven(Exception):
@@ -505,6 +515,10 @@ class _Uniformity:
     def _visit(self, node, same):
         """Mark what ``node`` writes; ``same`` tells whether every invocation runs it equally often."""
         if node is None or isinstance(node, A.LiteralNode):
+            return
+        if type(node) in _NESTED_WRITES_ONLY:
+            for child in self._children(node):
+                self._visit(child, same)
             return
         if isinstance(node, A.VariableNode):
             if (
