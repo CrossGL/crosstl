@@ -1,4 +1,4 @@
-"""Capture one ES point per primitive with the Vulkan geometry fixture's input data."""
+"""Capture ES points per primitive with the Vulkan geometry fixture's input data."""
 
 import re
 
@@ -8,6 +8,7 @@ STAGE = "geometry"
 PROBES = gles_geometry.PROBES
 GROUPS = {
     "geometry": "ExecutionModel.Geometry",
+    vulkan_geometry.INSTANCED: "ExecutionMode.Invocations BuiltIn.InvocationId",
     "geometry-input-lines": "ExecutionMode.InputLines",
     "geometry-input-triangles": "ExecutionMode.Triangles",
     "geometry-input-lines-adjacency": "ExecutionMode.InputLinesAdjacency",
@@ -22,7 +23,18 @@ def expected(name):
     words = []
     for i, (x, y) in enumerate(((0, 2), (1, 0), (2, 3), (3, 1))):
         w = 2 << i
-        words.extend(((x * 0.5 - 0.75) * w, (y * 0.5 - 0.75) * w, (i + 1) * w / 8, w))
+        # The first invocation preserves the shared input, the second doubles
+        # every coordinate. Capture the two vectors separately in primitive order.
+        scales = (w // 2, w) if name == vulkan_geometry.INSTANCED else (w,)
+        for scale in scales:
+            words.extend(
+                (
+                    (x * 0.5 - 0.75) * scale,
+                    (y * 0.5 - 0.75) * scale,
+                    (i + 1) * scale / 8,
+                    scale,
+                )
+            )
     return np.asarray(words + [gles_feedback._GUARD] * 4, dtype="<f4").view("<u4")
 
 
@@ -46,7 +58,13 @@ def shape(source, name):
         if header.count(declaration) != 1:
             return False
         header = header.replace(declaration, "")
-    header = re.sub(rf"layout\({mode}(?:, invocations = 1)?\) in;", "", header, count=1)
+    instanced = name == vulkan_geometry.INSTANCED
+    if instanced:
+        mode = "points"
+    count = ", invocations = 2" if instanced else "(?:, invocations = 1)?"
+    header, matched = re.subn(rf"layout\({mode}{count}\) in;", "", header, count=1)
+    if not matched:
+        return False
     # HLSL and Slang emit a single-field temporary before the stream append.
     wrapped = "GeometryOut" in header
     variable = "in_position" if wrapped else "position"
@@ -65,12 +83,19 @@ def shape(source, name):
         if wrapped
         else r"gl_Position = ([^;]+);"
     )
+    local = instanced and statements.startswith("uint id = uint(gl_InvocationID); ")
+    if local:
+        statements = statements.removeprefix("uint id = uint(gl_InvocationID); ")
     match = re.fullmatch(
         write + r" EmitVertex\(\); EndPrimitive\(\); (?:return; )?}", statements
     )
     if not match:
         return False
     expr = re.sub(rf"\b{variable}\[[0-{width-1}]\]|\bvec4\b", "", match[1])
+    if instanced:
+        if local:
+            expr = re.sub(r"\b(?:id|[0-9]+u)\b", "", expr)
+        expr = re.sub(r"\b(?:float|int|uint|gl_InvocationID)\b", "", expr)
     return bool(re.fullmatch(r"[0-9 .(),*+\-]*", expr))
 
 
