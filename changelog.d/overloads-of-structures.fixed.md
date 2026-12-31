@@ -1,0 +1,1 @@
+An overloaded function that calls the overload of one of its structure's members, such as `put(A v)` calling `put(v.position)`, is no longer refused as recursive. OpenGL output no longer writes an endless loop where a function ends with a call of another overload, as in `void put(int v) { put(float(v)); }`.

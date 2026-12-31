@@ -11,7 +11,8 @@ length for 32-bit components, so a vector conversion is written out component by
 becomes ``%f, %f, %f`` over ``t.x``, ``t.y`` and ``t.z``, which prints the same text. A call with a vector value
 evaluates every value once, left to right, into ``auto`` locals first.
 
-The format must be a string literal, each conversion must have a value and every value a conversion; a ``*``
+The format must be a string literal, each conversion must have a value and every value a conversion. The last value may
+have more components than its conversion prints, as in ``printf("Position = %v3f", clip_position)``. A ``*``
 width or precision, a ``%s`` and a ``%n`` are refused, as Metal's compiler rejects them.
 """
 
@@ -24,6 +25,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 __all__ = [
     "METAL_DEBUG_PRINTF_FUNCTIONS",
     "MetalDebugPrintfError",
+    "metal_debug_printf_expression",
     "metal_debug_printf_statement",
     "uses_debug_printf",
 ]
@@ -137,7 +139,11 @@ def metal_debug_printf_statement(codegen, expression):
     for piece in pieces:
         if isinstance(piece, tuple) and piece[2] is not None:
             width = codegen.vector_value_width(codegen.expression_result_type(piece[1]))
-            if width is not None and width != piece[2]:
+            # Vulkan reads the values as one list of numbers and leaves out what no conversion prints.
+            longer = width is not None and width > piece[2]
+            if width not in {None, piece[2]} and not (
+                longer and piece[1] is arguments[-1]
+            ):
                 refuse(f"'%v{piece[2]}' prints a {width}-component value")
     hoisted = []
     rendered = {}
@@ -166,3 +172,14 @@ def metal_debug_printf_statement(codegen, expression):
     if not hoisted:
         return call
     return "\n".join(["{", *(f"    {line}" for line in hoisted), f"    {call}", "}"])
+
+
+def metal_debug_printf_expression(codegen, expression):
+    """The Metal call for a print whose value is not read, as in ``(printf("%d", x), 0)``, or ``None`` for another call."""
+    text = metal_debug_printf_statement(codegen, expression)
+    if text is not None and text.startswith("{"):
+        raise MetalDebugPrintfError(
+            "a print of a vector inside a larger expression has no Metal form; print it in a statement of its own",
+            source_location=getattr(expression, "source_location", None),
+        )
+    return text and text.removesuffix(";")

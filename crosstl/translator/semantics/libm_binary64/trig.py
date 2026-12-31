@@ -268,7 +268,9 @@ def _large_reduction():
         "    z = (z - x0) * $TWO24;",
         "    double x1 = double(int(z));",
         "    double x2 = (z - x1) * $TWO24;",
-        "    int jv = e0 > 3 ? int(double(e0 - 3) / 24.0) : 0;",
+        # Skip whole 24-bit chunks. In this branch e0 - 3 is in [1, 997],
+        # so the integer quotient is exactly the old truncated quotient.
+        "    int jv = e0 > 3 ? int(uint(e0 - 3) / 24u) : 0;",
         "    int q0 = e0 - int(24u * uint(jv + 1));",
     ]
     # g{m} = two_over_pi[jv + m - 2] for m = 0 .. columns + 2.

@@ -494,6 +494,14 @@ def _calls(text, name):
     return re.findall(rf"(?<![\w.]){name}\s*\(", text)
 
 
+def test_erfc_shares_the_tail_between_positive_and_negative_inputs():
+    from crosstl.translator.semantics.libm_binary64 import helper_program_source
+
+    source = helper_program_source([FUNCTIONS["erfc"][0]])
+    # One definition and one call, including after either saturation branch.
+    assert len(_calls(source, "cgl_rule_libm64_erfc_tail")) == 2
+
+
 @pytest.mark.parametrize("backend", ["opengl", "directx", "slang", "rust"])
 def test_cuda_binary64_math_calls_the_helpers(tmp_path, backend):
     code = translate(tmp_path, CUDA, backend, ".cu")
@@ -582,6 +590,20 @@ def test_trigonometric_tables_are_pi():
 def _words(value):
     raw = int(np.float64(value).view(np.uint64))
     return (raw >> 32, raw & 0xFFFFFFFF)
+
+
+def test_trigonometric_reduction_uses_integer_chunk_indices(tmp_path):
+    code = crossgl(tmp_path, "data[i] = sin(x) + cos(x);", "vulkan")
+    assert "OpUDiv" in code and "OpFDiv" not in code
+
+    # e0 is the unbiased exponent minus 23. Probe both sides of the
+    # initial e0 > 3 guard and every 24-bit step through the 2/pi table.
+    boundaries = np.ldexp(1.0, [27, *range(50, 1024, 24)])
+    values = libm64_accuracy._neighbours(boundaries, count=1)
+    operands = np.concatenate([values, -values])
+    for function in ("sin", "cos", "tan"):
+        worst, where = libm64_accuracy.max_error(function, operands)
+        assert worst < 1.0, (function, worst, where)
 
 
 def test_trigonometric_reduction_keeps_the_hardest_cancellations():

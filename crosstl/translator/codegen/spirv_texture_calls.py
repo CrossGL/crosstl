@@ -1050,10 +1050,13 @@ class SpirvTextureCallMixin:
         ):
             return self.default_value_for_type(result_type)
 
-        texel_types = {"int", "uint"}
-        if function_name == "imageAtomicExchange":
-            texel_types.add("float")
-        if component_type_name not in texel_types:
+        wide = component_type_name in {"int64_t", "uint64_t"}
+        exchanges = function_name == "imageAtomicExchange"
+        if not (
+            wide
+            or component_type_name in {"int", "uint"}
+            or (exchanges and component_type_name == "float")
+        ):
             self.refuse_lowering(f"{function_name} requires an integer storage image")
             return self.register_constant(0, self.register_primitive_type("uint"))
 
@@ -1103,6 +1106,8 @@ class SpirvTextureCallMixin:
             if comparator_id is None:
                 return self.default_value_for_type(result_type)
 
+        if wide:
+            self.require_capability("Int64Atomics")
         pointer_type = self.register_pointer_type(result_type, "Image")
         texel_pointer_id = self.get_id()
         self.emit(
@@ -1120,11 +1125,15 @@ class SpirvTextureCallMixin:
         }.get(function_name)
         if atomic_operation is None and function_name == "imageAtomicMin":
             atomic_operation = (
-                "OpAtomicSMin" if component_type_name == "int" else "OpAtomicUMin"
+                "OpAtomicSMin"
+                if component_type_name.startswith("int")
+                else "OpAtomicUMin"
             )
         if atomic_operation is None and function_name == "imageAtomicMax":
             atomic_operation = (
-                "OpAtomicSMax" if component_type_name == "int" else "OpAtomicUMax"
+                "OpAtomicSMax"
+                if component_type_name.startswith("int")
+                else "OpAtomicUMax"
             )
 
         scope = self.spirv_scope_constant("Device")

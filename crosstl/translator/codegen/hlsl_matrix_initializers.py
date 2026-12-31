@@ -4,37 +4,61 @@ GLSL 4.60 section 4.1.11 makes each element of a matrix initializer list one col
 list or a vector, as in ``mat2 m = {vec2(1.0, 0.0), vec2(0.0, x)}``. CrossGL also accepts a flat
 list of scalars, which fills the columns in order. Missing trailing elements are zero.
 
-HLSL constructors fill rows. Scalar literals can be written in row order. For other expressions,
+HLSL constructors fill rows. Scalars without side effects are written in row order. For others,
 ``transpose(float2x2(...))`` keeps the elements in evaluation order. A vector column is
 passed whole: an HLSL matrix constructor takes vectors and spreads their components.
 """
 
 from __future__ import annotations
 
-from ..ast import ArrayLiteralNode, LiteralNode, UnaryOpNode
+import re
 
-__all__ = ("hlsl_matrix_aggregate_initializer", "hlsl_matrix_components")
+from ..ast import ArrayLiteralNode
+from ..semantics.rewrite import is_pure
+from .gpu_device_globals import matching_parenthesis
+
+__all__ = (
+    "hlsl_matrix_aggregate_initializer",
+    "hlsl_matrix_components",
+    "without_double_transpose",
+)
+
+_DOUBLE = "transpose(transpose("
+_WHOLE_VALUE = re.compile(r"\w+(\(.*\))?", re.DOTALL)
 
 
-def _scalar_literal(node):
-    if isinstance(node, UnaryOpNode) and node.operator in ("+", "-"):
-        node = node.operand
-    return isinstance(node, LiteralNode) and isinstance(node.value, (int, float))
+def without_double_transpose(text, functions=()):
+    """``m`` for ``transpose(transpose(m))``, as in ``transpose`` of a matrix whose columns the program names.
+
+    ``functions`` are the names of the program's own functions."""
+    if not text.startswith(_DOUBLE) or "transpose" in functions:
+        return text
+    outer, inner = len("transpose"), len(_DOUBLE) - 1
+    if (
+        matching_parenthesis(text, outer) != len(text) - 1
+        or matching_parenthesis(text, inner) != len(text) - 2
+    ):
+        return text
+    value = text[inner + 1 : -2]
+    opening = value.find("(")
+    whole = _WHOLE_VALUE.fullmatch(value) and (
+        opening < 0 or matching_parenthesis(value, opening) == len(value) - 1
+    )
+    return value if whole else f"({value})"
 
 
-def _literal_column_or_scalar(node):
-    if isinstance(node, ArrayLiteralNode):
-        return all(_scalar_literal(element) for element in node.elements or ())
-    return _scalar_literal(node)
+def _is_pure(element):
+    if isinstance(element, ArrayLiteralNode):
+        return all(map(is_pure, element.elements or ()))
+    return is_pure(element)
 
 
 def hlsl_matrix_components(scalar, rows, columns, elements, rendered):
-    """Arrange literal components by row, including any trailing zero padding."""
-    # A transpose of a literal matrix can survive in unoptimized Slang SPIR-V.
-    # Only change the order when every element is a literal or a list of literals.
-    if len(rendered) == rows * columns and all(
-        _literal_column_or_scalar(element) for element in elements
-    ):
+    """Arrange the components by row, including any trailing zero padding.
+
+    They stay in the order of the columns, in a transposed matrix, when their evaluation has side effects.
+    """
+    if len(rendered) == rows * columns and all(map(_is_pure, elements)):
         by_row = (
             rendered[column * rows + row]
             for row in range(rows)

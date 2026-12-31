@@ -29,6 +29,10 @@ from .directx_values import (
 )
 from .generic_function_utils import numeric_trait_method_result_type
 from .hlsl_array_list_assignment import generate_hlsl_array_list_assignment
+from .hlsl_buffer_block_reference_arguments import (
+    hlsl_buffer_block_reference_access,
+    store_hlsl_value_in_block,
+)
 from .hlsl_float_atomics import (
     COMPARE_EXCHANGES,
     FLOAT_ATOMICS,
@@ -44,6 +48,11 @@ from .image_access_contracts import (
     image_atomic_helper_descriptor_fields,
     image_atomic_helper_resource_metadata,
     image_atomic_result_kind_mismatch,
+)
+
+# Functions of vectors and matrices that compute a value and do nothing else.
+_VECTOR_FUNCTIONS = frozenset(
+    {"cross", "determinant", "faceforward", "reflect", "refract", "transpose"}
 )
 
 
@@ -1179,6 +1188,7 @@ class DirectXTypedBufferAtomicMixin:
                     and (
                         (name == "buffer_load" and len(arguments) == 2)
                         or is_pure_callee(str(name))
+                        or name in _VECTOR_FUNCTIONS
                     )
                     and not self.hlsl_function_name_is_shadowed(name)
                 ):
@@ -1459,9 +1469,7 @@ class DirectXTypedBufferAtomicMixin:
             )
             if materialized is None:
                 return None
-            if operator != "=" or self.hlsl_expression_has_observable_side_effects(
-                target
-            ):
+            if self.hlsl_expression_has_observable_side_effects(target):
                 self.hlsl_aggregate_error(
                     value,
                     expected_type=target_type,
@@ -1469,10 +1477,22 @@ class DirectXTypedBufferAtomicMixin:
                     detail="materializing constructor fields would reorder the assignment target",
                 )
             code, rendered = materialized
-            return (
-                code
-                + f"{'    ' * indent}{self.generate_expression(target)} = {rendered};\n"
+            if hlsl_buffer_block_reference_access(self, target) is not None:
+                return code + store_hlsl_value_in_block(
+                    self, target, target_type, rendered, indent, operator
+                )
+            # The old value of ``target`` is read after the value, so the order stays.
+            place = self.generate_expression(target)
+            return code + f"{'    ' * indent}{place} {operator} {rendered};\n"
+        if hlsl_buffer_block_reference_access(self, target) is not None:
+            chosen = self.materialize_hlsl_aggregate_conditional(
+                value, target_type, indent, context="assignment"
             )
+            if chosen is not None:
+                code, rendered = chosen
+                return code + store_hlsl_value_in_block(
+                    self, target, target_type, rendered, indent
+                )
         return self.generate_hlsl_aggregate_conditional_assignment(
             value,
             self.generate_expression(target),

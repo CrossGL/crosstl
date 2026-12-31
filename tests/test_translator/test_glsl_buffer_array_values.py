@@ -19,9 +19,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.buffer_block_diagnostics import (
-    BufferBlockUnsupportedError,
-)
 
 SOURCE = """#version 450
 layout(local_size_x = 1) in;
@@ -134,15 +131,14 @@ def test_metal_output_initializes_and_copies_element_by_element(tmp_path):
     assert "(*reinterpret_cast<devicefloat*>(data+(112+__crossgl_array_index_" in code
 
 
-def test_hlsl_refuses_subscripts_with_side_effects(tmp_path):
+@pytest.mark.parametrize("target", ["directx", "slang"])
+def test_subscripts_with_side_effects_are_evaluated_once(tmp_path, target):
     # Each element load repeats the byte offset, so 'i++' would step once per element.
-    with pytest.raises(BufferBlockUnsupportedError, match="side effects"):
-        _translate(tmp_path, SIDE_EFFECT_SOURCE, "directx")
+    code = "".join(_translate(tmp_path, SIDE_EFFECT_SOURCE, target).split())
 
-
-def test_slang_refuses_subscripts_with_side_effects(tmp_path):
-    with pytest.raises(Exception, match="effects"):
-        _translate(tmp_path, SIDE_EFFECT_SOURCE, "slang")
+    assert code.count("postinc(i)") == 1
+    for offset in ("", "+4", "+8"):
+        assert f"data.Load((index_0*12{offset}))" in code
 
 
 def test_metal_evaluates_a_subscript_with_side_effects_once(tmp_path):

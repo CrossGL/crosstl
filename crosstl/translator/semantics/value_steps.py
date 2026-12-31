@@ -53,13 +53,18 @@ __all__ = [
     "STEPS",
     "ValueStepSplitter",
     "ValueStepTypes",
+    "changed_place",
+    "has_effects",
     "indices",
+    "is_kept_index",
     "place_path",
     "written_positions",
 ]
 
 STEPS = {"++": "+", "--": "-"}
 _SHORT_CIRCUIT = frozenset({"&&", "||", "and", "or"})
+# Marks the name of a local that holds an index: nothing writes it after its declaration.
+_KEPT_INDEX = "cgl_kept_index"
 _LOOPS = (A.WhileNode, A.ForNode, A.DoWhileNode)
 # The expression that a statement evaluates once, before anything it contains runs.
 _EVALUATED = (
@@ -118,6 +123,11 @@ def _qualifiers(parameter):
     return {str(item).lower() for item in getattr(parameter, "qualifiers", None) or []}
 
 
+def has_effects(node, effects):
+    """Whether evaluating ``node`` changes something, by the :class:`.LazyExpressionEffects` of its program."""
+    return bool(effects.of(node)[1]) or any(map(_is_atomic, subtree(node)))
+
+
 def _is_atomic(node):
     return (
         isinstance(node, A.FunctionCallNode)
@@ -126,7 +136,12 @@ def _is_atomic(node):
     )
 
 
-def _changed_place(node):
+def is_kept_index(node):
+    """Whether ``node`` names a local that :class:`ValueStepSplitter` made for an index, so its value never changes."""
+    return isinstance(node, A.IdentifierNode) and bool(node.get_annotation(_KEPT_INDEX))
+
+
+def changed_place(node):
     """The place that a step or an assignment changes, or ``None`` for another node."""
     if isinstance(node, A.AssignmentNode):
         return node.target
@@ -150,6 +165,8 @@ class ValueStepTypes(ScopedWalker):
         # one of ``accesses``, whose indices change one another, ``grid[i][i++]``.
         self.subscripts = {}
         self.accesses = set()
+        # ``id`` of an index that is evaluated once, into a local, because the target reads or stores the place in parts.
+        self.kept_indices = set()
         self.order = assignment_order(program)
         self.written = written_positions(program)
 
@@ -158,7 +175,7 @@ class ValueStepTypes(ScopedWalker):
         return False
 
     def visit(self, node):
-        place = _changed_place(node)
+        place = changed_place(node)
         if place is not None:
             if self.is_element(place) or self.stores_change(node):
                 self.changes[id(node)] = self.holders[id(node)] = node
@@ -256,6 +273,23 @@ class ValueStepTypes(ScopedWalker):
         name = call_name(expression)
         if inferred is None and declared is None and name in self.scope.structs:
             return A.NamedType(name)
+        if (
+            inferred is None
+            and declared is None
+            and isinstance(expression, A.FunctionCallNode)
+        ):
+            returned = self.scope.functions.get(name)
+            if (
+                isinstance(returned, A.MatrixType)
+                or getattr(returned, "name", None) in self.scope.structs
+            ):
+                return returned
+        if (
+            inferred is None
+            and declared is None
+            and isinstance(expression, A.TernaryOpNode)
+        ):
+            return self.type_of(expression.true_expr)
         return declared if inferred is None else type_node(inferred)
 
 
@@ -272,7 +306,7 @@ class ValueStepSplitter(StatementSplitter):
         super().__init__(program)
         self.found = found
         self.effects = LazyExpressionEffects(program)
-        self.target_first = assignment_order(program).target_first
+        self.order = assignment_order(program)
 
     def holds(self, node):
         return id(node) in self.found.holders
@@ -439,18 +473,28 @@ class ValueStepSplitter(StatementSplitter):
     def sides(self, node, before):
         """The target and the value of the assignment ``node``, evaluated in the order of the source language."""
         target, value = node.target, node.value
-        compound = node.operator != "="
-        if self.target_first:
-            if self.holds(value) and self.disturbs(value, target, whole=compound):
+        # Most languages read the old value of ``a += v`` after ``v``.
+        read_first = node.operator != "=" and self.reads_first(target)
+        if self.order.target_first or read_first:
+            if self.holds(value) and self.disturbs(value, target, whole=read_first):
                 raise _Unordered
+        if self.order.target_first:
             target = self.place(target, before)
             return target, self.value(value, before)
-        if self.holds(target) and self.disturbs(target, value, whole=False):
-            raise _Unordered
-        if compound and self.holds(value) and self.disturbs(value, target, whole=True):
-            raise _Unordered
+        disturbed = self.holds(target) and self.conflict(target, value)
         value = self.value(value, before)
+        if disturbed:
+            kept = self.local("operand", self.type_of(node.value), value)
+            before.append(kept)
+            value = A.IdentifierNode(kept.name)
         return self.place(target, before), value
+
+    def reads_first(self, target):
+        """Whether ``target += value`` reads the old value of ``target`` before ``value``."""
+        return self.order.read_first or (
+            self.order.swizzle_read_first
+            and _is_swizzle(str(getattr(target, "member", "")))
+        )
 
     def disturbs(self, later, earlier, whole):
         """Whether moving the changes in ``later`` in front of ``earlier`` could change either; of the target of a
@@ -488,7 +532,8 @@ class ValueStepSplitter(StatementSplitter):
             return self.change(node, before)
         if isinstance(node, _NOT_ENTERED):
             raise _Unordered
-        if id(node) in self.found.accesses and place_path(node)[0] is not None:
+        if isinstance(node, A.ArrayAccessNode) and place_path(node)[0] is not None:
+            # An element is read after its index is evaluated.
             return self.place(node, before)
         if isinstance(node, A.CommaExpressionNode):
             *first, last = node.expressions
@@ -519,10 +564,12 @@ class ValueStepSplitter(StatementSplitter):
         following = [*(access.index_expr for access in subscripts), *later]
         for access in subscripts:
             index = self.value(following.pop(0), before)
-            if any(self.conflict(other, access.index_expr) for other in following):
+            if id(access.index_expr) in self.found.kept_indices or any(
+                self.conflict(other, access.index_expr) for other in following
+            ):
                 kept = self.local("index", self.type_of(access.index_expr), index)
                 before.append(kept)
-                index = A.IdentifierNode(kept.name)
+                index = A.IdentifierNode(kept.name, annotations={_KEPT_INDEX: True})
             written[id(access)] = index
         return _reindexed(place, written)
 
@@ -571,6 +618,7 @@ class ValueStepSplitter(StatementSplitter):
                 written[slot] = places[id(child)]
             elif effects or self.holds(child):
                 value = self.value(child, before)
+                effects = effects or id(child) in self.found.kept_indices
                 if effects and not isinstance(value, A.IdentifierNode):
                     kept = self.local("operand", self.type_of(child), value)
                     before.append(kept)
@@ -653,7 +701,7 @@ class ValueStepSplitter(StatementSplitter):
         return A.IdentifierNode(kept.name)
 
     def has_effects(self, node):
-        return bool(self.effects.of(node)[1]) or any(map(_is_atomic, subtree(node)))
+        return has_effects(node, self.effects)
 
     def conflict(self, later, earlier):
         """Whether it matters that the changes in ``later`` run before ``earlier``, which the source evaluates first."""
@@ -705,7 +753,7 @@ def _paths_conflict(changed, other):
     """Whether a change in ``changed`` names a place that ``other`` names, whatever the indices are."""
     changes = [
         place_path(place)
-        for place in map(_changed_place, subtree(changed))
+        for place in map(changed_place, subtree(changed))
         if place is not None
     ]
     places = _named_places(other)

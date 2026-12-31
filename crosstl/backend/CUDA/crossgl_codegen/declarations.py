@@ -3,7 +3,7 @@
 import re
 
 from ...device_globals import device_memory_declaration, is_device_memory
-from ...namespace_constants import is_c_family_namespace_constant
+from ...namespace_constants import evaluated_functions, is_c_family_namespace_constant
 from ..array_extents import (
     declare_enumerators,
     integral_constant_declaration_value,
@@ -22,6 +22,7 @@ from ..CudaAst import (
 )
 from ..enumerator_names import declare_scoped_enumeration
 from ..group_parameters import tile_in_block
+from ..integer_types import variable_type
 from ..local_memory_spaces import crossgl_zero_value
 from ..local_reference_import import local_variable_type, referenced_object
 from ..parameter_defaults import merge_declared_defaults
@@ -247,6 +248,7 @@ class CudaImportDeclarationMixin:
         self.integer_constants.declare(
             node.name,
             integral_constant_declaration_value(node, self.integer_constants),
+            self.integer_kind(node.vtype),
         )
 
         cuda_async_sync = self.cuda_async_sync_declaration_metadata(node)
@@ -368,7 +370,9 @@ class CudaImportDeclarationMixin:
         from device code; a mutable global would become a host variable.
         """
         return self.namespace_scope_variable and is_c_family_namespace_constant(
-            node, self.namespace_constant_names
+            node,
+            self.namespace_constant_names,
+            evaluated_functions(self.integer_constants.functions),
         )
 
     def push_packed_argument_scope(self):
@@ -473,7 +477,12 @@ class CudaImportDeclarationMixin:
         if name:
             self.variable_type_scopes[-1][name] = type_name
             # A declaration hides an integral constant of its name from array extents.
-            self.integer_constants.declare(name)
+            self.integer_constants.declare(name, kind=self.integer_kind(type_name))
+
+    def integer_kind(self, type_name):
+        """The integer type of a variable that is declared as ``type_name``, or ``None``."""
+        text = str(type_name)
+        return variable_type(self.resolve_type_alias(text)) or variable_type(text)
 
     def lookup_variable_type(self, name):
         for scope in reversed(self.variable_type_scopes):

@@ -19,10 +19,10 @@ from .fixed_sampler_contracts import (
 )
 from .generic_function_utils import (
     collect_unresolved_generic_function_call_names,
+    generic_call_roots,
     generic_function_call_name,
     generic_function_definition_name,
     generic_function_parameters,
-    iter_function_nodes,
 )
 from .generic_pointer_spaces import assign_generic_pointer_spaces
 from .relational_builtins import lower_relational_builtins
@@ -46,7 +46,7 @@ from .spirv_geometry_streams import (
     geometry_output_streams,
     stream_decorations,
 )
-from .spirv_per_vertex_builtins import lower_per_vertex_builtin_arrays
+from .spirv_per_vertex_builtins import VertexInputs, lower_per_vertex_builtin_arrays
 from .spirv_ray_builtins import volatile_ray_input_decorations
 from .spirv_specialized_workgroup_size import declare_specialized_workgroup_size
 from .spirv_union_storage import lower_union_storage
@@ -350,9 +350,7 @@ class SpirvModuleAssemblyMixin:
 
     def reject_unsupported_generic_functions(self, ast_node):
         """Reject generic functions that have no concrete SPIR-V specialization."""
-        functions = list(iter_function_nodes(ast_node)) + list(
-            (self.generic_function_specializations or {}).values()
-        )
+        functions = generic_call_roots(self, ast_node)
         for func_name in collect_unresolved_generic_function_call_names(
             self, functions
         ):
@@ -432,9 +430,11 @@ class SpirvModuleAssemblyMixin:
         validate_recursion_free(ast, "vulkan")
         separate_builtin_overloads(ast)
         lower_relational_builtins(ast)
-        lower_per_vertex_builtin_arrays(ast, self)
+        inputs = VertexInputs(ast)
+        lower_per_vertex_builtin_arrays(ast, self, inputs)
         self.reset_generation_state()
-        self.geometry_output_streams = geometry_output_streams(ast)
+        if inputs.may_have_streams:
+            self.geometry_output_streams = geometry_output_streams(ast)
         self.quad_execution_models = {
             self.spirv_execution_model(self.stage_key(stage_type))
             for stage_type, stage in (getattr(ast, "stages", None) or {}).items()

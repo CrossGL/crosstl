@@ -2,7 +2,9 @@
 
 import re
 from typing import (
+    Any,
     Dict,
+    Iterable,
     List,
     Optional,
     Set,
@@ -12,6 +14,7 @@ from typing import (
 from ..method_arity import accepts_argument_count
 from ..static_member_constants import fold_argument_static_members
 from ..template_reference_accessors import inline_template_reference_accessor
+from ..value_receiver_templates import called_object
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -103,40 +106,15 @@ class MetalInternalTemplateCallMixin:
         has_external_qualified_call = bool(
             qualified_identifiers & (rewrite_struct_names | set(struct_type_aliases))
         )
-        has_external_member_call = bool(
-            (methods_by_struct or template_methods_by_struct)
-            and any(
-                re.search(
-                    rf"\b{re.escape(receiver)}\s*(?:\.|->)",
-                    instantiated_body,
-                )
-                for receiver in {"self", *contextual_receiver_names}
-            )
+        has_external_member_call = self._method_body_calls_members(
+            struct,
+            instantiated_body,
+            contextual_receiver_names,
+            methods_by_struct,
+            template_methods_by_struct,
+            operator_call_structs,
+            rewrite_structs_by_name,
         )
-        if not has_external_member_call and (
-            methods_by_struct or template_methods_by_struct
-        ):
-            # A body-local object of a method-bearing struct is a receiver
-            # too: a method that only calls `tile.fill(x)` on its own local
-            # must not keep that call once the local's struct is lowered to a
-            # data-only carrier.
-            has_external_member_call = any(
-                re.search(
-                    rf"\b{re.escape(receiver)}\s*(?:\.|->)\s*"
-                    r"(?:template\s+)?[A-Za-z_]\w*\s*[<(]",
-                    instantiated_body,
-                )
-                for receiver in sorted(
-                    self._method_body_struct_receiver_locals(
-                        struct,
-                        instantiated_body,
-                        methods_by_struct,
-                        template_methods_by_struct,
-                        operator_call_structs,
-                        rewrite_structs_by_name,
-                    )
-                )
-            )
         has_concrete_sibling_call = any(
             re.search(
                 rf"(?<![\w.:>]){re.escape(sibling.name)}\s*\(",
@@ -246,6 +224,27 @@ class MetalInternalTemplateCallMixin:
             positioned_buffer_types,
         )
 
+        value_calls: Dict[str, Any] = {
+            "typing": {
+                "buffer_element_types": positioned_buffer_types,
+                "local_variable_types": positioned_local_types,
+                "structs_by_name": rewrite_structs_by_name,
+                "variable_types": positioned_local_types,
+            },
+            "rewriting": {
+                "instantiated_template_functions": instantiated_template_functions,
+                "template_methods_by_struct": template_methods_by_struct,
+                "methods_by_struct": methods_by_struct,
+                "operator_call_structs": operator_call_structs,
+                "rewrite_structs_by_name": rewrite_structs_by_name,
+            },
+            "infer": {
+                "local_integral_constants": local_integral_constants,
+                "argument_type_aliases": local_constant_type_aliases,
+            },
+            "sibling_owner": struct.name,
+        }
+
         def rewrite_range(start: int, stop: int) -> str:
             result: List[str] = []
             i = start
@@ -276,7 +275,9 @@ class MetalInternalTemplateCallMixin:
                 if ch.isalpha() or ch == "_":
                     ident, consumed = self._read_identifier(instantiated_body, i)
                     ident_end = i + consumed
-                    rewrite = self._try_rewrite_internal_template_call(
+                    rewrite = called_object(
+                        self, instantiated_body, i, ident, **value_calls
+                    ) or self._try_rewrite_internal_template_call(
                         struct,
                         method,
                         ident,
@@ -341,6 +342,46 @@ class MetalInternalTemplateCallMixin:
             return rewrite_range(0, len(instantiated_body))
         finally:
             self._call_argument_rewriters.pop()
+
+    def _method_body_calls_members(
+        self,
+        struct: _MetalStructDefinition,
+        body: str,
+        contextual_receiver_names: Iterable[str],
+        methods_by_struct: Dict[str, Dict[str, _MetalStructMethod]],
+        template_methods_by_struct: Dict[str, Dict[str, List[_MetalStructMethod]]],
+        operator_call_structs: Set[str],
+        rewrite_structs_by_name: Dict[str, _MetalStructDefinition],
+    ) -> bool:
+        """Whether ``body`` may call a member function of ``self``, of another receiver or of a local object."""
+        if not methods_by_struct and not template_methods_by_struct:
+            return False
+        if any(
+            re.search(rf"\b{re.escape(receiver)}\s*(?:\.|->)", body)
+            for receiver in {"self", *contextual_receiver_names}
+        ):
+            return True
+        # A body-local object of a method-bearing struct is a receiver
+        # too: a method that only calls `tile.fill(x)` on its own local
+        # must not keep that call once the local's struct is lowered to a
+        # data-only carrier.
+        return any(
+            re.search(
+                rf"\b{re.escape(receiver)}\s*(?:\.|->)\s*"
+                r"(?:template\s+)?[A-Za-z_]\w*\s*[<(]",
+                body,
+            )
+            for receiver in sorted(
+                self._method_body_struct_receiver_locals(
+                    struct,
+                    body,
+                    methods_by_struct,
+                    template_methods_by_struct,
+                    operator_call_structs,
+                    rewrite_structs_by_name,
+                )
+            )
+        )
 
     def _record_method_pointer_casts(self, body, parameters, bindings, buffers):
         """Type a plain auto local initialized by one address-space-qualified pointer cast.
@@ -930,6 +971,7 @@ class MetalInternalTemplateCallMixin:
                 )
             ),
         )
+        known_structs = self._known_structs(local_view, struct, rewrite_structs_by_name)
         concrete_argument_types: List[Optional[str]] = []
         for argument_index, argument in enumerate(call_arguments):
             inference_argument = self._substitute_template_argument_static_constants(
@@ -940,10 +982,7 @@ class MetalInternalTemplateCallMixin:
                 self, inference_argument, rewrite_structs_by_name
             )
             inferred = self._infer_argument_type(
-                inference_argument,
-                buffer_view,
-                local_view,
-                {},
+                inference_argument, buffer_view, local_view, *known_structs
             )
             if inferred is None:
                 if not self._template_member_argument_requires_inference(
@@ -999,6 +1038,12 @@ class MetalInternalTemplateCallMixin:
         else:
             replacement = f"{free_name}(self)"
         return arg_close + 1, replacement
+
+    def _known_structs(self, local_view, struct, structs_by_name):
+        """The members of each local structure and of ``self``, with all structures, for ``_infer_argument_type``."""
+        structs = {**structs_by_name, struct.name: struct}
+        positioned = {name: [(0, type_)] for name, type_ in local_view.items()}
+        return self._lazy_struct_field_types_at(positioned, structs, 0), structs
 
     def _template_member_argument_requires_inference(
         self,
@@ -1146,6 +1191,7 @@ class MetalInternalTemplateCallMixin:
             arg_open,
             names=set(IDENTIFIER_RE.findall(raw_args)),
         )
+        known_structs = self._known_structs(local_view, struct, rewrite_structs_by_name)
         concrete_argument_types: List[str] = []
         for argument in call_arguments:
             inference_argument = self._substitute_template_argument_static_constants(
@@ -1156,10 +1202,7 @@ class MetalInternalTemplateCallMixin:
                 self, inference_argument, rewrite_structs_by_name
             )
             inferred = self._infer_argument_type(
-                inference_argument,
-                buffer_view,
-                local_view,
-                {},
+                inference_argument, buffer_view, local_view, *known_structs
             )
             if inferred is None:
                 raise MetalStructMethodError(

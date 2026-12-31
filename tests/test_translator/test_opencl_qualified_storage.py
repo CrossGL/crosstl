@@ -157,7 +157,8 @@ def test_value_result_saves_the_volatile_address_once(tmp_path, mode):
     assert code.count("i++") == 1
     address = re.search(r"volatile __global uint\* (\w+);", code)[1]
     copy = re.search(r"adjust\(&(\w+)\)", code)[1]
-    expected = [f"{address} = &b1[(i++)]"]
+    index = re.search(r"uint (\w+) = \(i\+\+\);", code)[1]
+    expected = [f"{address} = &b1[{index}]"]
     if mode == "inout":
         expected.append(f"{copy} = *{address}")
     expected.extend([f"adjust(&{copy})", f"*{address} = {copy}"])

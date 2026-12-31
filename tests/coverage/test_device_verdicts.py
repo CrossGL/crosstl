@@ -238,3 +238,215 @@ def test_no_second_device_proof_from_uncounted_or_static_errors():
     static["features"][0].update(detail="DXC rejected this translation", runtime="")
     static.update(executed=0, executions={}, runtime="")
     assert report._with_executions(static, _row(_run(_WARP, "timeout"))) == static
+
+
+def _guarded(device, *, outcome="withheld"):
+    """Compiler accepted each module. Only the native shader was safe to dispatch."""
+    from tools.coverage.model import VOID, Feature, Result, Signature
+
+    data = _run(device, "missing" if outcome == "withheld" else outcome)
+    row = _row(data)
+    feature = row["features"][0]
+    name = "AllMemoryBarrierWithGroupSync"
+    feature.update(name=name, group="intrinsics")
+    if outcome == "withheld":
+        original = Result(
+            Feature(
+                "hlsl",
+                "function",
+                name,
+                Signature(VOID, ()),
+                group="intrinsics",
+                crossgl=name,
+            ),
+            "input",
+            "supported",
+        )
+        source = dict(
+            outcome="preserved",
+            case="00000-native",
+            runtime=device,
+            execution={"status": "executed", "runtime": device},
+            numericalMatch=True,
+            inputUnchanged=True,
+            outputGuardIntact=True,
+            dxilBarrier=True,
+        )
+        vulkan = device == _VK
+        other = (
+            None
+            if vulkan
+            else dict(
+                outcome="withheld",
+                case="00000-translated",
+                runtime=_WARP,
+                dxilBarrier=False,
+            )
+        )
+        loss = execution._judge(
+            original,
+            source,
+            other,
+            {},
+            False,
+            execution.LOST_BARRIER if vulkan else "",
+            vulkan,
+            None,
+            None,
+            0,
+        )
+        assert loss.outcome == "wrong" and not loss.runtime
+        feature.update(report._verdict(loss))
+        row.update(report._score([loss]))
+    return data
+
+
+def _guard_merge(device, other, *, swap=False):
+    peer = _WARP if device == _VK else _VK
+    base = _guarded(device)
+    extra = _guarded(peer, outcome=other)
+    if swap:
+        base, extra = extra, base
+    return report.loads(
+        report.dumps(report.merge([dict(extra, execution_only=True), base]))
+    )
+
+
+@pytest.mark.parametrize("device", [_VK, _WARP])
+@pytest.mark.parametrize("swap", [True, False])
+def test_a_withheld_translation_counts_its_gap_and_only_real_comparisons(device, swap):
+    peer = _WARP if device == _VK else _VK
+    data = _guard_merge(device, "passed", swap=swap)
+    row = _row(data)
+    assert row["executed"] == row["counts"]["wrong"] == 1 and row["score"] == 0
+    assert row["executions"] == {peer: 1}
+    assert [d for _, d in report.successful_executions(row)] == [peer]
+    actions = issues.plan(data, [])
+    assert set(_bugs(actions)) == {device}
+    original = issues_after(actions)
+    for other in ("passed", "missing", "native", "timeout"):
+        replay = _guard_merge(device, other, swap=swap)
+        assert not [
+            a for a in issues.plan(replay, original) if a.kind in {"close", "create"}
+        ]
+    both = _guard_merge(device, "withheld", swap=swap)
+    row = _row(both)
+    assert row["counts"]["wrong"] == 1 and not row["executed"] and not row["executions"]
+    assert not list(report.execution_verdicts(row))
+    repeated = issues.plan(both, [])
+    assert set(_bugs(repeated)) == {device, peer}
+    previous = issues_after(repeated)
+    changes = issues.plan(data, previous)
+    assert [a.key for a in changes if a.kind == "close"] == [_bugs(repeated)[peer].key]
+    changed = _guard_merge(device, "diverged", swap=swap)
+    assert _row(changed)["executions"] == {peer: 1}
+    assert set(_bugs(issues.plan(changed, []))) == {device, peer}
+
+
+@pytest.mark.parametrize("device", [_VK, _WARP])
+@pytest.mark.parametrize("other", ["native", "timeout"])
+@pytest.mark.parametrize("swap", [True, False])
+def test_a_missing_check_survives_beside_a_withheld_shader(
+    monkeypatch, device, other, swap
+):
+    peer = _WARP if device == _VK else _VK
+    data = _guard_merge(device, other, swap=swap)
+    monkeypatch.setenv("GITHUB_SHA", data["commit"])
+
+    def checks(archive):
+        return [probes.rows(archive, "o/r"), *runtime.scan(archive, "o/r")]
+
+    (issue,), remaining = engine.plan(checks(data), [])
+    assert not remaining
+    assert issue.key == (
+        f"probe/hlsl/runtime/{peer}"
+        if other == "native"
+        else f"runtime/row/hlsl/input/{peer}"
+    )
+    current = engine.applied([], [(issue, 1, 1)])
+    for trial in (data, _guard_merge(device, "missing", swap=swap)):
+        assert engine.plan(checks(trial), current) == ([], 0)
+    (completed,), remaining = engine.plan(
+        checks(_guard_merge(device, "passed", swap=swap)), current
+    )
+    assert not remaining and completed.kind == "close" and completed.key == issue.key
+    assert set(_bugs(issues.plan(data, []))) == {device}
+    assert not _row(data)["executions"] and not _row(data)["executed"]
+
+
+def test_missing_or_contradictory_evidence_cannot_add_a_withheld_failure():
+    extra = _row(_guarded(_WARP))
+    healthy = _row(_guarded(_VK, outcome="passed"))
+    feature = extra["features"][0]
+    for changes in (
+        {"withheld": []},
+        {"withheld": [_VK]},
+        {"withheld": [_WARP, _WARP]},
+        {"withheld": True},
+        {"withheld": [{}]},
+        {"outcome": "supported"},
+        {"detail": "static validation failure"},
+        {"detail": f"on {_WARP}, the translation {execution.DIVERGED}"},
+        {"runtime_failures": {_WARP: "timeout"}},
+        {"unrun": [f"on {_WARP}, missing"]},
+    ):
+        altered = dict(extra, features=[feature | changes])
+        assert report._with_executions(healthy, altered) == healthy
+    for change in (
+        {"executed": True},
+        {"executed": 1},
+        {"executes": False},
+        {"executions": {_WARP: 1}},
+    ):
+        assert report._with_executions(healthy, extra | change) == healthy
+    # Old wrong reports without a marker retain their original diagnostic, never a second device.
+    legacy = dict(
+        extra, features=[{k: v for k, v in feature.items() if k != "withheld"}]
+    )
+    assert report._with_executions(healthy, legacy) == healthy
+    assert report._with_executions(legacy, healthy) == legacy
+
+
+def test_a_native_only_row_can_have_no_execution_counts_at_all():
+    # The producer omits these optional fields when no comparison ran.
+    extra = _row(_guarded(_WARP))
+    extra.pop("executions")
+    extra.pop("runtime")
+    base = _row(_guarded(_VK, outcome="passed"))
+    merged = report._with_executions(base, extra)
+    assert merged["executions"] == {_VK: 1}
+    assert merged["counts"]["wrong"] == 1
+    ((rejected, device),) = report.execution_failures(merged)
+    assert device == _WARP and rejected["withheld"] == [_WARP]
+    assert not rejected.get("runtime")
+    assert list(report.execution_verdicts(merged)) == list(
+        report.successful_executions(merged)
+    )
+
+
+@pytest.mark.parametrize(
+    "damage", ["marker", "conflict", "unsupported", "truncated", "device", "missing"]
+)
+def test_a_damaged_native_only_verdict_cannot_establish_a_second_result(damage):
+    pair = _guard_merge(_WARP, "withheld")
+    existing = issues_after(issues.plan(pair, []))
+    single = _guard_merge(_WARP, "passed")
+    row = _row(single)
+    feature = row["features"][0]
+    verdicts = feature["runtime_verdicts"]
+    if damage == "marker":
+        del feature["withheld"]
+    elif damage == "conflict":
+        feature["withheld"].append(_VK)
+    elif damage == "unsupported":
+        verdicts[_WARP] = "supported"
+    elif damage == "truncated":
+        feature["detail"] = verdicts[_WARP] = feature["detail"].splitlines()[0]
+    elif damage == "device":
+        verdicts[_WARP] = verdicts[_WARP].replace(_WARP, _VK)
+    else:
+        del verdicts[_VK]
+    assert not list(report.successful_executions(row))
+    assert not [
+        a for a in issues.plan(single, existing) if a.kind in {"close", "create"}
+    ]

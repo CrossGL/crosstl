@@ -19,6 +19,7 @@ from copy import deepcopy
 from .. import ast as A
 from ..refusals import CudaRefusal, HipRefusal
 from ..validation import IMAGE_FORMAT_METADATA_NAMES
+from ..wide_image_types import STORAGE_IMAGE_PREFIXES
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, get_child
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
@@ -26,7 +27,7 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 __all__ = ["format_image_parameters", "infer_surface_assignments"]
 
 TARGETS = frozenset({"cuda", "hip"})
-_IMAGE_PREFIXES = ("image", "iimage", "uimage")
+_IMAGE_PREFIXES = STORAGE_IMAGE_PREFIXES
 _SURFACE = re.compile(r"(i|u)?image(?:1D|2D|3D|1DArray|2DArray|Cube|CubeArray)")
 _COMPONENTS = {"f": ("float", "vec"), "i": ("int", "ivec"), "u": ("uint", "uvec")}
 

@@ -29,9 +29,18 @@ import re
 from .. import ast as A
 from .assignment_order import assignment_order
 from .expression_effects import ExpressionEffects
+from .hub_types import call_name
 from .match_values import type_node
-from .rewrite import child_slot_list, clone, get_child, iter_subtree_nodes, set_child
+from .rewrite import (
+    child_slot_list,
+    clone,
+    get_child,
+    is_pure,
+    iter_subtree_nodes,
+    set_child,
+)
 from .scoped_walk import ScopedWalker
+from .signed_system_value_members import signed_system_value_members
 from .statement_split import StatementSplitter, is_body
 from .subscript_order import evaluated_subscripts
 
@@ -112,15 +121,15 @@ class _Assignments(ScopedWalker):
             stored = self.scope.node_type(node.target)
             if stored is None or (node.operator or "=") != "=":
                 stored = self._type(node.value)
-            member = self._is_member(node.target)
+            member = self._member(node.target)
             self.wanted[id(node)] = indices, stored, place, member
 
-    def _is_member(self, place):
-        """Whether ``place`` is a member of a structure, which can be named like a swizzle."""
+    def _member(self, place):
+        """The structure and member of ``place``. A member can be named like a swizzle."""
         if not isinstance(place, A.MemberAccessNode):
-            return False
-        holder = self.scope.node_type(place.object_expr)
-        return getattr(holder, "name", None) in self.structures
+            return None
+        owner = getattr(self.scope.node_type(place.object_expr), "name", None)
+        return (owner, place.member) if owner in self.structures else None
 
     def _type(self, expression):
         declared = self.scope.node_type(expression)
@@ -177,11 +186,16 @@ class _Settler(StatementSplitter):
         self.effects = None
         self.values = set()
         self.written_out = set()
+        self.signed_members = None
+        # For a possible signed store, retain any independent need to order its operands.
+        self.expanded = {}
         self.subscripts = set()
         self.types = {}
         self.finding = True
 
     def parts(self, statement):
+        if self.finding and isinstance(statement, A.ExpressionStatementNode):
+            self._write_as_assignment(statement)
         before = []
         for holder, field, key in list(_own_assignments(statement)):
             assignment = get_child(holder, field, key)
@@ -203,10 +217,55 @@ class _Settler(StatementSplitter):
             before += self._evaluated_before(assignment, False)
         return [*before, statement] if before else None
 
+    def _write_as_assignment(self, statement):
+        """Write ``buffer_store(b, i, v)``, as the Metal reader spells ``b[i] = v``, as an assignment where its order
+        matters."""
+        store = statement.expression
+        if call_name(store) != "buffer_store" or len(store.arguments) != 3:
+            return
+        buffer, index, value = store.arguments
+        if not isinstance(buffer, A.IdentifierNode) or not any(
+            isinstance(node, (A.FunctionCallNode, A.UnaryOpNode, A.AssignmentNode))
+            for side in (index, value)
+            for node in iter_subtree_nodes(side)
+        ):
+            return
+        if self.effects is None:
+            self.effects = ExpressionEffects(self.program)
+        if _conflict(self.effects.of(value), self.effects.of(index)):
+            statement.expression = A.AssignmentNode(
+                A.ArrayAccessNode(buffer, index), value
+            )
+
+    def _may_expand_member(self, assignment):
+        """A signed compound store may become ``a[i].x = int(a[i].x) / value``.
+
+        Its index call must run only once and any change ``value`` makes to the member must precede the read.
+        The type walk below distinguishes members from unrelated fields with the same name.
+        """
+        if not (
+            isinstance(assignment.target, A.MemberAccessNode)
+            and (assignment.operator or "=") != "="
+            and (self.target == "wgsl" or assignment.operator in ("/=", "%=", ">>="))
+        ):
+            return False
+        if self.signed_members is None:
+            self.signed_members = signed_system_value_members(self.program, self.target)
+        return bool(self.signed_members) and (
+            not is_pure(assignment.value)
+            or any(
+                not is_pure(access.index_expr) for access in _indices(assignment.target)
+            )
+        )
+
     def _evaluated_before(self, assignment, nested):
         """The locals that hold what ``assignment`` has to evaluate first, which it reads from then on."""
         if self.finding:
-            if self._depends_on_order(assignment, nested):
+            required = self._depends_on_order(assignment, nested)
+            expands = self._may_expand_member(assignment)
+            if expands:
+                self.expanded[id(assignment)] = required
+            if required or expands:
                 self.types[id(assignment)] = None
             return []
         types = self.types.get(id(assignment))
@@ -216,6 +275,12 @@ class _Settler(StatementSplitter):
             return []
         dependent = id(assignment) in self.values
         subscripts = id(assignment) in self.subscripts
+        if id(assignment) in self.expanded:
+            if types[3] in self.signed_members:
+                subscripts = True
+                dependent = dependent or not is_pure(assignment.value)
+            elif not self.expanded[id(assignment)]:
+                return []
         old_first = dependent and (
             self.old_value_first
             or (self._may_read_old_value_first(assignment.target) and not types[3])

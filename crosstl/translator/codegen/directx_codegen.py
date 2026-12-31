@@ -54,6 +54,7 @@ from ..semantics.matrix_functions import MATRIX_FUNCTIONS
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
+from ..wide_image_types import WIDE_FORMAT_SCALARS
 from . import hlsl_private_pointer_call_intervals
 from .array_utils import (
     _UnsignedLiteralInt,
@@ -91,6 +92,7 @@ from .directx_atomic_resources import DirectXAtomicResourceMixin
 from .directx_call_expressions import DirectXCallExpressionMixin
 from .directx_compile_time_globals import DirectXCompileTimeGlobalMixin
 from .directx_compute_builtins import DirectXComputeBuiltinMixin
+from .directx_constructor_names import HLSL_BUILTIN_CONSTRUCTOR_NAMES
 from .directx_cooperative_matrix import DirectXCooperativeMatrixMixin
 from .directx_entry_functions import DirectXEntryFunctionMixin
 from .directx_expression_forms import DirectXExpressionFormMixin
@@ -258,13 +260,17 @@ from .hlsl_groupshared_word_views import lower_groupshared_word_views
 from .hlsl_half_private_storage import lower_half_private_storage
 from .hlsl_half_storage import HLSLHalfStorage
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
+from .hlsl_image_formats import HLSL_WIDE_IMAGE_TYPES
 from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
     hlsl_static_global_initializer,
 )
 from .hlsl_library_linkage import internal_resource_functions
-from .hlsl_matrix_initializers import hlsl_matrix_aggregate_initializer
-from .hlsl_matrix_orientation import HLSLMatrixOrientation
+from .hlsl_matrix_initializers import (
+    hlsl_matrix_aggregate_initializer,
+    without_double_transpose,
+)
+from .hlsl_matrix_orientation import HLSLMatrixOrientation, is_integer_matrix_name
 from .hlsl_mesh_semantics import collect_hlsl_mesh_output_struct_offsets
 from .hlsl_narrow_integers import HLSLNarrowIntegerMixin
 from .hlsl_narrow_system_values import hlsl_narrow_compute_system_value_bridge
@@ -338,6 +344,7 @@ from .private_vector_views import lower_private_vector_views
 from .reference_aliases import lower_reference_aliases
 from .resource_aggregates import lower_resource_aggregates
 from .sampler_pairs import canonicalize_separate_textures
+from .signed_input_reads import signed_input_read
 from .software_quad_reductions import SOFTWARE_QUAD_REDUCTIONS
 from .stage_utils import (
     collect_stage_local_structs,
@@ -969,6 +976,7 @@ class HLSLCodeGen(
             "uimage2DArray": "RWTexture2DArray<uint>",
             "uimage2DMS": "RWTexture2DMS<uint>",
             "uimage2DMSArray": "RWTexture2DMSArray<uint>",
+            **HLSL_WIDE_IMAGE_TYPES,
             "image1D": "RWTexture1D<float4>",
             "image1DArray": "RWTexture1DArray<float4>",
             "image2D": "RWTexture2D<float4>",
@@ -4633,7 +4641,13 @@ class HLSLCodeGen(
                         p, param_type, semantic, emitted_param_names
                     )
                 )
-            if dispatch_thread_id_bridge is None and effective_shader_type == "compute":
+            if dispatch_thread_id_bridge is None and effective_shader_type in (
+                "compute",
+                "mesh",
+                "task",
+                "amplification",
+                "object",
+            ):
                 dispatch_thread_id_bridge = hlsl_narrow_compute_system_value_bridge(
                     self, p, param_type, semantic, emitted_param_names
                 )
@@ -4833,8 +4847,11 @@ class HLSLCodeGen(
                     continue
                 # An input that already carries the system value delivers it; a second one would overlap it.
                 existing = explicit_stage_builtins.get(semantic.lower())
+                self.current_identifier_aliases[name] = signed_input_read(
+                    existing or name
+                )
+                self.local_variable_types[name] = "int"
                 if existing:
-                    self.current_identifier_aliases[name] = existing
                     continue
                 declaration = f"{param_type} {name}"
                 if semantic:
@@ -4843,7 +4860,6 @@ class HLSLCodeGen(
                     params_str, declaration
                 )
                 param_names.add(name)
-                self.local_variable_types[name] = param_type
         elif effective_shader_type == "fragment":
             explicit_stage_builtins = self.explicit_hlsl_fragment_builtin_parameters(
                 param_list
@@ -6375,227 +6391,9 @@ class HLSLCodeGen(
                 or is_texel_fetch_offset_operation(func_name)
             ):
                 return self.sampled_texel_type(args)
-            if func_name in {
-                "float",
-                "half",
-                "float16",
-                "min16float",
-                "min10float",
-                "double",
-                "double2",
-                "double3",
-                "double4",
-                "dvec2",
-                "dvec3",
-                "dvec4",
-                "f16",
-                "f32",
-                "f64",
-                "int",
-                "i8",
-                "i16",
-                "i32",
-                "char",
-                "signed char",
-                "int8",
-                "int8_t",
-                "int16",
-                "int16_t",
-                "int32_t",
-                "int64",
-                "int64_t",
-                "long",
-                "signed long",
-                "ptrdiff_t",
-                "min16int",
-                "min12int",
-                "uint",
-                "uchar",
-                "unsigned char",
-                "uint8",
-                "uint8_t",
-                "uint16",
-                "uint16_t",
-                "uint32_t",
-                "uint64",
-                "uint64_t",
-                "ulong",
-                "unsigned long",
-                "size_t",
-                "min16uint",
-                "short",
-                "signed short",
-                "ushort",
-                "unsigned short",
-                "u8",
-                "u16",
-                "u32",
-                "i64",
-                "u64",
-                "bool",
-                "vec2",
-                "vec3",
-                "vec4",
-                "vec2<f16>",
-                "vec3<f16>",
-                "vec4<f16>",
-                "vec2<f32>",
-                "vec3<f32>",
-                "vec4<f32>",
-                "vec2<f64>",
-                "vec3<f64>",
-                "vec4<f64>",
-                "vec2<i8>",
-                "vec3<i8>",
-                "vec4<i8>",
-                "vec2<u8>",
-                "vec3<u8>",
-                "vec4<u8>",
-                "vec2<i16>",
-                "vec3<i16>",
-                "vec4<i16>",
-                "vec2<u16>",
-                "vec3<u16>",
-                "vec4<u16>",
-                "vec2<i32>",
-                "vec3<i32>",
-                "vec4<i32>",
-                "vec2<u32>",
-                "vec3<u32>",
-                "vec4<u32>",
-                "vec2<bool>",
-                "vec3<bool>",
-                "vec4<bool>",
-                "ivec2",
-                "ivec3",
-                "ivec4",
-                "uvec2",
-                "uvec3",
-                "uvec4",
-                "bvec2",
-                "bvec3",
-                "bvec4",
-                "mat2",
-                "mat3",
-                "mat4",
-                "mat2x2",
-                "mat2x3",
-                "mat2x4",
-                "mat3x2",
-                "mat3x3",
-                "mat3x4",
-                "mat4x2",
-                "mat4x3",
-                "mat4x4",
-                "float2",
-                "float3",
-                "float4",
-                "float2x2",
-                "float2x3",
-                "float2x4",
-                "float3x2",
-                "float3x3",
-                "float3x4",
-                "float4x2",
-                "float4x3",
-                "float4x4",
-                "packed_float2",
-                "packed_float3",
-                "packed_float4",
-                "simd_float2",
-                "simd_float3",
-                "simd_float4",
-                "int2",
-                "int3",
-                "int4",
-                "packed_int2",
-                "packed_int3",
-                "packed_int4",
-                "simd_int2",
-                "simd_int3",
-                "simd_int4",
-                "uint2",
-                "uint3",
-                "uint4",
-                "packed_uint2",
-                "packed_uint3",
-                "packed_uint4",
-                "simd_uint2",
-                "simd_uint3",
-                "simd_uint4",
-                "bool2",
-                "bool3",
-                "bool4",
-                "half2",
-                "half3",
-                "half4",
-                "packed_half2",
-                "packed_half3",
-                "packed_half4",
-                "f16vec2",
-                "f16vec3",
-                "f16vec4",
-                "f16mat2",
-                "f16mat3",
-                "f16mat4",
-                "f16mat2x2",
-                "f16mat2x3",
-                "f16mat2x4",
-                "f16mat3x2",
-                "f16mat3x3",
-                "f16mat3x4",
-                "f16mat4x2",
-                "f16mat4x3",
-                "f16mat4x4",
-                "simd_float2x2",
-                "simd_float2x3",
-                "simd_float2x4",
-                "simd_float3x2",
-                "simd_float3x3",
-                "simd_float3x4",
-                "simd_float4x2",
-                "simd_float4x3",
-                "simd_float4x4",
-                "char2",
-                "char3",
-                "char4",
-                "uchar2",
-                "uchar3",
-                "uchar4",
-                "i8vec2",
-                "i8vec3",
-                "i8vec4",
-                "u8vec2",
-                "u8vec3",
-                "u8vec4",
-                "short2",
-                "short3",
-                "short4",
-                "ushort2",
-                "ushort3",
-                "ushort4",
-                "i16vec2",
-                "i16vec3",
-                "i16vec4",
-                "u16vec2",
-                "u16vec3",
-                "u16vec4",
-                "min16float2",
-                "min16float3",
-                "min16float4",
-                "min10float2",
-                "min10float3",
-                "min10float4",
-                "min16int2",
-                "min16int3",
-                "min16int4",
-                "min12int2",
-                "min12int3",
-                "min12int4",
-                "min16uint2",
-                "min16uint3",
-                "min16uint4",
-            }:
+            if func_name in HLSL_BUILTIN_CONSTRUCTOR_NAMES or is_integer_matrix_name(
+                func_name
+            ):
                 return str(func_name)
         if hasattr(expr, "__class__") and "Literal" in str(expr.__class__):
             return self.hlsl_literal_result_type(expr)
@@ -6935,7 +6733,10 @@ class HLSLCodeGen(
         elif isinstance(expr, ConstructorNode):
             return self.generate_hlsl_constructor_expression(expr)
         elif hasattr(expr, "__class__") and "FunctionCall" in str(expr.__class__):
-            return self.generate_hlsl_function_call_expression(expr)
+            return without_double_transpose(
+                self.generate_hlsl_function_call_expression(expr),
+                self.function_return_types,
+            )
         elif hasattr(expr, "__class__") and "MemberAccess" in str(expr.__class__):
             return self.generate_hlsl_member_access_expression(expr)
         elif hasattr(expr, "__class__") and "TernaryOp" in str(expr.__class__):
@@ -8704,7 +8505,7 @@ class HLSLCodeGen(
                     else TEXEL_COMPONENTS
                 )
             return reshaped_texel_expression(
-                component_kind,
+                WIDE_FORMAT_SCALARS.get(image_format, component_kind),
                 component_kind,
                 load_expr,
                 element_count,
@@ -8748,7 +8549,7 @@ class HLSLCodeGen(
                 if value_count > element_count:
                     value = f"({value})"
                 value = reshaped_texel_expression(
-                    component_kind,
+                    WIDE_FORMAT_SCALARS.get(image_format, component_kind),
                     component_kind,
                     value,
                     value_count,

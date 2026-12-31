@@ -46,7 +46,7 @@ from ..import_refusals import SlangImportRefused
 from ..matrix_component_writes import identifier_names, matrix_component_write
 from .slang_expression_types import OTHER_SCALAR_FUNCTIONS, SAME_TYPE_FUNCTIONS
 from .slang_pointers import pointee
-from .slang_type_names import vector_parts
+from .slang_type_names import matrix_parts, vector_parts
 from .slang_value_casts import (
     UNSIGNED_BIT_QUERIES,
     integer_result_type,
@@ -69,6 +69,7 @@ _TEXTURE_TYPE = re.compile(
 _TEXTURE_READS = re.compile(
     r"(?:Load|Sample)(?:Level|Bias|Grad)?|Gather(?:Red|Green|Blue|Alpha)?"
 )
+_WORD_INTEGER = re.compile(r"u?int(?:8|16|64)_t")
 _ZERO_BASED_ELEMENTS = re.compile(r"(?:_m[0-3][0-3])+")
 _ONE_BASED_ELEMENTS = re.compile(r"(?:_[1-4][1-4])+")
 _BOOL_LITERALS = frozenset({"true", "false"})
@@ -117,7 +118,6 @@ _ELEMENTWISE_INTRINSICS = SAME_TYPE_FUNCTIONS | frozenset(
         "round",
         "rsqrt",
         "saturate",
-        "sign",
         "sin",
         "sinh",
         "smoothstep",
@@ -317,7 +317,17 @@ class SlangMatrixImportMixin:
     def map_slang_matrix_type(self, type_name):
         """CrossGL spelling of a Slang matrix type, ``None`` for other types."""
         shape = self.slang_matrix_shape(type_name)
-        return None if shape is None else crossgl_matrix_type_name(*shape)
+        if shape is not None:
+            return crossgl_matrix_type_name(*shape)
+        name = self.resolve_type_alias(type_name)
+        parts = matrix_parts(name)
+        if parts is not None and _WORD_INTEGER.fullmatch(parts[0]):
+            raise SlangImportRefused(
+                [
+                    f"Slang type {name}: CrossGL's integer matrices hold 32-bit numbers only"
+                ]
+            )
+        return None
 
     def matrix_shape(self, expr):
         """Matrix shape of the value of ``expr``; ``None`` for non-matrices, arrays and unknown types."""
@@ -536,8 +546,11 @@ class SlangMatrixImportMixin:
             )
         if name in OTHER_SCALAR_FUNCTIONS and len(args) == 1:
             typed = self.matrix_value_type(args[0])
-            if typed is None or typed[1] or self.slang_matrix_shape(typed[0]):
+            if typed is None or typed[1]:
                 return None
+            if self.slang_matrix_shape(typed[0]):
+                # CrossGL's sign of a matrix has the elements of the matrix.
+                return typed if name == "sign" else None
             return self._with_scalar(typed[0], OTHER_SCALAR_FUNCTIONS[name]), 0
         if name in _ELEMENTWISE_INTRINSICS:
             typed = [self.matrix_value_type(arg) for arg in args]
@@ -665,7 +678,12 @@ class SlangMatrixImportMixin:
         return expr.array, expr.index
 
     def matrix_index_expression(self, expr, is_main):
-        """``m[i][j]`` -> ``m[j][i]`` and the row read ``m[i]`` -> ``transpose(m)[i]``; ``None`` otherwise."""
+        """``m[i][j]`` -> ``m[j][i]`` and the row read ``m[i]`` -> ``transpose(m)[i]``; ``None`` otherwise.
+
+        ``c[0]`` of a ``float1``, which CrossGL reads as ``float``, is ``c``.
+        """
+        if self.matrix_component_count(expr.array) == 1:
+            return self._postfix_operand(expr.array, is_main)
         inner = self.matrix_row_access(expr.array)
         if inner is not None:
             matrix, row = inner

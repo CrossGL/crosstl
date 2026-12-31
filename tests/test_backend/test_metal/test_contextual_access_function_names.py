@@ -1,8 +1,7 @@
 """Metal functions, parameters and locals named ``read``, ``write`` or ``read_write`` (#2144).
 
-The lexer gives these names the access-mode tokens of ``access::read``; the parser takes them as names wherever a
-name belongs and keeps them as access modes inside ``texture2d<T, access::...>``. Every output must compile with the
-target's own compiler, and the helpers keep their own bodies (none of them is the identity).
+They are names of ``metal::access`` and not keywords. Every output must compile with the target's own compiler, and the
+helpers keep their own bodies (none of them is the identity).
 """
 
 import re
@@ -12,6 +11,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 ISSUE_SOURCE = """
 #include <metal_stdlib>
@@ -54,6 +54,22 @@ kernel void k(texture2d<float, access::read> src [[texture(0)]],
     p.read = io::read(read_value);
     p.write = scale(p.read, 0.5);
     out[gid.x] = p.read + p.write;
+}
+"""
+
+# The attribute follows the name directly, where a qualifier of a pointer would stand.
+BUFFER_NAMES_SOURCE = """
+#include <metal_stdlib>
+using namespace metal;
+struct Row { float2 write; };
+void store(device float* read_write, uint i, float value) { read_write[i] = value; }
+float last(const device Row* read, uint read_write) { return read[read_write].write.y; }
+kernel void test(const device Row* read [[buffer(0)]],
+                 device float* write [[buffer(1)]],
+                 constant uint& read_write [[buffer(2)]],
+                 uint i [[thread_position_in_grid]]) {
+    write[i] = read[i].write.x + last(read, i + read_write);
+    store(write, i + 1, *(&write[i]) * 2.0);
 }
 """
 
@@ -121,3 +137,10 @@ def test_access_names_keep_their_overloads_and_namespaces(tmp_path):
     for body in ("v + 1.0", "v * s", "v * 2.0", "v - 3.0"):
         assert bodies.count(body) == 1, cgl
     assert len(definitions) == 5, cgl
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_access_names_as_buffers(tmp_path, target):
+    buffers = [("f", [1, 2, 3, 4]), ("f", [0, 0]), ("I", [1])]
+    values = kernel_values(tmp_path, BUFFER_NAMES_SOURCE, target, buffers, 1)
+    assert values[1] == [5, 10]

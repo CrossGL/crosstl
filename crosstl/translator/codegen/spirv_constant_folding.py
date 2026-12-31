@@ -235,6 +235,8 @@ def _resolve_name(generator, name: str):
     if generator.current_function_name is not None:
         return None
     constant_id = generator.named_constants.get(name)
+    if constant_id is None:
+        constant_id = generator.module_constant_values.get(name)
     if constant_id is not None:
         # Specialization constants have no entry in the value tables, so
         # expressions over them keep the OpSpecConstantOp path.
@@ -262,6 +264,8 @@ def _resolve_name(generator, name: str):
             tuple(ScalarConstant("uint", dimension) for dimension in size)
         )
     int_value = generator.active_literal_int_constants().get(name)
+    if int_value is None:
+        int_value = generator.enum_variant_values.get(name)
     if isinstance(int_value, int) and not isinstance(int_value, bool):
         return _integer_constant(int_value)
     limit = float_limit_constant(name)

@@ -47,6 +47,7 @@ import re
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .dxr_ray_interfaces import declare_dxr_builtin_structs, defined_function_names
+from .hit_objects import names_hit_object
 from .hlsl_ray_interfaces import (
     _CONSTANTS,
     RayInterfaceUnsupportedError,
@@ -87,9 +88,6 @@ _PIPELINE_STAGES = frozenset(
 )
 _METAL_RAY_TYPES = re.compile(
     r"\b(?:\w+_function_table|primitive_acceleration_structure)\b"
-)
-_TRIANGLE_VERTICES = frozenset(
-    {"gl_HitTriangleVertexPositionsEXT", "gl_HitTriangleVertexPositionsNV"}
 )
 # Launch value spellings -> the name the Metal generator binds to a kernel attribute.
 _LAUNCH_INDEX = "gl_GlobalInvocationID"
@@ -322,26 +320,17 @@ def uses_metal_ray_pipeline(program) -> bool:
     return any(is_shader_record_buffer(node) for node in _variables(program)) or any(
         isinstance(node, A.RayTracingOpNode)
         and node.operation in {"TraceRay", "CallShader"}
-        for function in _functions(program)
-        for node in _walk(function)
+        or names_hit_object(node)
+        for node in program.walk()
     )
 
 
 def _give_one_ray_spelling(program):
     """Spell a ray tracing pipeline's interfaces as DXR does, which is what the Metal generator writes stages from."""
-    for stage in _stages(program):
-        if any(
-            isinstance(node, A.IdentifierNode) and node.name in _TRIANGLE_VERTICES
-            for node in _walk(stage)
-        ):
-            raise MetalRayDispatchUnsupportedError(
-                _stage_label(stage),
-                "hit-triangle-vertex-positions",
-                "Metal gives a hit shader the primitive's index and barycentric coordinates, not the positions of "
-                "its vertices (gl_HitTriangleVertexPositionsEXT); read them from the vertex buffer",
-            )
     try:
-        lower_glsl_ray_interfaces(program, {"gl_CullMaskEXT"})
+        lower_glsl_ray_interfaces(
+            program, {"gl_CullMaskEXT", "gl_HitTriangleVertexPositionsEXT"}
+        )
     except RayInterfaceUnsupportedError as error:
         raise MetalRayDispatchUnsupportedError(
             error.stage, error.capability, error.detail

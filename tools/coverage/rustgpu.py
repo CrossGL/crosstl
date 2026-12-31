@@ -86,6 +86,10 @@ FRAGMENT_PROFILES["viewport-index"] = FRAGMENT_VIEWPORT
 FRAGMENT_PROFILES["view-index"] = FRAGMENT_MULTIVIEW
 FRAGMENT_PROFILES["stencil-export"] = FRAGMENT_STENCIL
 FRAGMENT_PROFILES["sample-index"] = FRAGMENT_SAMPLE
+# glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
+# before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
+OPTIMIZED = "vulkan1.1-opt1"
+OPTIMIZED_FLAGS = ("-Copt-level=1", "-Clto=off", "-Ccodegen-units=1")
 GEOMETRY_CORE = "vulkan1.1-geometry"
 GEOMETRY_PROFILES = dict.fromkeys(
     (
@@ -97,16 +101,40 @@ GEOMETRY_PROFILES = dict.fromkeys(
     ),
     GEOMETRY_CORE,
 )
-DRAW_PROFILES = {**VERTEX_PROFILES, **FRAGMENT_PROFILES, **GEOMETRY_PROFILES}
+# Optimize both sides before validation so rust-gpu can narrow a whole
+# [Vec4; 32] load to the two, three or four supplied patch inputs.
+EVALUATION_CORE = "vulkan1.1-tessellation-evaluation-opt1"
+EVALUATION_PROFILES = dict.fromkeys(
+    (
+        "tessellation-evaluation",
+        "tessellation-level-input",
+        "tessellation-winding-cw",
+        "tessellation-domain-quads",
+        "tessellation-domain-isolines",
+        "tessellation-point-mode",
+    ),
+    EVALUATION_CORE,
+)
+# SPV_EXT_mesh_shader requires SPIR-V 1.4. Both halves of a mesh draw
+# already target Vulkan 1.2. Declare only the features that host enables.
+MESH_CORE = "vulkan1.2-mesh-triangles"
+MESH_PROFILES = dict.fromkeys(
+    ("mesh", "mesh-per-primitive-output", "mesh-primitive-id"), MESH_CORE
+)
+DRAW_PROFILES = {
+    **VERTEX_PROFILES,
+    **FRAGMENT_PROFILES,
+    **GEOMETRY_PROFILES,
+    **EVALUATION_PROFILES,
+    **MESH_PROFILES,
+}
 DRAW_FLAGS = {
     **VERTEX_FLAGS,
+    MESH_CORE: ("-Ctarget-feature=+MeshShadingEXT,+ext:SPV_EXT_mesh_shader",),
     **FRAGMENT_FLAGS,
     GEOMETRY_CORE: ("-Ctarget-feature=+Geometry",),
+    EVALUATION_CORE: ("-Ctarget-feature=+Tessellation", *OPTIMIZED_FLAGS),
 }
-# glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
-# before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
-OPTIMIZED = "vulkan1.1-opt1"
-OPTIMIZED_FLAGS = ("-Copt-level=1", "-Clto=off", "-Ccodegen-units=1")
 # Vec3::write_to_slice copies through core::slice. Inline the copy chain and fold its known
 # length before rust-gpu sees it. Keep inlining off elsewhere, particularly for format_args.
 SLICE_COPY = "vulkan1.1-opt1-mir3-inline-copy"

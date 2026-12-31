@@ -68,7 +68,7 @@ def test_vulkan_graphics_pipeline_rejection_is_a_driver_failure(tmp_path, monkey
         )
 
 
-def _module(root, name, source):
+def _module(root, name, source, *, environment="vulkan1.1"):
     path = root / name
     path.write_text(source)
     binary = root / (name + ".spv")
@@ -79,7 +79,7 @@ def _module(root, name, source):
         compiler = toolchains.tool(tool)
         if not compiler.available:
             pytest.skip(compiler.reason)
-        result = process.run([*compiler.command, "--target-env", "vulkan1.1", *args])
+        result = process.run([*compiler.command, "--target-env", environment, *args])
         assert result.status == "accepted", result.log
     return binary
 

@@ -320,7 +320,7 @@ def execute_vulkan(job):
 
 
 def execute_vulkan_draw(job):
-    """Draw a descriptor-free vertex, geometry or fragment fixture with a fresh readback."""
+    """Draw a descriptor-free graphics fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
     depth = job.get("depth", False)
@@ -386,6 +386,32 @@ def execute_vulkan_draw(job):
                 "A geometry draw requires one geometry probe and its input topology"
             )
         routes = TOPOLOGIES
+    evaluation = job.get("evaluation")
+    mesh = job.get("mesh")
+    if mesh is not None:
+        if (
+            not isinstance(mesh, str)
+            or not mesh
+            or job.get("vertex") is not None
+            or evaluation is not None
+            or geometry is not None
+            or capture is not None
+        ):
+            raise ValueError("A mesh draw replaces the other pre-raster stages")
+        routes = ("mesh",)
+    if evaluation is not None:
+        if (
+            not isinstance(evaluation, list)
+            or len(evaluation) != 3
+            or not all(isinstance(path, str) and path for path in evaluation)
+            or geometry is not None
+            or capture is not None
+            or job.get("geometry_shader")
+        ):
+            raise ValueError(
+                "A patch draw needs a control fixture, an evaluation shader and a geometry reader"
+            )
+        routes = ("triangles", "quads", "isolines")
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
@@ -398,6 +424,10 @@ def execute_vulkan_draw(job):
         mode = captures[route]
     elif geometry is not None:
         mode = "--geometry-" + route
+    elif mesh is not None:
+        mode = "--draw-mesh-triangle"
+    elif evaluation is not None:
+        mode = "--evaluate-" + route
     elif route:
         mode, layers = fragment_routes[route]
     elif reader is not None:
@@ -415,7 +445,7 @@ def execute_vulkan_draw(job):
     args = [
         executable,
         mode,
-        job["vertex"],
+        mesh if mesh is not None else job["vertex"],
         job["binary"],
         job["entry"],
         output,
@@ -426,6 +456,8 @@ def execute_vulkan_draw(job):
         args.append(capture)
     if geometry is not None:
         args.append(geometry)
+    if evaluation is not None:
+        args.extend(evaluation)
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("geometry_shader"):

@@ -102,7 +102,6 @@ class MetalFunctionPartsMixin:
             )
         if shader_type in {"vertex", "fragment"}:
             self.validate_graphics_builtin_parameter_types(param_list, shader_type)
-            self.validate_metal_fragment_invocation_density(func, shader_type)
         if shader_type == "compute":
             self.validate_compute_builtin_parameter_types(param_list)
         if shader_type in self.METAL_DERIVATIVE_FREE_FUNCTION_KINDS:
@@ -116,7 +115,6 @@ class MetalFunctionPartsMixin:
         self.current_structured_buffer_counter_parameters = {}
         self.current_metal_mesh_payload_parameter = None
         self.current_metal_mesh_payload_type = None
-        self.current_metal_mesh_output_accumulators = {}
         self.current_metal_non_thread_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_parameters = set()
         self.current_readonly_metal_mesh_payload_reasons = {}

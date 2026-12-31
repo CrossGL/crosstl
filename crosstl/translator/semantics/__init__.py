@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..entry_names import entry_name
 from .aggregate_equality import (
     AggregateEqualityOperandError,
     AggregateEqualityUnsupportedError,
@@ -40,7 +41,6 @@ from .fragment_colour_outputs import (
     FragmentColourOutputUnsupportedError,
     name_fragment_colour_outputs,
 )
-from .fragment_rate_barycentrics import MetalBarycentricsUnsupportedError
 from .geometry_streams import GeometryStreamUnsupportedError
 from .glsl_mesh_stages import GlslMeshStageUnsupportedError
 from .half import HalfFloatUnsupportedError, legalize_half_floats
@@ -190,7 +190,6 @@ __all__ = [
     "IntersectionResultUnsupportedError",
     "IntrinsicOverloadAmbiguousError",
     "LocalStructUnsupportedError",
-    "MetalBarycentricsUnsupportedError",
     "MetalRayDispatchUnsupportedError",
     "MetalRuntimeTypeUnsupportedError",
     "NarrowIntegerUnsupportedError",
@@ -312,6 +311,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
     report = _report(program, source, target)
+    entry_point = entry_name(program, entry_point)
     annotations = getattr(program, "annotations", None)
     if isinstance(annotations, dict) and report.source:
         annotations[KEEPS_NARROW_TYPES] = report.source not in PROMOTING_SOURCES

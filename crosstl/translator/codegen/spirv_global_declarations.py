@@ -170,7 +170,12 @@ class SpirvGlobalDeclarationMixin:
         initial_value = getattr(node, "initial_value", None)
         if storage_class == "Private" and initial_value is not None:
             initializer = self.process_constant_expression(initial_value, var_type)
-            if initializer is not None:
+            if initializer is None:
+                self.refuse_lowering(
+                    f"SPIR-V module-scope variable {node.name} has an initializer "
+                    "that is not a constant expression"
+                )
+            else:
                 initializer = self.coerce_scalar_constant_to_type(initializer, var_type)
 
         if (
@@ -597,6 +602,10 @@ class SpirvGlobalDeclarationMixin:
         setattr(self, counter_name, max(getattr(self, counter_name), next_location))
 
     def interface_location_scope(self):
+        # Stage-local declarations precede the entry functions. Separate
+        # entries of the same execution model have distinct interfaces.
+        if self.current_stage is not None:
+            return id(self.current_stage)
         return self.current_execution_model or self.current_function_name or "module"
 
     def explicit_location_attribute(self, node: VariableNode) -> Optional[int]:

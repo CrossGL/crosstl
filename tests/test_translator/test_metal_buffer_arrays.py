@@ -271,3 +271,59 @@ def test_buffer_arrays_execute_on_metal(tmp_path):
             else 0xFFFFFFFF
         )
     assert list(struct.unpack("<12I", data)) == expected
+
+
+INDIRECT_HLSL = """
+RWStructuredBuffer<uint> items[] : register(u2);
+
+uint pair_index(uint items) { return items ^ 1u; }
+
+[numthreads(4, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint old = items[NonUniformResourceIndex(pair_index(id.x))][1];
+    { uint items = old; old += items; }
+    items[NonUniformResourceIndex(id.x)][2] = old + id.x;
+}
+"""
+
+
+def test_unbounded_array_uses_one_table_slot(tmp_path):
+    metal = translate(tmp_path, INDIRECT_HLSL, "hlsl")
+    assert kernel_slots(metal)[1] == {"items": 2}
+    assert "uint old = items[pair_index(id.x)].elements[1];" in metal
+    assert "items[id.x].elements[2] = old + id.x;" in metal
+
+
+def test_unbounded_array_executes_on_metal(tmp_path):
+    if os.environ.get(REQUIRE_ENV) != "1" or sys.platform != "darwin":
+        pytest.skip(f"set {REQUIRE_ENV}=1 on macOS to require the Metal dispatch")
+    metal = translate(tmp_path, INDIRECT_HLSL, "hlsl")
+    entry, slots = kernel_slots(metal)
+    assert slots == {"items": 2}
+    library = compile_metal(metal, tmp_path)
+    assert library is not None, "the Metal toolchain is required"
+    runner = tmp_path / "runner"
+    run(
+        [
+            "swiftc",
+            ROOT / "tests/fixtures/runtime_verification/metal_argument_table.swift",
+            "-o",
+            runner,
+        ]
+    )
+    words = []
+    for row in range(4):
+        words.extend(
+            (0xCAFE0000 + row, 0x80000003 + row * 7, 0xDEADBEEF, 0xF00D0000 + row)
+        )
+    source = tmp_path / "rows.bin"
+    result = tmp_path / "results.bin"
+    source.write_bytes(struct.pack("<16I", *words))
+    run([runner, library, entry, source, result])
+
+    # Lane i reads word 1 of slot i ^ 1 and writes word 2 of slot i.
+    order = [2, 0, 3, 1]
+    for lane, row in enumerate(order):
+        value = words[4 * order[lane ^ 1] + 1]
+        words[4 * row + 2] = (2 * value + lane) & 0xFFFFFFFF
+    assert list(struct.unpack("<16I", result.read_bytes())) == words

@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from crosstl.backend.Metal import deduced_types
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 ROWS = """#include <metal_stdlib>
@@ -115,3 +116,47 @@ def test_each_lambda_resolves_decltype_in_its_own_scope(tmp_path):
 def test_a_copied_value_and_a_parameter_hide_the_enclosing_declaration(tmp_path):
     [written] = kernel_values(tmp_path, LAMBDA_SCOPES, "vulkan", [("I", [0, 0, 0])], 1)
     assert list(written) == [9, 7, 5]
+
+
+UNRELATED = """#include <metal_stdlib>
+using namespace metal;
+struct Range { int first; int last; int count() const { return last - first; } };
+Range range_from(int first) { return Range{first, first + 4}; }
+kernel void counts(device int* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  auto range = range_from(3);
+  out[i] = range.count();
+}
+kernel void clears(device int* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  int unrelated = 0;
+  auto size = short2(short(i), 4);
+  if (size.x < size.y) out[i] = unrelated;
+}
+"""
+
+
+def test_only_functions_that_need_a_type_are_read(monkeypatch):
+    """A library of a thousand kernels has one such ``auto``, and most ask nothing."""
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    unread, asked = [], []
+    context = MetalPreprocessor._reachability_type_context
+    infer = MetalPreprocessor._infer_argument_type
+
+    def reachability_type_context(self, code, excluded_spans, *arguments):
+        unread.append("".join(code[start:end] for start, end in excluded_spans))
+        return context(self, code, excluded_spans, *arguments)
+
+    def infer_argument_type(self, expression, *arguments, **options):
+        asked.append(expression)
+        return infer(self, expression, *arguments, **options)
+
+    monkeypatch.setattr(
+        MetalPreprocessor, "_reachability_type_context", reachability_type_context
+    )
+    monkeypatch.setattr(MetalPreprocessor, "_infer_argument_type", infer_argument_type)
+    written = deduced_types.write_deduced_types(MetalPreprocessor(), UNRELATED)
+
+    assert "Range range = range_from(3);" in written
+    assert "auto size = short2(short(i), 4);" in written
+    assert len(unread) == 1 and "int unrelated = 0;" in unread[0]
+    assert "short2" not in "".join(asked)

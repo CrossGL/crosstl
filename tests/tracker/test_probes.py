@@ -394,6 +394,47 @@ def test_direct_readbacks_need_the_original_device_and_directions(
 
 
 @pytest.mark.parametrize(
+    "language,group,device,module",
+    [
+        ("hlsl", "intrinsics", "d3d12-warp", "signed DXIL from dxc"),
+        ("hlsl", "intrinsics", "vulkan-lavapipe", "SPIR-V from dxc"),
+        ("slang", "hlsl", "vulkan-lavapipe", "SPIR-V from slangc"),
+    ],
+)
+@pytest.mark.parametrize("role", ["its native probe", "the translation"])
+def test_unverified_memory_fence_needs_an_attempted_row_and_the_original_profile(
+    language, group, device, module, role
+):
+    def row(feature):
+        return _row(feature, language=language)
+
+    name = "DeviceMemoryBarrier"
+    reason = f"on {device}, {role} lacks verified {name} ordering before the store in {module}"
+    passed = _supported(name, group=group)
+    missing = passed | {"unrun": [reason]}
+    scan = _rows(row(missing))
+    (finding,) = scan.findings
+    assert finding.key == f"probe/{language}/runtime/{device}"
+    assert reason in finding.body and f"--execute --runtimes {device}" in finding.body
+    for damaged in ({"executes": False}, {"executed": True}, {"executed": -1}):
+        assert not _rows(row(missing) | damaged).findings
+    for changed in (
+        {"group": "other"},
+        {"category": "resource"},
+        {"name": "other"},
+        {"runtime": device},
+        {"unrun": [reason.replace(module, "unidentified")]},
+        {"unrun": [reason.replace(device, "other")]},
+    ):
+        assert not _rows(row(missing | changed)).findings
+    issue = _issue(finding)
+    for feature in (missing, passed, passed | {"runtime": "other"}):
+        assert _plan(_rows(row(feature)), issue) == []
+    (action,) = _plan(_rows(row(passed | {"runtime": device})), issue)
+    assert action.kind == "close"
+
+
+@pytest.mark.parametrize(
     "language,device,message",
     [
         ("opencl", "opencl-pocl", "no PoCL CPU device with a compiler"),
@@ -606,6 +647,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native image query differs from the host descriptor\n"
             "Native word 255 is 0x00000004, expected 0x00000005.",
         ),
+        (
+            "write_imageui",
+            "image-read-and-write",
+            "write_imageh",
+            "native OpenCL image results differ from the expected texels\n"
+            "Native word 88 is 0x80000011, expected 0x80000010. Image texel (9, 1), channel R.",
+        ),
     ],
 )
 def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
@@ -657,6 +705,49 @@ def _runtime_cell(target, *features, source="spirv"):
         "executed": row["executed"],
         "executions": row["executions"],
     }
+
+
+def test_desktop_sampler_reference_needs_both_draws_to_recover():
+    from tools.coverage import execution, opengl_sampler_pairs
+
+    host = opengl_sampler_pairs.RUNTIME
+    failure = opengl_sampler_pairs.comparison(
+        [
+            {
+                "wrong": (
+                    f"{execution.DIVERGED}\nGradient draw 1, pixel (2, 4), channel 3 differs."
+                )
+            }
+        ]
+    )
+    failed = _supported(
+        "textureProjOffset",
+        group="texture-functions",
+        linked=host,
+        unrun=[f"on {host}, {failure['unrun']}"],
+    )
+    linked = failed | {"unrun": []}
+    passed = linked | {"runtime": host}
+
+    def scan(native, output):
+        return _rows(
+            _row(native, language="glsl", direction="input"),
+            _row(output, language="glsl"),
+        )
+
+    both = scan(failed, failed)
+    (finding,) = both.findings
+    assert finding.key == f"probe/glsl/runtime/{host}"
+    assert items_of(finding.body) == {
+        f"runtime/{host}/glsl/{side}/function/textureProjOffset"
+        for side in ("input", "output")
+    }
+    issue = _issue(finding)
+    assert not _plan(both, issue)
+    assert not _plan(scan(passed, linked), issue)
+    assert not _plan(scan(passed, passed | {"runtime": "vulkan-lavapipe"}), issue)
+    (closed,) = _plan(scan(passed, passed), issue)
+    assert closed.kind == "close"
 
 
 def test_a_failed_native_mat4_keeps_all_six_target_measurements_together():
@@ -790,6 +881,12 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ),
         ("stage", "fragment", PIXELS),
         ("graphics", "front-facing", PIXELS),
+        ("graphics", "conservative-depth", "native fragment tree lacks depth_greater"),
+        (
+            "graphics",
+            "invariant-position",
+            "native vertex tree lacks invariant gl_Position",
+        ),
         ("control-flow", "discard", PIXELS),
         ("stage", "vertex", VERTICES),
         ("graphics", "vertex-index", VERTICES),
@@ -1051,6 +1148,10 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
         ),
         ("vertex-index", "its native probe returned incomplete vertex feedback"),
         ("vertex-index", VERTICES + "\nunrelated diagnostic"),
+        ("vertex-index", "native vertex tree lacks invariant gl_Position"),
+        ("conservative-depth", "native vertex tree lacks invariant gl_Position"),
+        ("invariant-position", "native fragment tree lacks depth_greater"),
+        ("invariant-position", "native vertex tree lacks invariant gl_Position\nextra"),
         ("vertex-index", PIXELS),
         ("vertex-index", GEOMETRY),
         (
@@ -1160,6 +1261,57 @@ def test_gles_counter_report_requires_a_confirmed_mismatch(reason):
 
 
 TRANSLATED = INVALID.replace("its native probe", "the translation")
+
+
+def test_matrix_keeps_a_failed_check_beside_an_independent_wrong_result():
+    mixed = "vulkan-lavapipe-to-webgpu-vulkan"
+    name = "specialization-array-size"
+    source = _supported(name, category="compute", runtime=mixed)
+    wrong = {
+        **source,
+        "outcome": "wrong",
+        "detail": (
+            f"on {mixed}, the translation computes different results from the native probe\n64 output words differ."
+        ),
+        "unrun": [TRANSLATED],
+    }
+
+    def scan(feature, **fields):
+        return _matrix(_runtime_cell("wgsl", feature, source="glsl") | fields)
+
+    (same_check,) = scan(dict(source, unrun=[TRANSLATED])).findings
+    dual = scan(wrong)
+    assert dual.findings == [same_check]
+    assert same_check.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert items_of(same_check.body) == {
+        f"runtime/vulkan-lavapipe/glsl/wgsl/compute/{name}"
+    }
+    assert "--runtimes vulkan-lavapipe " in same_check.body
+    assert f"runtime/{mixed}/glsl/wgsl/compute/{name}" in dual.observed
+    issue = _issue(same_check)
+    assert _plan(dual, issue) == []
+    assert _plan(scan(source), issue) == []
+    (close,) = _plan(scan(dict(source, runtime="vulkan-lavapipe")), issue)
+    assert close.kind == "close"
+
+    for unverified in (
+        scan(wrong, executed=0),
+        scan(wrong, executions={mixed: 2}),
+        scan(dict(wrong, runtime="vulkan-lavapipe")),
+        scan(dict(wrong, detail="the target compiler rejects this shader")),
+        scan(dict(wrong, runtime_failures={"vulkan-lavapipe": "timeout"})),
+        scan(dict(wrong, unrun=[TRANSLATED, f"on {mixed}, timeout"])),
+        scan(
+            dict(
+                wrong,
+                unrun=[
+                    "on vulkan-lavapipe, its native probe did not run (driver-rejected)"
+                ],
+            )
+        ),
+    ):
+        assert not unverified.findings
+        assert _plan(unverified, issue) == []
 
 
 def test_invalid_reference_spirv_follows_the_source_checker_across_targets():
@@ -1616,6 +1768,16 @@ def test_image_store_attribution_requires_a_direct_vulkan_output_check():
 def _operator_failure(name="unsigned-comparison"):
     if name == "unsigned-division":
         expected, rule = "0x41a00000", "unsigned quotient and remainder"
+    elif name == "unsigned-shift":
+        expected, rule = "0x41200000", "unsigned shifts"
+    elif name == "integer-to-float":
+        expected, rule = "0x4f7ffffd", "signed and unsigned integer conversions"
+    elif name == "bitwise-logic":
+        expected, rule = "0x40000000", "bitwise intermediates"
+    elif name == "unsigned-negation":
+        expected, rule = "0x43878000", "unsigned negations"
+    elif name == "unsigned-wraparound":
+        expected, rule = "0x4b512dfd", "wrapped sum, product and difference"
     else:
         expected, rule = "0x40c00000", "comparison mask"
     return _supported(
@@ -1629,7 +1791,18 @@ def _operator_failure(name="unsigned-comparison"):
     )
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "bitwise-logic",
+        "unsigned-negation",
+        "unsigned-wraparound",
+    ],
+)
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
     host = "vulkan-lavapipe"
     targets = ("gles", "glsl", "rust", "slang", "spirv", "wgsl")
@@ -1667,7 +1840,18 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
     assert closed.kind == "close"
 
 
-@pytest.mark.parametrize("name", ["unsigned-comparison", "unsigned-division"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "unsigned-comparison",
+        "unsigned-division",
+        "unsigned-shift",
+        "integer-to-float",
+        "bitwise-logic",
+        "unsigned-negation",
+        "unsigned-wraparound",
+    ],
+)
 def test_operator_causes_and_compiler_errors_stay_separate(name):
     failed = _operator_failure(name)
     reason = failed["unrun"][0]
@@ -1703,6 +1887,20 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
     wrong_rule = _operator_failure(other)["unrun"][0].replace(other, name)
     assert keys(failed | {"unrun": [wrong_rule]}) == {
         "pair-check/gles/runtime/vulkan-lavapipe"
+    }
+    # The last written word is part of the reference. A write into the
+    # output guard does not prove that the same operation failed.
+    length = (
+        256
+        if name in ("unsigned-wraparound", "bitwise-logic", "unsigned-negation")
+        else 64
+    )
+    last = failed | {"unrun": [reason.replace("word 3", f"word {length - 1}")]}
+    guard = failed | {"unrun": [reason.replace("word 3", f"word {length}")]}
+    assert keys(last, last) == {"pair-check/hlsl/runtime/vulkan-lavapipe"}
+    assert keys(guard, guard) == {
+        "pair-check/gles/runtime/vulkan-lavapipe",
+        "pair-check/glsl/runtime/vulkan-lavapipe",
     }
 
 

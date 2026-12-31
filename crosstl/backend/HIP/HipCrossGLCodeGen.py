@@ -3,6 +3,7 @@
 import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ...translator.entry_names import stage_entry_attribute
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
 from ..common_ast import InitializerListNode
 from ..compound_literals import CompoundLiteralMixin
@@ -55,6 +56,7 @@ from ..CUDA.std_arrays import lower_std_arrays
 from ..CUDA.structured_bindings import lower_structured_bindings
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
 from ..CUDA.template_instances import TypeReader, instantiate_templates
+from ..CUDA.unknown_types import refuse_unknown_types
 from ..CUDA.unreferenced_functions import (
     drop_unreferenced_functions,
     drop_unused_static_variants,
@@ -725,6 +727,8 @@ class HipToCrossGLConverter(
             self.collect_generated_matrix_helper_types(ast_node),
         )
         drop_unused_static_variants(ast_node)
+        if refuse_unknown_types(ast_node, TypeReader(ast_node), self.refuse_import):
+            self.host_functions = host_functions(ast_node)
         reach_anonymous_members(
             ast_node, TypeReader(ast_node), self.refuse_import, "HIP"
         )
@@ -1549,7 +1553,8 @@ class HipToCrossGLConverter(
             kernel, file_scope_off=self.fp_contract_file_scope_off
         ):
             self.emit(PRECISE_FUNCTION_ATTRIBUTE)
-        self.emit("@stage_entry")
+        written = self.format_function_declaration_name(kernel.name)
+        self.emit(f"@{stage_entry_attribute(kernel.name, written)}")
         self.emit(
             kernel_workgroup_size_attribute(self.threadgroup_size, whole_groups=True)
         )

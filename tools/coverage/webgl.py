@@ -61,7 +61,7 @@ _POSITIONS = (
 
 
 _SCALARS = {
-    "operator": (webgl_operators.values, {}),
+    "operator": (webgl_operators.values, webgl_operators.WITNESSES),
     "control-flow": (webgl_control.values, webgl_control.WITNESSES),
     "type": (webgl_types.values, webgl_types.WITNESSES),
 }

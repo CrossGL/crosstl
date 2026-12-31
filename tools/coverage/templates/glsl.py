@@ -163,6 +163,7 @@ GLSL = {
     "global-constant": Template(
         "outp[i] = fin[i] * SCALE;", "const float SCALE = 2.0;"
     ),
+    "array": aggregates.private_array("floatBitsToUint", "uintBitsToFloat"),
     "runtime-array-length": Template("outp[i] = float(fin.length());"),
     "half": scalar("float16_t", "fin", _glsl_extension("float16")),
     "double": scalar("double", "fin"),

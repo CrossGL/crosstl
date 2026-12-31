@@ -7,12 +7,15 @@ return (``semantics.returned_pointers``), and pointers to structures become the 
 
 from __future__ import annotations
 
+import re
 import shutil
 
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
 from crosstl.translator.diagnostics import TranslationDiagnostic
+from crosstl.translator.semantics import returned_pointers
 from crosstl.translator.semantics.returned_pointers import WrittenCallError
 from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
 from tools.coverage import execution, lowering
@@ -137,7 +140,7 @@ kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]
         ),
         # The function does more than return.
         (
-            "device float& at(device float* p, uint i) { if (i > 2) { return p[0]; } return p[i]; }",
+            "device float& at(device float* p, uint i) { p[0] = 1.0; return p[i]; }",
             "at(o, n)",
         ),
     ],
@@ -154,8 +157,98 @@ kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]])
     assert "at()" in str(refused.value)
 
 
+@pytest.mark.parametrize("target", ["directx", "opengl", "wgsl", "slang"])
+def test_a_written_accessor_chooses_the_element(tmp_path, target):
+    path = tmp_path / "kernel.metal"
+    path.write_text(
+        HEAD
+        + """device float& at(device float* p, uint i) { if (i > 2) { return p[0]; } return p[i]; }
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { at(o, i) = 2.0; }
+"""
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    code = re.sub(r"\s+", "", code)
+    assert re.search(r"if\(.*?>2\)+{o\[0\]=2\.0f?;}else{o\[.*?\]=2\.0f?;}", code), code
+
+
 def test_crossgl_output_keeps_the_accessor(tmp_path):
     path = tmp_path / "kernel.metal"
     path.write_text(HEAD + REFERENCES)
     code = crosstl.translate(str(path), backend="cgl", format_output=False)
     assert "at(out" in code.replace("out_", "out")
+
+
+def test_written_and_addressed_calls_have_distinct_uses():
+    def call(name, *args):
+        return A.FunctionCallNode(A.IdentifierNode(name), list(args))
+
+    number = A.PrimitiveType("int")
+    body = A.BlockNode(
+        [
+            A.AssignmentNode(
+                A.MemberAccessNode(
+                    A.ArrayAccessNode(call("table"), call("index")), "n"
+                ),
+                call("value"),
+            ),
+            A.UnaryOpNode("++", call("before")),
+            A.UnaryOpNode("--", call("after"), is_postfix=True),
+            A.UnaryOpNode("&", A.MemberAccessNode(call("address"), "q")),
+            A.VariableNode("alias", A.ReferenceType(number), call("ref")),
+            call("write", call("input"), A.MemberAccessNode(call("dest"), "y")),
+        ]
+    )
+    # Resolve a later declaration. Only the second argument can be changed.
+    writer = A.FunctionNode(
+        "write",
+        number,
+        [
+            A.ParameterNode("src", number),
+            A.ParameterNode("dst", number, qualifiers=["inout"]),
+        ],
+        A.BlockNode([]),
+    )
+    caller = A.FunctionNode("caller", number, [], body)
+    program = A.ShaderNode(
+        "Test",
+        A.ExecutionModel.COMPUTE_KERNEL,
+        functions=[caller, writer],
+        global_variables=[
+            A.VariableNode(name, number) for name in ("src", "alias", "keep")
+        ],
+    )
+    written, addressed, shared = returned_pointers._call_places(program)
+    assert written == {"table", "before", "after", "ref", "dest"}
+    assert addressed == {"address"}
+    assert shared == {"keep"}
+
+
+def test_an_unchanged_body_is_scanned_once_per_pass(monkeypatch):
+    number = A.PrimitiveType("int")
+    body = A.BlockNode([])
+    function = A.FunctionNode("run", number, [], body)
+    program = A.ShaderNode(
+        "Test", A.ExecutionModel.COMPUTE_KERNEL, functions=[function]
+    )
+    visits = []
+    walk = returned_pointers.iter_subtree_nodes
+
+    def record(node):
+        if node is body:
+            visits.append(node)
+        yield from walk(node)
+
+    monkeypatch.setattr(returned_pointers, "iter_subtree_nodes", record)
+    assert returned_pointers.inline_pointer_functions(program, "spirv") == 0
+    assert visits == [body]
+
+    # A subsequent pass must see a new store, even on the same program.
+    body.statements.append(
+        A.AssignmentNode(
+            A.FunctionCallNode(A.IdentifierNode("run"), []),
+            A.IdentifierNode("x"),
+        )
+    )
+    with pytest.raises(WrittenCallError):
+        returned_pointers.inline_pointer_functions(program, "spirv")
+    assert visits == [body, body]

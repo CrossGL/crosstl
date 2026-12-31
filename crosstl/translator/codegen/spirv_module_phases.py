@@ -5,6 +5,7 @@ their metadata, declare the globals, and emit the helper and entry functions in 
 """
 
 from ..ast import ConstantNode, EnumNode, IdentifierNode, StructNode
+from ..entry_names import output_entry_name
 from ..host_workgroup_size import function_entry_execution_config
 from .array_utils import collect_literal_int_constants
 from .ast_walk import WalkedProgram, walk_ast_values
@@ -89,10 +90,17 @@ class SpirvModulePhaseMixin:
                     self.enum_declarations.setdefault(node.name, node)
 
         collect_type_declarations(struct_declarations)
-        # Generic parameters are unbound where a generic body is read; instances naming them stay generic.
-        self.program_generic_parameter_names = frozenset(
-            collect_generic_parameter_names(ast)
-        ) - set(self.struct_declarations)
+        # Only generic structures need to distinguish concrete arguments
+        # from unbound parameters elsewhere in the program. Include nested
+        # and stage-local structures already registered above.
+        self.program_generic_parameter_names = frozenset()
+        if any(
+            getattr(node, "generic_params", None)
+            for node in self.struct_declarations.values()
+        ):
+            self.program_generic_parameter_names = frozenset(
+                collect_generic_parameter_names(ast)
+            ) - set(self.struct_declarations)
         self.generic_struct_instance_spellings = {}
         self.glsl_buffer_block_type_names = self.collect_glsl_buffer_block_type_names(
             ast
@@ -484,7 +492,12 @@ class SpirvModulePhaseMixin:
                 stage_name = self.stage_key(stage_type)
                 execution_model = self.spirv_execution_model(stage_name)
                 entry_points.append(
-                    (execution_model, function_id, entry_function.name, stage)
+                    (
+                        execution_model,
+                        function_id,
+                        output_entry_name(entry_function),
+                        stage,
+                    )
                 )
         else:
             self.entry_point_resource_binding_baseline = self.resource_binding_state()

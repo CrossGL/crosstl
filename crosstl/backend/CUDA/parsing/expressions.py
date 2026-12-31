@@ -17,6 +17,25 @@ from ..CudaAst import (
 from ..function_literals import sizeof_expression
 from ..template_instances import explicit_instantiation_name
 
+# What stands behind the arguments of a template in an expression, and seldom behind ``a < b > c``.
+_AFTER_TEMPLATE_ARGUMENTS = frozenset(
+    {
+        "LPAREN",
+        "LBRACE",
+        "LESS_THAN",
+        "SCOPE",
+        "DOT",
+        "KERNEL_LAUNCH_START",
+        "COMMA",
+        "RPAREN",
+        "RBRACKET",
+        "SEMICOLON",
+        "LOGICAL_AND",
+        "LOGICAL_OR",
+        "QUESTION",
+    }
+)
+
 
 class CudaExpressionMixin:
     """Expression members of ``CudaParser``."""
@@ -289,7 +308,10 @@ class CudaExpressionMixin:
         return name
 
     def is_braced_constructor(self, callee):
-        return isinstance(callee, str)
+        # ``decltype(x){1}`` makes a value of the type too.
+        return isinstance(callee, str) or (
+            isinstance(callee, FunctionCallNode) and callee.name == "decltype"
+        )
 
     def append_qualified_name(self, base, separator, member):
         if isinstance(base, str):
@@ -297,93 +319,11 @@ class CudaExpressionMixin:
         return f"{self.expression_to_text(base)}{separator}{member}"
 
     def is_template_suffix(self):
-        index = self.current_index
-        if self.tokens[index][0] != "LESS_THAN":
+        if self.current_token[0] != "LESS_THAN":
             return False
-
-        depth = 0
-        while index < len(self.tokens):
-            token_type = self.tokens[index][0]
-            if token_type == "LESS_THAN":
-                depth += 1
-            elif token_type == "GREATER_THAN":
-                depth -= 1
-                if depth == 0:
-                    next_type = (
-                        self.tokens[index + 1][0]
-                        if index + 1 < len(self.tokens)
-                        else "EOF"
-                    )
-                    return next_type in {
-                        "LPAREN",
-                        "LBRACE",
-                        "LESS_THAN",
-                        "SCOPE",
-                        "DOT",
-                        "KERNEL_LAUNCH_START",
-                        "COMMA",
-                        "RPAREN",
-                        "RBRACKET",
-                        "SEMICOLON",
-                        "LOGICAL_AND",
-                        "LOGICAL_OR",
-                        "QUESTION",
-                    }
-            elif token_type == "SHIFT_RIGHT":
-                depth -= 2
-                if depth == 0:
-                    next_type = (
-                        self.tokens[index + 1][0]
-                        if index + 1 < len(self.tokens)
-                        else "EOF"
-                    )
-                    return next_type in {
-                        "LPAREN",
-                        "LBRACE",
-                        "LESS_THAN",
-                        "SCOPE",
-                        "DOT",
-                        "KERNEL_LAUNCH_START",
-                        "COMMA",
-                        "RPAREN",
-                        "RBRACKET",
-                        "SEMICOLON",
-                        "LOGICAL_AND",
-                        "LOGICAL_OR",
-                        "QUESTION",
-                    }
-                if depth < 0:
-                    return False
-            elif token_type == "KERNEL_LAUNCH_END":
-                depth -= 3
-                if depth == 0:
-                    next_type = (
-                        self.tokens[index + 1][0]
-                        if index + 1 < len(self.tokens)
-                        else "EOF"
-                    )
-                    return next_type in {
-                        "LPAREN",
-                        "LBRACE",
-                        "LESS_THAN",
-                        "SCOPE",
-                        "DOT",
-                        "KERNEL_LAUNCH_START",
-                        "COMMA",
-                        "RPAREN",
-                        "RBRACKET",
-                        "SEMICOLON",
-                        "LOGICAL_AND",
-                        "LOGICAL_OR",
-                        "QUESTION",
-                    }
-                if depth < 0:
-                    return False
-            elif token_type in {"SEMICOLON", "ASSIGN", "EOF"}:
-                return False
-            index += 1
-
-        return False
+        end = self.skip_template_at_index(self.current_index)
+        following = "EOF" if end is None or end >= len(self.tokens) else None
+        return (following or self.tokens[end][0]) in _AFTER_TEMPLATE_ARGUMENTS
 
     def append_template_suffix(self, base):
         suffix = self.parse_template_suffix()
@@ -597,6 +537,9 @@ class CudaExpressionMixin:
         return KernelLaunchNode(kernel_name, blocks, threads, shared_mem, stream, args)
 
     def parse_primary_expression(self):
+        if self.current_token[0] == "TYPENAME":
+            # ``typename Traits<T>::type(x)`` ([expr.type.conv]): the word only says that the name is a type.
+            self.eat("TYPENAME")
         if self.current_token[0] == "LBRACKET" and self.is_lambda_expression_start():
             return self.parse_lambda_expression()
         if self.current_token[0] == "NUMBER":

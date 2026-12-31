@@ -42,6 +42,7 @@ from .generic_pointer_spaces import (
 )
 from .generic_struct_utils import generic_struct_specialized_fields
 from .hlsl_buffer_layout import HLSL_CBUFFER_LAYOUT
+from .hlsl_entry_arguments import rename_entry_arguments
 from .metal_argument_tables import (
     assign_metal_argument_tables,
     drop_other_entry_arguments,
@@ -105,6 +106,24 @@ from .written_function_names import (
     refuse_written_foreign_calls,
 )
 from .written_type_names import refuse_written_foreign_types
+
+_TYPE_WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def _structs_in_types(type_texts, struct_names):
+    """Find ordinary names together and preserve full spellings such as A::B."""
+    if not type_texts:
+        return set()
+    # Digits belong to the word even at its start. Keep the same ASCII
+    # boundaries for compound declarations and names outside that alphabet.
+    referenced = {word for text in type_texts for word in _TYPE_WORD.findall(text)}
+    referenced.intersection_update(struct_names)
+    for name in struct_names:
+        if not _TYPE_WORD.fullmatch(name):
+            pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+            if any(pattern.search(text) for text in type_texts):
+                referenced.add(name)
+    return referenced
 
 
 def _variant_paths(declaration):
@@ -291,6 +310,7 @@ class MetalProgramEntryMixin:
 
     def entry_struct_references(self, root, struct_names, enum_owners):
         references = set()
+        type_texts = set()
         type_attributes = (
             "return_type",
             "param_type",
@@ -318,20 +338,10 @@ class MetalProgramEntryMixin:
                     type_text = self.type_name_string(type_value)
                 except (AttributeError, TypeError, ValueError):
                     type_text = str(type_value)
-                for name in struct_names:
-                    if re.search(
-                        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
-                        str(type_text),
-                    ):
-                        references.add(name)
+                type_texts.add(str(type_text))
             for inherited in getattr(node, "inheritance", []) or []:
-                inherited_text = str(inherited)
-                for name in struct_names:
-                    if re.search(
-                        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
-                        inherited_text,
-                    ):
-                        references.add(name)
+                type_texts.add(str(inherited))
+        references.update(_structs_in_types(type_texts, struct_names))
         return references
 
     def entry_ast_nodes(self, root):
@@ -391,6 +401,9 @@ class MetalProgramEntryMixin:
         """
         lower_relational_builtins(ast)
         widen_const_views(ast)
+        if collect_cbuffer_member_global_conflicts(ast):
+            # One kernel's scalar may have the name of another kernel's buffer.
+            rename_entry_arguments(ast)
         select_narrowing_constructor_components(ast)
         self.indirect_resource_arrays = frozenset()
         while True:
@@ -412,6 +425,7 @@ class MetalProgramEntryMixin:
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
+        source = ast
         ast = assign_generic_pointer_spaces(
             ast, self.refuse_lowering, typed_pointers=True
         )
@@ -419,7 +433,10 @@ class MetalProgramEntryMixin:
         self.written_foreign_type_names = set()
         self.metal_safe_math = metal_safe_math_requested(ast)
         try:
-            output = self.render_program(ast, target_stage)
+            if ast is source:
+                output = self.render_program(ast, target_stage)
+            else:
+                output = self._render_pointer_copy(ast, target_stage)
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "Metal"
             )
@@ -441,7 +458,7 @@ class MetalProgramEntryMixin:
         self.refusals.record(reason)
         return fallback
 
-    def rewrite_rendered_program(self, ast, target_stage):
+    def rewrite_rendered_program(self, ast, target_stage, *, private_copy=None):
         """The program ``render_program`` renders, with the Metal rewrites applied, and its stage."""
         target_stage = requested_stage_name(target_stage)
         ast = lower_metal_ray_pipeline(ast, self)
@@ -469,8 +486,13 @@ class MetalProgramEntryMixin:
         ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
-        ast = assign_metal_argument_tables(ast, self)
-        ast = rename_metal_shadowing_declarations(ast, self)
+        # Intermediate rewrites can replace the root and share parts of the input.
+        # Only reuse the exact pointer copy or a fresh copy made for the tables.
+        original = ast
+        ast = assign_metal_argument_tables(ast, self, in_place=ast is private_copy)
+        ast = rename_metal_shadowing_declarations(
+            ast, self, in_place=ast is private_copy or ast is not original
+        )
         refuse_unbound_metal_vertex_inputs(ast, self)
         ast = split_metal_stage_input_builtins(ast, self)
         ast = lower_metal_helper_invocation_reads(ast, self.refuse_lowering)

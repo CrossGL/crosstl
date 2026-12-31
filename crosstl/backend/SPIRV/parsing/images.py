@@ -146,17 +146,17 @@ class VulkanImageMixin:
             args = [*base_args, offset]
             if bias is not None:
                 args.append(bias)
-            if dref is not None and bias is None and is_projected:
+            if dref is not None and is_projected:
                 function_name = "textureCompareProjOffset"
-            elif dref is not None and bias is None:
+            elif dref is not None:
                 function_name = "textureCompareOffset"
             else:
                 function_name = "textureProjOffset" if is_projected else "textureOffset"
             return FunctionCallNode(function_name, args)
 
-        if dref is not None and bias is None and is_projected:
+        if dref is not None and is_projected:
             function_name = "textureCompareProj"
-        elif dref is not None and bias is None:
+        elif dref is not None:
             function_name = "textureCompare"
         else:
             function_name = "textureProj" if is_projected else "texture"
@@ -189,11 +189,6 @@ class VulkanImageMixin:
             raise SpirvInstructionUnsupportedError(
                 opcode,
                 "combines MinLod with an explicit Lod, which SPIR-V allows only on implicit-LOD or Grad sampling",
-            )
-        if is_compare and bias is not None:
-            raise SpirvInstructionUnsupportedError(
-                opcode,
-                "with Bias and MinLod has no CrossGL form: CrossGL depth compares take no bias",
             )
         name = "textureCompare" if is_compare else "texture"
         args = list(base_args)

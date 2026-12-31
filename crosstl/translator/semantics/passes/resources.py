@@ -23,10 +23,12 @@ from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
 from ..lod_queries import write_lod_queries
 from ..multisample_offsets import add_multisample_offsets
+from ..multisampled_images import read_multisampled_images
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
 from ..opengl_nonuniform_elements import select_nonuniform_elements
 from ..program_words import TEXTURE_WORDS
+from ..quad_comparisons import place_quad_comparisons
 from ..raw_gathers import RAW_GATHERS, write_raw_gathers
 from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
@@ -65,6 +67,7 @@ def run(program, report, entry_point=None) -> None:
         write_raw_gathers(program, report.target)
     textures = report.may_use_part(*TEXTURE_WORDS)
     if textures:
+        read_multisampled_images(program, report.target)
         write_texel_offset_forms(program, report.target)
         convert_texture_operands(program, report.target)
         check_texture_operands(program, report.target)
@@ -87,6 +90,8 @@ def run(program, report, entry_point=None) -> None:
     format_image_parameters(program, report.target)
     if textures:
         legalize_shadow_samples(program, report.target)
+        if place_quad_comparisons(program, report.target):
+            report.add_names({"gl_FragCoord"})
         if legalize_offset_gathers(program, report.target):
             legalize_texel_offsets(program, report.target)
     # The stage check also rejects derivatives, even without a single texture.

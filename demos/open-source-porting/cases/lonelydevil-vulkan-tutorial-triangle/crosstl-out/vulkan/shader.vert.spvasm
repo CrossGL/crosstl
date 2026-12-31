@@ -1,11 +1,11 @@
 ; SPIR-V
 ; Version: 1.0
 ; Generator: CrossGL Vulkan SPIR-V Generator
-; Bound: 61
+; Bound: 60
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
-OpEntryPoint Vertex %29 "main" %32 %34 %39
+OpEntryPoint Vertex %29 "main" %32 %34 %38
 OpName %9 "VertexOutput"
 OpMemberName %9 0 "fragColor"
 OpMemberName %9 1 "gl_Position"
@@ -14,10 +14,10 @@ OpName %27 "colors"
 OpName %32 "CrossGL_vertex_output_main_fragColor"
 OpName %34 "gl_Position"
 OpName %36 "output"
-OpName %39 "gl_VertexIndex"
+OpName %38 "gl_VertexIndex"
 OpDecorate %32 Location 0
 OpDecorate %34 BuiltIn Position
-OpDecorate %39 BuiltIn VertexIndex
+OpDecorate %38 BuiltIn VertexIndex
 %2 = OpTypeVoid
 %3 = OpTypeBool
 %4 = OpTypeInt 32 1
@@ -46,40 +46,39 @@ OpDecorate %39 BuiltIn VertexIndex
 %31 = OpTypePointer Output %7
 %33 = OpTypePointer Output %8
 %35 = OpTypePointer Function %9
-%37 = OpTypeInt 32 0
-%38 = OpTypePointer Input %37
-%41 = OpTypePointer Private %6
-%44 = OpConstant %5 1.0
-%48 = OpConstant %4 1
-%49 = OpTypePointer Function %8
-%52 = OpTypePointer Private %7
-%55 = OpConstant %4 0
-%56 = OpTypePointer Function %7
+%37 = OpTypePointer Input %4
+%40 = OpTypePointer Private %6
+%43 = OpConstant %5 1.0
+%47 = OpConstant %4 1
+%48 = OpTypePointer Function %8
+%51 = OpTypePointer Private %7
+%54 = OpConstant %4 0
+%55 = OpTypePointer Function %7
 %20 = OpVariable %19 Private %18
 %27 = OpVariable %26 Private %25
 %32 = OpVariable %31 Output
 %34 = OpVariable %33 Output
-%39 = OpVariable %38 Input
+%38 = OpVariable %37 Input
 %29 = OpFunction %2 None %28
 %30 = OpLabel
 %36 = OpVariable %35 Function
-%40 = OpLoad %37 %39
-%42 = OpAccessChain %41 %20 %40
-%43 = OpLoad %6 %42
-%45 = OpCompositeExtract %5 %43 0
-%46 = OpCompositeExtract %5 %43 1
-%47 = OpCompositeConstruct %8 %45 %46 %12 %44
-%50 = OpAccessChain %49 %36 %48
-OpStore %50 %47
-%51 = OpLoad %37 %39
-%53 = OpAccessChain %52 %27 %51
-%54 = OpLoad %7 %53
-%57 = OpAccessChain %56 %36 %55
-OpStore %57 %54
-%58 = OpLoad %9 %36
-%59 = OpCompositeExtract %7 %58 0
-OpStore %32 %59
-%60 = OpCompositeExtract %8 %58 1
-OpStore %34 %60
+%39 = OpLoad %4 %38
+%41 = OpAccessChain %40 %20 %39
+%42 = OpLoad %6 %41
+%44 = OpCompositeExtract %5 %42 0
+%45 = OpCompositeExtract %5 %42 1
+%46 = OpCompositeConstruct %8 %44 %45 %12 %43
+%49 = OpAccessChain %48 %36 %47
+OpStore %49 %46
+%50 = OpLoad %4 %38
+%52 = OpAccessChain %51 %27 %50
+%53 = OpLoad %7 %52
+%56 = OpAccessChain %55 %36 %54
+OpStore %56 %53
+%57 = OpLoad %9 %36
+%58 = OpCompositeExtract %7 %57 0
+OpStore %32 %58
+%59 = OpCompositeExtract %8 %57 1
+OpStore %34 %59
 OpReturn
 OpFunctionEnd

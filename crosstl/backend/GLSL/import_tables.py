@@ -3,6 +3,8 @@
 Each ``GLSLToCrossGLConverter`` instance copies these tables in ``__init__``, so per-instance changes stay local.
 """
 
+from crosstl.translator.wide_image_types import WIDE_IMAGE_TYPES
+
 GLSL_FUNCTION_MAP = {
     "dot": "dot",
     "normalize": "normalize",
@@ -286,6 +288,7 @@ GLSL_TYPE_MAP = {
     "uimageBuffer": "uimageBuffer",
     "uimage2DMS": "uimage2DMS",
     "uimage2DMSArray": "uimage2DMSArray",
+    **{name: name for name in WIDE_IMAGE_TYPES},
     "accelerationStructureEXT": "accelerationStructureEXT",
     "rayQueryEXT": "rayQueryEXT",
     "hitObjectEXT": "dx::HitObject",

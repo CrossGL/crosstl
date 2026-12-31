@@ -91,6 +91,10 @@ def test_entry_points_of_one_stage_reuse_their_locations(tmp_path):
     for entry in ("plain", "dimmed"):
         outputs = [v for v in interfaces[entry] if "output" in names.get(v, v)]
         assert [locations[v] for v in outputs] == [0], (entry, outputs, names)
+    _validate(tmp_path, spirv)
+
+
+def _validate(tmp_path, spirv):
     spirv_as, spirv_val = shutil.which("spirv-as"), shutil.which("spirv-val")
     if spirv_as is None or spirv_val is None:
         return
@@ -114,3 +118,60 @@ def test_one_interface_still_refuses_a_shared_location(tmp_path):
     )
     with pytest.raises(ValueError, match="Duplicate SPIR-V output location 0"):
         _translate(tmp_path, source)
+
+
+STAGE_LOCALS = """
+shader main {
+    fragment {
+        layout(location = 0) in vec4 first_input;
+        layout(location = 0) out vec4 first_output;
+        void first() @stage_entry { first_output = first_input; }
+    }
+    fragment {
+        layout(location = 0) in vec4 second_input;
+        layout(location = 0) out vec4 second_output;
+        void second() @stage_entry { second_output = second_input * 0.25; }
+    }
+}
+"""
+
+
+def _translate_stages(tmp_path, source):
+    path = tmp_path / "stages.cgl"
+    path.write_text(source, encoding="utf-8")
+    return crosstl.translate(str(path), "vulkan", format_output=False)
+
+
+def test_stage_local_variables_only_reserve_locations_in_their_own_entry(tmp_path):
+    spirv = _translate_stages(tmp_path, STAGE_LOCALS)
+    names = dict(re.findall(r'OpName (%\w+) "(\w+)"', spirv))
+    locations = _locations(spirv)
+    interfaces = _interfaces(spirv)
+    assert set(interfaces) == {"first", "second"}
+    for entry, variables in interfaces.items():
+        assert {names[v]: locations[v] for v in variables} == {
+            f"{entry}_input": 0,
+            f"{entry}_output": 0,
+        }
+    _validate(tmp_path, spirv)
+
+
+@pytest.mark.parametrize("direction", ["input", "output"])
+def test_duplicate_stage_local_location_in_one_entry_is_still_refused(
+    tmp_path, direction
+):
+    if direction == "input":
+        source = STAGE_LOCALS.replace(
+            "in vec4 second_input;",
+            "in vec4 second_input; layout(location = 0) in vec4 extra;",
+        ).replace("second_input *", "extra + second_input *")
+    else:
+        source = STAGE_LOCALS.replace(
+            "out vec4 first_output;",
+            "out vec4 first_output; layout(location = 0) out vec4 extra;",
+        ).replace(
+            "first_output = first_input;",
+            "first_output = first_input; extra = first_input;",
+        )
+    with pytest.raises(ValueError, match=f"Duplicate SPIR-V {direction} location 0"):
+        _translate_stages(tmp_path, source)
