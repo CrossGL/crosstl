@@ -3595,6 +3595,28 @@ def test_wgsl_codegen_lowers_texture_bias_on_every_biased_texture_type(
     validate_wgsl_with_naga(tmp_path, generated)
 
 
+@pytest.mark.parametrize("sampler", ["", "sampler s; "])
+def test_wgsl_codegen_biases_the_level_of_1d_textures(tmp_path, sampler):
+    # WGSL has no textureSampleBias for texture_1d. The level that the change of
+    # the coordinate selects is computed, and textureSampleLevel takes it.
+    call = f"texture(tex, {'s, ' if sampler else ''}u, 0.5)"
+    shader = f"""
+    shader WGSLTextureBias {{
+        uniform sampler1D tex; {sampler}
+        fragment {{
+            vec4 main(float u @ TEXCOORD0) @ gl_FragColor {{ return {call}; }}
+        }}
+    }}
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    name = "s" if sampler else "tex_sampler"
+    assert f"return crosstl_sample_bias_1d(tex, {name}, u, 0.5);" in generated
+    assert "log2(max(rho, " in generated
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
 @pytest.mark.parametrize(
     ("sampler_type", "coordinate", "call", "expected"),
     [
@@ -3709,12 +3731,6 @@ def test_wgsl_codegen_converts_an_integer_texture_bias_to_f32(tmp_path):
 @pytest.mark.parametrize(
     ("declaration", "coord_type", "call", "message"),
     [
-        (
-            "uniform sampler1D tex;",
-            "float",
-            "texture(tex, uv, 0.5)",
-            r"bias on tex: textureSampleBias has no overload for texture_1d<f32>",
-        ),
         (
             "uniform sampler2D tex[2];",
             "vec2",
@@ -3852,12 +3868,6 @@ def test_wgsl_codegen_lowers_explicit_sampler_texture_bias_on_every_biased_textu
 @pytest.mark.parametrize(
     ("declaration", "coord_type", "call", "message"),
     [
-        (
-            "uniform sampler1D tex; uniform sampler s;",
-            "float",
-            "texture(tex, s, uv, 0.5)",
-            r"bias on tex: textureSampleBias has no overload for texture_1d<f32>",
-        ),
         (
             "uniform sampler2DShadow tex; uniform sampler s;",
             "vec3",

@@ -64,6 +64,7 @@ from .wgsl_pointer_locals import addressable_module_names
 from .wgsl_primitive_index import (
     PRIMITIVE_INDEX_ENABLE_DIRECTIVE,
 )
+from .wgsl_quad_comparisons import wgsl_quad_comparison_helpers
 from .wgsl_ray_queries import RAY_QUERY_ENABLE_DIRECTIVE
 from .wgsl_read_only_globals import (
     read_only_module_names,
@@ -78,6 +79,7 @@ from .wgsl_stage_io import (
     WGSLStageIOUnsupportedError,
     vertex_output_interpolation,
 )
+from .wgsl_texture_bias import wgsl_texture_bias_helpers
 from .wgsl_uniform_registers import (
     plan_uniform_registers,
     wgsl_uniform_register_helpers,
@@ -553,6 +555,12 @@ class WGSLProgramSectionMixin:
         nan_aware_min_max_helpers = wgsl_nan_aware_min_max_helpers(self)
         if nan_aware_min_max_helpers:
             emitted_sections.append(nan_aware_min_max_helpers)
+        texture_bias_helpers = wgsl_texture_bias_helpers(self)
+        if texture_bias_helpers:
+            emitted_sections.append(texture_bias_helpers)
+        quad_comparison_helpers = wgsl_quad_comparison_helpers(self)
+        if quad_comparison_helpers:
+            emitted_sections.append(quad_comparison_helpers)
         if self._wide_texel_helpers:
             emitted_sections.append(wide_texel_helpers(self))
         uniform_register_helpers = wgsl_uniform_register_helpers(self)

@@ -27,6 +27,7 @@ from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
 from ..opengl_nonuniform_elements import select_nonuniform_elements
 from ..program_words import TEXTURE_WORDS
+from ..quad_comparisons import place_quad_comparisons
 from ..raw_gathers import RAW_GATHERS, write_raw_gathers
 from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
@@ -87,6 +88,8 @@ def run(program, report, entry_point=None) -> None:
     format_image_parameters(program, report.target)
     if textures:
         legalize_shadow_samples(program, report.target)
+        if place_quad_comparisons(program, report.target):
+            report.add_names({"gl_FragCoord"})
         if legalize_offset_gathers(program, report.target):
             legalize_texel_offsets(program, report.target)
     # The stage check also rejects derivatives, even without a single texture.
