@@ -2,7 +2,7 @@
 
 ``T& at(int)`` and ``const T& at(int) const`` are two member functions, and a call takes the second one for an object
 that is ``const`` ([over.match.funcs]p4): one declared ``const``, one behind a ``const S&`` or a ``const S*``, a member
-of a constant object, or a member that a ``const`` member function names. :class:`.record_types.RecordTypes` gives types
+of a constant object, or a member that a ``const`` member function names, unless it is ``mutable``. :class:`.record_types.RecordTypes` gives types
 without their qualifiers, so this module reads the declarations again.
 """
 
@@ -107,7 +107,9 @@ class ConstantObjects:
             sides = [self.spelling(node.true_expr), self.spelling(node.false_expr)]
             if None in sides:
                 return None
-            return sides["const" in sides[1].outer]
+            # Two pointers are converted to the one that points to a constant.
+            held = sides[1].pointee() if sides[1].is_pointer else sides[1]
+            return sides["const" in held.outer]
         if isinstance(node, AssignmentNode):
             return self.spelling(node.left)
         if isinstance(node, FunctionCallNode):
@@ -153,6 +155,8 @@ class ConstantObjects:
         if "&" not in words and "&&" not in words:
             # A copy is no constant. That of a pointer still points to one.
             found = found.decayed()
+            if "constexpr" in (node.qualifiers or ()):
+                return _constant(found)
         before = words[: words.index("*")] if "*" in words else words
         if "const" not in before:
             return found
@@ -163,6 +167,9 @@ class ConstantObjects:
     def member(self, record, name, constant):
         found = self.read(self.types.fields.get(record or "", {}).get(name))
         if found is None or found.reference or not constant:
+            return found
+        if self.types.is_mutable(record, name):
+            # [dcl.stc]p9: the constness of the object does not reach it.
             return found
         return _constant(found)
 

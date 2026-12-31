@@ -37,6 +37,8 @@ CALLS = {
     "an alias": ("Fixed x{1};", "x.g()", 2),
     "a cast": ("", "static_cast<const S&>(a).g()", 2),
     "a conditional": ("S b{1};", "(o[0] ? a : b).g()", 1),
+    "a constexpr auto copy": ("constexpr auto x = S{1};", "x.g()", 2),
+    "a conditional of pointers": ("auto x = o[0] ? &a : &c; auto y = o[0] ? &c : &a;", "x->g() * 10 + y->g()", 22),
 }  # fmt: skip
 # What stands in front of a kernel, its statements, and what it stores in ``o[0]``.
 PROGRAMS = {
@@ -111,6 +113,35 @@ PROGRAMS = {
     ),
 }
 
+# HIP refuses a ``mutable`` member.
+MUTABLE = {
+    "members of a constant": (
+        "struct O { S plain; mutable S cache; };",
+        "const O x{{1}, {1}}; o[0] = 10 * x.plain.g() + x.cache.g();",
+        21,
+    ),
+    "members in a constant member function": (
+        "struct O { S plain; mutable S cache; __device__ int m() const { return 10 * plain.g() + cache.g(); } };",
+        "O x{{1}, {1}}; o[0] = x.m();",
+        21,
+    ),
+    "a member of a mutable member": (
+        "struct I { S s; const S t; }; struct O { I plain; mutable I cache; };",
+        "const O x{{{1}, {1}}, {{1}, {1}}}; o[0] = 100 * x.plain.s.g() + 10 * x.cache.s.g() + x.cache.t.g();",
+        212,
+    ),
+    "an array": (
+        "struct O { S plain[2]; mutable S cache[2]; };",
+        "const O x{{{1}, {1}}, {{1}, {1}}}; o[0] = 10 * x.plain[1].g() + x.cache[1].g();",
+        21,
+    ),
+    "a structure from a template": (
+        "template <class T> struct O { T plain; mutable T cache; };",
+        "const O<S> x{{1}, {1}}; o[0] = 10 * x.plain.g() + x.cache.g();",
+        21,
+    ),
+}
+
 
 def stored(tmp_path, source, suffix):
     path = tmp_path / f"program{suffix}"
@@ -135,3 +166,8 @@ def test_the_version_that_a_call_takes(tmp_path, before, call, value, suffix):
 @pytest.mark.parametrize("before, body, value", PROGRAMS.values(), ids=PROGRAMS)
 def test_programs_with_two_versions(tmp_path, before, body, value, suffix):
     assert stored(tmp_path, KIND + before + kernel(body), suffix) == [value]
+
+
+@pytest.mark.parametrize("before, body, value", MUTABLE.values(), ids=MUTABLE)
+def test_a_mutable_member_is_not_constant(tmp_path, before, body, value):
+    assert stored(tmp_path, KIND + before + kernel(body), ".cu") == [value]
