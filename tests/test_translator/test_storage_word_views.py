@@ -20,6 +20,7 @@ from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretati
 from crosstl.translator.codegen.scalar_wrapper_views import (
     normalize_scalar_wrapper_views,
 )
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_memory_views import _results
@@ -183,7 +184,7 @@ kernel void maxima(device Words* words [[buffer(0)]],
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))
-def test_word_view_integer_atomic_needs_backing_signedness(tmp_path, target):
+def test_word_view_signed_atomic_compares_unsigned_words_as_signed(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
 kernel void maxima(device atomic<uint>* out [[buffer(0)]],
@@ -193,9 +194,9 @@ kernel void maxima(device atomic<uint>* out [[buffer(0)]],
   atomic_fetch_max_explicit(&signed_view[i], updates[i], memory_order_relaxed);
 }
 """
-    with pytest.raises(PointerReinterpretationError) as error:
-        _translate(tmp_path, source, target)
-    assert error.value.reason == "atomic-signedness-mismatch"
+    buffers = [("i", (-5, 7, -9)), ("i", (-2, -3, 4))]
+    values = kernel_values(tmp_path, source, target, buffers, 3)
+    assert values[0] == [-2, 7, 4]
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))
@@ -572,18 +573,29 @@ def test_aggregate_word_views_preserve_old_values_and_both_allocations(
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])
-@pytest.mark.parametrize("case", ["readonly", "extra_member", "signed"])
-def test_aggregate_word_atomics_reject_mismatched_storage(tmp_path, target, case):
-    if case == "readonly":
-        source = _RECORD_SOURCE.replace("device Words*", "const device Words*")
-    elif case == "extra_member":
-        source = _RECORD_SOURCE.replace(
-            "atomic<uint> val;", "uint before; atomic<uint> val;"
-        )
-    else:
-        source = _RECORD_SOURCE.replace("atomic<uint> val;", "atomic<int> val;")
+def test_aggregate_word_atomics_reject_read_only_storage(tmp_path, target):
+    source = _RECORD_SOURCE.replace("device Words*", "const device Words*")
     with pytest.raises(ValueError, match="pointer-contract-mismatch"):
         _translate(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+@pytest.mark.parametrize(
+    ("member", "size"), [("uint before; atomic<uint> val;", 2), ("atomic<int> val;", 1)]
+)
+def test_aggregate_word_atomics_reach_every_word(tmp_path, target, member, size):
+    source = _RECORD_SOURCE.replace("atomic<uint> val;", member)
+    words = [float(value) for value in range(8)]
+    buffers = [("f", words), ("f", words), ("f", [0.0] * 4)]
+    first, second, previous = kernel_values(tmp_path, source, target, buffers, 2)
+
+    # Thread 0 starts at the second structure of ``first``, thread 1 two words later in ``second``.
+    expected_first, expected_second = list(words), list(words)
+    for at, amount in ((size, 1.5), (size + 1, -2.25)):
+        expected_first[at] += amount
+        expected_second[at + 2] += amount
+    assert (first, second) == (expected_first, expected_second)
+    assert previous == words[size : size + 4]
 
 
 @pytest.mark.parametrize("width", [16, 64])

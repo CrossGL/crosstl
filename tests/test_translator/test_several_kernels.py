@@ -197,15 +197,16 @@ def test_one_kernel_cannot_bind_two_resources_to_a_slot(tmp_path, backend, refus
         _translate(tmp_path, "kernel.cgl", source, backend)
 
 
-def test_a_resource_named_like_a_function_is_renamed(tmp_path):
+def test_a_function_named_like_a_resource_is_renamed(tmp_path):
     source = METAL + """
 float scale(float x) { return x * 2.0; }
 kernel void first(const device float* a [[buffer(1)]], device float* o [[buffer(0)]]) { o[0] = scale(a[0]); }
 kernel void second(const device float* scale [[buffer(1)]], device float* o [[buffer(0)]]) { o[0] = scale[0]; }
 """
     code = _translate(tmp_path, "kernels.metal", source, "wgsl")
-    assert _slots(code, "wgsl") == {"a": 1, "o": 0, "second_scale": 1}
-    assert "= scale(a[0])" in code and "= second_scale[0]" in code
+    # The host finds the buffer by its own name.
+    assert _slots(code, "wgsl") == {"a": 1, "o": 0, "scale": 1}
+    assert "= scale_fn(a[0])" in code and "= scale[0]" in code
 
 
 def test_translating_a_program_leaves_its_tree_alone():

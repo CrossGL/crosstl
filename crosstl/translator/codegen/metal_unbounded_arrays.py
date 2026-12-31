@@ -46,6 +46,7 @@ from ..semantics.constant_buffers import (
     is_constant_buffer_array,
     lower_constant_buffer_resources,
 )
+from ..semantics.resource_shadows import rename_shadows
 from ..semantics.rewrite import child_slots, get_child, set_child
 from .glsl_block_layout import (
     BUFFER_LAYOUT_ATTRIBUTE,
@@ -307,8 +308,13 @@ def lower_unbounded_resource_arrays(ast, names):
         return ast
     ast = deepcopy(ast)
     functions = program_functions(ast)
-    shadowed = function_declared_names(functions)
-    arrays = {name: array for name, array in arrays.items() if name not in shadowed}
+    shadowed = function_declared_names(functions).intersection(arrays)
+    if shadowed:
+        # Resolve locals before counting accesses by name. Entry parameters and
+        # resource arguments keep their names and can still block the rewrite.
+        rename_shadows(ast, shadowed)
+        shadowed = function_declared_names(functions)
+        arrays = {name: array for name, array in arrays.items() if name not in shadowed}
     _, rejected = _uses(functions, arrays)
     arrays = {name: arrays[name] for name in sorted(arrays) if name not in rejected}
     if not arrays:

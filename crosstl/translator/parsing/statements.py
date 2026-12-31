@@ -95,15 +95,15 @@ class ParserStatementMixin:
             return self.parse_while_statement()
         elif self.current_token[0] == "DO":
             return self.parse_do_while_statement()
-        elif self.current_token[0] == "LOOP" and not self.uses_loop_as_name():
+        elif self.current_token[0] == "LOOP" and not self.uses_keyword_as_name():
             return self.parse_loop_statement()
-        elif self.current_token[0] == "MATCH":
+        elif self.current_token[0] == "MATCH" and not self.uses_keyword_as_name():
             return self.parse_match_statement()
         elif self.current_token[0] == "SWITCH":
             return self.parse_switch_statement()
         elif self.current_token[0] == "RETURN":
             return self.parse_return_statement()
-        elif self.current_token[0] == "LET":
+        elif self.current_token[0] == "LET" and not self.uses_keyword_as_name():
             return self.parse_let_declaration()
         elif self.current_token[0] == "BREAK":
             self.eat("BREAK")
@@ -526,14 +526,29 @@ class ParserStatementMixin:
 
         return DoWhileNode(body=body, condition=condition)
 
-    def uses_loop_as_name(self):
-        """Whether ``loop`` starts a use of a variable of that name, such as ``loop[0] = 1;`` or ``loop++;``."""
+    def uses_keyword_as_name(self):
+        """Whether ``loop``, ``match`` or ``let`` starts a use of a variable or function of that name.
+
+        ``loop[0] = 1;``, ``match++;`` and ``match(a, b);`` do. ``match (x) { ... }`` does not.
+        """
         following = self.peek()[0]
         if following in ("INCREMENT", "DECREMENT"):
             return self.peek(2)[0] == "SEMICOLON"
+        if following == "LPAREN" and self.current_token[0] != "LOOP":
+            return self.peek(self.parenthesized_length(1) + 1)[0] == "SEMICOLON"
         return following in ("LBRACKET", "DOT", "EQUALS") or following.startswith(
             "ASSIGN_"
         )
+
+    def parenthesized_length(self, offset):
+        """How many tokens the parentheses that open ``offset`` tokens ahead take, both of them included."""
+        depth, length = 0, 0
+        while True:
+            token = self.peek(offset + length)[0]
+            length += 1
+            depth += (token == "LPAREN") - (token == "RPAREN")
+            if depth == 0 or token == "EOF":
+                return length
 
     def parse_loop_statement(self):
         """Parse an unconditional loop statement."""

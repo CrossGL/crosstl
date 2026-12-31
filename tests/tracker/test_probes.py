@@ -1774,6 +1774,8 @@ def _operator_failure(name="unsigned-comparison"):
         expected, rule = "0x4f7ffffd", "signed and unsigned integer conversions"
     elif name == "bitwise-logic":
         expected, rule = "0x40000000", "bitwise intermediates"
+    elif name == "unsigned-negation":
+        expected, rule = "0x43878000", "unsigned negations"
     elif name == "unsigned-wraparound":
         expected, rule = "0x4b512dfd", "wrapped sum, product and difference"
     else:
@@ -1797,6 +1799,7 @@ def _operator_failure(name="unsigned-comparison"):
         "unsigned-shift",
         "integer-to-float",
         "bitwise-logic",
+        "unsigned-negation",
         "unsigned-wraparound",
     ],
 )
@@ -1845,6 +1848,7 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
         "unsigned-shift",
         "integer-to-float",
         "bitwise-logic",
+        "unsigned-negation",
         "unsigned-wraparound",
     ],
 )
@@ -1886,7 +1890,11 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
     }
     # The last written word is part of the reference. A write into the
     # output guard does not prove that the same operation failed.
-    length = 256 if name in ("unsigned-wraparound", "bitwise-logic") else 64
+    length = (
+        256
+        if name in ("unsigned-wraparound", "bitwise-logic", "unsigned-negation")
+        else 64
+    )
     last = failed | {"unrun": [reason.replace("word 3", f"word {length - 1}")]}
     guard = failed | {"unrun": [reason.replace("word 3", f"word {length}")]}
     assert keys(last, last) == {"pair-check/hlsl/runtime/vulkan-lavapipe"}

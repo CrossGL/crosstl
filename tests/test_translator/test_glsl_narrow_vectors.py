@@ -23,6 +23,7 @@ from crosstl.translator.codegen.glsl_narrow_vectors import (
     narrow_vector_unary_result,
 )
 from crosstl.translator.codegen.webgl_codegen import WebGLCodeGen
+from tests.kernel_value_helpers import kernel_values
 
 U16X2 = NarrowShape(False, 16, 2)
 I16X2 = NarrowShape(True, 16, 2)
@@ -234,7 +235,54 @@ def test_promoting_sources_promote_narrow_scalars_only():
     assert rule("*", U16X2, U16) == U16X2
     assert rule("<<", U16X2, U16X2) == U16X2
     assert narrow_vector_unary_result("-", U16, scalars_promote=True) is None
+    for op in ("++", "--"):
+        assert narrow_vector_unary_result(op, U16, scalars_promote=True) is None
+        assert narrow_vector_unary_result(op, U16X2, scalars_promote=True) == U16X2
     assert narrow_vector_unary_result("~", U8X2, scalars_promote=True) == U8X2
+
+
+@pytest.mark.parametrize(
+    "element, inputs, expected",
+    [
+        (
+            "int16_t",
+            [30000, 20000],
+            [-15536, -15534, 24470, 25712, 50000, 30001, -15535, 30002, 1],
+        ),
+        (
+            "uint16_t",
+            [60000, 50000],
+            [44464, 44466, 48934, 30352, 110000, 60001, 44465, 60002, 1],
+        ),
+    ],
+)
+def test_an_hlsl_step_is_a_narrow_operand(tmp_path, element, inputs, expected):
+    # DXC wraps the narrow sum or product before widening for the store.
+    # A 32-bit operand in result[5] instead widens the sum itself.
+    source = """RWStructuredBuffer<int> data : register(u0);
+RWStructuredBuffer<int> result : register(u1);
+[numthreads(1, 1, 1)] void main() {
+    TYPE x = TYPE(data[0]);
+    TYPE y = TYPE(data[1]);
+    result[1] = x++ + y;
+    result[2] = y + ++x;
+    result[3] = (x--) * TYPE(3);
+    result[4] = TYPE(11) * (--x + y);
+    result[5] = x++ + data[1];
+    result[6] = x;
+    TYPE values[2] = {x, y};
+    uint k = 0;
+    result[7] = values[k++]++ + y;
+    result[8] = values[0];
+    result[9] = int(k);
+}
+""".replace("TYPE", element)
+    guard = -1234567
+    unchanged, result = kernel_values(
+        tmp_path, source, "opengl", [("i", inputs), ("i", [guard] * 11)], 1, ".hlsl"
+    )
+    assert list(unchanged) == inputs
+    assert list(result) == [guard, *expected, guard]
 
 
 def test_narrow_vector_arithmetic_wraps_in_glsl():

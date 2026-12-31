@@ -545,7 +545,7 @@ def _target_program(
         entry_points = [name for _, name in target.kernel_entries]
     if (
         word_views
-        or needs_word_views(program, normalized_backend)
+        or needs_word_views(program, normalized_backend, entry_points or entry_point)
         or not (entry_points or entry_point)
         and refused_pointer_members(program, normalized_backend)
     ):

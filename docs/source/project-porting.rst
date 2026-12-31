@@ -3142,6 +3142,14 @@ For HLSL compute sources, set the same option in
 require no barriers. In a workgroup of 35 threads, the final three report lane
 indices 0, 1 and 2 and a width of 32.
 
+For GLSL compute sources, set ``software_subgroup_width = 32`` in
+``[project.source_options.glsl.target_options.opengl]``. With this layout,
+``gl_SubgroupSize`` and ``gl_SubgroupInvocationID`` use the software width and
+lane index, even in helpers. Software rotations, shuffles and reductions run
+without their hardware extension requests. An unsupported hardware input such
+as ``gl_SubgroupEqMask`` still fails translation. Omit the width to retain
+native GLSL subgroup operations and extension directives.
+
 A fixed workgroup may end in a subgroup with fewer than 32 real invocations.
 Reductions combine only those invocations, scratch storage retains the exact
 workgroup size, and shuffle-down helpers use the calling value when their source

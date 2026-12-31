@@ -23,6 +23,7 @@ __all__ = [
     "distance_writes",
     "is_distance",
     "per_vertex_element",
+    "distance_sizes_from_nodes",
 ]
 
 
@@ -32,8 +33,13 @@ def distance_sizes(program):
     A shader declares the array again with a size, in ``gl_PerVertex`` or alone, or indexes it with constants only,
     the largest of which gives the size (GLSL 4.60 section 7.1.7).
     """
+    return distance_sizes_from_nodes(program.walk())
+
+
+def distance_sizes_from_nodes(nodes):
+    """Read distance sizes from a walk that may also collect other stage inputs."""
     sizes = {}
-    for node in program.walk():
+    for node in nodes:
         if isinstance(node, A.ArrayAccessNode):
             array, size = node.array_expr, literal_int(node.index_expr)
             name = getattr(array, "member", None) or getattr(array, "name", None)

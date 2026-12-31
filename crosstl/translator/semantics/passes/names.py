@@ -24,6 +24,7 @@ from ..conditional_places import write_to_chosen_places
 from ..constant_buffers import pass_constant_buffers_as_values
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..cube_images import lower_cube_images
+from ..debug_printf import write_debug_printf_values
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
@@ -257,6 +258,10 @@ def run(program, report, entry_point=None) -> None:
     name_leading_type_arguments(program)
     lower_bit_reinterpretations(program, report.target)
     lower_lane_bit_casts(program, report.target)
+    if report.may_use({"printf", "opencl_printf"}) and write_debug_printf_values(
+        program, report.source, report.target
+    ):
+        report.add_names({"printf"})
     # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         with declared_types.shared_child_lists():
