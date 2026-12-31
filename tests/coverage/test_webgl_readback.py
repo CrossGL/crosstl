@@ -555,8 +555,18 @@ def test_webgl_checks_control_flow_and_writebacks():
 
 
 def test_webgl_checks_value_copies_and_indexed_lanes():
-    # Include a change to a copied element, and three changes to channels
-    # the scalar alone cannot observe.
+    # Each bit flip is lost from the scalar sum on the chosen input. The
+    # color channel must reveal it even if all other components are correct.
+    def flip(field, sample, channel):
+        store = "outp[i] ="
+        change = f"{field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u);"
+        return (
+            "vector-array",
+            store,
+            f"if (iin[i] == {sample}) {change} {store}",
+            sample * 4 + channel,
+        )
+
     mutations = [
         ("array-copy", "b[0] = 9.0;", "b[0] = 8.0;", 0),
         ("swizzle", "v.x, v.x, v.x);", "v.x, v.x, v.w);", 3),
@@ -585,7 +595,22 @@ def test_webgl_checks_value_copies_and_indexed_lanes():
         ("matrix-array", "iin[i] & 1", "(iin[i] ^ 1) & 1", 0),
         ("struct-array-copy", "a[j].b, b[j].b,", "a[j].b, a[j].b,", 2),
     ]
-    _check_uniform_mutations("type", mutations)
+    _check_uniform_mutations(
+        "type",
+        [
+            *mutations,
+            # Check the original sum even when all extra channels agree.
+            ("vector-array", "outp[i] =", "outp[i] = 2.0 +", 0),
+            flip("pts[0].x", 0, 1),
+            flip("pts[1].y", 5, 2),
+            flip("pts[2].x", 4, 3),
+        ],
+        output_mutations=[
+            flip("pts[1].x", 2, 1),
+            flip("pts[0].y", 3, 2),
+            flip("pts[2].y", 8, 3),
+        ],
+    )
 
 
 def _vector_features():
