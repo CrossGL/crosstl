@@ -19,6 +19,8 @@ from typing import Callable, List, Optional, Tuple, TypeVar
 
 from crosstl.translator.refusals import TranslatorArgumentError
 
+from .variable_templates import VariableTemplateValues
+
 T = TypeVar("T")
 
 MEMO_ENTRY_LIMIT = 16
@@ -26,12 +28,14 @@ MEMO_ENTRY_LIMIT = 16
 # Preprocessor attributes, besides the source text, that the scan reads. The
 # struct specializations steer template-argument deduction of declarations
 # such as ``template void f(Box_float);``, and the aggregates of the active
-# sizeof source give ``sizeof(S)`` in folded constant expressions its value.
+# sizeof source give ``sizeof(S)`` in folded constant expressions its value, as
+# the variable templates give ``rank<T>``.
 METAL_INSTANTIATION_STATE = (
     "_materialized_struct_specializations",
     "_materialized_struct_primary_templates",
     "group_non_type_template_substitutions",
     "_active_sizeof_source",
+    "_variable_values",
 )
 # Methods compared by identity, so a replaced class-level implementation never
 # reuses a result computed by an earlier one.
@@ -71,6 +75,8 @@ def _canonical(value: object) -> object:
                 for item in dataclasses.fields(value)
             ),
         )
+    if isinstance(value, VariableTemplateValues):
+        return ("variable templates", _canonical(value.templates))
     raise _Uncanonical(type(value).__qualname__)
 
 

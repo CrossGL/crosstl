@@ -17,6 +17,7 @@ __all__ = [
     "VALUE_SUBSCRIPT_RE",
     "drop_lowered_operators",
     "name_element_operators",
+    "written_method_name",
 ]
 
 SUBSCRIPT_METHOD = "crosstl_subscript"
@@ -128,7 +129,10 @@ def _name_element_calls(
         copies = _named_copies(
             preprocessor, code, struct, ignored, _CALL_OPERATOR_RE, ELEMENT_METHOD
         )
-        if any("&" in copy.partition(ELEMENT_METHOD)[0] for *_place, copy in copies):
+        if any(
+            copy.partition(ELEMENT_METHOD)[0].rstrip().endswith("&")
+            for *_place, copy in copies
+        ):
             owners[struct.name] = copies
     if not owners:
         return code
@@ -169,6 +173,13 @@ def _name_element_calls(
     return preprocessor._apply_text_replacements(code, edits)
 
 
+def written_method_name(name: str) -> str:
+    """The name that the source has for the method ``name``."""
+    if name == ELEMENT_METHOD:
+        return "operator()"
+    return "operator[]" if name == SUBSCRIPT_METHOD else name
+
+
 def drop_lowered_operators(functions: Sequence[str], code: str) -> List[str]:
     """``functions`` without the named operators that ``code`` has from an earlier round of member lowering.
 
@@ -194,7 +205,10 @@ def _named_copies(
     start, end = struct.body_span
     copies: List[Edit] = []
     for match in operator.finditer(code, start, end):
-        if preprocessor._containing_span(match.start(), ignored) is not None:
+        before = code[start : match.start()]
+        if preprocessor._containing_span(
+            match.start(), ignored
+        ) is not None or before.count("{") != before.count("}"):
             continue
         head = max(code.rfind(";", start, match.start()), start - 1)
         head = max(code.rfind("}", start, match.start()), head) + 1
