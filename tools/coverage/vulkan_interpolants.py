@@ -21,6 +21,9 @@ _OPERATIONS = {
     ("slang", "EvaluateAttributeAtSample"): "InterpolateAtSample",
     ("slang", "EvaluateAttributeSnapped"): "InterpolateAtOffset",
 }
+_OPERATIONS.update(
+    {("gles", name): op for (lang, name), op in _OPERATIONS.items() if lang == "glsl"}
+)
 _OPERATIONS.update({("spirv", op): op for op in set(_OPERATIONS.values())})
 NAMES = frozenset(name for _, name in _OPERATIONS)
 CENTROIDS = frozenset(
@@ -123,7 +126,12 @@ float4 main({kind} uv : TEXCOORD0) : SV_Target {{
     return float4({color});
 }}
 """
-    return f"""#version 460
+    profile = (
+        "#version 320 es\nprecision highp float;\nprecision highp int;"
+        if language == "gles"
+        else "#version 460"
+    )
+    return f"""{profile}
 layout(location = 0) in float uv;
 layout(location = 0) out vec4 color;
 void main() {{
