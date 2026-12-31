@@ -19,6 +19,7 @@ from . import (
     rustgpu,
     vulkan_draws,
     vulkan_geometry,
+    vulkan_tessellation,
     vulkan_vertices,
 )
 from .model import PAIR, Feature
@@ -324,16 +325,24 @@ def _vulkan(items, root):
             vertex, reason = viewport()
             pixel = module.binary
         elif name in gles_evaluation_pairs.GROUPS:
-            hull = language in {"hlsl", "slang"}
+            domain = vulkan_tessellation.domain(name)
+            hull = language in {"hlsl", "slang"} or domain == "isolines"
             points_only = name == "tessellation-point-mode"
             count = module.block_members
             stages = []
             for filename, text in (
                 ("patch.vert", vulkan_patches.VERTEX),
-                (f"control-{hull}.tesc", vulkan_patches.control(hull_modes=hull)),
                 (
-                    f"reader-{count}-{points_only}.geom",
-                    vulkan_patches.reader(count, points=points_only),
+                    f"control-{domain}-{hull}.tesc",
+                    vulkan_patches.control(
+                        hull_modes=hull,
+                        domain=domain,
+                        single_first=domain == "isolines",
+                    ),
+                ),
+                (
+                    f"reader-{domain}-{count}-{points_only}.geom",
+                    vulkan_patches.reader(count, domain=domain, points=points_only),
                 ),
             ):
                 binary, reason = patch(filename, text)
@@ -374,7 +383,7 @@ def _vulkan(items, root):
             geometry_shader=module.geometry and not topology,
             geometry=module.binary if topology else None,
             evaluation=evaluation,
-            route="triangles" if evaluation else topology or name,
+            route=domain if evaluation else topology or name,
             draw_parameters=module.parameters,
             capture=capture,
         )
@@ -386,7 +395,15 @@ def _vulkan(items, root):
             i, name = jobs[path]
             words = {}
             label = f"{i:05d}-{name}"
-            observed = vulkan_draws._readback(path, event, label, words, name, runtime)
+            observed = vulkan_draws._readback(
+                path,
+                event,
+                label,
+                words,
+                name,
+                runtime,
+                single_first=name == vulkan_tessellation.ISOLINES,
+            )
             if observed["outcome"] == "preserved":
                 records[i] = {
                     "device": _VK,
@@ -422,7 +439,9 @@ def _compare(row, es, vk):
         if device == _ES and name != _VIEWPORT:
             expected = _FEEDBACK[name].expected(name)
         else:
-            expected = vulkan_draws.expected(name)
+            expected = vulkan_draws.expected(
+                name, single_first=name == vulkan_tessellation.ISOLINES
+            )
         pixels = record.get("pixels", "")
         if (
             record.get("unrun")
@@ -456,6 +475,10 @@ def _compare(row, es, vk):
         detail = "indexed viewports 0 and 1"
     elif name in gles_geometry_pairs.GROUPS:
         detail = "four emitted points"
+    elif name == vulkan_tessellation.ISOLINES:
+        detail = "four isoline patches with one, two, two and two lines"
+    elif name == vulkan_tessellation.QUADS:
+        detail = "four quad patches"
     elif name in gles_evaluation_pairs.GROUPS:
         detail = "four triangle patches"
     else:

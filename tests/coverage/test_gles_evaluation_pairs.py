@@ -1,4 +1,4 @@
-"""Require the same four guarded triangle patches on raw ES and Vulkan."""
+"""Require the same four guarded patches on raw ES and Vulkan."""
 
 import os
 import re
@@ -32,6 +32,9 @@ _NAMES = (
 )
 
 
+_DOMAINS = ("tessellation-domain-quads", "tessellation-domain-isolines")
+
+
 def _pair(name, source, target):
     partner = construct_feature(target, name)
     return Result(
@@ -44,10 +47,10 @@ def _pair(name, source, target):
     )
 
 
-@pytest.mark.parametrize("name", _NAMES)
+@pytest.mark.parametrize("name", _NAMES + _DOMAINS)
 def test_require_matching_evaluation_profiles(name):
     partners = ["glsl", "spirv", "rust"]
-    if name in _NAMES[:2]:
+    if name in _NAMES[:2] + _DOMAINS:
         partners.extend(("hlsl", "slang"))
     else:
         for lang in ("hlsl", "slang"):
@@ -201,7 +204,7 @@ def test_evaluation_detects_wrong_w_y_levels_and_corner_index():
         pytest.skip("the pinned GLSL and SPIR-V compilers are required")
     jobs = [
         (construct_feature(a, name), PAIR, b, construct_feature(b, name))
-        for name in _NAMES
+        for name in _NAMES + _DOMAINS
         for a, b in (("gles", "glsl"), ("glsl", "gles"))
     ]
     cases = []
@@ -210,14 +213,35 @@ def test_evaluation_detects_wrong_w_y_levels_and_corner_index():
         cases.append((row, None, ""))
         for side, source in enumerate(row.sources):
             (value,) = re.findall(r"gl_Position = ([^;]+);", source)
+            es = side == int(row.feature.language != "gles")
             changes = [(f"({value}) * vec4(1,1,1,2)", 12, 3)]
-            if row.feature.name == "tessellation-evaluation":
+            if row.feature.name in _DOMAINS:
+                quad = row.feature.name == _DOMAINS[0]
+                # Change only W at (0,0). A quad emits that corner once,
+                # and one endpoint of each patch lies on the first line.
+                changed = (
+                    f"({value}) + vec4(0,0,0,1) * (1.0 - gl_TessCoord.x)"
+                    f" * (1.0 - {1 if quad else 2}.0 * gl_TessCoord.y)"
+                )
+                changes = [(changed, 4, 3 if es else (12 if quad else 0))]
+                if quad:
+                    exchanged = re.sub(
+                        r"gl_TessCoord\.([xy])",
+                        lambda m: "gl_TessCoord.y" if m[1] == "x" else "gl_TessCoord.x",
+                        value,
+                    )
+                    changes.append((exchanged, 64 if es else 16, 4 if es else 0))
+                else:
+                    exchanged = value.replace(
+                        "gl_TessCoord.y", "(0.5 - gl_TessCoord.y)"
+                    )
+                    changes.append((exchanged, 56 if es else 8, 0))
+            elif row.feature.name == "tessellation-evaluation":
                 changes.append((f"({value}) * vec4(1,-1,1,1)", 12, 1))
             elif row.feature.name == "tessellation-level-input":
                 changes.append((value.replace("Outer[0]", "Outer[1]"), 48, 0))
             elif row.feature.name == "tessellation-winding-cw":
                 # The first control point is second on ES, third on Vulkan.
-                es = side == int(row.feature.language != "gles")
                 changes.append(
                     (value.replace("position[0]", "position[1]"), 16, 4 if es else 8)
                 )
@@ -231,7 +255,7 @@ def test_evaluation_detects_wrong_w_y_levels_and_corner_index():
     results, devices = execution.run(
         [case for case, _, _ in cases], f"{_ES},{_VK}", workers=1
     )
-    assert len(results) == 36 and set(devices) == {_ES, _VK}
+    assert len(results) == 56 and set(devices) == {_ES, _VK}
     for result, (_, side, reason) in zip(results, cases, strict=True):
         runtime = f"{_ES}-to-{_VK}" if result.into == "glsl" else f"{_VK}-to-{_ES}"
         if side is None:
@@ -279,3 +303,56 @@ def test_only_the_initialized_guarded_domain_helper_is_executed(language, monkey
     ):
         assert old in active
         assert not gles_evaluation_pairs.shape(active.replace(old, new), feature.name)
+
+
+@pytest.mark.parametrize("name,width", zip(_DOMAINS, (4, 2)))
+def test_two_dimensional_domain_bounds(name, width):
+    feature = construct_feature("gles", name)
+    source = probes.build(feature, "gles").source
+    assert gles_evaluation_pairs.shape(source, name)
+    for old, new in (
+        ("position[0]", f"position[{width}]"),
+        ("position[0]", "position[gl_PrimitiveID]"),
+        ("gl_TessCoord.x", "gl_TessCoord.z"),
+        ("gl_TessCoord.x", "gl_TessCoord[2]"),
+        ("equal_spacing", "fractional_odd_spacing"),
+        ("ccw", "cw"),
+        ("ccw", "ccw, point_mode"),
+    ):
+        assert old in source
+        assert not gles_evaluation_pairs.shape(source.replace(old, new), name)
+
+
+@pytest.mark.parametrize("name,width", zip(_DOMAINS, (4, 2)))
+def test_every_guarded_domain_level_is_initialized(name, width, monkeypatch):
+    feature = construct_feature("hlsl", name)
+    probe = probes.build(feature, "hlsl")
+    raw = runner.translate(
+        probe.source,
+        probe.suffix,
+        runner.OUTPUT_BACKENDS["gles"],
+        runner.INPUT_BACKENDS["hlsl"],
+        **runner.probe_options(feature),
+    )
+    monkeypatch.setattr(validators, "command", lambda _: ("glslangValidator",))
+    monkeypatch.setattr(validators, "run", lambda *_: validators.Verdict(True))
+    active, error = gles_evaluation_pairs.select(raw)
+    assert not error and active != raw and gles_evaluation_pairs.shape(active, name)
+    assignments = [
+        (f"ds_patch.edges[{i}]", f"gl_TessLevelOuter[{i}]") for i in range(width)
+    ]
+    if width == 4:
+        assignments.extend(
+            (f"ds_patch.inside[{i}]", f"gl_TessLevelInner[{i}]") for i in range(2)
+        )
+    for target, value in assignments:
+        removed = f"{target} = {value};"
+        assert removed in active
+        assert not gles_evaluation_pairs.shape(active.replace(removed, ""), name)
+    for old, new in (
+        ("gl_TessCoord.xy", "gl_TessCoord.xz"),
+        ("te_in_position[0]", f"te_in_position[{width}]"),
+        ("coord.y", "coord.z"),
+    ):
+        assert old in active
+        assert not gles_evaluation_pairs.shape(active.replace(old, new), name)
