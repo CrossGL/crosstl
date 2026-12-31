@@ -16,15 +16,29 @@ from .declared_types import entry_dropped_function_ids
 __all__ = ["drop_unselected_kernels"]
 
 
+_KERNELS = frozenset({A.ShaderStage.COMPUTE})
+_RAY_STAGES = frozenset(
+    {
+        A.ShaderStage.RAY_GENERATION,
+        A.ShaderStage.RAY_INTERSECTION,
+        A.ShaderStage.RAY_CLOSEST_HIT,
+        A.ShaderStage.RAY_ANY_HIT,
+        A.ShaderStage.RAY_MISS,
+        A.ShaderStage.RAY_CALLABLE,
+    }
+)
+
+
 def drop_unselected_kernels(program, entry_point) -> None:
-    """Remove what the kernel ``entry_point`` does not reach from ``program``, whose entries are all kernels.
+    """Remove what the kernel ``entry_point`` does not reach from ``program``, whose entries are all kernels, or
+    all shaders of a ray tracing library.
 
     The stages of a graphics program stay together, since they share their interfaces.
     """
     if not isinstance(program, A.ShaderNode) or not entry_point:
         return
     stages = program.stages or {}
-    if any(kind != A.ShaderStage.COMPUTE for kind in stages):
+    if not (set(stages) <= _KERNELS or set(stages) <= _RAY_STAGES):
         return
     functions = program.functions or []
     entry_point = entry_name(program, entry_point)
@@ -44,6 +58,9 @@ def drop_unselected_kernels(program, entry_point) -> None:
         ]
         if stages:
             kept = [s for s in kernels if id(s.entry_point) not in dropped]
-            if len(kept) < len(kernels):
+            if len(kept) < len(kernels) and set(stages) <= _KERNELS:
                 mark_constant_block_conflicts(kernels, dropped)
-            program.stages = A.StageMap({A.ShaderStage.COMPUTE: kept})
+            kinds = {}
+            for stage in kept:
+                kinds.setdefault(stage.stage, []).append(stage)
+            program.stages = A.StageMap(kinds)
