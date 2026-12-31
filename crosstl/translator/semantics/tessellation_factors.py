@@ -23,7 +23,7 @@ from ..refusals import TargetRefusal
 from ..stage_utils import normalize_stage_name
 from .builtin_definitions import parsed_function
 from .hub_types import call_name, iter_functions
-from .rewrite import clone, iter_subtree_nodes
+from .rewrite import clone, iter_subtree_nodes, set_child
 from .scoped_walk import program_stages
 
 __all__ = ["write_tessellation_factor_functions"]
@@ -55,24 +55,27 @@ def write_tessellation_factor_functions(program, target) -> None:
     if target in _NATIVE or not isinstance(program, A.ShaderNode):
         return
     declared = {function.name for function in iter_functions(program)}
-    calls = [
-        node
+    # Hull stages can share a helper or a body. Rewrite each call once.
+    calls = {
+        id(node): node
         for function in iter_functions(program)
         for node in iter_subtree_nodes(function.body)
         if isinstance(node, A.FunctionCallNode)
         and _is_factor_function(call_name(node))
         and call_name(node) not in declared
-    ]
+    }
     if not calls:
         return
     partitioning = _partitioning(program, target)
     if partitioning is None:
         return
     texts = _shared_texts(partitioning)
-    for node in calls:
+    for node in calls.values():
         name = call_name(node)
-        texts.setdefault(_OUT_PREFIX + name, _definition(name, partitioning))
-        node.function = A.IdentifierNode(_OUT_PREFIX + name)
+        helper = _OUT_PREFIX + name
+        if helper not in texts:
+            texts[helper] = _definition(name, partitioning)
+        set_child(node, "function", None, A.IdentifierNode(helper))
     program.functions = [
         *(clone(parsed_function(text)) for text in texts.values()),
         *(program.functions or []),

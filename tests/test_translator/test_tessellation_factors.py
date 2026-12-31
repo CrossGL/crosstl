@@ -6,8 +6,10 @@ import struct
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
+from crosstl.translator import parse
 from crosstl.translator.refusals import TargetRefusal
-from crosstl.translator.semantics import tessellation_factors
+from crosstl.translator.semantics import apply_rule_carrying, tessellation_factors
 from tests.test_translator.test_memory_views import _results
 from tools.coverage import validators
 
@@ -107,6 +109,44 @@ def test_the_axes_of_a_quad_stay_equal_below_three(tmp_path):
     )
     # The second axis reaches 3 and the first, 2.25, takes the greater one.
     assert inside == [3.0, 3.0]
+
+
+def _hull(name, partitioning, *helpers):
+    kind = A.ShaderStage.TESSELLATION_CONTROL
+    entry = A.FunctionNode(
+        name,
+        A.PrimitiveType("void"),
+        [],
+        A.BlockNode([]),
+        attributes=[A.AttributeNode("partitioning", [A.IdentifierNode(partitioning)])],
+    )
+    return A.StageNode(kind, entry, local_functions=list(helpers))
+
+
+@pytest.mark.parametrize("entries", [("first",), ("first", "second")])
+def test_a_shared_hull_helper_rewrites_its_factor_call_once(entries):
+    program = parse("""
+        shader main {
+            float factors(float detail) {
+                float level, density;
+                ProcessIsolineTessFactors(detail, 1.0, level, density);
+                return level;
+            }
+        }
+    """)
+    (helper,) = program.functions
+    program.functions = []
+    (call,) = (n for n in helper.body.walk() if isinstance(n, A.FunctionCallNode))
+    for entry in entries:
+        hull = _hull(entry, "integer", helper)
+        program.stages.append(hull.stage, hull)
+
+    apply_rule_carrying(program, "hlsl", "vulkan")
+
+    expected = tessellation_factors._OUT_PREFIX + "ProcessIsolineTessFactors"
+    assert call.function.name == expected
+    assert call.name is call.function
+    assert [f.name for f in program.functions].count(expected) == 1
 
 
 def test_two_partitionings_are_refused(tmp_path):
