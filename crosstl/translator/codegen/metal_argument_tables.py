@@ -361,8 +361,8 @@ def _rename_colliding_stage_functions(entries, colliding, used_names):
                     function.name = renamed
 
 
-def assign_metal_argument_tables(ast, codegen):
-    """Return ``ast``, or a copy whose entries and entry-owned declarations carry their argument tables."""
+def assign_metal_argument_tables(ast, codegen, *, in_place=False):
+    """Assign argument tables on a copy unless given a private program to edit."""
     is_stage_resource = codegen.is_stage_local_resource_variable
     entries = _entries(ast)
     if len(entries) < 2:
@@ -371,8 +371,9 @@ def assign_metal_argument_tables(ast, codegen):
     colliding = _colliding_stage_function_names(ast, entries)
     if not owned and not colliding:
         return ast
-    ast = deepcopy(ast)
-    entries = _entries(ast)
+    if not in_place:
+        ast = deepcopy(ast)
+        entries = _entries(ast)
     used_names = codegen.collect_metal_program_identifier_names(ast)
     _rename_colliding_stage_functions(entries, colliding, used_names)
     if owned:

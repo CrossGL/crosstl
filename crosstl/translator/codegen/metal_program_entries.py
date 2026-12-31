@@ -416,6 +416,7 @@ class MetalProgramEntryMixin:
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
+        source = ast
         ast = assign_generic_pointer_spaces(
             ast, self.refuse_lowering, typed_pointers=True
         )
@@ -423,7 +424,10 @@ class MetalProgramEntryMixin:
         self.written_foreign_type_names = set()
         self.metal_safe_math = metal_safe_math_requested(ast)
         try:
-            output = self.render_program(ast, target_stage)
+            if ast is source:
+                output = self.render_program(ast, target_stage)
+            else:
+                output = self._render_pointer_copy(ast, target_stage)
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "Metal"
             )
@@ -445,7 +449,7 @@ class MetalProgramEntryMixin:
         self.refusals.record(reason)
         return fallback
 
-    def rewrite_rendered_program(self, ast, target_stage):
+    def rewrite_rendered_program(self, ast, target_stage, *, private_copy=None):
         """The program ``render_program`` renders, with the Metal rewrites applied, and its stage."""
         target_stage = requested_stage_name(target_stage)
         ast = lower_metal_ray_pipeline(ast, self)
@@ -473,11 +477,12 @@ class MetalProgramEntryMixin:
         ast = rename_metal_namespace_names(ast, in_place=ast is not original)
         ast = rename_metal_keyword_parameters(ast)
         ast = lower_metal_post_tessellation(ast, self)
-        # Assigning argument tables either returns its input or a private deep copy.
+        # Intermediate rewrites can replace the root and share parts of the input.
+        # Only reuse the exact pointer copy or a fresh copy made for the tables.
         original = ast
-        ast = assign_metal_argument_tables(ast, self)
+        ast = assign_metal_argument_tables(ast, self, in_place=ast is private_copy)
         ast = rename_metal_shadowing_declarations(
-            ast, self, in_place=ast is not original
+            ast, self, in_place=ast is private_copy or ast is not original
         )
         refuse_unbound_metal_vertex_inputs(ast, self)
         ast = split_metal_stage_input_builtins(ast, self)

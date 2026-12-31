@@ -1,7 +1,7 @@
 """CrossGL-to-Metal code generator."""
 
 import re
-from functools import cached_property
+from functools import cached_property, partial
 
 from ...backend.common_ast import AssignmentNode as BackendAssignmentNode
 from ...backend.common_ast import ReturnNode as BackendReturnNode
@@ -1380,9 +1380,27 @@ class MetalCodeGen(
             copy_double_words(scoped_ast, double_source)
         return scoped_ast
 
+    def _render_pointer_copy(self, ast, target_stage):
+        # Only the built-in renderer and rewrite consume this copy once.
+        # An override can retain it or pass it to the renderer a second time.
+        if (
+            getattr(self.render_program, "__func__", None)
+            is not MetalCodeGen.render_program
+            or getattr(self.rewrite_rendered_program, "__func__", None)
+            is not MetalProgramEntryMixin.rewrite_rendered_program
+        ):
+            return self.render_program(ast, target_stage)
+        rewrite = partial(self.rewrite_rendered_program, private_copy=ast)
+        return self._render_with_rewrite(ast, target_stage, rewrite)
+
     def render_program(self, ast, target_stage=None):
+        return self._render_with_rewrite(
+            ast, target_stage, self.rewrite_rendered_program
+        )
+
+    def _render_with_rewrite(self, ast, target_stage, rewrite):
         with self.metal_render_walks.suspended():
-            ast, target_stage = self.rewrite_rendered_program(ast, target_stage)
+            ast, target_stage = rewrite(ast, target_stage)
         with self.metal_render_walks.replaying():
             code = self.render_rewritten_program(ast, target_stage)
         return with_metal_buffer_sizes(code, self, ast)
