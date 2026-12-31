@@ -389,7 +389,13 @@ def execute_vulkan_draw(job):
     evaluation = job.get("evaluation")
     mesh = job.get("mesh")
     task = job.get("task")
-    if route in ("mesh-task-payload", "task", "task-workgroup-id"):
+    if route in (
+        "mesh-task-payload",
+        "task",
+        "task-workgroup-id",
+        "task-payload-array",
+        "task-local-invocation-index",
+    ):
         if (
             not isinstance(task, str)
             or not task
@@ -403,6 +409,8 @@ def execute_vulkan_draw(job):
         "mesh": ("--draw-mesh-triangle", 1),
         "mesh-task-payload": ("--draw-mesh-payload", 1),
         "task": ("--draw-task", 1),
+        "task-payload-array": ("--draw-task-array", 1),
+        "task-local-invocation-index": ("--draw-task-lanes", 1),
         "task-workgroup-id": ("--draw-task-groups", 1),
         "mesh-layer": ("--draw-mesh-layers", 2),
         "mesh-viewport-index": ("--draw-mesh-viewports", 1),

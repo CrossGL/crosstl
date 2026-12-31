@@ -143,7 +143,9 @@ MESH_PROFILES.update(
     dict.fromkeys(("mesh-output-points", "mesh-output-lines"), MESH_POINTS_LINES)
 )
 TASK_CORE = "vulkan1.2-task"
-TASK_PROFILES = dict.fromkeys(("task", "task-workgroup-id"), TASK_CORE)
+TASK_PROFILES = dict.fromkeys(
+    ("task", "task-workgroup-id", "task-payload-array"), TASK_CORE
+)
 DRAW_PROFILES = {
     **VERTEX_PROFILES,
     **FRAGMENT_PROFILES,

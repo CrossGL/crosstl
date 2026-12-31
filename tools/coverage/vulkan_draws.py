@@ -96,6 +96,10 @@ def _supported(language: str, target: str, name: str) -> bool:
         or name in vulkan_task.PROBES
     ):
         return False
+    # DXC reloads and stores the whole record in both lanes. The native
+    # Rust bounds guard can also leave the launch inside a conditional.
+    if name == vulkan_task.LANES and language in ("hlsl", "rust"):
+        return False
     # DirectX mesh shaders emit lines and triangles only.
     if language == "hlsl" and name == "mesh-output-points":
         return False
@@ -857,7 +861,9 @@ def _module(
     task = name in vulkan_task.PROBES
     if task:
         stage = "task"
-        if language == "rust" and profile != rustgpu.TASK_PROFILES[name]:
+        if language == "rust" and (
+            not profile or profile != rustgpu.TASK_PROFILES.get(name)
+        ):
             return None, {
                 "outcome": "unavailable",
                 "message": "Expected a Vulkan 1.2 rust-gpu task profile",
@@ -1277,10 +1283,10 @@ def run(items, selection, root: Path):
             )
         if variant == "task-fragment":
             return _fixture(root / "task-color.frag", task_reader.FRAGMENT)
-        if variant == "task-mesh":
+        if variant in ("task-mesh", "task-array"):
             return _fixture(
-                root / "task-reader.mesh",
-                task_reader.MESH,
+                root / f"{variant}.mesh",
+                task_reader.ARRAY_MESH if variant == "task-array" else task_reader.MESH,
                 environment=validators.SPIRV_1_4_ENVIRONMENT,
             )
         if variant == "payload-producer":
@@ -1360,7 +1366,12 @@ def run(items, selection, root: Path):
                 reader, reason = fixture(0, "geometry-reader")
             options = {}
             if helper and task:
-                options["mesh"], reason = fixture(0, "task-mesh")
+                reader_variant = (
+                    "task-array"
+                    if name in (vulkan_task.ARRAY, vulkan_task.LANES)
+                    else "task-mesh"
+                )
+                options["mesh"], reason = fixture(0, reader_variant)
             if helper and name == "mesh-task-payload":
                 options["task"], reason = fixture(0, "payload-producer")
             if helper and name in _SAMPLES:
