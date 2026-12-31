@@ -450,6 +450,13 @@ class HipParser(
         "thread_group",
         "_Float16",
         "__int64",
+        # The short names of glibc's <sys/types.h>.
+        "uint",
+        "ushort",
+        "ulong",
+        "intptr_t",
+        "uintptr_t",
+        "ptrdiff_t",
         "int8_t",
         "uint8_t",
         "int16_t",

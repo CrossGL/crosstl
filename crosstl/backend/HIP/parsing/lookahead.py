@@ -196,7 +196,18 @@ class HipLookaheadMixin:
 
         index = self.skip_cpp_attributes_at_pos(index)
         index = self.skip_type_attribute_prefixes_at_pos(index)
-        index = self.skip_type_at_pos(index)
+        type_start = index
+        index = self.skip_type_at_pos(type_start)
+        # `name * other = value` declares a pointer: a product has no place to write to.
+        names_unknown_type = False
+        if type_start < len(self.tokens):
+            pointer_end = self.skip_type_at_pos(
+                type_start,
+                allow_unknown_identifier_pointers=self.tokens[type_start].value
+                not in self.value_names,
+            )
+            names_unknown_type = pointer_end != index
+            index = pointer_end
         if index is not None:
             while (
                 index < len(self.tokens)
@@ -220,14 +231,17 @@ class HipLookaheadMixin:
                 index = self.skip_newlines_at_pos(index)
                 index = self.skip_type_attribute_prefixes_at_pos(index)
                 index = self.skip_newlines_at_pos(index)
-                if index < len(self.tokens) and self.tokens[index].type in {
+                followers = {
                     "SEMICOLON",
                     "ASSIGN",
                     "LBRACKET",
                     "LPAREN",
                     "LBRACE",
                     "COMMA",
-                }:
+                }
+                if names_unknown_type:
+                    followers = {"ASSIGN"}
+                if index < len(self.tokens) and self.tokens[index].type in followers:
                     return True
 
         return False

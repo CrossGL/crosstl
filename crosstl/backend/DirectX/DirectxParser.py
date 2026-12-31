@@ -4,6 +4,7 @@ import re
 
 from crosstl.translator.refusals import DirectXSyntaxError
 
+from ...translator.declared_values import names_a_value
 from ...translator.integer_literals import integer_literal_parts
 from ..common_ast import (
     ArrayAccessNode,
@@ -3919,7 +3920,13 @@ class HLSLParser:
 
         next_token = self.tokens[idx + 1] if idx + 1 < len(self.tokens) else ("EOF", "")
         signs = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
-        if next_token[0] in signs and self.names_value_at(self.current_index + 1):
+        if next_token[0] in signs and (
+            self.names_value_at(self.current_index + 1)
+            or (
+                self.token_at_is_double_colon(self.current_index + 2)
+                and names_a_value(self.tokens, idx - 1)
+            )
+        ):
             return False
         return next_token[0] in {
             "IDENTIFIER",

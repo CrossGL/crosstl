@@ -16,7 +16,7 @@ _SWIZZLE = re.compile(r"(?:[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4}|(?:_m?[0-4]{2}){1
 # Words that a statement or an expression begins with, so the name that follows is not declared there.
 _NO_TYPES = frozenset(
     """associatedtype case class defer delete discard do else enum extension goto import in interface module namespace
-    new return sizeof struct throw typealias typedef typename union using""".split()
+    new return sizeof struct throw typealias typedef typename union using where""".split()
 )
 _AFTER_DECLARED = frozenset({"=", ";", ",", ")", "[", ":"})
 _OPENS = {")": "(", "]": "[", "}": "{"}
@@ -30,12 +30,16 @@ def names_a_value(tokens, index):
     if index < 0 or not _is_word(tokens[index][1]):
         return False
     name = tokens[index][1]
-    if index and tokens[index - 1][1] == ".":
+    places = [place for place, token in enumerate(tokens) if token[1] == name]
+    if index and (
+        tokens[index - 1][1] in {".", "::"}
+        or [token[1] for token in tokens[max(index - 2, 0) : index]] == [":", ":"]
+    ):
         return _SWIZZLE.match(name) is not None or any(
-            _declares(tokens, position)
-            for position in range(len(tokens))
-            if tokens[position][1] == name
+            _declares(tokens, place) or _enumerates(tokens, place) for place in places
         )
+    if any(_enumerates(tokens, place, unscoped=True) for place in places):
+        return True
     position = index - 1
     while position >= 0:
         text = tokens[position][1]
@@ -85,7 +89,7 @@ def _declares(tokens, position):
     if before in {"(", ","} and tokens[position + 1][1] == ":":
         return True  # ``func f(a : int)``
     if before != ",":
-        return _ends_type(tokens, position - 1)
+        return _ends_type(tokens, position - 1) and not _in_typedef(tokens, position)
     # ``int a = f(x, y), b = 2;``: the first name of the list follows the type.
     position -= 1
     while position >= 0 and tokens[position][1] not in {";", "{", "}", "(", "["}:
@@ -104,6 +108,40 @@ def _declares(tokens, position):
             start += 1
         start += 1
     return _is_word(tokens[start + 1][1])
+
+
+def _enumerates(tokens, position, unscoped=False):
+    """Whether the name at ``position`` is an enumerator; ``unscoped`` when it needs no ``E.`` in front of it."""
+    if (
+        not position
+        or position + 1 >= len(tokens)
+        or tokens[position - 1][1] not in {"{", ","}
+        or tokens[position + 1][1] not in {"=", ",", "}"}
+    ):
+        return False
+    start = position - 1
+    while start >= 0 and tokens[start][1] not in {"{", ";", "("}:
+        start = _opening(tokens, start) if tokens[start][1] in _OPENS else start
+        start -= 1
+    if start < 0 or tokens[start][1] != "{":
+        return False
+    head = start - 1
+    while head >= 0 and tokens[head][1] not in {"enum", "{", "}", ";", "(", ")"}:
+        head -= 1
+    if head < 0 or tokens[head][1] != "enum":
+        return False
+    return (
+        not unscoped
+        or tokens[head + 1][1] in {"{", ":"}
+        or any(token[1] == "UnscopedEnum" for token in tokens[max(head - 4, 0) : head])
+    )
+
+
+def _in_typedef(tokens, position):
+    """Whether the statement of the name at ``position`` declares a type, ``typedef float3 V;``."""
+    while position > 0 and tokens[position - 1][1] not in {";", "{", "}"}:
+        position -= 1
+    return tokens[position][1] == "typedef"
 
 
 def _ends_type(tokens, position):
