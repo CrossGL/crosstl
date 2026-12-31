@@ -159,7 +159,7 @@ def _child_node_list(node):
     # Unary and binary nodes account for most walks. Retain their fields
     # by identity, and record ids only for additional distinct fields.
     first = second = None
-    yielded = ()
+    yielded = None
     kinds = FIELD_KINDS
     # Each node can gain or lose fields. Read its current items in order without
     # building a layout tuple or retaining field names after the walk.
@@ -187,9 +187,11 @@ def _child_node_list(node):
             continue
         else:
             value_id = id(value)
-            if value_id in yielded:
+            if yielded is None:
+                yielded = set()
+            elif value_id in yielded:
                 continue
-            yielded += (value_id,)
+            yielded.add(value_id)
         if kind == FIELD_NODE:
             children.append(value)
         elif kind == FIELD_LIST or kind == FIELD_TUPLE:

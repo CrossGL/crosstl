@@ -13,6 +13,7 @@ import pytest
 
 from crosstl.translator import ast as A
 from crosstl.translator.semantics import declared_types as D
+from crosstl.translator.semantics import rewrite
 from crosstl.translator.semantics.rewrite import (
     StageSlot,
     child_slot_list,
@@ -398,3 +399,38 @@ def test_shared_dead_functions_computes_once_and_returns_copies(monkeypatch):
     # Outside the block every call computes the answer again.
     assert D._dead_functions(program) == {id(helper)}
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "read", [A.ASTNode.child_nodes, child_slots, child_slot_list, child_values]
+)
+def test_wide_nodes_check_field_aliases_in_linear_work(monkeypatch, read):
+    node = A.ASTNode()
+    fields = [f"child_{i}" for i in range(128)]
+    # Equal lists in distinct fields both count, but each list's alias does not.
+    element = _leaf("same")
+    for field in fields:
+        setattr(node, field, [element])
+    for field in reversed(fields):
+        setattr(node, "alias_" + field, getattr(node, field))
+
+    comparisons = 0
+
+    class Identity(int):
+        __hash__ = int.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return int.__eq__(self, other)
+
+    # Count membership probes, not wall time. All objects stay alive during the walk.
+    owner = A if read is A.ASTNode.child_nodes else rewrite
+    monkeypatch.setattr(owner, "id", lambda value: Identity(id(value)), raising=False)
+    expected = (
+        [(field, 0) for field in fields]
+        if read in (child_slot_list, child_slots)
+        else [element] * len(fields)
+    )
+    assert list(read(node)) == expected
+    assert comparisons <= 2 * len(fields)
