@@ -119,6 +119,9 @@ def map_texts(node, rewrite, seen):
             return
         seen.add(id(node))
         for field, value in vars(node).items():
+            if field == "method" and "<" in str(value):
+                name, bracket, arguments = value.partition("<")
+                node.method = f"{name}{bracket}{rewrite(arguments[:-1])}>"
             if field in SKIPPED_FIELDS:
                 continue
             if isinstance(value, str):

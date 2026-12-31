@@ -186,7 +186,7 @@ shader main {{
         # Deduced type arguments, an overload, and a call in a specialized body.
         ("bump(v.xy, vec2(1.0));", "bump_vec2(cgl_out_0, "),
         ("both(a, a);", "both_float(cgl_out_0, cgl_out_1);"),
-        ("inc<vec2>(v.zw, w);", "inc_vec2_overload1(cgl_out_0, w);"),
+        ("inc<vec2>(v.zw, w);", "inc_vec2(cgl_out_0, w);"),
         ("twice<float>(a);", "both_float(cgl_out_0, cgl_out_1); x = cgl_out_0;"),
     ],
 )

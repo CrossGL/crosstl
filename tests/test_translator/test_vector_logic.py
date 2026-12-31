@@ -16,6 +16,7 @@ import crosstl
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.vector_logic import lower_vector_logic
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 OPERATORS = """
 RWStructuredBuffer<uint> outBuf : register(u0);
@@ -194,3 +195,41 @@ def test_crossgl_scalar_logic_is_left_alone():
     program = Parser(Lexer(source).get_tokens()).parse()
     assert lower_vector_logic(program, "directx") == 1
     assert lower_vector_logic(program, "cgl") == 0
+
+
+BOTH_OPERANDS = """
+RWStructuredBuffer<uint> o : register(u0);
+RWStructuredBuffer<uint> n : register(u1);
+uint hit(inout uint k) { k += 1; return k; }
+[numthreads(1, 1, 1)] void main() {
+    uint k = n[0];
+    bool a = and(n[0] > 100, hit(k) > 2), b = or(n[0] > 1, hit(k) > 2);
+    o[0] = k; o[1] = a; o[2] = b;
+    bool3 v = and(bool3(n[0] > 1, false, true), n[1] > 1);
+    o[3] = v.x + 2 * v.y + 4 * v.z;
+    o[4] = any(or(v, bool3(false, true, false)));
+    o[5] = dot(uint3(and(int3(n[0], 0, n[2]), int3(1, 1, 2))), uint3(1, 2, 4));
+}
+"""
+
+
+@pytest.mark.parametrize("target", [*sorted(VALUE_TARGETS), "metal"])
+def test_hlsl_and_or_evaluate_both_operands(tmp_path, target):
+    # DXC calls ``hit`` twice, although the first operands decide.
+    source, suffix, options = BOTH_OPERANDS, ".hlsl", {}
+    if target == "metal":
+        source, suffix = _translate(tmp_path, source, "metal"), ".metal"
+        options = {"source_options": {"threadgroup_size": [1, 1, 1]}}
+        target = "vulkan"
+    buffers = [("I", [0] * 6), ("I", [5, 9, 12])]
+    results = kernel_values(
+        tmp_path, source, target, buffers, 1, suffix=suffix, **options
+    )
+    assert [*results[0]] == [7, 0, 1, 5, 1, 5]
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip", "opencl", "mojo"])
+def test_and_or_calls_become_operators_in_compute_languages(tmp_path, backend):
+    code = _translate(tmp_path, BOTH_OPERANDS, backend)
+    assert not re.search(r"\b(and|or)_?\(\w", code), code
+    assert re.search(r"n\[0\] > .*100\)* & \(?hit\(", code), code

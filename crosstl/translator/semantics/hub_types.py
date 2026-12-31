@@ -501,7 +501,10 @@ class TypeScope:
                     members[member.name] = member_type
             self.structs[struct.name] = members
         overloaded = set()
+        self.generics: dict[str, list] = {}
         for function in iter_functions(program):
+            if getattr(function, "generic_params", None):
+                self.generics.setdefault(function.name, []).append(function)
             known = self.functions.get(function.name)
             if known is not None and _type_key(known) != _type_key(
                 function.return_type
@@ -886,6 +889,13 @@ class TypeScope:
             return type_from_node(element) if element is not None else None
         if name in _WORD_LOADS and name not in self.functions:
             return UINT32.with_lanes(_WORD_LOADS[name])
+        generics = self.generics and self.generics.get(name.partition("<")[0].strip())
+        if generics:
+            from .generic_results import generic_result
+
+            result = generic_result(self, generics, name, expr)
+            if result is not None:
+                return result
         if name in self.overloads:
             return self._infer_overload(name, expr)
         if name in self.functions:
