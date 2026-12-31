@@ -7,8 +7,8 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_conversions import _translate
@@ -63,11 +63,14 @@ def test_each_extremum_reads_its_own_word(tmp_path, suffix):
         ("hi = src[p];", "out[1 + i] = (hi = src[p]);"),
     ],
 )
-def test_unproven_initializers_aliases_and_writes_refuse(
+def test_other_initializers_aliases_and_writes_compute_in_integers(
     tmp_path, suffix, original, replacement
 ):
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, SOURCE.replace(original, replacement))
+    source = SOURCE.replace(original, replacement)
+    assert has_no_double(_translate(tmp_path, suffix, source))
+    items = [0.5, -1.0, 1e300, -2.5e-310, 3.0, 7.25, -8.0, 4.0, 1.0]
+    buffers = [("d", items), ("d", [9.0] * 67)]
+    assert_same_values(tmp_path, source, buffers, 2, "." + suffix)
 
 
 def _example():

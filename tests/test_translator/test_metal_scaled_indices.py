@@ -9,8 +9,8 @@ import pytest
 
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values, has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 from .test_metal_double_conversions import _translate
@@ -23,6 +23,17 @@ extern "C" __global__ void remap(const size_t* coords, const double* scales,
     dst[i + 1] = static_cast<size_t>(x * scales[i]);
 }
 """
+
+
+def _same_indices(tmp_path, source):
+    assert has_no_double(_translate(tmp_path, "cu", source))
+    buffers = [
+        # Mesa takes the ``float`` of a number for the number, so every value here is a ``float``.
+        ("Q", [3, 7, 2**24 + 2, 2**40]),
+        ("d", [0.5, 1 / 3, 2.0, 0.1]),
+        ("Q", [9] * 5),
+    ]
+    assert_same_values(tmp_path, source, buffers, 4)
 
 
 @pytest.mark.parametrize("integer", ["size_t", "uint64_t"])
@@ -42,15 +53,14 @@ def test_unsigned_scaled_index(tmp_path, integer):
         "static_cast<float>(x) * scales[i]",
     ],
 )
-def test_other_double_arithmetic_stays_refused(tmp_path, expression):
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, "cu", SOURCE.replace("x * scales[i]", expression))
+def test_other_double_arithmetic_uses_the_general_functions(tmp_path, expression):
+    _same_indices(tmp_path, SOURCE.replace("x * scales[i]", expression))
 
 
-def test_requires_an_immediate_unsigned_64_bit_cast(tmp_path):
-    source = SOURCE.replace("static_cast<size_t>", "static_cast<int64_t>")
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, "cu", source)
+def test_a_signed_cast_uses_the_general_functions(tmp_path):
+    _same_indices(
+        tmp_path, SOURCE.replace("static_cast<size_t>", "static_cast<int64_t>")
+    )
 
 
 def test_share_the_integer_conversion_with_a_store(tmp_path):
@@ -76,17 +86,15 @@ def test_keep_a_user_helper_with_the_same_name(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["findMSB", "clz"])
-def test_a_user_bit_count_helper_stays_refused(tmp_path, name):
+def test_a_user_bit_count_helper_keeps_its_meaning(tmp_path, name):
     source = f"__device__ int {name}(unsigned i) {{return i;}}\n" + SOURCE.replace(
         "threadIdx.x", f"{name}(threadIdx.x)"
     )
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, "cu", source)
+    _same_indices(tmp_path, source)
 
 
-def test_signed_indices_stay_refused(tmp_path):
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, "cu", SOURCE.replace("size_t x", "int64_t x"))
+def test_signed_indices_use_the_general_functions(tmp_path):
+    _same_indices(tmp_path, SOURCE.replace("size_t x", "int64_t x"))
 
 
 def _reference(index, scale):

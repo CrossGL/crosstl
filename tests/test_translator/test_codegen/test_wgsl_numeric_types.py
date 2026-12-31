@@ -1,9 +1,9 @@
-"""WGSL output refuses numeric types it cannot represent, and computes 64-bit integers and bfloat16 in other types.
+"""WGSL output computes doubles, 64-bit integers and bfloat16 in other types, and never writes one of these types.
 
 WGSL's scalar types are bool, i32, u32, f32 and f16 (WGSL section 6.2). A 64-bit float, a 64-bit integer or a
 bfloat16 must not be narrowed to f32 or i32, which changes its range, precision and host layout, nor be written
-verbatim, which no WGSL implementation accepts. The semantic passes write 64-bit integers as pairs of words and
-round bfloat16 values themselves.
+verbatim, which no WGSL implementation accepts. The semantic passes write doubles and 64-bit integers as pairs of
+words and round bfloat16 values themselves.
 """
 
 import pytest
@@ -11,6 +11,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.wgsl_numeric_types import (
     WGSLNumericTypeUnsupportedError,
+    refuse_unsupported_wgsl_numeric_type,
     unsupported_wgsl_numeric_family,
 )
 from crosstl.translator.diagnostics import TranslationDiagnostic
@@ -99,63 +100,10 @@ def test_wgsl_representable_and_unrelated_spellings_are_not_refused(spelling):
     assert unsupported_wgsl_numeric_family(spelling) is None
 
 
-@pytest.mark.parametrize(
-    "case,source,spelling",
-    [
-        (
-            "double-local",
-            compute("double x = double(1.0); data.values[0] = float(x);"),
-            "double",
-        ),
-        (
-            "f64-generic-vector",
-            compute("vec2<f64> v = vec2<f64>(1.0); data.values[0] = float(v.x);"),
-            "f64",
-        ),
-        (
-            "dvec-constructor",
-            compute("data.values[0] = float(dvec2(1.0, 2.0).y);"),
-            "dvec2",
-        ),
-        (
-            "double-conversion",
-            compute("float x = 1.0; data.values[0] = float(double(x) * 0.1);"),
-            "double",
-        ),
-        (
-            "dmat-local",
-            compute("dmat2 m = dmat2(1.0); data.values[0] = float(m[0].x);"),
-            "dmat2",
-        ),
-        (
-            "double-uniform",
-            compute(
-                "data.values[0] = float(scale);",
-                declarations=BUFFER + " uniform double scale;",
-            ),
-            "double",
-        ),
-        (
-            "double-struct-member",
-            compute(
-                "Pair p; p.f = 1.0; data.values[0] = p.f;",
-                helpers="struct Pair { double d; float f; }",
-            ),
-            "double",
-        ),
-        (
-            "double-helper-signature",
-            compute(
-                "data.values[0] = float(twice(1.0));",
-                helpers="double twice(double a) { return a + a; }",
-            ),
-            "double",
-        ),
-    ],
-)
-def test_unrepresentable_numeric_types_fail_closed(tmp_path, case, source, spelling):
+@pytest.mark.parametrize("spelling", ["double", "f64", "dvec2", "dmat2"])
+def test_a_type_that_reaches_the_generator_is_refused(spelling):
     with pytest.raises(WGSLNumericTypeUnsupportedError) as raised:
-        translate_wgsl(tmp_path, source)
+        refuse_unsupported_wgsl_numeric_type(spelling)
 
     error = raised.value
     assert isinstance(error, TranslationDiagnostic)
@@ -169,6 +117,47 @@ def test_unrepresentable_numeric_types_fail_closed(tmp_path, case, source, spell
 @pytest.mark.parametrize(
     "case,source",
     [
+        (
+            "double-local",
+            compute("double x = double(1.0); data.values[0] = float(x);"),
+        ),
+        (
+            "f64-generic-vector",
+            compute("vec2<f64> v = vec2<f64>(1.0); data.values[0] = float(v.x);"),
+        ),
+        (
+            "dvec-constructor",
+            compute("data.values[0] = float(dvec2(1.0, 2.0).y);"),
+        ),
+        (
+            "double-conversion",
+            compute("float x = 1.0; data.values[0] = float(double(x) * 0.1);"),
+        ),
+        (
+            "dmat-local",
+            compute("dmat2 m = dmat2(1.0); data.values[0] = float(m[0].x);"),
+        ),
+        (
+            "double-uniform",
+            compute(
+                "data.values[0] = float(scale);",
+                declarations=BUFFER + " uniform double scale;",
+            ),
+        ),
+        (
+            "double-struct-member",
+            compute(
+                "Pair p; p.f = 1.0; data.values[0] = p.f;",
+                helpers="struct Pair { double d; float f; }",
+            ),
+        ),
+        (
+            "double-helper-signature",
+            compute(
+                "data.values[0] = float(twice(1.0));",
+                helpers="double twice(double a) { return a + a; }",
+            ),
+        ),
         (
             "long-local",
             compute("long x = long(1); data.values[0] = float(x);"),

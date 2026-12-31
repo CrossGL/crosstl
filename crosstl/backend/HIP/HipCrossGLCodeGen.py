@@ -1631,7 +1631,9 @@ class HipToCrossGLConverter(
                             value_params.append((param_type, len(params)))
                             params.append(f"{param_type} {output_name}")
 
-            kernel_name = self.format_function_declaration_name(kernel.name)
+            kernel_name = self.format_function_declaration_name(
+                kernel.name, kernel=True
+            )
             self.emit(f"fn {kernel_name}(")
             self.indent_level += 1
             layouts = getattr(self, "emitted_buffer_layouts", None)

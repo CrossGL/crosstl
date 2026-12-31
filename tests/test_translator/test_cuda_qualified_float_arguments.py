@@ -1,5 +1,6 @@
 """Keep the single-precision arguments of CUDA and HIP fminf and fmaxf."""
 
+import re
 import shutil
 import struct
 
@@ -8,11 +9,15 @@ import pytest
 import crosstl
 from crosstl import _crosstl as ct
 from crosstl.translator.codegen import get_codegen
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
+from .double_values import assert_same_values
 from .test_byte_address_buffers import _run_metal
 from .test_memory_views import _run, _vulkan_runtime
 
+# The first and the last pair round to float before the comparison.
+# Each negative zero is compared with a distinct operand.
+_A = [1 + 2**-30, -0.0, -1.0, -(2**-160), 0.0, -2.0, 3.0, -1 - 2**-30]
+_B = [2.0, 1.0, -0.0, 1.0, -1.0, 1.0, 2.0, -2.0]
 BOUNDS = """
 extern "C" __global__ void bounds(const double* a, double const* b, float* out) {
     unsigned i = threadIdx.x;
@@ -47,8 +52,14 @@ def test_wider_store_does_not_make_the_operation_double(tmp_path, suffix, op):
         .replace("fminf", op + "f")
         .replace("fmaxf", op + "f")
     )
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, "metal", source)
+    metal = _translate(tmp_path, suffix, "metal", source)
+    # The function runs on floats, and its result is widened for the store.
+    call = f"{op}(cgl_double_to_float(a[i]), cgl_double_to_float(b[i]))"
+    assert metal.count(call) == 2
+    assert re.search(rf"cgl_double_from_float\([\w:]*{re.escape(call)}\)", metal)
+    assert_same_values(
+        tmp_path, source, [("d", _A), ("d", _B), ("d", [0.0] * 73)], 8, f".{suffix}"
+    )
     exact = source.replace(op + "f(", op + "(")
     assert "cgl_binary64_" + op + "(" in _translate(tmp_path, suffix, "metal", exact)
 
@@ -67,8 +78,10 @@ def test_aliases_and_nested_calls_keep_their_width(tmp_path, suffix):
     code = _translate(tmp_path, suffix, "cgl", source)
     assert "fmax(fmin(f32(a[(i + 1)]), f32(b[i])), f32(b[(i + 2)]))" in code
     assert "fmax(f32(fmin(a[i], b[i])), f32(b[i]))" in code
-    with pytest.raises(MetalLoweringRefused, match="double"):
-        _translate(tmp_path, suffix, "metal", source)
+    a, b = [*_A, 4.0], [*_B, 0.5, 1.0]
+    assert_same_values(
+        tmp_path, source, [("d", a), ("d", b), ("d", [0.0] * 72)], 8, f".{suffix}"
+    )
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
@@ -79,10 +92,8 @@ def test_known_float_values_need_no_cast(tmp_path, suffix):
 
 
 def _buffers():
-    # The first and the last pair round to float before the comparison.
-    # Each negative zero is compared with a distinct operand.
-    a = [1 + 2**-30, -0.0, -1.0, -(2**-160), 0.0, -2.0, 3.0, -1 - 2**-30] * 8
-    b = [2.0, 1.0, -0.0, 1.0, -1.0, 1.0, 2.0, -2.0] * 8
+    a = _A * 8
+    b = _B * 8
     lower = [1.0, -0.0, -1.0, -0.0, -1.0, -2.0, 2.0, -2.0] * 8
     upper = [2.0, 1.0, -0.0, 1.0, 0.0, 1.0, 3.0, -1.0] * 8
     guard = bytes.fromhex("b3e90167")

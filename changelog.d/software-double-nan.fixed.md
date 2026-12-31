@@ -1,0 +1,1 @@
+Preserve binary64 NaN payloads and signed zeros in integer arithmetic on Metal, WGSL and OpenGL ES. Quiet signalling NaNs when rounding to an integer and preserve CUDA and HIP's distinct NaN sign behavior for absolute values.

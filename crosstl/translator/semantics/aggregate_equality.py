@@ -72,12 +72,16 @@ class AggregateEqualityUnsupportedError(TranslationDiagnostic):
     code = CODE_PREFIX + "aggregate-equality-unsupported"
 
 
-def lower_aggregate_equality(program, target) -> int:
-    """Rewrite structure and array ``==``/``!=`` in ``program`` for ``target``, in place; return how many."""
+def lower_aggregate_equality(program, target, native=True) -> int:
+    """Rewrite structure and array ``==``/``!=`` in ``program`` for ``target``, in place; return how many.
+
+    With ``native`` false the members are compared even where the target compares whole structures: a member that
+    the output holds as another type, such as a ``double`` as its bits, has an equality of its own.
+    """
     if not isinstance(program, A.ShaderNode):
         return 0
     walker = _AggregateEquality(program, str(target or ""))
-    if walker.target.lower() in NATIVE_AGGREGATE_EQUALITY:
+    if native and walker.target.lower() in NATIVE_AGGREGATE_EQUALITY:
         if walker.target.lower() not in ("cgl", "crossgl"):
             walker.refuse_null_comparisons()
         return 0

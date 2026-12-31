@@ -20,7 +20,6 @@ from pathlib import Path
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
 ROOT = Path(__file__).resolve().parents[2]
 REQUIRE_ENV = "CROSSTL_REQUIRE_FUNCTION_CONSTANT_EXECUTION"
@@ -88,13 +87,17 @@ def test_specialization_constants_declare_function_constants_with_their_ids(tmp_
     assert metal.count("[[function_constant(") == 3, metal
 
 
-def test_double_specialization_constant_is_refused(tmp_path):
+def test_double_specialization_constant_is_given_as_its_bits(tmp_path):
+    """Metal has no double, and a function constant of 64 bits holds one."""
     source = SPECIALIZED.replace(
         "const float shift @constant_id(2) = 0.5;",
         "const double shift @constant_id(2) = 0.5;",
     )
-    with pytest.raises(MetalLoweringRefused, match="specialization constant 'shift'"):
-        translate(tmp_path, source)
+    metal = translate(tmp_path, source)
+    raw = "__crossgl_function_constant_shift"
+    assert f"constant uint64_t {raw} [[function_constant(2)]];" in metal, metal
+    default = int.from_bytes(struct.pack("<d", 0.5), "little")
+    assert f"? {raw} : uint64_t({default}ul);" in metal, metal
 
 
 def test_specialization_constants_compile_into_air_function_constants(tmp_path):

@@ -488,8 +488,9 @@ class OpenGLNumericConversionMixin:
     def glsl_apply_bfloat_contract(self, value, expected_type, source_node):
         width = self.glsl_bfloat_width(expected_type)
         source_type = self.glsl_source_expression_type(source_node)
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
-            self, "a bfloat16 conversion", 400
+        # The rounding of an integer needs findMSB, which WebGL 2 lacks.
+        if self.GLSL_TARGET_DISPLAY_NAME == "WebGL" or not glsl_version_reaches(
+            self, "a bfloat16 conversion", 400, es=310
         ):
             self.glsl_scalar_conversion_error(
                 source_node, source_type, expected_type, "bfloat-unsupported-profile"

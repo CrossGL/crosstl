@@ -43,6 +43,7 @@ from .generic_specificity import (
     type_parameter_names,
 )
 from .hub_types import FLOAT32, HubType, type_from_node
+from .libm_binary64 import SOFTWARE_TARGETS
 from .narrow_generic_calls import (
     NarrowGenericCalls,
     _binding_from_value,
@@ -63,8 +64,9 @@ from .overloaded_functions import (
 )
 from .rewrite import call, clone, set_child
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
+from .type_legalizer import mentions
 
-__all__ = ["instantiate_typed_calls"]
+__all__ = ["instantiate_typed_calls", "names_doubles"]
 
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 # Of one generic function. Recursion that no specialization ends would go on for ever.
@@ -73,7 +75,9 @@ _HALF, _DOUBLE = ("f", 16), ("f", 64)
 # What the passes of each target write out for a type they must see.
 _TYPES = {
     "vulkan": frozenset({_HALF, _DOUBLE}),
-    "wgsl": frozenset({_HALF}),
+    "wgsl": frozenset({_HALF, _DOUBLE}),
+    "webgl": frozenset({_DOUBLE}),
+    "metal": frozenset({_DOUBLE}),
     "directx": frozenset({_DOUBLE}),
     "opengl": frozenset({_DOUBLE}),
     "slang": frozenset({_DOUBLE}),
@@ -146,7 +150,10 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
         shared = _group_variables(program) if target == "metal" else frozenset()
         unresolved = generics_to_instantiate(functions, target, required, shared)
     enumerations = enumeration_types(program)
-    if constructs or any(
+    if uses_types and target in SOFTWARE_TARGETS and names_doubles(program):
+        # Every operand beside a ``double`` needs a known type, the result of ``square(3)`` too.
+        types = None
+    elif constructs or any(
         separates_overloads(functions, target, enumerations)
         for functions, _ in _function_lists(program)
     ):
@@ -158,6 +165,11 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
     calls.run_program()
     calls.finish()
     return calls.added
+
+
+def names_doubles(program) -> bool:
+    """Whether ``program`` names a type of 64-bit floating-point numbers."""
+    return mentions(program, _is_double)
 
 
 def _function_lists(program):
@@ -529,6 +541,10 @@ def _fit(argument, parameter):
         if t is not None
     )
     return _UNKNOWN if rank is None and not named else rank
+
+
+def _is_double(value) -> bool:
+    return value is not None and (value.kind, value.bits) == _DOUBLE
 
 
 def _names_any(declared, names) -> bool:

@@ -6,8 +6,7 @@ import struct
 
 import pytest
 
-from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
-
+from .double_values import has_no_double
 from .test_byte_address_buffers import _run_metal
 from .test_metal_double_conversions import _kernel, _translate
 
@@ -47,15 +46,15 @@ def test_conversions_keep_source_rules_after_entry_selection(
         assert f"as_type<{storage}>" in code
         assert ("32767u" in code) == (suffix == "cu")
         assert not re.search(r"\b(double|float)\b", code)
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, mixed)
+    assert "cgl_double_add(" in _translate(tmp_path, suffix, mixed)
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_conversion_does_not_call_a_user_bitcast(tmp_path, suffix):
     source = "__device__ int as_type(int v) { return v; }\n" + _both("__half")
-    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
-        _translate(tmp_path, suffix, source)
+    code = _translate(tmp_path, suffix, source)
+    assert has_no_double(code)
+    assert "int as_type(" not in code
 
 
 def _double_word(value):
