@@ -951,6 +951,13 @@ invocation count before drawing. It compares every emitted position in order and
 untouched guard words with an independent host calculation. This also checks both invocations
 and all vertices of each line or triangle strip.
 
+For mixed OpenGL ES and Vulkan geometry pairs, both devices receive the same four
+primitives. With two invocations per point, the ES transform feedback buffer holds
+eight clip positions in order followed by four guards. Vulkan observes the ordered
+contributions of both overlapping points using a floating-point blend. The native
+program must match the expected values for its own API before a mismatch in the
+translation can be counted.
+
 Tessellation evaluation uses a companion control stage with one writer per patch constant.
 An independent draw measures the tessellator's input coordinates and primitive order. The
 worker checks linked modes, the mesh, winding and guard words before using these coordinates.

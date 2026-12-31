@@ -473,6 +473,8 @@ def _compare(row, es, vk):
             )
     if name == _VIEWPORT:
         detail = "indexed viewports 0 and 1"
+    elif name == vulkan_geometry.INSTANCED:
+        detail = "two emitted points at each of four inputs"
     elif name in gles_geometry_pairs.GROUPS:
         detail = "four emitted points"
     elif name == vulkan_tessellation.ISOLINES:
