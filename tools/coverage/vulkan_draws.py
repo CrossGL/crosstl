@@ -73,7 +73,14 @@ PROBES = {
 NOT_SELECTED = "no Vulkan runtime was selected for a graphics draw"
 
 
+def slang_patch(language: str, name: str) -> bool:
+    # These probes bind the control point and patch constant through DXC.
+    return language == "slang" and name == vulkan_control.EXTRA
+
+
 def _supported(language: str, target: str, name: str) -> bool:
+    if slang_patch(language, name):
+        return target == "hlsl"
     # The regular DirectX and WGSL templates have no rasterized point input.
     # A Vulkan-only DXC output profile does not supply the native HLSL half.
     if name in vulkan_vertices.PARAMETERS and (
@@ -81,7 +88,7 @@ def _supported(language: str, target: str, name: str) -> bool:
     ):
         return False
     if name in vulkan_control.PROBES and language not in ("glsl", "spirv", "rust"):
-        return False
+        return vulkan_control.direct_hull(language, name) and not target
     if name in vulkan_tessellation.PROBES and (
         language == "wgsl"
         or (
@@ -163,11 +170,13 @@ def accepts(result: Result) -> bool:
         return True
     if not supports(result.feature) or result.reference:
         return False
-    if result.direction == "output" and result.feature.name in vulkan_control.PROBES:
-        # The other CrossGL templates call patch helpers behind barriers.
-        if result.feature.name != vulkan_control.VERTICES:
-            return False
     if result.direction == PAIR:
+        # HLSL and Slang agree on the typed three-point POSITION input
+        # and winding. The Slang patch constant also requires the HLSL target.
+        sides = {result.feature.language, result.into}
+        if result.feature.name in vulkan_control.PROBES and sides & {"hlsl", "slang"}:
+            if sides != {"hlsl", "slang"}:
+                return False
         return (
             _supported(result.into, result.partner_target, result.feature.name)
             and result.into != result.feature.language
@@ -185,6 +194,8 @@ def compilers(language: str, name: str) -> tuple[str, ...]:
     """The compilers that produce one side of a Vulkan draw."""
     if _wgsl_mask(language, name):
         return ("naga", "dxc")
+    if slang_patch(language, name):
+        return validators.toolchain("slang", "hlsl")
     return (validators.TOOLS[language],)
 
 
@@ -239,7 +250,14 @@ def _sample_pixels(name: str):
                 yield (*uv, value, 1)
 
 
-def expected(name: str, language: str = "", *, input_points=3, single_first=False):
+def expected(
+    name: str,
+    language: str = "",
+    *,
+    input_points=3,
+    clockwise=False,
+    single_first=False,
+):
     """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
@@ -264,7 +282,9 @@ def expected(name: str, language: str = "", *, input_points=3, single_first=Fals
         from tests.conformance import vulkan_patches
 
         words = vulkan_patches.control_expected(
-            patch_vertices=name == vulkan_control.VERTICES, input_points=input_points
+            patch_vertices=name == vulkan_control.VERTICES,
+            input_points=input_points,
+            clockwise=clockwise,
         )
         return np.asarray(words, dtype="<f4").view("<u4")
     if name in vulkan_tessellation.PROBES:
@@ -892,9 +912,35 @@ def _module(
                 "outcome": "unavailable",
                 "message": "Expected the optimized rust-gpu evaluation profile",
             }
+    if slang_patch(language, name):
+        if profile != "hlsl":
+            return None, {
+                "outcome": "unavailable",
+                "message": "Expected the Slang HLSL target",
+            }
+        # Check both declarations. A renamed semantic can compile to the
+        # same location, and the Vulkan draw only sees DXC's numbering.
+        if not vulkan_control.semantics(source, name):
+            return None, {
+                "outcome": "interface-changed",
+                "message": "Unexpected Slang control point or patch semantic",
+            }
+        source, reason = validators.checked_slang_hlsl(source, stage=stage)
+        if not source:
+            return None, {
+                "outcome": "unavailable",
+                "message": f"Slang hull via HLSL and DXC: {reason}",
+            }
+        language, profile = "hlsl", ""
     if language in ("hlsl", "slang"):
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
-    if (geometry_probe or evaluation) and language in ("hlsl", "slang"):
+    if vulkan_control.direct_hull(language, name):
+        if not vulkan_control.semantics(code, name):
+            return None, {
+                "outcome": "interface-changed",
+                "message": "Unexpected control point or patch semantic",
+            }
+    elif (geometry_probe or evaluation) and language in ("hlsl", "slang"):
         if evaluation and not vulkan_tessellation.control_modes(code, name):
             return None, {
                 "outcome": "interface-changed",
@@ -1001,7 +1047,11 @@ def _module(
             )
         elif name in vulkan_control.PROBES:
             symbol = vulkan_control.entry(
-                assembly, name, language, supplied=input_points
+                assembly,
+                name,
+                language,
+                supplied=input_points,
+                hull=origin == "crossgl",
             )
         elif evaluation:
             symbol, block_members = vulkan_tessellation.entry(assembly, name, language)
@@ -1096,8 +1146,9 @@ def _readback(
     language="",
     mode_kept=True,
     reference=None,
-    *,
     input_points=3,
+    clockwise=False,
+    *,
     single_first=False,
 ):
     import numpy as np
@@ -1111,7 +1162,11 @@ def _readback(
     path = job.parent / "pixels.bin"
     data = path.read_bytes() if path.is_file() else b""
     inputs = expected(
-        name, language, input_points=input_points, single_first=single_first
+        name,
+        language,
+        input_points=input_points,
+        clockwise=clockwise,
+        single_first=single_first,
     )
     stencil = name == "stencil-export"
     if len(data) != (256 + 16 if stencil else inputs.nbytes):
@@ -1331,6 +1386,11 @@ def run(items, selection, root: Path):
         evaluation = name in vulkan_tessellation.PROBES
         control_probe = name in vulkan_control.PROBES
         input_points = vulkan_control.input_points(row) if control_probe else 3
+        clockwise = (
+            control_probe
+            and (row.direction == "output" or row.feature.language in ("hlsl", "slang"))
+            and name != vulkan_control.VERTICES
+        )
         mesh = name in vulkan_mesh.PROBES
         task = name in vulkan_task.PROBES
         source = row.feature.language
@@ -1357,6 +1417,10 @@ def run(items, selection, root: Path):
                     else _uv_location(source, language)
                 )
             profile = row.rust_profile if language == "rust" else ""
+            if slang_patch(language, name):
+                profile = (
+                    row.feature.target if language == source else row.partner_target
+                )
             # Naga preserves the original WGSL location in the HLSL semantic.
             # DXC binds that single input at zero after the check in _lower_wgsl_mask.
             fixture_location = 0 if _wgsl_mask(language, name) else location
@@ -1401,7 +1465,11 @@ def run(items, selection, root: Path):
                     operation or name,
                     location,
                     profile,
-                    origin if capture or topology or evaluation or mesh else "",
+                    (
+                        origin
+                        if capture or topology or evaluation or mesh or clockwise
+                        else ""
+                    ),
                     scalar,
                     visible and name == vulkan_mesh.LOCAL,
                     input_points,
@@ -1414,11 +1482,20 @@ def run(items, selection, root: Path):
                 options["capture"], reason = geometry(module.block_members, extra)
             if module and control_probe:
                 extra = name == vulkan_control.EXTRA
+                patch_first = extra and language in ("hlsl", "slang")
                 vertex, reason = patch_fixture("patch.vert", vulkan_patches.VERTEX)
                 if not reason:
                     observer, reason = patch_fixture(
-                        "patch-extra.tese" if extra else "patch-positions.tese",
-                        vulkan_patches.evaluation(patch_output=extra),
+                        (
+                            f"patch-dxc-{clockwise}.tese"
+                            if patch_first
+                            else f"patch-{extra}-{clockwise}.tese"
+                        ),
+                        vulkan_patches.evaluation(
+                            patch_output=extra,
+                            clockwise=clockwise,
+                            patch_first=patch_first,
+                        ),
                     )
                 if not reason:
                     reader, reason = patch_fixture(
@@ -1510,10 +1587,11 @@ def run(items, selection, root: Path):
                 source,
                 module.mode_kept,
                 input_points,
+                clockwise,
             )
     if jobs:
         for path, result in zip(jobs, runtimes.execute(device, list(jobs), root)):
-            label, name, language, mode_kept, input_points = jobs[path]
+            label, name, language, mode_kept, input_points, clockwise = jobs[path]
             records[label].update(
                 _readback(
                     path,
@@ -1528,6 +1606,7 @@ def run(items, selection, root: Path):
                     single_first=name == vulkan_tessellation.ISOLINES
                     and label.startswith("visible-"),
                     input_points=input_points,
+                    clockwise=clockwise,
                 )
             )
     for i, row in items:
