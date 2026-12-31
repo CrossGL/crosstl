@@ -36,27 +36,30 @@ def single_exit_body(function, statements, fresh, *, leaves_loops=False):
     ``statements`` is its body, which is not changed. ``fresh(stem)`` gives the new locals their names. With
     ``leaves_loops`` a ``return`` inside a loop or a ``switch`` ends that statement with a ``break``.
     """
-    final = statements[-1] if statements else None
-    if not any(_returns(item) for item in statements if item is not final) and (
-        isinstance(final, A.ReturnNode) or not _returns(final)
-    ):
+    first = _first_early_return(statements)
+    if first is None:
         return [clone(item) for item in statements]
-    has_value = _returns_value(statements)
+    # The statements before the first possible return always run. Placement
+    # cannot move them, even when a second attempt needs a flag.
+    tail = statements[first:] if first else statements
+    has_value = _returns_value(tail)
     value = fresh("returned") if has_value else None
+    prefix = [clone(item) for item in statements[:first]]
     flag = None
     try:
         try:
             placement = _Placement(value, leaves_loops=leaves_loops)
-            placed = placement.place([clone(item) for item in statements])
+            placed = placement.place([clone(item) for item in tail], first_returns=True)
         except _NeedsFlag:
             flag = fresh("has_returned")
             placement = _Placement(value, flag, leaves_loops=leaves_loops)
-            placed = placement.place([clone(item) for item in statements])
+            placed = placement.place([clone(item) for item in tail], first_returns=True)
     except _NoSingleExit:
         return None
     body, leaves = placed
     if has_value and not leaves:
         return None
+    body[:0] = prefix
     if flag is not None:
         kind = A.PrimitiveType("bool")
         body.insert(0, A.VariableNode(flag, kind, A.LiteralNode(False, kind)))
@@ -72,11 +75,26 @@ def can_write_single_exit(statements):
     A guard is always available for this check. Only a reachable return in an
     unsupported statement or a missing value on some path can prevent placement.
     """
+    first = _first_early_return(statements)
+    if first is None:
+        return True
+    tail = statements[first:] if first else statements
     try:
-        _, leaves = _Placement(None, check_only=True).place(statements)
+        _, leaves = _Placement(None, check_only=True).place(tail, first_returns=True)
     except _NoSingleExit:
         return False
-    return leaves or not _returns_value(statements)
+    return leaves or not _returns_value(tail)
+
+
+def _first_early_return(statements):
+    """Index of the first statement with a return other than a final return on its own."""
+    last = len(statements) - 1
+    for index, statement in enumerate(statements):
+        if isinstance(statement, A.ReturnNode):
+            return None if index == last else index
+        if _returns(statement):
+            return index
+    return None
 
 
 def _returns_value(statements):
@@ -100,7 +118,7 @@ class _Placement:
         self.value = value
         self.flag = flag
 
-    def place(self, statements):
+    def place(self, statements, *, first_returns=False):
         """``(statements, leaves)`` without a ``return``; ``leaves`` says whether every path through them had one."""
         result = []
         for index, statement in enumerate(statements):
@@ -108,7 +126,7 @@ class _Placement:
                 if self.check_only:
                     return result, True
                 return [*result, *self.stored(statement)], True
-            if not _returns(statement):
+            if not (first_returns and index == 0) and not _returns(statement):
                 result.append(statement)
                 continue
             rest = statements[index + 1 :]
