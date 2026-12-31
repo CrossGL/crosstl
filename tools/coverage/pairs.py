@@ -973,7 +973,7 @@ def run_pair(
             and partner.name == feature.name
             and stage == feature.stage
         ):
-            return runner._mesh_sources(checked, probe.source, translated)
+            return runner._graphics_sources(checked, probe.source, translated)
         return checked
     if (
         feature.language == source

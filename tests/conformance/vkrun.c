@@ -1,7 +1,8 @@
 // vkrun: execute one SPIR-V dispatch or draw on the first Vulkan device the loader exposes.
-// usage: vkrun <--draw|--draw-mrt|--draw-depth|--draw-point> <vertex.spv> <fragment.spv> <fragment-entry> <output> [--vulkan-memory-model] [--geometry-shader]
+// usage: vkrun <--draw|--draw-helper|--draw-mrt|--draw-depth|--draw-point> <vertex.spv> <fragment.spv> <fragment-entry> <output> [--vulkan-memory-model] [--geometry-shader]
 //   Draw twelve triangle vertices, or one point for --draw-point, with vertex entry main and no descriptors.
 //   The output contains one or two tightly packed 4x4 RGBA32F color images in location order.
+//   --draw-helper checks Vulkan 1.3 helper invocation query support before drawing.
 //   --draw-depth appends the 4x4 D32_SFLOAT depth attachment to a single color image.
 //   --draw-stencil appends sixteen S8_UINT bytes. The first and last rows keep their clear values.
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
@@ -1007,7 +1008,8 @@ int main(int argc, char **argv) {
   const int capture = route == DRAW_VERTICES || route == DRAW_INSTANCES || needs_parameters || capture_extra(route);
   const int standard_samples = argc > 1 && !strcmp(argv[1], "--draw-standard-samples");
   const int multisample = standard_samples || (argc > 1 && !strcmp(argv[1], "--draw-samples"));
-  if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
+  const int helper_query = argc > 1 && !strcmp(argv[1], "--draw-helper");
+  if (multisample || route != DRAW_TILES || depth || helper_query || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
   const GeometryInput *primitive = argc > 1 ? geometry_input(argv[1]) : NULL;
   const int full_patch = argc > 1 && !strcmp(argv[1], "--control-32");
@@ -1332,6 +1334,10 @@ int main(int argc, char **argv) {
 #endif
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
+  if (helper_query && (props.apiVersion < VK_API_VERSION_1_3 || !f13.shaderDemoteToHelperInvocation)) {
+    printf("unavailable the device cannot query fragment helper invocations through Vulkan 1.3\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (standard_samples && !props.limits.standardSampleLocations) {
     printf("unavailable the device lacks standard sample locations\n");
     return VKRUN_UNAVAILABLE;

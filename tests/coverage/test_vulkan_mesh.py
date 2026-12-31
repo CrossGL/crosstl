@@ -290,7 +290,7 @@ def test_cull_control_translates_fresh_source_without_changing_the_original(
 
     def build():
         if direction == PAIR:
-            return runner._mesh_sources(result, "original", "unchanged")
+            return runner._graphics_sources(result, "original", "unchanged")
         accepted = validators.Verdict(True)
         return runner._with_sources(result, "original", "unchanged", accepted, accepted)
 

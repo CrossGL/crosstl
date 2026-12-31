@@ -56,10 +56,18 @@ _ROUTES = {
 }
 _INTEGER_INPUTS = {"PrimitiveId", "SampleId", *_ROUTES.values()}
 _DEPTH = ("fragment-depth", "conservative-depth")
+EARLY = "early-fragment-tests"
+HELPER = "helper-invocation"
+_EARLY_DISCARD = "early-discard"
+_HELPER_LANES = "helper-lanes"
+FRAGMENT_CONTROLS = {EARLY: _EARLY_DISCARD, HELPER: _HELPER_LANES}
+_DEPTH_ATTACHMENT = (*_DEPTH, EARLY, _EARLY_DISCARD)
 PROBES = {
     **dict.fromkeys(_INTERPOLATION, "graphics"),
     "fragment": "stage",
     "discard": "control-flow",
+    EARLY: "graphics",
+    HELPER: "graphics",
     "front-facing": "graphics",
     "primitive-id": "graphics",
     "stencil-export": "graphics",
@@ -79,6 +87,14 @@ def slang_patch(language: str, name: str) -> bool:
 
 
 def _supported(language: str, target: str, name: str) -> bool:
+    if name in FRAGMENT_CONTROLS and language not in (
+        "glsl",
+        "hlsl",
+        "slang",
+        "spirv",
+        "rust",
+    ):
+        return False
     if slang_patch(language, name):
         return target == "hlsl"
     if name == "invariant-position" and language in ("hlsl", "slang"):
@@ -339,7 +355,17 @@ def expected(
                 if name == "flat-interpolation":
                     # The first vertex supplies the flat UV, even on the back face.
                     u, v = ((0, 0), (0, 1), (0.5, 0), (1, 0))[_primitive(x, y)]
-                if name == "view-index":
+                if name == _HELPER_LANES:
+                    # At the middle of each strip both neighbors along it are
+                    # covered. Across it, both are helpers. Either quad gives
+                    # the same slope. Endpoints give the slope zero weight.
+                    if x == 0 and y < 3:
+                        values.extend((0.25, y - 1, 0, 2 if y == 1 else 1))
+                    elif y == 3 and x > 0:
+                        values.extend((0.75, x - 2, 0, 3 if x == 2 else 1))
+                    else:
+                        values.extend((-11, -12, -13, -14))
+                elif name == "view-index":
                     # One draw is broadcast to three layers. The scissor
                     # leaves the last row of every view untouched.
                     values.extend(
@@ -347,7 +373,7 @@ def expected(
                     )
                 elif name == "stencil-export" and y in (0, 3):
                     values.extend((-11, -12, -13, -14))
-                elif name == "discard" and x < 2:
+                elif name in ("discard", _EARLY_DISCARD) and x < 2:
                     values.extend((-11, -12, -13, -14))
                 elif name in _ROUTES:
                     # Both quads write into one image for separate viewports.
@@ -371,6 +397,9 @@ def expected(
     if name in _DEPTH:
         # The fragment writes uv.x * 0.5 + 0.25, regardless of raster depth.
         values.extend([0.3125, 0.4375, 0.5625, 0.6875] * 4)
+    if name in (EARLY, _EARLY_DISCARD):
+        # Early tests write the raster depth even where the color was discarded.
+        values.extend([0.375] * 16)
     words = np.asarray(values, dtype="<f4").view("<u4")
     if name == "stencil-export":
         # Truncate (x + 0.5) / 4 * 255 for both covered rows. The other
@@ -412,12 +441,20 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
     return _fragment(text, name, uv_location, False, "")[0]
 
 
-def _fragment(text, name, uv_location, scalar, operation):
+def _helper_query(name, language):
+    return name == HELPER and language in ("hlsl", "slang")
+
+
+def _fragment(
+    text, name, uv_location, scalar, operation, *, companion=False, query=False
+):
     from tests.conformance.interface import InterfaceChanged
 
     entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\S+ (\S+)", text, re.M)
     required_modes = ["OriginUpperLeft"]
+    if name == EARLY:
+        required_modes.append("EarlyFragmentTests")
     if name == "stencil-export" and "StencilRefReplacingEXT" in modes:
         required_modes.append("StencilRefReplacingEXT")
     if name in _DEPTH:
@@ -507,7 +544,8 @@ def _fragment(text, name, uv_location, scalar, operation):
             if interpolation.pop(key, None) != _INTERPOLATION.get(name):
                 raise InterfaceChanged(f"Expected {name} fragment UV interpolation")
         elif (
-            location[key] == ("BuiltIn", "FrontFacing")
+            location[key]
+            in (("BuiltIn", "FrontFacing"), ("BuiltIn", "HelperInvocation"))
             and interpolation.get(key) == "Flat"
         ):
             del interpolation[key]
@@ -522,6 +560,8 @@ def _fragment(text, name, uv_location, scalar, operation):
         wanted.append(("Input", "BuiltIn", _ROUTES[name], 1))
     if name in _SAMPLE_BUILTINS:
         wanted.append(_SAMPLE_BUILTINS[name])
+    if name == HELPER and not query:
+        wanted.append(("Input", "BuiltIn", "HelperInvocation", 0))
     if name == "front-facing":
         wanted.append(("Input", "BuiltIn", "FrontFacing", 0))
     if name in _DEPTH:
@@ -553,6 +593,25 @@ def _fragment(text, name, uv_location, scalar, operation):
             raise _MissingStencilMode(
                 "FragStencilRefEXT requires the StencilRefReplacingEXT execution mode"
             )
+    if name == HELPER:
+        if query:
+            queries = [
+                args
+                for op, args in definitions.values()
+                if op == "OpIsHelperInvocationEXT"
+            ]
+            if len(queries) != 1 or definitions[queries[0][0]] != ("OpTypeBool", []):
+                raise InterfaceChanged("Expected one Boolean OpIsHelperInvocationEXT")
+            key = None
+        else:
+            key = next(
+                k
+                for k, tag in location.items()
+                if tag == ("BuiltIn", "HelperInvocation")
+            )
+        return symbol, vulkan_derivatives.helper_reads(
+            text, entry_id, key, companion=companion
+        )
     retained = not operation or vulkan_interpolants.check_positions(
         definitions, operation
     )
@@ -564,6 +623,8 @@ def _vertex(root: Path, location: int, variant: str):
     from tests.conformance import vulkan_draw
 
     stem = f"tiles-{location}-{variant}"
+    if variant == _HELPER_LANES:
+        return _fixture(root / f"{stem}.vert", vulkan_draw.helper_vertex(location))
     scalar = variant.startswith("scalar-")
     variant = variant.removeprefix("scalar-")
     return _fixture(
@@ -708,6 +769,13 @@ def _supported_module(
         not in (["ESSL 310"], ["ESSL 320"])
     ):
         return False
+    if _helper_query(name, language):
+        return (
+            not profile
+            and not parameters
+            and capabilities == {"Shader", "DemoteToHelperInvocation"}
+            and extensions == {"SPV_EXT_demote_to_helper_invocation"}
+        )
     if parameters:
         required.add("DrawParameters")
     if name in ("clip-distance", "cull-distance"):
@@ -1095,8 +1163,13 @@ def _module(
                 uv_location,
                 scalar,
                 vulkan_interpolants.opcode(language, name),
+                companion=visible,
+                query=_helper_query(name, language),
             )
-    except vulkan_interpolants.UnsafePosition as error:
+    except (
+        vulkan_interpolants.UnsafePosition,
+        vulkan_derivatives.UnverifiedQuad,
+    ) as error:
         return None, {"outcome": "unavailable", "message": str(error)}
     except InterfaceChanged as error:
         return None, {"outcome": "interface-changed", "message": str(error)}
@@ -1233,6 +1306,8 @@ def _readback(
         operation = (
             "interpolation" if name in vulkan_interpolants.NAMES else "derivative"
         )
+        if name in (HELPER, _HELPER_LANES):
+            operation = HELPER
         return dict(
             outcome="unavailable",
             message=f"could not confirm the requested SPIR-V {operation} instruction",
@@ -1241,7 +1316,7 @@ def _readback(
     outputs[key] = words
     if key.endswith("-native") and differs:
         i = int(np.flatnonzero(words != inputs)[0])
-        if (name in _DEPTH or stencil) and i >= 64:
+        if (name in _DEPTH_ATTACHMENT or stencil) and i >= 64:
             pixel = i - 64
             aspect = "stencil" if stencil else "depth"
             label = f"{aspect} pixel ({pixel%4}, {pixel//4})"
@@ -1305,6 +1380,12 @@ def _draw_pairs(items):
             yield "visible-" + key, row, row.sources, True
         if row.feature.name in vulkan_mesh.WITH_CONTROL and row.visible_mesh:
             yield "visible-" + key, row, row.visible_mesh, True
+        if (
+            row.feature.name in FRAGMENT_CONTROLS
+            and len(row.companion_sources) == 2
+            and all(row.companion_sources)
+        ):
+            yield "visible-" + key, row, row.companion_sources, True
 
 
 def _join_control(index, records, outputs, description):
@@ -1423,6 +1504,8 @@ def run(items, selection, root: Path):
             source, name
         )
         variant = ("scalar-" if scalar else "") + _variant(name)
+        if visible and name == HELPER:
+            variant = _HELPER_LANES
         for side, language, text in zip(
             ("native", "translated"), (source, row.into or source), sources
         ):
@@ -1509,7 +1592,7 @@ def run(items, selection, root: Path):
                         else ""
                     ),
                     scalar,
-                    visible and name == vulkan_mesh.LOCAL,
+                    visible and name in (vulkan_mesh.LOCAL, HELPER),
                     input_points,
                 )
                 if key not in modules:
@@ -1607,7 +1690,13 @@ def run(items, selection, root: Path):
                 route = vulkan_vertices.route(name)
             else:
                 vertex, fragment = helper, module.binary
-                route = name if name in _ROUTES or name == "stencil-export" else ""
+                route = (
+                    name
+                    if name in _ROUTES
+                    or name == "stencil-export"
+                    or _helper_query(name, language)
+                    else ""
+                )
             job = vulkan_draw.stage(
                 root / label,
                 runtime,
@@ -1618,17 +1707,19 @@ def run(items, selection, root: Path):
                 vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
                 geometry_shader=module.geometry and not topology,
                 draw_parameters=module.parameters,
-                depth=name in _DEPTH,
+                depth=name in _DEPTH_ATTACHMENT,
                 point=name == "point-coordinate",
                 standard_samples=name in _STANDARD_SAMPLES,
                 route=route,
                 **options,
             )
             # Both halves must retain the source overload's component count.
-            # The visible mesh control must draw the fixed triangle.
+            image = name
+            if visible and not evaluation:
+                image = "mesh" if mesh else FRAGMENT_CONTROLS[name]
             jobs[job] = (
                 label,
-                "mesh" if visible and mesh else name,
+                image,
                 source,
                 module.mode_kept,
                 input_points,
@@ -1659,6 +1750,9 @@ def run(items, selection, root: Path):
             _join_control(i, records, outputs, "single-line patch")
         elif row.feature.name in vulkan_mesh.WITH_CONTROL:
             _join_control(i, records, outputs, "visible mesh")
+        elif row.feature.name in FRAGMENT_CONTROLS:
+            description = FRAGMENT_CONTROLS[row.feature.name].replace("-", " ")
+            _join_control(i, records, outputs, description)
     found = {
         i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
         for i, _ in items
