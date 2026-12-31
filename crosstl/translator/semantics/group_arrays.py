@@ -58,7 +58,7 @@ def join_group_arrays(program, target) -> None:
             if any(_casts_to_records(other) for other in functions):
                 return
             types = TypeTable(program)
-        for group in _chosen(_Function(function), arrays, types):
+        for group in _chosen(_Function(function, workgroup=True), arrays, types):
             names = names or FreshNames(program)
             _Join(functions, function, [arrays[name] for name in group], names).write()
 

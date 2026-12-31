@@ -110,9 +110,13 @@ def _is_step(node):
 
 
 class _Function:
-    """The local variables and pointers of ``function``, and what each pointer is given."""
+    """The local variables and pointers of ``function``, and what each pointer is given.
 
-    def __init__(self, function):
+    Variables in workgroup memory are left out unless ``workgroup`` asks for them: :mod:`.memory_pointers` writes the
+    pointers into them.
+    """
+
+    def __init__(self, function, workgroup=False):
         self.function = function
         self.pointers, self.variables, self.given = {}, {}, {}
         self.arrays = set()  # The pointers that are arrays of pointers.
@@ -140,8 +144,8 @@ class _Function:
                 if pointer_array(node) is not None:
                     self._add_array(node)
                 elif pointee is None:
-                    # :mod:`.memory_pointers` writes the pointers into workgroup memory.
-                    if not _WORKGROUP & {str(q).lower() for q in node.qualifiers or []}:
+                    qualifiers = {str(name).lower() for name in node.qualifiers or []}
+                    if workgroup or not _WORKGROUP & qualifiers:
                         self.variables[node.name] = node
                 else:
                     self.pointers[node.name] = pointee
