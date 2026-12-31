@@ -102,3 +102,33 @@ def test_values_and_types_in_parentheses(
 def test_enumerators_and_types_are_told_apart(text, expected):
     tokens = [("", word) for word in text.split()]
     assert names_a_value(tokens, len(tokens) - 1) is expected
+
+
+@pytest.mark.parametrize("prefix", ("uint n ; ( n", "uint n ; ( data . x"))
+def test_local_or_swizzle_does_not_read_later_functions(prefix):
+    class Token(tuple):
+        reads = 0
+
+        def __getitem__(self, key):
+            Token.reads += 1
+            return super().__getitem__(key)
+
+    words = prefix.split()
+    tokens = [("", word) for word in words + [")", "-", "1", ";"]]
+    tokens.extend(Token(("", word)) for word in "void other ( ) { }".split())
+    assert names_a_value(tokens, len(words) - 1)
+    assert not Token.reads
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        ("void f ( ) { if ( a < b , field ) { if ( ( v . field", False),
+        ("enum { Flag } ; void f ( ) { if ( a < b , Flag ) { if ( ( Flag", True),
+        ("void f ( ) { Pair < int , float > a , b ; if ( ( b", True),
+    ],
+)
+def test_less_than_before_a_comma_does_not_require_a_closing_angle(prefix, expected):
+    words = prefix.split()
+    tokens = [("", word) for word in words + ") - m ) { } } }".split()]
+    assert names_a_value(tokens, len(words) - 1) is expected

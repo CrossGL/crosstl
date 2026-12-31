@@ -200,11 +200,15 @@ class HipLookaheadMixin:
         index = self.skip_type_at_pos(type_start)
         # `name * other = value` declares a pointer: a product has no place to write to.
         names_unknown_type = False
-        if type_start < len(self.tokens):
+        if (
+            index is not None
+            and index < len(self.tokens)
+            and self.tokens[index].type
+            in {"ASTERISK", "STAR", *self.TYPE_REFERENCE_TOKENS}
+            and self.tokens[type_start].value not in self.value_names
+        ):
             pointer_end = self.skip_type_at_pos(
-                type_start,
-                allow_unknown_identifier_pointers=self.tokens[type_start].value
-                not in self.value_names,
+                type_start, allow_unknown_identifier_pointers=True
             )
             names_unknown_type = pointer_end != index
             index = pointer_end
@@ -439,8 +443,15 @@ class HipLookaheadMixin:
             or type_value == "auto"
             or type_value == "decltype"
             or type_token in self.ELABORATED_TYPE_TOKENS
-            or self.is_identifier_type_name(type_value)
-            or self.is_probable_identifier_type_name(type_value)
+            # An in-scope value can hide a typedef or look like a type
+            # from a header. In either case, 'name * factor' is a product.
+            or (
+                (
+                    self.is_identifier_type_name(type_value)
+                    or self.is_probable_identifier_type_name(type_value)
+                )
+                and type_value not in self.value_names
+            )
         )
         while (
             can_have_pointer_suffix

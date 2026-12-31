@@ -30,7 +30,7 @@ def names_a_value(tokens, index):
     if index < 0 or not _is_word(tokens[index][1]):
         return False
     name = tokens[index][1]
-    places = [place for place, token in enumerate(tokens) if token[1] == name]
+    places = (place for place, token in enumerate(tokens) if token[1] == name)
     if index and (
         tokens[index - 1][1] in {".", "::"}
         or [token[1] for token in tokens[max(index - 2, 0) : index]] == [":", ":"]
@@ -38,8 +38,6 @@ def names_a_value(tokens, index):
         return _SWIZZLE.match(name) is not None or any(
             _declares(tokens, place) or _enumerates(tokens, place) for place in places
         )
-    if any(_enumerates(tokens, place, unscoped=True) for place in places):
-        return True
     position = index - 1
     while position >= 0:
         text = tokens[position][1]
@@ -48,7 +46,8 @@ def names_a_value(tokens, index):
         elif text == name and _declares(tokens, position):
             return True
         position -= 1
-    return False
+    # Only a name still unresolved here needs a search for unscoped enumerators.
+    return any(_enumerates(tokens, place, unscoped=True) for place in places)
 
 
 def _is_word(text):
@@ -91,7 +90,8 @@ def _declares(tokens, position):
     if before != ",":
         return _ends_type(tokens, position - 1) and not _in_typedef(tokens, position)
     # ``int a = f(x, y), b = 2;``: the first name of the list follows the type.
-    position -= 1
+    comma = position - 1
+    position = comma
     while position >= 0 and tokens[position][1] not in {";", "{", "}", "(", "["}:
         if tokens[position][1] in _OPENS:
             position = _opening(tokens, position)
@@ -104,8 +104,12 @@ def _declares(tokens, position):
     if not _is_word(tokens[start][1]) or tokens[start][1] in _NO_TYPES:
         return False
     if tokens[start + 1][1] == "<":
-        while tokens[start + 1][1] not in {">", ">>", ";"}:
+        # The type has to end before this comma. In ``if (a < b, flag)``
+        # the less-than sign starts no template, and a closing angle need not exist.
+        while start + 1 < comma and tokens[start + 1][1] not in {">", ">>"}:
             start += 1
+        if start + 1 == comma:
+            return False
         start += 1
     return _is_word(tokens[start + 1][1])
 
