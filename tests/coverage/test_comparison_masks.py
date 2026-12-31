@@ -179,6 +179,55 @@ def test_an_integer_input_cannot_stand_in_for_the_required_float(tmp_path, name)
     )
 
 
+def test_vector_unary_components_can_cancel_in_the_original_sum():
+    name = "vector-unary-operators"
+    count = execution.THREADS
+    values, indices = (execution.inputs(key) for key in ("fin", "iin"))
+    for language in ("hlsl", "slang", "rust", "wgsl"):
+        feature = construct_feature(language, name)
+        assert scalar_operators.accepts(feature, runtime="vulkan-lavapipe")
+        assert not scalar_operators.accepts(feature, runtime="d3d12-warp")
+        assert not scalar_operators.accepts(replace(feature, group=""))
+        assert scalar_operators.input_names(feature) == ("fin", "iin")
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "fin"), values)
+        np.testing.assert_array_equal(execution.probe_inputs(feature, "iin"), indices)
+    assert not scalar_operators.accepts(construct_feature("glsl", name))
+
+    n = -np.column_stack((values[:count], np.full(count, -2, np.float32)))
+    a = np.column_stack((indices[:count], np.full(count, -3, np.int32)))
+    b, c = -a, ~a
+
+    def packed():
+        # Fold the constant second components before adding the varying terms.
+        y = n[:, 1] * 16 + b[:, 1] * 4096 + c[:, 1] * 1048576
+        return (
+            n[:, 0]
+            + y.astype(np.float32)
+            + b[:, 0].astype(np.float32) * 256
+            + c[:, 0].astype(np.float32) * 65536
+        )
+
+    old = packed()
+    words, _, active, _ = scalar_operators.reference(
+        name, (values, indices), count, execution.WORDS, execution._UNWRITTEN
+    )
+    np.testing.assert_array_equal(words[:count], old.view(np.uint32))
+    assert active == count and np.all(words[count:] == execution._UNWRITTEN)
+    assert 16777216 - float(max(old)) > execution._ROUNDING * 16777216
+
+    # Every component below changes. The paired errors and low floating
+    # bits all disappear when the probe only stores its weighted sum.
+    b[0, 0] += 256
+    c[0, 0] -= 1
+    n.view(np.uint32)[1, 0] ^= 1
+    b[2, 0] += 16
+    b[2, 1] -= 1
+    n.view(np.uint32)[3, 1] ^= 1
+    c[9, 0] += 16
+    c[9, 1] -= 1
+    np.testing.assert_array_equal(packed(), old)
+
+
 def test_vector_scalar_arithmetic_preserves_each_rounded_sum():
     name = "vector-scalar-arithmetic"
     count = execution.THREADS
@@ -984,6 +1033,19 @@ def test_exact_summary_keeps_the_original_result_on_every_input(name):
             id="vector-scalar-product-components",
         ),
         pytest.param(
+            "vector-unary-operators",
+            "int2 c = ~a;",
+            "int2 c = ~a; "
+            "if (i == 0u) { b.x += 256; c.x -= 1; } "
+            "if (i == 1u) n.x = asfloat(asuint(n.x) ^ 1u); "
+            "if (i == 2u) b.x += 1; "
+            "if (i == 3u) c.x -= 1; "
+            "if (i == 4u) n.x += 2.0; "
+            "if (i == 5u) n.x = 0.0 - v.x; "
+            "if (i == 6u) { b.x += 1; b.x -= 1; }",
+            id="vector-unary-operator-components",
+        ),
+        pytest.param(
             "vector-scalar-arithmetic",
             "int2 g = 1 + k;",
             "int2 g = 1 + k; "
@@ -1053,6 +1115,7 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
             "matrix-resize": "resized matrix components",
             "matrix-negation": "negated matrix components",
             "vector-scalar-product": "vector-scalar products",
+            "vector-unary-operators": "vector unary components",
             "vector-scalar-arithmetic": "vector-scalar arithmetic",
             "matrix-compound-assignment": "compound matrix assignments",
             "matrix-product": "matrix products",
@@ -1076,6 +1139,12 @@ def test_hlsl_wrong_operator_requires_a_good_reference(
         assert name in broken.unrun and rule in broken.unrun
         if name in ("unsigned-division", "bool-vector-conversion"):
             assert "word 3," in broken.unrun
+    if name == "vector-unary-operators":
+        # Cancelling integers, one low bit and three gross errors. The two
+        # equivalent rewrites and all untouched lanes must still compare equal.
+        assert "\n5 output words differ." in wrong.detail
+        for result in (bad_reference, both_wrong):
+            assert "0x4b800000 at word 0," in result.unrun
     if name == "vector-scalar-arithmetic":
         # Nine hidden errors, two errors the sum already reported and two
         # equivalent rewrites. The other 51 lanes must remain unchanged.

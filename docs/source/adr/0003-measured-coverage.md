@@ -199,6 +199,14 @@ negated matrices, including three entries absent from the sum. An error
 writes 4,194,304. The host expects −196,609f − 37,648 for integer inputs
 f from 0 through 15. The sum is exact in binary32 throughout this range.
 
+The same four languages check the two floating negations, two integer
+negations and two complements against the scalar inputs after the unary
+operator sum. A failed identity writes 16,777,216. Lavapipe combines the
+constant second components before subtracting the integer terms. The host
+checks that binary32 result independently. WARP keeps its original
+native comparison. Both devices still compare the translated sum with the
+live native output.
+
 The HLSL, Slang, Rust and WGSL vector-scalar arithmetic probes check
 all ten components after the original weighted sum. Opposing integer
 errors can cancel and rounding can hide a change to one floating-point

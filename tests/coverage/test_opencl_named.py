@@ -22,6 +22,9 @@ _ORIGINS = ("hlsl", "slang", "wgsl")
 _ARRAY = Feature(
     "opencl", "type", "array-initializer", None, "OpTypeArray OpConstantComposite"
 )
+_UNARY = Feature(
+    "opencl", "operator", "vector-unary-operators", None, "OpFNegate OpNot"
+)
 _ARITHMETIC = Feature(
     "opencl", "operator", "vector-scalar-arithmetic", None, "OpFSub OpFDiv"
 )
@@ -298,14 +301,32 @@ def test_opencl_reports_swaps_that_preserve_the_sum(monkeypatch):
     reason="requires DXC, slangc, naga, lavapipe and PoCL",
 )
 def test_opencl_reports_scalar_arithmetic_with_unchanged_sum(monkeypatch):
-    monkeypatch.setenv("CROSSTL_CONFORMANCE_MESA", "host")
-    rows = []
-    for language, change in (
+    changes = (
         ("hlsl", "e.x += 32; g.x -= 1;"),
         ("slang", "e.y += 1; g.y += 1;"),
         ("wgsl", "a.x += 2.0f; c.x -= 1.0f;"),
-    ):
-        row = _pair(language, _ARITHMETIC)
+    )
+    _assert_changed_components(monkeypatch, _ARITHMETIC, changes)
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires DXC, slangc, naga, lavapipe and PoCL",
+)
+def test_opencl_reports_unary_changes_with_unchanged_sum(monkeypatch):
+    changes = (
+        ("hlsl", "n.x += 16.0f; n.y -= 1.0f;"),
+        ("slang", "b.x += 16; b.y -= 1;"),
+        ("wgsl", "c.x += 16; c.y -= 1;"),
+    )
+    _assert_changed_components(monkeypatch, _UNARY, changes)
+
+
+def _assert_changed_components(monkeypatch, target, changes):
+    monkeypatch.setenv("CROSSTL_CONFORMANCE_MESA", "host")
+    rows = []
+    for language, change in changes:
+        row = _pair(language, target)
         source, kernel = row.sources
         store = "outp[i] = "
         assert kernel.count(store) == 2

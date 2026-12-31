@@ -1896,6 +1896,7 @@ def _operator_failure(name="unsigned-comparison"):
     products = {
         "matrix-negation": ("c99498b0", "4a800000", "negated matrix components"),
         "vector-scalar-product": ("405242a7", "42000000", "vector-scalar products"),
+        "vector-unary-operators": ("499118f8", "4b800000", "vector unary components"),
         "vector-scalar-arithmetic": (
             "4a7371ff",
             "4b800000",
@@ -2080,6 +2081,7 @@ def _operator_failure(name="unsigned-comparison"):
         "matrix-negation",
         "vector-scalar-product",
         "vector-scalar-arithmetic",
+        "vector-unary-operators",
     ],
 )
 def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name):
@@ -2280,6 +2282,7 @@ def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():
         ("matrix-negation", 64, "c99498b0", "4a800000"),
         ("vector-scalar-product", 64, "405242a7", "42000000"),
         ("vector-scalar-arithmetic", 64, "4a7371ff", "4b800000"),
+        ("vector-unary-operators", 64, "499118f8", "4b800000"),
         ("matrix-compound-assignment", 64, "4b2f54d3", "4b800000"),
         ("matrix-product", 64, "43300000", "45000000"),
         ("vector-matrix-product", 64, "42500000", "45000000"),

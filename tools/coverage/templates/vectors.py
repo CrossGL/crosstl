@@ -48,6 +48,19 @@ SWIZZLE_STORES = {
 }
 
 
+def unary_components(language):
+    # The two negations and the complement can hide one another in the
+    # weighted sum. Check the identities against the original scalar inputs.
+    mismatch = (
+        "n.x + fin[i] != 0.0 || n.y != 2.0"
+        " || b.x != 0 - iin[i] || b.y != 3"
+        " || c.x != -1 - iin[i] || c.y != 2"
+    )
+    if language != "rust":
+        mismatch = f"({mismatch})"
+    return [f"if {mismatch} {{", "    outp[i] = 16777216.0;", "}"]
+
+
 def scalar_components(language):
     # A single rounded sum hides low bits and can cancel opposite errors.
     # The divisor is 1, 2, 4 or 8, so scaling back is exact in binary32.

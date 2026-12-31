@@ -2034,7 +2034,9 @@ def _execute(
                     # Do not dispatch a read that races another invocation's write.
                     # The native shader still has to pass an independent readback.
                     rebound[index] = LOST_BARRIER
-        if word_reference is None and scalar_operators.accepts(result.feature):
+        if word_reference is None and scalar_operators.accepts(
+            result.feature, runtime=runtime
+        ):
             name = result.feature.name
             expected_names = scalar_operators.input_names(result.feature)
             if names != expected_names:

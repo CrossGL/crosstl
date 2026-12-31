@@ -32,6 +32,7 @@ from ..templates.vectors import (
     scalar_components,
     scaled_components,
     selected_components,
+    unary_components,
 )
 from ..validators import GLSL_STAGES
 from . import compute, graphics, language, resources
@@ -245,6 +246,8 @@ def build(feature: Feature, dialect, *, fragment_color=""):
             body.extend(_lines(SWIZZLE_STORES[language], spelled))
         elif feature.name == "vector-conditional":
             body.extend(selected_components(language))
+        elif feature.name == "vector-unary-operators":
+            body.extend(unary_components(language))
         elif feature.name == "vector-scalar-arithmetic":
             body.extend(scalar_components(language))
         elif feature.name == "vector-scalar-product":

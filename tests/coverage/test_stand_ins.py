@@ -185,6 +185,20 @@ def test_matrix_product_stand_ins_keep_the_original_multiply(target):
 
 
 @pytest.mark.parametrize("target", ("hlsl", "slang", "wgsl", "rust"))
+def test_unary_stand_ins_keep_the_original_sum(target):
+    name = "vector-unary-operators"
+    partner = construct_feature(target, name)
+    for language in ("metal", "mojo", "opencl"):
+        feature = construct_feature(language, name)
+        source = pairs.stand_in(feature, language, target, partner)
+        assert source == probes.build(feature, target).source
+        assert source.count("outp[i] = ") == 1 and "1048576.0" in source
+    for dialect in (target, "crossgl"):
+        checked = probes.build(partner, dialect).source
+        assert checked.index("1048576.0") < checked.index("outp[i] = 16777216.0;")
+
+
+@pytest.mark.parametrize("target", ("hlsl", "slang", "wgsl", "rust"))
 def test_scalar_arithmetic_stand_ins_keep_the_original_sum(target):
     name = "vector-scalar-arithmetic"
     partner = construct_feature(target, name)
