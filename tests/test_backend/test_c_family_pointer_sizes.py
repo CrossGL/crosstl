@@ -50,6 +50,13 @@ PROGRAMS = {
     "padding for a parameter": ("template <typename T> struct S { T a; char rest[8 - sizeof(T)]; int b; };", "S<short> s; s.b = 3; o[0] = s.b + sizeof(S<short>);", 15),
     "an extent for a parameter": ("template <typename T> __device__ int f(T a) { char t[16 / sizeof(T)]; t[1] = 5; return t[1] + sizeof(t); }", "o[0] = f(1.0) + 100 * f(1);", 907),
 }  # fmt: skip
+# The declarations of names that stand for a type of 8 bytes in most programs.
+ALIASES = {
+    "an alias": "using int64_t = char;",
+    "a typedef": "typedef int int64_t;",
+    "a structure": "struct int64_t { char c; };",
+    "a variable": "int int64_t = 3;",
+}
 
 
 def stored(tmp_path, source, suffix):
@@ -83,6 +90,31 @@ def test_programs_with_sizes(tmp_path, before, body, value, suffix):
 
 
 @pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("alias", ALIASES.values(), ids=ALIASES)
+@pytest.mark.parametrize(
+    "size, value",
+    [
+        ("sizeof(int*)", 8),
+        ("sizeof(int*[3])", 24),
+        ("sizeof(int*[2][3])", 48),
+        ("sizeof(int (*)[3])", 8),
+        ("alignof(int*)", 8),
+    ],
+)
+def test_no_name_of_the_program_changes_the_size(tmp_path, size, value, alias, suffix):
+    assert stored(tmp_path, kernel(f"{alias} o[0] = {size};"), suffix) == [value]
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_an_alias_of_the_program_does_not_change_an_extent(tmp_path, suffix):
+    source = (
+        "typedef char int64_t;\ntemplate <int N> __device__ int f() { return N; }\n"
+    )
+    body = "int t[sizeof(int*)]; t[7] = 5; o[0] = t[7] + 10 * f<sizeof(int*[3])>();"
+    assert stored(tmp_path, source + kernel(body), suffix) == [245]
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
 def test_host_code_that_allocates_pointers_is_read(tmp_path, suffix):
     source = (
         "template <typename real> void rows(int n) {\n"
@@ -111,8 +143,8 @@ def test_a_cast_to_a_pointer_to_a_parameter(tmp_path, name, suffix):
         ("sizeof(int[4])", None),
         ("sizeof(int (*[3])(int))", None),
         ("sizeof(A<int (*)(int)>)", None),
-        ("sizeof(T*) + sizeof(U**)", "sizeof(int64_t) + sizeof(int64_t)"),
-        ("n * sizeof(const S<int, 2> * const)", "n * sizeof(int64_t)"),
+        ("sizeof(T*) + sizeof(U**)", "sizeof(double) + sizeof(double)"),
+        ("n * sizeof(const S<int, 2> * const)", "n * sizeof(double)"),
         ("sizeof(T&&)", "sizeof(T)"),
         ("sizeof(const unsigned int &)", "sizeof(unsigned int)"),
     ],

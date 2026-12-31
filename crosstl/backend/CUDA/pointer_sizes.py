@@ -1,8 +1,9 @@
 """``sizeof`` and ``alignof`` of pointer types and references in CUDA and HIP programs.
 
 Only a type can end in ``*`` between the parentheses of ``sizeof``, and every pointer has 8 bytes. So the size of a
-pointer is written as the one of ``int64_t``, which the importers know in expressions, array extents and template
-arguments. It doesn't matter then that a name such as the ``T`` of a template is not known as a type.
+pointer is written as the one of ``double``, which the importers know in expressions, array extents and template
+arguments. That is a keyword, so no declaration of the program changes it, and it doesn't matter that a name such as
+the ``T`` of a template is not known as a type.
 """
 
 from __future__ import annotations
@@ -12,11 +13,11 @@ __all__ = ["pointer_size_tokens"]
 _QUERIES = ("sizeof", "alignof", "_Alignof", "__alignof", "__alignof__")
 _QUALIFIERS = ("const", "volatile", "__restrict__", "__restrict", "restrict")
 _OPEN = {"(": ")", "[": "]", "{": "}"}
-_POINTER = "int64_t"
+_POINTER = "double"
 
 
 def pointer_size_tokens(tokens, text, read):
-    """``tokens`` where ``sizeof(T*)`` is ``sizeof(int64_t)`` and ``sizeof(const T&)`` is ``sizeof(T)``.
+    """``tokens`` where ``sizeof(T*)`` is ``sizeof(double)`` and ``sizeof(const T&)`` is ``sizeof(T)``.
 
     ``text(token)`` is the source text of a token, and ``read(source)`` gives the tokens of a text.
     """
