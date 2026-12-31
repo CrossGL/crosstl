@@ -49,6 +49,11 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
             ("modf", "dot(a1,", "dot(a1.yxz,"),
             ("vector-matrix-product", "outp[i] =", "v += vec2(2.0, -1.0); outp[i] ="),
             ("vector-scalar-product", "outp[i] =", "w = w.yx; outp[i] ="),
+            (
+                "matrix-negation",
+                "outp[i] =",
+                "n[0][0] += 16.0; n[0][1] -= 1.0; outp[i] =",
+            ),
             ("outerProduct", "outp[0], r[1]", "outp[0], r[0]"),
             ("isnan", "float(r.y)", "float(r.z)"),
             ("unpackHalf2x16", "unpackHalf2x16(a0)", "unpackHalf2x16(a0).yx"),
@@ -76,6 +81,21 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                     "outp[i] =", "v += vec2(2.0, -1.0); outp[i] ="
                 )
                 add(replace(row, sources=(native, same_sum)), execution.DIVERGED)
+            if name == "matrix-negation":
+                # At sample eight the sum alone loses seven of these eight flips.
+                for field in (
+                    "n[0][0]",
+                    "n[0][1]",
+                    "n[1][0]",
+                    "n[1][1]",
+                    "p[0][0]",
+                    "p[0][1]",
+                    "p[1][0]",
+                    "p[1][1]",
+                ):
+                    flip = f"if (iin[i] == 8) {field} = uintBitsToFloat(floatBitsToUint({field}) ^ 1u); "
+                    altered = shader.replace(old, flip + old)
+                    add(replace(row, sources=(native, altered)), execution.DIVERGED)
             if name == "integer-arithmetic":
                 for needle, value in (
                     ("iin[32]", "iin[31]"),

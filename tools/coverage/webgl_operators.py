@@ -13,6 +13,13 @@ WITNESSES = {
     "vector-scalar-product": "w.x, w.y, 3.0",
     "matrix-product": "v.x, v.y, 3.0",
     "vector-matrix-product": "v.x, v.y, 3.0",
+    # The weighted sum omits three off-diagonal values. Read those back
+    # directly and reserve 32 for any error in the other five components.
+    "matrix-negation": (
+        "n[0][0] == -float(iin[i]) && n[1][1] == -3.0 ? n[1][0] : 32.0, "
+        "p[0][0] == -3.0 * float(iin[i]) && p[1][1] == -9.0 ? p[0][1] : 32.0, "
+        "n[0][1] == -1.0 ? p[1][0] : 32.0"
+    ),
 }
 
 
@@ -151,7 +158,7 @@ def values(k, f):
         "signed-division": _weighted(
             16, int(s / (5 if odd else -3)), int(s / 2), s // 2, int(-5 * s / 4)
         ),
-        "matrix-negation": -k - 16 - 3 * 256 - 9 * 4096 - 3 * k * 65536,
+        "matrix-negation": (-k - 16 - 3 * 256 - 9 * 4096 - 3 * k * 65536, -1, -3, -3),
         "unsigned-negation": scalar_operators.negation_values(k),
         "float-remainder": _weighted(
             8,
