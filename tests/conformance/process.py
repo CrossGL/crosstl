@@ -35,12 +35,15 @@ def run(command, *, timeout=60, env=None, input=None, separate_stderr=False):
     data = input.encode() if isinstance(input, str) else input
     try:
         output, _ = child.communicate(input=data, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException as error:
+        # A cancelled worker must also reap a command running in its own session.
         if os.name == "nt":
             child.kill()
         else:
             os.killpg(child.pid, signal.SIGKILL)
         output, _ = child.communicate()
+        if not isinstance(error, subprocess.TimeoutExpired):
+            raise
         return CommandResult(
             command,
             "timeout",
