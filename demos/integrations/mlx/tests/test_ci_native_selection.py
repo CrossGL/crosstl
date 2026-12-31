@@ -378,13 +378,18 @@ def test_project_arithmetic_selection_retains_every_device_test():
     selectors = re.findall(
         r"tests/test_translator/test_[a-z_]+\.py(?:::[a-z_]+)?", step
     )
-    assert len(selectors) == len(set(selectors)) == 9
+    assert len(selectors) == len(set(selectors)) == 10
+    assert {
+        "tests/test_translator/test_cuda_half_bitcasts.py::test_raw_half_casts_execute",
+        "tests/test_translator/test_half_bitcast_identity.py::test_half_bitcasts_execute",
+        "tests/test_translator/test_half_bitcast_identity.py::test_half_buffer_bitcasts_execute",
+    } <= set(selectors)
     assert selectors[0] == (
         "tests/test_translator/test_metal_arithmetic_ownership.py::"
         "test_arithmetic_builtin_ownership_executes"
     )
     modules = {selector.split("::")[0] for selector in selectors}
-    assert len(modules) == 8
+    assert len(modules) == 9
     selected = set()
     required = set()
     for module in modules:
@@ -412,7 +417,7 @@ def test_project_arithmetic_selection_retains_every_device_test():
                 for node in ast.walk(function)
             ):
                 required.add(identity)
-    assert len(required) == 13
+    assert len(required) == 14
     assert selected == required
 
 
