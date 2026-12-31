@@ -1,0 +1,2 @@
+- SPIR-V output takes a function's array result as the argument of a `constant` array parameter. A Metal kernel that passes an array of its constant structure to such a function was refused where the structure is read as words, as in PyTorch's `UpSample.metal`.
+- A constant block of one kernel gets a name of its own in SPIR-V output when a buffer of another kernel in the file has its name. MLX's `conv.metal` was refused because a kernel read the other one's buffer.

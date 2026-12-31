@@ -155,15 +155,8 @@ class MetalDeclaratorParsingMixin:
             or self.current_token[0] == "COMPUTE"
         )
 
-    def is_current_member_name_token(self):
-        return self.is_current_name_token() or self.current_token[0] in {
-            "READ",
-            "WRITE",
-            "READ_WRITE",
-        }
-
     def parse_member_name(self, context):
-        if not self.is_current_member_name_token():
+        if not self.is_current_name_token():
             raise MetalSyntaxError(
                 f"Expected identifier after {context}, got {self.current_token[0]}"
             )
