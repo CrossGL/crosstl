@@ -97,6 +97,7 @@ def test_absent_constructs_skip_their_walks_only_with_an_inventory(monkeypatch):
         descriptor_heaps: ("_heap_elements",),
         constants: (
             "lower_predefined_constants",
+            "resolve_type_aliases",
             "write_squared_lengths",
             "hoist_static_locals",
         ),
@@ -167,3 +168,35 @@ def test_no_heap_still_indexes_resource_locals(monkeypatch):
     )
     descriptor_heaps.lower_descriptor_heaps(program, "opengl", may_use_heaps=False)
     assert seen == [(program, "opengl", frozenset())]
+
+
+@pytest.mark.parametrize("scope", ["global", "stage", "block"])
+def test_first_word_scan_finds_type_alias_declarations(scope, monkeypatch):
+    alias = "typedef uint index_type;"
+    source = f"""
+    shader aliases {{
+        {alias if scope == 'global' else ''}
+        compute {{
+            layout(local_size_x = 1) in;
+            buffer uint* values;
+            {alias if scope == 'stage' else ''}
+            void main() {{
+                {alias if scope == 'block' else ''}
+                index_type x = values[0];
+                values[1] = x;
+            }}
+        }}
+    }}
+    """
+    shader = Parser(Lexer(source).tokens).parse()
+    resolved = []
+    original = constants.resolve_type_aliases
+
+    def count(program, target):
+        dropped = original(program, target)
+        resolved.append(dropped)
+        return dropped
+
+    monkeypatch.setattr(constants, "resolve_type_aliases", count)
+    semantics.apply_rule_carrying(shader, "cgl", "directx")
+    assert resolved == [1]
