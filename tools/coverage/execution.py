@@ -128,6 +128,7 @@ from . import (
     opengl_pairs,
     opengl_sampler_pairs,
     ray_addresses,
+    rounded_sums,
     rust_matrices,
     rust_runtime_arrays,
     scalar_operators,
@@ -1521,6 +1522,8 @@ def _case(
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
+        if isinstance(word_reference, rounded_sums.Reference):
+            return word_reference.check(capture[identity])
         if word_reference is not None:
             expected, operation, active, rule = word_reference
             if (
@@ -2058,6 +2061,34 @@ def _execute(
         else:
             within = None
             floating = _writes_floats(texts[0], runs_as)
+        # Preserve the existing translation comparison. This additional
+        # check of the rounded sum applies only to the native readback.
+        if result.feature.name in rounded_sums.INPUTS:
+            if (
+                not rounded_sums.accepts(result.feature)
+                or names != rounded_sums.INPUTS[result.feature.name]
+            ):
+                skipped[index] = (
+                    "the matrix-vector product needs one floating-point input"
+                    if result.feature.name == rounded_sums.MATRIX
+                    else "the array of arrays needs floating-point and signed inputs"
+                )
+                continue
+            word_reference = rounded_sums.reference(
+                result.feature.name,
+                data,
+                THREADS,
+                THREADS * WORDS,
+                _UNWRITTEN,
+                native=(
+                    (result.sources[0], texts[0])
+                    if runtime == "vulkan-lavapipe" and not result.reference
+                    else None
+                ),
+            )
+            if word_reference is None:
+                skipped[index] = rounded_sums.unverified(result.feature.name)
+                continue
         ties = None
         if nearest_even.accepts(result, runtime):
             ties = nearest_even.alternate(

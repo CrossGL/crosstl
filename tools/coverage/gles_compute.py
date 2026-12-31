@@ -17,6 +17,7 @@ from . import (
     gles_fences,
     gles_images,
     gles_samplers,
+    rounded_sums,
 )
 from .model import Result
 
@@ -146,6 +147,17 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
+    if feature.name in rounded_sums.INPUTS and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not rounded_sums.accepts(feature)
+        or inputs != rounded_sums.INPUTS[feature.name]
+        or not re.search(r"\bfloat\s+fin\s*\[\s*\]\s*;", source)
+        or ("iin" in inputs and not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source))
+        or not re.search(r"\bfloat\s+outp\s*\[\s*\]\s*;", source)
+    ):
+        return False
     if feature.name in scalar_operators.NAMES and (
         feature.language != "gles"
         or result.into
@@ -483,6 +495,22 @@ def compare(
                             + detail["reason"]
                         )
                     }
+            elif feature in rounded_sums.INPUTS:
+                reason = rounded_sums.mismatch(
+                    feature,
+                    tuple(
+                        np.frombuffer(
+                            buf, dtype=np.float32 if name == "fin" else np.int32
+                        )
+                        for name, buf in zip(names, inputs)
+                    ),
+                    words,
+                    execution.THREADS,
+                    count,
+                    execution._UNWRITTEN,
+                )
+                if reason:
+                    return {"unrun": reason}
             elif feature in scalar_operators.NAMES:
                 values = np.frombuffer(inputs[0], dtype=np.int32)
                 reason = scalar_operators.mismatch(

@@ -183,6 +183,17 @@ Constructing a matrix from the columns (s, 1) and (2, 3) still yields
 120 + s on the sixteen inputs. Checking the last element against 3 before
 adding an error of 256 detects even a one-bit change in the stored value.
 
+When indexing a matrix, check the selected column before combining its
+components. For even s it must be (s, 1) and for odd s it must be (2, 3).
+Increasing the first component by one and decreasing the second by two
+would otherwise preserve the sum. A mismatch writes 256. The host expects
+210.5 + s for even inputs and 213.5 for odd inputs.
+
+For the array of two symmetric matrices, double one matrix and write the
+opposite diagonal element. The original sum reads six elements. The remaining
+two must be 2 and 5 on even inputs or 1 and 10 on odd inputs. A mismatch
+writes 2²², above the maximum correct result of 4018735.
+
 In the vector compound assignment, the subtraction after doubling cancels
 the first addition. The probe checks all four sums immediately and adds 2¹⁹
 on a mismatch. The original result remains 204872 + s/2 for every input.
@@ -191,6 +202,21 @@ The diagonal matrix sum checks both rows of the result. The first row must
 contain s + 2 and zero. A mismatch adds 2²¹, above every correct result
 of 69633s + 131072. The original weighted terms still check both rows of
 the first matrix and the second row of the sum.
+
+The matrix-vector product keeps the second component, 1 + 3f. Its native
+check allows exactly the contracted or separately rounded result at each
+input. The first component must equal 3f because multiplying f by one or
+two is exact on these inputs. An error writes 32, outside the interval
+from −11 to 13 of every valid second component. The comparison between the
+two programs retains its existing tolerance.
+
+The nested array probe overwrites the last element of one of two rows.
+It keeps the weighted sum of the same three elements and checks the other
+three after the write. A changed element yields 1024, outside the valid
+range of −377 to 543. The host calculates the native sum independently,
+allowing either fused or separate multiply-add rounding in each lane.
+If another evaluation order could produce a third result, the host leaves
+the input unmeasured. A failed native check withholds the comparison.
 
 Unsigned wraparound reads the full sum, product and difference through four
 exact 24-bit integers. The first component preserves the old answer on all

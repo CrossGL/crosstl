@@ -1780,12 +1780,20 @@ def _operator_failure(name="unsigned-comparison"):
         expected, rule = "0xc9b0bc08", "integer literal boundaries"
     elif name == "array-copy":
         expected, rule = "0x42600000", "array copies"
+    elif name == "array-of-arrays":
+        expected, rule = "0x43e8293e", "nested-array elements"
+    elif name == "matrix-vector-product":
+        expected, rule = "0xc129a745", "matrix-vector products"
     elif name == "diagonal-matrix":
         expected, rule = "0x48c80080", "diagonal matrix sums"
     elif name == "vector-compound-assignment":
         expected, rule = "0x48481280", "vector compound assignments"
+    elif name == "matrix-array":
+        expected, rule = "0x490ab480", "matrix array elements"
     elif name == "matrix-from-vectors":
         expected, rule = "0x42f80000", "matrix columns"
+    elif name == "matrix-indexing":
+        expected, rule = "0x43568000", "indexed matrix columns"
     elif name == "non-square-matrix":
         expected, rule = "0x48c33940", "rectangular matrix products"
     elif name == "unsigned-vector-arithmetic":
@@ -1806,10 +1814,13 @@ def _operator_failure(name="unsigned-comparison"):
             "type"
             if name in (
                 "array-copy",
+                "array-of-arrays",
                 "diagonal-matrix",
                 "integer-literal-limits",
                 "non-square-matrix",
+                "matrix-array",
                 "matrix-from-vectors",
+                "matrix-indexing",
             )
             else "operator"
         ),
@@ -1833,8 +1844,12 @@ def _operator_failure(name="unsigned-comparison"):
         "integer-literal-limits",
         "non-square-matrix",
         "array-copy",
+        "array-of-arrays",
         "diagonal-matrix",
+        "matrix-array",
         "matrix-from-vectors",
+        "matrix-indexing",
+        "matrix-vector-product",
         "vector-compound-assignment",
         "unsigned-vector-arithmetic",
         "bitwise-logic",
@@ -1893,8 +1908,12 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
         "integer-literal-limits",
         "non-square-matrix",
         "array-copy",
+        "array-of-arrays",
         "diagonal-matrix",
+        "matrix-array",
         "matrix-from-vectors",
+        "matrix-indexing",
+        "matrix-vector-product",
         "vector-compound-assignment",
         "unsigned-vector-arithmetic",
         "bitwise-logic",
@@ -1963,6 +1982,38 @@ def test_operator_causes_and_compiler_errors_stay_separate(name):
         "pair-check/gles/runtime/vulkan-lavapipe",
         "pair-check/glsl/runtime/vulkan-lavapipe",
     }
+
+
+def test_only_rounded_sums_can_report_two_distinct_roundings():
+    def keys(feature, expected, word=56):
+        failed = _operator_failure(feature)
+        why = failed["unrun"][0].replace("word 3", f"word {word}")
+        before, _, after = why.rpartition("expected ")
+        why = f'{before}expected {expected} ({after.partition("(")[2]}'
+        item = failed | {"unrun": [why]}
+        return {
+            f.key
+            for f in _matrix(
+                _runtime_cell("gles", item, source="hlsl"),
+                _runtime_cell("glsl", item, source="hlsl"),
+            ).findings
+        }
+
+    both = "0xbe4475b2 or 0xbe4475b0"
+    assert keys("matrix-vector-product", both) == {
+        "pair-check/hlsl/runtime/vulkan-lavapipe"
+    }
+    assert keys("array-of-arrays", "0x430491c1 or 0x430491c0", word=0) == {
+        "pair-check/hlsl/runtime/vulkan-lavapipe"
+    }
+    separate = {
+        "pair-check/gles/runtime/vulkan-lavapipe",
+        "pair-check/glsl/runtime/vulkan-lavapipe",
+    }
+    assert keys("unsigned-division", both) == separate
+    for other in ("0xbe4475b0", "0x40800000", "unknown"):
+        assert keys("matrix-vector-product", f"0xbe4475b0 or {other}") == separate
+        assert keys("array-of-arrays", f"0xbe4475b0 or {other}") == separate
 
 
 def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():

@@ -38,7 +38,8 @@ OPENCL = {
     "array-of-arrays": Template(
         "float a[2][3];\nfor (int r = 0; r < 2; r++) {\n    for (int c = 0; c < 3; c++) {\n"
         "        a[r][c] = (float)(r * 3 + c);\n    }\n}\na[iin[i] & 1][2] = fin[i];\n"
-        "outp[i] = a[1][2] * 100.0f + a[0][2] * 10.0f + a[1][0];"
+        "outp[i] = a[0][0] == 0.0f && a[0][1] == 1.0f && a[1][1] == 4.0f\n"
+        "    ? a[1][2] * 100.0f + a[0][2] * 10.0f + a[1][0] : 1024.0f;"
     ),
     "vector-dynamic-index": Template(
         "float4 v = (float4)(1.0f, 2.0f, 4.0f, 8.0f);\nint k = iin[i] & 3;\nv[k] = fin[i];\n"
@@ -60,7 +61,8 @@ WGSL = {
     "array-of-arrays": Template(
         "var a: array<array<f32, 3>, 2>;\nfor (var r = 0; r < 2; r++) {\n    for (var c = 0; c < 3; c++) {\n"
         "        a[r][c] = f32(r * 3 + c);\n    }\n}\na[iin[i] & 1][2] = fin[i];\n"
-        "outp[i] = a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0];"
+        "outp[i] = select(1024.0, a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0],\n"
+        "    a[0][0] == 0.0 && a[0][1] == 1.0 && a[1][1] == 4.0);"
     ),
     "vector-dynamic-index": Template(
         "var v = vec4<f32>(1.0, 2.0, 4.0, 8.0);\nlet k = iin[i] & 3;\nv[k] = fin[i];\n"
@@ -87,7 +89,8 @@ RUST = {
     "array-of-arrays": Template(
         "let mut a = [[0.0f32; 3]; 2];\nfor r in 0..2 {\n    for c in 0..3 {\n"
         "        a[r][c] = (r * 3 + c) as f32;\n    }\n}\na[(iin[i] & 1) as usize][2] = fin[i];\n"
-        "outp[i] = a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0];"
+        "outp[i] = if a[0][0] == 0.0 && a[0][1] == 1.0 && a[1][1] == 4.0 {\n"
+        "    a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0]\n} else { 1024.0 };"
     ),
     # glam's Index and IndexMut select a Function pointer with OpPhi, invalid for Vulkan. Exercise the
     # dynamic SPIR-V operations directly. Mask both indices to the four valid components.
@@ -114,7 +117,9 @@ MOJO = {
     "array-of-arrays": Template(
         "var a = Array[Array[Float32, 3], 2](fill=Array[Float32, 3](fill=0.0))\nfor r in range(2):\n"
         "    for c in range(3):\n        a[r][c] = Float32(r * 3 + c)\na[Int(iin[i] & 1)][2] = fin[i]\n"
-        "outp[i] = a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0]"
+        "if a[0][0] == 0.0 and a[0][1] == 1.0 and a[1][1] == 4.0:\n"
+        "    outp[i] = a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0]\n"
+        "else:\n    outp[i] = 1024.0"
     ),
     "vector-dynamic-index": Template(
         "var v = $vec4(1.0, 2.0, 4.0, 8.0)\nvar k = Int(iin[i] & 3)\nv[k] = fin[i]\n"

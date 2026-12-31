@@ -30,6 +30,7 @@ from tools.coverage import (
     ir,
     linking,
     pairs,
+    rounded_sums,
     rust_matrices,
     scalar_operators,
     storage_writes,
@@ -1082,10 +1083,14 @@ def rows(
 
 
 _OPERATOR_REFERENCES = {
+    "array-of-arrays": "nested-array elements",
+    "matrix-vector-product": "matrix-vector products",
     "array-copy": "array copies",
     "diagonal-matrix": "diagonal matrix sums",
     "vector-compound-assignment": "vector compound assignments",
+    "matrix-array": "matrix array elements",
     "matrix-from-vectors": "matrix columns",
+    "matrix-indexing": "indexed matrix columns",
     "non-square-matrix": "rectangular matrix products",
     "unsigned-vector-arithmetic": "unsigned vector arithmetic",
     "integer-literal-limits": "integer literal boundaries",
@@ -1109,7 +1114,9 @@ def _operator_reference(probe: _Probe) -> bool:
     rule = _OPERATOR_REFERENCES.get(probe.name)
     if (
         probe.runtime != "vulkan-lavapipe"
-        or probe.category != scalar_operators.category(probe.name)
+        or probe.category != rounded_sums.CATEGORIES.get(
+            probe.name, scalar_operators.category(probe.name)
+        )
         or not rule
         or not execution.runs_pair(probe.source, probe.language)
         or not _reference_check(probe.reason, output_only=True)
@@ -1117,12 +1124,14 @@ def _operator_reference(probe: _Probe) -> bool:
         return False
     match = re.fullmatch(
         rf"the native {re.escape(probe.name)} wrote (0x[0-9a-f]{{8}}) at word ([0-9]{{1,3}}), "
-        rf"expected (0x[0-9a-f]{{8}}) \({rule}, reference [0-9a-f]{{64}}\)",
+        rf"expected (0x[0-9a-f]{{8}})(?: or (0x[0-9a-f]{{8}}))? \({rule}, reference [0-9a-f]{{64}}\)",
         probe.reason.partition("\n")[2],
     )
     words = 4 if probe.name in scalar_operators.FOUR_BLOCKS else 1
-    return bool(
-        match and match[1] != match[3] and int(match[2]) < words * execution.THREADS
+    if not match or match[1] == match[3] or int(match[2]) >= words * execution.THREADS:
+        return False
+    return match[4] is None or (
+        probe.name in rounded_sums.INPUTS and match[4] not in (match[1], match[3])
     )
 
 
