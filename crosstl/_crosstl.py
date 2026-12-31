@@ -370,6 +370,7 @@ def _target_program(
     word_views=False,
     narrow_buffer_layout="widened",
     imported_only=False,
+    word_retry=None,
 ):
     """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``.
 
@@ -389,6 +390,12 @@ def _target_program(
     requested_backend = backend
     normalized_backend = normalize_backend_name(requested_backend) or requested_backend
     check_narrow_buffer_layout(narrow_buffer_layout, normalized_backend)
+
+    if word_views and word_retry is not None:
+        saved = word_retry.resume()
+        if saved is not None:
+            lower_default_arguments(saved)
+            return _TargetProgram(requested_backend, normalized_backend, program=saved)
 
     source_spec = (
         SOURCE_REGISTRY.get(source_backend)
@@ -555,7 +562,11 @@ def _target_program(
     request_draw_bases(program, requested_backend)
     request_vulkan_hlsl(program, requested_backend)
     apply_rule_carrying(
-        program, source_spec.name, normalized_backend, entry_points or entry_point
+        program,
+        source_spec.name,
+        normalized_backend,
+        entry_points or entry_point,
+        word_retry=word_retry,
     )
     lower_default_arguments(program)
     target.program = program

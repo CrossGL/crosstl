@@ -17,6 +17,7 @@ program's buffer, since a pointer to another type reads them together.
 
 from __future__ import annotations
 
+import copy
 import re
 
 from .. import ast as A
@@ -56,6 +57,7 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 from .structured_layouts import StructuredLayoutUnsupportedError
 
 __all__ = [
+    "WordViewRetry",
     "generate_or_view_words",
     "import_or_view_words",
     "needs_word_views",
@@ -154,6 +156,46 @@ def _functions(program):
         for function in getattr(stage, "local_functions", None) or []:
             if isinstance(function, A.FunctionNode):
                 yield function
+
+
+class WordViewRetry:
+    """One selected batch's program just before its first layout-dependent pass.
+
+    The typed program and its report are rewritten in place. Neither can be
+    shared with the fallback. The caller owns this snapshot until the first
+    retry, and shares the finished word import across entries as usual.
+    """
+
+    def __init__(self):
+        self.saved = None
+
+    def remember(self, program, report, entry_point):
+        if (
+            report.source != "metal"
+            or report.target not in ("opengl", "directx")
+            or program.annotations.get(WORD_VIEWS)
+        ):
+            return
+        # Only pay for a copy when a private pointer argument could need
+        # a word-backed retry. This never decides which layout to use.
+        for function in _functions(program):
+            for parameter in function.parameters or ():
+                kind = parameter_type(parameter)
+                if isinstance(kind, A.PointerType) and kind.address_space == "thread":
+                    self.saved = copy.deepcopy((program, report, entry_point))
+                    return
+
+    def resume(self):
+        if self.saved is None:
+            return None
+        from . import _carry_groups
+        from .passes import GROUPS, stages
+
+        program, report, entry_point = self.saved
+        self.saved = None
+        request_word_views(program)
+        _carry_groups(program, report, entry_point, GROUPS[GROUPS.index(stages) :])
+        return program
 
 
 def _points_to_void(type_node):
