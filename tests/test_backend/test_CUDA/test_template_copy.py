@@ -4,9 +4,13 @@ import copy
 from types import SimpleNamespace
 
 from crosstl.backend.common_ast import (
+    ArrayAccessNode,
     BinaryOpNode,
+    CaseNode,
     FunctionNode,
+    InitializerListNode,
     MemberAccessNode,
+    ReturnNode,
     VariableNode,
 )
 from crosstl.backend.CUDA import record_templates as records
@@ -78,3 +82,39 @@ def test_substitution_keeps_bindings_local_and_skips_fixed_fields(monkeypatch):
         assert field.member == "T"
         assert body[1:] == [kind, "TT", '"T"', {"element": (kind, kind)}]
     assert calls.count("T") == 2
+
+
+def test_template_values_are_typed_before_their_uses_are_converted(monkeypatch):
+    parameter = SimpleNamespace(is_type=False, kind="unsigned short", name="N")
+    template = SimpleNamespace(template_parameters=[parameter])
+    read = ArrayAccessNode("table", "N")
+    result = ReturnNode("N")
+    body = [
+        VariableNode("auto", "n", InitializerListNode(["N"])),
+        VariableNode("auto", "sum", InitializerListNode([BinaryOpNode("N", "+", "1")])),
+        CaseNode("N", [read, result]),
+        read,
+    ]
+    original = templates.walk
+    visits = []
+
+    def walk(node):
+        if isinstance(node, FunctionNode):
+            visits.append(node.name)
+        return original(node)
+
+    monkeypatch.setattr(templates, "walk", walk)
+    for number, result_type in (("1", "auto"), ("2", "int")):
+        function = FunctionNode(result_type, "f", [], templates._copy_template(body))
+        templates._keep_value_types(function, template, {"N": number}, {})
+        local, total, case, access = function.body
+        assert local.vtype == "unsigned short"
+        assert local.value.is_converted and local.value == number
+        assert isinstance(total.value, BinaryOpNode)
+        assert total.value.left == number and not total.value.left.is_converted
+        subscript, returned = case.body
+        assert access is subscript
+        assert access.index.is_converted and case.value.is_converted
+        assert returned.value.is_converted == (result_type == "int")
+    assert result.value == read.index == "N"
+    assert visits == ["f", "f"]

@@ -1943,7 +1943,7 @@ def _is_made_of_values(node):
     )
 
 
-def _declare_value_types(node):
+def _declare_value_types(node, uses):
     """Write the types that the values of template parameters give to variables, and mark the values converted there."""
 
     def converted(value):
@@ -1951,7 +1951,7 @@ def _declare_value_types(node):
 
     # An ``auto`` result has the type of the value.
     names_result = "auto" not in str(getattr(node, "return_type", "auto"))
-    for item in walk(node):
+    for item in uses:
         if isinstance(item, VariableNode):
             value, vtype = item.value, str(item.vtype)
             parts = ()
@@ -2015,7 +2015,12 @@ def _keep_value_types(node, template, bound, aliases):
             return _typed_parts(value, values, pattern)
         return value
 
+    # A declaration can depend on a value in its initializer. Remember the
+    # places to convert in tree order, but finish typing all operands first.
+    uses = []
     for item in walk(node):
+        if isinstance(item, (VariableNode, ArrayAccessNode, CaseNode, ReturnNode)):
+            uses.append(item)
         for field, value in vars(item).items():
             if field in _FIXED_FIELDS:
                 continue
@@ -2025,7 +2030,7 @@ def _keep_value_types(node, template, bound, aliases):
                 value.update({key: typed(part) for key, part in value.items()})
             elif type(value) is str and (made := typed(value)) is not value:
                 setattr(item, field, made)
-    _declare_value_types(node)
+    _declare_value_types(node, uses)
 
 
 def _substitute(node, bound):
