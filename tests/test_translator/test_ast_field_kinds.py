@@ -7,6 +7,7 @@ a walk's order, its handling of aliases, or which containers it enters.
 """
 
 import gc
+import sys
 import weakref
 
 import pytest
@@ -434,3 +435,25 @@ def test_wide_nodes_check_field_aliases_in_linear_work(monkeypatch, read):
     )
     assert list(read(node)) == expected
     assert comparisons <= 2 * len(fields)
+
+
+def test_deep_structural_containers_keep_order_and_repeated_siblings():
+    left, middle, right = (_leaf(name) for name in ("left", "middle", "right"))
+    value = middle
+    for _ in range(sys.getrecursionlimit() // 2 + 1):
+        value = [{"inner": (value,)}]
+    root = A.ASTNode()
+    root.payload = (left, value, right, value)
+    references = [left, middle, right, middle]
+    assert list(root.child_nodes()) == references
+    assert list(A.iter_ast_child_nodes(root.payload)) == references
+    assert list(root.walk()) == [root, left, middle, right]
+
+
+def test_structural_container_cycle_is_not_a_shared_sibling():
+    items = []
+    items.append({"loop": (items,)})
+    root = A.ASTNode()
+    root.items = items
+    with pytest.raises(RecursionError, match="cycle"):
+        list(root.walk())
