@@ -620,6 +620,10 @@ class SpirvGlobalDeclarationMixin:
         setattr(self, counter_name, max(getattr(self, counter_name), next_location))
 
     def interface_location_scope(self):
+        # Stage-local declarations precede the entry functions. Separate
+        # entries of the same execution model have distinct interfaces.
+        if self.current_stage is not None:
+            return id(self.current_stage)
         return self.current_execution_model or self.current_function_name or "module"
 
     def explicit_location_attribute(self, node: VariableNode) -> Optional[int]:

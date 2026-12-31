@@ -1284,6 +1284,7 @@ class SpirvEntryPointParameterMixin:
                     member_type,
                     member_node,
                     planned_location=location_index,
+                    input_metadata=metadata,
                 )
                 if fields is not None:
                     components.append(
