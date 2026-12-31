@@ -149,10 +149,12 @@ def place_blend_sources(program, target):
 
 def _refuse_other_attachments(outputs, sources, target):
     """WGSL: a structure with ``@blend_src`` has no other ``@location``."""
-    placed = {id(node) for node, _, _ in sources}
-    second = next(node for node, _, source in sources if source)
+    second, attachment = next(
+        (node, attachment) for node, attachment, source in sources if source
+    )
     for other in outputs:
-        if id(other) not in placed and colour_attachment(other) is not None:
+        # An output of the same attachment without an index is its first source.
+        if colour_attachment(other) not in (None, attachment):
             raise BlendSourceUnsupportedError(
                 second.name,
                 f"WGSL has only without an output for another attachment, as '{other.name}' is",
