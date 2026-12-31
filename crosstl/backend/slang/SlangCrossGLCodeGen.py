@@ -777,6 +777,8 @@ class SlangToCrossGLConverter(
             "SV_InstanceID": "gl_InstanceID",
             # Draw parameters; slangc lowers them to SPIR-V's BuiltIn
             # BaseVertex, BaseInstance and DrawIndex.
+            "SV_VulkanVertexID": "gl_VertexIndex",
+            "SV_VulkanInstanceID": "gl_InstanceIndex",
             "SV_StartVertexLocation": "gl_BaseVertex",
             "SV_StartInstanceLocation": "gl_BaseInstance",
             "SV_DrawIndex": "gl_DrawID",

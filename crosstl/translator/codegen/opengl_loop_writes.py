@@ -9,6 +9,25 @@ from ..ast import (
 )
 
 
+def parameter_write_query(generator):
+    """Look up the writes to an out or inout parameter during one interval proof."""
+    # All call sites see the same overload bodies. Keep the summary in
+    # parameter coordinates so each call maps it to its own arguments.
+    summaries = {}
+
+    def writes(function, parameter):
+        key = id(function)
+        if key not in summaries:
+            by_name = {}
+            for target in generator.glsl_function_mutated_interval_keys(function):
+                name = target.partition(".")[0]
+                by_name.setdefault(name, []).append(target)
+            summaries[key] = by_name
+        return summaries[key].get(parameter, ())
+
+    return writes
+
+
 def loop_write_query(
     generator,
     lexical,

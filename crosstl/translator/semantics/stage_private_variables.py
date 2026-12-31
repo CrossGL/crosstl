@@ -34,7 +34,11 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
-from .computed_constants import functions_without_constants, passes_a_built_array
+from .computed_constants import (
+    constant_buffer_names,
+    functions_without_constants,
+    passes_a_built_array,
+)
 from .hub_types import call_name, iter_functions, type_from_name
 from .rewrite import child_slots, get_child
 from .static_locals import (
@@ -279,7 +283,8 @@ def assign_global_values_in_entry_points(program, target) -> int:
     if constants_only and not passed_only and not runtime:
         return 0
     if not constant_only:
-        readable |= _module_names(program)
+        # The generators write the constant buffers behind the variables.
+        readable |= _module_names(program) - constant_buffer_names(program)
     if target in _BLOCKS_LAST_TARGETS:
         readable -= _constant_block_names(program)
     assignments = []

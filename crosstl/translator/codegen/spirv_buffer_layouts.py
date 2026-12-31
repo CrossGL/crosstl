@@ -700,9 +700,6 @@ class SpirvBufferLayoutMixin:
         """
         if self.type_contains_bfloat16(cbuffer_type):
             self.require_bfloat16_storage(uniform=True)
-        self.validate_specialization_sized_member_layout(
-            cbuffer_type.type.base_type, members
-        )
         self.decorations.append(f"OpDecorate %{cbuffer_type.id} Block")
         # The block's own members are decorated below, with their orientation; only nested types here. A row-major
         # member holds only matrices, whose arrays take their row-major strides below.
@@ -777,20 +774,6 @@ class SpirvBufferLayoutMixin:
             type_id = array_info[0]
         return None
 
-    def validate_specialization_sized_member_layout(
-        self, type_name: str, members: List[Tuple[SpirvId, str]]
-    ):
-        """Reject variable-size members that would shift later block offsets."""
-        for member_type, member_name in members[:-1]:
-            if not self.type_contains_specialization_sized_array(member_type):
-                continue
-            raise UnsupportedSPIRVFeatureError(
-                "specialization-sized block member layout",
-                "SPIR-V block layout cannot assign stable offsets after "
-                f"specialization-sized member {type_name}.{member_name}",
-                missing_capabilities=("spirv.specialization_array_layout",),
-            )
-
     def decorate_uniform_nested_type(
         self, type_id: SpirvId, decorated_structs: Optional[set] = None
     ):
@@ -810,9 +793,6 @@ class SpirvBufferLayoutMixin:
             return
 
         decorated_structs.add(type_id.id)
-        self.validate_specialization_sized_member_layout(
-            type_id.type.base_type, members
-        )
         # A struct member declared row_major (the row-major copies of semantics/row_major_struct_members.py)
         # is decorated RowMajor, as a block member is; the std140 copy names its source struct.
         row_major_names = self.uniform_struct_row_major_member_names(type_id)
@@ -1060,9 +1040,6 @@ class SpirvBufferLayoutMixin:
             f"{block_decoration or self.storage_buffer_block_decoration()}"
         )
         members = self.current_struct_members.get(block_type.type.base_type, [])
-        self.validate_specialization_sized_member_layout(
-            block_type.type.base_type, members
-        )
         for member_index, (member_type, _) in enumerate(members):
             offset = self.storage_struct_member_offset(block_type, member_index, layout)
             self.decorations.append(
@@ -1121,9 +1098,6 @@ class SpirvBufferLayoutMixin:
     ):
         struct_members = self.current_struct_members.get(type_id.type.base_type)
         if struct_members is not None:
-            self.validate_specialization_sized_member_layout(
-                type_id.type.base_type, struct_members
-            )
             for member_index, (member_type, _) in enumerate(struct_members):
                 offset = self.storage_struct_member_offset(
                     type_id, member_index, layout

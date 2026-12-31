@@ -1,0 +1,2 @@
+- Slang output takes GLSL's `interpolateAtOffset`.
+- `beginInvocationInterlockNV` and `endInvocationInterlockNV` of OpenGL ES (GL_NV_fragment_shader_interlock) are read like their ARB forms.

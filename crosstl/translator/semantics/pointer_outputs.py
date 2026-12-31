@@ -15,11 +15,13 @@ one points into. Neither can be told of a pointer that a call assigns. :func:`wr
 * The calls of a function that assigns a reference another pointer are written out where they stand
   (:class:`.warp_helpers.HelperInliner`), with the reference's argument in its place.
 
-  So are those of a function that gets an array of pointers (``T** list``), whose elements are then the array's.
+  So are those of a function that gets an array of pointers (``T** list``), whose elements are then the array's, and
+  of one whose result is a pointer that no expression of its arguments gives, such as a search that returns
+  ``&nodes[i]`` or ``nullptr``. The target then writes the caller's variable that holds the result.
 
-A function that keeps variables in group memory, or is overloaded or recursive, keeps its calls, and so does the whole
-program when one of its calls cannot be written out: in a condition that is evaluated repeatedly or not always, or
-beside an operand that the function changes.
+A call in a condition that is evaluated repeatedly or not always gets a statement first (:mod:`.calls_ahead`). A
+function that keeps variables in group memory, or is overloaded or recursive, keeps its calls, and so does the whole
+program when one of its calls cannot be written out, such as one beside an operand that the function changes.
 """
 
 from __future__ import annotations
@@ -28,9 +30,12 @@ import copy
 from collections import Counter, defaultdict
 
 from .. import ast as A
+from .builtin_input_reads import stage_entries
+from .calls_ahead import move_calls_ahead
 from .hub_types import call_name, is_pure_callee, iter_functions
 from .memory_places import root_name
 from .pointer_members import _drop_functions, _nodes, _taken
+from .returned_pointers import TARGETS as POINTERLESS
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .warp_helpers import HelperInliner
 
@@ -431,6 +436,7 @@ def write_pointer_outputs(program, target) -> None:
     every = [f for f in iter_functions(program) if f.body is not None]
     for function in every:
         _write_fixed_pointers(function)
+    returning = _returned_pointers(program, every, target)
     functions = [
         function
         for function in every
@@ -439,7 +445,7 @@ def write_pointer_outputs(program, target) -> None:
             for p in function.parameters or []
         )
     ]
-    if not functions:
+    if not functions and not returning:
         return
     _References(every).run()
     names = [function.name for function in iter_functions(program)]
@@ -466,11 +472,32 @@ def write_pointer_outputs(program, target) -> None:
             )
         }
         chosen |= found
-    if not chosen:
+    for names in (chosen | returning, chosen) if returning else (chosen,):
+        if not names:
+            return
+        written = copy.deepcopy(program)
+        move_calls_ahead(written, names)
+        try:
+            _PointerOutputs(written, names).run()
+        except _Kept:
+            continue
+        vars(program).update(vars(written))
         return
-    written = copy.deepcopy(program)
-    try:
-        _PointerOutputs(written, chosen).run()
-    except _Kept:
-        return
-    vars(program).update(vars(written))
+
+
+def _returned_pointers(program, functions, target):
+    """The names of the functions whose result is a pointer that no expression of their arguments gives."""
+    if target not in POINTERLESS or not any(
+        entry for _, entry, _, _ in stage_entries(program)
+    ):
+        # The functions of a library without entry points are for others to call.
+        return set()
+    called = Counter(function.name for function in iter_functions(program))
+    return {
+        function.name
+        for function in functions
+        if _pointee(function.return_type) is not None
+        and called[function.name] == 1
+        and not function.generic_params
+        and not _keeps_group_memory(function)
+    }

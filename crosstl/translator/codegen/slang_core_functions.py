@@ -15,13 +15,15 @@ intrinsics, functions that C, MSL, CUDA or GLSL built-ins share their name and m
 Slang spells GLSL's unpacking functions with the result type in the name (``unpackUnorm4x8ToFloat``) and GLSL's
 ``interpolateAtCentroid`` and ``interpolateAtSample`` as HLSL's ``EvaluateAttributeAtCentroid`` and
 ``EvaluateAttributeAtSample``, whose sample index is a ``uint``. :data:`SLANG_CORE_FUNCTION_RENAMES` maps those.
-GLSL's ``interpolateAtOffset`` takes a ``vec2`` offset in pixels, which ``EvaluateAttributeSnapped``'s ``int2``
-offset in sixteenths of a pixel does not equal, so it stays refused. The ``int2`` offset of HLSL's own call is kept.
+GLSL's ``interpolateAtOffset`` takes a ``vec2`` offset in pixels, which ``EvaluateAttributeSnapped`` takes in
+sixteenths of a pixel (:mod:`.hlsl_interpolation_offsets`). The ``int2`` offset of HLSL's own call is kept.
 """
 
 from __future__ import annotations
 
 import re
+
+from .hlsl_interpolation_offsets import hlsl_snapped_offset
 
 __all__ = [
     "SLANG_CORE_FUNCTION_NAMES",
@@ -197,10 +199,8 @@ def generate_slang_core_function_call(codegen, callee, arguments):
         # HLSL's function returns uint.
         return "uint(GetClusterID())"
     if callee == "interpolateAtOffset" and len(arguments) == 2:
-        if _slang_type(codegen, arguments[1]) != "int2":
-            return None
-        rendered = map(codegen.generate_expression_without_expected, arguments)
-        return f"EvaluateAttributeSnapped({', '.join(rendered)})"
+        value = codegen.generate_expression_without_expected(arguments[0])
+        return f"EvaluateAttributeSnapped({value}, {hlsl_snapped_offset(codegen, arguments[1])})"
     if callee not in _ARITIES:
         return None
     if len(arguments) != _ARITIES[callee]:

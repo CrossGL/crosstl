@@ -61,6 +61,7 @@ from .metal_buffer_component_stores import (
 from .metal_exact_lookups import METAL_MATRIX_ORDER_ATTRIBUTES
 from .metal_imageblocks import IMAGEBLOCK_MEMBER_ATTRIBUTES
 from .metal_raster_order_groups import RASTERIZER_ORDERED
+from .metal_wide_images import WIDE_TEXTURES
 
 
 def metal_placed_store(placed, target, value):
@@ -335,6 +336,11 @@ class MetalGLSLBufferBlockMixin:
 
     def map_image_base_type_with_format(self, vtype, node=None):
         base_type = self.resource_base_type(vtype)
+        if base_type in WIDE_TEXTURES:
+            access = explicit_image_access(node, self.attribute_value_to_string)
+            return WIDE_TEXTURES[base_type].replace(
+                "read_write", access or "read_write"
+            )
         explicit_format = (
             explicit_image_format(node, self.attribute_value_to_string)
             if node is not None

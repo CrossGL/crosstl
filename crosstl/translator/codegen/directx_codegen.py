@@ -263,6 +263,7 @@ from .hlsl_host_workgroup_size import hlsl_entry_local_size
 from .hlsl_image_formats import HLSL_WIDE_IMAGE_TYPES
 from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
+    hlsl_program_constant,
     hlsl_static_global_initializer,
 )
 from .hlsl_library_linkage import internal_resource_functions
@@ -2404,6 +2405,7 @@ class HLSLCodeGen(
                     qualifier = "static " + qualifier
                 elif hlsl_initialized_private_global(node, qualifier):
                     qualifier = "static " + qualifier
+                qualifier, register = hlsl_program_constant(self, node, qualifier)
             code += resource_identity_marker(node, var_name)
             if id(node) in self.hlsl_inferred_global_node_ids:
                 if not qualifier.startswith("static"):

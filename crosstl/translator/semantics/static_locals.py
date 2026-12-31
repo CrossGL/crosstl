@@ -17,7 +17,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .enum_values import enumerator_names
 from .hub_types import iter_functions
-from .rewrite import child_slots, get_child
+from .rewrite import child_slot_list, child_slots, get_child
 
 __all__ = ["StaticLocalUnsupportedError", "hoist_static_locals", "zero_value"]
 
@@ -64,14 +64,18 @@ def hoist_static_locals(program, target) -> int:
     if not isinstance(program, A.ShaderNode):
         return 0
     target = str(target or "")
-    constants = _constant_names(program)
-    taken = _declared_names(program)
+    constants = taken = None
     hoisted = []
     for function in iter_functions(program):
         body = getattr(function, "body", None)
         if body is None:
             continue
         for container, declaration in _static_locals(body):
+            # Collect names before changing the first declaration. Programs
+            # with only static functions or constants need neither lookup.
+            if taken is None:
+                constants = _constant_names(program)
+                taken = _declared_names(program)
             function_name = str(getattr(function, "name", "") or "function")
             context = f"static variable '{declaration.name}' of '{function_name}'"
             _check_initializer(declaration, constants, context, target)
@@ -90,7 +94,7 @@ def _static_locals(body):
     found = []
 
     def visit(node):
-        for field, key in child_slots(node):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if key is not None and _is_static_local(child):
                 found.append((getattr(node, field), child))

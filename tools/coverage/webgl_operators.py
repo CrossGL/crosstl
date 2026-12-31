@@ -139,9 +139,7 @@ def values(k, f):
         ),
         "matrix-arithmetic": _weighted(10, 3 * f + 6, 3 + 1.5 * k, 13.5, 18),
         "implicit-conversion": _weighted(16, k, k * 0.5 + 1, k * 0.25 + 3),
-        "unsigned-float-conversion": (
-            16 * k + (k ^ 8) * 512 + int(k * 2.75) * 8192 + (524288 if k < 8 else 0)
-        ),
+        "unsigned-float-conversion": scalar_operators.unsigned_float_values(k),
         "signed-division": _weighted(
             16, int(s / (5 if odd else -3)), int(s / 2), s // 2, int(-5 * s / 4)
         ),

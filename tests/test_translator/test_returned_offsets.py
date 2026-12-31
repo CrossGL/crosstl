@@ -77,9 +77,11 @@ def test_targets_with_pointers_return_them(tmp_path):
     assert "return a + j;" in code
 
 
-@pytest.mark.parametrize("target", ["vulkan", "directx", "opengl", "wgsl", "slang"])
-def test_pointers_into_two_buffers_stay_refused(tmp_path, target):
-    path = tmp_path / "go.metal"
-    path.write_text(TWO_BUFFERS)
-    with pytest.raises(Exception, match="pointer"):
-        crosstl.translate(str(path), target)
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("found", [2, None])
+def test_pointers_into_one_of_two_buffers(tmp_path, target, found):
+    first = [0.0, 0.0, 7.0, 8.0] if found else [0.0] * 4
+    buffers = [("f", first), ("f", [5.0, 6.0])]
+    written = kernel_values(tmp_path, TWO_BUFFERS, target, buffers, 1)
+
+    assert list(written[0]) == [7.0 if found else 5.0, *first[1:]]

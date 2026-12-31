@@ -347,7 +347,7 @@ def _crossgl_text(source_spec, ast, source, file_path):
         raise ValueError(f"Reverse translation not supported for: {file_path}")
     if source_spec.name == "opencl":
         codegen.normalize_target_safe_cgl = True
-    lower_default_arguments(ast)
+    lower_default_arguments(ast, source_spec.name)
     generated_code = codegen.generate(ast)
     pragma = rule_pragma(source_spec.name)
     if pragma is None:

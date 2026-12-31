@@ -112,6 +112,7 @@ _ABSENT = (
 WEBGL = {
     **C_FAMILY,
     "bitwise-logic": integer_outputs.bitwise("webgl"),
+    "unsigned-float-conversion": integer_outputs.unsigned_float("webgl"),
     "unsigned-wraparound": integer_outputs.wraparound("webgl"),
     **_AGGREGATES,
     **_VALUES,

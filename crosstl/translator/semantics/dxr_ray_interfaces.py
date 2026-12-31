@@ -32,7 +32,11 @@ stage input, so a hit or miss shader wrote its result to a private copy the call
 
 What has no lowering yet is refused with :class:`DxrRayInterfaceUnsupportedError`: a payload, callable data or attribute argument whose struct type
 the pass cannot tell, a trace, callable or hit report that is not a statement of its own or the operand of one,
-several DXR ray stages in one program, and a program that mixes both spellings.
+and a program that mixes both spellings.
+
+A DXR library holds many shaders. Each gets incoming variables of its own; the outgoing ones and the hit attributes
+are shared by the shaders that use the struct. SPIR-V holds them all in one module, and a GLSL file one shader of
+each stage.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from __future__ import annotations
 import copy
 
 from .. import ast as A
+from ..codegen.hlsl_entry_arguments import rename_references
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .glsl_hit_objects import is_dxr_hit_object_call, lower_hit_object_operands
 from .hlsl_ray_interfaces import (
@@ -229,39 +234,54 @@ def _dxr_stages(program):
     return []
 
 
+def _declared_types(function):
+    """The struct type of each parameter and local of ``function`` by name, ``None`` where two of a name differ."""
+    types = {
+        parameter.name: _type_name(parameter.param_type)
+        for parameter in function.parameters or []
+    }
+    for node in _walk(function):
+        if isinstance(node, A.VariableNode):
+            struct = _type_name(node.var_type)
+            types[node.name] = (
+                struct if types.get(node.name, struct) == struct else None
+            )
+    return types
+
+
 class _Lowering:
-    def __init__(self, program, stage, target="opengl"):
+    def __init__(self, program, stages, target="opengl"):
         self.program = program
         self.target = target
-        self.stage = stage
-        self.label = _stage_label(stage)
+        self.stages = stages
+        self.label = _stage_label(stages[0])
         self.taken = {struct.name for struct in program.structs or []}
         self.signatures = {
             (fn.name, len(fn.parameters or [])) for fn in _functions(program)
         }
         self.taken.update(name for name, _ in self.signatures)
         self.defined = defined_function_names(program)
-        self.types = {}
+        self.types = {}  # name -> struct type, in the function that is rewritten
         for function in _functions(program):
-            for node in _walk(function):
-                if isinstance(node, A.VariableNode):
-                    self.taken.add(node.name)
-                    self.types.setdefault(node.name, _type_name(node.var_type))
-            for parameter in function.parameters or []:
-                self.taken.add(parameter.name)
-                self.types.setdefault(parameter.name, _type_name(parameter.param_type))
-        for variable in [
+            self.taken.update(_declared_types(function))
+        module = [
             *(program.global_variables or []),
-            *(stage.local_variables or []),
-        ]:
-            self.taken.add(getattr(variable, "name", None))
+            *(variable for stage in stages for variable in stage.local_variables or []),
+        ]
+        self.module_names = {getattr(variable, "name", None) for variable in module}
+        self.module_types = {
+            variable.name: _type_name(variable.var_type)
+            for variable in module
+            if isinstance(variable, A.VariableNode)
+        }
+        self.taken |= self.module_names
         self.outgoing = {}  # (storage, struct name) -> module variable name
         self.locations = {
             "rayPayloadEXT": 0,
             "callableDataEXT": 0,
             "hitObjectAttributeEXT": 0,
         }
-        self.hit_attributes = None
+        self.hit_attributes = {}  # struct name -> module variable
         # Calls already in the GLSL or SPIR-V form; a SPIR-V CallShader still has two operands afterwards.
         self.lowered_calls = set()
 
@@ -283,7 +303,18 @@ class _Lowering:
             attributes.insert(0, A.AttributeNode("location", [_int(location)]))
         variable = A.VariableNode(name, copy.deepcopy(type_node), attributes=attributes)
         self.program.global_variables.append(variable)
+        self.module_names.add(name)
+        self.module_types[name] = _type_name(type_node)
         return variable
+
+    def hit_attribute_variable(self, type_node):
+        """The ``hitAttributeEXT`` variable of a struct, which every stage that names the struct shares."""
+        struct = _type_name(type_node)
+        if struct not in self.hit_attributes:
+            self.hit_attributes[struct] = self.declare(
+                self.unused("crossgl_hit_attributes"), type_node, "hitAttributeEXT"
+            )
+        return self.hit_attributes[struct]
 
     # Entry point ---------------------------------------------------------------------------------------------
     def lower_entry(self, entry):
@@ -300,10 +331,7 @@ class _Lowering:
                     f"the {role.replace('_', ' ')} parameter '{parameter.name}' is not of a struct type",
                 )
             if role == "hit_attribute":
-                variable = self.declare(
-                    self.unused("crossgl_hit_attributes"), parameter.param_type, storage
-                )
-                self.hit_attributes = variable
+                variable = self.hit_attribute_variable(parameter.param_type)
                 copies.append(
                     A.VariableNode(
                         parameter.name,
@@ -312,14 +340,16 @@ class _Lowering:
                     )
                 )
                 continue
-            if any(
-                getattr(variable, "name", None) == parameter.name
-                for variable in self.program.global_variables or []
-            ):
-                self.refuse(
-                    "ray-entry-parameter",
-                    f"the {role.replace('_', ' ')} parameter '{parameter.name}' has the name of a module variable",
-                )
+            if parameter.name in self.module_names:
+                if len(self.stages) == 1:
+                    self.refuse(
+                        "ray-entry-parameter",
+                        f"the {role.replace('_', ' ')} parameter '{parameter.name}' has the name of a module variable",
+                    )
+                # Another stage of the library calls its parameter the same.
+                name = self.unused(parameter.name)
+                rename_references(entry, {parameter.name: name})
+                parameter.name = name
             self.declare(parameter.name, parameter.param_type, storage, 0)
             if storage == "rayPayloadInEXT":
                 self.locations["rayPayloadEXT"] = 1
@@ -480,21 +510,9 @@ class _Lowering:
                 attributes = node.arguments.pop()
                 node.args = node.arguments
                 struct = self.argument_type(attributes, "attributes", "ReportHit")
-                if self.hit_attributes is None:
-                    self.hit_attributes = self.declare(
-                        self.unused("crossgl_hit_attributes"),
-                        A.NamedType(struct),
-                        "hitAttributeEXT",
-                    )
-                elif _type_name(self.hit_attributes.var_type) != struct:
-                    self.refuse(
-                        "ray-hit-attributes",
-                        "ReportHit reports attributes of several struct types; GLSL declares one hitAttributeEXT variable",
-                    )
+                variable = self.hit_attribute_variable(A.NamedType(struct))
                 stores.append(
-                    A.AssignmentNode(
-                        A.IdentifierNode(self.hit_attributes.name), attributes
-                    )
+                    A.AssignmentNode(A.IdentifierNode(variable.name), attributes)
                 )
         return stores
 
@@ -560,11 +578,14 @@ class _Lowering:
         )
 
     def run(self):
-        self.lower_entry(self.stage.entry_point)
+        for stage in self.stages:
+            self.lower_entry(stage.entry_point)
         for function in list(_functions(self.program)):
+            self.types = {**self.module_types, **_declared_types(function)}
             _transform(function, self.rewrite_statement)
             _transform(function, self.rewrite_expression)
         declare_dxr_builtin_structs(self.program)
+        self.refuse_several_attribute_types()
         for function in _functions(self.program):
             for node in _walk(function):
                 if (
@@ -576,6 +597,33 @@ class _Lowering:
                         "ray-call-position",
                         f"{node.operation} is not a statement of its own or an operand of one",
                     )
+
+    def refuse_several_attribute_types(self):
+        """An entry point has one hit attribute variable (GLSL_EXT_ray_tracing, VUID-StandaloneSpirv-04702)."""
+        variables = {variable.name for variable in self.hit_attributes.values()}
+        if len(variables) < 2:
+            return
+        by_name = {}
+        for function in _functions(self.program):
+            by_name.setdefault(function.name, []).append(function)
+        for stage in self.stages:
+            used, seen, pending = set(), set(), [stage.entry_point]
+            while pending:
+                function = pending.pop()
+                if id(function) in seen:
+                    continue
+                seen.add(id(function))
+                for node in _walk(function):
+                    if isinstance(node, A.IdentifierNode) and node.name in variables:
+                        used.add(node.name)
+                    elif isinstance(node, A.FunctionCallNode):
+                        pending.extend(by_name.get(call_name(node), ()))
+            if len(used) > 1:
+                self.label = _stage_label(stage)
+                self.refuse(
+                    "ray-hit-attributes",
+                    "ReportHit reports attributes of several struct types; GLSL declares one hitAttributeEXT variable",
+                )
 
 
 def declare_dxr_builtin_structs(program, names=tuple(_BUILTIN_STRUCTS)) -> list[str]:
@@ -623,28 +671,19 @@ def lower_dxr_ray_interfaces(program, target) -> int:
     stages = _dxr_stages(program)
     if not stages:
         return 0
-    label = _stage_label(stages[0])
-    if len(stages) > 1:
-        raise DxrRayInterfaceUnsupportedError(
-            label,
-            "ray-library",
-            "several DXR ray stages in one program; each ray stage is lowered as a shader of its own",
-            target,
-        )
-    variables = [
-        variable
-        for variable in [
-            *(program.global_variables or []),
-            *(stages[0].local_variables or []),
-        ]
-        if _kind(variable)
-    ]
-    if variables:
-        raise DxrRayInterfaceUnsupportedError(
-            label,
-            "ray-mixed-spelling",
-            "the stage mixes DXR entry parameters or calls with module-scope GLSL ray interface variables",
-            target,
-        )
-    _Lowering(program, stages[0], target).run()
-    return 1
+    for stage in stages:
+        if any(
+            _kind(variable)
+            for variable in [
+                *(program.global_variables or []),
+                *(stage.local_variables or []),
+            ]
+        ):
+            raise DxrRayInterfaceUnsupportedError(
+                _stage_label(stage),
+                "ray-mixed-spelling",
+                "the stage mixes DXR entry parameters or calls with module-scope GLSL ray interface variables",
+                target,
+            )
+    _Lowering(program, stages, target).run()
+    return len(stages)

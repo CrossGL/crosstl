@@ -111,6 +111,9 @@ HALF_FLOAT_LITERAL_SUFFIX_RE = re.compile(
 )
 
 
+_NV_INTERLOCKS = frozenset({"beginInvocationInterlockNV", "endInvocationInterlockNV"})
+
+
 class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     """Serialize OpenGL backend AST nodes back into CrossGL source."""
 
@@ -3089,6 +3092,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
         if name == "helperInvocationEXT" and not node.args:
             return "gl_HelperInvocation"
+
+        if name in _NV_INTERLOCKS and not node.args:
+            # OpenGL ES has the functions of GL_ARB_fragment_shader_interlock in GL_NV_fragment_shader_interlock.
+            return f"{name[:-2]}ARB()"
 
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:

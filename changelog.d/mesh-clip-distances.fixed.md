@@ -1,0 +1,3 @@
+- Clip and cull distances that HLSL spreads over several members (`SV_ClipDistance0`, `SV_ClipDistance1`) work in mesh shaders for SPIR-V, GLSL and Slang, and in vertex shaders for Slang.
+- SPIR-V and GLSL output write one element of an array member of a mesh shader's output, such as `verts[i].clip[1] = d`.
+- GLSL mesh shaders that declare `gl_MeshPerVertexEXT` again, with `gl_ClipDistance`, `gl_CullDistance` or `gl_PointSize`, are translated.

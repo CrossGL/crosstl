@@ -208,6 +208,24 @@ def _file(args: argparse.Namespace) -> int:
     return 0
 
 
+def _coverage_fixes(args: argparse.Namespace) -> int:
+    from tools.coverage import report
+
+    data = report.load(args.coverage)
+    scans = coverage.scan(data, args.repository, published=True)
+    commit = os.environ.get("GITHUB_SHA", "")
+    count = coverage_revisions.close_fixed(
+        scans,
+        GitHub(args.repository),
+        commit,
+        args.publication,
+        passed=coverage_revisions.verified_results(data, commit),
+        apply=args.apply,
+    )
+    print(f"{count} verified fixes{'' if args.apply else ' planned'}")
+    return 0
+
+
 def _show(scans: list[Scan], prefix: str) -> int:
     """Print the findings whose key starts with ``prefix``, as the issues they would be."""
     for scan in scans:
@@ -281,9 +299,18 @@ def main(argv: list[str] | None = None) -> int:
     file.add_argument("--show", metavar="KEY", help="print findings instead")
     file.set_defaults(run=_file)
 
+    fixes = commands.add_parser(
+        "coverage-fixes", help="close unclaimed reports confirmed fixed on main"
+    )
+    fixes.add_argument("coverage", type=Path)
+    fixes.add_argument(
+        "--publication", required=True, help="the coverage branch commit"
+    )
+    fixes.set_defaults(run=_coverage_fixes)
+
     place = commands.add_parser("organise", help="apply .github/roadmap.yml")
     place.set_defaults(run=_organise)
-    for command in (file, place):
+    for command in (file, place, fixes):
         command.add_argument(
             "--apply", action="store_true", help="make the changes, not only print them"
         )

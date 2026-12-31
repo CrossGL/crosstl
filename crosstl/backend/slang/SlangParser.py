@@ -18,6 +18,8 @@ from .SlangAst import *
 from .SlangLexer import *
 
 _SIZED_SCALAR = re.compile(r"(?:u?int|float)(?:8|16|32|64)_t")
+# The operators that stand in front of an operand and behind one.
+_SIGNS = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
 
 
 class SlangParser:
@@ -3878,6 +3880,10 @@ class SlangParser:
                 operand_pos = close_pos + 1
                 if operand_pos >= len(self.tokens):
                     return False
+                if self.tokens[operand_pos][0] in _SIGNS and names_a_value(
+                    self.tokens, star_pos - 1
+                ):
+                    return False  # `(a.b) - c`, `(a)++`
                 return self.is_cast_operand_start_token(
                     self.tokens[operand_pos][0],
                     names_type=close_pos > star_pos

@@ -373,7 +373,7 @@ class SlangWaveMeshOpsMixin:
                     helper_func, shader_type, visited_helpers | {helper_name}
                 )
         finally:
-            self.variable_types = saved_variable_types
+            self.variable_types = self.local_variable_types = saved_variable_types
 
     def slang_mesh_interface_argument_role(self, operation, args):
         if operation == "DispatchMesh" and len(args) >= 4:
