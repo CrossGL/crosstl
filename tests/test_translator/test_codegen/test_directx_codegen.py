@@ -13978,6 +13978,31 @@ def test_hlsl_metal_multi_element_thread_array_pointer_arithmetic_escape_fails_c
     assert excinfo.value.reason == "bare-pointer-expression"
 
 
+def test_hlsl_metal_returned_thread_array_is_read_where_it_is(tmp_path):
+    shader = tmp_path / "returned_array.metal"
+    shader.write_text("""
+        #include <metal_stdlib>
+        using namespace metal;
+        thread float* leak(thread float values[4]) {
+          values[0] += 1.0f;
+          return values;
+        }
+        kernel void probe(device float* output [[buffer(0)]]) {
+          float values[4] = {5, 6, 7, 8};
+          output[0] = *leak(values);
+          output[1] = leak(values)[2];
+        }
+        """)
+    generated = crosstl.translate(str(shader), backend="directx", format_output=False)
+    steps = re.findall(r"^\s*((?:values|output)\[\d\].*;)", generated, re.MULTILINE)
+    assert steps == [
+        "values[0] += 1.0;",
+        "output[0] = values[0];",
+        "values[0] += 1.0;",
+        "output[1] = values[2];",
+    ]
+
+
 def test_hlsl_metal_multi_element_thread_array_direct_decay_escapes_fail_closed(
     tmp_path,
 ):
@@ -13999,22 +14024,6 @@ def test_hlsl_metal_multi_element_thread_array_direct_decay_escapes_fail_closed(
             """,
             "compare",
             "left",
-        ),
-        (
-            "pointer_return",
-            """
-            thread float* leak(thread float values[4]) {
-              values[0] += 0.0f;
-              return values;
-            }
-
-            kernel void probe(device float* output [[buffer(0)]]) {
-              float values[4] = {0};
-              output[0] = *leak(values);
-            }
-            """,
-            "leak",
-            "values",
         ),
     ]
 
