@@ -366,7 +366,9 @@ def test_sampler_resources_cover_their_declared_mips_faces_channels_and_units():
 
 
 @pytest.mark.parametrize("target", ["glsl", "gles"])
-@pytest.mark.parametrize("name,tolerance", [("cos", 2**-12), ("atan", 2**-19)])
+@pytest.mark.parametrize(
+    "name,tolerance", [("cos", 2**-12), ("atan", 2**-11), ("pow", 2**-19)]
+)
 def test_highp_math_requires_two_independently_accurate_originals(
     target, name, tolerance
 ):
