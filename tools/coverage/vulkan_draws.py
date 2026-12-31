@@ -574,6 +574,11 @@ def _lower_wgsl_mask(source: str, location: int):
 def _lower(language: str, source: str, profile: str, stage="fragment"):
     if language == "spirv":
         return source, ""
+    if language == "gles":
+        # Use glslang with the original #version and precision declarations.
+        if stage != "fragment" or profile or source != lowering.vulkan_glsl(source):
+            return "", "Expected an unchanged ES fragment shader"
+        language = "glsl"
     if not lowering.can_lower(language):
         return "", f"the {language} compiler or spirv-dis is unavailable"
     symbol = "main"
@@ -605,6 +610,17 @@ def _supported_module(
     capabilities = set(re.findall(r"^\s*OpCapability (\w+)", assembly, re.M))
     extensions = set(re.findall(r'^\s*OpExtension "([^"]+)"', assembly, re.M))
     required = {"Shader"}
+    if language == "gles" and (
+        (
+            not vulkan_derivatives.opcode(language, name)
+            and not vulkan_interpolants.opcode(language, name)
+        )
+        or profile
+        or parameters
+        or re.findall(r"^\s*OpSource (.*)$", assembly, re.M)
+        not in (["ESSL 310"], ["ESSL 320"])
+    ):
+        return False
     if parameters:
         required.add("DrawParameters")
     if name in ("clip-distance", "cull-distance"):
