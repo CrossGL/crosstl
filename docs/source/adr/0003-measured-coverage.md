@@ -169,6 +169,43 @@ of the quotient and remainder sum. A mismatch in any bit of the wrapped
 product plus two or that component adds 2²². Their expected values are
 4294967295 and 613566756. The host independently checks the original sum.
 
+The Boolean vector conversion probe includes ordinary negative values
+and the minimum signed integer. Converting either to a Boolean must
+produce true. These replace duplicate compute inputs and preserve
+every original mask. The host checks both input vectors and the
+conversion of true and false back to numbers.
+
+Floating vector comparisons keep the original four mask bits, including
+the reduction of both equality components. The first component compares
+a finite value with itself. A false result adds 16 so that a false
+second component cannot hide it. The host checks all six expected masks
+independently before judging the translation.
+
+Boolean vector logic checks that equality and inequality disagree for
+both components. Otherwise a false first component of equality can
+hide the second in all(), and a true second component of inequality
+can hide the first in any(). Both checks leave the original mask
+unchanged on correct outputs. The reference identifies both the float
+and integer inputs, including changes which produce the same mask.
+
+Integer vector comparisons now include 3 and 5, the ties for inequality
+and strict greater-than. Only repeated input values are replaced. Four
+extra bits check the second components of greater-or-equal, greater-than,
+less-or-equal and inequality. All four must be false, preserving every
+original result while revealing errors hidden by a reduction.
+
+The vector shift sum omits the low 29 bits of one right shift and
+the high 24 bits of one left shift. The probe checks the full words
+against 2²⁹ and 8(s + 64). It also checks the second components of both
+signed vectors to detect compensating errors. A mismatch writes 2²⁴.
+The host computes the original sum using multiplication and division.
+
+The bitwise vector sum omits bits 8 to 11 of the final unsigned component
+and allows the two components of either signed vector to cancel each
+other. Checking the three second components preserves the sum on success
+and writes 2²⁴ on a mismatch, above every correct result. The host derives
+the original sum independently for all sixteen input values.
+
 The rectangular matrix products are (s + 6, 9, 12) and (s + 5, 17).
 The second component of the first product used to be ignored. Checking
 it against 9 adds 2¹⁹ only when it differs, preserving the weighted sum of
@@ -209,6 +246,15 @@ input. The first component must equal 3f because multiplying f by one or
 two is exact on these inputs. An error writes 32, outside the interval
 from −11 to 13 of every valid second component. The comparison between the
 two programs retains its existing tolerance.
+
+The dynamic vector index probe writes one component and checks that
+the other three kept their initial values. If any changed, the shader
+writes 1024 instead of its original weighted sum in [−389, 481]. The
+native check calculates that sum from the inputs. It checks the
+contracted and separate multiply-add results and the sum when the
+first component is added to the rounded product before the neighbor.
+Inputs that yield three different results in a lane are unmeasured.
+The comparison between the two programs retains its original rules.
 
 The nested array probe overwrites the last element of one of two rows.
 It keeps the weighted sum of the same three elements and checks the other

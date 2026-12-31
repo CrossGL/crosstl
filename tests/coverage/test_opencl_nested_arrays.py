@@ -1,4 +1,4 @@
-"""Read both rows of the compute array and check the reference independently."""
+"""Check the rounded summaries of indexed array and vector writes."""
 
 import os
 import struct
@@ -27,9 +27,9 @@ NAME = rounded_sums.NESTED
 THREADS = execution.THREADS
 
 
-def _reference(*data, native=None):
+def _reference(*data, native=None, name=NAME):
     return rounded_sums.reference(
-        NAME,
+        name,
         data,
         THREADS,
         THREADS * execution.WORDS,
@@ -106,8 +106,11 @@ def test_nested_reference_identifies_both_inputs_and_rejects_uncertain_rounding(
         ("opencl", opencl_compute, "float* outp", "int* outp"),
     ],
 )
-def test_direct_nested_arrays_require_the_original_layout(language, host, old, new):
-    feature = construct_feature(language, NAME)
+@pytest.mark.parametrize("name", [NAME, rounded_sums.DYNAMIC])
+def test_direct_nested_arrays_require_the_original_layout(
+    language, host, old, new, name
+):
+    feature = construct_feature(language, name)
     source = probes.build(feature, language).source
     row = Result(feature, "output", "supported", sources=(source, source))
     assert host.accepts(row)
@@ -117,13 +120,85 @@ def test_direct_nested_arrays_require_the_original_layout(language, host, old, n
     assert not host.accepts(replace(row, feature=replace(feature, category="operator")))
 
 
+def test_dynamic_vector_keeps_all_four_components_and_the_original_sum():
+    def rounded(number):
+        return struct.unpack("f", struct.pack("f", number))[0]
+
+    fin, iin = execution.inputs("fin"), execution.inputs("iin")
+    reference = _reference(fin, iin, name=rounded_sums.DYNAMIC)
+    actual = reference.fused.copy()
+    contracted, reordered = [], []
+    for i in range(THREADS):
+        v = [1, 2, 4, 8]
+        k = iin[i] & 3
+        v[k] = float(fin[i])
+        product = 100 * v[k]
+        neighbor = 10 * v[(k + 1) & 3]
+        first = rounded(rounded(product + neighbor) + v[0])
+        second = rounded(rounded(rounded(product) + neighbor) + v[0])
+        x_first = rounded(rounded(rounded(product) + v[0]) + neighbor)
+        if first != second:
+            contracted.append(i)
+        if x_first not in (first, second):
+            reordered.append(i)
+        assert {first, second, x_first} == {
+            reference.fused.view(np.float32)[i],
+            reference.separate.view(np.float32)[i],
+        }
+        actual.view(np.float32)[i] = (first, second, x_first)[i % 3]
+    assert contracted == [0, 4, 19, 31, 32, 34, 39, 43, 57]
+    assert reordered == [23, 41]
+    assert reference.check(actual) == (True, {})
+    for baseline in (reference.fused[:THREADS], reference.separate):
+        actual[:THREADS] = baseline
+        for i in range(THREADS):
+            actual.view(np.float32)[i] = 1024
+            assert not reference.check(actual)[0]
+            assert execution.difference(
+                baseline, actual[:THREADS], within=execution._ROUNDING
+            )
+            actual[i] = baseline[i]
+    actual[31] = 0xC0FB9C8D  # Between the two results, matching neither.
+    assert not reference.check(actual)[0]
+    fin[0], iin[0] = -0.214214, 0  # The three orders give three different words.
+    assert _reference(fin, iin, name=rounded_sums.DYNAMIC) is None
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
+)
+def test_pocl_detects_damage_outside_the_indexed_vector_sum(monkeypatch):
+    far = "if (k != 2) { v[(k + 2) & 3] = -35.0f; }"
+    back = "if (k != 1) { v[(k + 3) & 3] = -21.0f; }"
+    _compare(
+        monkeypatch,
+        rounded_sums.DYNAMIC,
+        "dynamically indexed components",
+        (far, back, far + " " + back, "v[k] = 0.0f;"),
+    )
+
+
 @pytest.mark.skipif(
     not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
 )
 def test_pocl_compares_every_nested_element_after_the_dynamic_write(monkeypatch):
+    _compare(
+        monkeypatch,
+        NAME,
+        "nested-array elements",
+        (
+            "a[0][0] = 99.0f;",
+            "a[0][1] = as_float(as_uint(a[0][1]) ^ 1u);",
+            "a[1][1] = a[1][0];",
+            "a[1][0] = 99.0f;",
+        ),
+    )
+
+
+def _compare(monkeypatch, name, rule, mutations):
     monkeypatch.delenv(execution.executed.EXECUTIONS, raising=False)
     monkeypatch.delenv(runner.VERDICTS, raising=False)
-    feature = construct_feature("opencl", NAME)
+    feature = construct_feature("opencl", name)
     (row,) = runner.run([(feature, "input", "opencl")], workers=1)
     assert row.outcome == "supported"
     native, translated = row.sources
@@ -134,12 +209,7 @@ def test_pocl_compares_every_nested_element_after_the_dynamic_write(monkeypatch)
         assert program.count(store) == 1
         return program.replace(store, mutation + "\n    " + store)
 
-    for mutation in (
-        "a[0][0] = 99.0f;",
-        "a[0][1] = as_float(as_uint(a[0][1]) ^ 1u);",
-        "a[1][1] = a[1][0];",
-        "a[1][0] = 99.0f;",
-    ):
+    for mutation in mutations:
         bad_native = corrupt(native, mutation)
         bad_output = corrupt(translated, mutation)
         cases.extend(
@@ -158,8 +228,8 @@ def test_pocl_compares_every_nested_element_after_the_dynamic_write(monkeypatch)
         assert checked[i].outcome == "wrong"
         for result in checked[i + 1 : i + 3]:
             assert not result.runtime and result.outcome == "supported"
-            assert "native array-of-arrays wrote" in result.unrun
-            assert "nested-array elements" in result.unrun
+            assert f"native {name} wrote" in result.unrun
+            assert rule in result.unrun
 
     def ledger(case):
         return report.build([case], ["opencl"], ["input"], execute=True)

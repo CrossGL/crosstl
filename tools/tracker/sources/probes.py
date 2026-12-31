@@ -1097,6 +1097,7 @@ def rows(
 
 _OPERATOR_REFERENCES = {
     "array-of-arrays": "nested-array elements",
+    "vector-dynamic-index": "dynamically indexed components",
     "matrix-vector-product": "matrix-vector products",
     "array-copy": "array copies",
     "diagonal-matrix": "diagonal matrix sums",
@@ -1105,6 +1106,12 @@ _OPERATOR_REFERENCES = {
     "matrix-from-vectors": "matrix columns",
     "matrix-indexing": "indexed matrix columns",
     "non-square-matrix": "rectangular matrix products",
+    "bool-vector-conversion": "boolean vector conversions",
+    "bool-vector-logic": "boolean vector logic",
+    "vector-comparison": "floating vector comparisons",
+    "integer-vector-comparison": "integer vector comparisons",
+    "vector-shift": "shifted vector components",
+    "vector-bitwise": "bitwise vector components",
     "unsigned-vector-arithmetic": "unsigned vector arithmetic",
     "integer-literal-limits": "integer literal boundaries",
     "chained-assignment": "chained assignments",

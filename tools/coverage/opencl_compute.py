@@ -209,7 +209,7 @@ def accepts(result: Result) -> bool:
     if not re.search(r"\b[ifu]in\[", native):
         return False
     layout, translated = _layout_and_entry(native, translated, f)
-    if f.name == rounded_sums.NESTED and (
+    if f.name in (rounded_sums.NESTED, rounded_sums.DYNAMIC) and (
         f.language != "opencl"
         or result.into
         or result.reference
@@ -217,12 +217,12 @@ def accepts(result: Result) -> bool:
         or layout != (rounded_sums.INPUTS[f.name], "float")
     ):
         return False
-    if f.name in scalar_operators.NAMES and (
+    if f.name in scalar_operators.INPUTS and (
         f.language != "opencl"
         or result.into
         or result.reference
         or not scalar_operators.accepts(f)
-        or layout != (("iin",), "float")
+        or layout != (scalar_operators.INPUTS[f.name], "float")
     ):
         return False
     if (
@@ -532,16 +532,15 @@ def _compare(queue, name, group, sources, started, *, storage_format=""):
                     f"{int(reference[i]):#010x}, expected {int(expected[i]):#010x}."
                 )
             return {"unrun": reason}
-    elif name == rounded_sums.NESTED:
+    elif name in (rounded_sums.NESTED, rounded_sums.DYNAMIC):
         reason = rounded_sums.mismatch(
             name, inputs, reference, execution.THREADS, count, execution._UNWRITTEN
         )
         if reason:
             return {"unrun": reason}
-    elif name in scalar_operators.NAMES:
-        reason = scalar_operators.mismatch(
-            name, inputs[0], reference, execution.THREADS
-        )
+    elif name in scalar_operators.INPUTS:
+        data = inputs if name in scalar_operators.BOOL_VECTORS else inputs[0]
+        reason = scalar_operators.mismatch(name, data, reference, execution.THREADS)
         if reason:
             return {"unrun": reason}
     elif name == "short-circuit-logic":

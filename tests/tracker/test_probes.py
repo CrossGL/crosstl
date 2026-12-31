@@ -1907,6 +1907,8 @@ def _operator_failure(name="unsigned-comparison"):
         expected, rule = "0xc9b0bc08", "integer literal boundaries"
     elif name == "array-copy":
         expected, rule = "0x42600000", "array copies"
+    elif name == "vector-dynamic-index":
+        expected, rule = "0xc3b952a5", "dynamically indexed components"
     elif name == "array-of-arrays":
         expected, rule = "0x43e8293e", "nested-array elements"
     elif name == "matrix-vector-product":
@@ -1923,6 +1925,18 @@ def _operator_failure(name="unsigned-comparison"):
         expected, rule = "0x43568000", "indexed matrix columns"
     elif name == "non-square-matrix":
         expected, rule = "0x48c33940", "rectangular matrix products"
+    elif name == "bool-vector-conversion":
+        expected, rule = "0x42140000", "boolean vector conversions"
+    elif name == "bool-vector-logic":
+        expected, rule = "0x41400000", "boolean vector logic"
+    elif name == "vector-comparison":
+        expected, rule = "0x41700000", "floating vector comparisons"
+    elif name == "integer-vector-comparison":
+        expected, rule = "0x424c0000", "integer vector comparisons"
+    elif name == "vector-shift":
+        expected, rule = "0x4aac4430", "shifted vector components"
+    elif name == "vector-bitwise":
+        expected, rule = "0x4affb77a", "bitwise vector components"
     elif name == "unsigned-vector-arithmetic":
         expected, rule = "0x4a103f18", "unsigned vector arithmetic"
     elif name == "bitwise-logic":
@@ -1942,6 +1956,8 @@ def _operator_failure(name="unsigned-comparison"):
             if name in (
                 "array-copy",
                 "array-of-arrays",
+                "vector-dynamic-index",
+                "bool-vector-conversion",
                 "diagonal-matrix",
                 "integer-literal-limits",
                 "non-square-matrix",
@@ -1972,12 +1988,19 @@ def _operator_failure(name="unsigned-comparison"):
         "non-square-matrix",
         "array-copy",
         "array-of-arrays",
+        "vector-dynamic-index",
         "diagonal-matrix",
         "matrix-array",
         "matrix-from-vectors",
         "matrix-indexing",
         "matrix-vector-product",
         "vector-compound-assignment",
+        "bool-vector-conversion",
+        "bool-vector-logic",
+        "vector-comparison",
+        "integer-vector-comparison",
+        "vector-shift",
+        "vector-bitwise",
         "unsigned-vector-arithmetic",
         "bitwise-logic",
         "unsigned-negation",
@@ -2036,12 +2059,19 @@ def test_one_hlsl_reference_preserves_each_blocked_operator_until_measured(name)
         "non-square-matrix",
         "array-copy",
         "array-of-arrays",
+        "vector-dynamic-index",
         "diagonal-matrix",
         "matrix-array",
         "matrix-from-vectors",
         "matrix-indexing",
         "matrix-vector-product",
         "vector-compound-assignment",
+        "bool-vector-conversion",
+        "bool-vector-logic",
+        "vector-comparison",
+        "integer-vector-comparison",
+        "vector-shift",
+        "vector-bitwise",
         "unsigned-vector-arithmetic",
         "bitwise-logic",
         "unsigned-negation",
@@ -2130,6 +2160,9 @@ def test_only_rounded_sums_can_report_two_distinct_roundings():
     assert keys("matrix-vector-product", both) == {
         "pair-check/hlsl/runtime/vulkan-lavapipe"
     }
+    assert keys("vector-dynamic-index", "0x431691c1 or 0x431691c0", word=0) == {
+        "pair-check/hlsl/runtime/vulkan-lavapipe"
+    }
     assert keys("array-of-arrays", "0x430491c1 or 0x430491c0", word=0) == {
         "pair-check/hlsl/runtime/vulkan-lavapipe"
     }
@@ -2141,6 +2174,7 @@ def test_only_rounded_sums_can_report_two_distinct_roundings():
     for other in ("0xbe4475b0", "0x40800000", "unknown"):
         assert keys("matrix-vector-product", f"0xbe4475b0 or {other}") == separate
         assert keys("array-of-arrays", f"0xbe4475b0 or {other}") == separate
+        assert keys("vector-dynamic-index", f"0xbe4475b0 or {other}") == separate
 
 
 def test_identical_source_text_with_different_vulkan_layouts_needs_two_checks():

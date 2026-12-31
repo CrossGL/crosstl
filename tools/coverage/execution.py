@@ -792,7 +792,7 @@ def direct_inputs(name: str, buffer: str):
         if buffer == "iin":
             return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
     values = inputs(buffer)
-    if buffer == "iin" and name in scalar_operators.NAMES:
+    if buffer == "iin" and name in scalar_operators.INPUTS:
         scalar_operators.seed(name, values, THREADS)
     return values
 
@@ -2030,15 +2030,18 @@ def _execute(
                     # Do not dispatch a read that races another invocation's write.
                     # The native shader still has to pass an independent readback.
                     rebound[index] = LOST_BARRIER
-        if word_reference is not None:
-            within, floating = None, False
-        elif scalar_operators.accepts(result.feature):
-            if names != ("iin",):
-                skipped[index] = "the scalar operator needs a single integer input"
+        if word_reference is None and scalar_operators.accepts(result.feature):
+            name = result.feature.name
+            if names != scalar_operators.INPUTS[name]:
+                skipped[index] = (
+                    "the boolean vector probe needs float and integer inputs"
+                    if name in scalar_operators.BOOL_VECTORS
+                    else "the scalar operator needs a single integer input"
+                )
                 continue
             word_reference = scalar_operators.reference(
-                result.feature.name,
-                data[0],
+                name,
+                data if name in scalar_operators.BOOL_VECTORS else data[0],
                 THREADS,
                 WORDS,
                 _UNWRITTEN,
@@ -2048,6 +2051,12 @@ def _execute(
                     else None
                 ),
             )
+        # Validate the native comparison mask exactly. Keep its existing
+        # floating-point policy for the translation on each runtime.
+        if (
+            word_reference is not None
+            and result.feature.name != scalar_operators.VECTOR_COMPARISON
+        ):
             within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
@@ -2071,7 +2080,11 @@ def _execute(
                 skipped[index] = (
                     "the matrix-vector product needs one floating-point input"
                     if result.feature.name == rounded_sums.MATRIX
-                    else "the array of arrays needs floating-point and signed inputs"
+                    else (
+                        "the vector index needs floating-point and signed inputs"
+                        if result.feature.name == rounded_sums.DYNAMIC
+                        else "the array of arrays needs floating-point and signed inputs"
+                    )
                 )
                 continue
             word_reference = rounded_sums.reference(
